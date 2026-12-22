@@ -114,3 +114,24 @@ test("unicode regex literals handle escapes and forward named references", () =>
   expect(/\u212a/u.test("k")).toBe(false);
   expect(/\k<a>(?<a>x)/.test("x")).toBe(true);
 });
+
+test("regex literals preserve every flag combination and canonicalize flag order", () => {
+  const none = /needle/;
+  const allU = /needle/dgimsuy;
+  const unordered = /needle/ymigsd;
+  const unicodeSets = /needle/iv;
+
+  expect(none.flags).toBe("");
+  expect(allU.flags).toBe("dgimsuy");
+  expect(unordered.flags).toBe("dgimsy");
+  expect(unicodeSets.flags).toBe("iv");
+  expect(allU.hasIndices).toBe(true);
+  expect(allU.global).toBe(true);
+  expect(allU.ignoreCase).toBe(true);
+  expect(allU.multiline).toBe(true);
+  expect(allU.dotAll).toBe(true);
+  expect(allU.unicode).toBe(true);
+  expect(allU.sticky).toBe(true);
+  expect(unicodeSets.unicodeSets).toBe(true);
+  expect(unicodeSets.test("NEEDLE")).toBe(true);
+});

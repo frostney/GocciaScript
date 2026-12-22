@@ -324,8 +324,12 @@ begin
   ResetCompanionResolution;
   if not Assigned(FFs) then
     raise EModuleNotFound.Create('No sandbox filesystem configured.');
+  if Pos(#0, AModulePath) > 0 then
+    raise EModuleNotFound.CreateNotFound(AModulePath, '');
 
   AliasApplied := ApplyAliases(AModulePath, AImportingFilePath);
+  if Pos(#0, AliasApplied) > 0 then
+    raise EModuleNotFound.CreateNotFound(AModulePath, '');
   if AliasApplied <> AModulePath then
   begin
     if IsExternalAliasTarget(AliasApplied) then

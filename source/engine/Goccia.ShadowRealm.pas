@@ -264,7 +264,7 @@ procedure InitShadowRealm;
 begin
   AddRoot(@ShadowRealmProto);
   RealmVals([@ShadowRealmProto]);
-  if not RealmInit then RealmKey := NewKeyAtom('%shadowRealm', kfInternal);   { one per agent }
+  if not RealmInit then RealmKey := NewKeyAtom('%shadowRealm', kfInternal or kfBuiltinSlot);   { one per agent }
   ShadowRealmProto := MkPtr(NewPlainObject(ObjectProto, 4));
   PushRoot(NewNativeFunction(SR_Ctor, 'ShadowRealm', 0));
   DefineOwn(RootAt(TempTop - 1), AtomPrototype, ShadowRealmProto, 0);

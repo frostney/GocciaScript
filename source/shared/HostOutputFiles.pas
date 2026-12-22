@@ -400,6 +400,14 @@ var
   Entry: TConfinedOutput;
   Route, Canonical: string;
 begin
+  { A host call reads a name only up to an embedded NUL, so such a path
+    would write the file named before it. }
+  if HostPathHasNul(APath) then
+  begin
+    if IsConfinedHostOutput(APath) then
+      Refuse(APath, HOST_PATH_MALFORMED_REASON);
+    raise HostPathNulCreateError(APath);
+  end;
   if not FindConfinedOutput(APath, Entry, Route, Canonical) then
     Exit(TFileStream.Create(APath, fmCreate));
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
@@ -414,6 +422,12 @@ var
   Entry: TConfinedOutput;
   Route, Canonical, Parent: string;
 begin
+  if HostPathHasNul(APath) then
+  begin
+    if IsConfinedHostOutput(APath) then
+      Refuse(APath, HOST_PATH_MALFORMED_REASON);
+    raise HostPathNulCreateError(APath);
+  end;
   if FindConfinedOutput(APath, Entry, Route, Canonical) then
   begin
     {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}

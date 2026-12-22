@@ -82,6 +82,46 @@ describe("ast.parse type-level declarations under ASI", () => {
     expect(declaration.kind).toBe("VariableDeclaration");
   });
 
+  test("a default-exported interface with its name on the line of interface keeps its kind", () => {
+    const declaration = "export default interface I {}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  test("a default-exported interface with its name on the line after interface keeps its kind", () => {
+    const declaration = "export default interface\nJ {}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  test("a default-exported interface with a line break after every token keeps its kind", () => {
+    const declaration = "export default\ninterface\nK\n{}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  test("a default-exported interface with a comment that holds a line break before its name keeps its kind", () => {
+    const declaration = "export default interface /* a comment that\nholds a line break */ L {}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
   test("the semicolon-less type-only module forms report their specifiers and module path", () => {
     const lines = [
       'import type { A, B } from "./a.ts"',
@@ -171,5 +211,35 @@ describe("ast.parse type-level declarations under ASI", () => {
   test("an interface with no body after its extends list is a SyntaxError", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
     expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
+  });
+
+  test("an ambient module named by a string with no body ends at its line break", () => {
+    const lines = ['declare module "virtual:styles"', "const value = 1", 'declare module "virtual:assets"', "{ const url: string }"];
+    const source = lines.join("\n") + "\n";
+    const nodes = parse(source).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["AmbientDeclaration", true, lines[0]],
+      ["VariableDeclaration", undefined, lines[1]],
+      ["AmbientDeclaration", true, lines.slice(2, 4).join("\n")],
+    ]);
+  });
+
+  // An ambient class, enum or namespace with no body used to be a declaration
+  // over the lines after it, up to the next block, which was taken for the
+  // body. A line break does not end one.
+  test("an ambient class with no body after its extends clause is a SyntaxError", () => {
+    expect(withoutBody("declare class Shape extends Base")).toThrow(SyntaxError);
+    expect(withoutBody("declare class Shape extends Base")).toThrow('Expected "{" before class body (2:1)');
+  });
+
+  test("an ambient enum with no body is a SyntaxError", () => {
+    expect(withoutBody("declare enum Color")).toThrow(SyntaxError);
+    expect(withoutBody("declare enum Color")).toThrow('Expected "{" after enum name (2:1)');
+  });
+
+  test("an ambient namespace with no body is a SyntaxError", () => {
+    expect(withoutBody("declare namespace Shapes")).toThrow(SyntaxError);
+    expect(withoutBody("declare namespace Shapes")).toThrow('Expected "{" after namespace name (2:1)');
   });
 });

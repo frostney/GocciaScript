@@ -278,4 +278,45 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     expect(nf.resolvedOptions().locale).toBe("zh-TW");
     expect(nf.format(987654321)).toBe("9.9\u5104");
   });
+
+  // ECMA-402 16.5.2 FormatNumericToString: a whole rounded number drops its fraction digits
+  test.runIf(hasFullICU)("trailingZeroDisplay stripIfInteger drops the fraction digits of a whole rounded number", () => {
+    const strip = { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" };
+    expect(new Intl.NumberFormat("en", strip).format(1)).toBe("1");
+    expect(new Intl.NumberFormat("en", strip).format(1.5)).toBe("1.50");
+    expect(new Intl.NumberFormat("en", strip).format(-0)).toBe("-0");
+    expect(new Intl.NumberFormat("en", strip).format(1234567)).toBe("1,234,567");
+    expect(new Intl.NumberFormat("en", strip).format(12345678901234567890n)).toBe("12,345,678,901,234,567,890");
+    expect(new Intl.NumberFormat("en", strip).format("1.000000000000000000001")).toBe("1");
+    expect(new Intl.NumberFormat("en", { minimumFractionDigits: 2, trailingZeroDisplay: "auto" }).format(1)).toBe("1.00");
+
+    // the test is on the rounded number, not the input
+    const twoDigits = { minimumFractionDigits: 2, maximumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" };
+    expect(new Intl.NumberFormat("en", twoDigits).format(1.001)).toBe("1");
+    expect(new Intl.NumberFormat("en", twoDigits).format(0.999)).toBe("1");
+  });
+
+  test.runIf(hasFullICU)("trailingZeroDisplay stripIfInteger applies to every rounding type and style", () => {
+    const format = (options, value) =>
+      new Intl.NumberFormat("en", { ...options, trailingZeroDisplay: "stripIfInteger" }).format(value);
+    expect(format({ minimumSignificantDigits: 4 }, 5)).toBe("5");
+    expect(format({ minimumSignificantDigits: 4 }, 5.5)).toBe("5.500");
+    expect(format({ minimumFractionDigits: 2, maximumFractionDigits: 2, roundingIncrement: 50 }, 1.24)).toBe("1");
+    expect(format({ minimumFractionDigits: 2, maximumFractionDigits: 2, roundingIncrement: 50 }, 1.74)).toBe("1.50");
+    expect(format({
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+      minimumSignificantDigits: 4, maximumSignificantDigits: 4, roundingPriority: "morePrecision",
+    }, 3)).toBe("3");
+    expect(format({
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+      minimumSignificantDigits: 2, maximumSignificantDigits: 2, roundingPriority: "lessPrecision",
+    }, 1)).toBe("1");
+    expect(format({ style: "currency", currency: "USD" }, 42)).toBe("$42");
+    expect(format({ style: "currency", currency: "USD" }, 42.5)).toBe("$42.50");
+    expect(format({ style: "percent", minimumFractionDigits: 1 }, 0.25)).toBe("25%");
+    expect(format({ notation: "compact", minimumFractionDigits: 2 }, 1000)).toBe("1K");
+    expect(format({ notation: "compact", minimumFractionDigits: 2 }, 1500)).toBe("1.50K");
+    expect(format({ notation: "scientific", minimumFractionDigits: 2 }, 1000)).toBe("1E3");
+    expect(format({ maximumFractionDigits: 0 }, 1.5)).toBe("2");
+  });
 });

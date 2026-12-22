@@ -71,4 +71,15 @@ describe.runIf(isIntl)("Intl.PluralRules.prototype.select", () => {
     expect(pr.select("1e400")).toBe("other");
     expect(pr.select("0x1")).toBe("one");
   });
+
+  // ECMA-402 17.5.2 ResolvePlural selects on the string FormatNumericToString gives
+  test("select sees no fraction digits on a whole number with trailingZeroDisplay stripIfInteger", () => {
+    const strip = new Intl.PluralRules("en", { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" });
+    expect(strip.select(1)).toBe("one");
+    expect(strip.select(1.5)).toBe("other");
+    expect(new Intl.PluralRules("en", { minimumFractionDigits: 2 }).select(1)).toBe("other");
+    expect(new Intl.PluralRules("en", {
+      minimumFractionDigits: 2, maximumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger",
+    }).select(1.001)).toBe("one");
+  });
 });

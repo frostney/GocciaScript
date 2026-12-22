@@ -641,11 +641,12 @@ end;
   not an exotic or platform object it cannot serialize. An arguments object is none in either of its kinds: it has
   a [[ParameterMap]] slot whether or not it maps parameters, and after a write has turned it into okArgumentsOrd
   too (ECMA-262 CreateUnmappedArgumentsObject and CreateMappedArgumentsObject). An instance of a prelude's
-  class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
-  only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
-  ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
-  [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other ordinary object's
-  own properties) }
+  class or a native okPlain built-in/host object (ShadowRealm, FFI objects, module sources) is an ordinary object
+  here, its internal slots private elements or internal keys marked kfBuiltinSlot: it is told apart by those slots,
+  which only the engine or the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can
+  change and any ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot
+  other than [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other
+  ordinary object's own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
@@ -2967,7 +2968,7 @@ end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
 begin
-  if not IsAbsoluteFilePath(Path) or not FileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));
@@ -3026,6 +3027,15 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
+    its directories by the text before the NUL, so it would match another module's (ADR 0296) }
+  if Pos(#0, Spec) > 0 then
+  begin
+    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
+    if IsAbsoluteFilePath(Spec) then
+      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    Exit(-1);
+  end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
     module of that name }
   case LookupHostModuleKey(Spec, Resolved) of

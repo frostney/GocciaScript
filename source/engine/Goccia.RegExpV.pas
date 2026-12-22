@@ -15,7 +15,7 @@ uses
 procedure InitRegExp;
 { the spec layer in prelude/regexp.js: after every other built-in }
 procedure InitRegExpPrelude;
-function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function CreateRegExp(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 { the thread's compiled patterns and legacy match state, freed when its engine ends (EngineDone): a host that runs
   each file on a thread of its own would otherwise leave them behind with every thread }
 procedure RegExpDone;
@@ -183,12 +183,21 @@ end;
 
 { 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message }
 function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
-var C: PCompiled;
+var C: PCompiled; Canon, Shown: UnicodeString;
 begin
   Result := '';
+  { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
+    and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
+  Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
+  if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Flags, C, Result, @CheckCompileLimitsNow) then
+  if not TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow) then
   begin
+    { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
+      the order dgimsuvy: opRegExp keeps only which flags are set) }
+    Shown := 'Invalid regular expression: /' + Pattern + '/';
+    if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
+      Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
     { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
       the literal: it throws when the literal is evaluated }
     if Pos('quantifier bound too large', Result) > 0 then Result := '';
@@ -208,10 +217,10 @@ begin
   Result := True;
 end;
 
-function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function CreateRegExp(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 var C: PCompiled;
 begin
-  if not GetCompiled(StrToUnicode(Pattern), StrToUnicode(Flags), C) then Exit(False);
+  if not GetCompiled(StrToUnicode(Pattern), DecodeRegExpFlags(FlagsMask), C) then Exit(False);
   Result := NewRegExpObject(C, Res);
 end;
 

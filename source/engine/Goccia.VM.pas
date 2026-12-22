@@ -212,7 +212,7 @@ threadvar
   ExtraRootCount: Integer;
   ThrowTrace: Boolean;
   GenYielded: Boolean;
-  RegExpCreateHook: function(Pattern, Flags: PStr; var Res: TValue): Boolean;
+  RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
   { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid) }
   RegExpValidateHook: function(const Pattern, Flags: UnicodeString): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
@@ -908,11 +908,11 @@ begin
   Result := H(Pattern, Flags);
 end;
 
-function CallRegExpCreateHook(Pattern, Flags: PStr; var Res: TValue): Boolean;
-var H: function(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
+var H: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 begin
   H := RegExpCreateHook;
-  Result := H(Pattern, Flags, Res);
+  Result := H(Pattern, FlagsMask, Res);
 end;
 
 function CallAsyncStartHook(G: TValue): TValue;
@@ -11751,8 +11751,15 @@ LReload:
       opDefPrivField, opAddPriv:
         begin
           Fr^.PC := PC;
-          if Tpl^.Loaded and not (OpdPrivKey(R[I shr 40])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          Key := PStr(PtrOf(R[I shr 40]));
+          CI := I shr 40;
+          if TOp(I and $FF) = opAddPriv then
+          begin
+            Bool := (CI and ADDPRIV_ACCESSOR) <> 0;
+            CI := CI and OPERAND_REG_MASK;
+          end
+          else Bool := False;
+          if Tpl^.Loaded and not (OpdPrivKey(R[CI])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          Key := PStr(PtrOf(R[CI]));
           if not IsObject(R[A]) then begin ThrowTypeError('Cannot add a private element to a primitive'); goto LThrow; end;
           if ShapeLookup(ObjOf(R[A])^.Shape, Key) >= 0 then
           begin
@@ -11770,10 +11777,9 @@ LReload:
           end;
           B := (I shr 24) and $FFFF;
           if TOp(I and $FF) = opDefPrivField then AddProperty(ObjOf(R[A]), Key, R[B], pfWritable)
-          else if (B and $8000) = 0 then AddProperty(ObjOf(R[A]), Key, R[B], 0)
+          else if not Bool then AddProperty(ObjOf(R[A]), Key, R[B], 0)
           else
           begin
-            B := B and $7FFF;
             VB := MkPtr(NewAccessor(R[B], R[B + 1]));
             AddProperty(ObjOf(R[A]), Key, VB, pfAccessor);
           end;
@@ -13026,10 +13032,10 @@ LReload:
         end;
       opDefGetter, opDefSetter:
         begin
-          Key := PStr(PtrOf(K[I shr 40]));
+          CI := I shr 40;
+          Bool := (CI and DEF_ACCESSOR_ENUM) <> 0;
+          Key := PStr(PtrOf(K[CI and DEF_ACCESSOR_KEY_MASK]));
           B := (I shr 24) and $FFFF;
-          Bool := (B and $8000) <> 0;
-          B := B and $7FFF;
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and OpdClosure(R[B])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := R[B];
           ObjOf(V)^.Aux1 := R[A];
@@ -13695,7 +13701,7 @@ LReload:
         begin
           Fr^.PC := PC;
           if not Assigned(RegExpCreateHook) then begin ThrowError('SyntaxError', 'RegExp is not available'); goto LThrow; end;
-          if not CallRegExpCreateHook(PStr(PtrOf(K[(I shr 24) and $FFFF])), PStr(PtrOf(K[I shr 40])), V) then goto LThrow;
+          if not CallRegExpCreateHook(PStr(PtrOf(K[I shr 40])), (I shr 24) and $FFFF, V) then goto LThrow;
           R[A] := V;
         end;
       opYield, opAwait:
@@ -13776,8 +13782,11 @@ LReload:
       opDefGetterC, opDefSetterC:
         begin
           Fr^.PC := PC;
-          if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[((I shr 24) and $FFFF) and $7FFF])) then
+          CI := I shr 40;
+          Bool := (CI and DEF_ACCESSORC_ENUM) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
+          if not ToPropKey(R[CI and OPERAND_REG_MASK], Key) then goto LThrow;
+          B := (I shr 24) and $FFFF;
+          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[B])) then
             begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           CI := ShapeLookup(ObjOf(R[A])^.Shape, Key);
           if (CI >= 0) and ((ObjOf(R[A])^.Shape^.PFlags[CI] and pfConfigurable) = 0) then
@@ -13785,9 +13794,6 @@ LReload:
             ThrowTypeError('Cannot redefine a non-configurable property with a computed accessor name');
             goto LThrow;
           end;
-          B := (I shr 24) and $FFFF;
-          Bool := (B and $8000) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
-          B := B and $7FFF;
           ObjOf(R[B])^.Aux1 := R[A];
           WriteBarrier(@ObjOf(R[B])^.Hdr, R[A]);
           O := ObjOf(R[A]);

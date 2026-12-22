@@ -35,6 +35,7 @@ type
     procedure TestSymlinkLeafIsRefused;
     procedure TestReplacedRootIsRefused;
     procedure TestHardLinkedLeafIsRefused;
+    procedure TestEmbeddedNulOutputIsRefused;
     procedure TestMalformedPathRegistrationIsRefused;
   public
     procedure SetupTests; override;
@@ -56,6 +57,8 @@ begin
     TestNestedParentsRequireOptIn);
   Test('An output under a missing directory says the directory is missing',
     TestMissingDirectoryIsNamed);
+  Test('An output path with an embedded NUL is refused without creating the prefix',
+    TestEmbeddedNulOutputIsRefused);
   Test('Registering a confined path with a lone surrogate is refused',
     TestMalformedPathRegistrationIsRefused);
   { Symbolic and hard links need an API this build only has on UNIX. }
@@ -359,6 +362,49 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure THostOutputFilesTests.TestEmbeddedNulOutputIsRefused;
+var
+  Directory, ConfinedPath, UnconfinedPath: string;
+  Raised: Boolean;
+begin
+  { A file named beneath a confined directory output is refused, not opened
+    under the name before the NUL. }
+  Directory := FProject + PathDelim + 'out';
+  RegisterConfinedHostOutput(Directory, CanonicalHostPath(Directory),
+    CanonicalHostPath(FProject));
+  ConfinedPath := Directory + PathDelim + 'report.json';
+  Raised := False;
+  try
+    WriteText(ConfinedPath + #0 + 'zzz', 'WRITTEN');
+  except
+    on E: EHostOutputRefused do
+    begin
+      Raised := True;
+      Expect<string>(E.Message).ToBe('Refusing to write ' + ConfinedPath +
+        #0 + 'zzz: ' + HOST_PATH_MALFORMED_REASON + '; a config may only ' +
+        'write inside its own directory');
+    end;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(HostFileExists(ConfinedPath)).ToBe(False);
+
+  { An output nobody registered is refused before the file is created. }
+  UnconfinedPath := FTempDir + PathDelim + 'unconfined.log';
+  Raised := False;
+  try
+    WriteText(UnconfinedPath + #0 + 'zzz', 'ignored');
+  except
+    on E: EFCreateError do
+    begin
+      Raised := True;
+      Expect<string>(E.Message).ToBe('Unable to create file "' +
+        UnconfinedPath + #0 + 'zzz": ' + HOST_PATH_MALFORMED_REASON);
+    end;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(HostFileExists(UnconfinedPath)).ToBe(False);
+end;
 
 procedure THostOutputFilesTests.TestMalformedPathRegistrationIsRefused;
 const
