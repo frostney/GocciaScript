@@ -160,10 +160,12 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expect(Object.keys(emptyTwice)).toEqual(["", ...OWN_16, "\ud800", "\ufffd"]);
   });
 
+  // A guard: main also read "" through those paths; this pins its value now that the key is listed once.
   test("the empty key that two export * paths reach in a module of 16 names or more reads the data module's value", () => {
     expect(emptyTwice[""]).toBe(1);
   });
 
+  // A guard: main already exported the module's own namespace; the next test checks its keys.
   test("export * as from a JSON module exports that module's namespace", () => {
     expect(namespaceExporter.data).toBe(json);
   });
@@ -172,6 +174,7 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expect(Object.keys(namespaceExporter.data)).toEqual(JSON_ORDER);
   });
 
+  // A guard: main already gave the module's own namespace; the next test checks its keys.
   test("import() gives the module's namespace", async () => {
     const dynamic = await import("./helpers/lone-surrogate-keys.json");
     expect(dynamic).toBe(json);
