@@ -12960,6 +12960,29 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 4,
       column: 7,
     },
+    // An async arrow in a static block has an await of its own (#3195), which reaches neither the block of a class
+    // inside that arrow, nor a plain arrow beside it, nor the arrow's own parameters.
+    {
+      desc: "await in the static block of a class inside an async arrow in a static block",
+      source: "class C {\n  static {\n    async () => { class D { static { await 1; } } };\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 38,
+    },
+    {
+      desc: "await in a plain arrow in a static block inside an async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      () => { await 1; };\n    }\n  }\n};\n",
+      messageIncludes: "Unexpected numeric literal after expression",
+      line: 4,
+      column: 21,
+    },
+    {
+      desc: "await in the parameters of an async arrow in a static block",
+      source: "class C {\n  static {\n    async (x = await 1) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 11,
+    },
     {
       desc: "bare super expression",
       source: "class C extends Object {\n  m() {\n    const x = super;\n  }\n}\n",
