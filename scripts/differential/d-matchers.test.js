@@ -1144,6 +1144,8 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect(new Set([new Uint8Array([1, 2])])).toMatchObject(new Set([new Uint8Array([1])]));
     expect(new Set([new Uint8Array([1, 2])])).not.toMatchObject(new Set([new Uint8Array([2])]));
     expect(new Map([["k", new Uint8Array([1, 2])]])).toMatchObject(new Map([["k", new Uint8Array([1])]]));
+    expect(new Map([[new Uint8Array([1, 2]), 1]])).toMatchObject(new Map([[new Uint8Array([1]), 1]]));
+    expect(new Map([[new Uint8Array([1, 2]), 1]])).not.toMatchObject(new Map([[new Uint8Array([2]), 1]]));
     expect(str("a", { x: new String("bc") })).toMatchObject(str("a", { x: new String("b") }));
     expect(str("a", { x: new Uint8Array([1, 2]) })).toMatchObject(str("a", { x: new Uint8Array([1]) }));
     // below a key, and outside any container, they still compare as iterables
@@ -1216,5 +1218,67 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect(deep(true)).toMatchObject(deep(false));
     expect({ k: deep(true) }).not.toMatchObject({ k: deep(false) });
     expect({ k: [deep(true)] }).not.toMatchObject({ k: [deep(false)] });
+  });
+
+  test("a shape walk that begins at a member keeps no shape object from outside it", () => {
+    // the member points at itself through a Set; the shape unrolls that Set twice and ends in an empty shape
+    const member = () => {
+      const m = {};
+      m.k = new Set([m]);
+      return m;
+    };
+    const shape = () => ({ k: new Set([{ k: new Set([{}]) }]) });
+    expect(new Set([member()])).not.toMatchObject(new Set([shape()]));
+    expect(new Map([["x", member()]])).not.toMatchObject(new Map([["x", shape()]]));
+    expect([member()]).toMatchObject([shape()]);
+    expect({ r: member() }).toMatchObject({ r: shape() });
+    // a cycle that closes inside a member's walk is compared in full, and its Set and Map members still as shapes
+    const withSet = (extra) => cyclic({ s: new Set([extra ? { a: 1, b: 2 } : { a: 1 }]) });
+    const withMap = (extra) => cyclic({ m: new Map([["k", extra ? { a: 1, b: 2 } : { a: 1 }]]) });
+    const deepSet = (extra) => cyclic({ s: new Set([{ a: 1, o: extra ? { z: 1, y: 2 } : { z: 1 } }]) });
+    expect(new Set([withSet(true)])).toMatchObject(new Set([withSet(false)]));
+    expect(new Set([withMap(true)])).toMatchObject(new Set([withMap(false)]));
+    expect(new Set([deepSet(true)])).toMatchObject(new Set([deepSet(false)]));
+    expect(new Set([withSet(false)])).toMatchObject(new Set([withSet(false)]));
+    expect({ r: withSet(true) }).not.toMatchObject({ r: withSet(false) });
+    expect(withSet(true)).not.toMatchObject(withSet(false));
+    expect([withSet(true)]).not.toMatchObject([withSet(false)]);
+  });
+
+  test("every expected member is tried, so a getter on a later one runs", () => {
+    const boom = {
+      get a() {
+        throw new Error("boom");
+      },
+    };
+    expect(() => expect(new Set([{ a: 1 }, { a: 1, z: 1 }])).toMatchObject(new Set([{ a: 1 }, boom]))).toThrow("boom");
+  });
+
+  test("a String object or array met again is paired on the received side", () => {
+    const self = () => cyclic(new String("a"));
+    const ring = () => {
+      const a = new String("a");
+      const b = new String("a");
+      const c = new String("a");
+      a.self = b;
+      b.self = c;
+      c.self = a;
+      return a;
+    };
+    expect(self()).not.toMatchObject(ring());
+    expect(ring()).toMatchObject(self());
+    expect(new Set([self()])).not.toMatchObject(new Set([ring()]));
+    // Vitest overflows the stack building the diff of the positive form, so only the negated one is asserted
+    const one = () => {
+      const a = [];
+      a.push(a);
+      return a;
+    };
+    const two = () => {
+      const b1 = [];
+      b1.push([b1]);
+      return b1;
+    };
+    expect(new Set([two()])).not.toMatchObject(new Set([one()]));
   });
 });

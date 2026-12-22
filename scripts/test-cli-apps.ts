@@ -7861,7 +7861,7 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       throw new Error(`Inline snapshot comparison failed: ${proc.stdout}${proc.stderr}`);
 
     const containerInline = join(tmp, "inline-containers.test.js");
-    writeFileSync(containerInline, [
+    const containerSource = [
       'test("Set and Map subset property shapes", () => {',
       '  expect({ s: new Set([{ a: 1, b: 2 }]) }).toMatchInlineSnapshot({ s: new Set([{ a: 1 }]) }, `',
       '    {',
@@ -7875,9 +7875,10 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '  `);',
       '});',
       '',
-    ].join("\n"));
-    proc = run([containerInline]);
-    if (proc.exitCode !== 0)
+    ].join("\n");
+    writeFileSync(containerInline, containerSource);
+    proc = run([containerInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(containerInline, "utf-8") !== containerSource)
       throw new Error(`Container property shape inline snapshot failed: ${proc.stdout}${proc.stderr}`);
 
     const unicodeInline = join(tmp, "inline-unicode.test.js");
