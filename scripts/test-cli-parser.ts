@@ -12499,6 +12499,64 @@ console.log("Enum members without an initializer...");
     "number before it, or is 0 when it comes first";
   if (!out.includes(`Suggestion: ${hint}`))
     throw new Error(`an enum member without an initializer after a string should suggest "${hint}", got: ${out}`);
+  // A repeated name is the duplicate-member error, whatever the member before it is.
+  assertSyntaxError('console.log("start");\nenum E { A = "a", A }\n',
+    "a repeated enum member without an initializer after a string", [],
+    { messageIncludes: "Duplicate enum member 'A'", line: 2, column: 19 });
+  // The TypeError when the declaration runs is reported at the member without an initializer, not at the
+  // initializer before it.
+  const late = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('const s = "a";\nenum E { A = s, B }\n'), stdout: "pipe", stderr: "pipe" });
+  const lateOut = normalizeLineEndings(late.stdout.toString() + late.stderr.toString());
+  if (!lateOut.includes(message("B", "A")) || !/:2:17\b/.test(lateOut))
+    throw new Error(`an enum member without an initializer after a string variable should throw at 2:17, got: ${lateOut}`);
+}
+
+// -- A "/" after an unparenthesized new expression divides -----------------------
+
+console.log('A "/" after an unparenthesized new expression divides...');
+{
+  // Accepted divisions live in tests/language/expressions/new/. The first two
+  // sources here are ones the division goal makes a SyntaxError: reading the
+  // "/" as an operator leaves the rest of the line to be parsed as an
+  // expression, and there is no expression there. The third guards a
+  // diagnostic the same change touched.
+  const header = "class Ten { valueOf() { return 10; } }\n";
+
+  // `new Ten` + line break + `/1/.test("1")` is `new Ten / 1 / .test("1")`:
+  // no automatic semicolon is inserted, because "/" continues the expression,
+  // and "." has no operand before it. V8 refuses it at the same place.
+  refused(
+    "a regular expression literal on the line after a bare new",
+    `${header}new Ten\n/1/.test("1")\n`,
+    [],
+    { message: "Expected expression", line: 3, column: 4 },
+  );
+
+  // The same line break before "/=", which is one token: the declaration's
+  // initializer becomes `new Ten /= 2 / console.log(quotient)`, whose target
+  // is a new expression. V8 points at `new Ten` here too.
+  refused(
+    "a divide-assign on the line after a bare new",
+    `${header}let quotient = new Ten\n/=2/\nconsole.log(quotient);\n`,
+    [],
+    { message: "Invalid assignment target", line: 2, column: 16 },
+  );
+
+  // "?." lexes the same under either goal, so this case is refused on an engine
+  // without the change too. It is a guard, not a goal test: the look for "?."
+  // past the callee moved to the division goal with the rest, and this pins
+  // that its message and position came through that move unchanged.
+  refused(
+    "optional chaining in an unparenthesized new expression",
+    `${header}const box = { Ten };\nnew box?.Ten;\n`,
+    [],
+    {
+      message: "Optional chaining is not allowed in an unparenthesized new expression",
+      line: 3,
+      column: 8,
+    },
+  );
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------

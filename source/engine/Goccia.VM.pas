@@ -4471,6 +4471,18 @@ begin
   DefineOwn(O, AtomOf(Name), F, pfHidden);
 end;
 
+{ ES2026 §10.2.5 MakeConstructor(F [, writablePrototype [, prototype]]), §15.4.5, §15.5.3-15.5.4, §15.6.3-15.6.4,
+  §20.2.1.1.1 CreateDynamicFunction: whether an okFunction object owns a 'prototype' property (ordinary functions,
+  generator functions/methods, and async generator functions/methods; not arrows, non-generator methods, or plain
+  async functions) }
+function FunctionHasPrototype(O: PObj): Boolean; inline;
+var T: PFuncTemplate;
+begin
+  if (O^.OFlags and 4) <> 0 then Exit(False);
+  T := PFuncTemplate(O^.Native);
+  Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
+end;
+
 { a function's 'prototype' object, created on first use }
 { FunctionPrototypeOf's first use of a function's prototype property: made in the function's realm (MakeConstructor
   ran when it was created) }
@@ -4478,6 +4490,7 @@ function MakeFunctionPrototype(F: TValue): TValue; noinline;
 var O, P: PObj; T: PFuncTemplate;
 begin
   O := ObjOf(F);
+  if not FunctionHasPrototype(O) then Exit(VUndefined);
   T := PFuncTemplate(O^.Native);
   if T^.IsGenerator then
   begin
@@ -4493,7 +4506,6 @@ begin
     PopRoots(2);
     Exit;
   end;
-  if T^.IsArrow or T^.IsMethod or T^.IsAsync then Exit(VUndefined);
   PushRoot(F);
   P := NewPlainObject(MapIntrinsic(ObjectProto, CurRealm, FnRealm(O)), 4);
   PushRoot(MkPtr(P));
@@ -4739,9 +4751,7 @@ begin
     end;
   end;
   { a function's 'prototype' not created yet is non-configurable too }
-  if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) and
-     (PFuncTemplate(O^.Native)^.IsGenerator or
-      not (PFuncTemplate(O^.Native)^.IsArrow or PFuncTemplate(O^.Native)^.IsMethod or PFuncTemplate(O^.Native)^.IsAsync)) then
+  if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
     Exit(False);
   DeleteProperty(O, Key);
   Result := True;
@@ -4763,6 +4773,7 @@ begin
   else Result := VNull;
 end;
 
+{ Keep in sync with HasVirtualProp below whenever a new computed own property is added. }
 function VirtualProp(O: PObj; Key: PStr; var Res: TValue): Boolean;
 var T: PFuncTemplate; Idx: Int64;
 begin
@@ -4783,6 +4794,22 @@ begin
           Exit(True);
         end;
       end;
+  end;
+end;
+
+{ whether O has a computed own property for Key without allocating or materializing it (VirtualProp plus a
+  function's lazily created 'prototype') }
+function HasVirtualProp(O: PObj; Key: PStr): Boolean; inline;
+var Idx: Int64;
+begin
+  Result := False;
+  case O^.OKind of
+    okArray, okArguments:
+      Result := Key = AtomLength;
+    okStringObj:
+      Result := (Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len));
+    okFunction:
+      Result := (Key = AtomPrototype) and FunctionHasPrototype(O);
   end;
 end;
 
@@ -5192,9 +5219,7 @@ begin
     Exit(True);
   end;
   { a function's own 'prototype' not created yet (FunctionPrototypeOf): writable, so the value just becomes it }
-  if (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) and
-     (PFuncTemplate(O^.Native)^.IsGenerator or
-      not (PFuncTemplate(O^.Native)^.IsArrow or PFuncTemplate(O^.Native)^.IsMethod or PFuncTemplate(O^.Native)^.IsAsync)) then
+  if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
     AddProperty(O, AtomPrototype, V, pfWritable);
     Exit(True);
@@ -5245,6 +5270,19 @@ begin
       W := ObjOf(P);
       { a proxy on the chain: its [[Set]] with this object as the receiver }
       if W^.OKind = okProxy then Exit(ProxySetHook(P, Key, V, Obj, Ok));
+      { 10.4.6.9 a module namespace on the chain: its [[Set]] returns false for every key }
+      if W^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+      { an own property the object model computes instead of storing (HasVirtualProp) decides like any data property
+        (10.1.9.2 step 2): a String object's length and characters (10.4.3) and a read-only array length (10.4.2) are
+        non-writable and refuse; an array's or arguments object's writable length and a function's 'prototype' not
+        created yet end the walk, whatever lies farther up. A property the shape stores keeps its own attributes
+        there and decides below: a function's 'prototype' once created may have been made read-only }
+      if HasVirtualProp(W, Key) and (ShapeLookup(W^.Shape, Key) < 0) then
+      begin
+        if (W^.OKind = okStringObj) or ((W^.OKind = okArray) and ((W^.OFlags and 128) <> 0)) then
+        begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+        Break;
+      end;
       { 10.4.5.5 a typed array on the chain answers a canonical numeric key: an invalid index sets nothing (true), a
         valid one is a writable data property, so the receiver gets its own }
       if W^.OKind = okTypedArray then
@@ -5260,6 +5298,9 @@ begin
           if TAOutOfBounds(W) or (Idx >= TALength(W)) then Exit(True);
           Break;
         end;
+      { an own element on the chain is a default data property: writable, so the walk ends here too }
+      if (W^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < W^.Elements^.Len) and
+         (W^.Elements^.Data[Idx] <> VHole) then Break;
       S := ShapeLookup(W^.Shape, Key);
       if S >= 0 then
       begin
@@ -6581,6 +6622,7 @@ begin
   PopRoots(1);
 end;
 
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
 function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
@@ -6597,7 +6639,7 @@ begin
     if (O^.OKind = okTypedArray) and CanonicalNumericNonIndex(Key) then Exit;
     if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     begin Found := True; Exit; end;
-    if (ShapeLookup(O^.Shape, Key) >= 0) or VirtualProp(O, Key, V) then begin Found := True; Exit; end;
+    if (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key) then begin Found := True; Exit; end;
     if not IsObject(O^.Shape^.Proto) then Exit;
     O := ObjOf(O^.Shape^.Proto);
   end;
@@ -7542,31 +7584,11 @@ begin
   Result := (IC^.PolyCount > 1) and ICGetOther(IC, O, Res);
 end;
 
-{ HasProperty on O's prototypes for a global name: a proxy on the chain answers through its has trap }
+{ ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
+  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen }
 function InheritedHasV(O: PObj; Key: PStr; var Found: Boolean): Boolean;
-var Pv: TValue;
 begin
-  Found := False;
-  Result := True;
-  Pv := O^.Shape^.Proto;
-  while IsObject(Pv) do
-  begin
-    if ObjOf(Pv)^.OKind = okProxy then Exit(HasPropertyV(Pv, Key, Found));
-    if ShapeLookup(ObjOf(Pv)^.Shape, Key) >= 0 then begin Found := True; Exit; end;
-    Pv := ObjOf(Pv)^.Shape^.Proto;
-  end;
-end;
-
-function InheritedHas(O: PObj; Key: PStr): Boolean;
-var Pv: TValue;
-begin
-  Pv := O^.Shape^.Proto;
-  while IsObject(Pv) do
-  begin
-    if ShapeLookup(ObjOf(Pv)^.Shape, Key) >= 0 then Exit(True);
-    Pv := ObjOf(Pv)^.Shape^.Proto;
-  end;
-  Result := False;
+  Result := HasPropertyV(O^.Shape^.Proto, Key, Found);
 end;
 
 const
@@ -7586,7 +7608,7 @@ begin
     else Flags := 0;
     Exit(True);
   end;
-  if (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) then
+  if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
     V := FunctionPrototypeOf(MkPtr(O));
     Flags := pfWritable;
@@ -8245,13 +8267,13 @@ end;
 
 { an own property of an ordinary object (a proxy's are not checked: it shadows nothing here) }
 function ForInOwnHas(O: PObj; Key: PStr): Boolean;
-var Idx: Int64; V: TValue;
+var Idx: Int64;
 begin
   if O^.OKind = okProxy then Exit(False);
   if (O^.OKind = okTypedArray) and IndexFromString(Key, Idx) then Exit(Idx < TALength(O));
   if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     Exit(True);
-  Result := (ShapeLookup(O^.Shape, Key) >= 0) or VirtualProp(O, Key, V);
+  Result := (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key);
 end;
 
 { 14.7.5.9 EnumerateObjectProperties: the enumerable string keys of V and its prototypes, each once, a prototype's

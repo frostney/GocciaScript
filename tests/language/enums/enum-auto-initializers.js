@@ -79,6 +79,19 @@ test("members named by strings and reserved words count like any other", () => {
   expect([...E]).toEqual([["first one", 0], ["class", 1], ["2", 2], ["default", 3]]);
 });
 
+test("counting at run time goes on from a member whose name binds nothing", () => {
+  const five = () => 5;
+  const s = "x";
+  enum E { "a b" = five(), C }
+  enum F { class = five(), C }
+
+  expect(E.C).toBe(6);
+  expect(F.C).toBe(6);
+  expect(() => {
+    enum G { "a b" = s, C }
+  }).toThrow(new TypeError("Enum member 'C' has no initializer, and the member before it, 'a b', is not a number"));
+});
+
 test("a later initializer can refer to a member that was counted", () => {
   enum E { A, B, C = A + B + 10 }
 

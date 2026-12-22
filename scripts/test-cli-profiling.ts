@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { BENCHRUNNER, RUNNER } from "./test-cli/binaries";
+import { BENCHRUNNER, BUNDLER, RUNNER } from "./test-cli/binaries";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
@@ -587,6 +587,160 @@ export function verifyArrowProbeBound(): void {
   }
 }
 
+/** A restricted-profile module entry is lexed and parsed once, as a script
+ * entry is (#3010). Every CLI way an entry becomes a module
+ * (--source-type=module, .mjs, a non-BOM .js file settled by detection, and
+ * stdin), whether named by a relative or absolute path, produces one file
+ * record in `--profile=compile` with the single-parse token count and both
+ * parse and compile times, and one record per function. Syntax errors,
+ * compiler early errors (including JSX source-map translation), imports,
+ * circular imports back to the entry, runtime stack frames, limits, and
+ * `GocciaBundler` keep their expected behaviour. */
+export function verifyModuleEntryParsedOnce(): void {
+  const tmp = mkdtemp("goccia-module-entry-once-");
+  try {
+    writeFileSync(join(tmp, "tiny.js"), "const a = 1;\nconsole.log(a);\n");
+    writeFileSync(join(tmp, "tiny.mjs"), "export const a = 1;\nconsole.log(a);\n");
+    writeFileSync(join(tmp, "detect.js"), "export const a = 1;\nconsole.log(a);\n");
+    writeFileSync(join(tmp, "dep.mjs"), 'import { tag } from "./entry-rel.mjs";\nexport const depVal = () => tag + 1;\n');
+    writeFileSync(join(tmp, "entry-rel.mjs"), [
+      'import { depVal } from "./dep.mjs";',
+      "export const tag = 41;",
+      "const run = (n) => n + depVal();",
+      "console.log(run(0));",
+    ].join("\n"));
+
+    type FileSummary = {
+      sourceFile: string; tokens: number; instructions: number;
+      lexTimeNs: number; parseTimeNs: number; compileTimeNs: number;
+    };
+    const profileOf = (args: string[], outputName: string, stdinText?: string): {
+      stdout: string; files: FileSummary[]; functions: CompileFunction[];
+      counters: Record<string, number>;
+    } => {
+      const output = join(tmp, outputName);
+      const proc = spawnSync([resolve(RUNNER), ...args, "--profile=compile", `--profile-output=${output}`],
+        { cwd: tmp, stdin: stdinText !== undefined ? Buffer.from(stdinText) : undefined,
+          stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      if (proc.exitCode !== 0)
+        throw new Error(`profile run (${args.join(" ")}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+      const compile = JSON.parse(readFileSync(output, "utf-8")).compile;
+      return {
+        stdout: proc.stdout.toString().split(/\r?\n/)[0],
+        files: compile.files,
+        functions: compile.functions,
+        counters: compile.counters,
+      };
+    };
+
+    const scriptTiny = profileOf(["tiny.js"], "tiny-script.json");
+    const moduleFlagTiny = profileOf(["tiny.js", "--source-type=module"], "tiny-module.json");
+    const mjsTiny = profileOf(["tiny.mjs"], "tiny-mjs.json");
+    const absMjsTiny = profileOf([join(tmp, "tiny.mjs")], "tiny-mjs-abs.json");
+    const detectModule = profileOf(["detect.js"], "detect-module.json");
+    const detectScript = profileOf(["detect.js", "--source-type=script"], "detect-script.json");
+    const stdinModule = profileOf([], "stdin-module.json", "export const a = 1;\nconsole.log(a);\n");
+
+    const singleFileCases: [string, ReturnType<typeof profileOf>, string, number, number][] = [
+      ["tiny.js", scriptTiny, "tiny.js", scriptTiny.files[0].tokens, scriptTiny.counters.bindingNameLookups],
+      ["tiny.js --source-type=module", moduleFlagTiny, "tiny.js", scriptTiny.files[0].tokens, scriptTiny.counters.bindingNameLookups],
+      ["tiny.mjs", mjsTiny, "tiny.mjs", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["abs tiny.mjs", absMjsTiny, join(tmp, "tiny.mjs"), detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["detect.js", detectModule, "detect.js", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["detect.js --source-type=script", detectScript, "detect.js", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["stdin module", stdinModule, "<stdin>", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+    ];
+    for (const [label, result, expectedFile, expectedTokens, expectedBindingLookups] of singleFileCases) {
+      if (result.stdout !== "1")
+        throw new Error(`${label} must print 1, got ${JSON.stringify(result.stdout)}`);
+      if (result.files.length !== 1)
+        throw new Error(`${label} must produce 1 compile profile file record, got ${result.files.length}: ${JSON.stringify(result.files)}`);
+      const [file] = result.files;
+      if (file.sourceFile !== expectedFile)
+        throw new Error(`${label} must report sourceFile ${expectedFile}, got ${file.sourceFile}`);
+      if (file.tokens !== expectedTokens)
+        throw new Error(`${label} must scan ${expectedTokens} tokens once, got ${file.tokens}`);
+      if (!(file.parseTimeNs > 0) || !(file.instructions > 0) || !(file.compileTimeNs > 0))
+        throw new Error(`${label} must merge parse and compile into one record: ${JSON.stringify(file)}`);
+      if (result.counters.bindingNameLookups !== expectedBindingLookups)
+        throw new Error(`${label} must count bindingNameLookups once (${expectedBindingLookups}), got ${result.counters.bindingNameLookups}`);
+    }
+
+    // Relative module entry with an imported module and a circular import back
+    // to the entry: two file records total, and `run` meets parse + compile in
+    // one function record under the entry's name.
+    const graph = profileOf(["entry-rel.mjs"], "entry-rel.json");
+    if (graph.stdout !== "42")
+      throw new Error(`entry-rel.mjs must print 42, got ${JSON.stringify(graph.stdout)}`);
+    if (graph.files.length !== 2)
+      throw new Error(`entry-rel.mjs with dep.mjs must produce 2 file records, got ${graph.files.length}: ${JSON.stringify(graph.files)}`);
+    const runRecords = graph.functions.filter((fn) => fn.name === "run");
+    if (runRecords.length !== 1 || runRecords[0].sourceFile !== "entry-rel.mjs" ||
+        !(runRecords[0].parseTimeNs > 0) || !(runRecords[0].compileTimeNs > 0) || !(runRecords[0].tokens > 0))
+      throw new Error(`run in relative entry-rel.mjs must have one merged parse+compile record: ${JSON.stringify(runRecords)}`);
+
+    // Syntax error in a module entry is reported once at its exact line/column.
+    writeFileSync(join(tmp, "bad.mjs"), "export const x = 1;\nexport const = ;\n");
+    const bad = spawnSync([resolve(RUNNER), "bad.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const badText = bad.stdout.toString() + bad.stderr.toString();
+    const badSyntaxCount = (badText.match(/SyntaxError:/g) ?? []).length;
+    if (bad.exitCode !== 1 || badSyntaxCount !== 1 || !badText.includes("bad.mjs:2:14"))
+      throw new Error(`bad.mjs syntax error must report one SyntaxError at bad.mjs:2:14, got exit ${bad.exitCode} (count=${badSyntaxCount}): ${badText}`);
+
+    // Compiler early error in a module entry is reported once at its exact line/column.
+    writeFileSync(join(tmp, "dup.mjs"), "export const a = 1;\nexport { a };\n");
+    const dup = spawnSync([resolve(RUNNER), "dup.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const dupText = dup.stdout.toString() + dup.stderr.toString();
+    const dupSyntaxCount = (dupText.match(/SyntaxError:/g) ?? []).length;
+    if (dup.exitCode !== 1 || dupSyntaxCount !== 1 || !dupText.includes("dup.mjs:2:10"))
+      throw new Error(`dup.mjs early error must report one SyntaxError at dup.mjs:2:10, got exit ${dup.exitCode} (count=${dupSyntaxCount}): ${dupText}`);
+
+    // Multi-line JSX collapses lines in the transformed output; a compiler early error after it
+    // must map back to original line 6 through the handed-over SourceMap.
+    writeFileSync(join(tmp, "jsx-early.jsx"), [
+      "const el = (",
+      "  <div>",
+      "    <span>hi</span>",
+      "  </div>",
+      ");",
+      "export { missing };",
+      "",
+    ].join("\n"));
+    const jsxErr = spawnSync([resolve(RUNNER), "jsx-early.jsx"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const jsxErrText = jsxErr.stdout.toString() + jsxErr.stderr.toString();
+    if (jsxErr.exitCode !== 1 || !jsxErrText.includes("SyntaxError") || !jsxErrText.includes("jsx-early.jsx:6:10"))
+      throw new Error(`jsx-early.jsx early error must map to jsx-early.jsx:6:10, got exit ${jsxErr.exitCode}: ${jsxErrText}`);
+
+    // Runtime stack frames in a relative module entry keep the entry path.
+    writeFileSync(join(tmp, "throw.mjs"), "export const boom = () => { throw new Error('boom'); };\nboom();\n");
+    const thrown = spawnSync([resolve(RUNNER), "throw.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const thrownText = thrown.stdout.toString() + thrown.stderr.toString();
+    if (thrown.exitCode !== 1 || !thrownText.includes("Error: boom") || !thrownText.includes("throw.mjs:1:"))
+      throw new Error(`throw.mjs must keep throw.mjs:1:* stack frame, got exit ${thrown.exitCode}: ${thrownText}`);
+
+    // Smoke checks: limits (--max-instructions, --timeout) remain enforced on module entries.
+    const instrOk = spawnSync([resolve(RUNNER), "tiny.mjs", "--max-instructions=50000"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (instrOk.exitCode !== 0 || instrOk.stdout.toString().split(/\r?\n/)[0] !== "1")
+      throw new Error(`tiny.mjs under --max-instructions=50000 must print 1, got exit ${instrOk.exitCode}: ${instrOk.stderr.toString()}`);
+    writeFileSync(join(tmp, "spin.mjs"), "export const x = 1;\nfor (;;) {}\n");
+    const timed = spawnSync([resolve(RUNNER), "spin.mjs", "--compat-traditional-for-loop", "--timeout=50ms"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const timedText = timed.stdout.toString() + timed.stderr.toString();
+    if (timed.exitCode !== 1 || !timedText.includes("timed out"))
+      throw new Error(`spin.mjs under --timeout=50ms must time out, got exit ${timed.exitCode}: ${timedText}`);
+
+    // Smoke check: GocciaBundler CLI compiles a module entry and the resulting .gbc runs cleanly.
+    const gbcOut = join(tmp, "tiny.gbc");
+    const bundled = spawnSync([resolve(BUNDLER), "tiny.mjs", `--output=${gbcOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (bundled.exitCode !== 0)
+      throw new Error(`GocciaBundler tiny.mjs failed with exit ${bundled.exitCode}: ${bundled.stderr.toString()}`);
+    const ranGbc = spawnSync([resolve(RUNNER), gbcOut], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (ranGbc.exitCode !== 0 || ranGbc.stdout.toString().split(/\r?\n/)[0] !== "1")
+      throw new Error(`GocciaRunner tiny.gbc must print 1, got exit ${ranGbc.exitCode}: ${ranGbc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 type TimedProfile = { name: string; calls: number; selfTimeNs: number; totalTimeNs: number };
 
 /** Recursive workloads whose recursion runs in nested frames: direct and
@@ -867,6 +1021,8 @@ if (import.meta.main) {
   console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
   verifyModuleNameLookupBound();
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
+  verifyModuleEntryParsedOnce();
+  console.log("Module entry parse-once checks passed (default restricted flags).");
   verifyDirectoryProfiles();
   console.log("Directory profiling checks passed (all modes, aggregation, determinism, failures, flame export).");
   verifyRecursiveTotals();

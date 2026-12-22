@@ -39,11 +39,6 @@ jobs:
     with:
       skills-root: "."
       skills-cli-version: "1.5.23"
-      # find-skills' upstream layout needs the full-depth repair and a
-      # recomputed lock hash with this CLI version (maintain-project-skills
-      # runbook, "Inputs").
-      repair-find-skills: true
-      normalize-lock-hashes: true
       pr-branch: "automation/update-agent-skills"
       pr-title: "chore(skills): sync provisioned skills"
       app-id: ${{ vars.SKILLS_APP_ID }}

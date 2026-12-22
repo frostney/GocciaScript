@@ -500,6 +500,9 @@ type
     // nil for an auto-initialized member (enum E { A, B }): 0 when it is the
     // first, the previous member's value plus one otherwise.
     Initializer: TGocciaExpression;
+    // where the name starts in the source: an auto-initialized member's
+    // run-time TypeError is reported there
+    NameOffset: Integer;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)

@@ -2531,14 +2531,27 @@ begin
     Exit(False);
 
   NextType := FTokens[FCurrent + 1].TokenType;
-  Result := NextType in [
-    gttIdentifier, gttNumber, gttBigInt, gttString, gttTemplate,
+  // What Primary and Unary can start an operand with. `as`, `from` and
+  // `static` lex as tokens of their own, so an operand named with one of them
+  // (`await as(x)`) starts here through IsIdentifierBindingToken, the same set
+  // the binding sites take; `@` starts a decorated class expression
+  // (`await @dec class {}`). Strict code refuses `static` as a name, but it
+  // does so inside Primary, in the message that names the reserved word, so
+  // counting it here is what reports that rather than a missing operand.
+  // `let` is the asymmetric one: Primary refuses it as a name outright in
+  // strict code, so it counts as a start only where Primary takes it.
+  // The one start left out is `<`, a generic arrow function's type parameters
+  // (#3176): after `await` it is also the relational operator where `await` is
+  // an identifier, so counting it would make `await < x` ambiguous for
+  // Script-versus-Module detection.
+  Result := IsIdentifierBindingToken(NextType) or (NextType in [
+    gttNumber, gttBigInt, gttString, gttTemplate,
     gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
     gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftParen,
     gttLeftBracket, gttLeftBrace, gttNot, gttMinus, gttPlus,
     gttIncrement, gttDecrement, gttTypeof, gttVoid, gttBitwiseNot,
-    gttDelete, gttHash
-  ];
+    gttDelete, gttHash, gttAt
+  ]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
 end;
 
 // A token taken other than through Advance counts as Advance's do: a list of
@@ -5320,17 +5333,31 @@ begin
         // member chain is as deep as it is long.
         EnterNesting;
         Expr := Primary;
-        while Check(gttDot) or Check(gttLeftBracket) do
+        // Each look past the callee below takes the division goal: a `new`
+        // expression's callee is a complete operand, so the tokens this loop
+        // takes as continuing it are '.', '[', '<', a template tag and the
+        // argument list's '('. A '/' there divides what `new` constructs
+        // (`new Date/1e3`), and ES2026 §12 lets a token be scanned under one
+        // goal only, so the default goal would fix it as the opener of a
+        // regular expression literal. Such a literal stays on one line
+        // (§12.9.5), so it swallows the text up to the next '/' on that line
+        // and reports its error there rather than at the division.
+        // The type-argument probe keeps its own goals, and a '/' right after
+        // its '>' is still mis-scanned (`new Box<number>/2` in TypeScript,
+        // #3179).
+        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+              [gttDot, gttLeftBracket] do
         begin
           Expr := ParseMemberAccessSegment(Expr, False);
           CountChainLink;
         end;
         TryCollectNewExpressionTypeArguments(TypeRanges);
-        if Check(gttOptionalChaining) then
+        if CheckWithLexicalGoal(gttOptionalChaining, glgInputElementDiv) then
           raise TGocciaSyntaxError.Create(
             'Optional chaining is not allowed in an unparenthesized new expression',
             Peek.StartLine, Peek.Column, FFileName, FSourceLines);
-        while Check(gttTemplate) or Check(gttTemplateHead) do
+        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+              [gttTemplate, gttTemplateHead] do
         begin
           Token := Advance;
           Expr := ParseTaggedTemplate(Expr, Token);
@@ -5338,7 +5365,7 @@ begin
         end;
         LeaveNesting;
         // Parse constructor arguments if present
-        if Match(gttLeftParen) then
+        if MatchWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
         begin
           Args := TObjectList<TGocciaExpression>.Create(True);
           try
@@ -7105,6 +7132,7 @@ function TGocciaParser.ParseGetterExpressionImpl(
 var
   Line, Column: Integer;
   ReturnType: TGocciaTypeRangeArray;
+  GetterReturnType: string;
   GetterSpan: TGocciaSourceSpan;
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
   SavedDirectLabelStart: Integer;
@@ -7117,16 +7145,17 @@ begin
     SSuggestOpenParenGetterParameterList);
   Consume(gttRightParen, 'Getters cannot have parameters',
     SSuggestGetterNoParameters);
+  GetterReturnType := '';
   ReturnType := nil;
   if Check(gttColon) then
   begin
     Advance;
     if AAllowSignature then
-      CollectTypeAnnotation([gttLeftBrace, gttSemicolon, gttRightBrace], '',
-        '', True, True, ReturnType)
+      GetterReturnType := CollectTypeAnnotation([gttLeftBrace, gttSemicolon,
+        gttRightBrace], '', '', True, True, ReturnType)
     else
-      CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-        ReturnType);
+      GetterReturnType := CollectTypeAnnotation([gttLeftBrace], '', '', True,
+        True, ReturnType);
   end;
   if AAllowSignature and ClassMemberSignatureEnds then
     Exit(nil);
@@ -7148,6 +7177,7 @@ begin
     Result := TGocciaGetterExpression.Create(ParseFunctionBodyBlock,
       GetterSpan);
     Result.DirectEvalUsage := FDirectEvalUsage;
+    Result.ReturnType := GetterReturnType;
     Result.AddTypeRanges(ReturnType);
   finally
     LeaveDirectEvalScope(OuterDirectEvalUsage);
@@ -7332,6 +7362,7 @@ function TGocciaParser.ParseFunctionBodyExpressionImpl(const ALine, AColumn: Int
 var
   Parameters: TGocciaParameterArray;
   ThisParameter, ReturnType: TGocciaTypeRangeArray;
+  FnReturnType: string;
   Body: TGocciaASTNode;
   FunctionIsStrict: Boolean;
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
@@ -7357,16 +7388,17 @@ begin
     ValidateParameterEarlyErrors(Parameters, ALine, AColumn, False,
       AIsAsync, AIsGenerator);
 
+    FnReturnType := '';
     ReturnType := nil;
     if Check(gttColon) then
     begin
       Advance;
       if AAllowSignature then
-        CollectTypeAnnotation([gttLeftBrace, gttSemicolon], '', '', True,
-          True, ReturnType)
+        FnReturnType := CollectTypeAnnotation([gttLeftBrace, gttSemicolon],
+          '', '', True, True, ReturnType)
       else
-        CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-          ReturnType);
+        FnReturnType := CollectTypeAnnotation([gttLeftBrace], '', '', True,
+          True, ReturnType);
     end;
 
     if AAllowSignature and (Check(gttSemicolon) or IsAtEnd or
@@ -7393,6 +7425,7 @@ begin
       Result := TGocciaFunctionExpression.Create(Parameters, Body, SourceSpanAtPosition(ALine, AColumn));
       Result.AddTypeRanges(ThisParameter);
       Result.AddTypeRanges(ReturnType);
+      TGocciaFunctionExpression(Result).ReturnType := FnReturnType;
       TGocciaFunctionExpression(Result).IsAsync := AIsAsync;
       TGocciaFunctionExpression(Result).IsGenerator := AIsGenerator;
       TGocciaFunctionExpression(Result).ParsedInStrictMode := FunctionIsStrict;
@@ -10943,7 +10976,7 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column, NameOffset, MemberLine, MemberColumn: Integer;
+  Line, Column, NameOffset, MemberLine, MemberColumn, MemberNameOffset: Integer;
   IsBinding: Boolean;
   MemberNames: TOrderedStringMap<Boolean>;
 begin
@@ -10980,6 +11013,7 @@ begin
         IsBinding := True;
       MemberLine := Peek.StartLine;
       MemberColumn := Peek.Column;
+      MemberNameOffset := Peek.Span.StartOffset;
       MemberName := ConsumeLiteralPropertyName('Expected enum member name',
         SSuggestEnumMemberName);
 
@@ -10991,13 +11025,14 @@ begin
       // or null) the parser can tell it has no value to count from, so that
       // is a SyntaxError here, at the member, as TypeScript's "Enum member
       // must have initializer" is; any other previous value is checked when
-      // the declaration runs (TCompiler.CompileEnum).
+      // the declaration runs (TCompiler.CompileEnum). A repeated name is the
+      // duplicate-member error below instead.
       if Match(gttAssign) then
         Initializer := Assignment
       else
       begin
         Initializer := nil;
-        if (MemberCount > 0) and
+        if (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
            EnumInitializerIsNonNumberLiteral(Members[MemberCount - 1].Initializer) then
           raise TGocciaSyntaxError.Create(
             Format(SErrorEnumMemberAutoNotNumber,
@@ -11025,6 +11060,7 @@ begin
       Members[MemberCount - 1].Name := MemberName;
       Members[MemberCount - 1].IsBinding := IsBinding;
       Members[MemberCount - 1].Initializer := Initializer;
+      Members[MemberCount - 1].NameOffset := MemberNameOffset;
 
       if not Match(gttComma) then
         Break;
