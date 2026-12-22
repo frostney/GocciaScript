@@ -319,9 +319,9 @@ test counts every thread's external bytes.
 
 The functions come from `Goccia.HostAPI`'s natives and the getters from the host prelude (`source/engine/prelude/host.js`).
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
-`Goccia.build.gcStress` is `true` while the run-time flags below, `--gc-stress` or `--gc-verify`, are on
-([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)); the engine has no stress build, and
-`./build.pas --gc-stress` stops with a pointer to those flags.
+`Goccia.build.gcStress` is `true` while one of the run-time switches below, `--gc-stress`, `--gc-verify` or
+`GOCCIA_GC_VERIFY`, is on ([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md));
+the engine has no stress build, and `./build.pas --gc-stress` stops with a pointer to the two flags.
 
 ## GC Stress and Verification
 
