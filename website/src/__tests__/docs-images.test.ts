@@ -284,6 +284,15 @@ describe("image-size reader", () => {
         new TextEncoder().encode('<svg width="1pc" height="2pc"/>'),
       ),
     ).toEqual({ width: 16, height: 32 });
+    // A comment or processing instruction in a doctype's internal subset is
+    // skipped whole, quotes and brackets in its text included.
+    expect(
+      readImageDimensions(
+        new TextEncoder().encode(
+          `<!DOCTYPE svg [ <!-- it's ] --> <?pi " ?> <!ENTITY x "a"> ]><svg width="10" height="20"/>`,
+        ),
+      ),
+    ).toEqual({ width: 10, height: 20 });
     expect(readImageDimensions(makePng(320, 180))).toEqual({
       width: 320,
       height: 180,
@@ -594,6 +603,12 @@ describe("docs images", () => {
         const logged = warn.mock.calls.map((call) => String(call[0]));
         expect(logged.length).toBe(1);
         expect(logged[0]).toContain(url);
+        // The cause says whether the read stopped at the cap.
+        expect(logged[0]).toContain(
+          bytes.byteLength > MAX_EXTERNAL_IMAGE_BYTES
+            ? `: No readable image dimensions in the first ${MAX_EXTERNAL_IMAGE_BYTES} bytes.`
+            : ": Unsupported or unreadable image dimensions.",
+        );
         expect(logged[0]).toEndWith(
           ". The build goes on, and the page keeps the image without its size.",
         );
@@ -712,7 +727,7 @@ describe("docs images", () => {
     }
   }, 5_000);
 
-  test("reading bodies sent in 1-byte chunks keeps no chunk once it is copied", async () => {
+  test("reading bodies sent in 1-byte chunks leaves no chunk on the heap once they end", async () => {
     // Racing every read against one promise that settled only on abort kept
     // each read's result until its image was done: about 300 MB an image.
     replaceFetch(async () => {

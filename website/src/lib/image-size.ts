@@ -218,7 +218,11 @@ function isXmlNameChar(code: number): boolean {
   );
 }
 
-/** Skip a `<!...>` declaration (such as `<!DOCTYPE svg [...]>`) in one forward pass. */
+/**
+ * Skip a `<!...>` declaration (such as `<!DOCTYPE svg [...]>`) in one forward
+ * pass. A comment or processing instruction inside the internal subset is
+ * skipped whole, so a quote or bracket in its text is not read as one.
+ */
 function skipXmlDeclaration(text: string, start: number): number {
   let pos = start + 2;
   let bracketDepth = 0;
@@ -230,7 +234,18 @@ function skipXmlDeclaration(text: string, start: number): number {
       if (code === quote) quote = 0;
       continue;
     }
-    if (code === 0x22 || code === 0x27) {
+    if (bracketDepth > 0 && code === 0x3c) {
+      let end = -1;
+      if (text.startsWith("!--", pos)) {
+        end = text.indexOf("-->", pos + 3);
+        if (end === -1) return -1;
+        pos = end + 3;
+      } else if (text.startsWith("?", pos)) {
+        end = text.indexOf("?>", pos + 1);
+        if (end === -1) return -1;
+        pos = end + 2;
+      }
+    } else if (code === 0x22 || code === 0x27) {
       quote = code;
     } else if (code === 0x5b) {
       bracketDepth++;
