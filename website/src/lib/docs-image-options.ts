@@ -20,8 +20,8 @@ export const MAX_EXTERNAL_IMAGE_BYTES = 512 * 1024;
 
 /**
  * Maximum bytes read from a non-OK response body for the one-line warning's
- * reason. Enough for `REASON_MAX_LENGTH` UTF-8 characters plus the URL prefix
- * without buffering a multi-megabyte error page.
+ * reason: enough for `REASON_MAX_LENGTH` characters of up to four UTF-8 bytes
+ * each, without buffering a multi-megabyte error page.
  */
 const MAX_ERROR_BODY_BYTES = 4 * 1024;
 
@@ -93,11 +93,14 @@ function abortReason(signal: AbortSignal): Error {
 
 /**
  * Reads at most `maxBytes` from `body`, in at most `maxBytes` reads, while
- * `signal` has not aborted. Races each chunk read against `signal` directly so
- * a stalled body stream cannot hang even if the underlying `ReadableStream`
- * ignores `fetch`'s signal. The reads are counted as well as the bytes because
- * a body can answer every read with an empty chunk, and such reads can settle
- * one after another without the timer that aborts `signal` ever running.
+ * `signal` has not aborted. An abort cancels the stream, which ends a pending
+ * read, so a stalled body cannot hang even if its `ReadableStream` ignores
+ * `fetch`'s signal. (Racing every read against one promise that settles only
+ * on abort kept each read's result alive until the image was done: about
+ * 300 MB for a body sent in 1-byte chunks.) The reads are counted as well as
+ * the bytes because a body can answer every read with an empty chunk, and
+ * such reads can settle one after another without the timer that aborts
+ * `signal` ever running.
  */
 async function readBoundedBytes(
   body: ReadableStream<Uint8Array> | null,
@@ -108,16 +111,10 @@ async function readBoundedBytes(
   if (!body || maxBytes <= 0) return new Uint8Array(0);
 
   const reader = body.getReader();
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => {
-      reject(abortReason(signal));
-      void reader.cancel().catch(() => {});
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  // Silence unhandled rejection if `signal` aborts after the read settles.
-  aborted.catch(() => {});
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
 
   let buffer = new Uint8Array(Math.min(16_384, maxBytes));
   let total = 0;
@@ -128,7 +125,8 @@ async function readBoundedBytes(
         void reader.cancel().catch(() => {});
         break;
       }
-      const step = await Promise.race([reader.read(), aborted]);
+      const step = await reader.read();
+      // Checked before `done`: a cancel on abort ends the read as done.
       if (signal.aborted) throw abortReason(signal);
       if (step.done) break;
       const chunk = step.value;
@@ -152,7 +150,7 @@ async function readBoundedBytes(
       }
     }
   } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
+    signal.removeEventListener("abort", onAbort);
     try {
       reader.releaseLock();
     } catch {
@@ -196,7 +194,13 @@ async function sizeExternalImage(
   const bytes = await readBoundedBytes(res.body, maxBytes, signal);
   const size = readImageDimensions(bytes);
   if (!size) {
-    throw new Error("Unsupported or unreadable image dimensions");
+    // A size the image keeps further in (such as a JPEG frame header after
+    // large metadata) is not read: say so when the read stopped at the cap.
+    throw new Error(
+      bytes.byteLength >= maxBytes
+        ? `No readable image dimensions in the first ${maxBytes} bytes`
+        : "Unsupported or unreadable image dimensions",
+    );
   }
   const data = node.data ?? {};
   node.data = data;

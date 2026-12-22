@@ -278,6 +278,12 @@ describe("image-size reader", () => {
         new TextEncoder().encode('<svg width="10." height="20"/>'),
       ),
     ).toEqual({ width: 10, height: 20 });
+    // A pica is 16 px, as CSS has it; Fumadocs' bundled reader took 1/9 px.
+    expect(
+      readImageDimensions(
+        new TextEncoder().encode('<svg width="1pc" height="2pc"/>'),
+      ),
+    ).toEqual({ width: 16, height: 32 });
     expect(readImageDimensions(makePng(320, 180))).toEqual({
       width: 320,
       height: 180,
@@ -664,11 +670,12 @@ describe("docs images", () => {
       errorWarn.mockRestore();
     }
 
-    // 3. 512 KiB of "<svg " + spaces delivered in 1-byte chunks terminates quickly without OOM.
+    // 3. "<svg " and spaces without end, in 1-byte chunks, stop at the cap.
     const url = "https://img.example/chunked-svg.svg";
+    let sent = 0;
+    let chunkedCancelled = false;
     replaceFetch(async () => {
       const prefix = new TextEncoder().encode("<svg ");
-      let sent = 0;
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
           if (sent === 0) {
@@ -676,12 +683,11 @@ describe("docs images", () => {
             sent = prefix.byteLength;
             return;
           }
-          if (sent < MAX_EXTERNAL_IMAGE_BYTES) {
-            controller.enqueue(new Uint8Array([0x20]));
-            sent++;
-            return;
-          }
-          controller.close();
+          controller.enqueue(new Uint8Array([0x20]));
+          sent++;
+        },
+        cancel() {
+          chunkedCancelled = true;
         },
       });
       return new Response(body, {
@@ -693,13 +699,47 @@ describe("docs images", () => {
       const tree = fromMarkdown(`![chunked](${url})\n`);
       await (await buildImageStep())(tree, { dirname: REPO_ROOT });
       expect(sizeOf(externalImages(tree)[0])).toBeUndefined();
+      expect(chunkedCancelled).toBe(true);
+      expect(sent).toBeLessThanOrEqual(MAX_EXTERNAL_IMAGE_BYTES + 2);
       const logged = warn.mock.calls.map((call) => String(call[0]));
       expect(logged.length).toBe(1);
       expect(logged[0]).toContain(url);
+      expect(logged[0]).toContain(
+        `No readable image dimensions in the first ${MAX_EXTERNAL_IMAGE_BYTES} bytes`,
+      );
     } finally {
       warn.mockRestore();
     }
   }, 5_000);
+
+  test("reading bodies sent in 1-byte chunks keeps no chunk once it is copied", async () => {
+    // Racing every read against one promise that settled only on abort kept
+    // each read's result until its image was done: about 300 MB an image.
+    replaceFetch(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array([0x20]));
+        },
+      });
+      return new Response(body);
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const markdown = [0, 1, 2, 3]
+        .map((i) => `![chunks](https://img.example/chunks-${i}.svg)`)
+        .join("\n\n");
+      Bun.gc(true);
+      const before = process.memoryUsage().heapUsed;
+      const tree = fromMarkdown(markdown);
+      await remarkExternalImages()(tree);
+      Bun.gc(true);
+      const kept = process.memoryUsage().heapUsed - before;
+      expect(warn.mock.calls.length).toBe(4);
+      expect(kept).toBeLessThan(64 * 1024 * 1024);
+    } finally {
+      warn.mockRestore();
+    }
+  }, 10_000);
 
   test("a body of empty chunks ends at the read cap, not at the time limit", async () => {
     const maxBytes = 64;
