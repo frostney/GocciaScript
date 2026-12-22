@@ -790,6 +790,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Spotlight indexes the runner's own files in a job's first minutes, beside
+      # its steps; .github/scripts/disable-spotlight.sh says what that costs (#3200).
+      - name: Switch Spotlight indexing off
+        if: matrix.runner == 'macos-15-intel'
+        run: bash .github/scripts/disable-spotlight.sh
+
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
@@ -890,6 +896,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+
+      # Spotlight indexes the runner's own files in a job's first minutes, beside
+      # its steps; .github/scripts/disable-spotlight.sh says what that costs (#3200).
+      - name: Switch Spotlight indexing off
+        if: matrix.runner == 'macos-15-intel'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download the build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8

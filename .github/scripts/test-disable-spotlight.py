@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Exercise disable-spotlight.sh with stand-ins for uname, sudo and mdutil.
+
+The script must never fail the job, and must say so with a warning whenever
+indexing is not off on every volume afterwards: mdutil failing, sudo refusing,
+a volume still enabled, or a state mdutil cannot report (#3200)."""
+
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("disable-spotlight.sh")
+
+OFF = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n"
+ON = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing enabled.\n"
+UNKNOWN = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tError: unknown indexing state.\n"
+
+STUBS = {
+    "uname": 'echo "$STUB_OS"\n',
+    # sudo -n <command...>: runs the command, or refuses as sudo does without a password
+    "sudo": '[ "$1" = -n ] && shift\n'
+            'if [ -n "${STUB_SUDO_REFUSES:-}" ]; then echo "sudo: a password is required" >&2; exit 1; fi\n'
+            'exec "$@"\n',
+    # mdutil -a -i off records the call and exits STUB_MDUTIL_RC; mdutil -a -s prints STUB_STATE
+    "mdutil": 'if [ "$2" = -i ]; then echo "$*" >> "$STUB_LOG"; exit "${STUB_MDUTIL_RC:-0}"; fi\n'
+              'printf "%s" "$STUB_STATE"\n',
+}
+
+
+class DisableSpotlightTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        bin_dir = Path(self.dir.name, "bin")
+        bin_dir.mkdir()
+        for name, body in STUBS.items():
+            path = bin_dir / name
+            path.write_text("#!/bin/bash\n" + body)
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        self.log = Path(self.dir.name, "mdutil.log")
+        self.env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "STUB_OS": "Darwin", "STUB_STATE": OFF,
+                    "STUB_LOG": str(self.log)}
+
+    def run_script(self, **env):
+        result = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True,
+                                env={**self.env, **env})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_switches_off_every_volume_without_a_warning(self):
+        out = self.run_script()
+        self.assertEqual(self.log.read_text(), "-a -i off\n")
+        self.assertIn("Indexing disabled.", out)
+        self.assertNotIn("::warning", out)
+
+    def test_warns_with_the_exit_status_when_mdutil_fails(self):
+        out = self.run_script(STUB_MDUTIL_RC="3", STUB_STATE=ON)
+        self.assertIn("::warning title=Spotlight indexing not switched off::mdutil -a -i off exited 3", out)
+        self.assertIn("/System/Volumes/Data: Indexing enabled.", out)
+
+    def test_warns_when_sudo_refuses(self):
+        out = self.run_script(STUB_SUDO_REFUSES="1", STUB_STATE=ON)
+        self.assertFalse(self.log.exists())
+        self.assertIn("mdutil -a -i off exited 1", out)
+
+    def test_warns_when_a_volume_is_still_enabled(self):
+        out = self.run_script(STUB_STATE=ON)
+        self.assertIn("mdutil -a -i off exited 0; volumes now: /: Indexing disabled. "
+                      "/System/Volumes/Data: Indexing enabled.", out)
+
+    def test_warns_when_a_volume_reports_no_state(self):
+        out = self.run_script(STUB_STATE=UNKNOWN)
+        self.assertIn("Error: unknown indexing state.", out.split("::warning", 1)[1])
+
+    def test_warns_when_mdutil_lists_no_volume(self):
+        out = self.run_script(STUB_STATE="")
+        self.assertIn("::warning title=Spotlight indexing not switched off::", out)
+
+    def test_does_nothing_off_macos(self):
+        out = self.run_script(STUB_OS="Linux")
+        self.assertFalse(self.log.exists())
+        self.assertIn("not macOS", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
