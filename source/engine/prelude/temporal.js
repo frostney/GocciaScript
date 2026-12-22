@@ -21,7 +21,6 @@
   var StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   var StringPrototypeCharAt = uncurryThis(String.prototype.charAt);
   var StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
-  var StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
   var BigIntPrototypeToString = uncurryThis(BigInt.prototype.toString);
   var ArrayPrototypeIndexOf = uncurryThis(Array.prototype.indexOf), ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   var ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
@@ -831,6 +830,12 @@
         if (i === st) throw rangeError("invalid duration: " + s);
         return StringPrototypeSlice(s, st, i);
       }
+      // the place of designator c, an ASCII letter of either case, in units, or -1: for no designator too (c is NaN
+      // past the end of the text)
+      function unitOf(units, c) {
+        for (var u = 0; u < units.length; u++) if ((c | 32) === (StringPrototypeCharCodeAt(units, u) | 32)) return u;
+        return -1;
+      }
       while (i < n) {
         c = StringPrototypeCharCodeAt(s, i);
         if (c === 84 || c === 116) {
@@ -849,14 +854,14 @@
           if (e < 0) throw rangeError("invalid duration: " + s);
           frac = r0.f; i = e;
         }
-        var d = StringPrototypeToUpperCase(StringPrototypeCharAt(s, i)); i++;
+        c = StringPrototypeCharCodeAt(s, i); i++;
         if (!inTime) {
-          var k = StringPrototypeIndexOf(order, d);
+          var k = unitOf(order, c);
           if (k < 0 || k <= lastDate || frac !== undefined) throw rangeError("invalid duration: " + s);
           lastDate = k;
           v[k] = ToIntegerWithTruncation(ds);
         } else {
-          var t = StringPrototypeIndexOf("HMS", d);
+          var t = unitOf("HMS", c);
           if (t < 0 || t <= lastTime) throw rangeError("invalid duration: " + s);
           lastTime = t;
           if (frac !== undefined) fractionSeen = true;
