@@ -28,9 +28,10 @@ function RunMicrotasks: Boolean;
 function TakeUnhandledRejection(var Reason: TValue): Boolean;
 { the test runner's attribution of host work to the describe body, hook or test that left it (GocciaTestRunner's
   per-unit accounting): RejectionMark counts the promises rejected without a handler so far, TakeRejections removes
-  those tracked since a mark and returns them (an array), FirstUnhandledOf finds the first of such a list that still
-  has no handler; with JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or
-  undefined) instead of ending the run; DiscardJobs drops every queued job }
+  those tracked since a mark and returns them (an array), FirstUnhandledOf goes through such a list for the first
+  promise that is rejected, has no handler and had no report of it canceled, gives its reason and skips the rest; with
+  JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or undefined) instead of ending
+  the run; DiscardJobs drops every queued job }
 function RejectionMark: Integer;
 function TakeRejections(From: Integer): TValue;
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;
@@ -436,7 +437,8 @@ begin
   for I := 0 to ArrayLen(ObjOf(List)) - 1 do
   begin
     P := ObjOf(List)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
+    if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) and
+      ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
     begin
       Reason := ObjOf(P)^.Aux1;
       Exit(True);
