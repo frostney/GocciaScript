@@ -943,6 +943,29 @@ console.log("Strict-mode escapes in a string that names something...");
     assertSyntaxError(source, `\\1, \\8 or \\9 in ${desc}`, args, { messageIncludes: DECIMAL, line: 1, column });
 }
 
+// -- A string module export name that is not well-formed Unicode -------------
+
+console.log("A string module export name that is not well-formed Unicode...");
+{
+  // ES2026 §16.2.1.1: a ModuleExportName that is a StringLiteral whose SV is
+  // not well-formed Unicode (a lone surrogate) is a Syntax Error. A data
+  // module's namespace lists such a key (#3012); source text cannot name it.
+  // These rows are guards: main already gave this error at each place; they
+  // pin that a data module's namespace listing such keys leaves it so.
+  const MESSAGE = "String-literal module export names must be well-formed Unicode";
+  const MODULE = ["--source-type=module"];
+  const rows: [string, string, number][] = [
+    ["an import name that is a lone lead surrogate", 'import { "\\ud800" as x } from "./d.json";\n', 10],
+    ["an import name after a default import that is a lone lead surrogate", 'import d, { "\\ud800" as x } from "./d.json";\n', 13],
+    ["an export name that is a lone trail surrogate", 'const v = 1; export { v as "\\udc00" };\n', 28],
+    ["a namespace export name that is a lone lead surrogate", 'export * as "\\ud800" from "./d.json";\n', 13],
+    ["a re-exported name that ends in a lead surrogate", 'export { "a\\ud800" as b } from "./d.json";\n', 10],
+    ["a re-export's export name that is a reversed pair", 'export { b as "\\udc00\\ud800" } from "./d.json";\n', 15],
+  ];
+  for (const [desc, source, column] of rows)
+    assertSyntaxError(source, desc, MODULE, { messageIncludes: MESSAGE, line: 1, column });
+}
+
 // -- [no LineTerminator here] restrictions ------------------------------------
 
 console.log("[no LineTerminator here] restrictions...");

@@ -463,6 +463,31 @@ export function verifyModuleNameLookupBound(): void {
       if (!(short.probes > 0) || long.probes > short.probes * 2.5)
         throw new Error(`${shape.what} must compare names in proportion to their count: ${short.probes} probes at 1000 names, ${long.probes} at 2000`);
     }
+    // The empty name an export * brings costs what any other name costs
+    // (ADR 0299): the namespace's table of names leaves "" out, so a search
+    // for it walked every name gathered so far. Each of 40 JSON files gives a
+    // module of 200 names one key, "" in one program and "e" in the other; the
+    // two must cost the same lookups and probes.
+    const emptyCost = (key: string): { lookups: number; probes: number } => {
+      const dir = join(tmp, `empty-name-${key === "" ? "empty" : key}`);
+      mkdirSync(dir);
+      const sources = range(40);
+      for (const i of sources) writeFileSync(join(dir, `d${i}.json`), `{${JSON.stringify(key)}: ${i}}\n`);
+      writeFileSync(join(dir, "names.mjs"), `${exportsOf(200)}\n${sources.map((i) => `export * from "./d${i}.json";`).join("\n")}\n`);
+      writeFileSync(join(dir, "main.mjs"), 'import * as all from "./names.mjs";\nconsole.log(Object.keys(all).length);\n');
+      const output = join(dir, "profile.json");
+      const proc = spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
+        { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      // the 40 sources' key is ambiguous, so only the 200 names are listed
+      const first = proc.stdout.toString().split(/\r?\n/)[0];
+      if (proc.exitCode !== 0 || first !== "200")
+        throw new Error(`a module of 200 names and 40 export * sources of the key ${JSON.stringify(key)} must print 200, got exit ${proc.exitCode} and ${JSON.stringify(first)}: ${proc.stderr.toString()}`);
+      const counters: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
+      return { lookups: counters.moduleNameLookups, probes: counters.moduleNameProbes };
+    };
+    const [named, empty] = [emptyCost("e"), emptyCost("")];
+    if (empty.lookups !== named.lookups || empty.probes !== named.probes)
+      throw new Error(`the empty name an export * brings must cost what any other name costs: "e" ${JSON.stringify(named)}, "" ${JSON.stringify(empty)}`);
     // A module with more bindings than a function can hold is refused as it
     // was, and after comparing names in proportion to their count: a walk
     // compares 4,355,934,000 names of this module (n * (n - 1)) before the
