@@ -274,10 +274,13 @@ begin
     '0.5' + TrailingZeros + '1'), DoubleToBits(0.5));
 
   // Long trailing-zero integer that strips down into Clinger's fast path
-  // matches exact-path conversion.
-  ExpectBitsHex('long-trailing-zeros-fast-vs-exact',
+  // produces exact 1.0 bits on both fast and exact paths.
+  ExpectBitsHex('long-trailing-zeros-fast',
     DecimalTextToNumber('1' + TrailingZeros + 'e-1000'),
-    DoubleToBits(ExactDecimalTextToNumber('1' + TrailingZeros + 'e-1000')));
+    UInt64($3FF0000000000000));
+  ExpectBitsHex('long-trailing-zeros-exact',
+    ExactDecimalTextToNumber('1' + TrailingZeros + 'e-1000'),
+    UInt64($3FF0000000000000));
 
   // Long fractions and long integers with negative exponents match 1/9 bits.
   LongFraction := '0.' + StringOfChar('1', 50000);
@@ -308,21 +311,35 @@ end;
 
 procedure TNumericTextTests.TestLongDecimalStepCallback;
 var
-  LongText: string;
+  LongFraction, LongInteger, LongExponent: string;
   Aborted: Boolean;
 begin
-  LongText := '0.' + StringOfChar('1', (1 shl 20) + 16);
+  LongFraction := '0.' + StringOfChar('1', (1 shl 20) + 16);
+  LongInteger := StringOfChar('1', (1 shl 20) + 16);
+  LongExponent := '1e' + StringOfChar('0', (1 shl 20) + 16) + '5';
 
   GStepCallCount := 0;
-  ExpectBitsHex('step-count-value',
-    DecimalTextToNumber(LongText, @CountDecimalStep),
+  ExpectBitsHex('step-fraction-value',
+    DecimalTextToNumber(LongFraction, @CountDecimalStep),
     UInt64($3FBC71C71C71C71C));
-  Expect<Boolean>(GStepCallCount >= 1).ToBe(True);
+  Expect<Integer>(GStepCallCount).ToBe(1);
+
+  GStepCallCount := 0;
+  ExpectBitsHex('step-integer-value',
+    DecimalTextToNumber(LongInteger, @CountDecimalStep),
+    UInt64($7FF0000000000000));
+  Expect<Integer>(GStepCallCount).ToBe(1);
+
+  GStepCallCount := 0;
+  ExpectBitsHex('step-exponent-value',
+    DecimalTextToNumber(LongExponent, @CountDecimalStep),
+    DoubleToBits(100000.0));
+  Expect<Integer>(GStepCallCount).ToBe(1);
 
   GStepCallCount := 0;
   Aborted := False;
   try
-    DecimalTextToNumber(LongText, @AbortDecimalStep);
+    DecimalTextToNumber(LongFraction, @AbortDecimalStep);
   except
     on EStepAborted do
       Aborted := True;

@@ -134,7 +134,7 @@ describe("Number constructor", () => {
     expect(Number([undefined])).toBe(0);
   });
 
-  test("rounds long decimal halfway cases decided far past the 17th digit", () => {
+  test("rounds normal halfway cases decided past the 17th digit", () => {
     const evenNormal = "1.00000000000000011102230246251565404236316680908203125";
     expect(Number(evenNormal)).toBe(1);
     expect(Number(evenNormal + "0".repeat(1000))).toBe(1);
@@ -147,13 +147,14 @@ describe("Number constructor", () => {
     expect(Number(oddNormal)).toBe(1 + 2 * Number.EPSILON);
     expect(Number(oddNormal + "0".repeat(1000))).toBe(1 + 2 * Number.EPSILON);
     expect(Number(oddNormalBelow + "9".repeat(1000))).toBe(1 + Number.EPSILON);
+  });
 
-    // Trailing zeros before a distant non-zero digit stay significant.
+  test("preserves trailing zeros before a distant non-zero digit", () => {
     expect(Number("0.5" + "0".repeat(1000) + "1")).toBe(0.5);
     expect(Number("0.5" + "0".repeat(1000))).toBe(0.5);
+  });
 
-    // Smallest subnormal midpoint 2^-1075 (752 significant digits), in both
-    // fractional form and pure integer-plus-exponent form.
+  test("rounds the smallest subnormal midpoint across fractional, exponent, and cross-dot forms", () => {
     const minMidDigits = (5n ** 1075n).toString();
     const minMid = minMidDigits[0] + "." + minMidDigits.slice(1);
     expect(Object.is(Number(minMid + "e-324"), 0)).toBe(true);
@@ -161,14 +162,13 @@ describe("Number constructor", () => {
     expect(Number(minMid + "0".repeat(1000) + "1e-324")).toBe(Number.MIN_VALUE);
     expect(Object.is(Number(minMidDigits + "0".repeat(1000) + "e-2075"), 0)).toBe(true);
     expect(Number(minMidDigits + "0".repeat(1000) + "1e-2076")).toBe(Number.MIN_VALUE);
-    // Cap reached in the integer part while dropped digits cross the decimal point.
     expect(Object.is(Number(minMidDigits + "0".repeat(1000) + "." + "0".repeat(1000) + "e-2075"), 0)).toBe(true);
     expect(Number(minMidDigits + "0".repeat(1000) + "." + "0".repeat(1000) + "1e-2075")).toBe(Number.MIN_VALUE);
     expect(Object.is(Number("-" + minMid + "0".repeat(1000) + "e-324"), -0)).toBe(true);
     expect(Number("-" + minMid + "0".repeat(1000) + "1e-324")).toBe(-Number.MIN_VALUE);
+  });
 
-    // Maximum-length 768-digit binary64 midpoints: (2^54 - 3) * 2^-1075 (even tie)
-    // and (2^54 - 1) * 2^-1075 (odd tie).
+  test("rounds maximum-length 768-digit midpoints accurately", () => {
     const evenMaxMidDigits = (((1n << 54n) - 3n) * (5n ** 1075n)).toString();
     const evenMaxMid = evenMaxMidDigits[0] + "." + evenMaxMidDigits.slice(1);
     const evenLow = (2 ** 53 - 2) * 2 ** -1074;
@@ -186,8 +186,9 @@ describe("Number constructor", () => {
     expect(Number(oddMaxMid + "e-308")).toBe(2 ** -1021);
     expect(Number(oddMaxMid + "0".repeat(1000) + "e-308")).toBe(2 ** -1021);
     expect(Number(oddMaxMidBelow + "9".repeat(1000) + "e-308")).toBe(evenHigh);
+  });
 
-    // Overflow midpoint (2^54 - 1) * 2^970 (309 digits) around Number.MAX_VALUE.
+  test("rounds the overflow midpoint around Number.MAX_VALUE", () => {
     const overflowMid = (((1n << 54n) - 1n) * (1n << 970n)).toString();
     const overflowBelow = ((((1n << 54n) - 1n) * (1n << 970n)) - 1n).toString();
     expect(Number(overflowMid)).toBe(Infinity);
@@ -196,8 +197,9 @@ describe("Number constructor", () => {
     expect(Number(overflowBelow + "." + "9".repeat(1000))).toBe(Number.MAX_VALUE);
     expect(Number("-" + overflowMid + "." + "0".repeat(1000))).toBe(-Infinity);
     expect(Number("-" + overflowBelow + "." + "9".repeat(1000))).toBe(-Number.MAX_VALUE);
+  });
 
-    // Long fractions and long integers with negative exponents keep their decimal scale.
+  test("preserves decimal scale for long fractions and negative-exponent integers", () => {
     expect(Number("0." + "1".repeat(50000))).toBe(1 / 9);
     expect(Number("1".repeat(50000) + "e-50000")).toBe(1 / 9);
     expect(Number("1" + "0".repeat(50000) + "e-50000")).toBe(1);

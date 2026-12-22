@@ -17,13 +17,13 @@ function TryTextToUInt64(const AText: string; out AValue: UInt64): Boolean;
 // Converts a grammar-valid decimal numeral to the nearest binary64 value using
 // round-to-nearest, ties-to-even. Invalid decimal text returns NaN. Callers
 // with a narrower grammar (source literals, JSON, TOML) validate that grammar
-// before delegating the decimal value conversion here. Leading and trailing
-// zeros are stripped and at most 768 significant digits plus one sticky digit
-// reach the exact rational conversion, so conversion time is linear in the
-// input length. AStep, when given, is called every 2^20 characters during the
-// scan and forwarded to the exact conversion so a caller with limits of its
-// own (a compile) can stop conversion by raising from it. Every other caller
-// leaves it out.
+// before delegating the decimal value conversion here. Leading zeros (and
+// trailing zeros when nothing is truncated) are stripped and at most 768
+// significant digits plus one sticky digit reach the exact rational
+// conversion, so conversion time is linear in the input length. AStep, when
+// given, is called every 2^20 characters during the scan so a caller with
+// limits of its own (a compile) can stop conversion by raising from it. Every
+// other caller leaves it out.
 function DecimalTextToNumber(const AText: string;
   const AStep: TBigIntegerStep = nil): Double;
 
@@ -986,14 +986,13 @@ begin
 end;
 
 function ExactDecimalToNumber(const ADigits: string;
-  const ADecimalExponent: Integer; const ANegative: Boolean;
-  const AStep: TBigIntegerStep): Double;
+  const ADecimalExponent: Integer; const ANegative: Boolean): Double;
 var
   Numerator, Denominator, FivePower: TBigInteger;
   BinaryScale, BinaryExponent: Integer;
   Significand, Bits: UInt64;
 begin
-  Numerator := TBigInteger.FromDecimalString(ADigits, AStep);
+  Numerator := TBigInteger.FromDecimalString(ADigits);
   Denominator := TBigInteger.One;
   BinaryScale := ADecimalExponent;
   if ADecimalExponent >= 0 then
@@ -1202,7 +1201,7 @@ begin
   SetString(DigitsText, PChar(@Components.Digits[0]),
     Components.DigitCount);
   Result := ExactDecimalToNumber(DigitsText,
-    Integer(Components.DecimalExponent), Components.Negative, AStep);
+    Integer(Components.DecimalExponent), Components.Negative);
 end;
 
 // ES2026 §7.1.4.1.2 Runtime Semantics: StringNumericValue.
