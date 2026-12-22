@@ -9835,7 +9835,7 @@ begin
           // as one: ForStatement falls back to it where no `of` or `in` follows
           // the target's assertions.
           if CanBeForOfTarget and not ScanState.NeedsOperand and
-             not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
+             not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) and
              not HasLineTerminatorBeforePeek and
              ((CurrentType = gttAs) or
               CheckContextualKeyword(KEYWORD_SATISFIES)) then
@@ -9849,8 +9849,9 @@ begin
           if CanBeForOfTarget and
              (AfterTargetAssertion or not ScanState.NeedsOperand or
               ((FCurrent >= 2) and
-               (FTokens[FCurrent - 2].TokenType in [gttDot, gttOptionalChaining]))) and
-             not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
+               (FTokens[FCurrent - 2].TokenType in [gttDot, gttOptionalChaining,
+                 gttHash]))) and
+             not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) and
              CheckContextualKeyword(KEYWORD_OF) and
              not InitializerFollowsOf then
             Exit(WithoutSemicolon);
@@ -9860,7 +9861,7 @@ begin
           // after a prefix update, await or yield is not a separator.
           // Do not change the lexical-goal heuristic for the expression's body.
           if CanBeForOfTarget and not AfterTargetAssertion and
-             not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
+             not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) and
              (((CurrentType <> gttNew) and
                not ((CurrentType = gttNot) and
                     IsNonNullAssertionScanToken(ScanState)) and
@@ -9984,7 +9985,7 @@ begin
           case CurrentType of
             gttIn:
               if (QuestionDepth = 0) and
-                 not (Previous.TokenType in [gttDot, gttOptionalChaining]) then
+                 not (Previous.TokenType in [gttDot, gttOptionalChaining, gttHash]) then
                 Exit(not CheckEscapedIdentifierKeyword(KEYWORD_IN));
             gttComma, gttSemicolon, gttRightParen:
               Exit;

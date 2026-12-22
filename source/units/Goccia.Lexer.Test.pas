@@ -43,6 +43,7 @@ type
     procedure TestHashbangRequiresHashbangLexicalGoal;
     procedure TestCommentTerminatedByUnicodeLineTerminators;
     procedure TestTokenizesKeywordTokens;
+    procedure TestTokenizesPrivateNameSpelledLikeKeyword;
     procedure TestContextualKeywordTokensUseDivGoal;
     procedure TestUnicodeIdentifierStartAndPartCodePoints;
     procedure TestEscapedIdentifiersUseECMAScriptIdentifierRules;
@@ -83,6 +84,8 @@ begin
     TestHashbangRequiresHashbangLexicalGoal);
   Test('Terminates comment on Unicode line terminators', TestCommentTerminatedByUnicodeLineTerminators);
   Test('Tokenizes keyword tokens', TestTokenizesKeywordTokens);
+  Test('Tokenizes a private name spelled like a keyword as an identifier',
+    TestTokenizesPrivateNameSpelledLikeKeyword);
   Test('Contextual keyword tokens use explicit division lexical goal',
     TestContextualKeywordTokensUseDivGoal);
   Test('Unicode identifier start and part code points',
@@ -686,6 +689,32 @@ var
 begin
   for I := Low(ExpectedKeywordTokens) to High(ExpectedKeywordTokens) do
     AssertTokenizesKeywordToken(ExpectedKeywordTokens[I].Keyword, ExpectedKeywordTokens[I].TokenType);
+end;
+
+{ ES2026 §12.7: the name after `#` is an IdentifierName. The keyword is scanned
+  three times, new to the lexer and then known to it, and only the one after `#`
+  is a name; the `/` after it divides. }
+procedure TLexerTests.TestTokenizesPrivateNameSpelledLikeKeyword;
+const
+  EXPECTED: array[0..7] of TGocciaTokenType = (gttHash, gttIdentifier,
+    gttReturn, gttHash, gttIdentifier, gttSlash, gttNumber, gttEOF);
+var
+  Lexer: TGocciaLexer;
+  Tokens: TGocciaTokenList;
+  I: Integer;
+begin
+  Lexer := TGocciaLexer.Create('#return return #return / 2', 'private-name.js');
+  try
+    ScanAllTokens(Lexer, glgInputElementDiv);
+    Tokens := Lexer.Tokens;
+    Expect<Integer>(Tokens.Count).ToBe(Length(EXPECTED));
+    for I := 0 to High(EXPECTED) do
+      Expect<TGocciaTokenType>(Tokens[I].TokenType).ToBe(EXPECTED[I]);
+    Expect<string>(Tokens[1].Lexeme).ToBe(KEYWORD_RETURN);
+    Expect<string>(Tokens[4].Lexeme).ToBe(KEYWORD_RETURN);
+  finally
+    Lexer.Free;
+  end;
 end;
 
 procedure TLexerTests.TestContextualKeywordTokensUseDivGoal;

@@ -101,6 +101,7 @@ type
       out AText: string; out ATokenType: TGocciaTokenType);
     // The hot paths below hold no managed local or temporary: in FPC one
     // gives the whole routine an implicit exception frame (setjmp) per call.
+    function NamesPrivateElement: Boolean;
     procedure AddInternedIdentifier(const AStart, ALength: Integer);
     procedure AddNewIdentifier(const AStart, ALength: Integer);
     procedure RefreshTypeText(const ATokenType: TGocciaTokenType);
@@ -671,6 +672,16 @@ begin
     FStart - 1, FCurrent - 1, False);
 end;
 
+// ES2026 §12.7 PrivateIdentifier :: # IdentifierName. Whether the name being
+// scanned is that IdentifierName: a name even when it is spelled like a
+// keyword, so its token is an identifier and never a keyword's. The two are one
+// token of the language; '#' is only scanned with a name right after it.
+function TGocciaLexer.NamesPrivateElement: Boolean;
+begin
+  Result := (FTokens.Count > 0) and
+    (FTokens[FTokens.Count - 1].TokenType = gttHash);
+end;
+
 // Wrapping arithmetic (hash, SWAR): no overflow or range checks, which a
 // development build turns on.
 {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
@@ -679,6 +690,7 @@ var
   H: Cardinal;
   I, Mask, Slot: Integer;
   P: PChar;
+  TokenType: TGocciaTokenType;
 begin
   P := @FSource[AStart];
   H := 2166136261;
@@ -696,7 +708,10 @@ begin
       if (FIdentHashes[Slot] = H) and (Length(FIdentTexts[Slot]) = ALength) and
          CompareMem(Pointer(FIdentTexts[Slot]), P, ALength * SizeOf(Char)) then
       begin
-        FTokens.Add(FIdentTypes[Slot], FIdentTexts[Slot], FStart - 1, FCurrent - 1, False);
+        TokenType := FIdentTypes[Slot];
+        if (TokenType <> gttIdentifier) and NamesPrivateElement then
+          TokenType := gttIdentifier;
+        FTokens.Add(TokenType, FIdentTexts[Slot], FStart - 1, FCurrent - 1, False);
         Exit;
       end;
       Slot := (Slot + 1) and Mask;
@@ -712,6 +727,8 @@ var
   TokenType: TGocciaTokenType;
 begin
   InternIdentifier(AStart, ALength, Text, TokenType);
+  if (TokenType <> gttIdentifier) and NamesPrivateElement then
+    TokenType := gttIdentifier;
   AddToken(TokenType, Text, False);
 end;
 
