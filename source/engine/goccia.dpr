@@ -117,7 +117,7 @@ end;
 { --test: the language profile and source type of the nearest goccia.json (CLI.ConfigFile, as the CLIs find
   it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
-  out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities);
+  out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities; out ModuleSources: Boolean);
 var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TStringList;
   Vals: UnicodeString; Bytes: Int64; Req: TGocciaConfigPermissionRequest; Cap: TGocciaCapability;
   function Flag(const Key: string): Boolean;
@@ -160,6 +160,7 @@ begin
   Prof.FunctionCtor := Flag('unsafe-function-constructor');
   Prof.ShadowRealm := Flag('unsafe-shadowrealm');
   Prof.StrictTypes := Flag('strict-types');
+  ModuleSources := Flag('experimental-js-module-source');
   if not FindConfigEntry(Entries, 'source-type', SourceType) then SourceType := '';
   { --max-memory wins over the file }
   if (HeapCeiling <= 0) and FindConfigEntry(Entries, 'max-memory', V) and TryParseByteSize(V, Bytes, SizeErr) and
@@ -195,12 +196,13 @@ end;
 
 { --test FILE: GocciaTestRunner's run of one test file. The engine with the test framework API (prelude/testing.js)
   and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
-  top-level import or export declaration), then its suites }
+  top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
+  and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
 procedure RunTestFile(const FileName: string; const SrcText: UnicodeString);
 var Prof: TLangProfile; SourceType: string; Err, ConfigJson: UnicodeString; Engine: TGocciaEngine; R: TGocciaRunResult;
-  Caps: TGocciaCapabilities;
+  Caps: TGocciaCapabilities; ModuleSources: Boolean;
 begin
-  LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps);
+  LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
   Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
   Engine.Capabilities := Caps;
   { GOCCIA_COVERAGE=1: the file runs under coverage (its results must not change) }
@@ -211,6 +213,7 @@ begin
     Engine.Coverage := True;
   end;
   Engine.Profile := Prof;
+  Engine.JSModuleSources := ModuleSources;
   Engine.ConfigJson := ConfigJson;
   Engine.TestMode := True;
   { --max-memory, else the file's config (LoadTestConfig) }
