@@ -2315,7 +2315,8 @@ begin
       Exit(False);
     end;
   end;
-  Result := SetVS(GlobalObj, IC^.Key, V, Fr^.Tpl^.IsStrict);
+  { InheritedHasV can run script code and collect, so re-read the rooted register rather than V }
+  Result := SetVS(GlobalObj, IC^.Key, VStack[Fr^.Base + A], Fr^.Tpl^.IsStrict);
 end;
 
 function JH_Compare(Fr: PFrame; I: QWord): Boolean;
