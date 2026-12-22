@@ -25,8 +25,11 @@ methods and getters are covered.
   is located at the statement, or at the body's closing brace.
 - **A type predicate is not enforced.** `x is string` describes an argument; the function returns a boolean, or
   nothing after `asserts`.
-- **Async functions, generators and constructors are not checked.** The annotation of the first two is the type of the
-  promise or iterator the call gives, which the engine makes itself. A constructor has none.
+- **Async functions, generators and class constructors are not checked.** The annotation of the first two is the type of
+  the promise or iterator the call gives, which the engine makes itself. A class constructor has none.
+- **A `function` is checked the same way when `new` calls it,** although `new` gives its caller the new object when the
+  body returns a primitive: `function Made(): object {}` throws for `new Made()`. TypeScript lets `new` call only a
+  function whose return type is `void`, and `void` is not enforced.
 - **A call in a checked function's `return` is not a tail call.** The caller's frame has to stay for the check.
 
 There is no new opcode: `opCheckType` already checks a register against a type code, so compiled bytecode keeps its

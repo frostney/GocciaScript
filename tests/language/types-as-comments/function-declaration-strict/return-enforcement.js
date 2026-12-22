@@ -46,9 +46,13 @@ describe("function declarations and expressions", () => {
     expect(await later()).toBe(1);
   });
 
-  test("a function called with new", () => {
+  test("a function called with new is checked on what its body returns", () => {
     function Made(): number { this.x = 1; return this.x; }
     expect(new Made().x).toBe(1);
     expect(Made.call({})).toBe(1);
+    function Empty(): object { this.x = 1; }
+    expect(() => new Empty()).toThrow(TypeError);
+    function Plain(): void { this.x = 1; }
+    expect(new Plain().x).toBe(1);
   });
 });

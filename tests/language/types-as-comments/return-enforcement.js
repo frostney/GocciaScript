@@ -54,7 +54,7 @@ describe("the forms a return type is enforced for", () => {
 });
 
 describe("return types that stay unenforced", () => {
-  test("unions, names, any, unknown, void, never and literal types", () => {
+  test("unions, names, any, unknown, void, undefined, never and literal types", () => {
     type Alias = number;
     const union = (value): string | number => value;
     const nullable = (value): object | null => value;
@@ -63,10 +63,11 @@ describe("return types that stay unenforced", () => {
     const any = (value): any => value;
     const unknown = (value): unknown => value;
     const nothing = (value): void => value;
+    const undef = (value): undefined => value;
     const never = (value): never => value;
     const literal = (value): "a" => value;
     const shape = (value): { x: number } => value;
-    for (const f of [union, nullable, named, list, any, unknown, nothing, never, literal, shape]) {
+    for (const f of [union, nullable, named, list, any, unknown, nothing, undef, never, literal, shape]) {
       expect(f(true)).toBe(true);
       expect(f(undefined)).toBe(undefined);
     }
@@ -273,6 +274,15 @@ describe("the value checked is the one the caller gets", () => {
     const f = (): number => { for (const value of values) { return value; } };
     expect(f).toThrow(TypeError);
     expect(seen).toEqual(["closed"]);
+    // (a throw closes the iterator too: only an error of the close itself shows which came first)
+    const refusing = {
+      [Symbol.iterator]: () => ({
+        next: () => ({ value: "s", done: false }),
+        return: () => { throw new RangeError("close"); },
+      }),
+    };
+    const g = (): number => { for (const value of refusing) { return value; } };
+    expect(g).toThrow(RangeError);
   });
 
   test("a resource is disposed before the check", () => {
@@ -283,6 +293,29 @@ describe("the value checked is the one the caller gets", () => {
     };
     expect(f).toThrow(TypeError);
     expect(seen).toEqual(["disposed"]);
+    const g = (): number => {
+      using resource = { [Symbol.dispose]: () => { throw new RangeError("dispose"); } };
+      return "s";
+    };
+    expect(g).toThrow(RangeError);
+  });
+
+  test("a call in a return is checked past the depth where a tail call would reuse the frame", () => {
+    const text = () => "s";
+    const one = () => 1;
+    const f = (n, end): number => n > 0 ? f(n - 1, end) : end();
+    const outer = (n): number => n > 0 ? loose(n - 1) : 1;
+    const loose = (n) => n > 0 ? loose(n - 1) : text();
+    expect(f(2000, one)).toBe(1);
+    expect(() => f(2000, text)).toThrow(TypeError);
+    expect(() => outer(2000)).toThrow(TypeError);
+  });
+
+  test("a class constructor is not checked: its caller gets the object", () => {
+    class Point {
+      constructor(): number { this.x = 1; }
+    }
+    expect(new Point().x).toBe(1);
   });
 });
 
@@ -305,6 +338,13 @@ describe("the value a checked call gives", () => {
     const f = (value: string | number): number => value;
     expect(f(1)).toBe(1);
     expect(() => f("s")).toThrow(TypeError);
+  });
+
+  test("a binding with a type checks a result combined into it", () => {
+    const text = () => "s";
+    let total = 1;
+    expect(() => { total += text(); }).toThrow(TypeError);
+    expect(total).toBe(1);
   });
 
   test("a binding initialized from the call is not typed by the annotation", () => {

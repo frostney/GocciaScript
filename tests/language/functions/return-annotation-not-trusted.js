@@ -127,3 +127,20 @@ describe("call to an arrow annotated with another primitive type", () => {
     expect(three() ** 1).toBe(3);
   });
 });
+
+describe("other functions annotated with a type they do not return", () => {
+  test("methods and getters", () => {
+    const o = {
+      method(): number { return "s"; },
+      get read(): object { return 1; },
+    };
+    class C {
+      static fixed(): string { return 1; }
+      get read(): boolean {}
+    }
+    expect(o.method() + 1).toBe("s1");
+    expect(o.read + 1).toBe(2);
+    expect(C.fixed() + 1).toBe(2);
+    expect(new C().read).toBe(undefined);
+  });
+});
