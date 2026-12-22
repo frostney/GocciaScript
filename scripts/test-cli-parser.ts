@@ -12458,10 +12458,11 @@ console.log("Enum member names repeated...");
 
 console.log('A "/" after an unparenthesized new expression divides...');
 {
-  // Accepted divisions live in tests/language/expressions/new/. These are the
-  // sources the division goal makes a SyntaxError: reading the "/" as an
-  // operator leaves the rest of the line to be parsed as an expression, and
-  // there is no expression there.
+  // Accepted divisions live in tests/language/expressions/new/. The first two
+  // sources here are ones the division goal makes a SyntaxError: reading the
+  // "/" as an operator leaves the rest of the line to be parsed as an
+  // expression, and there is no expression there. The third guards a
+  // diagnostic the same change touched.
   const header = "class Ten { valueOf() { return 10; } }\n";
 
   // `new Ten` + line break + `/1/.test("1")` is `new Ten / 1 / .test("1")`:
@@ -12484,8 +12485,10 @@ console.log('A "/" after an unparenthesized new expression divides...');
     { message: "Invalid assignment target", line: 2, column: 16 },
   );
 
-  // The look for "?." past the callee takes the division goal with the rest,
-  // so its own diagnostic still reports the chain rather than a stray literal.
+  // "?." lexes the same under either goal, so this case is refused on an engine
+  // without the change too. It is a guard, not a goal test: the look for "?."
+  // past the callee moved to the division goal with the rest, and this pins
+  // that its message and position came through that move unchanged.
   refused(
     "optional chaining in an unparenthesized new expression",
     `${header}const box = { Ten };\nnew box?.Ten;\n`,
