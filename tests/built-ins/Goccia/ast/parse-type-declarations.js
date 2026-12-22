@@ -398,6 +398,8 @@ describe("ast.parse type-level declarations", () => {
     ["a namespace named debugger", "declare namespace debugger {}", 'Unexpected reserved word "debugger" (1:19)'],
     ["a namespace named by a string", 'declare namespace "m" {}', "Expected namespace name (1:19)"],
     ["an ambient class with a member after its extends type arguments", "declare class C extends A<B>.C {}", 'Expected "{" before class body (1:29)'],
+    ["an ambient class with an optional call with type arguments after its extends type arguments", "declare class C extends A<B>?.<C>() {}", 'Expected "{" before class body (1:29)'],
+    ["an ambient class with a second type argument list after its extends type arguments", "declare class C extends A<B><D> {}", 'Expected "{" before class body (1:29)'],
     ["a class with a slash after its type parameters", "class C<T> / 2 {}", 'Expected "{" before class body (1:12)'],
   ];
 

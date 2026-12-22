@@ -20,7 +20,7 @@ escape name nothing (ES2026 §12.7.2, §13.1.1), so `declare enum \u0063lass {}`
 every form: `interface debugger {}`, `type \u0069f = number;` and `export default interface \u0063lass {}` were erased
 and the file ran (#3121). The first name of `declare namespace` and `declare module` was not checked either, and a
 string after `namespace` was read as a module's: `declare namespace debugger {}`, `declare namespace \u0063lass {}` and
-`declare namespace "m" {}` ran (#3114). ADR 0294 left both open. TypeScript 5.9.3 reports each of them.
+`declare namespace "m" {}` ran (#3114). ADR 0294 left the namespace case open. TypeScript 5.9.3 reports each of them.
 
 An ambient class's `extends` expression went on after its type arguments through a `.`, a `?.`, a `[`, a `!` or a
 second `<`: `declare class C extends A<B>.C {}` and `declare class C extends A<B>[0] {}` ran (#3115), where a class that
@@ -55,11 +55,12 @@ before a name or a string, as `type` and `interface` do only before a name, and 
 is where a class that is not ambient reads them as part of the expression: there type arguments are a call's or a
 tagged template's, and anything else ends the expression. Any other token after the `>` is
 `Expected "{" before class body` at that token, with and without `--compat-asi`; `A<B>(1).C` and ``A<B>`t` `` go on as
-before. That refuses heads TypeScript's parser reads: an optional call, with or without type arguments of its own
-(`declare class C extends A<B>?.() {}`, `A<B>?.<C>()`), and an element access on the line after the `>`
-(`declare class C extends A<B>` and then `[0] {}`), which it reads as an access of the instantiated expression. A class
-that is not ambient refuses each of them at the same token, and the ambient head follows that class, as ADR 0294 has it
-follow it for a `,` after the expression.
+before. That refuses heads TypeScript's parser reads: an optional chain of any kind after the `>`
+(`declare class C extends A<B>?.() {}`, `A<B>?.<C>()`, `A<B>?.[0]`), and an element access or an optional call on the
+line after it (`declare class C extends A<B>` and then `[0] {}` or `?.() {}`), which it reads as a part of the
+instantiated expression. A class that is not ambient refuses each of them at the same token, and the ambient head
+follows that class, as ADR 0294 has it follow it for a `,` after the expression. In a `.ts` file `A<B>?.<C>()` and
+`A<B><D>` are read this way; elsewhere a `<C>` there starts a JSX element.
 
 **The token after a type parameter or type argument list is read by the head it ends, not by the list's reader.** No
 expression starts after a class's type parameters (a declaration, an expression or an ambient class), after a method's
@@ -77,9 +78,9 @@ parameters, starts a regular expression there too, so that is a question of the 
 - Source that ran before is now a `SyntaxError`: an interface, a type alias, a namespace or a module named `debugger`
   or a reserved word written with an escape, and a namespace named by a string. TypeScript's parser or checker refuses
   each of them (TS2427, TS2457, TS2819, TS1359, TS1003).
-- `declare class C extends A<B>.C {}`, `A<B>?.C`, `A<B>[0]`, `A<B>!`, `A<B><D>`, `A<B>?.()` and `A<B>?.<C>()` after an
-  ambient class's `extends` are now a `SyntaxError` at the token after the `>`, as they are for a class that is not
-  ambient.
+- `declare class C extends A<B>.C {}`, `A<B>?.C`, `A<B>[0]`, `A<B>!`, `A<B><D>`, `A<B>?.()`, `A<B>?.<C>()` and
+  `A<B>?.[0]` after an ambient class's `extends` are now a `SyntaxError` at the token after the `>`, as they are for a
+  class that is not ambient.
 - `class C<T> / 2 {}` and the other heads above report the `/` where they reported a regular expression with no end;
   `class C<T> /x/ {}` reports the same token as before. Nothing that ran before stops running for this rule.
 - A declaration inside the body of a `declare namespace`, `declare module` or `declare global` is skipped with that body

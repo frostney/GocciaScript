@@ -1,6 +1,6 @@
 /*---
 description: Under ASI a generic class's or method's head goes on across a line break after its type parameters or type arguments
-features: [types-as-comments]
+features: [compat-asi, types-as-comments]
 ---*/
 
 // The token after the `>` that closes a class's or a method's type

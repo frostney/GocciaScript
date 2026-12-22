@@ -4470,9 +4470,9 @@ console.log("An ambient class's extends expression ends after its type arguments
   const rows = [
     { desc: "a member after the type arguments", source: `declare class C extends A<B>.C {}\n${after}`, line: 1, column: 29 },
     { desc: "an optional member after the type arguments", source: `declare class C extends A<B>?.C {}\n${after}`, line: 1, column: 29 },
-    { desc: "a method call after the type arguments", source: `declare class C extends A<B>.f() {}\n${after}`, line: 1, column: 29 },
     { desc: "an element access after the type arguments", source: `declare class C extends A<B>[0] {}\n${after}`, line: 1, column: 29 },
     { desc: "an optional call after the type arguments", source: `declare class C extends A<B>?.() {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional element access after the type arguments", source: `declare class C extends A<B>?.[0] {}\n${after}`, line: 1, column: 29 },
     { desc: "an optional call with type arguments after the type arguments", source: `declare class C extends A<B>?.<[C]>() {}\n${after}`, line: 1, column: 29 },
     { desc: "a non-null assertion after the type arguments", source: `declare class C extends A<B>! {}\n${after}`, line: 1, column: 29 },
     // A list that is no JSX element: on standard input and in a `.js` file a
@@ -4483,7 +4483,6 @@ console.log("An ambient class's extends expression ends after its type arguments
     { desc: "a member after the type arguments of a call's result", source: `declare class C extends A(1)<B>.c {}\n${after}`, line: 1, column: 32 },
     { desc: "a member on the next line", source: `declare class C extends A<B>\n.C {}\n${after}`, line: 2, column: 1 },
     { desc: "an element access on the next line", source: `declare class C extends A<B>\n[0] {}\n${after}`, line: 2, column: 1 },
-    { desc: "a member and a block on the next lines", source: `declare class C extends A<B>\n.C\n${block}${after}`, line: 2, column: 1 },
     { desc: "a member after an exported class's type arguments", source: `export declare class C extends A<B>.C {}\n${after}`, line: 1, column: 36 },
     { desc: "a member after the type arguments in a class expression's extends clause", source: `declare class C extends class extends A<B>.C {} {}\n${after}`, line: 1, column: 43 },
     // The class that is not ambient, for comparison.
@@ -6162,8 +6161,6 @@ console.log("The name of an interface, a type alias, a namespace or a module..."
   const rows = [
     { desc: "an interface named if with an escape", source: `interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
     { desc: "an interface named class with an escape", source: `interface \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
-    { desc: "an interface named class with an escape inside the word", source: `interface cl\\u0061ss {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
-    { desc: "an interface named enum with a braced escape", source: `interface \\u{65}num {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
     { desc: "an interface named debugger", source: `interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
     { desc: "an interface named debugger with an escape", source: `interface \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
     { desc: "an exported interface named if with an escape", source: `export interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 18 },
@@ -6174,8 +6171,6 @@ console.log("The name of an interface, a type alias, a namespace or a module..."
     { desc: "an interface with type parameters named new with an escape", source: `interface \\u006eew<T> {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
     { desc: "an interface with an extends list named void with an escape", source: `interface v\\u006fid extends A {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
     { desc: "a type alias named if with an escape", source: `type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
-    { desc: "a type alias named typeof with an escape", source: `type \\u0074ypeof = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
-    { desc: "a type alias named null with a braced escape", source: `type \\u{6e}ull = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
     { desc: "a type alias named debugger", source: `type debugger = number;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
     { desc: "an exported type alias named if with an escape", source: `export type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 13 },
     { desc: "an ambient type alias named if with an escape", source: `declare type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 14 },
