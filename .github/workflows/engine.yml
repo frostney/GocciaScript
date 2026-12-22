@@ -106,6 +106,14 @@ jobs:
             fi
           done
 
+      - name: Bytecode files round-trip every test file
+        # Each file through GocciaTestRunner under its goccia.json, plainly and with GOCCIA_ARTIFACT_ROUNDTRIP=1; a
+        # file whose plain run does not pass fails the step, since two runs that fail alike would agree.
+        run: python3 scripts/engine/artifact-roundtrip-tests.py build/GocciaTestRunner 4 tests
+
+      - name: The GC-stress and round-trip sweeps report a file whose plain run does not pass
+        run: python3 scripts/engine/testfile-sweep-test.py build/GocciaTestRunner
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -711,9 +719,6 @@ jobs:
 
       - name: A symlinked bytecode Script resolves import() from the real directory across runs
         run: bash scripts/engine/script-artifact-imports-test.sh
-
-      - name: Bytecode files round-trip every test file
-        run: python3 scripts/engine/artifact-roundtrip-tests.py build/engine/goccia 4 tests
 
       - name: Tampered bytecode files fail in every tier
         run: python3 scripts/engine/artifact-tamper-tests.py build/GocciaBundler build/GocciaRunner

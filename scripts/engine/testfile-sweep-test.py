@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Checks scripts/engine/gcstress-tests.py and scripts/engine/artifact-roundtrip-tests.py (scripts/engine/testfile_sweep.py).
+
+Against a stand-in runner, whose report for each file and run the file itself names, it checks what each script
+prints and returns: a file whose two runs fail alike is FAIL and the sweep fails, never "OK"; a plain run that crashes
+or times out is FAIL; a run that differs from a passing plain run, or crashes, is BAD; the cases each script accepts
+(a case skipped under stress, a reclamation test passing fewer after a round trip) stay OK; and a test mode set in the
+caller's environment does not reach the plain run.
+
+Given a built GocciaTestRunner, it also runs both scripts with it over a failing file, which each must report FAIL,
+and over tests/language/modules/source-phase-experimental, whose files need their goccia.json's
+experimental-js-module-source and so passed only by failing alike before the scripts ran GocciaTestRunner: each must
+print "OK tests (<n> files)" for all of them.
+
+Usage: testfile-sweep-test.py [GocciaTestRunner binary]"""
+import contextlib, io, json, os, re, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GCSTRESS = os.path.join(HERE, 'gcstress-tests.py')
+ROUNDTRIP = os.path.join(HERE, 'artifact-roundtrip-tests.py')
+
+# The stand-in runner: checks it was called as the sweep calls GocciaTestRunner, picks the run from the environment
+# (round trip, stressed or plain) and prints the report the file's first line names for that run, or crashes or
+# hangs as it says.
+FAKE_RUNNER = r'''#!/usr/bin/env python3
+import json, os, sys, time
+args = sys.argv[1:]
+assert args[:4] == ['-P', '--no-progress', '--timeout=0', '--output=compact-json'], args
+spec = json.loads(open(args[4]).readline().split('sweep-test:', 1)[1])
+if os.environ.get('GOCCIA_ARTIFACT_ROUNDTRIP') == '1':
+    run = 'roundtrip'
+elif os.environ.get('GOCCIA_GC_VERIFY') == '1':
+    assert os.environ.get('GOCCIA_NURSERY_KB') == '16', 'stressed without a small nursery'
+    run = 'stressed'
+else:
+    run = 'plain'
+r = spec.get(run, spec['plain'])
+if 'crash' in r:
+    sys.stderr.write(r['crash'] + '\n')
+    sys.exit(70)
+if 'hang' in r:
+    time.sleep(1000)
+f = {'fileName': args[4], 'ok': True, 'passed': r.get('passed', 0), 'failed': r.get('failed', 0),
+     'skipped': r.get('skipped', 0), 'suiteErrors': r.get('suiteErrors', 0), 'totalTests': r.get('total', 0),
+     'errorMessage': r.get('error', ''), 'failedTests': []}
+print(json.dumps({'ok': True, 'files': [f], 'results': [f]}))
+'''
+
+PASS3 = {'passed': 3, 'total': 3}
+SUITE_ERROR = {'error': 'SyntaxError: A source text module has no source phase representation'}
+# name: (the file's runs, what gcstress-tests.py reports, what artifact-roundtrip-tests.py reports)
+CASES = {
+    # the trap: both runs fail with the same suite error
+    'fail-alike.js': ({'plain': SUITE_ERROR}, 'FAIL', 'FAIL'),
+    'failed-test-alike.js': ({'plain': {'passed': 2, 'failed': 1, 'total': 3}}, 'FAIL', 'FAIL'),
+    'suite-errors-alike.js': ({'plain': {'passed': 2, 'suiteErrors': 1, 'total': 2}}, 'FAIL', 'FAIL'),
+    'plain-crash.js': ({'plain': {'crash': 'Engine fault: bad cell'}}, 'FAIL', 'FAIL'),
+    'pass-alike.js': ({'plain': PASS3}, 'OK', 'OK'),
+    'other-differs.js': ({'plain': PASS3, 'stressed': {'passed': 2, 'failed': 1, 'total': 3},
+                          'roundtrip': {'passed': 2, 'failed': 1, 'total': 3}}, 'BAD', 'BAD'),
+    'other-crash.js': ({'plain': PASS3, 'stressed': {'crash': 'Engine fault: heap verification failed'},
+                        'roundtrip': {'crash': 'artifact round trip: module rejected'}}, 'BAD', 'BAD'),
+    'other-file-error.js': ({'plain': PASS3, 'stressed': dict(PASS3, **SUITE_ERROR),
+                             'roundtrip': dict(PASS3, **SUITE_ERROR)}, 'BAD', 'BAD'),
+    # a case skipped under stress (Goccia.build.gcStress) is passed+skipped together; the round trip compares exactly
+    'skipped-under-stress.js': ({'plain': PASS3, 'stressed': {'passed': 2, 'skipped': 1, 'total': 3},
+                                 'roundtrip': {'passed': 2, 'skipped': 1, 'total': 3}}, 'OK', 'BAD'),
+    # a reclamation test may pass fewer of the same total after a round trip
+    'frame-released.js': ({'plain': PASS3, 'stressed': {'passed': 2, 'failed': 1, 'total': 3},
+                           'roundtrip': {'passed': 2, 'failed': 1, 'total': 3}}, 'BAD', 'OK'),
+}
+
+failures = []
+
+
+def expect(label, cond, detail=''):
+    if not cond:
+        failures.append('%s%s' % (label, (': ' + detail) if detail else ''))
+
+
+def run_script(script, runner, paths, env=None):
+    p = subprocess.run([sys.executable, script, runner, '4'] + paths, capture_output=True, text=True,
+                       env=dict(os.environ, **(env or {})), timeout=600)
+    return p.returncode, p.stdout, p.stderr
+
+
+def reported(stdout):
+    """{file name: 'FAIL' | 'BAD' | 'TIMEOUT'} and the OK line's count, or None without one"""
+    kinds = {}
+    for line in stdout.splitlines():
+        m = re.match(r'(FAIL|BAD|TIMEOUT) (\S+?): ', line)
+        if m:
+            kinds[os.path.basename(m.group(2))] = m.group(1)
+    ok = re.search(r'^OK tests \((\d+) files\)$', stdout, re.M)
+    return kinds, (int(ok.group(1)) if ok else None)
+
+
+def stand_in_cases(work):
+    runner = os.path.join(work, 'fake-runner')
+    with open(runner, 'w') as f:
+        f.write(FAKE_RUNNER)
+    os.chmod(runner, 0o755)
+    files = os.path.join(work, 'files')
+    os.makedirs(files)
+    for name, (spec, _, _) in CASES.items():
+        with open(os.path.join(files, name), 'w') as f:
+            f.write('// sweep-test: %s\n' % json.dumps(spec))
+    for script, column in ((GCSTRESS, 1), (ROUNDTRIP, 2)):
+        tag = os.path.basename(script)
+        # each case on its own: the exit status and the OK line follow from that file alone
+        for name, case in CASES.items():
+            want = case[column]
+            rc, out, err = run_script(script, runner, [os.path.join(files, name)])
+            kinds, ok = reported(out)
+            label = '%s %s' % (tag, name)
+            if want == 'OK':
+                expect(label, rc == 0 and ok == 1 and not kinds, 'exit %d, stdout %r, stderr %r' % (rc, out, err[-300:]))
+            else:
+                expect(label, rc == 1 and ok is None and kinds.get(name) == want,
+                       'want %s: exit %d, stdout %r, stderr %r' % (want, rc, out, err[-300:]))
+        # all together: one FAIL or BAD fails the whole sweep, and every file is reported
+        rc, out, _ = run_script(script, runner, [files])
+        kinds, ok = reported(out)
+        expect('%s whole directory' % tag, rc == 1 and ok is None and
+               kinds == {n: c[column] for n, c in CASES.items() if c[column] != 'OK'}, 'exit %d, stdout %r' % (rc, out))
+        # a test mode in the caller's environment does not reach the plain run
+        rc, out, _ = run_script(script, runner, [os.path.join(files, 'other-differs.js')],
+                                {'GOCCIA_GC_VERIFY': '1', 'GOCCIA_NURSERY_KB': '16', 'GOCCIA_ARTIFACT_ROUNDTRIP': '1'})
+        kinds, _ = reported(out)
+        expect('%s caller environment' % tag, kinds.get('other-differs.js') == 'BAD', 'stdout %r' % out)
+    # a plain run past the time limit is FAIL (the sweep itself, with a limit of two seconds)
+    hang = os.path.join(files, 'plain-hang.js')
+    with open(hang, 'w') as f:
+        f.write('// sweep-test: %s\n' % json.dumps({'plain': {'hang': True}}))
+    sys.path.insert(0, HERE)
+    import testfile_sweep
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = testfile_sweep.sweep(runner, [hang], 1, 'other', {}, 2, lambda path, a, b: None)
+    kinds, ok = reported(out.getvalue())
+    expect('plain run past the time limit', rc == 1 and ok is None and kinds.get('plain-hang.js') == 'FAIL',
+           'exit %d, stdout %r' % (rc, out.getvalue()))
+
+
+def real_runner_cases(runner, work):
+    failing = os.path.join(work, 'real', 'fails.js')
+    os.makedirs(os.path.dirname(failing))
+    with open(failing, 'w') as f:
+        f.write('test("fails in every run", () => { expect(1).toBe(2); });\n')
+    target = os.path.join('tests', 'language', 'modules', 'source-phase-experimental')
+    # every test file GocciaTestRunner -P tests runs there (helpers/ holds the modules the tests import)
+    count = sum(1 for d, s, fs in os.walk(target) if 'helpers' not in d.split(os.sep) for f in fs if f.endswith('.js'))
+    for script in (GCSTRESS, ROUNDTRIP):
+        tag = os.path.basename(script) + ' (GocciaTestRunner)'
+        rc, out, err = run_script(script, runner, [failing])
+        kinds, ok = reported(out)
+        expect(tag + ' failing file', rc == 1 and ok is None and kinds.get('fails.js') == 'FAIL',
+               'exit %d, stdout %r, stderr %r' % (rc, out, err[-300:]))
+        rc, out, err = run_script(script, runner, [target])
+        kinds, ok = reported(out)
+        expect(tag + ' ' + target, rc == 0 and ok == count and count > 0 and not kinds,
+               'want OK for %d files: exit %d, stdout %r, stderr %r' % (count, rc, out, err[-300:]))
+
+
+work = tempfile.mkdtemp(prefix='testfile-sweep-test-')
+try:
+    stand_in_cases(work)
+    if len(sys.argv) > 1:
+        real_runner_cases(os.path.abspath(sys.argv[1]), work)
+finally:
+    shutil.rmtree(work, ignore_errors=True)
+for f in failures:
+    print('FAILED %s' % f)
+print('testfile-sweep-test: %s' % ('%d failed' % len(failures) if failures else 'passed'))
+sys.exit(1 if failures else 0)

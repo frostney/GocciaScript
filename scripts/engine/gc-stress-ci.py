@@ -2,11 +2,12 @@
 """GC stress for CI (gc-stress.yml): finds values a collection moved or freed while only a Pascal local held them.
 
 Three parts, each comparing a stressed run with a plain run of the same binaries, so a test that fails both ways
-is a plain failure (the suite's own CI reports it) and not a finding:
+is a plain failure and not a finding:
 
-1. tests/: scripts/engine/gcstress-tests.py runs every file through `goccia --test` plainly and with a 16 KB nursery and
-   --gc-verify (a collection every few kilobytes, the heap checked after each). BAD lines are findings; TIMEOUT
-   lines are not (verifying a deep heap at every collection is slow).
+1. tests/: scripts/engine/gcstress-tests.py runs every file through GocciaTestRunner, under its goccia.json, plainly
+   and with a 16 KB nursery and GOCCIA_GC_VERIFY=1 (a collection every few kilobytes, the heap checked after each).
+   BAD lines are findings; TIMEOUT lines are not (verifying a deep heap at every collection is slow). FAIL lines
+   name files whose plain run did not pass, which the part could not check: the comparison is incomplete.
 2. scripts/engine/regress/*.js through `goccia --gc-verify` (plus a file's `// goccia-flags:` line) at 16, 64 and 128 KB
    nurseries, with GOCCIA_HOST=1; each prints `ok` last.
 3. test262: the directories where values cross native code while guest code runs, through GocciaTest262Runner
@@ -35,14 +36,15 @@ def exe(path):
     return path + ".exe" if os.name == "nt" else path
 
 
-def run_tests(goccia, jobs, out):
-    proc = subprocess.run([sys.executable, "scripts/engine/gcstress-tests.py", goccia, str(jobs), "tests"],
+def run_tests(testrunner, jobs, out):
+    proc = subprocess.run([sys.executable, "scripts/engine/gcstress-tests.py", testrunner, str(jobs), "tests"],
                           capture_output=True, text=True)
     open(os.path.join(out, "tests.log"), "w").write(proc.stdout + proc.stderr)
     lines = proc.stdout.splitlines()
-    if not any(l.startswith("OK tests") or l.startswith("BAD ") for l in lines):
+    if not any(l.startswith(("OK tests", "BAD ", "FAIL ")) for l in lines):
         raise Infrastructure("gcstress-tests.py printed no result (exit %d): %s" % (proc.returncode, proc.stderr[-500:]))
-    return [l for l in lines if l.startswith("BAD ")], [l for l in lines if l.startswith("TIMEOUT ")]
+    pick = lambda prefix: [l for l in lines if l.startswith(prefix)]
+    return pick("BAD "), pick("TIMEOUT "), pick("FAIL ")
 
 
 def run_regress(goccia):
@@ -98,12 +100,14 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
     goccia = exe(os.path.join(args.bin_dir, "engine", "goccia"))
+    testrunner = exe(os.path.join(args.bin_dir, "GocciaTestRunner"))
     runner = exe(os.path.join(args.bin_dir, "GocciaTest262Runner"))
     findings, notes, errors = [], [], []
     try:
-        bad, timeouts = run_tests(goccia, args.jobs, args.out_dir)
+        bad, timeouts, unchecked = run_tests(testrunner, args.jobs, args.out_dir)
         findings += bad
         notes += timeouts
+        errors += ["tests/ file not checked, its plain run did not pass: `%s`" % l[len("FAIL "):] for l in unchecked]
     except Infrastructure as e:
         errors.append(str(e))
     findings += run_regress(goccia)
@@ -126,8 +130,8 @@ def main():
     if notes:
         lines += ["", "Timed out under stress (not failures):", ""] + ["- `%s`" % n for n in notes]
     if errors:
-        lines += ["", "Parts that could not run:", ""] + ["- %s" % e for e in errors]
-    lines += ["", "Reproduce a tests/ finding with `GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify --test <file>`, a test262 "
+        lines += ["", "Parts that could not run, and tests they could not check:", ""] + ["- %s" % e for e in errors]
+    lines += ["", "Reproduce a tests/ finding with `GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P <file>`, a test262 "
               "one with `GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTest262Runner --suite-dir=<test262> "
               "--filter=<id>` (docs/contributing/tooling.md#gc-stress)."]
     open(os.path.join(args.out_dir, "report.md"), "w").write("\n".join(lines) + "\n")

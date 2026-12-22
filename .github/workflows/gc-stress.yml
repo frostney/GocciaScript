@@ -7,9 +7,10 @@ name: GC stress
 # allocation is then moved or freed at once, so a missing root fails here
 # instead of in a production run that collects at the wrong moment.
 #
-# The same tests also run plainly with the same binaries, and only tests that
-# pass plainly but fail under stress fail the job. A test that fails both ways
-# is a plain failure, which the suite's own CI reports, not a GC finding.
+# The same tests also run plainly with the same binaries, and a test that
+# passes plainly but fails under stress is a finding. A tests/ file whose plain
+# run does not pass is not compared, since two runs that fail alike agree: the
+# comparison is reported as incomplete and the job fails.
 #
 # Weekly rather than per-PR: verifying the heap at every collection is two
 # orders of magnitude slower. A failing scheduled or default-branch run opens
@@ -33,7 +34,7 @@ permissions:
 jobs:
   gc-stress:
     runs-on: ubuntu-latest
-    # tests/ run twice through goccia --test, the stressed run with the heap verified
+    # tests/ run twice through GocciaTestRunner, the stressed run with the heap verified
     # at every collection: hours on four cores
     timeout-minutes: 350
     permissions:
@@ -72,8 +73,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Build the engine and the test262 runner
-        run: ./build.pas --prod engine test262runner
+      - name: Build the engine, the test runner and the test262 runner
+        run: ./build.pas --prod engine testrunner test262runner
 
       - name: Run plainly and under stress, and compare
         id: stress
