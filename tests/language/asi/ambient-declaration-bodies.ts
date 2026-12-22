@@ -14,11 +14,14 @@ features: [compat-asi, types-as-comments]
 
 // Namespaces and modules are declared at the top level, where TypeScript
 // allows them. Each counter counts the statements and blocks that ran after
-// the declarations of one test.
+// one declaration. A module named by a string whose body starts on a later
+// line is in ambient-declaration-names.ts.
 let afterNamespaceBodyOnLaterLine = 0
 let afterNamespaceNameBrokenAfterDot = 0
 let afterModuleBodyOnLaterLine = 0
 let afterModuleStringAtLineBreak = 0
+let afterModuleStringBeforeComment = 0
+let afterModuleStringBeforeRegExp = 0
 
 declare namespace Shapes.Solids
 {
@@ -31,22 +34,27 @@ declare namespace Spread.
   Over
 { const lines: number }
 afterNamespaceNameBrokenAfterDot += 1
+{ afterNamespaceNameBrokenAfterDot += 1 }
 
 declare module Assets.Images
 
 { const width: number }
 afterModuleBodyOnLaterLine += 1
-
-declare module "virtual:assets"
-{ const url: string }
-afterModuleBodyOnLaterLine += 1
+{ afterModuleBodyOnLaterLine += 1 }
 
 declare module "virtual:styles"
 afterModuleStringAtLineBreak += 1
 { afterModuleStringAtLineBreak += 1 }
 
 declare module "virtual:fonts" // ends at the line break
-afterModuleStringAtLineBreak += 1
+afterModuleStringBeforeComment += 1
+{ afterModuleStringBeforeComment += 1 }
+
+// The line after it starts a statement, so its '/' starts a regular
+// expression, not a division.
+declare module "virtual:scripts"
+/x/.test("x") && (afterModuleStringBeforeRegExp += 1)
+{ afterModuleStringBeforeRegExp += 1 }
 
 describe("an ambient namespace or module under ASI", () => {
   test("a namespace's body may start on a later line", () => {
@@ -54,15 +62,23 @@ describe("an ambient namespace or module under ASI", () => {
   })
 
   test("a dotted namespace name may break after a dot", () => {
-    expect(afterNamespaceNameBrokenAfterDot).toBe(1)
+    expect(afterNamespaceNameBrokenAfterDot).toBe(2)
   })
 
-  test("a module's body may start on a later line, after its identifier or its string", () => {
+  test("a module's body may start on a later line, after a blank line", () => {
     expect(afterModuleBodyOnLaterLine).toBe(2)
   })
 
   test("a module named by a string with no body ends at a line break", () => {
-    expect(afterModuleStringAtLineBreak).toBe(3)
+    expect(afterModuleStringAtLineBreak).toBe(2)
+  })
+
+  test("a module named by a string with no body ends at a line break after a comment", () => {
+    expect(afterModuleStringBeforeComment).toBe(2)
+  })
+
+  test("a regular expression on the line after a module named by a string is a regular expression", () => {
+    expect(afterModuleStringBeforeRegExp).toBe(2)
   })
 
   test("a module named by a string with no body ends at the closing brace on its line", () => {

@@ -13,15 +13,23 @@ features: [types-as-comments]
 
 // Namespaces and modules are declared at the top level, where TypeScript
 // allows them, and so are the exported forms. Each counter counts the
-// statements and blocks that ran after the declarations of one test.
+// statements and blocks that ran after one declaration.
 let afterNamespaceName = 0;
 let afterDottedNamespaceName = 0;
+let afterReservedWordsInDottedName = 0;
 let afterNamespaceNameAcrossLines = 0;
+let afterNamespaceWithDeclarations = 0;
 let afterModuleIdentifier = 0;
-let afterModuleString = 0;
-let afterExportedNamespaceAndModule = 0;
+let afterModuleDottedName = 0;
+let afterModuleStringBody = 0;
+let afterModuleStringSemicolon = 0;
+let afterModuleStringBodyOnLaterLine = 0;
+let afterExportedNamespace = 0;
+let afterExportedModuleString = 0;
 let afterExportedClass = 0;
+let afterExportedAbstractClass = 0;
 let afterExportedEnum = 0;
+let afterExportedConstEnum = 0;
 
 declare namespace Shapes { const sides: number; }
 afterNamespaceName += 1;
@@ -32,10 +40,12 @@ declare namespace Shapes.Solids.Round
   const radius: number;
 }
 afterDottedNamespaceName += 1;
+{ afterDottedNamespaceName += 1; }
 
 // Each part after a `.` may be a reserved word, as in TypeScript.
 declare namespace Words.class.default /* a comment */ { }
-afterDottedNamespaceName += 1;
+afterReservedWordsInDottedName += 1;
+{ afterReservedWordsInDottedName += 1; }
 
 declare namespace Spread
   .Over
@@ -43,41 +53,66 @@ declare namespace Spread
 
 { const lines: number; }
 afterNamespaceNameAcrossLines += 1;
+{ afterNamespaceNameAcrossLines += 1; }
+
+// The declarations inside the body, with bodies of their own, are skipped
+// with it.
+declare namespace Library {
+  class Widget { size: number; }
+  enum Kind { Small }
+  namespace Inner { function make(): Widget; }
+  function create(): Widget;
+}
+afterNamespaceWithDeclarations += 1;
+{ afterNamespaceWithDeclarations += 1; }
 
 declare module Assets { const url: string; }
 afterModuleIdentifier += 1;
+{ afterModuleIdentifier += 1; }
 
 declare module Assets.Images
 { const width: number; }
-afterModuleIdentifier += 1;
+afterModuleDottedName += 1;
+{ afterModuleDottedName += 1; }
 
 declare module "virtual:assets" { const url: string; }
-afterModuleString += 1;
+afterModuleStringBody += 1;
+{ afterModuleStringBody += 1; }
 
 declare module "virtual:styles";
-{ afterModuleString += 1; }
+afterModuleStringSemicolon += 1;
+{ afterModuleStringSemicolon += 1; }
 
 declare module "virtual:fonts"
 { const family: string; }
-afterModuleString += 1;
+afterModuleStringBodyOnLaterLine += 1;
+{ afterModuleStringBodyOnLaterLine += 1; }
 
 export declare namespace Exported.Inner { }
-afterExportedNamespaceAndModule += 1;
+afterExportedNamespace += 1;
+{ afterExportedNamespace += 1; }
+
 export declare module "virtual:exported";
-afterExportedNamespaceAndModule += 1;
+afterExportedModuleString += 1;
+{ afterExportedModuleString += 1; }
 
 export declare class ExportedBox<T> extends Base<T[]> implements Named, shapes.Sized<T> { }
 afterExportedClass += 1;
+{ afterExportedClass += 1; }
+
 export declare abstract class ExportedShape
 { abstract area(): number; }
-afterExportedClass += 1;
+afterExportedAbstractClass += 1;
+{ afterExportedAbstractClass += 1; }
 
 export declare enum ExportedColor { Red }
 afterExportedEnum += 1;
+{ afterExportedEnum += 1; }
+
 export declare const enum ExportedSize
 { Small }
-afterExportedEnum += 1;
-{ afterExportedEnum += 1; }
+afterExportedConstEnum += 1;
+{ afterExportedConstEnum += 1; }
 
 describe("an ambient namespace or module before its body", () => {
   test("a namespace's body may follow its name", () => {
@@ -85,33 +120,66 @@ describe("an ambient namespace or module before its body", () => {
     expect(typeof Shapes).toBe("undefined");
   });
 
-  test("a namespace's body may follow a dotted name, whose parts may be reserved words", () => {
+  test("a namespace's body may follow a dotted name, on a later line", () => {
     expect(afterDottedNamespaceName).toBe(2);
   });
 
-  test("a namespace's body may follow a dotted name that runs across lines", () => {
-    expect(afterNamespaceNameAcrossLines).toBe(1);
+  test("the parts of a dotted name after a dot may be reserved words", () => {
+    expect(afterReservedWordsInDottedName).toBe(2);
   });
 
-  test("a module's body may follow its identifier or dotted name, on its line or a later one", () => {
+  test("a namespace's body may follow a dotted name that runs across lines", () => {
+    expect(afterNamespaceNameAcrossLines).toBe(2);
+  });
+
+  test("a namespace's body may hold declarations with bodies of their own", () => {
+    expect(afterNamespaceWithDeclarations).toBe(2);
+    expect(typeof Library).toBe("undefined");
+  });
+
+  test("a module's body may follow its identifier", () => {
     expect(afterModuleIdentifier).toBe(2);
     expect(typeof Assets).toBe("undefined");
   });
 
-  test("a module named by a string takes its body on its line or a later one, or ends at a semicolon", () => {
-    expect(afterModuleString).toBe(3);
+  test("a module's body may follow its dotted name, on a later line", () => {
+    expect(afterModuleDottedName).toBe(2);
   });
 
-  test("an exported namespace and an exported module are skipped", () => {
-    expect(afterExportedNamespaceAndModule).toBe(2);
+  test("a module named by a string takes its body on its line", () => {
+    expect(afterModuleStringBody).toBe(2);
   });
 
-  test("an exported class and an exported abstract class are skipped through their bodies", () => {
+  test("a module named by a string with no body ends at a semicolon", () => {
+    expect(afterModuleStringSemicolon).toBe(2);
+  });
+
+  test("a module named by a string takes its body on a later line", () => {
+    expect(afterModuleStringBodyOnLaterLine).toBe(2);
+  });
+
+  test("an exported namespace is skipped through its body", () => {
+    expect(afterExportedNamespace).toBe(2);
+  });
+
+  test("an exported module named by a string ends at a semicolon", () => {
+    expect(afterExportedModuleString).toBe(2);
+  });
+
+  test("an exported class is skipped through its body", () => {
     expect(afterExportedClass).toBe(2);
   });
 
-  test("an exported enum and an exported const enum are skipped through their bodies", () => {
-    expect(afterExportedEnum).toBe(3);
+  test("an exported abstract class is skipped through its body on a later line", () => {
+    expect(afterExportedAbstractClass).toBe(2);
+  });
+
+  test("an exported enum is skipped through its body", () => {
+    expect(afterExportedEnum).toBe(2);
+  });
+
+  test("an exported const enum is skipped through its body on a later line", () => {
+    expect(afterExportedConstEnum).toBe(2);
   });
 });
 
@@ -193,21 +261,63 @@ describe("an ambient class before its body", () => {
     expect(ran).toBe(2);
   });
 
-  test("an entry of the implements list may be a word strict code reserves, or a reserved word after a dot", () => {
+  test("an entry of the implements list may be a word strict code reserves", () => {
     let ran = 0;
-    declare class Shape implements static, let, shapes.class, shapes.default { }
+    declare class Shape implements static, let { }
     ran += 1;
     { ran += 1; }
 
     expect(ran).toBe(2);
   });
 
-  test("an extends clause that calls, groups or reads a member comes before the body", () => {
+  test("an entry of the implements list may end in a reserved word after a dot", () => {
+    let ran = 0;
+    declare class Shape implements shapes.class, shapes.default { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that calls with type arguments comes before the body", () => {
     let ran = 0;
     declare class Called extends mixin(Base, { tag: "x" })<number> { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause in parentheses comes before the body", () => {
+    let ran = 0;
     declare class Grouped extends (Base as any) { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that reads a member comes before the body on a later line", () => {
+    let ran = 0;
     declare class Member extends shapes.Base<string>
     { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that reads an optional member comes before the body", () => {
+    let ran = 0;
+    declare class Optional extends shapes?.Base { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that indexes comes before an implements list", () => {
+    let ran = 0;
     declare class Indexed extends registry["shape"] implements Named { }
     ran += 1;
     { ran += 1; }
@@ -215,10 +325,26 @@ describe("an ambient class before its body", () => {
     expect(ran).toBe(2);
   });
 
-  test("an extends clause that is a class expression comes before the body", () => {
+  test("an extends clause that is an anonymous class expression with an implements list comes before the body", () => {
     let ran = 0;
     declare class Anonymous extends class implements Named { } { }
-    declare class Named2 extends class Inner<T> extends Base implements Named { } implements Sized { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that is a named class expression with a head of its own comes before an implements list", () => {
+    let ran = 0;
+    declare class Outer extends class Inner<T> extends Base implements Named { } implements Sized { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that is a bare class expression comes before the body", () => {
+    let ran = 0;
     declare class Bare extends class { } { }
     ran += 1;
     { ran += 1; }
