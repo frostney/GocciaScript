@@ -348,6 +348,22 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("a default-exported interface reports its type parameters, heritage and body", () => {
+    const result = parseTypes(
+      "export default interface Crate<T> extends Box<T>, Labelled {\n  contents: T;\n}\nconst after = 1;\n",
+    );
+    const [crate, after] = result.root.children;
+
+    expect(crate.kind).toBe("ExportInterfaceDeclaration");
+    expect(shapeOf(result, crate)).toEqual([
+      "TSTypeParameterDeclaration(<T>)",
+      "TSInterfaceHeritage(Box<T>)",
+      "TSInterfaceHeritage(Labelled)",
+      "TSInterfaceBody({\n  contents: T;\n})",
+    ]);
+    expect(after.kind).toBe("VariableDeclaration");
+  });
+
   test("an interface whose type parameter defaults to an object type ends at its own body", () => {
     const result = parseTypes(
       "interface Box<T = {}> extends Base<{ id: string }> {\n  contents: T;\n}\nconst after = 1;\n",

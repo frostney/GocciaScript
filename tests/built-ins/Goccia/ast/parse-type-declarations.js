@@ -213,6 +213,54 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
+  test("a default-exported interface is an exported interface over its whole text", () => {
+    const declaration = "export default interface I { x: number }";
+    const defaultClass = "export default class C {}";
+
+    expect(topLevel(`${declaration}\n${defaultClass}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+      { kind: "ExportDefaultDeclaration", typeOnly: undefined, text: defaultClass },
+    ]);
+  });
+
+  test("a default-exported interface with a comment between every two tokens covers the comments", () => {
+    const declaration = "export /* a */ default /* b */ interface /* c */ J /* d */ {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+    ]);
+  });
+
+  test("a default-exported interface with an empty type parameter list is an exported interface", () => {
+    const declaration = "export default interface K<> {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+    ]);
+  });
+
+  test("a default-exported interface spanning lines keeps the whole declaration", () => {
+    const source = [
+      "export default interface",
+      "Shape",
+      "<T>",
+      "{",
+      "  area(): T;",
+      "}",
+      "const after = 1;",
+      "",
+    ].join("\n");
+
+    expect(topLevel(source)).toEqual([
+      {
+        kind: "ExportInterfaceDeclaration",
+        typeOnly: true,
+        text: "export default interface\nShape\n<T>\n{\n  area(): T;\n}",
+      },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: "const after = 1;" },
+    ]);
+  });
+
   test("type declarations inside a block, a function body and a switch case keep their kinds", () => {
     const source = [
       "{ type V = 1; interface K {} }",
@@ -273,6 +321,11 @@ describe("ast.parse type-level declarations", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
   });
 
+  test("a default-exported interface with no body is the same SyntaxError", () => {
+    expect(withoutBody("export default interface Shape")).toThrow(SyntaxError);
+    expect(withoutBody("export default interface Shape")).toThrow('Expected "{" before interface body (2:1)');
+  });
+
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
 
@@ -294,6 +347,7 @@ describe("ast.parse type-level declarations", () => {
       "export type { A };",
       "export type T = A;",
       "export interface I {}",
+      "export default interface D {}",
       "type U = A;",
       "interface J {}",
       "",

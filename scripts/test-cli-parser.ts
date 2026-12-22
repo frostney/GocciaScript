@@ -3423,6 +3423,276 @@ console.log("interface or type before a line break under ASI...");
   }
 }
 
+// -- export default interface (#3072) -------------------------------------------
+
+console.log("export default interface...");
+{
+  // After `export default`, `interface` begins a declaration when a name
+  // follows it, on its line or a later one, with and without ASI, as in
+  // TypeScript. It is read as `export interface` is, so a head that does not
+  // reach its body is refused at the token where it stops (#3089), and it is
+  // erased as `export interface` is and gives the module no default export.
+  // With no name after `export default interface` the line is refused at
+  // `interface`, a reserved word in a module (ES2026 §12.7.2), so nothing
+  // after it is erased: not the statements up to the next brace, and not the
+  // block they end at.
+  // More declarations that run, and what an importing module sees, are in
+  // export-default-interface.ts under tests/language/types-as-comments and
+  // under tests/language/asi.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const defaultExportEnd = 'Expected ";" after default export';
+  const nested = "An export declaration may only appear at the top level of a module";
+  const after = 'console.log("after");\n';
+  const block = `{ console.log("in block"); }\n${after}`;
+
+  // Each is refused at its `interface`, in column 16 of the line given.
+  // `as`, `from`, `let` and `static` name the interface only where `<`,
+  // `extends` or the body follows them, as after `export interface`.
+  const noDeclaration: { desc: string; source: string; line: number; asi?: boolean }[] = [
+    // No name where one belongs.
+    { desc: "no name before a body", source: `export default interface {}\n${after}`, line: 1 },
+    { desc: "no name before a semicolon", source: `export default interface;\n${after}`, line: 1 },
+    { desc: "no name before an operator", source: `export default interface + 1;\n${after}`, line: 1 },
+    { desc: "no name before type parameters", source: `export default interface <T> {}\n${after}`, line: 1 },
+    {
+      desc: "no name before extends",
+      source: `interface A {}\nexport default interface extends A {}\n${after}`,
+      line: 2,
+    },
+    { desc: "no name before a block on the next line", source: `export default interface\n${block}`, line: 1, asi: true },
+    { desc: "no name as the last tokens of the file", source: "export default interface", line: 1 },
+    // A reserved word and a string name nothing.
+    { desc: "a reserved word where the name belongs", source: `export default interface class {}\n${after}`, line: 1 },
+    { desc: "enum where the name belongs", source: `export default interface enum {}\n${after}`, line: 1 },
+    { desc: "a string where the name belongs", source: `export default interface "D" {}\n${after}`, line: 1 },
+    { desc: "the name as before a type", source: `export default interface as number;\n${after}`, line: 1 },
+    // Written with an escape, `interface` is not the keyword.
+    { desc: "interface written with an escape", source: `export default \\u0069nterface D {}\n${after}`, line: 1 },
+  ];
+
+  // A head that does not reach its body, refused where and as the same head
+  // after `export interface` is, one row for each place the head can stop
+  // (the #3089 section below has the rest). A name on the next line, which
+  // `export interface` takes only without ASI, and a block after the head
+  // are not taken into it. The head reads no line break, so a row runs under
+  // ASI too only where a line break comes before the token it is refused at.
+  const noBody = 'Expected "{" before interface body';
+  const asAfterExportInterface = [
+    { desc: "a semicolon after the name", source: `export default interface D;\n${block}`, message: noBody, line: 1, column: 27 },
+    { desc: "a statement after the name", source: `export default interface D\n${after}`, message: noBody, line: 2, column: 1 },
+    { desc: "the name as the last token of the source", source: "export default interface D", message: noBody, line: 1, column: 27 },
+    {
+      desc: "a statement on the line after interface",
+      source: `export default interface\n${after}`,
+      message: noBody,
+      line: 2,
+      column: 8,
+    },
+    { desc: "a semicolon after the type parameters", source: `export default interface D<T>;\n${block}`, message: noBody, line: 1, column: 30 },
+    {
+      desc: "a statement after an entry",
+      source: `export default interface D extends A\n${after}${block}`,
+      message: 'Expected "," or "{" after extended interface',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "the body after extends",
+      source: `export default interface D extends {}\n${after}`,
+      message: 'Expected interface name after "extends"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "the body after a comma",
+      source: `export default interface D extends A, {}\n${after}`,
+      message: 'Expected interface name after ","',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "a private name after a dot",
+      source: `export default interface D extends A.#b {}\n${after}`,
+      message: 'Expected interface name after "."',
+      line: 1,
+      column: 38,
+    },
+    {
+      desc: "debugger as an entry",
+      source: `export default interface D extends debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `export default interface D extends \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a less-than sign that opens no list",
+      source: `export default interface D < 1;\n${block}`,
+      message: 'Unclosed "<" in type syntax',
+      line: 1,
+      column: 28,
+    },
+  ];
+  for (const { desc, source, message, line, column } of asAfterExportInterface) {
+    refused(`export default interface: ${desc}`, source, [], { message, line, column });
+    if (line > 1) refused(`export default interface: ${desc}`, source, ["--compat-asi"], { message, line, column });
+  }
+
+  // What is refused elsewhere: a modifier or a decorator before `interface`,
+  // which only a class takes after `export default`; the declaration inside a
+  // statement, refused at its `export` as `export interface` is; a body that
+  // does not close; and the other declarations TypeScript has no default
+  // export of, with `export default declare`.
+  const refusedElsewhere = [
+    {
+      desc: "abstract before interface",
+      source: `export default abstract interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "declare before interface",
+      source: `export default declare interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "async before interface",
+      source: `export default async interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "a decorator before export default interface",
+      source: `const dec = (value) => value;\n@dec export default interface D {}\n${after}`,
+      message: 'Decorators before "export default" can only be applied to a class declaration',
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "a decorator after export default",
+      source: `const dec = (value) => value;\nexport default @dec interface D {}\n${after}`,
+      message: "Decorators can only be applied to class expressions",
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "export default interface in a block",
+      source: `{\n  export default interface D {}\n}\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface in a function body",
+      source: `const f = () => {\n  export default interface D {}\n};\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface with a body that does not close",
+      source: `export default interface D {\n${after}`,
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "export default enum",
+      source: `export default enum E { A = 1 }\n${after}`,
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "export default type alias",
+      source: `export default type T = 1;\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "export default declare class",
+      source: `export default declare class C {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+  ] as const;
+
+  // The two forms of the report, the name on the line after `interface`, and
+  // the declaration as the last tokens of the source.
+  const erased = [
+    { desc: "an interface with an empty body", source: 'export default interface D {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface with a member", source: 'export default interface D { a: number }\nconsole.log("ran");\n', asi: true },
+    { desc: "the name on the line after interface", source: 'export default interface\nD {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface that ends the source", source: 'console.log("ran");\nexport default interface D {}', asi: false },
+  ] as const;
+
+  // How the source arrives does not change what is read, so each row runs
+  // from stdin, and the first accepted form also from a `.js` and a `.ts`
+  // file, which take it as they take `export interface`. A row runs under ASI
+  // too only where a line break comes inside the form, where the reading
+  // depends on it, and the two forms of the report run under both. The rows
+  // of a head that stops before its body repeat #3089's for the default form
+  // on purpose: ADR 0290 gives it every check `export interface` gets.
+  const tmp = mkdtemp("goccia-export-default-interface-");
+  try {
+    for (const { desc, source, line, asi } of noDeclaration)
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]])
+        refused(`export default interface: ${desc}`, source, flags, { message: reservedWord, line, column: 16 });
+
+    for (const { desc, source, message, line, column } of refusedElsewhere)
+      refused(desc, source, [], { message, line, column });
+
+    for (const [index, { desc, source, asi }] of erased.entries())
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]]) {
+        const inputs = index === 0 && flags.length === 0
+          ? sourceInputs(tmp, source)
+          : [{ where: "stdin", stdin: source, args: [] as string[] }];
+        for (const { where, stdin, args } of inputs) {
+          const label = `export default interface: ${desc} (${where}, ${mode(flags)})`;
+          const res = runLoaderJson(stdin, [...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== "ran\n")
+            throw new Error(`${label}: expected "ran\\n", got ${JSON.stringify(res.json.output)}`);
+        }
+      }
+
+    // `--compat-non-strict-mode` changes nothing here: a module is strict
+    // code with it too, so `interface` is not read as a variable, and the
+    // declaration is erased as without it.
+    for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
+      refused("export default interface with no name in non-strict mode", source, ["--compat-non-strict-mode"],
+        { message: reservedWord, line: 1, column: 16 });
+    const nonStrict = runLoaderJson(erased[0].source, ["--compat-non-strict-mode"]);
+    if (nonStrict.exitCode !== 0 || normalizeLineEndings(nonStrict.json.output) !== "ran\n")
+      throw new Error(`export default interface in non-strict mode: should run, got ${JSON.stringify(nonStrict.json)}`);
+
+    // Script code takes an export at the top level (ADR 0140), so the form is
+    // erased there as `export interface` is, while a default export of a
+    // value stays refused.
+    const inScript = runLoaderJson(erased[0].source, ["--source-type=script"]);
+    if (inScript.exitCode !== 0 || normalizeLineEndings(inScript.json.output) !== "ran\n")
+      throw new Error(`export default interface in script code: should run, got ${JSON.stringify(inScript.json)}`);
+    refused("export default of a value in script code", `export default 1;\n${after}`, ["--source-type=script"],
+      { message: "Cannot use import or export outside a module", line: 1, column: 1 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare global with no body (#3065) ----------------------------------------
 
 console.log("declare global with no body...");

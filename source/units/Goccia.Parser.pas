@@ -899,7 +899,8 @@ type
     procedure SkipInterfaceDeclaration;
     procedure SkipBracedBody;
     function IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
-      AAfterWordNameTokens: TTypeTokenSet): Boolean;
+      AAfterWordNameTokens: TTypeTokenSet;
+      const AAfterExportDefault: Boolean = False): Boolean;
     function StartsTypeAliasStatement: Boolean;
     procedure SkipTypeAliasDeclaration;
     function StartTypeAliasAngleWalk(
@@ -11332,6 +11333,23 @@ var
     RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedListStart);
   end;
 
+  // What an exported interface leaves, at its `interface` with its name after
+  // it: `export interface I {}`, and `export default interface I {}`, which
+  // exports no value either, so the module gets no default export from it.
+  function ErasedInterfaceExport: TGocciaStatement;
+  var
+    InterfaceStart: Integer;
+  begin
+    InterfaceStart := FCurrent;
+    Advance;
+    Advance;
+    SkipInterfaceDeclaration;
+    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
+      etkExportInterface);
+    TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(tsInterface,
+      InterfaceStart, FCurrent));
+  end;
+
   function HasFromClauseAfterNamedExports: Boolean;
   var
     ScanIndex: Integer;
@@ -11483,17 +11501,7 @@ begin
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS,
        AFTER_INTERFACE_NAME_TOKENS) then
-  begin
-    ErasedListStart := FCurrent;
-    Advance;
-    Advance;
-    SkipInterfaceDeclaration;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
-      etkExportInterface);
-    TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(tsInterface,
-      ErasedListStart, FCurrent));
-    Exit;
-  end;
+    Exit(ErasedInterfaceExport);
 
   if IsAmbientDeclarationStart then
   begin
@@ -11508,6 +11516,12 @@ begin
   if Check(gttDefault) then
   begin
     Advance;
+    // TypeScript's `export default interface I {}` declares a type, as
+    // `export interface I {}` does, and is read and erased as that is.
+    if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
+       IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS,
+         AFTER_INTERFACE_NAME_TOKENS, True) then
+      Exit(ErasedInterfaceExport);
     MatchAbstractClassModifier;
     // `@` is in the lookahead exclusion of `export default
     // AssignmentExpression` (proposal-decorators): a decorated class after
@@ -20281,8 +20295,17 @@ end;
 // `interface as number;` declares nothing. The skips that follow a yes do not
 // ask what they skip, so without this those lines would be erased, and after
 // `interface` the next block with them.
+// AAfterExportDefault marks an `interface` after `export default`, where the
+// word is never an expression to export: a module is strict mode code (ES2026
+// §11.2.2), in which it is a reserved word (§12.7.2) that is no identifier
+// (§13.1.1), and no other code has a default export. So a name on a later
+// line makes it a declaration under ASI too, as it does for TypeScript. What
+// follows the name is asked as after `export interface`, so
+// SkipInterfaceDeclaration refuses the same heads. A script that keeps its
+// exports (ADR 0140) is read the same way.
 function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
-  AAfterWordNameTokens: TTypeTokenSet): Boolean;
+  AAfterWordNameTokens: TTypeTokenSet;
+  const AAfterExportDefault: Boolean): Boolean;
 var
   SavedCurrent: Integer;
   NextTokenType: TGocciaTokenType;
@@ -20339,7 +20362,7 @@ begin
     if not HasLineTerminatorBeforePeek then
       Result := NextTokenType in ANextTokens
     else
-      Result := not FAutomaticSemicolonInsertion and
+      Result := (AAfterExportDefault or not FAutomaticSemicolonInsertion) and
         (NextTokenType in ALaterLineTokens);
     if Result and (NextTokenType <> gttIdentifier) and
        (NextTokenType in DECLARED_NAME_TOKENS) and
