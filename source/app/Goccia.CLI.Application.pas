@@ -188,7 +188,8 @@ type
     { Validates APath against AConfigPath's directory (well-formed, spellable in
       the locale's code page, not a symbolic link, inside the config directory)
       and pins it with RegisterConfinedHostOutput. Raises TParseError naming
-      AKey, AConfigPath, and --AOptionLongName otherwise. }
+      AKey and AConfigPath, and --AOptionLongName when the path is a symbolic
+      link or outside the config directory. }
     procedure ConfineConfigOutputPath(const ARawValue, APath, AConfigPath,
       AKey, AOptionLongName: string);
     { Each WritesHostFile option whose value came from the root config (not

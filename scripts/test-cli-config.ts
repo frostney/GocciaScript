@@ -813,22 +813,39 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
         rmSync(derivedMap, { force: true });
       }
 
-      // Guard: a symlink at the derived .map path is refused at config confinement time before compiling.
+      // Guard: a symlink at the derived .map path is refused at config confinement time before compiling,
+      // both with config "source-map": "" (naming "source-map") and bare CLI --source-map (naming "output").
       symlinkSync(outsideSecretPath, derivedMap);
       try {
-        writeFileSync(join(proj, "goccia.json"), '{"output": "./derived.gbc", "source-map": ""}\n');
-        const derivedSymlinkRes = runCwd(BUNDLER, ["app.jsx"], proj, { env: ASCII_LOCALE, expectFail: true });
-        if (
-          derivedSymlinkRes.exitCode !== 1 ||
-          !derivedSymlinkRes.combined.includes("is a symbolic link") ||
-          !derivedSymlinkRes.combined.includes("--source-map=<path>")
-        )
-          throw new Error(
-            `config bundler derived source map to symlink should exit 1 with 'is a symbolic link' and '--source-map=<path>', got exit ${derivedSymlinkRes.exitCode}: ${derivedSymlinkRes.combined}`,
-          );
-        if (existsSync(derivedGbc))
-          throw new Error("config bundler derived source map symlink should refuse before writing derived.gbc");
-        assertOutsideUntouched("config bundler derived source map to symlink", derivedSymlinkRes.combined);
+        for (const row of [
+          {
+            label: "config bundler derived source map to symlink",
+            config: '{"output": "./derived.gbc", "source-map": ""}\n',
+            args: ["app.jsx"],
+            expectedKey: '"source-map"',
+          },
+          {
+            label: "config bundler output with bare --source-map to symlink",
+            config: '{"output": "./derived.gbc"}\n',
+            args: ["--source-map", "app.jsx"],
+            expectedKey: '"output"',
+          },
+        ]) {
+          writeFileSync(join(proj, "goccia.json"), row.config);
+          const derivedSymlinkRes = runCwd(BUNDLER, row.args, proj, { env: ASCII_LOCALE, expectFail: true });
+          if (
+            derivedSymlinkRes.exitCode !== 1 ||
+            !derivedSymlinkRes.combined.includes(row.expectedKey) ||
+            !derivedSymlinkRes.combined.includes("is a symbolic link") ||
+            !derivedSymlinkRes.combined.includes("--source-map=<path>")
+          )
+            throw new Error(
+              `${row.label} should exit 1 naming ${row.expectedKey} with 'is a symbolic link' and '--source-map=<path>', got exit ${derivedSymlinkRes.exitCode}: ${derivedSymlinkRes.combined}`,
+            );
+          if (existsSync(derivedGbc))
+            throw new Error(`${row.label} should refuse before writing derived.gbc`);
+          assertOutsideUntouched(row.label, derivedSymlinkRes.combined);
+        }
       } finally {
         rmSync(derivedGbc, { force: true });
         rmSync(derivedMap, { force: true });
@@ -876,6 +893,37 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
             `config extends derived source map to hard-linked file should exit 1 and be refused, got exit ${extHardlinkRes.exitCode}: ${extHardlinkRes.combined}`,
           );
         assertOutsideUntouched("config extends derived source map to hard-linked file", extHardlinkRes.combined);
+        rmSync(extGbc, { force: true });
+        rmSync(extMap, { force: true });
+
+        symlinkSync(outsideSecretPath, extMap);
+        for (const row of [
+          {
+            label: "config extends derived source map to symlink",
+            childConfig: '{"extends": "../ext-base.json", "source-map": ""}\n',
+            args: ["sub.jsx"],
+          },
+          {
+            label: "config extends bare --source-map to symlink",
+            childConfig: '{"extends": "../ext-base.json"}\n',
+            args: ["--source-map", "sub.jsx"],
+          },
+        ]) {
+          writeFileSync(join(extChild, "goccia.json"), row.childConfig);
+          const extSymlinkRes = runCwd(BUNDLER, row.args, extChild, { env: ASCII_LOCALE, expectFail: true });
+          if (
+            extSymlinkRes.exitCode !== 1 ||
+            !extSymlinkRes.combined.includes('"output"') ||
+            !extSymlinkRes.combined.includes("is a symbolic link") ||
+            !extSymlinkRes.combined.includes("--source-map=<path>")
+          )
+            throw new Error(
+              `${row.label} should exit 1 naming "output" with 'is a symbolic link' and '--source-map=<path>', got exit ${extSymlinkRes.exitCode}: ${extSymlinkRes.combined}`,
+            );
+          if (existsSync(extGbc))
+            throw new Error(`${row.label} should refuse before writing ext-out.gbc`);
+          assertOutsideUntouched(row.label, extSymlinkRes.combined);
+        }
       } finally {
         rmSync(extGbc, { force: true });
         rmSync(extMap, { force: true });
