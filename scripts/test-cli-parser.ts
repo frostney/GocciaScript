@@ -11,6 +11,7 @@ import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
+import { expectParseGrowsLinearly } from "./test-cli/parse-growth";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -2802,52 +2803,39 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time. The bound is on the report's own `compile_ns`, the time
-      // spent lexing, parsing and compiling, and not on the whole process's
-      // wall-clock time, which also counts start-up and the report write: a
-      // busy CI runner once took more than 3 s over a run whose parse had
-      // already finished (#3106). The compile profiler has no counter for the
-      // return-type scan, so no count can stand in for the time here, as
-      // verifyArrowProbeBound's does in test-cli-profiling.ts. On x86_64
-      // Linux each shape compiles in under 0.1 s; with `IsReturnTypeStart`
-      // scanning back to the matching '(' again, the quadratic parse fixed in
-      // #2774, each takes 23 s or more. The wall-clock timeout only guards
-      // against a hang, and on that machine it is long enough for such a
-      // quadratic parse to finish and report its compile time.
-      const NESTED_PREDICATE_COMPILE_LIMIT_MS = 2_000;
+      // linear time. With `IsReturnTypeStart` scanning back to the matching
+      // '(' again, the quadratic parse fixed in #2774, 16,000 levels took 23 s
+      // or more. goccia:ast reads the same types with the same parser, so the
+      // check times 1,000 and 4,000 levels of each shape in one process
+      // (scripts/test-cli/parse-growth.ts): a linear read takes the larger
+      // about 4 times as long, that regression about 15 times. The compile
+      // profiler has no counter for the return-type scan, so no count can
+      // stand in for the time here, as verifyArrowProbeBound's does in
+      // test-cli-profiling.ts. A fixed bound on one run's `compile_ns` failed
+      // when a busy runner held the run up (#3106, #3168). Each shape then
+      // runs as a file at full depth, with its compile time printed; the
+      // wall-clock timeout only guards against a hang.
       const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
-      const nestedDepth = 16_000;
       const nestedPredicateShapes = [
-        {
-          name: "optional method predicate ending in abstract new",
-          source: `let x: ${"{ m?(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "method predicate ending in abstract new",
-          source: `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "keyof predicate ending in abstract new",
-          source: `let x: ${"{ m(keyof: ".repeat(nestedDepth)}number${"): keyof is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "method predicate ending in as",
-          source: `let x: ${"{ m(a: ".repeat(20_000)}number${"): a is as }".repeat(20_000)} = null as any;\nconsole.log(x);\n`,
-        },
+        { name: "optional method predicate ending in abstract new", open: "{ m?(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
+        { name: "method predicate ending in abstract new", open: "{ m(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
+        { name: "keyof predicate ending in abstract new", open: "{ m(keyof: ", close: "): keyof is abstract new () => 0 }", depth: 16_000 },
+        { name: "method predicate ending in as", open: "{ m(a: ", close: "): a is as }", depth: 20_000 },
       ];
-      for (const { name, source } of nestedPredicateShapes) {
+      for (const { name, open, close, depth } of nestedPredicateShapes) {
+        const shape = { before: "let x: ", open, inner: "number", close, after: " = null as any;\nconsole.log(x);\n" };
+        expectParseGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp, shape, 1000,
+          { fileName: "t.ts" }, { timeout: 120_000 });
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
-        writeFileSync(nestedPredicatesPath, source);
+        writeFileSync(nestedPredicatesPath,
+          shape.before + open.repeat(depth) + shape.inner + close.repeat(depth) + shape.after);
         const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: NESTED_PREDICATE_HANG_TIMEOUT_MS });
         if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
           throw new Error(`deeply nested return-type predicates (${name}) must parse, got ${JSON.stringify(nestedRes.json.error)}`);
         if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
           throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
-        const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
-        if (!Number.isFinite(compileMs))
-          throw new Error(`deeply nested return-type predicates (${name}): the report has no timing.compile_ns, got ${JSON.stringify(nestedRes.json.timing)}`);
-        if (compileMs > NESTED_PREDICATE_COMPILE_LIMIT_MS)
-          throw new Error(`deeply nested return-type predicates (${name}) must parse in linear time: compile took ${compileMs.toFixed(0)} ms, over the ${NESTED_PREDICATE_COMPILE_LIMIT_MS} ms bound`);
+        console.log(`  deeply nested return-type predicates (${name}), ${depth} levels as a file: compile took ` +
+          `${(Number(nestedRes.json.timing?.compile_ns) / 1e6).toFixed(0)} ms`);
       }
     } finally {
       clean(tmp);
@@ -7472,29 +7460,31 @@ console.log("A generic function type as the first type argument...");
     // and decides each '<<' there once. Heads nested through their parameter
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
-    // for each of them grows with the square of the size. The parse runs in
-    // the script, so the bound is on the report's own `exec_ns`, not on the
-    // process's wall-clock time, which also counts start-up and the report
-    // write (#3106). At this depth, on x86_64 Linux, the run takes under
-    // 0.1 s; with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every
-    // group again, it takes about 12 s, so the bound sits about 11 times from
-    // each. The timeout only guards against a hang.
-    const AST_PARSE_LIMIT_MS = 1_000;
-    const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
-    const astPath = join(tmp, "nested-parameter-lists.js");
-    const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
-    writeFileSync(astPath,
-      `import { parse } from "goccia:ast";\n` +
-      `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
-      `console.log("parsed", tree.root.children.length);\n`);
+    // for each of them grows with the square of the size. The check times
+    // 3,000 and 12,000 levels in one process (scripts/test-cli/parse-growth.ts):
+    // a linear read takes the larger about 2 to 4 times as long, and with
+    // ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group again
+    // about 14 times. One run timed against a fixed bound failed on a busy
+    // runner whose reads of the same build took from 0.2 s to 2.8 s (#3168).
     {
+      const label = "heads nested through their parameter lists, read by goccia:ast";
+      expectParseGrowsLinearly(label, tmp,
+        { before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
+        3000, { fileName: "t.ts", expressions: true }, { timeout: 120_000 });
+    }
+    // 32,000 of them still read, with the time the run took printed beside
+    // the check; the timeout only guards against a hang.
+    {
+      const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
+      const astPath = join(tmp, "nested-parameter-lists.js");
+      const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
+      writeFileSync(astPath,
+        `import { parse } from "goccia:ast";\n` +
+        `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
+        `console.log("parsed", tree.root.children.length);\n`);
       const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
       const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
-      const execMs = Number(res.json.timing?.exec_ns) / 1e6;
-      if (!Number.isFinite(execMs))
-        throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
-      if (execMs > AST_PARSE_LIMIT_MS)
-        throw new Error(`${label} must take time linear in its size: the run took ${execMs.toFixed(0)} ms, over the ${AST_PARSE_LIMIT_MS} ms bound`);
+      console.log(`  ${label}: the run took ${(Number(res.json.timing?.exec_ns) / 1e6).toFixed(0)} ms`);
     }
 
     // A function's signature skipped under --warning-unsupported-features
