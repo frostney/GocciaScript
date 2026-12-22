@@ -164,6 +164,14 @@ test("Foo.prototype.constructor is reachable from the instance via the prototype
   expect(instance.constructor).toBe(Foo);
 });
 
+test("a slash after `new` on a function without an argument list divides the instance", () => {
+  function Ten() {
+    this.valueOf = () => 10;
+  }
+  expect(new Ten / 2).toBe(5);
+  expect(new function () { this.valueOf = () => 10; } / 2).toBe(5);
+});
+
 test("nested `new` inside a constructor body works", () => {
   function Inner(value) {
     this.value = value;
