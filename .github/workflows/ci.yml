@@ -20,22 +20,12 @@ jobs:
   # commit is an ancestor of another in-flight main run. Runs for the same
   # commit (re-runs) and diverged commits are left alone. Tag runs and every
   # workflow_dispatch run are never cancelled, and a failed API call only logs
-  # a warning and cancels nothing that depended on it.
-  # On a busy day every run would be overtaken before it finishes, and with no
-  # successful main run nightly.yml has nothing to publish (#3202). So once no
-  # main push run has succeeded for PROTECT_AFTER_HOURS (3, the nightly's
-  # cadence) in .github/scripts/supersede-main-runs.js, counted from the oldest
-  # run created after the newest successful one, the in-flight run that
-  # started earliest among those on main's .github/workflows files is left to
-  # finish: no push cancels it and it does not cancel itself. Only one run is
-  # protected at a time, and every other superseded run is cancelled as before.
-  # nightly.yml publishes only a commit with main's workflow files, so a run on
-  # older ones is never protected; a workflow change that lands while the
-  # protected run is in flight moves the protection to the earliest run with
-  # the new files, and if the files change faster than a run takes, the
-  # nightly still cannot advance.
-  # The job always runs and gates its steps instead, because a skipped job also
-  # skips the jobs further down the chain, such as build.
+  # a warning and cancels nothing that depended on it. One run is left to
+  # finish once no main run has succeeded for three hours, so a busy day still
+  # gives nightly.yml a build (#3202); .github/scripts/supersede-main-runs.js
+  # says which. The job always runs and gates its steps instead, and neither
+  # step can fail it, because a skipped or failed job also skips the jobs
+  # further down the chain, such as build.
   # The nightly release is published by nightly.yml after a main run succeeds,
   # outside this cancellable scope, and the report jobs below use !cancelled()
   # so a cancelled run publishes nothing.
@@ -49,6 +39,7 @@ jobs:
     steps:
       - name: Check out the supersede script
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
@@ -57,9 +48,12 @@ jobs:
 
       - name: Cancel CI runs for older main commits
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           retries: 3
+          # Cancelling a run that has just finished answers 409: no retry.
+          retry-exempt-status-codes: 400,401,403,404,409,422
           script: |
             await require('./.github/scripts/supersede-main-runs.js')({ github, context, core });
 

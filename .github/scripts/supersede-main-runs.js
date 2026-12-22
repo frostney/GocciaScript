@@ -14,15 +14,17 @@
 // the newest successful one, one run is protected: no push cancels it and it
 // does not cancel itself. It is the in-flight run that started earliest among
 // those created after that success on main's current `.github/workflows`
-// files. nightly.yml publishes only a commit with main's workflow files, so a
-// run on older ones is never protected: a workflow change that lands while the
-// protected run is in flight hands the protection to the earliest run with the
-// new files, and the next push cancels the old one. Every evaluation picks the
-// same earliest run, so at most one run is protected at a time.
+// files that has started (`in_progress`): a run still queued may never start.
+// nightly.yml publishes only a commit with main's workflow files, so a run on
+// older ones is never protected: the push that changes the workflow files
+// cancels a protected run on the old ones, and the protection passes to the
+// earliest run with the new files. Every evaluation picks the same earliest
+// run, so at most one run is protected at a time.
 //
 // Every failed API call logs a warning and cancels nothing that depended on
-// it: a run that cannot be compared is left alone, and when the protected run
-// cannot be worked out nothing is cancelled.
+// it: a run that cannot be compared is left alone, and when a listing of
+// in-flight runs fails or the protected run cannot be worked out, nothing is
+// cancelled, since a run missing from the list could be the protected one.
 
 const PROTECT_AFTER_HOURS = 3;
 const HOUR_MS = 60 * 60 * 1000;
@@ -67,12 +69,14 @@ async function findProtectedRun({ github, owner, repo, workflowId, own, inFlight
   }
   log(`${waiting} was created ${hours} hours ago: protecting the earliest in-flight run on main's workflow files.`);
 
-  // Only a run created after the newest success can move main past it, and a
-  // run stuck in the queue for longer than the lookback (one queued since
-  // 7 Dec 2026, with no jobs, cannot be cancelled) must not hold the protection.
+  // Only a run created after the newest success can move main past it, and
+  // only one that has started can finish: a run stuck in the queue (one queued
+  // since 7 Dec 2026, with no jobs, cannot be cancelled) must not hold the
+  // protection. This run is in progress, since this step is running.
   const floor = Math.max(lastSuccess, Date.parse(since));
   const mainTree = await workflowsTree(github, owner, repo, 'main');
-  const candidates = [own, ...inFlight.filter(r => Date.parse(r.created_at) > floor)]
+  const started = inFlight.filter(r => r.status === 'in_progress' && Date.parse(r.created_at) > floor);
+  const candidates = [own, ...started]
     .sort((a, b) => startedAt(a) - startedAt(b) || a.id - b.id);
   const trees = new Map();
   for (const run of candidates) {
@@ -116,6 +120,7 @@ async function supersedeMainRuns({
   }
 
   const byId = new Map();
+  let listed = true;
   for (const status of IN_FLIGHT) {
     try {
       const { data } = await github.rest.actions.listWorkflowRuns({
@@ -124,14 +129,17 @@ async function supersedeMainRuns({
       for (const run of data.workflow_runs) if (run.id !== ownRunId) byId.set(run.id, run);
     } catch (error) {
       warn(`Could not list ${status} main runs (${error.message})`);
+      listed = false;
     }
   }
+  if (!listed) return;
   const inFlight = [...byId.values()];
 
   let protectedId;
   try {
     protectedId = await findProtectedRun({
-      github, owner, repo, workflowId: own.workflow_id, own: { ...own, id: ownRunId, head_sha: ownSha },
+      github, owner, repo, workflowId: own.workflow_id,
+      own: { ...own, id: ownRunId, head_sha: ownSha, status: 'in_progress' },
       inFlight, now, protectAfterHours, log,
     });
   } catch (error) {

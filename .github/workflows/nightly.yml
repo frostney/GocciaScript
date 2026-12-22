@@ -13,10 +13,8 @@ name: Nightly
 # It lives outside ci.yml because a newer main push cancels the superseded CI
 # run as a whole. Inside ci.yml, that cancellation could land between deleting
 # and recreating the `nightly` release. A cancelled or failed CI run is never
-# published, because only a successful run is looked for. So that a busy day
-# still has one, ci.yml's `supersede` job leaves one main run to finish once
-# none has succeeded for three hours, chosen among the runs on main's
-# `.github/workflows` files (#3202).
+# published, because only a successful run is looked for; `supersede` leaves
+# one run to finish on a busy day so there is one (#3202).
 #
 # Only a commit whose `.github/workflows` files are main's is a candidate:
 # GitHub refuses to move the tag to any other, and the job token can never

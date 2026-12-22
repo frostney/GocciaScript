@@ -25,7 +25,7 @@ function fakeRepo({ runs, trees = {}, fail = [], ownId = 100 }) {
       }),
       listWorkflowRuns: async args => {
         const name = args.status ? 'listWorkflowRuns:status' : 'listWorkflowRuns:created';
-        if (fail.includes(name)) throw new Error(`${name} failed`);
+        if (fail.includes(name) || fail.includes(`listWorkflowRuns:${args.status}`)) throw new Error(`${name} failed`);
         assert.equal(args.workflow_id, 7);
         assert.equal(args.branch, 'main');
         assert.equal(args.event, 'push');
@@ -150,7 +150,7 @@ test('a run on workflow files other than main\'s is not protected; the earliest 
 
 test('a run queued since before the newest success, or for over a day, is never protected', async () => {
   // A run created on 7 Dec 2026 stayed queued with no jobs and could not be cancelled.
-  for (const ghost of [run(9, 'c1', 20), run(9, 'c1', 30)]) {
+  for (const ghost of [run(9, 'c1', 20, { status: 'queued' }), run(9, 'c1', 30, { status: 'queued' })]) {
     const { run: go, calls } = fakeRepo({ runs: [
       ghost, done(2, 'c2', 10, ghost.created_at === at(20) ? 'success' : 'failure'),
       done(3, 'c3', 5, 'cancelled'), run(4, 'c4', 1), run(100, 'c5', 0),
@@ -159,6 +159,47 @@ test('a run queued since before the newest success, or for over a day, is never 
     assert.deepEqual(calls.cancelled, [9]);
     assert.ok(calls.info.some(m => m.startsWith('Run 4 (c4) is protected')));
   }
+});
+
+test('a run still queued is never protected, however early it was created', async () => {
+  const { run: go, calls } = fakeRepo({ runs: [
+    done(1, 'c1', 6, 'success'), done(2, 'c2', 5, 'cancelled'),
+    run(3, 'c3', 2, { status: 'queued' }), run(4, 'c4', 1), run(100, 'c5', 0),
+  ] });
+  await go();
+  assert.deepEqual(calls.cancelled.sort(), [3]);
+  assert.ok(calls.info.some(m => m.startsWith('Run 4 (c4) is protected')));
+});
+
+test('the clock counts from the newest of several successes', async () => {
+  const { run: go, calls } = fakeRepo({ runs: [
+    done(1, 'c1', 10, 'success'), done(2, 'c2', 9, 'cancelled'), done(3, 'c3', 2.5, 'success'),
+    done(4, 'c4', 2, 'cancelled'), run(5, 'c5', 1), run(100, 'c6', 0),
+  ] });
+  await go();
+  assert.deepEqual(calls.cancelled, [5]);
+  assert.ok(calls.info.some(m => m.includes('under 3: no run is protected')));
+});
+
+test('a run on older workflow files than main\'s does not protect itself and is cancelled as superseded', async () => {
+  // c4 changed .github/workflows after c3, the run doing the checking.
+  const { run: go, calls } = fakeRepo({
+    runs: [done(1, 'c1', 6, 'cancelled'), run(100, 'c3', 0.5), run(5, 'c4', 0.2)],
+    trees: { main: 'T2', c3: 'T1', c4: 'T2' },
+  });
+  await go();
+  assert.deepEqual(calls.cancelled, [100]);
+  assert.ok(calls.info.some(m => m.startsWith('Run 5 (c4) is protected')));
+});
+
+test('the earliest run is the one that started earliest, so a re-run counts from its new start', async () => {
+  const { run: go, calls } = fakeRepo({ runs: [
+    done(1, 'c1', 6, 'cancelled'),
+    run(2, 'c2', 2, { run_started_at: at(0.2) }), run(3, 'c3', 1), run(100, 'c4', 0),
+  ] });
+  await go();
+  assert.deepEqual(calls.cancelled, [2]);
+  assert.ok(calls.info.some(m => m.startsWith('Run 3 (c3) is protected')));
 });
 
 test('the first push after a quiet spell is not protected: the clock starts at the oldest run since the last success', async () => {
@@ -211,7 +252,7 @@ test('when this run cannot be read, nothing is cancelled', async () => {
   assert.match(calls.warnings[0], /^Could not read this run's workflow/);
 });
 
-test('a run that cannot be compared is left alone, and a failed listing leaves the other statuses', async () => {
+test('a run that cannot be compared is left alone, and a failed listing cancels nothing', async () => {
   const compareFails = fakeRepo({ fail: ['compare'], runs: [done(1, 'c1', 1, 'success'), run(2, 'c2', 0.5), run(100, 'c3', 0)] });
   await compareFails.run();
   assert.deepEqual(compareFails.calls.cancelled, []);
@@ -221,6 +262,17 @@ test('a run that cannot be compared is left alone, and a failed listing leaves t
   await listFails.run();
   assert.deepEqual(listFails.calls.cancelled, []);
   assert.equal(listFails.calls.warnings.length, 5);
+});
+
+test('when one in-flight listing fails, nothing is cancelled: the run it misses could be the protected one', async () => {
+  const { run: go, calls } = fakeRepo({ fail: ['listWorkflowRuns:in_progress'], runs: [
+    done(1, 'c1', 6, 'cancelled'), run(2, 'c2', 1), run(3, 'c3', 0.5, { status: 'queued' }), run(100, 'c4', 0),
+  ] });
+  await go();
+  assert.deepEqual(calls.cancelled, []);
+  assert.equal(calls.sleeps, 0);
+  assert.deepEqual(calls.warnings.length, 1);
+  assert.match(calls.warnings[0], /^Could not list in_progress main runs/);
 });
 
 test('a failed cancel of this run warns and does not hold the job', async () => {
