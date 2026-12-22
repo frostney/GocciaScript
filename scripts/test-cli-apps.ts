@@ -7609,6 +7609,20 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '    expect(mismatch).toThrow(Error);',
       '    expect(mismatch).toThrow("Snapshot properties mismatched");',
       '  });',
+      '  test("cyclic property shape rejects an extra key on the received object", () => {',
+      '    const received = { v: 1, extra: 2 };',
+      '    received.self = received;',
+      '    const shape = { v: 1 };',
+      '    shape.self = shape;',
+      '    const externalMismatch = () => expect(received).toMatchSnapshot(shape);',
+      '    expect(externalMismatch).toThrow("Snapshot properties mismatched");',
+      '    const inlineMismatch = () => expect(received).toMatchInlineSnapshot(shape, `ignored`);',
+      '    expect(inlineMismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("Set size and Map value mismatches under a property shape", () => {',
+      '    expect(() => expect({ s: new Set([1, 2]) }).toMatchSnapshot({ s: new Set([1]) })).toThrow("Snapshot properties mismatched");',
+      '    expect(() => expect({ m: new Map([["k", { a: 1 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 2 }]]) }, `ignored`)).toThrow("Snapshot properties mismatched");',
+      '  });',
       '  test("special values", () => {',
       '    const date = new Date(0);',
       '    date.toISOString = () => "instance spoofed";',
@@ -7845,6 +7859,27 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     proc = run([inline]);
     if (proc.exitCode !== 0)
       throw new Error(`Inline snapshot comparison failed: ${proc.stdout}${proc.stderr}`);
+
+    const containerInline = join(tmp, "inline-containers.test.js");
+    const containerSource = [
+      'test("Set and Map subset property shapes", () => {',
+      '  expect({ s: new Set([{ a: 1, b: 2 }]) }).toMatchInlineSnapshot({ s: new Set([{ a: 1 }]) }, `',
+      '    {',
+      '      "s": {},',
+      '    }',
+      '  `);',
+      '  expect({ m: new Map([["k", { a: 1, b: 2 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 1 }]]) }, `',
+      '    {',
+      '      "m": {},',
+      '    }',
+      '  `);',
+      '});',
+      '',
+    ].join("\n");
+    writeFileSync(containerInline, containerSource);
+    proc = run([containerInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(containerInline, "utf-8") !== containerSource)
+      throw new Error(`Container property shape inline snapshot failed: ${proc.stdout}${proc.stderr}`);
 
     const unicodeInline = join(tmp, "inline-unicode.test.js");
     writeFileSync(unicodeInline,
