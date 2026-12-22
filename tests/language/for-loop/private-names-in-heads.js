@@ -13,6 +13,7 @@ describe("private names in for heads", () => {
     #of = 0;
     #as = 0;
     #new = 0;
+    #satisfies = 0;
 
     traditional() {
       const seen = [];
@@ -22,6 +23,7 @@ describe("private names in for heads", () => {
       for (this.#of; this.#of < 8; this.#of++) seen.push(this.#of);
       for (this.#as; this.#as < 1; this.#as++) seen.push("as");
       for (this.#in; this.#in < 1; this.#in++) seen.push("in");
+      for (this.#satisfies; this.#satisfies < 1; this.#satisfies++) seen.push("satisfies");
       return seen;
     }
 
@@ -31,6 +33,7 @@ describe("private names in for heads", () => {
       for (this.#as of [3]) seen.push(this.#as);
       for (this.#in of [4]) seen.push(this.#in);
       for (this.#new of [5]) seen.push(this.#new);
+      for (this.#satisfies of [6]) seen.push(this.#satisfies);
       return seen;
     }
 
@@ -43,11 +46,11 @@ describe("private names in for heads", () => {
   }
 
   test("a traditional head", () => {
-    expect(new Heads().traditional()).toEqual([0, 1, 5, 6, 7, "as", "in"]);
+    expect(new Heads().traditional()).toEqual([0, 1, 5, 6, 7, "as", "in", "satisfies"]);
   });
 
   test("a for-of target", () => {
-    expect(new Heads().targets()).toEqual([1, 2, 3, 4, 5]);
+    expect(new Heads().targets()).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   test("a / after the name divides", () => {

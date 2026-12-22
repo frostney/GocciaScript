@@ -109,8 +109,37 @@ describe("private names spelled like keywords", () => {
   test("an escaped spelling is the same name", () => {
     class Escaped {
       #var = 1;
-      read() { return this.#var; }
+      read() { return this.#\u0076ar + this.#\u{76}ar; }
     }
-    expect(new Escaped().read()).toBe(1);
+    expect(new Escaped().read()).toBe(2);
+  });
+
+  test("a character that is not ASCII right after the name ends it", () => {
+    // The no-break space and the byte order mark are WhiteSpace (ES2026 §12.2).
+    class Spaced {
+      #in = 1;
+      #return = 2;
+      has(value) { return #in in value; }
+      sum() { return this.#in﻿+ this.#return ; }
+    }
+    expect(new Spaced().has(new Spaced())).toBe(true);
+    expect(new Spaced().sum()).toBe(3);
+  });
+
+  test("a decorator and destructuring targets", () => {
+    const calls = [];
+    class Target {
+      static #in = (value, context) => { calls.push(context.name); };
+      static #delete = 0;
+      static #new = 0;
+      static {
+        class Decorated { @Target.#in method() {} }
+        [Target.#delete] = [5];
+        ({ value: Target.#new } = { value: 6 });
+      }
+      static read() { return [Target.#delete, Target.#new]; }
+    }
+    expect(calls).toEqual(["method"]);
+    expect(Target.read()).toEqual([5, 6]);
   });
 });

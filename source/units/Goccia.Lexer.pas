@@ -101,7 +101,7 @@ type
       out AText: string; out ATokenType: TGocciaTokenType);
     // The hot paths below hold no managed local or temporary: in FPC one
     // gives the whole routine an implicit exception frame (setjmp) per call.
-    function NamesPrivateElement: Boolean;
+    function NameTokenType(const ATokenType: TGocciaTokenType): TGocciaTokenType;
     procedure AddInternedIdentifier(const AStart, ALength: Integer);
     procedure AddNewIdentifier(const AStart, ALength: Integer);
     procedure RefreshTypeText(const ATokenType: TGocciaTokenType);
@@ -109,6 +109,7 @@ type
     procedure AppendStringEscape(var ASB: TStringBuffer; const AKind: Char;
       const AOctalValue: Integer);
     procedure ScanIdentifierSlow;
+    function StartsPrivateName: Boolean;
     procedure GrowIdentTable;
     function GetSourceLines: TStringList;
     function ScanNextTokenUntimed(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
@@ -672,14 +673,17 @@ begin
     FStart - 1, FCurrent - 1, False);
 end;
 
-// ES2026 §12.7 PrivateIdentifier :: # IdentifierName. Whether the name being
-// scanned is that IdentifierName: a name even when it is spelled like a
-// keyword, so its token is an identifier and never a keyword's. The two are one
-// token of the language; '#' is only scanned with a name right after it.
-function TGocciaLexer.NamesPrivateElement: Boolean;
+// ES2026 §12.7 PrivateIdentifier :: # IdentifierName. The token type of the name
+// just scanned, which ATokenType is by its spelling: right after '#' it is a
+// name even when it is spelled like a keyword. The '#' is only scanned with a
+// name right after it (StartsPrivateName).
+function TGocciaLexer.NameTokenType(
+  const ATokenType: TGocciaTokenType): TGocciaTokenType;
 begin
-  Result := (FTokens.Count > 0) and
-    (FTokens[FTokens.Count - 1].TokenType = gttHash);
+  Result := ATokenType;
+  if (Result <> gttIdentifier) and (FTokens.Count > 0) and
+     (FTokens[FTokens.Count - 1].TokenType = gttHash) then
+    Result := gttIdentifier;
 end;
 
 // Wrapping arithmetic (hash, SWAR): no overflow or range checks, which a
@@ -690,7 +694,6 @@ var
   H: Cardinal;
   I, Mask, Slot: Integer;
   P: PChar;
-  TokenType: TGocciaTokenType;
 begin
   P := @FSource[AStart];
   H := 2166136261;
@@ -708,10 +711,8 @@ begin
       if (FIdentHashes[Slot] = H) and (Length(FIdentTexts[Slot]) = ALength) and
          CompareMem(Pointer(FIdentTexts[Slot]), P, ALength * SizeOf(Char)) then
       begin
-        TokenType := FIdentTypes[Slot];
-        if (TokenType <> gttIdentifier) and NamesPrivateElement then
-          TokenType := gttIdentifier;
-        FTokens.Add(TokenType, FIdentTexts[Slot], FStart - 1, FCurrent - 1, False);
+        FTokens.Add(NameTokenType(FIdentTypes[Slot]), FIdentTexts[Slot],
+          FStart - 1, FCurrent - 1, False);
         Exit;
       end;
       Slot := (Slot + 1) and Mask;
@@ -727,9 +728,7 @@ var
   TokenType: TGocciaTokenType;
 begin
   InternIdentifier(AStart, ALength, Text, TokenType);
-  if (TokenType <> gttIdentifier) and NamesPrivateElement then
-    TokenType := gttIdentifier;
-  AddToken(TokenType, Text, False);
+  AddToken(NameTokenType(TokenType), Text, False);
 end;
 
 procedure TGocciaLexer.RaiseUnexpectedCharacter(const AChar: Char);
@@ -2106,6 +2105,18 @@ begin
   ScanIdentifierSlow;
 end;
 
+// ES2026 §12.7 IdentifierStart, for the character right after a '#'.
+function TGocciaLexer.StartsPrivateName: Boolean;
+var
+  ByteLength: Integer;
+  CodePoint: Cardinal;
+begin
+  if Peek = '\' then
+    Exit(PeekNext = 'u');
+  Result := TryReadIdentifierCodePoint(CodePoint, ByteLength) and
+    IsSourceIdentifierStartCodePoint(CodePoint);
+end;
+
 procedure TGocciaLexer.ScanIdentifierSlow;
 var
   ByteLength, Index: Integer;
@@ -2154,7 +2165,7 @@ begin
   Text := SB.ToString;
 
   if (not HadEscape) and TryKeywordToken(Text, TokenType) then
-    AddToken(TokenType, Text)
+    AddToken(NameTokenType(TokenType), Text)
   else
     AddToken(gttIdentifier, Text, HadEscape);
 end;
@@ -2350,7 +2361,7 @@ begin
     '#':
       begin
         { a PrivateIdentifier is # immediately followed by an IdentifierName (no space between) }
-        if not (CharInSet(Peek, ['a'..'z', 'A'..'Z', '$', '_', '\']) or (Ord(Peek) >= $80)) then
+        if not StartsPrivateName then
           RaiseUnexpectedCharacter('#');
         AddToken(gttHash);
       end;

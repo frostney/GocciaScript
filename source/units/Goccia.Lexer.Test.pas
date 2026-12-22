@@ -692,18 +692,21 @@ begin
 end;
 
 { ES2026 §12.7: the name after `#` is an IdentifierName. The keyword is scanned
-  three times, new to the lexer and then known to it, and only the one after `#`
-  is a name; the `/` after it divides. }
+  three times, new to the lexer and then known to it, and a fourth time next to
+  a no-break space, which ends the name but takes another path through the
+  lexer. Only the ones after `#` are names. }
 procedure TLexerTests.TestTokenizesPrivateNameSpelledLikeKeyword;
 const
+  NO_BREAK_SPACE = #$C2#$A0;
   EXPECTED: array[0..7] of TGocciaTokenType = (gttHash, gttIdentifier,
-    gttReturn, gttHash, gttIdentifier, gttSlash, gttNumber, gttEOF);
+    gttReturn, gttHash, gttIdentifier, gttHash, gttIdentifier, gttEOF);
 var
   Lexer: TGocciaLexer;
   Tokens: TGocciaTokenList;
   I: Integer;
 begin
-  Lexer := TGocciaLexer.Create('#return return #return / 2', 'private-name.js');
+  Lexer := TGocciaLexer.Create(
+    '#return return #return #return' + NO_BREAK_SPACE, 'private-name.js');
   try
     ScanAllTokens(Lexer, glgInputElementDiv);
     Tokens := Lexer.Tokens;
@@ -712,6 +715,7 @@ begin
       Expect<TGocciaTokenType>(Tokens[I].TokenType).ToBe(EXPECTED[I]);
     Expect<string>(Tokens[1].Lexeme).ToBe(KEYWORD_RETURN);
     Expect<string>(Tokens[4].Lexeme).ToBe(KEYWORD_RETURN);
+    Expect<string>(Tokens[6].Lexeme).ToBe(KEYWORD_RETURN);
   finally
     Lexer.Free;
   end;
