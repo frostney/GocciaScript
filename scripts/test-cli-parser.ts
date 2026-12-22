@@ -2807,11 +2807,11 @@ console.log("Malformed type annotations...");
       // '(' again, the quadratic parse fixed in #2774, each shape at 16,000
       // levels took 23 s or more to compile on x86_64 Linux. goccia:ast's
       // `parse` reads the same types with the same parser (the type syntax
-      // check that calls IsReturnTypeStart), so the check times 1,000 and
-      // 4,000 levels of each shape in one process
+      // check that calls IsReturnTypeStart), so the check times one read of
+      // 4,000 levels of each shape against four of 1,000 in one process
       // (scripts/test-cli/parse-growth.ts): on an arm64 Mac a linear read
-      // takes the larger about 4 times as long, that regression about 15
-      // times. It fails on growth faster than linear, not on a parse that is
+      // takes about as long, that regression about 3.7 times as long. It
+      // fails on growth faster than linear, not on a parse that is
       // slower in proportion to its size, and it times the parse, not the
       // compile after it. The compile profiler has no counter for the
       // return-type scan, so no count can stand in for the time here, as
@@ -7466,11 +7466,12 @@ console.log("A generic function type as the first type argument...");
     // and decides each '<<' there once. Heads nested through their parameter
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
-    // for each of them grows with the square of the size. The check times
-    // 2,000 and 8,000 levels in one process (scripts/test-cli/parse-growth.ts):
-    // on an arm64 Mac a linear read takes the larger about 2 times as long (a
-    // fixed cost per read weighs in), and with ParametersEnd in
-    // Goccia.Parser.TypeRanges.pas scanning every group again about 14 times.
+    // for each of them grows with the square of the size. The check times one
+    // read of 8,000 levels against four of 2,000 in one process
+    // (scripts/test-cli/parse-growth.ts): on an arm64 Mac a linear read takes
+    // about half as long (a fixed cost per read weighs in), and with
+    // ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group again
+    // about 3.4 times as long.
     // It fails on growth faster than linear, not on a read that is slower in
     // proportion to its size. One run of 32,000 levels timed against a fixed
     // 1,000 ms failed on the macOS Intel runner, where that read's median was

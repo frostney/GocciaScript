@@ -6,12 +6,18 @@
  * one goccia:ast read that usually takes about 300 ms took more than 1,000 ms
  * in 1 to 2.5 per cent of its runs, alone and beside the CLI checks it ran
  * with, while the process did the same work (#3168). So the check times two
- * sizes in one process instead, in rounds that alternate which size goes
- * first, and compares the fastest read of each: a busy machine only adds time
- * to a read, so the fastest of several is the nearest to the work itself,
- * while a read that grows with the square of its size is slow in every round.
- * Alternating keeps both sizes under the same conditions: timing each size in
- * a stretch of its own is what #2979 failed on.
+ * sizes in one process instead, in rounds that alternate which goes first,
+ * and compares the fastest of each: a busy machine only adds time, so the
+ * fastest of several is the nearest to the work itself, while a read that
+ * grows with the square of its size is slow in every round. Alternating keeps
+ * both sizes under the same conditions: timing each size in a stretch of its
+ * own is what #2979 failed on. The smaller size is read FACTOR times in a row
+ * for each read of the larger, so that on linear work both take about as
+ * long. A busy machine holds a long stretch of work up more surely than a
+ * short one, which can fit between two others: on that runner, with one read
+ * of each size four times apart, the fastest larger read took up to 7.7 times
+ * as long as the fastest smaller one during a whole run of the CLI checks,
+ * where the usual ratio was about 4.
  */
 
 import { writeFileSync } from "fs";
@@ -31,19 +37,19 @@ export interface NestedText {
 
 /** The larger size is this many times the smaller one. */
 const PARSE_GROWTH_FACTOR = 4;
-/** Linear work makes the ratio about the factor, or less when a fixed cost
- * per read weighs in; quadratic work about its square. The bound sits twice
- * the factor from each. */
-const PARSE_GROWTH_BOUND = 8;
-/** Rounds of one read of each size, alternating which goes first. */
+/** The larger read against FACTOR reads of the smaller: about 1 for linear
+ * work, or less when a fixed cost per read weighs in, and about FACTOR for
+ * quadratic work. The bound sits halfway, as a ratio, between the two. */
+const PARSE_GROWTH_BOUND = 2;
+/** Rounds of one stretch of each size, alternating which goes first. */
 const PARSE_GROWTH_ROUNDS = 9;
 
 /**
- * Asserts that goccia:ast's `parse(text, parseOptions)` of `shape` at
+ * Asserts that one goccia:ast `parse(text, parseOptions)` of `shape` at
  * `smallDepth * PARSE_GROWTH_FACTOR` levels takes at most PARSE_GROWTH_BOUND
- * times as long as at `smallDepth` levels, comparing the fastest read of each
- * size over PARSE_GROWTH_ROUNDS alternating rounds in one process. Prints the
- * times it measured when it passes. `timeout` only guards against a hang: it
+ * times as long as PARSE_GROWTH_FACTOR of them at `smallDepth` levels,
+ * comparing the fastest of PARSE_GROWTH_ROUNDS alternating rounds in one
+ * process. Prints the times it measured when it passes. `timeout` only guards against a hang: it
  * should let a quadratic read finish its rounds, so that a regression fails
  * on its ratio. `bin` names another loader binary.
  */
@@ -65,19 +71,19 @@ const shape = ${JSON.stringify(shape)};
 const options = ${JSON.stringify(parseOptions)};
 const texts = ${JSON.stringify(depths)}.map((depth) =>
   shape.before + shape.open.repeat(depth) + shape.inner + shape.close.repeat(depth) + shape.after);
-const read = (index) => {
+const read = (index, times) => {
   const start = performance.now();
-  parse(texts[index], options);
+  for (const _ of Array.from({ length: times })) parse(texts[index], options);
   return performance.now() - start;
 };
-read(0);
+read(0, 1);
 const rounds = Array.from({ length: ${PARSE_GROWTH_ROUNDS} }, (_, round) => {
   if (round % 2 === 0) {
-    const small = read(0);
-    return [small, read(1)];
+    const small = read(0, ${PARSE_GROWTH_FACTOR});
+    return [small, read(1, 1)];
   }
-  const large = read(1);
-  return [read(0), large];
+  const large = read(1, 1);
+  return [read(0, ${PARSE_GROWTH_FACTOR}), large];
 });
 console.log(JSON.stringify(rounds));
 `);
@@ -96,16 +102,17 @@ console.log(JSON.stringify(rounds));
   const small = Math.min(...rounds.map((round) => round[0]));
   const large = Math.min(...rounds.map((round) => round[1]));
   const ratio = large / small;
-  const times = `fastest of ${rounds.length} rounds: ${depths[0]} levels ${small.toFixed(1)} ms, ` +
-    `${depths[1]} levels ${large.toFixed(1)} ms`;
-  const each = `each round's ${depths[0]}- and ${depths[1]}-level read in ms: ` +
+  const smaller = `${PARSE_GROWTH_FACTOR} reads of ${depths[0]} levels`;
+  const times = `fastest of ${rounds.length} rounds: ${smaller} ${small.toFixed(1)} ms, ` +
+    `one of ${depths[1]} levels ${large.toFixed(1)} ms`;
+  const each = `each round's ${smaller} and one of ${depths[1]} levels in ms: ` +
     JSON.stringify(rounds.map((round) => round.map((ms) => Math.round(ms * 10) / 10)));
   // A clock that did not move between the reads would give 0 or NaN and pass.
-  if (!(small > 0 && large > small))
-    throw new Error(`${label}: the clock did not tell the two sizes apart; ${times}; ${each}`);
+  if (!(small > 0 && large > 0))
+    throw new Error(`${label}: the clock did not measure the reads; ${times}; ${each}`);
   if (!(ratio <= PARSE_GROWTH_BOUND))
-    throw new Error(`${label} must take time linear in its size: ${depths[1]} levels took ${ratio.toFixed(1)} ` +
-      `times as long as ${depths[0]}, over the bound of ${PARSE_GROWTH_BOUND}; ${times}; ${each}`);
-  console.log(`  ${label}: ${depths[1]} levels took ${ratio.toFixed(2)} times as long as ${depths[0]} ` +
+    throw new Error(`${label} must take time linear in its size: one read of ${depths[1]} levels took ` +
+      `${ratio.toFixed(2)} times as long as ${smaller}, over the bound of ${PARSE_GROWTH_BOUND}; ${times}; ${each}`);
+  console.log(`  ${label}: one read of ${depths[1]} levels took ${ratio.toFixed(2)} times as long as ${smaller} ` +
     `(bound ${PARSE_GROWTH_BOUND}); ${times}`);
 }
