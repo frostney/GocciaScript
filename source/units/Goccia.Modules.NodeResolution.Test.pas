@@ -332,6 +332,11 @@ begin
     Subpath)).ToBe(False);
   { A trailing slash names no subpath. }
   Expect<Boolean>(SplitBareSpecifier('zod/', PackageName, Subpath)).ToBe(False);
+  { An embedded NUL names no package. }
+  Expect<Boolean>(SplitBareSpecifier('pkg' + #0 + 'zzz', PackageName,
+    Subpath)).ToBe(False);
+  Expect<Boolean>(SplitBareSpecifier('pkg/sub.js' + #0 + 'zzz', PackageName,
+    Subpath)).ToBe(False);
 end;
 
 procedure TNodeResolutionTests.TestRejectsIncompleteScope;
@@ -528,6 +533,7 @@ begin
   { A backslash counts as a separator too, so a Windows spelling cannot slip a
     segment past a check written for forward slashes. }
   Expect<Boolean>(HasInvalidPathSegment('src\..\evil.js')).ToBe(True);
+  Expect<Boolean>(HasInvalidPathSegment('index.js' + #0 + 'zzz')).ToBe(True);
 end;
 
 procedure TNodeResolutionTests.TestValidSegmentsAreAccepted;

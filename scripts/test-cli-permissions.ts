@@ -2632,6 +2632,15 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
 }
 
 
+type AuditEvent = { kind: string; decision: string; subject: string; reason: string };
+/** The read.file events of an audit log. */
+const readEvents = (file: string): AuditEvent[] =>
+  readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as AuditEvent)
+    .filter((event) => event.kind === "read.file");
+
 console.log("A path whose real path is unknown is refused, never judged by its spelling...");
 {
   // Each request is a computed text import, which needs a read grant even inside the project.
@@ -2644,13 +2653,6 @@ console.log("A path whose real path is unknown is refused, never judged by its s
     "the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it";
   const UNRESOLVED_SCOPE =
     "its real path has no text form in this process, or the host could not resolve it, so no request can be compared with it";
-  type AuditEvent = { kind: string; decision: string; subject: string; reason: string };
-  const readEvents = (file: string): AuditEvent[] =>
-    readFileSync(file, "utf8")
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as AuditEvent)
-      .filter((event) => event.kind === "read.file");
   const expectEvent = (events: AuditEvent[], subject: string, decision: string, reason: string, label: string): void => {
     const event = events.find((candidate) => candidate.subject === subject);
     if (!event) throw new Error(`${label}: no read.file event for ${subject} in ${JSON.stringify(events)}`);
@@ -2925,6 +2927,278 @@ console.log("A path whose real path is unknown is refused, never judged by its s
     } finally {
       clean(tmp);
     }
+  }
+}
+
+console.log("Module specifiers and config paths with embedded NUL characters are refused...");
+{
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const data = join(proj, "data");
+    const legacyPkg = join(proj, "node_modules", "legacy");
+    const wildPkg = join(proj, "node_modules", "wild");
+    const badPkg = join(proj, "node_modules", "badpkg");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(legacyPkg, { recursive: true });
+    mkdirSync(wildPkg, { recursive: true });
+    mkdirSync(badPkg, { recursive: true });
+
+    writeFileSync(join(data, "key.txt"), "ok\n");
+    writeFileSync(join(data, "val.json"), '{"a":1}\n');
+    writeFileSync(join(data, "mod.js"), "export const x = 42;\n");
+    writeFileSync(join(legacyPkg, "package.json"), JSON.stringify({ name: "legacy", type: "module" }));
+    writeFileSync(join(legacyPkg, "sub.js"), 'export const v = "legacy-sub";\n');
+    writeFileSync(
+      join(wildPkg, "package.json"),
+      JSON.stringify({ name: "wild", type: "module", exports: { "./*": "./*.js" } }),
+    );
+    writeFileSync(join(wildPkg, "sub.js"), 'export const w = "wild-sub";\n');
+    writeFileSync(
+      join(badPkg, "package.json"),
+      JSON.stringify({ name: "badpkg", type: "module", exports: { ".": "./index.js\u0000zzz" } }),
+    );
+    writeFileSync(join(badPkg, "index.js"), 'export const b = "badpkg";\n');
+
+    // The issue's dynamic imports: each fails as a missing module would, and no file is read. Under a deny-read on the
+    // file before the NUL the import is refused before any capability decision, so it is not PermissionDenied either.
+    writeFileSync(
+      join(proj, "dynamic.mjs"),
+      [
+        "const cases = [",
+        '  ["text-mid", "./data/key.txt\\0zzz", { with: { type: "text" } }],',
+        '  ["text-end", "./data/key.txt\\0", { with: { type: "text" } }],',
+        '  ["json-mid", "./data/val.json\\0zzz", { with: { type: "json" } }],',
+        '  ["json-end", "./data/val.json\\0", { with: { type: "json" } }],',
+        '  ["bytes-mid", "./data/key.txt\\0zzz", { with: { type: "bytes" } }],',
+        '  ["bytes-end", "./data/key.txt\\0", { with: { type: "bytes" } }],',
+        '  ["mod-mid", "./data/mod.js\\0zzz", undefined],',
+        '  ["mod-end", "./data/mod.js\\0", undefined],',
+        "];",
+        "for (const [label, spec, opts] of cases) {",
+        "  try {",
+        "    const m = opts ? await import(spec, opts) : await import(spec);",
+        '    console.log(label + " LOADED " + String(m.default ?? m.x));',
+        "  } catch (e) {",
+        '    console.log(label + " " + e.name + ": " + JSON.stringify(e.message));',
+        "  }",
+        "}",
+      ].join("\n") + "\n",
+    );
+    for (const [label, flags] of [
+      ["with read grant", ["--allow-read=./data"]],
+      ["without read grant", []],
+      ["under a deny-read on the file before the NUL", ["--allow-read=./data", "--deny-read=./data/key.txt"]],
+    ] as const) {
+      const auditPath = join(proj, "audit-nul.jsonl");
+      rmSync(auditPath, { force: true });
+      const res = run(RUNNER, ["dynamic.mjs", ...flags, `--audit-log=${auditPath}`], { cwd: proj });
+      expectExit(res, 0, `dynamic NUL imports (${label})`);
+      expectExcludes(res.stdout, "LOADED", `dynamic NUL imports (${label})`);
+      expectExcludes(res.stdout, "PermissionDenied", `dynamic NUL imports (${label})`);
+      for (const [caseLabel, spec] of [
+        ["text-mid", "./data/key.txt\u0000zzz"],
+        ["text-end", "./data/key.txt\u0000"],
+        ["json-mid", "./data/val.json\u0000zzz"],
+        ["json-end", "./data/val.json\u0000"],
+        ["bytes-mid", "./data/key.txt\u0000zzz"],
+        ["bytes-end", "./data/key.txt\u0000"],
+        ["mod-mid", "./data/mod.js\u0000zzz"],
+        ["mod-end", "./data/mod.js\u0000"],
+      ]) {
+        expectIncludes(res.stdout, `${caseLabel} Error: ${JSON.stringify(`Module not found: "${spec}"`)}`, label);
+      }
+      const events = readEvents(auditPath);
+      if (events.length > 0)
+        throw new Error(`dynamic NUL imports (${label}) must not probe or read any file: ${JSON.stringify(events)}`);
+    }
+
+    // The issue's static imports, with and without a read grant.
+    for (const [fileName, source, expected] of [
+      ["static-mid.mjs", 'import "./data/key.txt\\0.js";\n', 'Module not found: "./data/key.txt\0.js"'],
+      ["static-end.mjs", 'import "./data/mod.js\\0";\nconsole.log("LOAD" + "ED");\n', 'Module not found: "./data/mod.js\0"'],
+    ]) {
+      writeFileSync(join(proj, fileName), source);
+      for (const [grantLabel, flags] of [
+        ["with read grant", ["--allow-read=./data"]],
+        ["without read grant", []],
+      ] as const) {
+        const res = run(RUNNER, [fileName, ...flags], { cwd: proj });
+        expectExit(res, 1, `${fileName} (${grantLabel})`);
+        expectIncludes(res.combined, expected, `${fileName} (${grantLabel})`);
+        expectExcludes(res.combined, "ReferenceError", `${fileName} (${grantLabel})`);
+        expectExcludes(res.stdout, "LOADED", `${fileName} (${grantLabel})`);
+      }
+    }
+
+    // Bare specifiers (node_modules) and prefix aliases with NUL, plus a package.json exports target with NUL.
+    writeFileSync(
+      join(proj, "bare-and-alias.mjs"),
+      [
+        'for (const p of ["legacy/sub.js\\0zzz", "wild/sub.js\\0zzz", "badpkg", "@d/key.txt\\0zzz"]) {',
+        "  try {",
+        '    const m = p.startsWith("@d/") ? await import(p, { with: { type: "text" } }) : await import(p);',
+        '    console.log("LOADED " + JSON.stringify(p) + " " + String(m.default ?? m.v ?? m.w ?? m.b));',
+        "  } catch (e) {",
+        '    console.log(JSON.stringify(p) + " -> " + e.name + ": " + JSON.stringify(e.message));',
+        "  }",
+        "}",
+      ].join("\n") + "\n",
+    );
+    const bareRes = run(
+      RUNNER,
+      ["bare-and-alias.mjs", "--allow-import=node_modules", "--allow-read=.", "--alias", "@d/=./data/"],
+      { cwd: proj },
+    );
+    expectExit(bareRes, 0, "bare and alias NUL imports");
+    expectExcludes(bareRes.stdout, "LOADED", "bare and alias NUL imports");
+    expectIncludes(bareRes.stdout, 'Module not found: \\"legacy/sub.js\\u0000zzz\\"', "bare legacy NUL");
+    expectIncludes(bareRes.stdout, 'Module not found: \\"wild/sub.js\\u0000zzz\\"', "bare wild NUL");
+    expectIncludes(bareRes.stdout, 'Module not found: \\"badpkg\\"', "package.json exports NUL target");
+    expectIncludes(bareRes.stdout, 'Module not found: \\"@d/key.txt\\u0000zzz\\"', "prefix alias NUL");
+
+    // Sandbox mode dynamic import with NUL.
+    writeFileSync(
+      join(proj, "sandbox-import.mjs"),
+      [
+        "try {",
+        '  const m = await import("/data/key.txt\\0zzz", { with: { type: "text" } });',
+        '  console.log("LOADED " + m.default);',
+        "} catch (e) {",
+        '  console.log(e.name + ": " + JSON.stringify(e.message));',
+        "}",
+      ].join("\n") + "\n",
+    );
+    const sbRes = run(RUNNER, ["sandbox-import.mjs", "--sandbox", "--copy", "./data=/data"], { cwd: proj });
+    expectExit(sbRes, 0, "sandbox NUL import");
+    expectExcludes(sbRes.stdout, "LOADED", "sandbox NUL import");
+    expectIncludes(sbRes.stdout, 'Error: "Module not found: \\"/data/key.txt\\u0000zzz\\""', "sandbox NUL import");
+
+    // A registered module is never reached through a specifier with a NUL in a directory name, which the registry's key
+    // would otherwise judge by the text before the NUL. The same module loads by its own name.
+    mkdirSync(join(proj, "lib"));
+    writeFileSync(
+      join(proj, "virtual.mjs"),
+      [
+        'console.log("GOOD " + (await import("./lib/v.js")).default);',
+        "try {",
+        '  const m = await import("./lib\\0zz/v.js");',
+        '  console.log("LOAD" + "ED " + m.default);',
+        "} catch (e) {",
+        '  console.log(e.name + ": " + JSON.stringify(e.message));',
+        "}",
+      ].join("\n") + "\n",
+    );
+    const virtualRes = run(RUNNER, ["virtual.mjs", "--module", `${join(proj, "lib", "v.js")}=export default 7`], {
+      cwd: proj,
+    });
+    expectExit(virtualRes, 0, "registered module behind a NUL");
+    expectIncludes(virtualRes.stdout, "GOOD 7", "registered module behind a NUL");
+    expectExcludes(virtualRes.stdout, "LOADED", "registered module behind a NUL");
+    expectIncludes(virtualRes.stdout, 'Error: "Module not found: \\"./lib\\u0000zz/v.js\\""', "registered module behind a NUL");
+
+    // Paths a config names: each fails as a missing file would, never reading the file named before the NUL. A read
+    // scope judges such a path by the text before the NUL, the file a host call would reach, so a deny-read on that
+    // file still denies it; a scope with a NUL is refused. (sandbox.copy, sandbox.copy-rw and log are refused when the config is read:
+    // test-cli-config.ts.)
+    const configCases: {
+      label: string;
+      files: Record<string, string>;
+      config: Record<string, unknown>;
+      flags?: string[];
+      script?: string;
+      expected: string[];
+    }[] = [
+      {
+        label: "import-map",
+        files: { "map.json": JSON.stringify({ imports: { x: "./real.js" } }), "real.js": "export const x = 7;\n" },
+        config: { "import-map": "./map.json\u0000zzz" },
+        script: 'import { x } from "x";\nconsole.log("LOAD" + "ED " + x);\n',
+        expected: ["Import map not found"],
+      },
+      {
+        label: "imports target",
+        files: { "real.js": "export const x = 99;\n" },
+        config: { imports: { m: "./real.js\u0000zzz" } },
+        script: 'import { x } from "m";\nconsole.log("LOAD" + "ED " + x);\n',
+        expected: ['Module not found: "m"'],
+      },
+      {
+        label: "globals module",
+        files: { "g.js": 'console.log("LOAD" + "ED"); export const G = 1;\n' },
+        config: { globals: ["./g.js\u0000zzz"] },
+        expected: ["Module not found:", 'g.js\0zzz"'],
+      },
+      {
+        label: "globals data file",
+        files: { "secret.json": '{"LEAK": "SECRET"}\n' },
+        config: { globals: ["./secret.json\u0000.json"] },
+        expected: ["Unable to open file", `secret.json\0.json": ${MALFORMED_PATH.slice(1, -1)}`],
+      },
+      {
+        label: "globals data file under a deny-read on the file before the NUL",
+        files: { "secret.json": '{"LEAK": "SECRET"}\n' },
+        config: {
+          globals: ["./secret.json\u0000.json"],
+          permissions: { "allow-read": ["."], "deny-read": ["./secret.json"] },
+        },
+        expected: ["PermissionDenied: read:"],
+      },
+      {
+        label: "globals data file under --deny-read on the file before the NUL",
+        files: { "secret.json": '{"LEAK": "SECRET"}\n' },
+        config: { globals: ["./secret.json\u0000.json"] },
+        flags: ["--deny-read=./secret.json"],
+        expected: ["PermissionDenied: read:"],
+      },
+      {
+        label: "modules",
+        files: { "mods.json": JSON.stringify({ "v:mod": 'console.log("LOAD" + "ED"); export const v = 5;' }) },
+        config: { modules: ["./mods.json\u0000zzz"] },
+        expected: ["Cannot read the module manifest"],
+      },
+      {
+        label: "host-environment",
+        files: { "env.js": 'console.log("LOAD" + "ED");\n' },
+        config: { "host-environment": "./env.js\u0000zzz" },
+        expected: ['Module not found: "./env.js\0zzz"'],
+      },
+      {
+        label: "deny-read scope",
+        files: { "key.txt": "ok\n" },
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./key.txt\u0000zzz"] } },
+        expected: [`invalid scope in "permissions.deny-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
+      },
+      {
+        label: "deny-read scope ending in a NUL",
+        files: { "key.txt": "ok\n" },
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./key.txt\u0000"] } },
+        expected: [`invalid scope in "permissions.deny-read": "./key.txt\0" ${MALFORMED_PATH}`],
+      },
+      {
+        label: "allow-read scope",
+        files: { "key.txt": "ok\n" },
+        config: { permissions: { "allow-read": ["./key.txt\u0000zzz"] } },
+        expected: [`invalid scope in "permissions.allow-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
+      },
+    ];
+    for (const c of configCases) {
+      const dir = join(tmp, `cfg-${c.label.replace(/[^a-z]+/g, "-")}`);
+      mkdirSync(dir);
+      for (const [name, text] of Object.entries(c.files)) writeFileSync(join(dir, name), text);
+      writeFileSync(join(dir, "goccia.json"), JSON.stringify(c.config));
+      writeFileSync(
+        join(dir, "run.mjs"),
+        c.script ?? 'console.log("RAN " + (typeof LEAK === "undefined" ? "" : LEAK));\n',
+      );
+      const res = run(RUNNER, ["run.mjs", "-P", ...(c.flags ?? [])], { cwd: dir });
+      expectExit(res, 1, `config ${c.label} with NUL`);
+      for (const text of c.expected) expectIncludes(res.combined, text, `config ${c.label} with NUL`);
+      expectExcludes(res.stdout, "LOADED", `config ${c.label} with NUL`);
+      expectExcludes(res.stdout, "RAN", `config ${c.label} with NUL`);
+    }
+  } finally {
+    clean(tmp);
   }
 }
 

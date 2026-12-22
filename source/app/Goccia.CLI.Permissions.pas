@@ -316,7 +316,12 @@ function ResolvePermissionScope(const ACapability: TGocciaCapability;
 var
   Scope: string;
 begin
-  Scope := Trim(AScope);
+  { Trim would drop a NUL at either end of a path scope; kept, it makes the
+    scope invalid (TGocciaCapabilities.Allow). }
+  if (ACapability in [gcRead, gcFFI]) and HostPathHasNul(AScope) then
+    Scope := AScope
+  else
+    Scope := Trim(AScope);
   case ACapability of
     gcRead, gcFFI:
       Result := AbsolutePath(Scope, ABaseDirectory);

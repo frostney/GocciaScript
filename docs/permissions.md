@@ -65,6 +65,8 @@ path whose real path is unknown is refused whatever the grants, on Linux, macOS 
 names that do not exist yet included: its real path has no text form here (on Linux, a link to a name that is not
 UTF-8), or `realpath` fails for a reason other than a missing name (a link loop, a directory the process may not search, a name or a path longer than the host's limit, whether or not anything is there). The denial is audited with the reason `the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it`, and for `FFI.open` with `the library's real path has no text form in this process, or the host could not resolve it, so no ffi scope describes it`. A scope of that kind is an invalid value and ends the run at start, a `--deny-read` below a directory the process may not search included; Windows is unchanged ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
 
+A path with an embedded NUL that reaches a capability check, as from `FFI.open` or a config `globals` data file, is judged by the text before the NUL, the file a host call reading the name would reach, so a deny scope on that file covers it; a call allowed to go on then refuses the path itself. An import with a NUL is `Module not found` before any check, so it is never `PermissionDenied` and no read is audited. A scope with an embedded NUL is an invalid value and ends the run at start ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the
 load is pinned to what was judged as far as the platform allows. On Linux the

@@ -2967,7 +2967,7 @@ end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
 begin
-  if not IsAbsoluteFilePath(Path) or not FileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));
@@ -3026,6 +3026,15 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
+    its directories by the text before the NUL, so it would match another module's (ADR 0296) }
+  if Pos(#0, Spec) > 0 then
+  begin
+    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
+    if IsAbsoluteFilePath(Spec) then
+      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    Exit(-1);
+  end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
     module of that name }
   case LookupHostModuleKey(Spec, Resolved) of
