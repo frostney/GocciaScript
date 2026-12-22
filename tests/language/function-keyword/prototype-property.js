@@ -1045,3 +1045,38 @@ test("an unread function's prototype decides an inheriting object's assignment b
     expect(Reflect.set(child, "prototype", {})).toBe(false);
   }
 });
+
+test("a function's read-only prototype refuses an inheriting object's assignment", () => {
+  // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor step 2.a: an inherited data property that is not writable refuses.
+  // Once created, a function's prototype keeps the attributes it was given.
+  const readOnly = (f) => Object.defineProperty(f, "prototype", { writable: false });
+  const afterRead = function () {};
+  afterRead.prototype;
+  const owners = [
+    readOnly(function () {}),
+    readOnly(afterRead),
+    readOnly(function* () {}),
+    Object.freeze(function () {}),
+    Object.create(readOnly(function () {})),
+    Object.setPrototypeOf(readOnly(function () {}), class Base {}),
+  ];
+  for (const owner of owners) {
+    const child = Object.create(owner);
+    expect(() => {
+      child.prototype = {};
+    }).toThrow(TypeError);
+    expect(Object.hasOwn(child, "prototype")).toBe(false);
+    expect(Reflect.set(child, "prototype", {})).toBe(false);
+  }
+  const writable = [
+    Object.seal(function () {}),
+    Object.defineProperty(function () {}, "prototype", { value: 1 }),
+    Object.setPrototypeOf(function () {}, readOnly(function () {})),
+  ];
+  for (const owner of writable) {
+    const child = Object.create(owner);
+    child.prototype = 7;
+    expect(Object.hasOwn(child, "prototype")).toBe(true);
+    expect(child.prototype).toBe(7);
+  }
+});

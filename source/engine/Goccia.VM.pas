@@ -5275,8 +5275,9 @@ begin
       { an own property the object model computes instead of storing (HasVirtualProp) decides like any data property
         (10.1.9.2 step 2): a String object's length and characters (10.4.3) and a read-only array length (10.4.2) are
         non-writable and refuse; an array's or arguments object's writable length and a function's 'prototype' not
-        created yet end the walk, whatever lies farther up }
-      if HasVirtualProp(W, Key) then
+        created yet end the walk, whatever lies farther up. A property the shape stores keeps its own attributes
+        there and decides below: a function's 'prototype' once created may have been made read-only }
+      if HasVirtualProp(W, Key) and (ShapeLookup(W^.Shape, Key) < 0) then
       begin
         if (W^.OKind = okStringObj) or ((W^.OKind = okArray) and ((W^.OFlags and 128) <> 0)) then
         begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
