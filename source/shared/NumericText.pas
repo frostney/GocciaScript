@@ -17,11 +17,13 @@ function TryTextToUInt64(const AText: string; out AValue: UInt64): Boolean;
 // Converts a grammar-valid decimal numeral to the nearest binary64 value using
 // round-to-nearest, ties-to-even. Invalid decimal text returns NaN. Callers
 // with a narrower grammar (source literals, JSON, TOML) validate that grammar
-// before delegating the decimal value conversion here. AStep, when given, is
-// called as the exact conversion goes (TBigInteger.FromDecimalString's step),
-// whose time grows with the square of the digit count: a caller with limits
-// of its own (a compile) stops the conversion by raising from it. Every other
-// caller leaves it out.
+// before delegating the decimal value conversion here. Leading and trailing
+// zeros are stripped and at most 768 significant digits plus one sticky digit
+// reach the exact rational conversion, so conversion time is linear in the
+// input length. AStep, when given, is called every 2^20 characters during the
+// scan and forwarded to the exact conversion so a caller with limits of its
+// own (a compile) can stop conversion by raising from it. Every other caller
+// leaves it out.
 function DecimalTextToNumber(const AText: string;
   const AStep: TBigIntegerStep = nil): Double;
 
@@ -71,6 +73,20 @@ const
   { the digits TryNonDecimalIntegerToNumber checks between two calls of its
     step (a mask: a power of two less one) }
   NON_DECIMAL_STEP_MASK = (1 shl 20) - 1;
+  { the characters TryDecimalComponents reads between two calls of its step
+    when the caller supplied one (a mask: a power of two less one) }
+  DECIMAL_STEP_MASK = (1 shl 20) - 1;
+  { Any binary64 midpoint (2m + 1) * 2^k with 0 <= m < 2^53 and
+    -1075 <= k <= 970 has at most 768 significant decimal digits
+    ((2^54 - 1) * 5^1075 has 768 digits; 2^-1075 has 752; integer midpoints
+    up to 2^1024 have at most 309). Keeping 768 significant digits plus one
+    sticky digit ('1') whenever any later non-zero digit exists preserves the
+    exact ordering against every binary64 midpoint, so round-to-nearest-even
+    produces the identical bit pattern while bounding exact arithmetic to a
+    constant digit count. }
+  MAX_SIGNIFICANT_DECIMAL_DIGITS = 768;
+  DOUBLE_MINIMUM_DECIMAL_ORDER = -324;
+  DOUBLE_MAXIMUM_DECIMAL_ORDER = 308;
   DOUBLE_EXPONENT_BIAS = 1023;
   DOUBLE_EXPONENT_BITS = 11;
   DOUBLE_MANTISSA_BITS = 52;
@@ -97,6 +113,14 @@ type
   TUInt128Parts = record
     Low: UInt64;
     High: UInt64;
+  end;
+
+  TDecimalComponents = record
+    Negative: Boolean;
+    DigitCount: Integer;
+    DecimalExponent: Int64;
+    HasTruncatedNonZero: Boolean;
+    Digits: array[0..MAX_SIGNIFICANT_DECIMAL_DIGITS] of Char;
   end;
 
 const
@@ -753,70 +777,116 @@ begin
   Result := (AChar >= '0') and (AChar <= '9');
 end;
 
-function TryDecimalComponents(const AText: string; out ANegative: Boolean;
-  out ADigits: string; out ADecimalExponent: Int64): Boolean;
+function TryDecimalComponents(const AText: string;
+  out AComponents: TDecimalComponents;
+  const AStep: TBigIntegerStep): Boolean;
 var
-  Index, IntegerStart, FractionStart, FractionDigits, LeadingZeroIndex,
-  TrailingZeroIndex: Integer;
-  ExponentNegative, HasExponent: Boolean;
-  ExponentValue: Int64;
+  Index, TextLength, StoredDigits, TrailingIndex: Integer;
+  HasAnyDigit, ExponentNegative, HasExponent: Boolean;
+  FractionDigits, DroppedDigits, ExponentValue: Int64;
   Character: Char;
 begin
   Result := False;
-  ANegative := False;
-  ADigits := '';
-  ADecimalExponent := 0;
-  FractionDigits := 0;
+  AComponents.Negative := False;
+  AComponents.DigitCount := 0;
+  AComponents.DecimalExponent := 0;
+  AComponents.HasTruncatedNonZero := False;
+  TextLength := Length(AText);
   Index := 1;
+  StoredDigits := 0;
+  HasAnyDigit := False;
+  FractionDigits := 0;
+  DroppedDigits := 0;
 
-  if Index <= Length(AText) then
+  if Index <= TextLength then
   begin
     if AText[Index] = '-' then
     begin
-      ANegative := True;
+      AComponents.Negative := True;
       Inc(Index);
     end
     else if AText[Index] = '+' then
       Inc(Index);
   end;
 
-  IntegerStart := Index;
-  while (Index <= Length(AText)) and IsDecimalDigit(AText[Index]) do
-    Inc(Index);
-  ADigits := Copy(AText, IntegerStart, Index - IntegerStart);
-
-  if (Index <= Length(AText)) and (AText[Index] = '.') then
+  while Index <= TextLength do
   begin
+    if ((Index and DECIMAL_STEP_MASK) = 0) and Assigned(AStep) then
+      AStep();
+    Character := AText[Index];
+    if not IsDecimalDigit(Character) then
+      Break;
+    HasAnyDigit := True;
+    if (StoredDigits > 0) or (Character <> '0') then
+    begin
+      if StoredDigits < MAX_SIGNIFICANT_DECIMAL_DIGITS then
+      begin
+        AComponents.Digits[StoredDigits] := Character;
+        Inc(StoredDigits);
+      end
+      else
+      begin
+        Inc(DroppedDigits);
+        if Character <> '0' then
+          AComponents.HasTruncatedNonZero := True;
+      end;
+    end;
     Inc(Index);
-    FractionStart := Index;
-    while (Index <= Length(AText)) and IsDecimalDigit(AText[Index]) do
-      Inc(Index);
-    FractionDigits := Index - FractionStart;
-    if FractionDigits > 0 then
-      ADigits := ADigits + Copy(AText, FractionStart, FractionDigits);
   end;
 
-  if ADigits = '' then
+  if (Index <= TextLength) and (AText[Index] = '.') then
+  begin
+    Inc(Index);
+    while Index <= TextLength do
+    begin
+      if ((Index and DECIMAL_STEP_MASK) = 0) and Assigned(AStep) then
+        AStep();
+      Character := AText[Index];
+      if not IsDecimalDigit(Character) then
+        Break;
+      HasAnyDigit := True;
+      Inc(FractionDigits);
+      if (StoredDigits > 0) or (Character <> '0') then
+      begin
+        if StoredDigits < MAX_SIGNIFICANT_DECIMAL_DIGITS then
+        begin
+          AComponents.Digits[StoredDigits] := Character;
+          Inc(StoredDigits);
+        end
+        else
+        begin
+          Inc(DroppedDigits);
+          if Character <> '0' then
+            AComponents.HasTruncatedNonZero := True;
+        end;
+      end;
+      Inc(Index);
+    end;
+  end;
+
+  if not HasAnyDigit then
     Exit;
 
   ExponentValue := 0;
   ExponentNegative := False;
   HasExponent := False;
-  if (Index <= Length(AText)) and
+  if (Index <= TextLength) and
      ((AText[Index] = 'e') or (AText[Index] = 'E')) then
   begin
     HasExponent := True;
     Inc(Index);
-    if (Index <= Length(AText)) and
+    if (Index <= TextLength) and
        ((AText[Index] = '+') or (AText[Index] = '-')) then
     begin
       ExponentNegative := AText[Index] = '-';
       Inc(Index);
     end;
-    if (Index > Length(AText)) or not IsDecimalDigit(AText[Index]) then
+    if (Index > TextLength) or not IsDecimalDigit(AText[Index]) then
       Exit;
-    while (Index <= Length(AText)) and IsDecimalDigit(AText[Index]) do
+    while (Index <= TextLength) and IsDecimalDigit(AText[Index]) do
     begin
+      if ((Index and DECIMAL_STEP_MASK) = 0) and Assigned(AStep) then
+        AStep();
       Character := AText[Index];
       if ExponentValue < DECIMAL_EXPONENT_CLAMP then
       begin
@@ -828,32 +898,34 @@ begin
     end;
   end;
 
-  if Index <= Length(AText) then
+  if Index <= TextLength then
     Exit;
+  if StoredDigits = 0 then
+    Exit(True);
+
   if HasExponent and ExponentNegative then
     ExponentValue := -ExponentValue;
-  ADecimalExponent := ExponentValue - FractionDigits;
+  AComponents.DecimalExponent := ExponentValue - FractionDigits + DroppedDigits;
 
-  LeadingZeroIndex := 1;
-  while (LeadingZeroIndex <= Length(ADigits)) and
-        (ADigits[LeadingZeroIndex] = '0') do
-    Inc(LeadingZeroIndex);
-  if LeadingZeroIndex > Length(ADigits) then
+  if AComponents.HasTruncatedNonZero then
   begin
-    ADigits := '';
-    Exit(True);
+    AComponents.Digits[StoredDigits] := '1';
+    Inc(StoredDigits);
+    Dec(AComponents.DecimalExponent);
+  end
+  else
+  begin
+    TrailingIndex := StoredDigits;
+    while (TrailingIndex > 1) and
+          (AComponents.Digits[TrailingIndex - 1] = '0') do
+    begin
+      Dec(TrailingIndex);
+      Inc(AComponents.DecimalExponent);
+    end;
+    StoredDigits := TrailingIndex;
   end;
-  if LeadingZeroIndex > 1 then
-    Delete(ADigits, 1, LeadingZeroIndex - 1);
 
-  TrailingZeroIndex := Length(ADigits);
-  while (TrailingZeroIndex > 1) and
-        (ADigits[TrailingZeroIndex] = '0') do
-  begin
-    Dec(TrailingZeroIndex);
-    Inc(ADecimalExponent);
-  end;
-  SetLength(ADigits, TrailingZeroIndex);
+  AComponents.DigitCount := StoredDigits;
   Result := True;
 end;
 
@@ -1063,8 +1135,7 @@ end;
 // x87 FPU, which could round twice, and FPC's i386 GetRoundMode reads the
 // x87 control word, not the MXCSR that its SSE2 arithmetic rounds by.
 // Anything else takes the exact rational path.
-function TryFastDecimalToNumber(const ADigits: string;
-  const ADecimalExponent: Int64; const ANegative: Boolean;
+function TryFastDecimalToNumber(const AComponents: TDecimalComponents;
   out ANumber: Double): Boolean;
 var
   Significand: UInt64;
@@ -1072,20 +1143,22 @@ var
 begin
   Result := False;
   ANumber := 0.0;
-  if Length(ADigits) > FAST_PATH_MAXIMUM_DIGITS then
+  if AComponents.DigitCount > FAST_PATH_MAXIMUM_DIGITS then
     Exit;
   Significand := 0;
-  for Index := 1 to Length(ADigits) do
-    Significand := Significand * 10 + UInt64(Ord(ADigits[Index]) - Ord('0'));
+  for Index := 0 to AComponents.DigitCount - 1 do
+    Significand := Significand * 10 +
+      UInt64(Ord(AComponents.Digits[Index]) - Ord('0'));
   if Significand > EXACT_DOUBLE_INTEGER_LIMIT then
     Exit;
-  if (ADecimalExponent > EXACT_POWER_OF_TEN_LIMIT) or
-     (ADecimalExponent < -EXACT_POWER_OF_TEN_LIMIT) then
+  if (AComponents.DecimalExponent > EXACT_POWER_OF_TEN_LIMIT) or
+     (AComponents.DecimalExponent < -EXACT_POWER_OF_TEN_LIMIT) then
     Exit;
-  if (ADecimalExponent < 0) or
-     (ADecimalExponent > EXACT_INTEGER_POWER_OF_TEN_LIMIT) or
+  if (AComponents.DecimalExponent < 0) or
+     (AComponents.DecimalExponent > EXACT_INTEGER_POWER_OF_TEN_LIMIT) or
      (Significand > EXACT_DOUBLE_INTEGER_LIMIT div
-       (RYU_SMALL_POWER_OF_FIVE[ADecimalExponent] shl ADecimalExponent)) then
+       (RYU_SMALL_POWER_OF_FIVE[AComponents.DecimalExponent] shl
+         AComponents.DecimalExponent)) then
   begin
     // Inexact: one rounding, so nearest mode on a binary64 FPU only.
     {$IF DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_AARCH64)}
@@ -1097,11 +1170,13 @@ begin
   end;
 
   ANumber := Significand;
-  if ADecimalExponent > 0 then
-    ANumber := ANumber * ExactPowerOfTen(Integer(ADecimalExponent))
-  else if ADecimalExponent < 0 then
-    ANumber := ANumber / ExactPowerOfTen(Integer(-ADecimalExponent));
-  if ANegative then
+  if AComponents.DecimalExponent > 0 then
+    ANumber := ANumber *
+      ExactPowerOfTen(Integer(AComponents.DecimalExponent))
+  else if AComponents.DecimalExponent < 0 then
+    ANumber := ANumber /
+      ExactPowerOfTen(Integer(-AComponents.DecimalExponent));
+  if AComponents.Negative then
     ANumber := -ANumber;
   Result := True;
 end;
@@ -1109,28 +1184,29 @@ end;
 function DecimalTextToNumberWith(const AText: string;
   const AAllowFastPath: Boolean; const AStep: TBigIntegerStep): Double;
 var
-  Negative: Boolean;
-  Digits: string;
-  DecimalExponent, DecimalOrder: Int64;
+  Components: TDecimalComponents;
+  DecimalOrder: Int64;
+  DigitsText: string;
 begin
-  if not TryDecimalComponents(AText, Negative, Digits,
-     DecimalExponent) then
+  if not TryDecimalComponents(AText, Components, AStep) then
     Exit(NaN);
-  if Digits = '' then
-    Exit(SignedZero(Negative));
+  if Components.DigitCount = 0 then
+    Exit(SignedZero(Components.Negative));
 
-  if AAllowFastPath and TryFastDecimalToNumber(Digits, DecimalExponent,
-     Negative, Result) then
+  if AAllowFastPath and TryFastDecimalToNumber(Components, Result) then
     Exit;
 
-  DecimalOrder := Int64(Length(Digits)) + DecimalExponent - 1;
-  if DecimalOrder > 308 then
-    Exit(SignedInfinity(Negative));
-  if DecimalOrder < -324 then
-    Exit(SignedZero(Negative));
+  DecimalOrder := Int64(Components.DigitCount) +
+    Components.DecimalExponent - 1;
+  if DecimalOrder > DOUBLE_MAXIMUM_DECIMAL_ORDER then
+    Exit(SignedInfinity(Components.Negative));
+  if DecimalOrder < DOUBLE_MINIMUM_DECIMAL_ORDER then
+    Exit(SignedZero(Components.Negative));
 
-  Result := ExactDecimalToNumber(Digits, Integer(DecimalExponent), Negative,
-    AStep);
+  SetString(DigitsText, PChar(@Components.Digits[0]),
+    Components.DigitCount);
+  Result := ExactDecimalToNumber(DigitsText,
+    Integer(Components.DecimalExponent), Components.Negative, AStep);
 end;
 
 // ES2026 §7.1.4.1.2 Runtime Semantics: StringNumericValue.

@@ -555,3 +555,18 @@ describe.runIf(typeof Goccia !== "undefined")("explicit GC during parse", () => 
     expect(result).toEqual({ a: 1, b: 2 });
   });
 });
+
+test("JSON.parse rounds long decimal numbers and halfway boundaries accurately", () => {
+  const minMidDigits = (5n ** 1075n).toString();
+  const minMid = minMidDigits[0] + "." + minMidDigits.slice(1);
+  expect(JSON.parse(minMid + "0".repeat(1000) + "e-324")).toBe(0);
+  expect(JSON.parse(minMid + "0".repeat(1000) + "1e-324")).toBe(Number.MIN_VALUE);
+
+  const overflowMid = (((1n << 54n) - 1n) * (1n << 970n)).toString();
+  const overflowBelow = ((((1n << 54n) - 1n) * (1n << 970n)) - 1n).toString();
+  expect(JSON.parse(overflowMid + "." + "0".repeat(1000))).toBe(Infinity);
+  expect(JSON.parse(overflowBelow + "." + "9".repeat(1000))).toBe(Number.MAX_VALUE);
+
+  expect(JSON.parse("0." + "1".repeat(50000))).toBe(1 / 9);
+  expect(JSON.parse("1".repeat(50000) + "e-50000")).toBe(1 / 9);
+});

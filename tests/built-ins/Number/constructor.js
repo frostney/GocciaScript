@@ -133,4 +133,101 @@ describe("Number constructor", () => {
     expect(Number([null])).toBe(0);
     expect(Number([undefined])).toBe(0);
   });
+
+  test("rounds long decimal halfway cases decided far past the 17th digit", () => {
+    const evenNormal = "1.00000000000000011102230246251565404236316680908203125";
+    expect(Number(evenNormal)).toBe(1);
+    expect(Number(evenNormal + "0".repeat(1000))).toBe(1);
+    expect(Number(evenNormal + "0".repeat(1000) + "1")).toBe(1 + Number.EPSILON);
+    expect(Number("-" + evenNormal + "0".repeat(1000))).toBe(-1);
+    expect(Number("-" + evenNormal + "0".repeat(1000) + "1")).toBe(-(1 + Number.EPSILON));
+
+    const oddNormal = "1.00000000000000033306690738754696212708950042724609375";
+    const oddNormalBelow = "1.00000000000000033306690738754696212708950042724609374";
+    expect(Number(oddNormal)).toBe(1 + 2 * Number.EPSILON);
+    expect(Number(oddNormal + "0".repeat(1000))).toBe(1 + 2 * Number.EPSILON);
+    expect(Number(oddNormalBelow + "9".repeat(1000))).toBe(1 + Number.EPSILON);
+
+    // Trailing zeros before a distant non-zero digit stay significant.
+    expect(Number("0.5" + "0".repeat(1000) + "1")).toBe(0.5);
+    expect(Number("0.5" + "0".repeat(1000))).toBe(0.5);
+
+    // Smallest subnormal midpoint 2^-1075 (752 significant digits), in both
+    // fractional form and pure integer-plus-exponent form.
+    const minMidDigits = (5n ** 1075n).toString();
+    const minMid = minMidDigits[0] + "." + minMidDigits.slice(1);
+    expect(Object.is(Number(minMid + "e-324"), 0)).toBe(true);
+    expect(Object.is(Number(minMid + "0".repeat(1000) + "e-324"), 0)).toBe(true);
+    expect(Number(minMid + "0".repeat(1000) + "1e-324")).toBe(Number.MIN_VALUE);
+    expect(Object.is(Number(minMidDigits + "0".repeat(1000) + "e-2075"), 0)).toBe(true);
+    expect(Number(minMidDigits + "0".repeat(1000) + "1e-2076")).toBe(Number.MIN_VALUE);
+    expect(Object.is(Number("-" + minMid + "0".repeat(1000) + "e-324"), -0)).toBe(true);
+    expect(Number("-" + minMid + "0".repeat(1000) + "1e-324")).toBe(-Number.MIN_VALUE);
+
+    // Maximum-length 768-digit binary64 midpoints: (2^54 - 3) * 2^-1075 (even tie)
+    // and (2^54 - 1) * 2^-1075 (odd tie).
+    const evenMaxMidDigits = (((1n << 54n) - 3n) * (5n ** 1075n)).toString();
+    const evenMaxMid = evenMaxMidDigits[0] + "." + evenMaxMidDigits.slice(1);
+    const evenLow = (2 ** 53 - 2) * 2 ** -1074;
+    const evenHigh = (2 ** 53 - 1) * 2 ** -1074;
+    expect(Number(evenMaxMid + "e-308")).toBe(evenLow);
+    expect(Number(evenMaxMid + "0".repeat(1000) + "e-308")).toBe(evenLow);
+    expect(Number(evenMaxMid + "0".repeat(1000) + "1e-308")).toBe(evenHigh);
+
+    const oddMaxMidDigits = (((1n << 54n) - 1n) * (5n ** 1075n)).toString();
+    const oddMaxMid = oddMaxMidDigits[0] + "." + oddMaxMidDigits.slice(1);
+    const oddMaxMidBelowDigits = ((((1n << 54n) - 1n) * (5n ** 1075n)) - 1n).toString();
+    const oddMaxMidBelow = oddMaxMidBelowDigits[0] + "." + oddMaxMidBelowDigits.slice(1);
+    expect(Number(oddMaxMid + "e-308")).toBe(2 ** -1021);
+    expect(Number(oddMaxMid + "0".repeat(1000) + "e-308")).toBe(2 ** -1021);
+    expect(Number(oddMaxMidBelow + "9".repeat(1000) + "e-308")).toBe(evenHigh);
+
+    // Overflow midpoint (2^54 - 1) * 2^970 (309 digits) around Number.MAX_VALUE.
+    const overflowMid = (((1n << 54n) - 1n) * (1n << 970n)).toString();
+    const overflowBelow = ((((1n << 54n) - 1n) * (1n << 970n)) - 1n).toString();
+    expect(Number(overflowMid)).toBe(Infinity);
+    expect(Number(overflowMid + "." + "0".repeat(1000))).toBe(Infinity);
+    expect(Number(overflowMid + "." + "0".repeat(1000) + "1")).toBe(Infinity);
+    expect(Number(overflowBelow + "." + "9".repeat(1000))).toBe(Number.MAX_VALUE);
+    expect(Number("-" + overflowMid + "." + "0".repeat(1000))).toBe(-Infinity);
+    expect(Number("-" + overflowBelow + "." + "9".repeat(1000))).toBe(-Number.MAX_VALUE);
+
+    // Long fractions and long integers with negative exponents keep their decimal scale.
+    expect(Number("0." + "1".repeat(50000))).toBe(1 / 9);
+    expect(Number("1".repeat(50000) + "e-50000")).toBe(1 / 9);
+    expect(Number("1" + "0".repeat(50000) + "e-50000")).toBe(1);
+    expect(Number("0." + "0".repeat(50000) + "1e50000")).toBe(0.1);
+  });
+
+  test("converting a long decimal grows linearly with digit count", () => {
+    const MIN_ROUND_MS = 15;
+    const measurePerCall = (text) => {
+      const probeStart = performance.now();
+      Number(text);
+      const probe = Math.max(performance.now() - probeStart, 0.01);
+      const calls = Math.min(2000, Math.max(1, Math.ceil(MIN_ROUND_MS / probe)));
+      let best = Infinity;
+      for (const _ of Array.from({ length: 7 })) {
+        const start = performance.now();
+        for (const __ of Array.from({ length: calls })) {
+          Number(text);
+        }
+        best = Math.min(best, (performance.now() - start) / calls);
+      }
+      return best;
+    };
+
+    // 10x more digits costs about 10x as much when linear, ~100x when quadratic.
+    const smallFraction = "0." + "1".repeat(5000);
+    const largeFraction = "0." + "1".repeat(50000);
+    expect(Number(smallFraction)).toBe(1 / 9);
+    expect(Number(largeFraction)).toBe(1 / 9);
+    expect(measurePerCall(largeFraction) / measurePerCall(smallFraction)).toBeLessThan(30);
+
+    const smallIntegerExp = "1".repeat(5000) + "e-5000";
+    const largeIntegerExp = "1".repeat(50000) + "e-50000";
+    expect(Number(smallIntegerExp)).toBe(1 / 9);
+    expect(Number(largeIntegerExp)).toBe(1 / 9);
+    expect(measurePerCall(largeIntegerExp) / measurePerCall(smallIntegerExp)).toBeLessThan(30);
+  });
 });
