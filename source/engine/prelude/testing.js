@@ -747,16 +747,22 @@
         if (className !== ObjectPrototypeToString(b)) return false;
         switch (className) {
           case '[object Boolean]':
-          case '[object String]':
           case '[object Number]':
             if (typeof a !== typeof b || typeof a !== 'object') return false;
             return ObjectIs(boxValue(a, className), boxValue(b, className));
+          case '[object String]':
+            // a String object's own keys count too: Vitest reaches two of them through iterableEquality, which
+            // compares their entries, so an equal value goes on to the key comparison below
+            if (typeof a !== typeof b || typeof a !== 'object' || !ObjectIs(boxValue(a, className), boxValue(b, className)))
+              return false;
+            break;
           case '[object Date]': {
             const numA = dateNumber(a), numB = dateNumber(b);
             return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
           }
           case '[object RegExp]':
             return regExpSourceOf(a) === regExpSourceOf(b) && regExpFlagsOf(a) === regExpFlagsOf(b);
+          // read live, as Vitest reads them: a Temporal value's own equals and toString decide
           case '[object Temporal.Instant]':
           case '[object Temporal.ZonedDateTime]':
           case '[object Temporal.PlainDateTime]':
@@ -834,7 +840,7 @@
       // String.prototype's iterator: the prototype check first, so a plain object throws nothing)
       if (isAsym(a) || isAsym(b) || isError(b) || isSet(b) || isMap(b) || isDateProto(b) ||
           (typedKind(b) !== undefined && typedKind(a) !== undefined) ||
-          (isStringProto(a) && isStringProto(b) && isStringObj(a) && isStringObj(b)))
+          (isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a)))
         return deepEqual(a, b, false, newPairs(pairs));
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially

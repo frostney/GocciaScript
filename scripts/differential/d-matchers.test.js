@@ -582,6 +582,8 @@ describe("values compared by what they hold", () => {
     expect({ d: new Date(0) }).not.toMatchObject({ d: new Date(1) });
     expect({}).not.toMatchObject(new Date(0));
     expect(new Date(0)).toMatchObject({});
+    expect(new Date(0)).toMatchObject(Object.assign(new Date(0), { extra: 1 }));
+    expect(Object.assign(new Date(0), { extra: 1 })).toStrictEqual(new Date(0));
     expect(new Date(0)).not.toMatchObject(Object.create(Date.prototype));
     expect([new Date(0)]).not.toContainEqual(new Date(1));
     expect({ at: new Date(0) }).not.toEqual(
@@ -660,6 +662,10 @@ describe("values compared by what they hold", () => {
     expect(new String("ab")).not.toMatchObject(new String("a"));
     expect(new String("ab")).toMatchObject({ 0: "a" });
     expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
+    expect(Object.assign(new String("a"), { x: 1 })).not.toEqual(new String("a"));
+    expect(Object.assign(new String("a"), { x: 1 })).not.toStrictEqual(new String("a"));
+    expect(Object.assign(new String("a"), { x: 1 })).not.toMatchObject(new String("a"));
+    expect(Object.assign(new Number(1), { x: 1 })).toStrictEqual(new Number(1));
     expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
 
@@ -725,6 +731,9 @@ describe("values compared by what they hold", () => {
     expect(new URL("https://a.example")).not.toEqual(new URL("https://b.example"));
     expect(new URL("https://a.example")).not.toEqual({});
     expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
+    expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
+      new DataView(new Uint8Array([2]).buffer),
+    );
     expect(new ArrayBuffer(1)).not.toEqual({});
     expect(new ArrayBuffer(1)).not.toStrictEqual(new ArrayBuffer(2));
     expect(new Uint8Array([1]).buffer).not.toStrictEqual(new Uint8Array([2]).buffer);

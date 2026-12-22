@@ -28,17 +28,22 @@ test("the equality and value matchers", () => {
     nested: { a: [1, { b: 2 }], s: Symbol.for("k") }, typed: new Uint8Array([1, 2]), str: "hello world",
     numObj: new Number(1), boolObj: new Boolean(true), strObj: new String("a"),
     buf: new Uint8Array([1, 2]).buffer, view: new DataView(new Uint8Array([1, 2]).buffer),
+    url: new URL("https://a.example/"),
   };
   const twin = {
     map: new Map([[1, { a: [1, 2] }]]), set: new Set(["x", 1]), date: new Date(0), re: /a/g, err: new TypeError("t"),
     nested: { a: [1, { b: 2 }], s: Symbol.for("k") }, typed: new Uint8Array([1, 2]), str: "hello world",
     numObj: new Number(1), boolObj: new Boolean(true), strObj: new String("a"),
     buf: new Uint8Array([1, 2]).buffer, view: new DataView(new Uint8Array([1, 2]).buffer),
+    url: new URL("https://a.example/"),
   };
+  // an expected Date and String object compare in full under toMatchObject
+  const fullShape = { date: new Date(0), strObj: new String("a") };
   expect(valueChecked(() => {
     expect(values).toEqual(twin);
     expect(values).toStrictEqual(twin);
     expect(values).toMatchObject({ nested: { a: [1, { b: 2 }] } });
+    expect(values).toMatchObject(fullShape);
     expect(values.str).toMatch("world");
     expect(values.str).toContain("lo w");
     expect([1, 2, 3]).toContain(2);

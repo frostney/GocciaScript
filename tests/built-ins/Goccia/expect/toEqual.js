@@ -630,7 +630,7 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(/a/i).not.toEqual(fakeRegExp);
   });
 
-  test("compares boxed Number, String and Boolean objects by primitive value", () => {
+  test("compares Number objects by primitive value and ignores their own keys", () => {
     expect(new Number(1)).toEqual(new Number(1));
     expect(new Number(1)).not.toEqual(new Number(2));
     expect(new Number(NaN)).toEqual(new Number(NaN));
@@ -645,12 +645,21 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(overriddenNum).toEqual(new Number(2));
     expect(overriddenNum).not.toEqual(new Number(1));
 
+    const fakeNumFn = () => {};
+    fakeNumFn[Symbol.toStringTag] = "Number";
+    fakeNumFn.valueOf = () => 1;
+    expect(new Number(1)).not.toEqual(fakeNumFn);
+  });
+
+  test("compares Boolean objects by primitive value", () => {
     expect(new Boolean(true)).toEqual(new Boolean(true));
     expect(new Boolean(true)).not.toEqual(new Boolean(false));
     expect(new Boolean(true)).not.toEqual(true);
     expect(new Boolean(true)).not.toEqual({});
     expect(new SubBoolean(true)).toEqual(new Boolean(true));
+  });
 
+  test("compares String objects by primitive value and their own keys", () => {
     expect(new String("a")).toEqual(new String("a"));
     expect(new String("a")).not.toEqual(new String("b"));
     expect(new String("")).toEqual(new String(""));
@@ -658,11 +667,13 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(new String("a")).not.toEqual("a");
     expect(new String("a")).not.toEqual({ 0: "a" });
     expect(new String("a")).not.toEqual(["a"]);
-
-    const fakeNumFn = () => {};
-    fakeNumFn[Symbol.toStringTag] = "Number";
-    fakeNumFn.valueOf = () => 1;
-    expect(new Number(1)).not.toEqual(fakeNumFn);
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toEqual(new String("a"));
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toEqual(
+      Object.assign(new String("a"), { extra: 2 }),
+    );
+    expect(Object.assign(new String("a"), { extra: 1 })).toEqual(
+      Object.assign(new String("a"), { extra: 1 }),
+    );
   });
 
   test("distinguishes boxed Symbol and BigInt objects from primitives and plain objects", () => {
@@ -746,6 +757,10 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     });
     expect(new ArrayBuffer(1)).not.toEqual({});
     expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
+    expect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer);
+    expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
+      new DataView(new Uint8Array([2]).buffer),
+    );
     expect(new SharedArrayBuffer(1)).not.toEqual({});
     expect(new DataView(new ArrayBuffer(1))).not.toEqual({});
     expect(new WeakMap()).not.toEqual({});

@@ -235,41 +235,55 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
   class SubString extends String {}
   class SubURL extends URL {}
 
-  test("compares Dates, RegExps, boxed values, Temporal and URLs strictly", () => {
+  test("compares Dates strictly by time value and constructor", () => {
     expect(new Date(5)).toStrictEqual(new Date(5));
     expect(new Date(0)).not.toStrictEqual(new Date(1));
     expect(new Date(NaN)).toStrictEqual(new Date(NaN));
     expect(new SubDate(0)).not.toStrictEqual(new Date(0));
+    expect(Object.assign(new Date(0), { extra: 1 })).toStrictEqual(new Date(0));
 
     const fakeDate = () => {};
     fakeDate[Symbol.toStringTag] = "Date";
     fakeDate.valueOf = () => 0;
     expect(new Date(0)).not.toStrictEqual(fakeDate);
+  });
 
+  test("compares RegExps strictly by source, flags and constructor", () => {
     expect(/a/g).toStrictEqual(/a/g);
     expect(/a/).not.toStrictEqual(/b/);
     expect(/a/g).not.toStrictEqual(/a/i);
     expect(new SubRegExp("a")).not.toStrictEqual(/a/);
+  });
 
+  test("compares Number and Boolean objects strictly by value and constructor, ignoring own keys", () => {
     expect(new Number(1)).toStrictEqual(new Number(1));
     expect(new Number(1)).not.toStrictEqual(new Number(2));
     expect(new Number(NaN)).toStrictEqual(new Number(NaN));
     expect(new Number(-0)).not.toStrictEqual(new Number(0));
     expect(new SubNumber(1)).not.toStrictEqual(new Number(1));
+    expect(Object.assign(new Number(1), { extra: 1 })).toStrictEqual(new Number(1));
 
     expect(new Boolean(true)).toStrictEqual(new Boolean(true));
     expect(new Boolean(true)).not.toStrictEqual(new Boolean(false));
     expect(new SubBoolean(true)).not.toStrictEqual(new Boolean(true));
+    expect(Object.assign(new Boolean(true), { extra: 1 })).toStrictEqual(new Boolean(true));
+  });
 
+  test("compares String objects strictly by value, constructor and own keys", () => {
     expect(new String("a")).toStrictEqual(new String("a"));
     expect(new String("a")).not.toStrictEqual(new String("b"));
     expect(new String("")).not.toStrictEqual({});
     expect(new SubString("a")).not.toStrictEqual(new String("a"));
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toStrictEqual(new String("a"));
+  });
 
+  test("compares URLs strictly by href and constructor", () => {
     expect(new URL("https://a.example")).toStrictEqual(new URL("https://a.example"));
     expect(new URL("https://a.example")).not.toStrictEqual(new URL("https://b.example"));
     expect(new SubURL("https://a.example")).not.toStrictEqual(new URL("https://a.example"));
+  });
 
+  test("compares Temporal values strictly by value", () => {
     expect(Temporal.PlainDate.from("2025-01-01")).toStrictEqual(
       Temporal.PlainDate.from("2025-01-01"),
     );

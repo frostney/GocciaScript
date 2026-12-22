@@ -450,6 +450,7 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(new Date(0)).not.toMatchObject(Object.create(Date.prototype));
     expect(new SubDate(0)).not.toMatchObject(new Date(1));
     expect(new Date(0)).toMatchObject(new SubDate(0));
+    expect(new Date(0)).toMatchObject(Object.assign(new Date(0), { extra: 1 }));
   });
 
   test("compares a Date or RegExp against an expected function tagged as one", () => {
@@ -478,6 +479,7 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(new String("ab")).toMatchObject({ 0: "a" });
     expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
     expect({}).toMatchObject(new String(""));
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toMatchObject(new String("a"));
     // without String.prototype it has no iterator for Vitest's iterableEquality, so it is a shape of index keys
     expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
