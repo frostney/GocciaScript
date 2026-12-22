@@ -113,8 +113,9 @@ for (let round = 0; round < 200; round++) {
   check("clear", s, "az");
 }
 
-// generators suspended part-way through a map while collections run, and resumed. The junk is stored, so its
-// allocations stay, but only its last 8 objects live: --gc-verify walks the live heap at every collection
+// generators suspended part-way through a map while collections run, and resumed. --gc-verify walks the whole old
+// space at every collection, so only the junk's last 8 objects survive one; the major collection, which marks the
+// suspended generators, is asked for
 function* walk(m) { for (const [k, v] of m) yield k + v; }
 for (let round = 0; round < 40; round++) {
   const maps = [];
@@ -124,6 +125,7 @@ for (let round = 0; round < 40; round++) {
   for (const g of gens) s += g.next().value;
   const junk = [];
   for (let i = 0; i < 20000; i++) junk[i % 8] = { i, s: "j" + i };
+  if (typeof GocciaHost !== "undefined") GocciaHost.gc();
   for (const g of gens) s += g.next().value + g.next().done;
   let want = "";
   for (let i = 0; i < 50; i++) want += "x" + i + i;
