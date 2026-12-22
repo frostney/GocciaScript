@@ -69,7 +69,7 @@ begin
   Test('Resolve failure for alias hides the host path', TestResolveFailureForAliasHidesHostPath);
   Test('Resolve refuses a specifier or alias target with an embedded NUL before probing',
     TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe);
-  Test('Resolve refuses a package exports target with an embedded NUL without probing it',
+  Test('Resolve refuses a package exports or main target with an embedded NUL without probing it',
     TestResolveRefusesPackageTargetWithEmbeddedNul);
   Test('File system module content refuses a path with an embedded NUL',
     TestFileSystemContentRefusesPathWithEmbeddedNul);
