@@ -3647,6 +3647,15 @@ begin
           TopLex := NewNameList;
           try
             LexNamesOf(Nodes, TopLex);
+            { a namespace's body: the names it exports read and write its object's property, which a block
+              function's var binding of the name would hide }
+            if FS.IsNamespaceBody then
+              for I := WithCount - 1 downto 0 do
+                if (WithKinds[I] = 5) and (WithFuncs[I] = FS) and (WithExports[I] <> nil) then
+                begin
+                  TopLex.AddStrings(WithExports[I]);
+                  Break;
+                end;
             for I := 0 to High(Params) do
               if Params[I].IsPattern then PatternNames(Params[I].Pattern, TopLex)
               else TopLex.Add(Params[I].Name);
@@ -3972,8 +3981,9 @@ begin
     Dec(Steps);
     if Steps <= 0 then CheckCompileLimits(Steps);
     N := L[I];
-    if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsInstantiated and
-       TGocciaNamespaceDeclaration(N).DeclaresBinding then
+    { a namespace that runs binds its name lexically, as its own binding or the one it merges with: a block
+      function of its name gets no var (B.3.2.1), which would replace the namespace's object }
+    if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsInstantiated then
     begin
       Out_.Add(TGocciaNamespaceDeclaration(N).Name);
       Continue;

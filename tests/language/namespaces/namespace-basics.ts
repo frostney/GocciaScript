@@ -213,3 +213,20 @@ test("a function assigned to an export is not named by it, as tsc's property ass
   expect(Naming.assigned.name).toBe("");
   expect(Naming.defaulted.name).toBe("");
 });
+
+const outerClass = "outer class";
+const outerFunction = "outer function";
+
+namespace AmbientDeclarations {
+  export declare class outerClass {}
+  export declare function outerFunction(): void;
+  export declare enum Missing { A }
+  export const read = () => [outerClass, outerFunction, typeof Missing];
+}
+
+test("an exported declare class, function or enum leaves its name unqualified, as tsc's emit does", () => {
+  (AmbientDeclarations as any).outerClass = "inner";
+  (AmbientDeclarations as any).outerFunction = "inner";
+  (AmbientDeclarations as any).Missing = {};
+  expect(AmbientDeclarations.read()).toEqual(["outer class", "outer function", "undefined"]);
+});

@@ -106,6 +106,10 @@ alone. `parse()` reads `this`, `arguments` and `new.target` in a body; the compi
   in a body is the export-form `SyntaxError` (import aliases are not supported anywhere); a `declare namespace` in a
   body counts as code, so the namespace around it runs and binds its name, as tsc's does only when the ambient
   namespace holds values; and a namespace is read in `.js` and `.mjs` files too, where tsc reports TS8006.
+- In non-strict code a block function named like a namespace, or like a name its body exports, gets no var binding
+  (B.3.2), so it replaces neither the namespace's binding nor its object's property, as in tsc's output run in Node.
+- An exported `declare class`, `declare function` or `declare enum` leaves its name unqualified in the body, as tsc's
+  emit does; only an exported `declare` variable reads its property.
 - The compiler gains a namespace kind of its static `with` entries (kind 5); no opcode and no `.gbc` format change.
 - The language reference's "deliberately unsupported" list no longer names namespaces; parameter properties,
   angle-bracket assertions and definite assignment on class fields stay there.
