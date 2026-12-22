@@ -54,7 +54,7 @@ Branching, commits, pushes, and pull requests follow known-good-route
 
 1. **Implementation** that follows [Implementation principles](../../CONTRIBUTING.md#implementation-principles), [Critical rules](../../CONTRIBUTING.md#critical-rules), [Code style](code-style.md), and the architecture docs for the area you touch.
 2. **Spec verification and annotation.** For ECMAScript behavior, verify semantics against the current official ECMA-262 text, then add `// ESYYYY` spec comments as described in [ECMAScript spec annotations](code-style.md#ecmascript-spec-annotations).
-3. **Tests.** JavaScript tests under `tests/` are primary. A `scripts/test-cli-*.ts` check covers command-line behavior that a JavaScript test cannot express, such as the error a malformed source must fail with. Add a Pascal `*.Test.pas` only for an internal that neither can reach. See [testing.md](../testing.md).
+3. **Tests.** JavaScript tests under `tests/` are primary. A `scripts/test-cli-*.ts` check covers the command-line tools' behavior, such as the error a malformed source must fail with, which a JavaScript test cannot express. Add a Pascal `*.Test.pas` only for an internal that neither can reach. See [testing.md](../testing.md).
 4. **Documentation** per [CONTRIBUTING: Documentation](../../CONTRIBUTING.md#documentation). Record a new architectural or design decision as an ADR under [`docs/adr/`](../adr/).
 
 ## Issues and pull requests
