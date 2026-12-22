@@ -320,7 +320,8 @@ jobs:
           # version constants (Goccia.Version.Generated.inc), with one build
           # date for the step, before its compilers start.
           # Use the runner's cores without sharing FPC unit/resource caches.
-          # All programs still receive -B and the same production flags.
+          # The tests and compliance runners still receive -B, and every
+          # program the same production flags.
           if [ "$OS" = darwin ]; then
             JOBS="$(sysctl -n hw.logicalcpu)"
           else
