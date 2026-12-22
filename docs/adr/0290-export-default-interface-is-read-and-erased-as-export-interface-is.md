@@ -13,9 +13,9 @@
 `export default interface Shape { sides: number }` is valid TypeScript. It declares a type, and TypeScript 5.9.3
 emits nothing for it. GocciaScript refused it with
 `Strict mode code must not use reserved word 'interface' as an identifier`: after `export default` the parser read
-an expression, and `interface` is a reserved word in a module (ES2026 §12.7.2). `export interface Shape {}` in the
-same place was erased. ADR 0161 recorded the gap: "`export default interface` are still syntax errors and have no
-kind" (#3072).
+an expression, and `interface` is a reserved word in a module (ES2026 §12.7.2), which is no identifier (§13.1.1).
+`export interface Shape {}` in the same place was erased. ADR 0161 recorded the gap: "`export default interface`
+are still syntax errors and have no kind" (#3072).
 
 ## Decision
 
@@ -25,8 +25,10 @@ same empty statement, tagged as an exported interface (ADR 0161).
 
 **The module gets no default export from it.** An interface is a type, so nothing is bound: importing the default
 from a module that has only this one is the link error for a missing export, and the module's namespace has no
-`default` key. A value may be the default beside it, before or after: `export default class Named {}` and
-`export default interface Named {}` in one module export the class, as TypeScript's output does.
+`default` key. A class, a function or `export { value as default }` may be the default beside it, before or after:
+`export default class Named {}` and `export default interface Named {}` in one module export the class, as
+TypeScript's output does. TypeScript's checker refuses an expression beside it, such as `export default 1;` (TS2528);
+GocciaScript exports the value, as it checks no types.
 
 **The name may stand on a later line, with or without `--compat-asi`.** A plain `interface` before a line break is
 an identifier under ASI, because non-strict code may use the word as a name. After `export default` that reading does
@@ -37,8 +39,10 @@ reserved. TypeScript reads a declaration there too.
 `as`, `from`, `let` or `static` only before a `<`, `extends` or the body's `{`. The routine the two forms share then
 refuses a head that does not reach its body at the token where it stops (ADR 0291): `export default interface D;` is
 `Expected "{" before interface body` at its `;`, as `export interface D;` is. TypeScript's parser reads an interface
-after `export default interface` whatever follows, and reports the same heads. With no name the statement is the
-`SyntaxError` it was, at `interface`, and nothing after it is erased.
+after `export default interface` whatever follows, and after an identifier name reports the same heads. It also
+takes `as`, `from`, `let` or `static` as the name before anything else, so `export default interface as;` is its
+`'{' expected` at the `;`, where GocciaScript refuses it at `interface`, as it refuses `export interface as;`. With
+no name the statement is the `SyntaxError` it was, at `interface`, and nothing after it is erased.
 
 **`goccia:ast` reports it as `ExportInterfaceDeclaration`**, with `typeOnly: true`, the whole text from `export`
 to the body's `}` and the children an exported interface has. There is no kind of its own for the default form: the

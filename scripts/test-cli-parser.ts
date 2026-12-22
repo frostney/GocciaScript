@@ -3224,7 +3224,7 @@ console.log("export default interface...");
   // Each is refused at its `interface`, in column 16 of the line given.
   // `as`, `from`, `let` and `static` name the interface only where `<`,
   // `extends` or the body follows them, as after `export interface`.
-  const noDeclaration = [
+  const noDeclaration: { desc: string; source: string; line: number; asi?: boolean }[] = [
     // No name where one belongs.
     { desc: "no name before a body", source: `export default interface {}\n${after}`, line: 1 },
     { desc: "no name before a semicolon", source: `export default interface;\n${after}`, line: 1 },
@@ -3235,7 +3235,7 @@ console.log("export default interface...");
       source: `interface A {}\nexport default interface extends A {}\n${after}`,
       line: 2,
     },
-    { desc: "no name before a block on the next line", source: `export default interface\n${block}`, line: 1 },
+    { desc: "no name before a block on the next line", source: `export default interface\n${block}`, line: 1, asi: true },
     { desc: "no name as the last tokens of the file", source: "export default interface", line: 1 },
     // A reserved word and a string name nothing.
     { desc: "a reserved word where the name belongs", source: `export default interface class {}\n${after}`, line: 1 },
@@ -3244,7 +3244,7 @@ console.log("export default interface...");
     { desc: "the name as before a type", source: `export default interface as number;\n${after}`, line: 1 },
     // Written with an escape, `interface` is not the keyword.
     { desc: "interface written with an escape", source: `export default \\u0069nterface D {}\n${after}`, line: 1 },
-  ] as const;
+  ];
 
   // A head that does not reach its body, refused where and as the same head
   // after `export interface` is, one row for each place the head can stop
@@ -3408,45 +3408,44 @@ console.log("export default interface...");
   // The two forms of the report, the name on the line after `interface`, and
   // the declaration as the last tokens of the source.
   const erased = [
-    { desc: "an interface with an empty body", source: 'export default interface D {}\nconsole.log("ran");\n' },
-    { desc: "an interface with a member", source: 'export default interface D { a: number }\nconsole.log("ran");\n' },
-    { desc: "the name on the line after interface", source: 'export default interface\nD {}\nconsole.log("ran");\n' },
-    { desc: "an interface that ends the source", source: 'console.log("ran");\nexport default interface D {}' },
+    { desc: "an interface with an empty body", source: 'export default interface D {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface with a member", source: 'export default interface D { a: number }\nconsole.log("ran");\n', asi: true },
+    { desc: "the name on the line after interface", source: 'export default interface\nD {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface that ends the source", source: 'console.log("ran");\nexport default interface D {}', asi: false },
   ] as const;
 
+  // How the source arrives does not change what is read, so each row runs
+  // from stdin, and the first accepted form also from a `.js` and a `.ts`
+  // file, which take it as they take `export interface`. A row runs under ASI
+  // too only where a line break comes inside the form, where the reading
+  // depends on it, and the two forms of the report run under both.
   const tmp = mkdtemp("goccia-export-default-interface-");
   try {
-    for (const flags of [[], ["--compat-asi"]]) {
-      const mode = flags.join(" ") || "no flags";
+    for (const { desc, source, line, asi } of noDeclaration)
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]])
+        refused(`export default interface: ${desc}`, source, flags, { message: reservedWord, line, column: 16 });
 
-      for (const { desc, source, line } of noDeclaration)
-        for (const { where, stdin, args } of sourceInputs(tmp, source))
-          assertSyntaxError(stdin, `export default interface: ${desc} (${where}, ${mode})`,
-            [...flags, ...args], { messageIncludes: reservedWord, line, column: 16 });
+    for (const { desc, source, message, line, column } of refusedElsewhere)
+      refused(desc, source, [], { message, line, column });
 
-      for (const { desc, source, message, line, column } of refusedElsewhere)
-        for (const { where, stdin, args } of sourceInputs(tmp, source))
-          assertSyntaxError(stdin, `${desc} (${where}, ${mode})`,
-            [...flags, ...args], { messageIncludes: message, line, column });
-
-      for (const { desc, source } of erased)
-        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
-          const label = `export default interface: ${desc} (${where}, ${mode})`;
+    for (const [index, { desc, source, asi }] of erased.entries())
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]]) {
+        const inputs = index === 0 ? sourceInputs(tmp, source) : [{ where: "stdin", stdin: source, args: [] as string[] }];
+        for (const { where, stdin, args } of inputs) {
+          const label = `export default interface: ${desc} (${where}, ${mode(flags)})`;
           const res = runLoaderJson(stdin, [...flags, ...args]);
           if (res.exitCode !== 0 || res.json.ok !== true)
             throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
           if (normalizeLineEndings(res.json.output) !== "ran\n")
             throw new Error(`${label}: expected "ran\\n", got ${JSON.stringify(res.json.output)}`);
         }
+      }
 
-      // `--compat-non-strict-mode` changes nothing here: a module is strict
-      // code with it too, so `interface` is not read as a variable.
-      for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
-        for (const { where, stdin, args } of sourceInputs(tmp, source))
-          assertSyntaxError(stdin,
-            `export default interface with no name in non-strict mode (${where}, ${mode})`,
-            [...flags, "--compat-non-strict-mode", ...args], { messageIncludes: reservedWord, line: 1, column: 16 });
-    }
+    // `--compat-non-strict-mode` changes nothing here: a module is strict
+    // code with it too, so `interface` is not read as a variable.
+    for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
+      refused("export default interface with no name in non-strict mode", source, ["--compat-non-strict-mode"],
+        { message: reservedWord, line: 1, column: 16 });
   } finally {
     clean(tmp);
   }

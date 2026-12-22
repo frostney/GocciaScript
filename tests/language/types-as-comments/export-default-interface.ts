@@ -105,6 +105,15 @@ export default interface from<T> extends Base { other: T }
 
 const afterNameFrom = 15;
 
+// So do `let` and `static`, which are no reserved words in a declared name.
+export default interface let { value: number }
+
+const afterNameLet = 20;
+
+export default interface static extends Base {}
+
+const afterNameStatic = 21;
+
 export default interface EmptyTypeParameters<> {}
 
 const afterEmptyTypeParameters = 16;
@@ -216,6 +225,14 @@ describe("export default interface", () => {
     expect(afterNameFrom).toBe(15);
   });
 
+  test("an interface named let", () => {
+    expect(afterNameLet).toBe(20);
+  });
+
+  test("an interface named static, with an extends list", () => {
+    expect(afterNameStatic).toBe(21);
+  });
+
   test("an empty type parameter list", () => {
     expect(afterEmptyTypeParameters).toBe(16);
   });
@@ -259,7 +276,16 @@ describe("export default interface and the module's exports", () => {
     const linking = import("./helpers/default-interface-importer.ts");
 
     await expect(linking).rejects.toThrow(SyntaxError);
-    await expect(linking).rejects.toThrow("default");
+    await expect(linking).rejects.toThrow('has no export named "default"');
+  });
+
+  test("a default export of a name declared only as an interface still fails as an undeclared name", async () => {
+    // TypeScript erases `export default D;` when `D` names only a type. Here
+    // the interface binds nothing, so the export reads a name with no binding.
+    const evaluating = import("./helpers/default-export-of-interface-name.ts");
+
+    await expect(evaluating).rejects.toThrow(ReferenceError);
+    await expect(evaluating).rejects.toThrow("D is not defined");
   });
 
   test("an interface that ends the file, with no line break after it, is erased", () => {
