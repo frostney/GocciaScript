@@ -29,8 +29,8 @@
 import { pickPrecedenceVersions } from "../../src/lib/github";
 import { type GithubToken, githubToken } from "./github-token";
 import {
-  formatAttemptSuffix,
   formatDuration,
+  formatFailureDetail,
   formatHttpFailure,
   formatHttpStatus,
   RETRYABLE_STATUSES,
@@ -170,10 +170,7 @@ export async function githubApiGet<T>(
       throw err;
     }
     const status = formatHttpStatus(result.response);
-    const detail =
-      !result.ok && (result.exhaustedRetries || result.attempts > 1)
-        ? ` (${formatAttemptSuffix(result.attempts, result.stoppedByDeadline, result.totalTimeoutMs)})`
-        : "";
+    const detail = result.ok ? "" : formatFailureDetail(result);
     const attempt = `${status} ${credential}${detail}`;
     attempts.push(attempt);
     if (token && REFUSED_STATUSES.has(result.response.status)) {

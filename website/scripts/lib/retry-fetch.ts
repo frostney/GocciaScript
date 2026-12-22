@@ -5,10 +5,13 @@
  *
  *  Server errors (`500`, `502`, `503`, `504`), `429`, timeouts, and network
  *  errors (while connecting or while reading the response body) are retried up
- *  to `DEFAULT_MAX_ATTEMPTS` times with doubling pauses (`1s`, `2s`, `4s`),
- *  bounded by `DEFAULT_ATTEMPT_TIMEOUT_MS` per attempt and
- *  `DEFAULT_TOTAL_TIMEOUT_MS` across the whole request. Client errors such as
- *  `401`, `403`, and `404` are returned after one attempt without retrying. */
+ *  to `DEFAULT_MAX_ATTEMPTS` times with doubling pauses (`1s`, `2s`, `4s`), or
+ *  after the server's `Retry-After` when that is longer. An attempt waits at
+ *  most `DEFAULT_ATTEMPT_TIMEOUT_MS` for an answer and, once answered, for each
+ *  next part of its body, so a body that keeps arriving is never cut, however
+ *  slow; no attempt or pause starts once `DEFAULT_TOTAL_TIMEOUT_MS` has passed.
+ *  Client errors such as `401`, `403`, and `404` are returned after one
+ *  attempt without retrying. */
 
 /** HTTP statuses that usually clear on a quick retry. */
 export const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([
@@ -21,10 +24,12 @@ export const DEFAULT_MAX_ATTEMPTS = 4;
 /** Default pause after the first failed attempt; doubles after each retry (1s, 2s, 4s). */
 export const DEFAULT_INITIAL_DELAY_MS = 1_000;
 
-/** Default time limit for one attempt, covering both headers and body read. */
+/** Default time an attempt waits for an answer, and then for each next part
+ *  of the body (a stall, not a cap on a slow download). */
 export const DEFAULT_ATTEMPT_TIMEOUT_MS = 30_000;
 
-/** Default total time limit for one logical request, attempts and pauses combined. */
+/** Default time after which no attempt or pause starts for one logical
+ *  request. */
 export const DEFAULT_TOTAL_TIMEOUT_MS = 60_000;
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -65,6 +70,9 @@ export type RetryFetchFailure = {
    *  limit left no room for another pause and attempt. */
   stoppedByDeadline: boolean;
   totalTimeoutMs: number;
+  /** The server's `Retry-After` when it asked for a pause past the total
+   *  time limit, which stopped the retries. */
+  retryAfterMs?: number;
 };
 
 export type RetryFetchResult<T> = RetryFetchSuccess<T> | RetryFetchFailure;
@@ -107,13 +115,40 @@ export function formatAttemptSuffix(
     : `after ${formatAttempts(attempts)}`;
 }
 
+/** A measured duration in whole seconds, for log lines. */
+export function formatElapsed(ms: number): string {
+  return `${Math.round(ms / 1_000)}s`;
+}
+
+/** What follows the status of an unsuccessful response: nothing when it was
+ *  asked once, else ` (…)` with how many times it was asked and why it
+ *  stopped early. */
+export function formatFailureDetail(result: RetryFetchFailure): string {
+  if (result.retryAfterMs !== undefined) {
+    return ` (after ${formatAttempts(result.attempts)}; Retry-After ${formatElapsed(result.retryAfterMs)} is past the ${formatDuration(result.totalTimeoutMs)} limit)`;
+  }
+  if (!result.exhaustedRetries && result.attempts === 1) return "";
+  return ` (${formatAttemptSuffix(result.attempts, result.stoppedByDeadline, result.totalTimeoutMs)})`;
+}
+
 /** Format an unsuccessful HTTP response: plain `HTTP <status>` when not
- *  retried, or with the attempt count (and time-limit note when stopped early)
- *  when retried. */
+ *  retried, or with `formatFailureDetail`'s note. */
 export function formatHttpFailure(result: RetryFetchFailure): string {
-  const status = formatHttpStatus(result.response);
-  if (!result.exhaustedRetries && result.attempts === 1) return status;
-  return `${status} (${formatAttemptSuffix(result.attempts, result.stoppedByDeadline, result.totalTimeoutMs)})`;
+  return `${formatHttpStatus(result.response)}${formatFailureDetail(result)}`;
+}
+
+/** The pause a `Retry-After` header asks for, in milliseconds: delay-seconds
+ *  or an HTTP date. `undefined` when absent or unreadable. */
+export function parseRetryAfter(
+  value: string | null,
+  now: number,
+): number | undefined {
+  if (value === null) return undefined;
+  const text = value.trim();
+  if (/^\d+$/.test(text)) return Number(text) * 1_000;
+  const date = Date.parse(text);
+  if (Number.isNaN(date)) return undefined;
+  return Math.max(0, date - now);
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -144,6 +179,15 @@ function resolveNumericOption(
     throw new RangeError(`${name} must be a finite number >= ${min}`);
   }
   return resolved;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw (
+      signal.reason ??
+      new DOMException("The operation was aborted.", "AbortError")
+    );
+  }
 }
 
 /** Run `fetchFn(url, init)` and read an OK response's body with `readBody`,
@@ -193,12 +237,7 @@ export async function retryFetch<T>(
   const sleep = options.sleep ?? defaultSleep;
 
   const externalSignal = init.signal ?? undefined;
-  if (externalSignal?.aborted) {
-    throw (
-      externalSignal.reason ??
-      new DOMException("The operation was aborted.", "AbortError")
-    );
-  }
+  throwIfAborted(externalSignal);
 
   const deadline = now() + totalTimeoutMs;
   let attemptsMade = 0;
@@ -207,7 +246,9 @@ export async function retryFetch<T>(
   let lastTimedOut = false;
   let lastHitTotalLimit = false;
   let lastAttemptTimeoutMs = attemptTimeoutMs;
+  let lastStalled = false;
   let stoppedByDeadline = false;
+  let retryAfterMs: number | undefined;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const remainingBefore = deadline - now();
@@ -226,6 +267,7 @@ export async function retryFetch<T>(
 
     const controller = new AbortController();
     let timedOut = false;
+    let stalled = false;
     let onAbortReject: ((reason: unknown) => void) | null = null;
     const abortPromise = new Promise<never>((_resolve, reject) => {
       onAbortReject = reject;
@@ -242,21 +284,39 @@ export async function retryFetch<T>(
     };
     externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      const reason = new Error(
-        `timed out after ${formatDuration(hitTotalIfTimedOut ? totalTimeoutMs : effectiveTimeoutMs)}`,
+    // Until the answer comes, the timer bounds the wait for it (and the total
+    // limit); after that, each part of the body re-arms it, so only a body
+    // that stops arriving for `attemptTimeoutMs` is cut.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (ms: number, reason: () => Error) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        const error = reason();
+        controller.abort(error);
+        onAbortReject?.(error);
+      }, ms);
+    };
+    const stallMessage = () => {
+      stalled = true;
+      return new Error(
+        `stalled: no data for ${formatDuration(attemptTimeoutMs)} while reading the body`,
       );
-      controller.abort(reason);
-      onAbortReject?.(reason);
-    }, effectiveTimeoutMs);
+    };
+    arm(
+      effectiveTimeoutMs,
+      () =>
+        new Error(
+          `timed out after ${formatDuration(hitTotalIfTimedOut ? totalTimeoutMs : effectiveTimeoutMs)}`,
+        ),
+    );
 
     let activeResponse: Response | null = null;
     let attemptOutcome:
       | { kind: "ok"; response: Response; body: T }
       | { kind: "non-retryable-status"; response: Response }
       | { kind: "retryable-status"; response: Response }
-      | { kind: "error"; error: unknown; timedOut: boolean };
+      | { kind: "error"; error: unknown; timedOut: boolean; stalled: boolean };
 
     try {
       const work = (async () => {
@@ -268,7 +328,23 @@ export async function retryFetch<T>(
             ? ({ kind: "retryable-status", response: res } as const)
             : ({ kind: "non-retryable-status", response: res } as const);
         }
-        const body = await readBody(res);
+        arm(attemptTimeoutMs, stallMessage);
+        const watched = res.body
+          ? new Response(
+              res.body.pipeThrough(
+                new TransformStream<Uint8Array, Uint8Array>({
+                  transform(chunk, out) {
+                    arm(attemptTimeoutMs, stallMessage);
+                    out.enqueue(chunk);
+                  },
+                }),
+              ),
+              // No headers: the body is already decoded, so a copied
+              // Content-Encoding would be wrong; callers read `response`.
+              { status: res.status, statusText: res.statusText },
+            )
+          : res;
+        const body = await readBody(watched);
         return { kind: "ok", response: res, body } as const;
       })();
       // Prevent an unhandled rejection if the timeout race rejects first.
@@ -279,7 +355,7 @@ export async function retryFetch<T>(
       if (externalSignal?.aborted) {
         throw err;
       }
-      attemptOutcome = { kind: "error", error: err, timedOut };
+      attemptOutcome = { kind: "error", error: err, timedOut, stalled };
     } finally {
       clearTimeout(timer);
       externalSignal?.removeEventListener("abort", onExternalAbort);
@@ -306,31 +382,44 @@ export async function retryFetch<T>(
     }
 
     let retryReason: string;
+    let askedPauseMs: number | undefined;
     if (attemptOutcome.kind === "retryable-status") {
       lastStatusResponse = attemptOutcome.response;
       lastError = null;
       lastTimedOut = false;
+      lastStalled = false;
       lastHitTotalLimit = false;
       retryReason = formatHttpStatus(attemptOutcome.response);
+      askedPauseMs = parseRetryAfter(
+        attemptOutcome.response.headers.get("retry-after"),
+        now(),
+      );
     } else {
       lastStatusResponse = null;
       lastError = attemptOutcome.error;
       lastTimedOut = attemptOutcome.timedOut;
-      lastHitTotalLimit = attemptOutcome.timedOut && hitTotalIfTimedOut;
-      retryReason = attemptOutcome.timedOut
-        ? `timed out after ${formatDuration(hitTotalIfTimedOut ? totalTimeoutMs : effectiveTimeoutMs)}`
-        : errorMessage(attemptOutcome.error);
+      lastStalled = attemptOutcome.stalled;
+      lastHitTotalLimit =
+        attemptOutcome.timedOut &&
+        !attemptOutcome.stalled &&
+        hitTotalIfTimedOut;
+      retryReason = errorMessage(attemptOutcome.error);
     }
 
     if (attempt >= maxAttempts) {
       break;
     }
 
-    const delayMs = initialDelayMs * 2 ** (attempt - 1);
+    const backoffMs = initialDelayMs * 2 ** (attempt - 1);
+    const delayMs = Math.max(backoffMs, askedPauseMs ?? 0);
     const remainingAfter = deadline - now();
     if (remainingAfter <= delayMs) {
       stoppedByDeadline = true;
+      if (delayMs > backoffMs) retryAfterMs = delayMs;
       break;
+    }
+    if (delayMs > backoffMs) {
+      retryReason = `${retryReason}, Retry-After ${formatElapsed(delayMs)}`;
     }
 
     options.onRetry?.({
@@ -340,13 +429,7 @@ export async function retryFetch<T>(
       reason: retryReason,
     });
     await sleep(delayMs);
-
-    if (externalSignal?.aborted) {
-      throw (
-        externalSignal.reason ??
-        new DOMException("The operation was aborted.", "AbortError")
-      );
-    }
+    throwIfAborted(externalSignal);
   }
 
   if (lastStatusResponse) {
@@ -357,10 +440,11 @@ export async function retryFetch<T>(
       exhaustedRetries: true,
       stoppedByDeadline,
       totalTimeoutMs,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     };
   }
 
-  if (lastTimedOut) {
+  if (lastTimedOut && !lastStalled) {
     const limitMs =
       lastHitTotalLimit || stoppedByDeadline
         ? totalTimeoutMs

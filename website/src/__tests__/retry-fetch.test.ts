@@ -10,6 +10,7 @@ import {
   DEFAULT_TOTAL_TIMEOUT_MS,
   downloadAssetBytes,
   formatHttpFailure,
+  parseRetryAfter,
   RETRYABLE_STATUSES,
   RetryFetchError,
   retryFetch,
@@ -48,10 +49,16 @@ describe("retryFetch defaults and documentation", () => {
       path.resolve(import.meta.dir, "../../README.md"),
       "utf8",
     );
-    expect(readme).toContain(
-      `bounded to ${DEFAULT_TOTAL_TIMEOUT_MS / 1_000}\nseconds total and ${DEFAULT_ATTEMPT_TIMEOUT_MS / 1_000} seconds per attempt`,
+    const text = readme.replace(/\s+/g, " ");
+    expect(text).toContain(
+      `up to ${DEFAULT_MAX_ATTEMPTS} attempts with growing pauses`,
     );
-    expect(readme).toContain(`up to ${DEFAULT_MAX_ATTEMPTS} attempts`);
+    expect(text).toContain(
+      `starts no attempt or pause once ${DEFAULT_TOTAL_TIMEOUT_MS / 1_000} seconds have passed`,
+    );
+    expect(text).toContain(
+      `An attempt waits at most ${DEFAULT_ATTEMPT_TIMEOUT_MS / 1_000} seconds for an answer and then for each next part of its body`,
+    );
   });
 });
 
@@ -522,5 +529,147 @@ describe("downloadAssetBytes", () => {
       expect(bytes).toEqual(expected);
       expect(seen).toBe(2);
     });
+  });
+});
+
+describe("a slow body and Retry-After", () => {
+  /** A body of `parts` one-byte parts, `gapMs` apart, that stops for
+   *  `stallMs` after `stallAfter` parts. */
+  function trickle(
+    parts: number,
+    gapMs: number,
+    stall?: { after: number; ms: number },
+  ): ReadableStream<Uint8Array> {
+    let sent = 0;
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent >= parts) {
+          controller.close();
+          return;
+        }
+        await Bun.sleep(stall && sent === stall.after ? stall.ms : gapMs);
+        controller.enqueue(new Uint8Array([sent++]));
+      },
+    });
+  }
+
+  test("a body that keeps arriving is read whole, past the attempt and total limits", async () => {
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        return new Response(trickle(12, 20), { status: 200 });
+      },
+      "https://example.test/slow",
+      {},
+      async (res) => new Uint8Array(await res.arrayBuffer()),
+      { attemptTimeoutMs: 80, totalTimeoutMs: 100, initialDelayMs: 1 },
+    );
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.body).toHaveLength(12);
+      expect(result.attempts).toBe(1);
+    }
+    expect(calls).toBe(1);
+  });
+
+  test("a body that stops arriving for the attempt limit is cut and asked again", async () => {
+    let calls = 0;
+    const reasons: string[] = [];
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        return calls === 1
+          ? new Response(trickle(4, 5, { after: 2, ms: 1_000 }), {
+              status: 200,
+            })
+          : new Response("whole", { status: 200 });
+      },
+      "https://example.test/stall",
+      {},
+      (res) => res.text(),
+      {
+        attemptTimeoutMs: 60,
+        totalTimeoutMs: 2_000,
+        initialDelayMs: 1,
+        onRetry: (info) => reasons.push(info.reason),
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.body).toBe("whole");
+    expect(calls).toBe(2);
+    expect(reasons).toEqual([
+      "stalled: no data for 60ms while reading the body",
+    ]);
+  });
+
+  test("a 429 with Retry-After waits as long as it asks before asking again", async () => {
+    const clock = fakeClock();
+    const reasons: string[] = [];
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        return calls === 1
+          ? new Response("slow down", {
+              status: 429,
+              statusText: "Too Many Requests",
+              headers: { "retry-after": "5" },
+            })
+          : new Response("ok", { status: 200 });
+      },
+      "https://example.test/limited",
+      {},
+      (res) => res.text(),
+      {
+        now: clock.now,
+        sleep: clock.sleep,
+        onRetry: (info) => reasons.push(info.reason),
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(calls).toBe(2);
+    expect(clock.delays).toEqual([5_000]);
+    expect(reasons).toEqual(["HTTP 429 Too Many Requests, Retry-After 5s"]);
+  });
+
+  test("a Retry-After past the total limit ends the request at once, naming it", async () => {
+    const clock = fakeClock();
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        return new Response("slow down", {
+          status: 429,
+          statusText: "Too Many Requests",
+          headers: { "retry-after": "120" },
+        });
+      },
+      "https://example.test/limited",
+      {},
+      (res) => res.text(),
+      { now: clock.now, sleep: clock.sleep },
+    );
+
+    expect(calls).toBe(1);
+    expect(clock.delays).toEqual([]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(formatHttpFailure(result)).toBe(
+        `HTTP 429 Too Many Requests (after 1 attempt; Retry-After 120s is past the ${DEFAULT_TOTAL_TIMEOUT_MS / 1_000}s limit)`,
+      );
+    }
+  });
+
+  test("Retry-After is read as seconds or as an HTTP date", () => {
+    const now = Date.parse("2026-12-22T05:14:23Z");
+    expect(parseRetryAfter("7", now)).toBe(7_000);
+    expect(parseRetryAfter("Tue, 22 Dec 2026 05:14:26 GMT", now)).toBe(3_000);
+    expect(parseRetryAfter("Tue, 22 Dec 2026 05:14:00 GMT", now)).toBe(0);
+    expect(parseRetryAfter("soon", now)).toBeUndefined();
+    expect(parseRetryAfter(null, now)).toBeUndefined();
   });
 });
