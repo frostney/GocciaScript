@@ -2784,6 +2784,7 @@ var
         CopyBlockComment
       else
         CopyChar;
+    AddIdentityMapping;
     for Dot := 1 to Length('...') do
       CopyChar;
   end;
