@@ -11,7 +11,7 @@ import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
-import { expectParseGrowsLinearly } from "./test-cli/parse-growth";
+import { expectGrowsLinearly, parseWork } from "./test-cli/growth";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -2803,25 +2803,25 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time. With `IsReturnTypeStart` scanning back to the matching
-      // '(' again, the quadratic parse fixed in #2774, each shape at 16,000
-      // levels took 23 s or more to compile on x86_64 Linux. goccia:ast's
-      // `parse` reads the same types with the same parser (the type syntax
-      // check that calls IsReturnTypeStart), so the check times one read of
-      // 4,000 levels of each shape against eight of 500 in one process
-      // (scripts/test-cli/parse-growth.ts). On the macOS Intel runner a
-      // linear read took at most 2.65 times as long in 700 checks of these
-      // shapes beside the CLI checks, and that regression at least 6.7 times
-      // as long (6.85 on an arm64 Mac), so the bound is 4. It fails on growth
-      // near the square of the size, not on a parse that is slower in
+      // linear time. With `IsReturnTypeStart` scanning back to the matching '('
+      // again, the quadratic parse fixed in #2774, each shape at 16,000 levels
+      // took 23 s or more to compile on x86_64 Linux. goccia:ast's `parse`
+      // reads the same types with the same parser (the type syntax check that
+      // calls IsReturnTypeStart), so the check times one read of 4,000 levels
+      // of each shape against eight of 500 in one process
+      // (scripts/test-cli/growth.ts). On the macOS Intel runner a linear read
+      // took at most 2.65 times as long in 700 checks of these shapes, 628 of
+      // them beside the CLI checks and 72 alone, and that regression at least
+      // 6.7 times as long (6.85 on an arm64 Mac), so the bound is 4. It fails
+      // on growth near the square of the size, not on a parse that is slower in
       // proportion to its size or grows as n^1.6, and it times the parse, not
       // the compile after it. The compile profiler has no counter for the
       // return-type scan, so no count can stand in for the time here, as
       // verifyArrowProbeBound's does in test-cli-profiling.ts. A fixed bound on
       // one run's `compile_ns` was not seen failing; #3168 asks for the same
       // treatment as the goccia:ast check below, whose fixed bound did. Each
-      // shape then runs as a file at full depth, with its compile time
-      // printed; the wall-clock timeout only guards against a hang.
+      // shape then runs as a file at full depth, with its compile time printed;
+      // the wall-clock timeout only guards against a hang.
       const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
       const nestedPredicateShapes = [
         { name: "optional method predicate ending in abstract new", open: "{ m?(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
@@ -2831,8 +2831,8 @@ console.log("Malformed type annotations...");
       ];
       for (const { name, open, close, depth } of nestedPredicateShapes) {
         const shape = { before: "let x: ", open, inner: "number", close, after: " = null as any;\nconsole.log(x);\n" };
-        expectParseGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp, shape, 500,
-          { fileName: "t.ts" }, { bound: 4, timeout: 180_000 });
+        expectGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp,
+          parseWork(shape, { fileName: "t.ts" }), 500, { bound: 4, timeout: 180_000 });
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
         writeFileSync(nestedPredicatesPath,
           shape.before + open.repeat(depth) + shape.inner + close.repeat(depth) + shape.after);
@@ -7453,15 +7453,18 @@ console.log("A generic function type as the first type argument...");
     // A template in a head's default is stepped by the scanner that asked for
     // the head, not by the look for it. A look that read the template too
     // would read the templates inside a head without '=>' twice, once in the
-    // look and once after it, and the work would double at each of these 24
-    // levels: that took 40 s, so the timeout is what such a regression fails.
+    // look and once after it, and the work would double at each level: on an
+    // arm64 Mac 20 levels took 2.5 s, 22 took 10 s and 24 took 44 s, so 28
+    // would take more than ten minutes, where the current read takes a few
+    // milliseconds, and the timeout only guards against a hang. A head with
+    // '=>' in each template is not read twice by such a look.
     const templateNest = (depth: number, afterTypeParameters: string): string => {
       let type = "string";
       for (let i = 0; i < depth; i++) type = `\`\${A<<T = ${type}${afterTypeParameters}}\``;
       return type;
     };
-    assertSyntaxError("", "'<<' without a head in each of 24 nested templates",
-      typeScript(`let a: ${templateNest(24, ">(x: T) oops>")} = null;\n`),
+    assertSyntaxError("", "'<<' without a head in each of 28 nested templates",
+      typeScript(`let a: ${templateNest(28, ">(x: T) oops>")} = null;\n`),
       { messageIncludes: notTypeSyntax, line: 1, column: 12, timeout: 20000 });
     expectOutput("a head in each of 24 nested templates", "",
       typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
@@ -7472,24 +7475,25 @@ console.log("A generic function type as the first type argument...");
     // every parameter group of the others: a read that scanned the group again
     // for each of them grows with the square of the size. The check times one
     // read of 12,000 levels against eight of 1,500 in one process
-    // (scripts/test-cli/parse-growth.ts). The type reader stops reading a
-    // type's structure past MAX_TYPE_DEPTH (Goccia.Parser.TypeRanges.pas),
-    // two type depths per level here, so the tree goccia:ast reports stops
-    // growing past 128 levels and every read walks the same tree for a time
-    // that does not grow with the size: by the two sizes' times, about 25 of
-    // the 33 ms a read of 1,500 levels takes on the macOS Intel runner. A
-    // linear read there took at most 0.44 times as long in 176 checks beside
-    // the CLI checks, and with ParametersEnd in Goccia.Parser.TypeRanges.pas
-    // scanning every group again at least 4.0 times as long (5.75 on an arm64
-    // Mac under load), so the bound is 1.5. It fails on growth near the
-    // square of the size, not on a read that is slower in proportion to its
-    // size. It replaces one run of 32,000 levels against a fixed 1,000 ms,
-    // which failed on that runner (#3168).
+    // (scripts/test-cli/growth.ts). The type reader stops reading a type's
+    // structure past MAX_TYPE_DEPTH (Goccia.Parser.TypeRanges.pas), two type
+    // depths per level here, so the tree goccia:ast reports stops growing past
+    // 128 levels and every read walks the same tree for a time that does not
+    // grow with the size: by the two sizes' times, about 25 of the 33 ms a read
+    // of 1,500 levels takes on the macOS Intel runner. A linear read there took
+    // at most 0.44 times as long in 176 checks, 158 of them beside the CLI
+    // checks and 18 alone, and with ParametersEnd in
+    // Goccia.Parser.TypeRanges.pas scanning every group again at least 4.0
+    // times as long (5.75 on an arm64 Mac under load), so the bound is 1.5. It
+    // fails on growth near the square of the size, not on a read that is slower
+    // in proportion to its size. It replaces one run of 32,000 levels against a
+    // fixed 1,000 ms, which failed on that runner (#3168).
     {
       const label = "heads nested through their parameter lists, read by goccia:ast";
-      expectParseGrowsLinearly(label, tmp,
-        { before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
-        1500, { fileName: "t.ts", expressions: true }, { bound: 1.5, timeout: 180_000 });
+      expectGrowsLinearly(label, tmp,
+        parseWork({ before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
+          { fileName: "t.ts", expressions: true }),
+        1500, { bound: 1.5, timeout: 180_000 });
     }
     // 32,000 of them still read, with the time the run took printed beside
     // the check; the timeout only guards against a hang.
@@ -7799,6 +7803,28 @@ console.log("Private-name membership test beside relational operators...");
     ["--compat-traditional-for-loop"],
     { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
   );
+}
+
+// -- Early errors of private names spelled like keywords (#2691) -----------------
+
+console.log("Early errors of private names spelled like keywords...");
+{
+  // The names that are accepted are in
+  // tests/language/classes/private-names-spelled-like-keywords.js.
+  const rejected: [string, string, string, number][] = [
+    ["an undeclared name", "class C { m() { return this.#in; } }", "Private field '#in' must be declared in an enclosing class", 30],
+    ["a name outside a class", "this.#in;", "Private field '#in' must be declared in an enclosing class", 7],
+    ["a name declared twice", "class C { #in; #in; }", "Duplicate private field '#in'", 17],
+    ["a field and a method of one name", "class C { #var; #var() {} }", "Duplicate private field '#var'", 25],
+    ["two getters", "class C { get #var() {} get #var() {} }", "Duplicate private field '#var'", 30],
+    ["delete of an optional chain", "class C { #in; m() { delete this?.#in; } }", "Private fields can not be deleted", 33],
+    ["an escaped spelling of the name constructor", "class C { #\\u{63}onstructor; }", "Classes may not have a private field named '#constructor'", 11],
+    ["a name alone", "class C { #in; m() { return #in; } }", 'Expected "in" after private field name', 32],
+    ["get as a private name before another name", "class C { #get x() {} }", 'Expected "(" for method', 16],
+    ["set as a private name before a private name", "class C { #set #x(v) {} }", 'Expected "(" for method', 16],
+  ];
+  for (const [desc, source, messageIncludes, column] of rejected)
+    assertSyntaxError(`${source}\n`, desc, [], { messageIncludes, line: 1, column });
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------

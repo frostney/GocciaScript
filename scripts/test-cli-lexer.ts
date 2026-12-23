@@ -186,4 +186,33 @@ console.log("HTML-like comments...");
     ["--compat-annex-b"], { messageIncludes: "after if condition" });
 }
 
+// -- A # without a name right after it (#2691) -----------------------------------
+
+console.log("A # without a name right after it...");
+{
+  // ES2026 §12.7: PrivateIdentifier is one token, so nothing may stand between
+  // the # and its name.
+  const between: [string, string][] = [
+    [" ", "a space"],
+    ["\u00a0", "a no-break space"],
+    ["\ufeff", "a byte order mark"],
+    ["\u2028", "a line separator"],
+    ["/**/", "a comment"],
+  ];
+  for (const [text, desc] of between) {
+    for (const name of ["in", "value"]) {
+      assertSyntaxError(`class C { #${text}${name}; }\n`, `${desc} before the declared name ${name}`,
+        [], { messageIncludes: "Unexpected character: #" });
+      assertSyntaxError(`class C { #${name}; m() { return this.#${text}${name}; } }\n`,
+        `${desc} before the read name ${name}`, [], { messageIncludes: "Unexpected character: #" });
+    }
+  }
+  for (const [source, desc] of [
+    ["class C { #'in'; }\n", "a string after #"],
+    ["class C { #1; }\n", "a number after #"],
+    ["class C { #\\x69n; }\n", "a hexadecimal escape after #"],
+  ])
+    assertSyntaxError(source, desc, [], { messageIncludes: "Unexpected character: #" });
+}
+
 console.log("\nAll test-cli-lexer.ts tests passed.");
