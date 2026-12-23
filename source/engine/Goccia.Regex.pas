@@ -1767,8 +1767,10 @@ begin
   FLen := Len;
   if Start > Len then Exit(False);
   P := Start;
-  { ES2026 §22.2.7.2 RegExpBuiltinExec step 13.b: with u or v, a start inside a surrogate pair moves back to the
-    pair, on every path below, the empty pattern's included }
+  { ES2026 §22.2.7.2 RegExpBuiltinExec step 13.b: with u or v, matching starts at the character that lastIndex is
+    inside of, so a start inside a surrogate pair moves back to the pair, on every path below, the empty pattern's
+    included. The match then reports the pair's index, as V8 and JavaScriptCore do (step 22 reads the unmoved
+    lastIndex) }
   if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);
   if FEmpty then
   begin

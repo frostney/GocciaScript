@@ -428,11 +428,35 @@ describe("the empty pattern with u or v does not match inside a surrogate pair",
     expect(execFrom(/()/gu, PAIR, 1)).toEqual([0, 0]);
   });
 
+  test("the d flag's indices start at the pair", () => {
+    const re = /(?:)/dgu;
+    re.lastIndex = 1;
+    expect(re.exec(PAIR).indices[0]).toEqual([0, 0]);
+  });
+
+  test("RegExp.leftContext ends before the pair", () => {
+    const re = /(?:)/uy;
+    re.lastIndex = 2;
+    re.exec("x" + PAIR);
+    expect(RegExp.leftContext).toBe("x");
+  });
+
+  test("a sticky replace from inside a pair replaces at the pair", () => {
+    const re = /(?:)/uy;
+    re.lastIndex = 1;
+    expect(PAIR.replace(re, "-")).toBe("-" + PAIR);
+    expect(re.lastIndex).toBe(0);
+  });
+
   test("a lone second half is a character of its own", () => {
     expect(execFrom(/(?:)/gu, "a" + LOW, 1)).toEqual([1, 1]);
   });
 
   test("without u or v it matches between the two halves", () => {
     expect(execFrom(/(?:)/g, PAIR, 1)).toEqual([1, 1]);
+  });
+
+  test("without u or v split takes the two halves apart", () => {
+    expect((PAIR + "a").split(/(?:)/)).toEqual([PAIR[0], PAIR[1], "a"]);
   });
 });
