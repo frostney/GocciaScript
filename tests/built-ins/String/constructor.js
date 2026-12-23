@@ -168,4 +168,15 @@ describe("String constructor", () => {
     expect(() => String(obj)).toThrow(TypeError);
     expect(() => String(obj)).toThrow("Symbol");
   });
+
+  test("String(number) is the number in decimal", () => {
+    const texts = [
+      [0, "0"], [9, "9"], [10, "10"], [1023, "1023"], [1024, "1024"], [-0, "0"], [-1, "-1"], [-10, "-10"],
+      [2147483647, "2147483647"], [-2147483648, "-2147483648"], [2147483648, "2147483648"], [1e21, "1e+21"], [1.5, "1.5"],
+    ];
+    for (const [value, text] of texts) {
+      expect(String(value)).toBe(text);
+    }
+    expect([10, 20, 30][String(1)]).toBe(20);
+  });
 });
