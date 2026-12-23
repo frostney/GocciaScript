@@ -149,3 +149,50 @@ describe("toHaveReturnedWith with a Set", () => {
     expect(seen).toEqual([a]);
   });
 });
+
+describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () => {
+  class Boom extends Error {}
+
+  test("an argument's key holding undefined is not matched by an expected matcher that accepts undefined", () => {
+    const fn = mock();
+    fn({ a: undefined });
+    expect(fn).not.toHaveBeenCalledWith({ a: expect.toBeOneOf([undefined, 1]) });
+    expect(fn).toHaveBeenCalledWith({});
+  });
+
+  test("an expected argument's getter whose key the received argument lacks runs", () => {
+    const fn = mock();
+    fn({ k: 1 });
+    const expected = Object.defineProperty({}, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(fn).not.toHaveBeenCalledWith(expected)).toThrow(Boom);
+  });
+
+  // Vitest's toHaveReturnedWith compares the expected value with each result, equals(value, result), so the expected
+  // value's last key is compared first
+  test("toHaveReturnedWith compares from the expected value's last key", () => {
+    const boom = () => ({
+      get v() {
+        throw new Boom("read");
+      },
+    });
+    const fn = mock(() => ({ a: 1, o: { v: 1 } }));
+    fn();
+    expect(fn).not.toHaveReturnedWith({ o: boom(), a: 2 });
+    expect(() => expect(fn).not.toHaveReturnedWith({ a: 2, o: boom() })).toThrow(Boom);
+  });
+
+  // so the returned error's cause counts, and the expected one's does not
+  test("toHaveReturnedWith counts the returned error's cause and not the expected one's", () => {
+    const returnsCause = mock(() => new Error("m", { cause: "c" }));
+    returnsCause();
+    expect(returnsCause).not.toHaveReturnedWith(new Error("m"));
+    const returnsPlain = mock(() => new Error("m"));
+    returnsPlain();
+    expect(returnsPlain).toHaveReturnedWith(new Error("m", { cause: "c" }));
+  });
+});

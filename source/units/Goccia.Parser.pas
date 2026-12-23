@@ -382,6 +382,11 @@ type
     FStaticBlockFunctionDepth: Integer;
     FPlainArrowParamFunctionDepth: Integer;
     FInClassFieldInitializer: Boolean;
+    // The FFunctionDepth of the innermost class field initializer and of the
+    // innermost parameter list around the token, -1 outside one: a function
+    // in either is deeper, so its own body does not count
+    FClassFieldInitializerFunctionDepth: Integer;
+    FParameterListFunctionDepth: Integer;
     // super.x / super[x] is allowed here: false in a plain function's body and parameters (ES2026 15.2.1)
     FSuperPropertyAllowed: Boolean;
     // `export default @d abstract class`: the default export's decorated
@@ -512,6 +517,7 @@ type
     function CheckNextIdentifierBindingWithLexicalGoal(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsAwaitOperandStart: Boolean;
+    function IsAwaitOperandWithoutAwaitContext: Boolean;
     procedure CountTakenToken; {$IFDEF FPC}inline;{$ENDIF}
     function Match(const ATokenTypes: array of TGocciaTokenType): Boolean; overload;
     function Match(const ATokenType: TGocciaTokenType): Boolean; overload; {$IFDEF FPC}inline;{$ENDIF}
@@ -569,8 +575,10 @@ type
     procedure RaiseModuleWithStatementError(const ALine, AColumn: Integer);
     function ScriptRefusesTopLevelAwait: Boolean;
     procedure CheckAwaitStatement(const AConstruct: string);
+    procedure RefuseAwaitExpressionWithoutAwaitContext;
     procedure RefuseAwaitUsingInSyncFunction;
     procedure RefuseAwaitInClassStaticBlock;
+    procedure RaiseAwaitOutsideAsync(const AConstruct, ASuggestion: string);
     procedure RaiseScriptTopLevelAwait(const AConstruct: string;
       const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
@@ -1066,6 +1074,13 @@ type
       host whose own pre-parse already checked this source for every early
       error }
     procedure SetEarlyErrorsChecked(const AChecked: Boolean);
+    { Where the type arguments of a `new` expression end that open at AOffset,
+      the 0-based offset of a '<': the offset after their '>', or -1 when
+      they do not read as a list, so the '<' compares, or the lexer refuses
+      what follows. For a preprocessor that has to know before there is a
+      parse: it asks a parser of its own, on a lexer over its input, which
+      moves to AOffset. }
+    function NewTypeArgumentsEnd(const AOffset: Integer): Integer;
     function Expression: TGocciaExpression;
     function AtEnd: Boolean;
     function GetWarning(const AIndex: Integer): TGocciaParserWarning; {$IFDEF FPC}inline;{$ENDIF}
@@ -1147,6 +1162,18 @@ const
     'Use explicit property access, or enable --compat-non-strict-mode';
   SUnexpectedEvalOrArgumentsInStrictMode =
     'Unexpected eval or arguments in strict mode';
+  // The tokens that start an operand of await, apart from names, `<` and a
+  // regular expression: those that cannot follow a variable named `await` on
+  // its line, and those that go on with the expression after such a name.
+  AWAIT_OPERAND_ONLY_TOKENS = [gttNumber, gttBigInt, gttString, gttTrue,
+    gttFalse, gttNull, gttThis, gttSuper, gttNew, gttFunction, gttClass,
+    gttImport, gttLeftBrace, gttTypeof, gttVoid, gttBitwiseNot, gttDelete,
+    gttHash, gttAt];
+  AWAIT_OPERAND_OR_NAME_TAIL_TOKENS = [gttLeftParen, gttLeftBracket,
+    gttTemplate, gttTemplateHead, gttPlus, gttMinus, gttIncrement,
+    gttDecrement, gttNot];
+  SAwaitInFunctionParameters =
+    'await is not allowed in function parameters';
   SForHeadNeedsOfOrIn =
     'Expected "of" or "in" after the left-hand side of a for loop';
   SSuggestForOfHead =
@@ -1351,6 +1378,8 @@ begin
   FStaticBlockFunctionDepth := -1;
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
+  FClassFieldInitializerFunctionDepth := -1;
+  FParameterListFunctionDepth := -1;
   FSuperPropertyAllowed := True;
   FInGeneratorFunction := 0;
   FFunctionDepth := 0;
@@ -1389,6 +1418,8 @@ begin
   FStaticBlockFunctionDepth := -1;
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
+  FClassFieldInitializerFunctionDepth := -1;
+  FParameterListFunctionDepth := -1;
   FSuperPropertyAllowed := True;
   FInGeneratorFunction := 0;
   FFunctionDepth := 0;
@@ -1626,7 +1657,7 @@ begin
      (ParameterListContainsExpressionClass(AParameters, TGocciaAwaitExpression) or
       ParameterListBindsName(AParameters, KEYWORD_AWAIT)) then
     raise TGocciaSyntaxError.Create(
-      'await is not allowed in function parameters',
+      SAwaitInFunctionParameters,
       ALine, AColumn, FFileName, FSourceLines);
 
   if ARejectYieldExpression and
@@ -1786,6 +1817,7 @@ var
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
   SavedInAsyncFunction: Integer;
   SavedInClassFieldInitializer: Boolean;
+  SavedClassFieldInitializerFunctionDepth: Integer;
 begin
   OuterDirectEvalUsage := EnterDirectEvalScope;
   // An initializer runs as a method of its own (§15.7.10), never as part of
@@ -1794,13 +1826,16 @@ begin
   // reserved), as engines and test262's staging tests treat it
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInClassFieldInitializer := FInClassFieldInitializer;
+  SavedClassFieldInitializerFunctionDepth := FClassFieldInitializerFunctionDepth;
   FInAsyncFunction := 0;
   FInClassFieldInitializer := True;
+  FClassFieldInitializerFunctionDepth := FFunctionDepth;
   try
     Result := AssignmentAllowIn;
   finally
     FInAsyncFunction := SavedInAsyncFunction;
     FInClassFieldInitializer := SavedInClassFieldInitializer;
+    FClassFieldInitializerFunctionDepth := SavedClassFieldInitializerFunctionDepth;
     LeaveDirectEvalScope(OuterDirectEvalUsage);
   end;
 end;
@@ -2033,6 +2068,8 @@ var
   SavedStaticBlockFunctionDepth: Integer;
   SavedPlainArrowParamFunctionDepth: Integer;
   SavedInClassFieldInitializer: Boolean;
+  SavedClassFieldInitializerFunctionDepth: Integer;
+  SavedParameterListFunctionDepth: Integer;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
   OuterDirectEvalUsage := EnterDirectEvalScope;
@@ -2040,15 +2077,21 @@ begin
   SavedInClassFieldInitializer := FInClassFieldInitializer;
   SavedPlainArrowParamFunctionDepth := FPlainArrowParamFunctionDepth;
   FStaticBlockFunctionDepth := FFunctionDepth;
-  // the block's code is not the parameters of an arrow around the class
+  SavedClassFieldInitializerFunctionDepth := FClassFieldInitializerFunctionDepth;
+  SavedParameterListFunctionDepth := FParameterListFunctionDepth;
+  // the block's code is not the parameters or the initializer around the class
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
+  FClassFieldInitializerFunctionDepth := -1;
+  FParameterListFunctionDepth := -1;
   try
     Result := BlockStatement(True);
   finally
     FStaticBlockFunctionDepth := SavedStaticBlockFunctionDepth;
     FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
     FInClassFieldInitializer := SavedInClassFieldInitializer;
+    FClassFieldInitializerFunctionDepth := SavedClassFieldInitializerFunctionDepth;
+    FParameterListFunctionDepth := SavedParameterListFunctionDepth;
     LeaveDirectEvalScope(OuterDirectEvalUsage);
   end;
 end;
@@ -2482,14 +2525,9 @@ begin
   // UnarySlow then refuses as it refuses every arrow without parentheses.
   if NextType = gttLess then
     Exit(IsGenericArrowFunctionAfterAwait);
-  Result := IsIdentifierBindingToken(NextType) or (NextType in [
-    gttNumber, gttBigInt, gttString, gttTemplate,
-    gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
-    gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftParen,
-    gttLeftBracket, gttLeftBrace, gttNot, gttMinus, gttPlus,
-    gttIncrement, gttDecrement, gttTypeof, gttVoid, gttBitwiseNot,
-    gttDelete, gttHash, gttAt
-  ]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
+  Result := IsIdentifierBindingToken(NextType) or
+    (NextType in AWAIT_OPERAND_ONLY_TOKENS + AWAIT_OPERAND_OR_NAME_TAIL_TOKENS +
+      [gttRegex]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
 end;
 
 // With `await` at FCurrent and '<' after it: whether a generic arrow function
@@ -2516,6 +2554,37 @@ begin
     if Assigned(FLexer) then
       FLexer.RestoreCheckpoint(SavedLexer);
   end;
+end;
+
+// With `await` at FCurrent where it is not the operator (IsAwaitOperatorContext
+// is false): whether the token after it can only be the operand of one, as in
+// `() => { await load(); }`. In module code await is never a name, so any
+// operand counts. In a Script it is one, and `await (x)`, `await [0]`,
+// `await + 1`, a tagged template, `await!` and an `await` that ends its line
+// are valid there. The words that continue an expression or a for head after
+// the name (`await is P`, `await of xs`) count in neither, nor does `as`,
+// which has a token type of its own. A `{` counts though
+// `class C extends await {}` is valid: a heritage does not come through Unary.
+function TGocciaParser.IsAwaitOperandWithoutAwaitContext: Boolean;
+var
+  Next: TGocciaToken;
+  AwaitIsReserved: Boolean;
+begin
+  // after the name `await`, a `/` divides
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
+  if FCurrent + 1 >= FTokens.Count then
+    Exit(False);
+  Next := FTokens[FCurrent + 1];
+  AwaitIsReserved := FModuleSource or FModuleSyntaxDetected;
+  if not AwaitIsReserved and
+     HasLineTerminatorBetween(FTokens[FCurrent], Next) then
+    Exit(False);
+
+  if Next.TokenType = gttIdentifier then
+    Exit((Next.Lexeme <> KEYWORD_IS) and (Next.Lexeme <> KEYWORD_OF) and
+      (Next.Lexeme <> KEYWORD_SATISFIES));
+  Result := (Next.TokenType in AWAIT_OPERAND_ONLY_TOKENS + [gttFrom, gttStatic]) or
+    (AwaitIsReserved and (Next.TokenType in AWAIT_OPERAND_OR_NAME_TAIL_TOKENS));
 end;
 
 // A token taken other than through Advance counts as Advance's do: a list of
@@ -4352,6 +4421,7 @@ begin
     raise TGocciaSyntaxError.Create('Expected expression after "await"',
       Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
+  RefuseAwaitExpressionWithoutAwaitContext;
 
   // ES2026 §13.5 - §13.13: YieldExpression is an AssignmentExpression and
   // cannot appear unparenthesized as a unary or binary operand.
@@ -6899,9 +6969,12 @@ var
   DefaultValue: TGocciaExpression;
   Pattern: TGocciaDestructuringPattern;
   SavedAllowInExpression: Boolean;
+  SavedParameterListFunctionDepth: Integer;
 begin
   SavedAllowInExpression := FAllowInExpression;
   FAllowInExpression := True;
+  SavedParameterListFunctionDepth := FParameterListFunctionDepth;
+  FParameterListFunctionDepth := FFunctionDepth;
   try
     ParamCount := 0;
 
@@ -7024,6 +7097,7 @@ begin
     SetLength(Result, ParamCount);
   finally
     FAllowInExpression := SavedAllowInExpression;
+    FParameterListFunctionDepth := SavedParameterListFunctionDepth;
   end;
 end;
 
@@ -7202,6 +7276,15 @@ begin
   Line := Previous.StartLine;
   Column := Previous.Column;
   OuterDirectEvalUsage := EnterDirectEvalScope;
+  // ES2026 §15.4 MethodDefinition: PropertySetParameterList takes neither
+  // [Yield] nor [Await], so it is the setter's own code, as its body is
+  SavedInAsyncFunction := FInAsyncFunction;
+  SavedInGeneratorFunction := FInGeneratorFunction;
+  Inc(FFunctionDepth);
+  if Assigned(FCompileProfile) then
+    BeginProfiledFunction(Line, Column);
+  FInAsyncFunction := 0;
+  FInGeneratorFunction := 0;
   try
     Consume(gttLeftParen, 'Expected "(" after setter name',
       SSuggestOpenParenSetterParameterList);
@@ -7235,13 +7318,6 @@ begin
       Exit(nil);
     Consume(gttLeftBrace, 'Expected "{" before setter body',
       SSuggestOpenBraceSetterBody);
-    SavedInAsyncFunction := FInAsyncFunction;
-    SavedInGeneratorFunction := FInGeneratorFunction;
-    Inc(FFunctionDepth);
-    if Assigned(FCompileProfile) then
-      BeginProfiledFunction(Line, Column);
-    FInAsyncFunction := 0;
-    FInGeneratorFunction := 0;
     EnterFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
       SavedDirectLabelStart);
     try
@@ -7256,14 +7332,14 @@ begin
     finally
       LeaveFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
         SavedDirectLabelStart);
-      FInGeneratorFunction := SavedInGeneratorFunction;
-      FInAsyncFunction := SavedInAsyncFunction;
-      Dec(FFunctionDepth);
-      if Assigned(FCompileProfile) then
-        EndProfiledFunction;
     end;
   finally
     LeaveDirectEvalScope(OuterDirectEvalUsage);
+    FInGeneratorFunction := SavedInGeneratorFunction;
+    FInAsyncFunction := SavedInAsyncFunction;
+    Dec(FFunctionDepth);
+    if Assigned(FCompileProfile) then
+      EndProfiledFunction;
   end;
 end;
 
@@ -9151,6 +9227,12 @@ begin
     CheckAwaitStatement('for await');
     IsAwait := True;
     Advance; // consume 'await'
+  end
+  // a synchronous function has no for await (ES2026 §14.7.5 [+Await])
+  else if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+  begin
+    RefuseAwaitInClassStaticBlock;
+    RaiseAwaitOutsideAsync('for await', SSuggestMakeFunctionAsync);
   end;
 
   if Check(gttLeftParen) then
@@ -13005,15 +13087,45 @@ begin
   end;
 end;
 
+{ ES2026 §15.8: an AwaitExpression needs [+Await]. Where the code around it has
+  none, the parse would read `await` as a name and refuse the operand after it
+  for whatever is missing between the two, such as a `;` or a `)`. Report the
+  `await` instead when it can only have been meant as the operator. }
+procedure TGocciaParser.RefuseAwaitExpressionWithoutAwaitContext;
+begin
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) or
+     IsAwaitOperatorContext or not IsAwaitOperandWithoutAwaitContext then
+    Exit;
+  // these two have no await in a module or an async function either
+  if FClassFieldInitializerFunctionDepth = FFunctionDepth then
+    raise TGocciaSyntaxError.Create(
+      'await is not allowed in a class field initializer',
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      SSuggestAwaitInAsyncBody);
+  if FParameterListFunctionDepth = FFunctionDepth then
+    raise TGocciaSyntaxError.Create(SAwaitInFunctionParameters,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      SSuggestAwaitInAsyncBody);
+  if ScriptRefusesTopLevelAwait then
+    RaiseScriptTopLevelAwait(KEYWORD_AWAIT, Peek.StartLine, Peek.Column);
+  RaiseAwaitOutsideAsync(KEYWORD_AWAIT, SSuggestMakeFunctionAsync);
+end;
+
 { At an await using declaration or for head: a synchronous function body has
   no await (ES2027 §14.3.1 [+Await]) }
 procedure TGocciaParser.RefuseAwaitUsingInSyncFunction;
 begin
   if (FInAsyncFunction = 0) and (FFunctionDepth > 0) then
-    raise TGocciaSyntaxError.Create(
-      '''await using'' is only valid in async functions and at the top level of modules',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    RaiseAwaitOutsideAsync('await using',
       'Wrap in an async function or use ''using'' for synchronous disposal');
+end;
+
+procedure TGocciaParser.RaiseAwaitOutsideAsync(const AConstruct,
+  ASuggestion: string);
+begin
+  raise TGocciaSyntaxError.Create(
+    '''' + AConstruct + ''' is only valid in async functions and at the top level of modules',
+    Peek.StartLine, Peek.Column, FFileName, FSourceLines, ASuggestion);
 end;
 
 { ES2026 §15.7.1: it is a SyntaxError if a ClassStaticBlockStatementList
@@ -18707,6 +18819,23 @@ begin
         FLexer.RestoreCheckpoint(SavedLexer);
     end;
   end;
+end;
+
+// FNotNewTypeArgumentStarts holds source offsets, so what one call finds out
+// about the '<' tokens after AOffset serves the later ones, and a chain such as
+// `new a < (new a < (new a < (b)))` is not read again from each.
+function TGocciaParser.NewTypeArgumentsEnd(const AOffset: Integer): Integer;
+var
+  TypeRanges: TGocciaTypeRangeArray;
+begin
+  FLexer.Restart(AOffset, MaxInt);
+  FCurrent := 0;
+  // The probe consults and adds to the offsets only once the '<' is a token.
+  PeekWithLexicalGoal(glgInputElementDiv);
+  if TryCollectNewExpressionTypeArguments(TypeRanges) then
+    Result := Previous.Span.EndOffset
+  else
+    Result := -1;
 end;
 
 // Call-site type arguments (`fn<T>(x)`, `obj.fn<T>(x)`, `tag<T>`...``).
