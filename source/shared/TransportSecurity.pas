@@ -237,7 +237,7 @@ const
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const ADeadlineNanoseconds: Int64;
-  const ACancellation: TNetworkCancellation);
+  const ACancellation: TNetworkCancellation; const AProtocols: TStringArray);
 begin
   AConnection.Active := False;
   AConnection.Backend := 0;
