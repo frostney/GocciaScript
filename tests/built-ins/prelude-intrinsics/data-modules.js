@@ -32,6 +32,27 @@ test("goccia:json5", () => {
   expect(badKey.hits).toEqual([]);
 });
 
+test("goccia:json5 names a refused character outside the Basic Multilingual Plane", () => {
+  const bad = wire.watch(() => JSON5.parse("[\u{1F600}]"));
+  expect(bad.threw).toBe(true);
+  expect(bad.hits).toEqual([]);
+  expect(bad.error.message).toBe("JSON5: invalid character '\u{1F600}' at 1:2");
+});
+
+test("goccia:json5 names a refused unpaired surrogate", () => {
+  const bad = wire.watch(() => JSON5.parse("[\uD83D]"));
+  expect(bad.threw).toBe(true);
+  expect(bad.hits).toEqual([]);
+  expect(bad.error.message).toBe("JSON5: invalid character 'U+D83D' at 1:2");
+});
+
+test("goccia:json5 names a refused control character", () => {
+  const bad = wire.watch(() => JSON5.parse("[\x01]"));
+  expect(bad.threw).toBe(true);
+  expect(bad.hits).toEqual([]);
+  expect(bad.error.message).toBe("JSON5: invalid character '\\x01' at 1:2");
+});
+
 test("goccia:jsonl", () => {
   expect(watched(() => JSONL.parse("﻿{\"a\":1}\r\n\n[2]\n"))).toEqual([{ a: 1 }, [2]]);
   const bytes = new TextEncoder().encode("1\n2");

@@ -200,7 +200,7 @@ No \\\\n's!",
     expectParseError("[\u2603]", "JSON5: invalid character '\u2603' at 1:2", 1, 2);
   });
 
-  test("names a refused character outside the Basic Multilingual Plane whole", () => {
+  test("names a refused character outside the Basic Multilingual Plane whole inside an array", () => {
     expectParseError("[\u{1F600}]", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
   });
 
@@ -212,20 +212,44 @@ No \\\\n's!",
     expectParseError("{\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
   });
 
+  test("names a refused character outside the Basic Multilingual Plane whole after a backslash in a property name", () => {
+    expectParseError("{\\\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole in a property name's unicode escape", () => {
+    expectParseError("{\\u000\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:7", 1, 7);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole where a property's colon is expected", () => {
+    expectParseError("{a\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole after a property's value", () => {
+    expectParseError("{a:1 \u{1F600}}", "JSON5: invalid character '\u{1F600}' at 1:6", 1, 6);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole after an array element", () => {
+    expectParseError("[1 \u{1F600}]", "JSON5: invalid character '\u{1F600}' at 1:4", 1, 4);
+  });
+
   test("names a refused character outside the Basic Multilingual Plane whole inside a literal", () => {
     expectParseError("tru\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:4", 1, 4);
   });
 
-  test("names a refused character outside the Basic Multilingual Plane whole after a number", () => {
-    expectParseError("1 \u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  test("names a refused character outside the Basic Multilingual Plane whole after a number's sign", () => {
+    expectParseError("-\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole in a number's exponent", () => {
+    expectParseError("1e\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
   });
 
   test("names a refused character outside the Basic Multilingual Plane whole in a hexadecimal number", () => {
     expectParseError("0x\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
   });
 
-  test("names a refused character outside the Basic Multilingual Plane whole in a property name's unicode escape", () => {
-    expectParseError("{\\u000\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:7", 1, 7);
+  test("names a refused character outside the Basic Multilingual Plane whole in the input left after a number", () => {
+    expectParseError("1 \u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
   });
 
   test("counts a refused character's column in UTF-16 code units after one outside the Basic Multilingual Plane", () => {
