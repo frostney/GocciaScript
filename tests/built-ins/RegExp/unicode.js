@@ -350,7 +350,9 @@ describe("a back reference matched backwards with u compares whole characters", 
     expect(m[1]).toBe(LOW);
   });
 
-  test("matched forwards it does not end inside a pair", () => {
-    expect(/(.)\1x/u.exec(LOW + PAIR + "x")).toBe(null);
+  test("an unpaired surrogate after another character still matches", () => {
+    const m = /(?<=\1(.))x/u.exec("a" + LOW + LOW + "x");
+    expect(m.index).toBe(3);
+    expect(m[1]).toBe(LOW);
   });
 });

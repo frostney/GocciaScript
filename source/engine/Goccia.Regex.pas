@@ -1543,8 +1543,8 @@ LAttempt:
           if Backward then
           begin
             ComparePos := InputPos - (RefEnd - RefStart);
-            { with u or v the input is a list of code points (ES2026 22.2.7.2 RegExpBuiltinExec), and a back
-              reference matched backwards starts len characters before the current one (22.2.2.7.2
+            { with u or v the input is a list of code points (ES2026 §22.2.7.2 RegExpBuiltinExec), and a back
+              reference matched backwards starts len characters before the current one (ES2026 §22.2.2.7.2
               BackreferenceMatcher): it never starts inside a surrogate pair, so an unpaired surrogate the group
               took is never compared with the half of a pair }
             if (ComparePos < 0) or (Uni and (ComparePos > 0) and (ComparePos < Len) and
