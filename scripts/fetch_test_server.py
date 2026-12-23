@@ -16,6 +16,8 @@ Endpoints:
   GET  /wave/<tag>    — 200 "ok" once the 16-request wave it arrived in is complete
                         (request i waits until 16 * (i // 16 + 1) have arrived, at most 10 s)
   GET  /sleep/<ms>/<tag> — 200 "ok" after <ms> milliseconds
+  GET  /connection    — 200, the client's port, over HTTP/1.1 and a connection
+                         that stays open: requests that share it see one port
   GET  /arrivals      — 200 {"peak":n,"arrivals":[tag,...]}: the most /wave and /sleep
                         requests held at once, and their tags in arrival order
   GET  /arrivals-reset — 200 "ok", clearing both
@@ -93,6 +95,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(int(ms) / 1000)
             Arrivals.leave()
             self.send_ok()
+        elif self.path == "/connection":
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = False
+            body = str(self.client_address[1]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/arrivals":
             with Arrivals.lock:
                 body = json.dumps({"peak": Arrivals.peak, "arrivals": Arrivals.tags}).encode()

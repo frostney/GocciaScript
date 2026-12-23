@@ -882,6 +882,24 @@ const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json',
 console.log('outer', new URL(outer.url).pathname)
 " "outer /text"
 
+# A GET or HEAD request takes a connection an earlier request left open (ADR 0315); the server answers with the
+# client's port.
+check "requests to one origin share their connections" 0 "
+const port = async () => (await fetch('${BASE}/connection')).text()
+const first = await port()
+const second = await port()
+const together = new Set(await Promise.all([port(), port(), port(), port()]))
+const later = new Set([await port(), await port(), await port()])
+console.log(first === second, together.has(first), together.size > 1, [...later].every((p) => together.has(p)))
+" "true true true true"
+
+check "a POST request leaves the idle connection alone" 0 "
+const port = async () => (await fetch('${BASE}/connection')).text()
+const first = await port()
+const { body } = await (await fetch('${BASE}/echo', { method: 'POST', body: 'sent' })).json()
+console.log(body, first === await port())
+" "sent true"
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
