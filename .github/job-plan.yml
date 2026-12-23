@@ -28,8 +28,9 @@ read-by-none:
   - .coderabbit.config.ts
   - .vscode/**
   - .mcp.example.json
-  # Read on GitHub's runners by something other than the jobs' steps: they show up in some
-  # jobs and not others with the same steps, and nothing in the repository reads them.
+  # Tracked symlinks (to .agents/mcp/mcp.json and skills-lock.json) and the files below: no
+  # step of either workflow reads them. In the instrumented run the links showed up in some
+  # jobs only, as git reads a link itself when it checks the index.
   - .mcp.json
   - skills-lock.json
   - skills-lock.yaml
