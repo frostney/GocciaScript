@@ -218,7 +218,8 @@ workflows:
     test262:
       reads: ["@engine", scripts/test262-suite-sha.txt]
     engine:
-      reads: ["@engine", scripts/engine/**]
+      # the fetch tests start scripts/fetch_test_server.py through scripts/engine/run-with-fetch-server.sh
+      reads: ["@engine", scripts/engine/**, scripts/fetch_test_server.py]
     platform-build:
       reads: ["@engine"]
     platform-test:
