@@ -3,7 +3,8 @@ description: >-
   Upload a workflow artifact with a pinned actions/upload-artifact, and try once
   more after a pause when the first try fails. The first try runs whenever the
   calling step runs, a cancelled or timed-out job's always() step included, as
-  a direct upload did; a cancelled job never pauses or tries a second time.
+  a direct upload did. A cancelled job starts neither the pause nor the second
+  try; a cancel during the pause waits out its 10 seconds.
   A first try that failed is followed by a warning that names the artifact when
   the second try uploaded it; when both fail, the step fails with an error that
   names it.
@@ -72,7 +73,7 @@ runs:
       id: first-v7
       # always(), so the calling step's own if: decides, as for a direct upload:
       # an always() step still uploads a timed-out job's diagnostics. The pause
-      # and the second try below skip in a cancelled job.
+      # and the second try below do not start in a cancelled job.
       if: ${{ always() && inputs.action-version == 'v7' }}
       continue-on-error: true
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
