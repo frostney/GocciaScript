@@ -100,7 +100,6 @@ Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes 
 expect(value).toBe(expected);           // Strict equality (===)
 expect(value).toEqual(expected);        // Deep equality, ignoring undefined-valued keys and array sparseness
 expect(value).toStrictEqual(expected);  // Deep equality, type and undefined sensitive
-expect(value).toEqual({ id: expect.any(Number) });  // Asymmetric matcher; a failure prints { id: Any<Number> }
 
 // Type checks
 expect(value).toBeNull();
@@ -142,7 +141,7 @@ expect(value).not.toBe(wrong);
 expect(value).not.toContain(item);
 ```
 
-When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does not mutate or depend on the regex object's current `lastIndex`.
+When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does not mutate or depend on the regex object's current `lastIndex`. A failure message prints an asymmetric matcher as it does on its own, inside a value too: `expect({ id: "a" }).toEqual({ id: expect.any(Number) })` reads `Expected { id: 'a' } to equal { id: Any<Number> }`.
 
 #### Deep equality
 
