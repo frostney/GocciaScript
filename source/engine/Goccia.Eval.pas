@@ -305,7 +305,7 @@ end;
 { the active profile's front end (Goccia.SourcePipeline) and the goal, which stDetect leaves to the source (ADR 0140):
   the profile's forms (ProfileCompatibility), as the raw parser has them (ProfileOptions). A restricted profile's
   front end is the CLIs': the JSX preprocessor and warning recovery. An unrestricted one reads the standard's
-  identifiers, as the lexer of ParseAndCompile and ParseAndCompileModule does (ADR 0306). }
+  identifiers, as ParseAndCompile and ParseAndCompileModule do for it with the lexer and parser directly (ADR 0306). }
 function HostPipelineOptions(SourceType: TGocciaSourceType): TGocciaSourcePipelineOptions;
 var Pr: TLangProfile;
 begin
