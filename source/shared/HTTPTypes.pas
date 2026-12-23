@@ -132,6 +132,20 @@ type
     request. }
   THTTPExchangeEvent = procedure(const AExchange: THTTPExchange) of object;
 
+  { Connections that stay open between requests. A request whose policy names
+    one leaves its connection there when its response ended cleanly, and a
+    GET or HEAD request to the same origin takes it, after the checks of the
+    policy it carries. Requests on any thread may share one. The caller keeps
+    it until every request that uses it has ended; freeing it closes what is
+    idle. Only HTTPClient.CreateHTTPConnections makes one the client can
+    use. }
+  THTTPConnections = class
+  public
+    { Closes every idle connection, and from then on each one a request still
+      uses as soon as its response has been read. }
+    procedure Close; virtual; abstract;
+  end;
+
   { Per-request network policy.
 
     Separate from the allowlist because the allowlist answers "which names may
@@ -166,6 +180,9 @@ type
     Cancellation: TNetworkCancellation;
     { Optional: told of every hop the request made; see THTTPExchangeEvent. }
     OnExchange: THTTPExchangeEvent;
+    { Optional: the connections this request shares with others. Without them
+      it closes its own when it ends. }
+    Connections: THTTPConnections;
   end;
 
   THTTPParsedURL = record
@@ -232,6 +249,7 @@ begin
   Result.RedirectMode := hrmFollow;
   Result.Cancellation := nil;
   Result.OnExchange := nil;
+  Result.Connections := nil;
 end;
 
 constructor EHTTPDestinationDenied.CreateDenied(const AScope, AReason: string);

@@ -33,6 +33,8 @@ type
 {$ENDIF}
 
 type
+  ETransportSecurityError = class(Exception);
+
   TTransportSecurityConnection = record
   public
     Active: Boolean;
@@ -62,6 +64,15 @@ procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ADeadlineNanoseconds: Int64 = 0;
   const ACancellation: TNetworkCancellation = nil);
 procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
+{ The connection's reads and writes end from now on by ADeadlineNanoseconds
+  and ACancellation, as StartTransportSecurity's do: another request uses it. }
+procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation);
+{ The connection holds decrypted bytes no read has returned. What it did not
+  take from the socket is still there: OpenSSL's read-ahead stays off. }
+function TransportSecurityHasInput(
+  const AConnection: TTransportSecurityConnection): Boolean;
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;
 function TransportSecurityWrite(var AConnection: TTransportSecurityConnection;
@@ -192,9 +203,6 @@ implementation
 
 {$IFDEF GOCCIA_NO_SOCKETS}
 
-type
-  ETransportSecurityError = class(Exception);
-
 const
   NO_TLS_ERROR = 'TLS transport is not available on this platform';
 
@@ -213,6 +221,18 @@ end;
 procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
 begin
   AConnection.Active := False;
+end;
+
+procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation);
+begin
+end;
+
+function TransportSecurityHasInput(
+  const AConnection: TTransportSecurityConnection): Boolean;
+begin
+  Result := False;
 end;
 
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
@@ -260,9 +280,6 @@ const
     builds on every platform, reads. }
   ERR_SEC_SUCCESS = 0;
   ERR_SSL_WOULD_BLOCK = -9803;
-
-type
-  ETransportSecurityError = class(Exception);
 
 function EncodeTLSHostName(const AHost: string): TBytes;
 var
@@ -1030,7 +1047,9 @@ end;
 
 { The OpenSSL calls that can write, each under the guard, so the window in
   which a SIGPIPE sent to the thread for another reason would be taken is
-  the call itself and not the waits between calls. }
+  the call itself and not the waits between calls. SSL_get_error reads the
+  thread's queue of errors, which another connection may have left one in; a
+  handshake empties it, the others need it emptied. }
 function GuardedSslConnect(const ASSL: PSSL): Integer;
 var
   Guard: TSigPipeGuard;
@@ -1050,6 +1069,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslRead(ASSL, ABuffer, ALength);
   finally
     EndSigPipeGuard(Guard);
@@ -1063,6 +1083,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslWrite(ASSL, ABuffer, ALength);
   finally
     EndSigPipeGuard(Guard);
@@ -1075,6 +1096,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslShutdown(ASSL);
   finally
     EndSigPipeGuard(Guard);
@@ -1918,6 +1940,60 @@ begin
   AConnection.Backend := TSB_NONE;
   AConnection.BackendData := nil;
 end;
+
+procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation);
+{$IFDEF DARWIN}
+var
+  Data: TSecureTransportData;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+var
+  Data: TSChannelData;
+{$ENDIF}
+begin
+  AConnection.DeadlineNanoseconds := ADeadlineNanoseconds;
+  AConnection.Cancellation := ACancellation;
+  { these backends keep their own copy, which their callbacks read }
+  {$IFDEF DARWIN}
+  Data := TSecureTransportData(AConnection.BackendData);
+  Data.DeadlineNanoseconds := ADeadlineNanoseconds;
+  Data.Cancellation := ACancellation;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Data := TSChannelData(AConnection.BackendData);
+  Data.DeadlineNanoseconds := ADeadlineNanoseconds;
+  Data.Cancellation := ACancellation;
+  {$ENDIF}
+end;
+
+function TransportSecurityHasInput(
+  const AConnection: TTransportSecurityConnection): Boolean;
+{$IFDEF DARWIN}
+var
+  Buffered: NativeUInt;
+begin
+  Buffered := 0;
+  Result := (SSLGetBufferedReadSize(
+    TSecureTransportData(AConnection.BackendData).Context,
+    Buffered) <> ERR_SEC_SUCCESS) or (Buffered > 0);
+end;
+{$ELSE}
+{$IFDEF MSWINDOWS}
+var
+  Data: TSChannelData;
+begin
+  Data := TSChannelData(AConnection.BackendData);
+  Result := (Length(Data.EncryptedInput) > 0) or
+    (Data.DecryptedOffset < Length(Data.DecryptedInput));
+end;
+{$ELSE}
+begin
+  Result := SslPending(TOpenSSLData(AConnection.BackendData).SSL) > 0;
+end;
+{$ENDIF}
+{$ENDIF}
 
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;
