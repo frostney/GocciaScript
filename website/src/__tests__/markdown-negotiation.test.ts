@@ -419,24 +419,16 @@ describe("createSiteMarkdown", () => {
 
     expect(markdown).toContain("# Performance Barometer");
     expect(markdown).toContain("## Are We Fast Yet");
-    expect(markdown).toContain(
-      "- Goccia interpreter (the target: below 1.00x): **1.50x**",
-    );
+    expect(markdown).toContain("- Goccia interpreter: **1.50x**");
     expect(markdown).toContain("- Goccia with JIT: **0.25x**");
+    expect(markdown).toContain("- Node.js --jitless (no JIT): **0.60x**");
+    expect(markdown).toContain("- JSC (no JIT): **0.70x**");
+    expect(markdown).toContain("- Node.js with JIT: **0.08x**");
+    expect(markdown).toContain("- JSC with JIT: **0.05x**");
     expect(markdown).toContain(
-      "- Node.js --jitless, interpreter-class context: **0.60x**",
+      "# Performance Barometer\n\nGoccia relative to QuickJS (below 1.00x is faster): interpreter 1.50x and JIT 0.25x on Are We Fast Yet. Measured on Linux x64 CI runners",
     );
-    expect(markdown).toContain(
-      "- JSC (no JIT), interpreter-class context: **0.70x**",
-    );
-    expect(markdown).toContain("- Node.js with JIT (for scale): **0.08x**");
-    expect(markdown).toContain("- JSC with JIT (for scale): **0.05x**");
-    expect(markdown).toContain(
-      "Node.js and JSC, each with its JIT, are shown for scale",
-    );
-    expect(markdown).toContain(
-      "Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count",
-    );
+    expect(markdown).not.toMatch(/\btarget\b/i);
     expect(markdown).toContain("- Workloads: 14 (0 failed)");
     expect(markdown).toContain(
       "- Runner: AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",

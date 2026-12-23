@@ -1490,3 +1490,46 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect(ring(false)).toMatchObject(ring(false));
   });
 });
+
+describe("toMatchObject compares two arrays with toEqual's key step, as Vitest does", () => {
+  class Boom extends Error {}
+  const throwingAt = (list, i) =>
+    Object.defineProperty(list, String(i), {
+      get() {
+        throw new Boom("read");
+      },
+    });
+
+  test("a received element's getter runs after an earlier element already differs", () => {
+    expect(() => expect({ l: throwingAt([0, 0], 1) }).not.toMatchObject({ l: [9, 2] })).toThrow(Boom);
+  });
+
+  test("an expected element's getter runs after an earlier element already differs", () => {
+    expect(() => expect({ l: [9, 2] }).not.toMatchObject({ l: throwingAt([0, 0], 1) })).toThrow(Boom);
+  });
+
+  test("the received elements are still read before the expected ones", () => {
+    class Received extends Error {}
+    const received = Object.defineProperty([0], "0", {
+      get() {
+        throw new Received("read");
+      },
+    });
+    expect(() => expect({ l: received }).toMatchObject({ l: throwingAt([0], 0) })).toThrow(Received);
+  });
+
+  test("an undefined element is not matched by a matcher where a cycle of the shape closes", () => {
+    const shape = {};
+    shape.self = shape;
+    shape.l = [expect.not.stringContaining("z")];
+    const inner2 = { l: [undefined] };
+    inner2.self = inner2;
+    const inner = { self: inner2, l: ["a"] };
+    expect({ self: inner, l: ["a"] }).not.toMatchObject(shape);
+  });
+
+  test("a shape key holding a matcher is still asked about a received key holding undefined", () => {
+    expect({ a: undefined }).toMatchObject({ a: expect.toBeOneOf([undefined, 1]) });
+    expect([{ a: undefined }]).toMatchObject([{ a: expect.toBeOneOf([undefined, 1]) }]);
+  });
+});

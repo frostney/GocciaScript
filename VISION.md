@@ -8,10 +8,10 @@
 - **Defaults** — Sensible and modern out of the box, and easy to customize through a few engine knobs; there are no presets
 - **Runtime extensions for use cases** — The runtime provides what different hosts need and makes it simple to install: Web APIs for React server rendering, a virtual filesystem, and Node.js compatibility to a degree
 - **Conformance** — All of test262 in every mode it requires, strict and non-strict, Annex B and staging included; TC39 proposals are tracked from stage 1
-- **Performance** — An interpreter faster than QuickJS first, then `.gcbundle` bytecode artifacts, an opt-in baseline JIT and a compiled executable
+- **Performance** — Excellent performance matters in an engine people embed; `.gcbundle` bytecode artifacts, a baseline JIT on every target and a compiled executable are planned
 - **Reference host** — `GocciaRunner`'s sandbox mode, a runtime for code that AI agents generate, is an example of what an embedder can build on the capability model
 - **Toolchain** — A Vitest-compatible test runner, and `goccia:ast` as a platform for formatters and codemods
-- **1.0** — A stable C ABI and public API, all of test262, an interpreter faster than QuickJS, and `.gcbundle`
+- **1.0** — A stable C ABI and public API, all of test262, and `.gcbundle`
 - **Not a goal** — Node.js or browser host environments as the default surface, or unbounded server workloads
 
 ## Primary: an Engine for Embedding
@@ -56,18 +56,15 @@ GocciaScript also tracks TC39 proposals, including stage 1 and stage 2 proposals
 
 ## Performance
 
-Speed is part of what an embeddable engine offers, and the targets come in order ([ADR 0176](docs/adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md)):
+An application that embeds GocciaScript runs its scripts at the engine's speed, so excellent performance is a goal. The [Performance Barometer](https://www.gocciascript.dev/performance) shows what the current builds measure beside other engines, and [Benchmarks](docs/benchmarks.md) explains how. This work is planned:
 
-1. **An interpreter faster than QuickJS** on the AWFY and JetStream geomeans, on every shipped platform
-2. **`.gcbundle` bytecode artifacts**, so a host can ship compiled code instead of source
-3. **An opt-in baseline JIT** (1.1.0), with the interpreter as the tier of record
-4. **A compiled executable** (1.2.0)
-
-The [Performance Barometer](docs/benchmarks.md) measures progress against QuickJS.
+- **`.gcbundle` bytecode artifacts**, so a host can ship compiled code instead of source; they are part of 1.0
+- **A baseline JIT on every target** (1.1.0), with the interpreter as the tier of record; today only Linux x86-64 has one
+- **A compiled executable** (1.2.0)
 
 ## What 1.0 Means
 
-1.0 is a stable C ABI and public API, all of test262, an interpreter faster than QuickJS, and `.gcbundle`. The JIT and the compiled executable come after it, in 1.1.0 and 1.2.0.
+1.0 is a stable C ABI and public API, all of test262, and `.gcbundle`. The JIT on every target and the compiled executable come after it, in 1.1.0 and 1.2.0.
 
 ## Reference Host: a Sandbox for AI Agents
 
