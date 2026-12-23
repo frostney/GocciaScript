@@ -7,8 +7,8 @@ description: >-
   cancelled job starts neither the pause nor the second try; a cancel during
   the pause waits out its 10 seconds.
   A first try that failed is followed by a warning that names the artifact when
-  the second try uploaded it; when both fail, the step fails with an error that
-  names it.
+  the second try uploaded it; when both fail, or the one try of a job cancelled
+  before the step fails, the step fails with an error that names it.
 
 inputs:
   name:
@@ -31,7 +31,7 @@ inputs:
     required: false
     default: '6'
   overwrite:
-    description: Delete an existing artifact with the same name before the first attempt.
+    description: Delete an existing artifact with the same name before the first try (the second try always does).
     required: false
     default: 'false'
   include-hidden-files:
@@ -61,15 +61,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Validate action version
-      if: ${{ !cancelled() && inputs.action-version != 'v7' && inputs.action-version != 'v4' }}
-      shell: bash
-      env:
-        ACTION_VERSION: ${{ inputs.action-version }}
-      run: |
-        echo "::error::Unsupported action-version '$ACTION_VERSION' (expected 'v7' or 'v4')"
-        exit 1
-
     # Runs only when the job was already cancelled (or timed out) as the calling
     # step started, which only a step under always() or cancelled() does.
     - name: Note a job cancelled before the upload
@@ -77,6 +68,15 @@ runs:
       if: cancelled()
       shell: bash
       run: 'true'
+
+    - name: Validate action version
+      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && inputs.action-version != 'v7' && inputs.action-version != 'v4' }}
+      shell: bash
+      env:
+        ACTION_VERSION: ${{ inputs.action-version }}
+      run: |
+        echo "::error::Unsupported action-version '$ACTION_VERSION' (expected 'v7' or 'v4')"
+        exit 1
 
     - name: Upload artifact (v7)
       id: first-v7
@@ -147,17 +147,22 @@ runs:
 
     # The second try's result, as an annotation that names the artifact, so a
     # recovered upload can be counted later and a job that failed after both
-    # tries says so.
+    # tries says so. In a job cancelled before the step, a failed first try
+    # fails the step, as a direct upload did.
     - name: Report a retried upload
-      if: ${{ !cancelled() && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}
+      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}
       shell: bash
       env:
         ARTIFACT_NAME: ${{ inputs.name }}
         RECOVERED: ${{ steps.retry-v7.outcome == 'success' || steps.retry-v4.outcome == 'success' }}
+        ONE_TRY: ${{ steps.cancelled-at-start.outcome == 'success' }}
       run: |
         if [ "$RECOVERED" = true ]; then
           echo "::warning title=Artifact upload retried::The first try to upload artifact $ARTIFACT_NAME failed; the second try uploaded it."
+        elif [ "$ONE_TRY" = true ]; then
+          echo "::error title=Artifact upload failed::The try to upload artifact $ARTIFACT_NAME failed; the job was cancelled, so there was no second try."
+          exit 1
         else
-          echo "::error title=Artifact upload failed::Artifact $ARTIFACT_NAME was not uploaded: both tries failed, see the errors above."
+          echo "::error title=Artifact upload failed::Both tries to upload artifact $ARTIFACT_NAME failed; see the errors above."
           exit 1
         fi
