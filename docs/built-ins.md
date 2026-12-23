@@ -821,6 +821,8 @@ const name = "hello world";
 console.log(await $`echo ${name}`.text());
 ```
 
+Where a command takes one character, a character outside the Basic Multilingual Plane is one character, as `☃` is: `sed`'s `s` and `y` delimiters and the characters `y` maps (`sed s😀a😀b😀` and `sed y/a😀/bc/` work), `sort -t` and `-t😀`, `cut -d`, `printf %c`, the `?` and bracket expressions (`[😀]`, `[a-😀]`, `[!a]`) of globs, `find -name`, `-iname` and `-path` and `grep --include` and `--exclude-dir`, and the count `wc -m` gives. An unpaired surrogate is one character too and never matches half of a pair. A delimiter of two characters, `😀😀` as `ab`, is refused. `tr`, `cut -c`, `printf`'s field width and precision, and the regular expressions of `grep` and `sed` still count UTF-16 code units, so `cut -c 2` of `a😀b` is half of U+1F600.
+
 `failureKind` says **why** a run ended, so an orchestrating script does not have to match on `error` text to tell a buggy child from one that hit a ceiling:
 
 | `failureKind` | Meaning |

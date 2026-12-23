@@ -14313,6 +14313,79 @@ await section("Runner sandbox mode: $ supports pipes, chaining, globs, redirecti
   }
 });
 
+await section("Runner sandbox mode: $ takes a character outside the BMP as one character where a command takes one (#3246)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each output is reported as its UTF-16 code units, so a split surrogate
+    // pair shows, and an unpaired surrogate is not printed as U+FFFD.
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const E = String.fromCodePoint(0x1F600);",
+          "const S = String.fromCharCode(0x2603);",
+          "const H = String.fromCharCode(0xD83D);",
+          "const L = String.fromCharCode(0xDE00);",
+          "const units = (text) => text.split(\"\").map((c) => c.charCodeAt(0)).join(\",\");",
+          "const commands = [",
+          "  ...[E, S].flatMap((C) => [",
+          "    `echo a | sed s${C}a${C}b${C}`,",
+          "    `printf 'a${C}c\\\\nb${C}a\\\\n' | sort -t ${C} -k2`,",
+          "    `printf 'a${C}c\\\\nb${C}a\\\\n' | sort -t${C} -k2`,",
+          "    `printf 'a${C}b' | cut -d ${C} -f2`,",
+          "    `printf 'a${C}\\\\n' | sed y/a${C}/bc/`,",
+          "    `printf %c ${C}x`,",
+          "  ]),",
+          "  `echo a${E}b | sed s${L}${E}${L}X${L}`,",
+          "  `printf 'b${E}a\\\\na${E}c\\\\n' | sort -t ${H} -k2`,",
+          "  `echo a${E}b | cut -d ${L} -f2`,",
+          "  `echo ${E} | sed y/${H}/x/`,",
+          "  `printf %c ${H}x`,",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, units(String(result.stdout)), units(String(result.stderr))]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Astral shell test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const units = (text: string): string => text.split("").map((c) => c.charCodeAt(0)).join(",");
+    const E = String.fromCodePoint(0x1f600);
+    const S = String.fromCharCode(0x2603);
+    const H = String.fromCharCode(0xd83d);
+    const ok = (text: string): [number, string, string] => [0, units(text), ""];
+    const expected = [
+      ...[E, S].flatMap((C) => [
+        ok("b\n"),
+        ok(`b${C}a\na${C}c\n`),
+        ok(`b${C}a\na${C}c\n`),
+        ok("b\n"),
+        ok("bc\n"),
+        ok(C),
+      ]),
+      ok("aXb\n"),
+      ok(`a${E}c\nb${E}a\n`),
+      ok(`a${E}b\n`),
+      ok(`${E}\n`),
+      ok(H),
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected each command to take U+1F600 as one character, as it takes U+2603:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs writes the bytes a view holds after its buffer was resized...", async () => {
   // A length-tracking Uint8Array over a grown buffer writes the bytes the
   // buffer holds now, zeros past its old end, not bytes past the end of the

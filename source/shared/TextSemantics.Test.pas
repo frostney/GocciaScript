@@ -22,6 +22,7 @@ type
     procedure TestUTF16CodePointIndexing;
     procedure TestUTF16CodeUnitIndexing;
     procedure TestDescribeCharacterAt;
+    procedure TestCharacterMatchesAt;
     procedure TestUTF16StringRepetition;
     procedure TestUTF16StringIdentity;
     procedure TestReplacementPatternExpansion;
@@ -56,6 +57,8 @@ begin
     TestUTF16CodeUnitIndexing);
   Test('DescribeCharacterAt names a whole code point or an unpaired surrogate',
     TestDescribeCharacterAt);
+  Test('CharacterMatchesAt and SameCharacterAt compare whole characters',
+    TestCharacterMatchesAt);
   Test('UTF-16 string repetition preserves exact code units',
     TestUTF16StringRepetition);
   Test('UTF-16 string identity compares canonical code units',
@@ -280,6 +283,41 @@ begin
   Expect<string>(DescribeCharacterAt(Text, 8)).ToBe('U+DE00');
   Expect<string>(DescribeCharacterAt(Text, 0)).ToBe('');
   Expect<string>(DescribeCharacterAt(Text, 9)).ToBe('');
+end;
+
+procedure TTextSemanticsTests.TestCharacterMatchesAt;
+const
+  EMOJI = #$D83D#$DE00;
+  HIGH = #$D83D;
+  LOW = #$DE00;
+var
+  Text: string;
+  CharLength: Integer;
+begin
+  Text := 'a' + #$2603 + EMOJI + HIGH + 'b' + LOW;
+  Expect<Boolean>(CharacterMatchesAt(Text, 1, 'a')).ToBe(True);
+  Expect<Boolean>(CharacterMatchesAt(Text, 2, #$2603)).ToBe(True);
+  Expect<Boolean>(CharacterMatchesAt(Text, 3, EMOJI)).ToBe(True);
+  Expect<Boolean>(CharacterMatchesAt(Text, 3, HIGH)).ToBe(False);
+  Expect<Boolean>(CharacterMatchesAt(Text, 4, LOW)).ToBe(False);
+  Expect<Boolean>(CharacterMatchesAt(Text, 5, HIGH)).ToBe(True);
+  Expect<Boolean>(CharacterMatchesAt(Text, 7, LOW)).ToBe(True);
+  Expect<Boolean>(CharacterMatchesAt(Text, 7, EMOJI)).ToBe(False);
+  Expect<Boolean>(CharacterMatchesAt(Text, 1, 'ab')).ToBe(False);
+  Expect<Boolean>(CharacterMatchesAt(Text, 1, '')).ToBe(False);
+  Expect<Boolean>(CharacterMatchesAt(Text, 0, 'a')).ToBe(False);
+  Expect<Boolean>(CharacterMatchesAt(Text, 8, 'a')).ToBe(False);
+  Expect<Boolean>(SameCharacterAt(Text, 3, EMOJI, 1, CharLength)).ToBe(True);
+  Expect<Integer>(CharLength).ToBe(2);
+  Expect<Boolean>(SameCharacterAt(Text, 2, #$2603, 1, CharLength)).ToBe(True);
+  Expect<Integer>(CharLength).ToBe(1);
+  Expect<Boolean>(SameCharacterAt(Text, 5, HIGH, 1, CharLength)).ToBe(True);
+  Expect<Integer>(CharLength).ToBe(1);
+  Expect<Boolean>(SameCharacterAt(Text, 3, HIGH, 1, CharLength)).ToBe(False);
+  Expect<Integer>(CharLength).ToBe(0);
+  Expect<Boolean>(SameCharacterAt(Text, 5, EMOJI, 1, CharLength)).ToBe(False);
+  Expect<Boolean>(SameCharacterAt(Text, 1, 'b', 1, CharLength)).ToBe(False);
+  Expect<Boolean>(SameCharacterAt(Text, 8, 'a', 1, CharLength)).ToBe(False);
 end;
 
 procedure TTextSemanticsTests.TestUTF16CodeUnitIndexing;
