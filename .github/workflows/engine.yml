@@ -119,7 +119,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: engine-test-results
           if-no-files-found: ignore
@@ -196,7 +196,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: ${{ matrix.results }}
           if-no-files-found: ignore
@@ -774,7 +774,7 @@ jobs:
 
       - name: Upload grammar fuzz findings
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: engine-grammar-findings
           if-no-files-found: ignore
@@ -891,7 +891,7 @@ jobs:
         run: ./build.pas --prod listingscan
 
       - name: Upload the build
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: engine-${{ matrix.target }}
           if-no-files-found: error
@@ -1008,7 +1008,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: engine-test-results-${{ matrix.target }}
           if-no-files-found: ignore

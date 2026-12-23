@@ -66,7 +66,7 @@ jobs:
         run: bash ./.github/scripts/stage-build-artifacts.sh build pr-artifacts --include-tests
 
       - name: Upload build
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: build-pr
           retention-days: 1
@@ -88,13 +88,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The PR's toolchain.lock over the base's, so build and build-main build
-      # with one compiler and the benchmark comparison measures the diff, not
-      # a compiler change.
-      - name: Use the PR's toolchain.lock
+      # The PR's toolchain.lock and shared upload action over the base's, so
+      # build and build-main build with one compiler, the benchmark comparison
+      # measures the diff rather than a compiler change, and a base that
+      # predates or differs in .github/actions/upload-artifact still runs this
+      # commit's retry action.
+      - name: Use the PR's toolchain.lock and upload action
         run: |
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -106,7 +109,7 @@ jobs:
           if [ -f source/app/GocciaRunner.dpr ]; then ./build.pas --prod benchmarkrunner runner; else ./build.pas --prod benchmarkrunner loader && mv build/GocciaScriptLoader build/GocciaRunner; fi
 
       - name: Upload main build artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: build-main
           retention-days: 1
@@ -136,16 +139,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The PR's toolchain.lock and linker wrapper on both sides, so both
-      # builds compile with one compiler and are laid out by one rule, and a
-      # base that predates the wrapper still gets its layouts.
-      - name: Use the PR's toolchain.lock and layout linker
+      # The PR's toolchain.lock, linker wrapper, and shared upload action on
+      # both sides, so both builds compile with one compiler, are laid out by
+      # one rule, and run this commit's upload retry action even when the base
+      # predates it.
+      - name: Use the PR's toolchain.lock, layout linker, and upload action
         run: |
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           mkdir -p "$RUNNER_TEMP/layout"
           git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
           chmod +x "$RUNNER_TEMP/layout/ld.bfd"
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -166,7 +171,7 @@ jobs:
           done
 
       - name: Upload the layouts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark-layouts-${{ matrix.side }}
           retention-days: 1
@@ -199,7 +204,7 @@ jobs:
         run: ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
 
       - name: Upload the fault-injection applications
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: fault-injection-pr
           retention-days: 1
@@ -355,6 +360,9 @@ jobs:
 
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
+
+      - name: Check shared artifact upload action
+        run: node --test .github/scripts/test-upload-artifact-action.js
 
   # The website's own checks. Vercel only builds the site, so without this job a
   # lint or test failure under website/ reached main unnoticed.
@@ -545,7 +553,7 @@ jobs:
 
       - name: Upload heap snapshot round-trip counts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: heap-snapshot-roundtrip
           if-no-files-found: ignore
@@ -604,7 +612,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test-results
           retention-days: 1
@@ -743,7 +751,7 @@ jobs:
       # measurement too, so its report says which run failed.
       - name: Upload results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark
           retention-days: 1
@@ -751,7 +759,7 @@ jobs:
 
       - name: Upload main results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark-main
           retention-days: 1
@@ -805,14 +813,14 @@ jobs:
           done < <(find benchmarks -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' \) ! -path '*/helpers/*' | sort)
 
       - name: Upload deterministic profiles
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: profile-current
           retention-days: 1
           path: profile-current/
 
       - name: Upload main deterministic profiles
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: profile-main
           retention-days: 1
@@ -905,7 +913,7 @@ jobs:
 
       - name: Upload AWFY report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: awfy-report
           retention-days: 7
@@ -1000,7 +1008,7 @@ jobs:
 
       - name: Upload JetStream report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: jetstream-report
           retention-days: 7
@@ -1092,7 +1100,7 @@ jobs:
 
       - name: Upload Web Tooling workload report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: web-tooling-report-${{ matrix.workload }}
           retention-days: 7
@@ -1132,7 +1140,7 @@ jobs:
             web-tooling-reports/*.json
 
       - name: Upload Web Tooling report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: web-tooling-report
           retention-days: 7
@@ -1227,7 +1235,7 @@ jobs:
 
       - name: Upload es-toolkit validation report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: es-toolkit-validation
           retention-days: 7
@@ -1260,7 +1268,7 @@ jobs:
         run: bun run scripts/measure-boot-timing.ts build/GocciaRunner boot-timing.json
 
       - name: Upload boot timing
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: boot-timing
           retention-days: 1
@@ -1407,7 +1415,7 @@ jobs:
 
       - name: Upload test262 shard
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-shard-${{ strategy.job-index }}
           retention-days: 7
@@ -1448,7 +1456,7 @@ jobs:
 
       - name: Upload test262 results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-results
           retention-days: 7
