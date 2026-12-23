@@ -39,6 +39,21 @@ describe.runIf(isTemporal)("Temporal.ZonedDateTime constructor", () => {
     expect(() => new Temporal.ZonedDateTime(0n, "Not/AZone")).toThrow(RangeError);
   });
 
+  test("a zone keeps the identifier's own spelling however it is written", () => {
+    for (const id of ["Europe/London", "Asia/Calcutta", "Etc/GMT+5", "UTC", "Zulu"]) {
+      for (const spelled of [id, id.toLowerCase(), id.toUpperCase(), id]) {
+        expect(new Temporal.ZonedDateTime(0n, spelled).timeZoneId).toBe(id);
+      }
+    }
+  });
+
+  test("a string that is no time zone identifier throws", () => {
+    for (const name of ["", "Europe/Nowhere", "__proto__", "constructor", "\u212Akst", "UTC ",
+      "2020-01-01T00:00[Europe/London]"]) {
+      expect(() => new Temporal.ZonedDateTime(0n, name)).toThrow(RangeError);
+    }
+  });
+
   test("constructor stores non-ISO calendarId", () => {
     const zdt = new Temporal.ZonedDateTime(0n, "Europe/Madrid", "gregory");
     expect(zdt.calendarId).toBe("gregory");
