@@ -25,6 +25,15 @@ type
     procedure TestGreedyLoopKeepsOneBacktrackEntry;
     procedure TestGreedyLoopScanCountsTowardStepLimit;
     procedure TestIgnoreCaseStringSetFoldsInput;
+    procedure TestCodePointDotTakesPairWhole;
+    procedure TestCodePointQuantifierTakesPairWhole;
+    procedure TestCodePointClassTakesPairWhole;
+    procedure TestCodePointPairInPatternIsOneCharacter;
+    procedure TestCodePointLoneSurrogateIsOneCharacter;
+    procedure TestCodePointKeepsSyntaxWithoutU;
+    procedure TestCodePointKeepsCaseFoldingWithoutU;
+    procedure TestCodePointBackReferenceTakesPairWhole;
+    procedure TestCodePointKeepsCodeUnitPositions;
   public
     procedure SetupTests; override;
   end;
@@ -52,6 +61,24 @@ begin
     TestGreedyLoopScanCountsTowardStepLimit);
   Test('a v-flag string set under i matches the input in either case',
     TestIgnoreCaseStringSetFoldsInput);
+  Test('matching code points, . takes a surrogate pair whole',
+    TestCodePointDotTakesPairWhole);
+  Test('matching code points, a quantifier takes a pair in the pattern whole',
+    TestCodePointQuantifierTakesPairWhole);
+  Test('matching code points, a class and its range take a pair whole',
+    TestCodePointClassTakesPairWhole);
+  Test('matching code points, a pair written as text or as two \u escapes ' +
+    'is one character', TestCodePointPairInPatternIsOneCharacter);
+  Test('matching code points, an unpaired surrogate never matches half a pair',
+    TestCodePointLoneSurrogateIsOneCharacter);
+  Test('matching code points, a pattern keeps the syntax it has without u',
+    TestCodePointKeepsSyntaxWithoutU);
+  Test('matching code points, i and \b keep the folding they have without u',
+    TestCodePointKeepsCaseFoldingWithoutU);
+  Test('matching code points, a back reference compares whole characters',
+    TestCodePointBackReferenceTakesPairWhole);
+  Test('matching code points, a match is reported in UTF-16 code units',
+    TestCodePointKeepsCodeUnitPositions);
 end;
 
 procedure TRegExpVMTests.TestShortSubjectGetsFloor;
@@ -247,6 +274,179 @@ begin
   Expect<Boolean>(StringSetMatches('iv', 'b5')).ToBe(False);
   Expect<Boolean>(StringSetMatches('v', 'A5')).ToBe(True);
   Expect<Boolean>(StringSetMatches('v', 'a5')).ToBe(False);
+end;
+
+const
+  // U+1F600 and its halves; U+1F601 shares its high surrogate.
+  EMOJI = #$D83D#$DE00;
+  GRINNING = #$D83D#$DE01;
+  LONE_HIGH = #$D83D;
+  LONE_LOW = #$DE00;
+
+// The first match of APattern in ASubject as "start-end" in code units, or
+// "none", compiled with or without CompileRegExp's AMatchCodePoints.
+function FirstMatch(const APattern, AFlags, ASubject: string;
+  const AMatchCodePoints: Boolean): string;
+var
+  Matcher: TRegExpMatcher;
+begin
+  Matcher := TRegExpMatcher.Create(CompileRegExp(APattern, AFlags, nil, nil,
+    AMatchCodePoints), ASubject);
+  try
+    if Matcher.Exec(0, False) then
+      Result := IntToStr(Matcher.Slot(0)) + '-' + IntToStr(Matcher.Slot(1))
+    else
+      Result := 'none';
+  finally
+    Matcher.Free;
+  end;
+end;
+
+function CodePointMatch(const APattern, AFlags, ASubject: string): string;
+begin
+  Result := FirstMatch(APattern, AFlags, ASubject, True);
+end;
+
+function CompileError(const APattern: string;
+  const AMatchCodePoints: Boolean): string;
+begin
+  Result := '';
+  try
+    CompileRegExp(APattern, '', nil, nil, AMatchCodePoints);
+  except
+    on E: EConvertError do
+      Result := E.Message;
+  end;
+end;
+
+procedure TRegExpVMTests.TestCodePointDotTakesPairWhole;
+begin
+  Expect<string>(CodePointMatch('^.$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(FirstMatch('^.$', '', EMOJI, False)).ToBe('none');
+  Expect<string>(CodePointMatch('.', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^..$', '', EMOJI)).ToBe('none');
+end;
+
+procedure TRegExpVMTests.TestCodePointQuantifierTakesPairWhole;
+begin
+  Expect<string>(CodePointMatch('^' + EMOJI + '{2}$', '', EMOJI + EMOJI))
+    .ToBe('0-4');
+  Expect<string>(FirstMatch('^' + EMOJI + '{2}$', '', EMOJI + EMOJI, False))
+    .ToBe('none');
+  Expect<string>(CodePointMatch(EMOJI + '+', '', 'a' + EMOJI + EMOJI))
+    .ToBe('1-5');
+end;
+
+procedure TRegExpVMTests.TestCodePointClassTakesPairWhole;
+begin
+  Expect<string>(CodePointMatch('[' + EMOJI + ']', '', 'x' + EMOJI + 'y'))
+    .ToBe('1-3');
+  Expect<string>(CodePointMatch('[' + EMOJI + ']', '', GRINNING))
+    .ToBe('none');
+  Expect<string>(CodePointMatch('^[^a]$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^[a-' + EMOJI + ']$', '', GRINNING))
+    .ToBe('none');
+  Expect<string>(CodePointMatch('^[a-' + GRINNING + ']$', '', EMOJI))
+    .ToBe('0-2');
+  Expect<string>(CodePointMatch('^\W$', '', EMOJI)).ToBe('0-2');
+end;
+
+procedure TRegExpVMTests.TestCodePointPairInPatternIsOneCharacter;
+begin
+  Expect<string>(CodePointMatch('^😀$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^[😀]$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^😀{2}$', '', EMOJI + EMOJI))
+    .ToBe('0-4');
+  Expect<string>(CodePointMatch('^\uD83D\uDE00$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^[\uD83D\uDE00]$', '', EMOJI))
+    .ToBe('0-2');
+  Expect<string>(CodePointMatch('^\uD83D\uDE00{2}$', '', EMOJI + EMOJI))
+    .ToBe('0-4');
+  // An identity escape of a pair names the whole character too.
+  Expect<string>(CodePointMatch('^\' + EMOJI + '$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^[\' + EMOJI + ']$', '', EMOJI))
+    .ToBe('0-2');
+  Expect<string>(CodePointMatch('^\' + EMOJI + '{2}$', '', EMOJI + EMOJI))
+    .ToBe('0-4');
+  Expect<string>(CodePointMatch('^[\' + EMOJI + '-\' + GRINNING + ']$', '',
+    GRINNING)).ToBe('0-2');
+  Expect<string>(CodePointMatch('\' + LONE_HIGH, '', EMOJI)).ToBe('none');
+  Expect<string>(FirstMatch('\' + EMOJI, '', EMOJI, False)).ToBe('0-2');
+end;
+
+procedure TRegExpVMTests.TestCodePointLoneSurrogateIsOneCharacter;
+begin
+  Expect<string>(CodePointMatch('\uD83D', '', EMOJI)).ToBe('none');
+  Expect<string>(CodePointMatch('\uDE00', '', EMOJI)).ToBe('none');
+  Expect<string>(CodePointMatch(LONE_HIGH, '', EMOJI)).ToBe('none');
+  Expect<string>(CodePointMatch('[' + LONE_LOW + ']', '', EMOJI))
+    .ToBe('none');
+  Expect<string>(CodePointMatch(LONE_HIGH, '', 'a' + LONE_HIGH + 'b'))
+    .ToBe('1-2');
+  Expect<string>(CodePointMatch('^.$', '', LONE_LOW)).ToBe('0-1');
+  Expect<string>(CodePointMatch(LONE_LOW, '', EMOJI + LONE_LOW))
+    .ToBe('2-3');
+end;
+
+procedure TRegExpVMTests.TestCodePointKeepsSyntaxWithoutU;
+begin
+  Expect<string>(CompileError('[a\-z]', True)).ToBe('');
+  // The u flag refuses \- outside a class; this mode keeps it.
+  Expect<string>(CompileError('a\-z', True)).ToBe('');
+  Expect<string>(CodePointMatch('a\-z', '', 'xa-z')).ToBe('1-4');
+  Expect<string>(CompileError('a{', True)).ToBe('');
+  Expect<string>(CompileError('\u{1F600}', True)).ToBe('');
+  Expect<string>(CompileError('(', True)).ToBe(CompileError('(', False));
+  Expect<string>(CodePointMatch('^\u{2}$', '', 'uu')).ToBe('0-2');
+  Expect<string>(CodePointMatch('[a\-z]', '', '-')).ToBe('0-1');
+end;
+
+procedure TRegExpVMTests.TestCodePointKeepsCaseFoldingWithoutU;
+begin
+  // U+017F LATIN SMALL LETTER LONG S and U+212A KELVIN SIGN fold to s and k
+  // only under the u flag's simple case folding.
+  Expect<string>(CodePointMatch('s', 'i', #$017F)).ToBe('none');
+  Expect<string>(CodePointMatch('k', 'i', #$212A)).ToBe('none');
+  Expect<string>(FirstMatch('k', 'iu', #$212A, False)).ToBe('0-1');
+  Expect<string>(CodePointMatch('a\b', 'i', 'a' + #$017F)).ToBe('0-1');
+  Expect<string>(FirstMatch('a\b', 'iu', 'a' + #$017F, False)).ToBe('none');
+  Expect<string>(CodePointMatch('a\B', 'i', 'a' + #$017F)).ToBe('none');
+  Expect<string>(FirstMatch('a\B', 'iu', 'a' + #$017F, False)).ToBe('0-1');
+  Expect<string>(CodePointMatch('E', 'i', 'xe')).ToBe('1-2');
+  // U+10428 and U+10400 fold together as whole code points, as GNU grep -i
+  // folds them; a RegExp without u never folds their halves.
+  Expect<string>(CodePointMatch(#$D801#$DC00, 'i', 'x' + #$D801#$DC28))
+    .ToBe('1-3');
+  Expect<string>(CodePointMatch('\uD801\uDC28', 'i', #$D801#$DC00))
+    .ToBe('0-2');
+  Expect<string>(FirstMatch(#$D801#$DC00, 'i', #$D801#$DC28, False))
+    .ToBe('none');
+end;
+
+procedure TRegExpVMTests.TestCodePointBackReferenceTakesPairWhole;
+begin
+  Expect<string>(CodePointMatch('(.)\1', '', 'a' + EMOJI + EMOJI))
+    .ToBe('1-5');
+  Expect<string>(CodePointMatch('^(.)\1$', '', EMOJI + GRINNING))
+    .ToBe('none');
+  // The group takes the unpaired U+DE00 at the end; the back reference
+  // before it would start inside the pair.
+  Expect<string>(CodePointMatch('(?<=\1(\uDE00))$', '', EMOJI + LONE_LOW))
+    .ToBe('none');
+  Expect<string>(CodePointMatch('(?<=\1(\uDE00))$', '',
+    LONE_LOW + LONE_LOW)).ToBe('2-2');
+  // An unpaired U+D83D in the group is not the first half of a pair.
+  Expect<string>(CodePointMatch('(\uD83D)a\1', '', LONE_HIGH + 'a' + EMOJI))
+    .ToBe('none');
+  // With i, U+10428 and U+10400 fold together as whole code points.
+  Expect<string>(CodePointMatch('^(.)\1$', 'i', #$D801#$DC28#$D801#$DC00))
+    .ToBe('0-4');
+end;
+
+procedure TRegExpVMTests.TestCodePointKeepsCodeUnitPositions;
+begin
+  Expect<string>(CodePointMatch('b', '', EMOJI + 'ab')).ToBe('3-4');
+  Expect<string>(CodePointMatch('x*', '', EMOJI)).ToBe('0-0');
 end;
 
 begin

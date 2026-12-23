@@ -665,6 +665,7 @@ var
   BackrefGroup: Integer;
   BackrefICase: Boolean;
   BackrefUnicode: Boolean;
+  BackrefCodePoints: Boolean;
   LookEnd: Integer;
   LookStack: TBacktrackStack;
   LookSlots: array of Integer;
@@ -1257,6 +1258,10 @@ begin
           Negated := (Bx and BACKREF_STRICT_FLAG) <> 0;
           BackrefICase := (Bx and BACKREF_ICASE_FLAG) <> 0;
           BackrefUnicode := (Bx and BACKREF_UNICODE_FLAG) <> 0;
+          // A program that reads code points compares them here too; only the
+          // u flag also folds case as Unicode does (CompileRegExp's
+          // AMatchCodePoints keeps the folding of a pattern without it).
+          BackrefCodePoints := BackrefUnicode or AProgram.FullUnicode;
           BackrefGroup := Bx and BACKREF_INDEX_MASK;
           RefStart := -1;
           RefEnd := -1;
@@ -1279,7 +1284,14 @@ begin
           if ABackward then
           begin
             ComparePos := InputPos - (RefEnd - RefStart);
-            if ComparePos < 0 then
+            // Without the u flag's own back references, a program that reads
+            // code points never starts a comparison inside a surrogate pair:
+            // an unpaired surrogate the group took is not half of the pair.
+            if (ComparePos < 0) or ((not BackrefUnicode) and
+               AProgram.FullUnicode and (ComparePos > 0) and
+               (ComparePos < AInput.Length) and
+               IsLowSurrogate(AInput.Units[ComparePos]) and
+               IsHighSurrogate(AInput.Units[ComparePos - 1])) then
             begin
               if not BacktrackOrFail then Exit;
               Continue;
@@ -1299,13 +1311,13 @@ begin
               BackrefPollLeft := BACKREF_POLL_INTERVAL;
               PollMatcher;
             end;
-            if not ReadInputCodePoint(AInput, RefPos, BackrefUnicode,
+            if not ReadInputCodePoint(AInput, RefPos, BackrefCodePoints,
                RefCP, RefByteLen) then
             begin
               LookMatched := False;
               Break;
             end;
-            if not ReadInputCodePoint(AInput, ComparePos, BackrefUnicode,
+            if not ReadInputCodePoint(AInput, ComparePos, BackrefCodePoints,
                InputCP, InputByteLen) then
             begin
               LookMatched := False;

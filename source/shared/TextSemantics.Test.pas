@@ -23,6 +23,7 @@ type
     procedure TestUTF16CodeUnitIndexing;
     procedure TestDescribeCharacterAt;
     procedure TestCharacterMatchesAt;
+    procedure TestHasSurrogateCodeUnit;
     procedure TestUTF16StringRepetition;
     procedure TestUTF16StringIdentity;
     procedure TestReplacementPatternExpansion;
@@ -59,6 +60,8 @@ begin
     TestDescribeCharacterAt);
   Test('CharacterMatchesAt and SameCharacterAt compare whole characters',
     TestCharacterMatchesAt);
+  Test('HasSurrogateCodeUnit finds a pair or an unpaired surrogate',
+    TestHasSurrogateCodeUnit);
   Test('UTF-16 string repetition preserves exact code units',
     TestUTF16StringRepetition);
   Test('UTF-16 string identity compares canonical code units',
@@ -283,6 +286,16 @@ begin
   Expect<string>(DescribeCharacterAt(Text, 8)).ToBe('U+DE00');
   Expect<string>(DescribeCharacterAt(Text, 0)).ToBe('');
   Expect<string>(DescribeCharacterAt(Text, 9)).ToBe('');
+end;
+
+procedure TTextSemanticsTests.TestHasSurrogateCodeUnit;
+begin
+  Expect<Boolean>(HasSurrogateCodeUnit('')).ToBe(False);
+  Expect<Boolean>(HasSurrogateCodeUnit('abc' + #$2603 + #$D7FF + #$E000))
+    .ToBe(False);
+  Expect<Boolean>(HasSurrogateCodeUnit('a' + #$D83D#$DE00)).ToBe(True);
+  Expect<Boolean>(HasSurrogateCodeUnit('a' + #$D83D)).ToBe(True);
+  Expect<Boolean>(HasSurrogateCodeUnit(#$DE00 + 'a')).ToBe(True);
 end;
 
 procedure TTextSemanticsTests.TestCharacterMatchesAt;
