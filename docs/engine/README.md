@@ -60,7 +60,8 @@ skipped when python3 or binutils is missing. It also fails on a call whose targe
 assembler output (`-Aas`, the AFL fuzz build) writes a call of a procedural threadvar as a direct call of the variable
 (`call U_$...` for `call *%fs:...@tpoff`), which jumps into the thread's data, and ld refuses it from another unit as
 a TLS mismatch. The engine calls each of its hook threadvars through a local copy (`CallLazyCompileHook` and the
-others), which FPC calls through a register; a new hook called directly fails the AFL build's check. The full build
+others), which FPC calls through a register; a new hook called directly fails the check in every build, though only the
+AFL build miscompiles it. The full build
 (`./build.pas` without targets) includes `goccia` and every application, each built the same way.
 
 The engine builds for every target GocciaScript ships: Linux and macOS on x86-64 and aarch64, Windows on x86-64 and
