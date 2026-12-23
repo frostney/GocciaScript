@@ -1,8 +1,9 @@
 /*---
 description: >
   In a detected Script, await in a class field initializer is a name, never the
-  await operator, in a class static block and an arrow's parameters there too
-  (ES2026 §15.7.10: the initializer runs as a method of its own).
+  await operator, in a class static block and an arrow's parameters there too.
+  The initializer runs as a method of its own, not as async code, and engines
+  read it so.
 features: [class-fields-public, class-static-block]
 ---*/
 

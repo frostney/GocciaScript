@@ -570,7 +570,7 @@ type
     function ScriptRefusesTopLevelAwait: Boolean;
     procedure CheckAwaitStatement(const AConstruct: string);
     procedure RefuseAwaitUsingInSyncFunction;
-    procedure RaiseAwaitInClassStaticBlock(const ALine, AColumn: Integer);
+    procedure RefuseAwaitInClassStaticBlock;
     procedure RaiseScriptTopLevelAwait(const AConstruct: string;
       const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
@@ -3383,10 +3383,13 @@ end;
 // ES2026 §15.8 AwaitExpression: `await` is the operator where the grammar's
 // [Await] parameter is set: in an async function (§15.8), in a class static
 // block (§15.7 ClassStaticBlockStatementList) and at the top level of a
-// Module (§16.2). While the source type is still being detected, the top
-// level counts as a Module's until the file is retried as a Script. In a
-// class field's initializer it is a name (ParseClassFieldInitializer), except
-// in an async function there, which FInAsyncFunction counts.
+// Module (§16.2). FStaticBlockFunctionDepth covers the parameters of a plain
+// arrow directly in the block too (§15.3 ArrowParameters[?Yield, ?Await]).
+// While the source type is still being detected, the top level counts as a
+// Module's until the file is retried as a Script. The grammar passes [Await]
+// on to a class field's Initializer as well, but await is a name there, as
+// engines read it (ParseClassFieldInitializer), except in an async function
+// in it, which FInAsyncFunction counts.
 function TGocciaParser.IsAwaitOperatorContext: Boolean;
 begin
   Result := (FInAsyncFunction > 0) or
@@ -4288,8 +4291,7 @@ begin
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      IsAwaitOperandStart then
   begin
-    if FStaticBlockFunctionDepth = FFunctionDepth then
-      RaiseAwaitInClassStaticBlock(Peek.StartLine, Peek.Column);
+    RefuseAwaitInClassStaticBlock;
     if FFunctionDepth = 0 then
     begin
       FHasTopLevelAwait := True;
@@ -12984,7 +12986,7 @@ end;
   LexicalDeclaration only with [+Await] (ES2027 §14.3.1); a ScriptBody is
   [~Await]. Outside functions in explicit Script code, a top-level block's
   included, all three are SyntaxErrors; directly in a class static block
-  RaiseAwaitInClassStaticBlock refuses them first. Detection settles them
+  RefuseAwaitInClassStaticBlock refuses them first. Detection settles them
   itself (SettleDetectedModuleGoal). }
 function TGocciaParser.ScriptRefusesTopLevelAwait: Boolean;
 begin
@@ -13002,8 +13004,7 @@ end;
   disposal when the body completes, so the module evaluates asynchronously. }
 procedure TGocciaParser.CheckAwaitStatement(const AConstruct: string);
 begin
-  if FStaticBlockFunctionDepth = FFunctionDepth then
-    RaiseAwaitInClassStaticBlock(Peek.StartLine, Peek.Column);
+  RefuseAwaitInClassStaticBlock;
   if ScriptRefusesTopLevelAwait then
     RaiseScriptTopLevelAwait(AConstruct, Peek.StartLine, Peek.Column);
   // the static block check above leaves only depth 0 outside static blocks
@@ -13026,13 +13027,14 @@ begin
 end;
 
 { ES2026 §15.7.1: it is a SyntaxError if a ClassStaticBlockStatementList
-  Contains await: an await expression, a for await or for (await using … of …)
-  head or an await using declaration }
-procedure TGocciaParser.RaiseAwaitInClassStaticBlock(const ALine,
-  AColumn: Integer);
+  Contains await. Called at the `await` of an await expression, a for await or
+  for (await using … of …) head or an await using declaration }
+procedure TGocciaParser.RefuseAwaitInClassStaticBlock;
 begin
-  raise TGocciaSyntaxError.Create('await is not allowed in a class static block',
-    ALine, AColumn, FFileName, FSourceLines);
+  if FStaticBlockFunctionDepth = FFunctionDepth then
+    raise TGocciaSyntaxError.Create(
+      'await is not allowed in a class static block',
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 end;
 
 procedure TGocciaParser.RaiseScriptTopLevelAwait(const AConstruct: string;
