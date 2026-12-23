@@ -3281,7 +3281,7 @@ var
                     begin
                       CountStart := Cursor;
                       while (Cursor <= ScriptLen) and
-                        CharInSet(AScript[Cursor], ['0'..'9']) do
+                        IsAsciiDigitChar(AScript[Cursor]) do
                         Inc(Cursor);
                       if HasCount then
                       begin

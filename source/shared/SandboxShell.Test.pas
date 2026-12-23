@@ -1511,6 +1511,8 @@ begin
     'sed: s occurrence count overflow');
   ExpectUsageError('echo aaaa | sed s/a/b/0002147483648',
     'sed: s occurrence count overflow');
+  ExpectUsageError('echo aaaa | sed s/a/b/99999999999999999999',
+    'sed: s occurrence count overflow');
 end;
 
 procedure TTestSandboxShell.TestSedBlanksBeforeFlags;
@@ -1525,6 +1527,8 @@ begin
   ExpectOutput('echo aaaa | sed ''s/a/b/g ;p''', 'bbbb'#10'bbbb'#10);
   ExpectOutput('echo aaaa | sed ''s/a/b/2 '#10'p''', 'abaa'#10'abaa'#10);
   ExpectOutput('echo aaaa | sed ''s/a/b/g'#13#10'p''', 'bbbb'#10'bbbb'#10);
+  // A carriage return alone ends the flags too; it is no blank.
+  ExpectOutput('echo xyz | sed ''s/a/b/'#13'p''', 'xyz'#10'xyz'#10);
   // After a blank, p and a number are flags of s, not commands: the line
   // with no match is printed once, as GNU sed prints it.
   ExpectOutput('echo xyz | sed ''s/a/b/ p''', 'xyz'#10);
