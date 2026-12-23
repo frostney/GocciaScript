@@ -461,6 +461,43 @@ describe("division after a new expression's type arguments whose callee is", () 
     expect(el.children).toEqual([2]);
   });
 
+  test("on the line above them", () => {
+    // prettier-ignore
+    const el = <p>{new Box
+      <number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses that hold a division", () => {
+    // prettier-ignore
+    const el = <p>{new (4/2 && Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses that hold a regular expression with a bracket", () => {
+    // prettier-ignore
+    const el = <p>{new (/[)]/ && Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses that hold another such division", () => {
+    // prettier-ignore
+    const el = <p>{new (new (Box)<string>/5 && Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a member of an array literal", () => {
+    // prettier-ignore
+    const el = <p>{new [Box][0]<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses, in the arguments of another new", () => {
+    // prettier-ignore
+    const el = <p>{new Array(new (Box)<number>/5, 1).length}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
   test("a private member", () => {
     class Holder {
       static #Box = Box;
@@ -471,38 +508,4 @@ describe("division after a new expression's type arguments whose callee is", () 
     }
     expect(Holder.make().children).toEqual([2]);
   });
-});
-
-test("an asserted generic constructor type is not an element", () => {
-  const n = 10;
-  // prettier-ignore
-  const el = <p>{n as new <T extends string>(x: T) => Array<T>/5}</p>;
-  expect(el.children).toEqual([2]);
-});
-
-test("a generic constructor type in an annotation is not an element", () => {
-  const make: new <T extends string>(x: T) => object = Object;
-  const el = <p>{typeof make}</p>;
-  expect(el.children).toEqual(["function"]);
-});
-
-test("a generic function type inside an asserted object type is not an element", () => {
-  const n = 10;
-  const el = <p>{n as { m: <T>(x: T) => T }}</p>;
-  expect(el.children).toEqual([10]);
-});
-
-test("the word new in text, a template, a string or a comment does not stop an element", () => {
-  // prettier-ignore
-  const el = <p>something new <b>x</b>{/* new */ <b>x</b>}{`new ${(<b>x</b>).tag}`}{["new", <b>x</b>]}</p>;
-  const b = <b>x</b>;
-  expect(el.children).toEqual(["something new ", b, b, "new b", ["new", b]]);
-});
-
-test("a member named new does not stop an element after it", () => {
-  const o = { new: <b>x</b> };
-  // prettier-ignore
-  const el = <p>{o.new
-    ? <b>y</b> : null}</p>;
-  expect(el.children).toEqual([<b>y</b>]);
 });

@@ -1067,8 +1067,9 @@ type
       error }
     procedure SetEarlyErrorsChecked(const AChecked: Boolean);
     { Where the type arguments of a `new` expression end that open at AOffset,
-      the 0-based offset of a '<': the offset after their '>', or -1 when the
-      '<' compares. For a preprocessor that has to know before there is a
+      the 0-based offset of a '<': the offset after their '>', or -1 when
+      they do not read as a list, so the '<' compares, or the lexer refuses
+      what follows. For a preprocessor that has to know before there is a
       parse: it asks a parser of its own, on a lexer over its input, which
       moves to AOffset. }
     function NewTypeArgumentsEnd(const AOffset: Integer): Integer;

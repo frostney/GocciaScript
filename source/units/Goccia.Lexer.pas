@@ -76,6 +76,7 @@ type
     FStartColumn: Integer;
     FFileName: string;
     FSourceLines: TStringList;
+    FOmitErrorSource: Boolean;
     FHashbangSkipped: Boolean;
     FEOFEmitted: Boolean;
     FScanTimeNanoseconds: Int64;
@@ -233,6 +234,11 @@ type
     property SourceCoordinates: TGocciaSourceCoordinates read FSourceCoordinates;
     property Source: string read FSource;
     property SourceLines: TStringList read GetSourceLines;
+    // Off by default. On, SourceLines is nil and an error holds no source, for
+    // a caller that catches the errors of many scans: an error copies every
+    // line.
+    property OmitErrorSource: Boolean read FOmitErrorSource
+      write FOmitErrorSource;
   end;
 
 implementation
@@ -604,6 +610,8 @@ end;
 
 function TGocciaLexer.GetSourceLines: TStringList;
 begin
+  if FOmitErrorSource then
+    Exit(nil);
   if not Assigned(FSourceLines) then
     FSourceLines := CreateECMAScriptSourceLines(FSource, @CheckCompileLimitsNow);
   Result := FSourceLines;
