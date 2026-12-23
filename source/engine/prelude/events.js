@@ -63,7 +63,7 @@
       super(o);
       this.#s = { type, bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
         canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, trusted: false,
-        timeStamp: n.hrNow() };
+        timeStamp: n.performanceNow() };
       // [LegacyUnforgeable]: an own, enumerable, non-configurable accessor on each event, as Web IDL defines an
       // unforgeable attribute (ADR 0275), with one getter for all of them
       defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: true, configurable: false });

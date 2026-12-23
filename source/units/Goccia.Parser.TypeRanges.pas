@@ -82,14 +82,9 @@ const
     gttConst..gttFunction, gttTypeof, gttVoid, gttInstanceof, gttIn,
     gttDelete];
 
-  { The predefined types that are spelled as identifiers. `null`, `void` and
-    `this` are reserved words, read before these. }
-  TYPE_KEYWORD_COUNT = 11;
-  TYPE_KEYWORD_NAMES: array[0..TYPE_KEYWORD_COUNT - 1] of string = (
-    KEYWORD_ANY, KEYWORD_UNKNOWN, NUMBER_TYPE_NAME, BIGINT_TYPE_NAME,
-    BOOLEAN_TYPE_NAME, STRING_TYPE_NAME, SYMBOL_TYPE_NAME, OBJECT_TYPE_NAME,
-    KEYWORD_NEVER, UNDEFINED_TYPE_NAME, KEYWORD_INTRINSIC);
-  TYPE_KEYWORD_KINDS: array[0..TYPE_KEYWORD_COUNT - 1] of TGocciaASTPartKind = (
+  { What each of PREDEFINED_TYPE_NAMES is read as. }
+  TYPE_KEYWORD_KINDS: array[0..PREDEFINED_TYPE_NAME_COUNT - 1] of
+    TGocciaASTPartKind = (
     apkAnyKeyword, apkUnknownKeyword, apkNumberKeyword, apkBigIntKeyword,
     apkBooleanKeyword, apkStringKeyword, apkSymbolKeyword, apkObjectKeyword,
     apkNeverKeyword, apkUndefinedKeyword, apkIntrinsicKeyword);
@@ -943,8 +938,8 @@ begin
   Token := TokenAt(0);
   if (Token.TokenType = gttIdentifier) and not Token.ContainsEscape and
      (TypeAt(1) <> gttDot) then
-    for I := 0 to TYPE_KEYWORD_COUNT - 1 do
-      if Token.Lexeme = TYPE_KEYWORD_NAMES[I] then
+    for I := 0 to PREDEFINED_TYPE_NAME_COUNT - 1 do
+      if Token.Lexeme = PREDEFINED_TYPE_NAMES[I] then
       begin
         Leaf(TYPE_KEYWORD_KINDS[I]);
         Exit;

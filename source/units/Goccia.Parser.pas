@@ -873,6 +873,9 @@ type
       const AEndsAtRejection: Boolean = False;
       const ALastIndex: Integer = -1;
       const ATargetStarts: THashMap<Integer, Boolean> = nil);
+    function SkipToGenericArrowParameters(
+      out AGenericParametersEnd: Integer): Boolean;
+    function IsGenericArrowFunctionAfterAwait: Boolean;
     function TryParseGenericArrowFunction(
       out AExpression: TGocciaExpression;
       const AAsyncToken: TGocciaToken = nil): Boolean;
@@ -2475,10 +2478,10 @@ begin
   // counting it here is what reports that rather than a missing operand.
   // `let` is the asymmetric one: Primary refuses it as a name outright in
   // strict code, so it counts as a start only where Primary takes it.
-  // The one start left out is `<`, a generic arrow function's type parameters
-  // (#3176): after `await` it is also the relational operator where `await` is
-  // an identifier, so counting it would make `await < x` ambiguous for
-  // Script-versus-Module detection.
+  // `<` starts one only as a generic arrow function's type parameters, which
+  // UnarySlow then refuses as it refuses every arrow without parentheses.
+  if NextType = gttLess then
+    Exit(IsGenericArrowFunctionAfterAwait);
   Result := IsIdentifierBindingToken(NextType) or (NextType in [
     gttNumber, gttBigInt, gttString, gttTemplate,
     gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
@@ -2487,6 +2490,32 @@ begin
     gttIncrement, gttDecrement, gttTypeof, gttVoid, gttBitwiseNot,
     gttDelete, gttHash, gttAt
   ]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
+end;
+
+// With `await` at FCurrent and '<' after it: whether a generic arrow function
+// follows. The answer is no where `await` can be a name: in a Script, where
+// `await < 3` is a comparison, and while the goal is still being detected,
+// about which the '<' says nothing.
+function TGocciaParser.IsGenericArrowFunctionAfterAwait: Boolean;
+var
+  SavedCurrent, GenericParametersEnd: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  if (FInAsyncFunction = 0) and not FModuleSource and
+     not FModuleSyntaxDetected and
+     (FStaticBlockFunctionDepth <> FFunctionDepth) then
+    Exit(False);
+  SavedCurrent := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  FCurrent := SavedCurrent + 1;
+  try
+    Result := SkipToGenericArrowParameters(GenericParametersEnd);
+  finally
+    RewindTo(SavedCurrent);
+    if Assigned(FLexer) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
 end;
 
 // A token taken other than through Advance counts as Advance's do: a list of
@@ -4186,11 +4215,11 @@ end;
 procedure TGocciaParser.RejectAssignmentOnlyOperand(
   const AOperand: TGocciaExpression);
 begin
-  // ES2026 §13.5 - §13.13: the operands of the unary and binary operators
-  // are UnaryExpression and narrower productions; ArrowFunction and
-  // AsyncArrowFunction are AssignmentExpressions only. So is YieldExpression,
-  // which never reaches this check: the unary parser rejects `yield` where an
-  // operand starts.
+  // ES2026 §13.5 - §13.13 and §15.8: the operands of the unary and binary
+  // operators and of `await` are UnaryExpression and narrower productions;
+  // ArrowFunction and AsyncArrowFunction are AssignmentExpressions only. So is
+  // YieldExpression, which never reaches this check: the unary parser rejects
+  // `yield` where an operand starts.
   // (exact class: it has no subclasses, and a class walk per operand shows in parse time)
   if Assigned(AOperand) and not AOperand.Parenthesized and
      (AOperand.ClassType = TGocciaArrowFunctionExpression) then
@@ -4313,6 +4342,7 @@ begin
     end
     else
       Right := NestedUnary;
+    RejectAssignmentOnlyOperand(Right);
     Result := TGocciaAwaitExpression.Create(Right, Operator.Span);
     Exit;
   end;
@@ -5590,18 +5620,55 @@ end;
 
 // `<T,>(v: T): T => v` and friends. The type parameter list is collected
 // speculatively: it must be followed by '(' opening a real arrow parameter
-// list, otherwise the parser cursor and lexer are rewound so the caller can
-// report its own error. With AAsyncToken, the `async` already consumed before
-// the '<', the arrow is async and its text starts at that token.
+// list. True leaves the cursor past that '(', as ArrowFunction expects it;
+// otherwise the parser cursor and lexer are rewound to the '<'.
+function TGocciaParser.SkipToGenericArrowParameters(
+  out AGenericParametersEnd: Integer): Boolean;
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  Result := False;
+  SavedCurrent := FCurrent;
+  AGenericParametersEnd := SavedCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    try
+      if CollectGenericParameters(False) = '' then
+        Exit;
+      AGenericParametersEnd := FCurrent;
+      if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+        Exit;
+      Advance; // consume '(' so IsArrowFunction probes from the parameter list
+      Result := IsArrowFunction;
+    except
+      // A lexer error inside the probe only means "not a generic arrow"; the
+      // rewound source is re-parsed and reports the genuine error.
+      on E: TGocciaLexerError do
+        Result := False;
+    end;
+  finally
+    if not Result then
+    begin
+      RewindTo(SavedCurrent);
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
+    end;
+  end;
+end;
+
+// Parses the generic arrow function at '<', or returns False with nothing
+// read so the caller can report its own error. With AAsyncToken, the `async`
+// already consumed before the '<', the arrow is async and its text starts at
+// that token.
 function TGocciaParser.TryParseGenericArrowFunction(
   out AExpression: TGocciaExpression;
   const AAsyncToken: TGocciaToken): Boolean;
 var
   GenericParametersEnd: Integer;
   SavedCurrent: Integer;
-  SavedLexer: TGocciaLexerCheckpoint;
   Line, Column: Integer;
-  IsGenericArrow: Boolean;
 begin
   Result := False;
   AExpression := nil;
@@ -5609,36 +5676,7 @@ begin
   Line := Peek.StartLine;
   Column := Peek.Column;
   SavedCurrent := FCurrent;
-  if Assigned(FLexer) then
-    SavedLexer := FLexer.CreateCheckpoint;
-  IsGenericArrow := False;
-
-  GenericParametersEnd := SavedCurrent;
-  try
-    try
-      if CollectGenericParameters(False) = '' then
-        Exit;
-      GenericParametersEnd := FCurrent;
-      if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
-        Exit;
-      Advance; // consume '(' so IsArrowFunction probes from the parameter list
-      IsGenericArrow := IsArrowFunction;
-    except
-      // A lexer error inside the probe only means "not a generic arrow"; the
-      // rewound source is re-parsed and reports the genuine error.
-      on E: TGocciaLexerError do
-        IsGenericArrow := False;
-    end;
-  finally
-    if not IsGenericArrow then
-    begin
-      RewindTo(SavedCurrent);
-      if Assigned(FLexer) then
-        FLexer.RestoreCheckpoint(SavedLexer);
-    end;
-  end;
-
-  if not IsGenericArrow then
+  if not SkipToGenericArrowParameters(GenericParametersEnd) then
     Exit;
 
   { Committed: this really is a generic arrow, so the type parameter list is
@@ -13623,15 +13661,6 @@ begin
   else
     Result := False;
   end;
-end;
-
-// The predefined types spelled as names, which take no type arguments.
-function IsPrimitiveTypeName(const AName: string): Boolean;
-begin
-  Result := (AName = 'any') or (AName = 'unknown') or (AName = 'never') or
-    (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
-    (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
-    (AName = 'undefined') or (AName = 'intrinsic');
 end;
 
 // Whether a preceding token in a type can take a '<...>' type argument list

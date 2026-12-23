@@ -12637,6 +12637,62 @@ console.log('A "/" after an unparenthesized new expression divides...');
   );
 }
 
+// -- An arrow function after await needs parentheses ----------------------------
+
+console.log("An arrow function after await needs parentheses...");
+{
+  // ES2026 §15.8 AwaitExpression : await UnaryExpression, and an arrow function
+  // is an AssignmentExpression. V8 and TypeScript refuse each of these too. The
+  // parenthesized ones run in tests/language/async-await/await-operand-start.js.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const [desc, operand] of [
+    ["a generic arrow function", "<T,>(x: T): T => x"],
+    ["a generic async arrow function", "async <T,>(x: T) => x"],
+    ["an arrow function", "(x) => x"],
+    ["an arrow function without parameters", "() => 1"],
+    ["an async arrow function", "async (x) => x"],
+    ["an async arrow function with a bare parameter", "async x => x"],
+  ] as const) {
+    refused(`${desc} after await in an async function`,
+      `const f = async () => await ${operand};\n`, [], { message, line: 1, column: 29 });
+    refused(`${desc} after await at a module's top level`,
+      `await ${operand};\n`, ["--source-type=module"], { message, line: 1, column: 7 });
+    refused(`${desc} after await in a file an import makes a module`,
+      `import "goccia:json";\nawait ${operand};\n`, [], { message, line: 2, column: 7 });
+    // Parentheses would not help here: ES2026 §15.7.1 refuses the await itself.
+    refused(`${desc} after await in a class static block`,
+      `class C { static { await ${operand}; } }\n`, [],
+      { message: "await is not allowed in a class static block", line: 1, column: 20 });
+  }
+
+  // `await x` is a whole operand here, so the "=>" after it is what does not
+  // fit, as in `void x => x`.
+  refused("an arrow function with a bare parameter after await",
+    "const f = async () => await x => x;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 31 });
+  // An async arrow function in a static block has an await of its own.
+  refused("an arrow function after await in an async arrow function in a class static block",
+    "class C { static { const f = async () => await (x) => x; } }\n", [], { message, line: 1, column: 48 });
+
+  // A file whose goal is still being detected: await with an operand makes it a
+  // module, except before "<", where await can also be a name that is compared.
+  refused("an arrow function after await in a file read by detection",
+    "await (x) => x;\n", [], { message, line: 1, column: 7 });
+  refused("a generic arrow function after await in a file read by detection",
+    "await <T,>(x: T): T => x;\n", [], { message: "Expected expression", line: 1, column: 10 });
+  refused("a generic arrow function after a name await in a script",
+    "const await = 1;\nawait <T,>(x) => x;\n", ["--source-type=script"],
+    { message: "Expected expression", line: 2, column: 10 });
+
+  // Any other "<" is no operand, and in a script "await" is a name it compares.
+  refused("a comparison sign after await in an async function",
+    "const f = async () => await < 3;\n", [], { message: 'Expected expression after "await"', line: 1, column: 23 });
+  const script = runLoaderJson("const await = 1, T = 2; console.log(await < 3, await < T > (0));\n",
+    ["--source-type=script"]);
+  if (script.exitCode !== 0 || normalizeLineEndings(script.json.output) !== "true true\n")
+    throw new Error(`await < 3 in a script should compare, got ${JSON.stringify(script.json)}`);
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");

@@ -1,6 +1,6 @@
 /*---
 description: the deterministic profile's clocks stay fixed after a timer has run and after fake timers
-features: [Timers, Temporal, performance]
+features: [Timers, Temporal, performance, Event]
 ---*/
 
 import {
@@ -15,8 +15,9 @@ const clocks = () => [
   Date.now(),
   Temporal.Now.instant().toString(),
   performance.now(),
+  new Event("x").timeStamp,
 ];
-const profile = [0, "1970-01-01T00:00:00Z", 0];
+const profile = [0, "1970-01-01T00:00:00Z", 0, 0];
 
 describe("clocks of a deterministic run", () => {
   afterEach(() => {
@@ -47,7 +48,7 @@ describe("clocks of a deterministic run", () => {
     expect(clocks()).toEqual(profile);
 
     advanceTimersByTime(1500);
-    expect(clocks()).toEqual([1500, "1970-01-01T00:00:01.5Z", 1500]);
+    expect(clocks()).toEqual([1500, "1970-01-01T00:00:01.5Z", 1500, 1500]);
     expect(getRealSystemTime()).toBe(0);
 
     useRealTimers();
@@ -56,7 +57,7 @@ describe("clocks of a deterministic run", () => {
 
   test("a set system time leaves the monotonic clock fixed", () => {
     setSystemTime(86400000);
-    expect(clocks()).toEqual([86400000, "1970-01-02T00:00:00Z", 0]);
+    expect(clocks()).toEqual([86400000, "1970-01-02T00:00:00Z", 0, 0]);
 
     useRealTimers();
     expect(clocks()).toEqual(profile);

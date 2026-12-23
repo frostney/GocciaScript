@@ -1,7 +1,8 @@
 program HostClockTest;
 
 { The engine's own clock under a mocked one (goccia:timers): a provider module's time is what fake timers start at and
-  what comes back after them, and a clock a script left mocked ends with its engine.
+  what comes back after them, console.time measures on the clock scripts read, and a clock a script left mocked ends
+  with its engine.
 
   Run it: fpc -Fubuild/compiled/targets/engine -obuild/host-clock-test scripts/engine/host-clock-test.pas &&
     build/host-clock-test }
@@ -11,6 +12,17 @@ program HostClockTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Goccia.Embed;
+
+type
+  TConsoleLines = class
+    FText: UnicodeString;
+    procedure Add(const AMethod, ALine: UnicodeString);
+  end;
+
+procedure TConsoleLines.Add(const AMethod, ALine: UnicodeString);
+begin
+  FText := FText + ALine + '|';
+end;
 
 procedure CheckRun(const AWhat, AHostEnvironment: string; const ASource, AExpected: UnicodeString);
 var
@@ -78,6 +90,31 @@ begin
   end;
 end;
 
+procedure CheckConsoleTimeUnderMock;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  Lines: TConsoleLines;
+begin
+  Lines := TConsoleLines.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskModule;
+    Engine.Deterministic := True;
+    Engine.OnConsole := Lines.Add;
+    RunResult := Engine.Run('main.mjs',
+      'import { advanceTimersByTime, useFakeTimers, useRealTimers } from "goccia:timers";' +
+      'console.time("own"); console.timeEnd("own"); useFakeTimers(); console.time("mocked");' +
+      'advanceTimersByTime(5); console.timeEnd("mocked"); useRealTimers();');
+    if not RunResult.Ok then raise Exception.Create('console.time under fake timers: ' + string(RunResult.ErrorMessage));
+    if Lines.FText <> 'own: 0ms|mocked: 5ms|' then
+      raise Exception.Create('console.time under fake timers: ' + string(Lines.FText));
+  finally
+    Engine.Free;
+    Lines.Free;
+  end;
+end;
+
 procedure CheckMockEndsWithEngine;
 begin
   CheckRun('mocking the clock', '',
@@ -91,6 +128,7 @@ end;
 begin
   try
     CheckProviderUnderMock;
+    CheckConsoleTimeUnderMock;
     CheckMockEndsWithEngine;
     WriteLn('Host clock: passed');
   except

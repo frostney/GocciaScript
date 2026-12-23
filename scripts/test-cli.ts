@@ -4450,6 +4450,15 @@ console.log("Console timer lifecycle...");
     throw new Error(`Console timers should remove the default timer, got: ${removedDefault}`);
   if (normalizeLineEndings(json.stderr) !== "")
     throw new Error(`Console timers should route output to stdout, got stderr: ${json.stderr}`);
+
+  const fixed = runLoaderJson(
+    'console.time("t");\nnew Array(100000).fill(0).map((x) => x + 1);\nconsole.timeLog("t");\nconsole.timeEnd("t");\n',
+    ["--deterministic"],
+  );
+  if (JSON.stringify(fixed.json.output) !== '["t: 0ms","t: 0ms"]')
+    throw new Error(
+      `Console timers should measure on a deterministic run's clock, got ${JSON.stringify(fixed.json.output)}${fixed.stderr}`,
+    );
 }
 
 // A host reading a piped GocciaRunner acts on console output mid-run: each
