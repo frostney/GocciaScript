@@ -4,8 +4,8 @@ description: >-
   once more after a pause when the first try fails. The first try runs whenever
   the calling step runs, so an always() step in a job that was already
   cancelled or timed out still downloads; a cancel that arrives during a try
-  stops it. A cancelled job starts neither the pause nor the second try; a
-  cancel during the pause waits out its 10 seconds.
+  stops it. A cancelled job starts neither the pause nor the second try, and a
+  cancel during the pause ends it.
   A first try that failed is followed by a warning that names what was
   downloaded when the second try downloaded it; when both fail, or the one try
   of a job cancelled before the step fails, the step fails with an error that
@@ -120,10 +120,12 @@ runs:
         repository: ${{ inputs.repository }}
         run-id: ${{ inputs.run-id }}
 
+    # exec makes the pause the step's own process, so the interrupt the runner
+    # sends on a cancel ends it; a shell would first wait for its sleep.
     - name: Wait before retrying download
       if: ${{ !cancelled() && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}
       shell: bash
-      run: sleep 10
+      run: exec sleep 10
 
     # The client writes each file of an artifact as it reads it, so a first try
     # that failed part-way can leave some of the artifact's files, a last one
@@ -175,8 +177,10 @@ runs:
         RECOVERED: ${{ steps.retry-v8.outcome == 'success' || steps.retry-v7.outcome == 'success' }}
         ONE_TRY: ${{ steps.cancelled-at-start.outcome == 'success' }}
       run: |
+        it=them
         if [ -n "$ARTIFACT_NAME" ]; then
           what="artifact $ARTIFACT_NAME"
+          it=it
         elif [ -n "$ARTIFACT_IDS" ]; then
           what="the artifacts with IDs $ARTIFACT_IDS"
         elif [ -n "$ARTIFACT_PATTERN" ]; then
@@ -185,7 +189,7 @@ runs:
           what="every artifact of the run"
         fi
         if [ "$RECOVERED" = true ]; then
-          echo "::warning title=Artifact download retried::The first try to download $what failed; the second try downloaded it."
+          echo "::warning title=Artifact download retried::The first try to download $what failed; the second try downloaded $it."
         elif [ "$ONE_TRY" = true ]; then
           echo "::error title=Artifact download failed::The try to download $what failed; the job was cancelled, so there was no second try."
           exit 1

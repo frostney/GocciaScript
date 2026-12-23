@@ -336,7 +336,7 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
   const waitStep = steps.find(s => /sleep 10/.test(s.run || ''));
   assert.ok(waitStep, 'action.yml must pause 10 seconds before retrying');
   assert.equal(waitStep.shell, 'bash', 'pause step must use bash for Linux/macOS/Windows portability');
-  assert.equal(waitStep.run.trim(), 'sleep 10', 'the pause must be 10 seconds');
+  assert.equal(waitStep.run.trim(), 'exec sleep 10', 'the pause must be 10 seconds, in the step\'s own process so a cancel ends it');
   assert.equal(waitStep.if, "${{ !cancelled() && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}");
 
   const sharedInputs = [
@@ -666,7 +666,7 @@ test('download action pins both download-artifact SHAs, forwards every input to 
   const waitStep = steps.find(s => /sleep \d+/.test(s.run || ''));
   assert.ok(waitStep, 'action.yml must pause before retrying');
   assert.equal(waitStep.shell, 'bash', 'pause step must use bash for Linux/macOS/Windows portability');
-  assert.equal(waitStep.run.trim(), 'sleep 10', 'the pause must be 10 seconds');
+  assert.equal(waitStep.run.trim(), 'exec sleep 10', 'the pause must be 10 seconds, in the step\'s own process so a cancel ends it');
   assert.equal(waitStep.if, "${{ !cancelled() && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}");
 
   for (const [ver, uses] of [
@@ -733,7 +733,7 @@ test('the download report warns on a recovered download and fails the step after
   assert.ok(ifAt > 0, 'the report must name what it downloaded before it decides');
   assert.match(lines.slice(0, ifAt).join('\n'), /what="artifact \$ARTIFACT_NAME"[\s\S]*\$ARTIFACT_IDS[\s\S]*\$ARTIFACT_PATTERN[\s\S]*every artifact of the run/);
   const tail = lines.slice(ifAt);
-  assert.match(tail[1], /^echo "::warning title=Artifact download retried::.*\$what/);
+  assert.match(tail[1], /^echo "::warning title=Artifact download retried::.*\$what.*downloaded \$it\."$/);
   assert.equal(tail[2], 'elif [ "$ONE_TRY" = true ]; then', 'a job cancelled before the step gets one try');
   assert.match(tail[3], /^echo "::error title=Artifact download failed::.*\$what.*no second try/);
   assert.equal(tail[4], 'exit 1', 'a failed single try must fail the step');
