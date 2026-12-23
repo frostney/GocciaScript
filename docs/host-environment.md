@@ -60,6 +60,8 @@ The test runner's fake timers (`prelude/timers.js`) layer a mocked clock over th
 
 The two halves are independent. Freezing the date alone — `vi.setSystemTime()` outside `vi.useFakeTimers()` — leaves monotonic time real, so `performance.now()` keeps measuring elapsed wall time. Under fake timers both are mocked, and `performance.now()` reports elapsed **virtual** time from the moment the clock was installed, which a `setSystemTime` jump does not move.
 
+The clock under the mock is the engine's own: the provider module's, the deterministic profile's fixed one, or the system's. `vi.useRealTimers()` gives it back, fake timers installed without a start time begin at it, and `vi.getRealSystemTime()` reads it. A mock ends with its engine.
+
 ## Default Compatibility
 
 Without an explicit provider, the system host environment preserves each API's established default behavior. Temporal and Date observe the system time zone; `Intl.DateTimeFormat` retains GocciaScript's historical `UTC` default. An explicitly configured host time zone overrides both surfaces.

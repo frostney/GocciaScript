@@ -308,13 +308,8 @@ end;
 { the time value now: the mock (fake timers), else the host's epoch clock (a provider module's, which may throw:
   False with its exception pending), else the system's }
 function NowMs(out Ms: Double): Boolean;
-var Ns: Int64;
 begin
-  Result := True;
-  if EpochOverride(Ms) then Exit;
-  if not HostEpochNs(Ns) then Exit(False);
-  { the milliseconds before the instant (floor, for an instant before the epoch) }
-  if Ns >= 0 then Ms := Ns div 1000000 else Ms := -((-(Ns + 1)) div 1000000) - 1;
+  Result := EpochOverride(Ms) or HostEpochMs(Ms);
 end;
 
 function Pad(N: Int64; W: Integer): UnicodeString;

@@ -101,6 +101,11 @@ type
       step with the profile, such as a sandbox filesystem's timestamps, reads
       this rather than repeating the constants. }
     class function DeterministicClock: IGocciaHostClock; static;
+    { The profile's clocks as the engine's host clock (Goccia.Core HostClock):
+      epoch time for AKind 0, monotonic time for 1. A provider rather than a
+      mocked clock, so what a mock leaves behind is still the profile's time. }
+    class function DeterministicTime(AKind: Integer;
+      out ANanoseconds: Int64): Boolean;
     procedure ConfigureAsChildOf(const AParent: TGocciaHostEnvironment);
 
     { A mocked clock, layered over the configured providers rather than
@@ -314,6 +319,16 @@ class function TGocciaHostEnvironment.DeterministicClock: IGocciaHostClock;
 begin
   Result := TGocciaFixedHostClock.Create(DeterministicEpochNanoseconds,
     DeterministicMonotonicNanoseconds, DeterministicTimeZone);
+end;
+
+class function TGocciaHostEnvironment.DeterministicTime(AKind: Integer;
+  out ANanoseconds: Int64): Boolean;
+begin
+  if AKind = 0 then
+    ANanoseconds := DeterministicEpochNanoseconds
+  else
+    ANanoseconds := DeterministicMonotonicNanoseconds;
+  Result := True;
 end;
 
 procedure TGocciaHostEnvironment.ForkProviders(out AClock: IGocciaHostClock;
