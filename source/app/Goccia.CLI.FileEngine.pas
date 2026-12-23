@@ -617,7 +617,7 @@ begin
   if AEngineOptions.ModuleDefinitions.FromCommandLine then
     for I := 0 to AEngineOptions.ModuleDefinitions.Values.Count - 1 do
       if not AEngine.DefineInlineVirtualModule(AEngineOptions.ModuleDefinitions.Values[I],
-         GetCurrentDir, Err) then
+         HostCurrentDirectory, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;

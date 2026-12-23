@@ -7,7 +7,7 @@
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`)
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
-- **Files the host offers** — `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
+- **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
 
@@ -23,8 +23,8 @@ FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 
 The modules replace `build/GocciaRunner` and `build/GocciaTestRunner`, so build without the variables again before
-running them natively. The host must preopen the directories a script reads. CI and the releases build them with ICU
-linked in ([ICU](#icu)):
+running them natively. The host preopens the directories a run reads or writes, and needs none for a program from stdin
+([Files the host preopens](#files-the-host-preopens)). CI and the releases build them with ICU linked in ([ICU](#icu)):
 
 ```bash
 bash scripts/build-wasm-icu.sh build/wasm-icu
@@ -69,10 +69,11 @@ to compile an unsupported module.
 The module runs without threads, sockets or FFI:
 
 - Files run one at a time on the main thread.
-- `--timeout` is checked from the instruction counter, which then counts every instruction, and from the native
-  loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic: a run with a
-  timeout takes the slow dispatch path, about 2.2 times as long across AWFY (up to 3.5 times on a tight loop). A run
-  with `--max-instructions` counts them anyway.
+- `--timeout` is checked from the instruction counter, which then counts every instruction, after each collection, and
+  from the native loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic. A
+  run with a timeout or `--max-instructions` takes a copy of the interpreter's fast loop that counts
+  ([ADR 0309](adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md)): 1.07 times as long across AWFY
+  as a run without a limit, and 1.29 times on a loop that does nothing.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
   asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
@@ -89,15 +90,37 @@ The module runs without threads, sockets or FFI:
   on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
   zeroed pages are not eagerly zero-filled.
 
+## Files the host preopens
+
+A WASI module reaches only the directories its host preopens. A program from stdin needs none: it runs with its output,
+errors and exit code as elsewhere. What names a file (a path argument, an import, `--config`, `--log`) needs its
+directory preopened, and fails with an error naming the file without it.
+
+```bash
+wasmtime run GocciaRunner.wasm < app.js                      # no files
+wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the current directory's files, at /app
+```
+
+Give the directory an absolute name inside the module, as `/app` here: under a relative one, such as `--dir .`, a data
+file (JSON, TOML, YAML) that a script imports is read as JavaScript
+([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
+
+FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
+host preopens none, there is no current directory, and relative paths start from `/`. `SysUtils.GetCurrentDir` then
+leaves an I/O error pending in the runtime, which silently drops the output written after it until a checked write
+raises it as `EInOutError: Invalid drive specified`
+([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
+`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`.
+
 ## Fetch through the host
 
 A module has no sockets, so the applications hand each request to their host through a file, keeping the module's
 imports to WASI preview 1 ([ADR 0237](adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)). A host that can
-perform HTTP requests preopens the directory `/.goccia` holding the file `fetch`, after the directories the run reads
-(FreePascal's runtime takes the first preopened directory as the current one). For each request the transport
-(`Goccia.CLI.FetchDevice`) opens that file, writes the request, reads the answer to its end and closes it; the host
-performs the request at the first read. Without the file, no transport is installed and `fetch` fails without
-connecting.
+perform HTTP requests preopens the directory `/.goccia` holding the file `fetch`, after the directories the run reads,
+as the first one preopened is the current one ([Files the host preopens](#files-the-host-preopens)). For each request
+the transport (`Goccia.CLI.FetchDevice`) opens that file, writes the request, reads the answer to its end and closes
+it; the host performs the request at the first read. Without the file, no transport is installed and `fetch` fails
+without connecting.
 
 The request is one UTF-8 JSON object (followed, when a `POST` request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
 
@@ -214,8 +237,8 @@ On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod`
   `--output=json` `timing.total_ns`, 5.8 ms warm precompiled instantiate + `_start`.
 - **Execution (14 AWFY workloads, geomean):** 0.95x of the native `darwin/arm64` interpreter (`GOCCIA_JIT=0`), and
   0.62x of QuickJS-ng v0.18.0 `qjs-wasi.wasm` under the manifest warm protocol (0.68x when every workload is warmed
-  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout` enabled (the playground's slow dispatch
-  path), execution is 1.35x of untimed `qjs-wasi.wasm`.
+  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout`, execution is 0.65x of
+  `qjs-wasi.wasm` without a limit (0.60x without `--timeout` in the same runs).
 
 Full per-workload figures and methodology live in
 [ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md).
@@ -241,7 +264,7 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
-default) at the same path inside it:
+default, none with `--no-dir`) at the same path inside it:
 
 ```bash
 node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
@@ -253,8 +276,10 @@ WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
-arithmetic, and that a directory run in one instance fails a file that times out alone. With `--icu-data` it checks
-that `GocciaRunner` formats with ICU's data when its host offers the file and without locale data when it does not.
+arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
+instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
+preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With `--icu-data` it checks that `GocciaRunner`
+formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
 only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds

@@ -96,7 +96,7 @@ The hot set is a table, not a range: `InitFastOps` marks the 85 opcodes `FastLoo
 
 `FastLoop` holds the fast paths of the hot instructions in a function small enough for FPC to keep its loop variables in machine registers. Before an instruction marked in `FastOp`, `Execute` calls it; it runs until an instruction it does not handle, or whose fast path does not apply, and returns that instruction's PC without having started it. It also runs calls of plain bytecode functions and their returns, so a call does not end the fast path; it then returns -1 and `Execute` reloads from the frame record. It never returns from `StopFrame`. A store the write barrier would have to remember, and any instruction of a bytecode file that trusts a register's kind, are left to `Execute`.
 
-`Execute` skips `FastLoop` while an instruction limit, coverage or the runtime profile is armed, so every instruction is counted or recorded.
+`Execute` skips `FastLoop` while an instruction limit, coverage or the runtime profile is armed, so every instruction is counted or recorded. On a host without threads, where a timeout counts instructions too ([WebAssembly](webassembly.md#how-a-run-differs)), a counted run without coverage or a profile takes `FastLoopCounted` instead: the same source, `Goccia.FastLoop.inc`, compiled a second time to charge each instruction before it runs, so the count is the one `Execute` alone would reach ([ADR 0309](adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md)).
 
 ### Baseline JIT
 
@@ -180,7 +180,7 @@ See [Errors](errors.md) for the messages and stack format.
 
 ## Instruction Limit
 
-`LimitsArm(TimeoutMs, MaxInstructions)` arms a run's limits. With an instruction budget, `Execute` decrements `InstrLeft` for every instruction and skips `FastLoop`, and built-ins whose loops run as long as the script says poll the same counter (`PollInterrupt`), so one engine's count is exact and the same on every run (engines that share a budget take it in reserves, so a job's total is exact once they have all ended). A spent budget aborts with `Execution exceeded instruction limit of N`; no `catch` or `finally` runs. Under a budget the interpreter still enters compiled code (on entering or returning into a frame and at back edges), which charges its own instructions per block, so the count is the same with the JIT on and off ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). See [Execution limits](engine/README.md#execution-limits).
+`LimitsArm(TimeoutMs, MaxInstructions)` arms a run's limits. With an instruction budget, `Execute` decrements `InstrLeft` for every instruction and skips `FastLoop` (or, on a host without threads, enters `FastLoopCounted`, which decrements it too), and built-ins whose loops run as long as the script says poll the same counter (`PollInterrupt`), so one engine's count is exact and the same on every run (engines that share a budget take it in reserves, so a job's total is exact once they have all ended). A spent budget aborts with `Execution exceeded instruction limit of N`; no `catch` or `finally` runs. Under a budget the interpreter still enters compiled code (on entering or returning into a frame and at back edges), which charges its own instructions per block, so the count is the same with the JIT on and off ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). See [Execution limits](engine/README.md#execution-limits).
 
 ## Binary Format
 

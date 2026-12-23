@@ -5,8 +5,13 @@
 // - GocciaRunner ends at its --timeout a script that never stops, and one
 //   stuck in a BigInt operation, which on WebAssembly has no timer thread to
 //   do it;
+// - GocciaRunner's --max-instructions stops at the same instruction whether the
+//   fast loop or the full interpreter charges it;
 // - GocciaTestRunner runs a directory in one instance: a file that times out
 //   leaves the next file's engine as fresh as the first one's;
+// - a program from stdin runs, with its output, errors and exit code, when the
+//   host preopens no directory, or none but /.goccia, and a run that names a
+//   file then fails with an error naming it;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
@@ -40,11 +45,12 @@ async function checkImports(module) {
   console.log(`${module}: imports only ${WASI_MODULE}`);
 }
 
-function runModule(module, dir, args, hostOptions = []) {
+// dir null: the host preopens no directory for the run
+function runModule(module, dir, args, hostOptions = [], input = '') {
   const started = Date.now();
   const result = spawnSync(process.execPath,
-    ['--no-warnings', RUN_WASI, '--dir', dir, ...hostOptions, path.resolve(module), ...args],
-    { encoding: 'utf8', timeout: 60000 });
+    ['--no-warnings', RUN_WASI, ...(dir === null ? ['--no-dir'] : ['--dir', dir]), ...hostOptions, path.resolve(module), ...args],
+    { encoding: 'utf8', timeout: 60000, input });
   return { status: result.status, output: `${result.stdout}${result.stderr}`, elapsed: Date.now() - started };
 }
 
@@ -71,6 +77,53 @@ function checkTimeout(runner, name, source) {
   });
 }
 
+// Loops, calls, accessors, constructors, generators, callbacks from built-ins, and caught throws
+// from a plain instruction, an accessor, a built-in, its callback and a constructor
+const COUNTED_SCRIPT = `
+const add = (a, b) => a + b;
+class Base { constructor(x) { this.x = x; } get double() { return this.x * 2; } }
+class Derived extends Base { constructor(x) { super(x); this.y = x; } }
+function* upTo(n) { let i = 0; while (i < n) { yield i; i = i + 1; } }
+let n = 0;
+let i = 0;
+while (i < 9000) { n = add(n, i) | 0; i = i + 1; if (i % 7 === 0) continue; n = n ^ i; }
+for (const v of upTo(500)) n = n + v;
+for (const v of [3, 1, 2]) n = n + new Derived(v).double;
+n = n + [5, 4, 9, 1].sort((a, b) => a - b).map((x) => x + 1)[0];
+class Refuses { constructor() { throw 1; } get x() { throw 1; } }
+const throwers = [() => null.x, () => Refuses.prototype.x, () => [].reduce(add), () => [1].map(() => { throw 1; }),
+  () => new Refuses(), () => new Derived(1n).double];
+for (const v of upTo(60)) try { throwers[v % 6](); } catch { n = n + 1; }
+console.log("ran to its end");
+`;
+
+// Finds the smallest --max-instructions the script runs under, then runs it at that limit and one below with the
+// function profile on, which keeps every instruction out of the fast loop
+function checkInstructionCount(runner) {
+  withScratch({ 'script.js': COUNTED_SCRIPT }, (dir) => {
+    const finishes = (limit, ...flags) => {
+      const r = runModule(runner, dir, ['--compat-while-loops', '--compat-function', `--max-instructions=${limit}`,
+        ...flags, path.join(dir, 'script.js')]);
+      if (r.status === 0 && r.output.includes('ran to its end')) return true;
+      if (r.status === 1 && r.output.includes(`exceeded instruction limit of ${limit}`)) return false;
+      throw new Error(`a run limited to ${limit} instructions neither finished nor stopped at its limit ` +
+        `(exit ${r.status}):\n${r.output}`);
+    };
+    let below = 1;
+    let enough = 1000000;
+    if (finishes(below) || !finishes(enough)) throw new Error(`the script does not take 2 to ${enough} instructions`);
+    while (enough - below > 1) {
+      const middle = Math.floor((below + enough) / 2);
+      if (finishes(middle)) enough = middle; else below = middle;
+    }
+    const interpreted = ['--profile=functions', `--profile-output=${path.join(dir, 'profile.json')}`];
+    if (!finishes(enough, ...interpreted) || finishes(below, ...interpreted)) {
+      throw new Error(`a script needs ${enough} instructions in the fast loop and another number outside it`);
+    }
+    console.log(`${runner}: a script takes ${enough} instructions with the fast loop and without it`);
+  });
+}
+
 function checkDirectoryRun(testRunner) {
   withScratch({
     'suite/a-spins.js': 'test("spins", () => { while (true) {} });\n',
@@ -84,6 +137,55 @@ function checkDirectoryRun(testRunner) {
     }
     console.log(`${testRunner}: a directory run fails the file that times out and passes the next`);
   });
+}
+
+// FreePascal's runtime takes the first preopened directory as the current one and has none without: asking it for one
+// (SysUtils.GetCurrentDir) then leaves an I/O error pending that drops the output that follows or ends the run
+// (HostCurrentDirectory in source/shared/FileUtils.pas)
+function checkNoDirectory(runner, testRunner) {
+  const logs = 'console.log("from stdin", 1 + 1);\n';
+  const throws = 'console.log("before");\nthrow new TypeError("boom");\n';
+  const spins = 'console.log("before");\nwhile (true) {}\n';
+  const grows = 'console.log("before");\nconst all = [];\nwhile (true) { all.push(new Array(1000).fill(1)); }\n';
+  const passes = 'test("adds", () => { console.log("in test"); expect(1 + 1).toBe(2); });\n';
+  const fails = 'test("adds", () => { console.log("in test"); expect(1 + 1).toBe(3); });\n';
+  const loops = '--compat-while-loops';
+  // [module, arguments, stdin, exit code, what the output holds]
+  const cases = [
+    [runner, [], logs, 0, ['from stdin 2']],
+    [runner, [`--timeout=${TIMEOUT_MS}`], logs, 0, ['from stdin 2']],
+    [runner, ['--max-memory=64000000'], logs, 0, ['from stdin 2']],
+    [runner, ['--output=json'], logs, 0, ['"ok":true', '"stdout":"from stdin 2\\n"']],
+    [runner, ['--output=compact-json'], logs, 0, ['"ok":true', '"output":["from stdin 2"]']],
+    [runner, ['--print'], '1 + 1;\n', 0, ['\n2\n']],
+    [runner, [], throws, 1, ['before', 'TypeError: boom', '<stdin>:2']],
+    [runner, ['--output=compact-json'], throws, 1, ['"ok":false', '"output":["before"]', '"message":"boom"']],
+    [runner, [], 'let x = ;\n', 1, ['SyntaxError', '<stdin>:1:9']],
+    [runner, [loops, `--timeout=${TIMEOUT_MS}`], spins, 1, ['before', `timed out after ${TIMEOUT_MS}ms`]],
+    [runner, [loops, '--max-memory=8000000'], grows, 1, ['before', 'RangeError', 'memory limit']],
+    // refused as a read permission until #3281 is fixed; then 'Module not found' belongs here too
+    [runner, [], 'import { a } from "./missing.js";\nconsole.log(a);\n', 1, ['./missing.js']],
+    [runner, ['missing.js'], '', 1, ['Path not found: missing.js']],
+    [runner, ['--output=compact-json', 'missing.js'], '', 1, ['"ok":false', 'Path not found: missing.js']],
+    [testRunner, [], passes, 0, ['in test', 'Passed: 1']],
+    [testRunner, [], fails, 1, ['in test', 'Failed: 1', 'Expected 2 to be 3']],
+    [testRunner, ['--output=compact-json'], passes, 0, ['"passed": 1', '"failed": 0']],
+    [testRunner, [loops, `--timeout=${TIMEOUT_MS}`], 'test("spins", () => { while (true) {} });\n', 1,
+      [`timed out after ${TIMEOUT_MS}ms`]],
+    [testRunner, ['missing.js'], '', 1, ['Path not found: missing.js']],
+  ];
+  // --fetch-device preopens /.goccia, so that is then the only directory
+  for (const [host, hostOptions] of [['no directory', []], ['only /.goccia', ['--fetch-device']]]) {
+    for (const [module, args, input, status, expected] of cases) {
+      const r = runModule(module, null, args, hostOptions, input);
+      const missing = expected.filter((text) => !r.output.includes(text));
+      if (r.status !== status || missing.length > 0) {
+        throw new Error(`${[module, ...args].join(' ')} on a host that preopens ${host}, given\n${input}\n` +
+          `exited ${r.status}, not ${status}, or lacks ${JSON.stringify(missing)}:\n${r.output}`);
+      }
+    }
+    console.log(`${runner}, ${testRunner}: ${cases.length} runs report as elsewhere on a host that preopens ${host}`);
+  }
 }
 
 // The data's file is read on the first use of Intl, so the script's output tells the two runs apart
@@ -133,7 +235,9 @@ async function main() {
   await checkImports(testRunner);
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
+  checkInstructionCount(runner);
   checkDirectoryRun(testRunner);
+  checkNoDirectory(runner, testRunner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }
