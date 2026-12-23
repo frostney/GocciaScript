@@ -62,6 +62,15 @@ procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ADeadlineNanoseconds: Int64 = 0;
   const ACancellation: TNetworkCancellation = nil);
 procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
+{ The connection's reads and writes end from now on by ADeadlineNanoseconds
+  and ACancellation, as StartTransportSecurity's do: another request uses it. }
+procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation);
+{ The connection holds bytes it took from the socket and has not returned
+  from a read. }
+function TransportSecurityHasInput(
+  const AConnection: TTransportSecurityConnection): Boolean;
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;
 function TransportSecurityWrite(var AConnection: TTransportSecurityConnection;
@@ -213,6 +222,18 @@ end;
 procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
 begin
   AConnection.Active := False;
+end;
+
+procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation);
+begin
+end;
+
+function TransportSecurityHasInput(
+  const AConnection: TTransportSecurityConnection): Boolean;
+begin
+  Result := False;
 end;
 
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
@@ -1918,6 +1939,60 @@ begin
   AConnection.Backend := TSB_NONE;
   AConnection.BackendData := nil;
 end;
+
+procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation);
+{$IFDEF DARWIN}
+var
+  Data: TSecureTransportData;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+var
+  Data: TSChannelData;
+{$ENDIF}
+begin
+  AConnection.DeadlineNanoseconds := ADeadlineNanoseconds;
+  AConnection.Cancellation := ACancellation;
+  { these backends keep their own copy, which their callbacks read }
+  {$IFDEF DARWIN}
+  Data := TSecureTransportData(AConnection.BackendData);
+  Data.DeadlineNanoseconds := ADeadlineNanoseconds;
+  Data.Cancellation := ACancellation;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Data := TSChannelData(AConnection.BackendData);
+  Data.DeadlineNanoseconds := ADeadlineNanoseconds;
+  Data.Cancellation := ACancellation;
+  {$ENDIF}
+end;
+
+function TransportSecurityHasInput(
+  const AConnection: TTransportSecurityConnection): Boolean;
+{$IFDEF DARWIN}
+var
+  Buffered: NativeUInt;
+begin
+  Buffered := 0;
+  Result := (SSLGetBufferedReadSize(
+    TSecureTransportData(AConnection.BackendData).Context,
+    Buffered) <> ERR_SEC_SUCCESS) or (Buffered > 0);
+end;
+{$ELSE}
+{$IFDEF MSWINDOWS}
+var
+  Data: TSChannelData;
+begin
+  Data := TSChannelData(AConnection.BackendData);
+  Result := (Length(Data.EncryptedInput) > 0) or
+    (Data.DecryptedOffset < Length(Data.DecryptedInput));
+end;
+{$ELSE}
+begin
+  Result := SslPending(TOpenSSLData(AConnection.BackendData).SSL) > 0;
+end;
+{$ENDIF}
+{$ENDIF}
 
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;

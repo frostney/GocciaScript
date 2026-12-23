@@ -29,6 +29,7 @@ type
   THTTPExchangeStep = HTTPTypes.THTTPExchangeStep;
   THTTPExchange = HTTPTypes.THTTPExchange;
   THTTPExchangeEvent = HTTPTypes.THTTPExchangeEvent;
+  THTTPConnections = HTTPTypes.THTTPConnections;
 
 const
   DEFAULT_MAX_RESPONSE_BODY_BYTES = HTTPTypes.DEFAULT_MAX_RESPONSE_BODY_BYTES;
@@ -65,6 +66,10 @@ function HTTPRequest(const AMethod, AURL: string;
   const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
+
+{ Connections for requests to share (THTTPRequestPolicy.Connections), which the
+  caller frees; nil on a target without sockets. }
+function CreateHTTPConnections: THTTPConnections;
 
 { Exposed for testing: the address-classification and resolution steps that
   DoRequest performs between validating a destination and connecting to it. }
@@ -133,6 +138,7 @@ uses
   CompressedData,
   ContentCoding,
   CriticalSections,
+  HTTPConnections,
   NetworkAddress,
   NetworkCancellation,
   TextEncoding,
@@ -372,8 +378,6 @@ procedure ConfigureSocketTimeout(const ASocket: TSocket;
 var
   Timeout: TTimeVal;
 begin
-  if ATimeoutMilliseconds <= 0 then
-    Exit;
   Timeout.tv_sec := ATimeoutMilliseconds div 1000;
   Timeout.tv_usec := (ATimeoutMilliseconds mod 1000) * 1000;
   fpSetSockOpt(ASocket, SOL_SOCKET, SO_RCVTIMEO, @Timeout,
@@ -390,8 +394,6 @@ procedure ConfigureSocketTimeout(const ASocket: TSocket;
 var
   Timeout: LongInt;
 begin
-  if ATimeoutMilliseconds <= 0 then
-    Exit;
   Timeout := ATimeoutMilliseconds;
   WinSock2.setsockopt(ASocket, SOL_SOCKET, SO_RCVTIMEO,
     PAnsiChar(@Timeout), SizeOf(Timeout));
@@ -457,16 +459,6 @@ begin
     WSAETIMEDOUT:
       Result := srfTimedOut;
   end;
-  {$ENDIF}
-end;
-
-procedure SocketClose(const ASock: TSocket); {$IFDEF FPC}inline;{$ENDIF}
-begin
-  {$IFDEF UNIX}
-  CloseSocket(ASock);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  WinSock2.closesocket(ASock);
   {$ENDIF}
 end;
 
@@ -743,7 +735,7 @@ begin
           end;
         finally
           if IsValidHTTPSocket(Sock) then
-            SocketClose(Sock);
+            CloseHTTPSocket(Sock);
         end;
         Continue;
       end;
@@ -789,7 +781,7 @@ begin
             Exit;
           end;
         end;
-        SocketClose(Pending[I].fd);
+        CloseHTTPSocket(Pending[I].fd);
         Dec(Count);
         Pending[I] := Pending[Count];
         PendingIndices[I] := PendingIndices[Count];
@@ -800,7 +792,7 @@ begin
   finally
     for I := 0 to Count - 1 do
       if IsValidHTTPSocket(Pending[I].fd) then
-        SocketClose(Pending[I].fd);
+        CloseHTTPSocket(Pending[I].fd);
   end;
   Endpoint := AAddresses[LastAddressIndex].Text;
   if Pos(':', Endpoint) > 0 then
@@ -853,7 +845,7 @@ end;
 destructor THTTPConnectionState.Destroy;
 begin
   if IsValidHTTPSocket(FSocket) then
-    SocketClose(FSocket);
+    CloseHTTPSocket(FSocket);
   FEvent.Free;
   CriticalSectionDone(FLock);
   inherited;
@@ -891,7 +883,7 @@ begin
     CriticalSectionLeave(FLock);
   end;
   if CloseSocketAfterCompletion then
-    SocketClose(ASocket);
+    CloseHTTPSocket(ASocket);
   FEvent.SetEvent;
 end;
 
@@ -1002,7 +994,7 @@ begin
     FState.Complete(Socket, ConnectedIndex, ErrorMessage);
   except
     if IsValidHTTPSocket(Socket) then
-      SocketClose(Socket);
+      CloseHTTPSocket(Socket);
   end;
 end;
 
@@ -2234,6 +2226,13 @@ begin
     SameText(AFrom.Host, ATo.Host) and (AFrom.Port = ATo.Port);
 end;
 
+{ The origin two URLs share exactly when SameHTTPOrigin holds for them. }
+function HTTPOrigin(const AURL: THTTPParsedURL): string;
+begin
+  Result := LowerCase(Format('%s://%s:%d', [AURL.Scheme, AURL.Host,
+    AURL.Port]));
+end;
+
 function IsSameHTTPOrigin(const AFromURL, AToURL: string): Boolean;
 begin
   Result := SameHTTPOrigin(ParseHTTPURL(AFromURL), ParseHTTPURL(AToURL));
@@ -2254,12 +2253,10 @@ type
   TAddressDenial = (adNone, adCapability, adPrivate);
 var
   Parsed, NextParsed: THTTPParsedURL;
-  ResolvedAddress: string;
   Addresses: THTTPAddresses;
   ConnectedIndex: Integer;
-  MaxBodyBytes: Integer;
   Sock: TSocket;
-  Transport: TTransportSecurityConnection;
+  MaxBodyBytes: Integer;
   Request, Body: TBytes;
   SentHeaders: THTTPHeaders;
   Raw: TRawHTTPResponse;
@@ -2271,12 +2268,14 @@ var
   Method: string;
   HeaderNameLower: string;
   DeadlineNs: Int64;
-  { A connection is open (Sock, Transport); Reused: it carried the previous
-    hop, a redirect within the same origin. }
-  Connected, Reused: Boolean;
+  { The open connection, nil between hops that do not share one; Reused: it
+    carried an earlier hop or request. }
+  Connection: THTTPConnection;
+  Reused: Boolean;
   { The hop is made again, on a connection of its own. }
   Retried: Boolean;
   Cancellation: TNetworkCancellation;
+  Pool: THTTPConnectionPool;
 
   procedure AddSentHeader(const AName, AValue: string);
   begin
@@ -2305,14 +2304,11 @@ var
     Result := Integer((RemainingNs + 999999) div 1000000);
   end;
 
-  { Resolves the destination once and validates both the name and the address
-    it resolved to, returning the address the caller must connect to.
-
-    Order matters. The name check runs first so an off-allowlist host is
-    rejected without a DNS lookup, which keeps a denied request from becoming
-    an observable side effect. The address check runs on the resolved value,
-    because that is the only form in which "is this target internal" is a
-    meaningful question. }
+  { The checks of a destination, in the order they run. The name check runs
+    first so an off-allowlist host is rejected without a DNS lookup, which
+    keeps a denied request from becoming an observable side effect. The
+    address check runs on the resolved value, because that is the only form
+    in which "is this target internal" is a meaningful question. }
   procedure ValidateName(const AParsed: THTTPParsedURL);
   var
     Reason, Scope: string;
@@ -2391,7 +2387,9 @@ var
     RaiseAddressDenial(AParsed, AAddress, Reason, Denial, MethodDenied);
   end;
 
-  function ResolveAndValidateDestination(
+  { Resolves the destination once and returns the addresses the caller may
+    connect to. }
+  function ResolveDestination(
     const AParsed: THTTPParsedURL): THTTPAddresses;
   var
     Address: THTTPAddress;
@@ -2399,7 +2397,6 @@ var
     FirstDenial, Denial: TAddressDenial;
     FirstMethodDenied, MethodDenied: Boolean;
   begin
-    ValidateName(AParsed);
     Result := nil;
     FirstDenial := adNone;
     FirstMethodDenied := False;
@@ -2426,15 +2423,23 @@ var
 
   procedure CloseConnection;
   begin
-    if Connected then
+    FreeAndNil(Connection);
+  end;
+
+  { The hop is done with the connection, which another request may use when
+    the response ended cleanly. }
+  procedure ReleaseConnection;
+  var
+    Released: THTTPConnection;
+  begin
+    if not Raw.Reusable or not Assigned(Pool) then
     begin
-      Connected := False;
-      try
-        CloseTransportSecurity(Transport);
-      finally
-        SocketClose(Sock);
-      end;
+      CloseConnection;
+      Exit;
     end;
+    Released := Connection;
+    Connection := nil;
+    Pool.Give(Released);
   end;
 
 begin
@@ -2461,8 +2466,9 @@ begin
     Body := ABody;
   Cancellation := APolicy.Cancellation;
 
-  Connected := False;
-  Reused := False;
+  Pool := APolicy.Connections as THTTPConnectionPool;
+
+  Connection := nil;
   Retried := False;
   try
     while True do
@@ -2473,37 +2479,44 @@ begin
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
-      Retried := False;
-      if not Reused then
-        ARecorder.BeginStep(hesLookup);
-      if Reused then
+      ValidateName(Parsed);
+      { Only GET and HEAD use a connection again: it may turn out dead, and a
+        request that changes something is never sent twice. }
+      if Assigned(Pool) and not Assigned(Connection) and not Retried and
+         IsReadOnlyHTTPMethod(Method) then
       begin
-        { A redirect within the origin rides the connection that answered
-          it: the name is checked again, and the address it was pinned to
-          is checked again, without a second lookup. }
-        ValidateName(Parsed);
-        ValidateAddress(Parsed, ResolvedAddress);
-      end
+        Connection := Pool.Take(HTTPOrigin(Parsed));
+        if Assigned(Connection) then
+          Connection.Bind(DeadlineNs, Cancellation);
+      end;
+      Retried := False;
+      Reused := Assigned(Connection);
+      if Reused then
+        { The address the connection was pinned to is checked again, without a
+          second lookup. }
+        ValidateAddress(Parsed, Connection.Address)
       else
+      begin
+        ARecorder.BeginStep(hesLookup);
         { Runs on every pass of this loop that opens a connection, so a
           redirect hop is resolved, validated, and pinned exactly like the
           initial request. }
-        Addresses := ResolveAndValidateDestination(Parsed);
+        Addresses := ResolveDestination(Parsed);
+      end;
       { The lookup cannot be interrupted: a request cancelled during it ends
         here. }
       CheckCancelled;
       ValidateHTTPRequestText(Parsed.Path, 'request target', False);
       if not Reused then
       begin
-        FillChar(Transport, SizeOf(Transport), 0);
         ARecorder.BeginStep(hesConnect);
         { The worker receives only the checked endpoints. The winning one
-          stays pinned for same-origin redirects on this connection. }
+          stays pinned for the later hops and requests on this connection. }
         Sock := ConnectSocket(Parsed.Host, Parsed.Port, Addresses, DeadlineNs,
           RemainingTimeoutMilliseconds, Cancellation, ConnectedIndex);
-        ResolvedAddress := Addresses[ConnectedIndex].Text;
-        Connected := True;
-        ARecorder.SetConnection(ResolvedAddress, False);
+        Connection := THTTPConnection.Create(HTTPOrigin(Parsed),
+          Addresses[ConnectedIndex].Text, Sock);
+        ARecorder.SetConnection(Connection.Address, False);
         CheckCancelled;
         ConfigureSocketTimeout(Sock, RemainingTimeoutMilliseconds);
         { TLS still verifies against the hostname. Pinning changes which
@@ -2514,8 +2527,8 @@ begin
         begin
           ARecorder.BeginStep(hesSecure);
           try
-            StartTransportSecurity(Transport, Sock, Parsed.Host, DeadlineNs,
-              Cancellation);
+            StartTransportSecurity(Connection.Transport, Sock, Parsed.Host,
+              DeadlineNs, Cancellation);
           except
             CheckCancelled;
             { A handshake the deadline ended is the request timing out. }
@@ -2527,19 +2540,20 @@ begin
       end
       else
       begin
-        ARecorder.SetConnection(ResolvedAddress, True);
-        ConfigureSocketTimeout(Sock, RemainingTimeoutMilliseconds);
+        ARecorder.SetConnection(Connection.Address, True);
+        ConfigureSocketTimeout(Connection.Socket,
+          RemainingTimeoutMilliseconds);
       end;
 
       ValidateHTTPRequestHeaders(AHeaders);
       SentHeaders := nil;
       AddSentHeader('Host', HTTPDestinationScope(Parsed));
       { HTTP/1.1 connections persist by default (RFC 9112 section 9.3), so
-        a redirect within the origin can reuse this one. When no redirect
-        can follow, the server is asked to close it, so the closed socket
+        a redirect within the origin can reuse this one. When nothing can
+        follow on it, the server is asked to close it, so the closed socket
         waits out TIME-WAIT on its side, not here. }
-      if (APolicy.RedirectMode <> hrmFollow) or
-         (Redirects >= AMaxRedirects) then
+      if not Assigned(Pool) and ((APolicy.RedirectMode <> hrmFollow) or
+         (Redirects >= AMaxRedirects)) then
         AddSentHeader('Connection', 'close');
 
       if not HasRequestHeader(AHeaders, 'user-agent') then
@@ -2592,7 +2606,8 @@ begin
       try
         ARecorder.BeginStep(hesSend);
         try
-          SendAll(Sock, Transport, Request, DeadlineNs, Cancellation);
+          SendAll(Connection.Socket, Connection.Transport, Request,
+            DeadlineNs, Cancellation);
         except
           { A send on a reused connection that fails (plain or TLS): the
             server closed it, and no response can come. }
@@ -2603,8 +2618,8 @@ begin
               raise;
         end;
         ARecorder.BeginStep(hesWait);
-        Raw := ReadResponse(Sock, Transport, IsHead, DeadlineNs,
-          MaxBodyBytes, APolicy.RedirectMode = hrmError, Reused,
+        Raw := ReadResponse(Connection.Socket, Connection.Transport, IsHead,
+          DeadlineNs, MaxBodyBytes, APolicy.RedirectMode = hrmError, Reused,
           Cancellation, ARecorder);
         ARecorder.EndHop(Length(Raw.Body));
       except
@@ -2623,14 +2638,12 @@ begin
             requested twice. }
           if Reused and (E is EHTTPNoResponse) then
           begin
-            Reused := False;
             Retried := True;
             Continue;
           end;
           raise;
         end;
       end;
-      Reused := False;
 
       { WHATWG Fetch, HTTP fetch: a redirect status is handled by the
         request's redirect mode. "error" is a network error, "manual"
@@ -2686,17 +2699,15 @@ begin
             (scheme, host and port), on a message that ended cleanly, and
             only for GET or HEAD, so a closed keep-alive socket never makes
             the client send a request that changes something twice. }
-          if Raw.Reusable and SameHTTPOrigin(Parsed, NextParsed) and
-             IsReadOnlyHTTPMethod(Method) then
-            Reused := True
-          else
-            CloseConnection;
+          if not Raw.Reusable or not SameHTTPOrigin(Parsed, NextParsed) or
+             not IsReadOnlyHTTPMethod(Method) then
+            ReleaseConnection;
           Continue;
         end;
       end;
 
       // No redirect — build final response; decoding needs no connection
-      CloseConnection;
+      ReleaseConnection;
       Result.StatusCode := Raw.StatusCode;
       Result.StatusText := Raw.StatusText;
       Result.Headers := Raw.Headers;
@@ -2831,6 +2842,15 @@ end;
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
+
+function CreateHTTPConnections: THTTPConnections;
+begin
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  Result := nil;
+  {$ELSE}
+  Result := THTTPConnectionPool.Create;
+  {$ENDIF}
+end;
 
 function HTTPGet(const AURL: string;
   const AHeaders: THTTPHeaders; const AAllowedHosts: TStrings;
