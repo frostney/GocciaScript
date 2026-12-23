@@ -829,6 +829,264 @@ describe("toMatchObject with Set and Map", () => {
   });
 });
 
+describe("deep equality through a cycle", () => {
+  const one = () => {
+    const a = { v: 1 };
+    a.self = a;
+    return a;
+  };
+  const two = () => {
+    const b = { v: 1 };
+    b.self = { v: 1, self: b };
+    return b;
+  };
+
+  test("an object that holds itself does not equal two objects that hold each other", () => {
+    expect(one()).not.toEqual(two());
+    expect(two()).not.toEqual(one());
+    expect(one()).not.toStrictEqual(two());
+    expect([one()]).not.toContainEqual(two());
+  });
+
+  test("equal cycles still compare equal", () => {
+    expect(one()).toEqual(one());
+    expect(two()).toEqual(two().self);
+    expect(two()).toStrictEqual(two());
+    expect([two()]).toContainEqual(two());
+  });
+
+  test("an object met again beside another expected value is unequal on either side", () => {
+    expect(one()).not.toEqual({ v: 1, self: one() });
+    expect({ v: 1, self: one() }).not.toEqual(one());
+  });
+
+  test("a pair leaves the path once compared", () => {
+    const shared = one();
+    expect({ x: shared, y: shared }).toEqual({ x: one(), y: one() });
+    expect({ x: shared, y: shared }).not.toEqual({ x: one(), y: two() });
+  });
+
+  test("array cycles of different lengths are unequal", () => {
+    const a = [];
+    a.push(a);
+    const b1 = [];
+    b1.push([b1]);
+    // Vitest overflows the stack printing the positive form's message, so only the negated form is asserted
+    expect(a).not.toEqual(b1);
+    expect(b1).not.toEqual(a);
+  });
+
+  test("a cycle through an object and an array is unequal to one of a different length", () => {
+    const a = { v: 1 };
+    a.n = [a];
+    const b1 = { v: 1 };
+    b1.n = [{ v: 1, n: [b1] }];
+    expect(a).not.toEqual(b1);
+    expect(b1).not.toEqual(a);
+  });
+
+  test("toHaveProperty with a value reads a cycle the same way", () => {
+    expect({ p: one() }).not.toHaveProperty("p", two());
+  });
+
+  test("objectContaining reads a cycle the same way", () => {
+    expect({ p: one() }).not.toEqual(expect.objectContaining({ p: two() }));
+  });
+
+  test("arrayContaining reads a cycle the same way", () => {
+    expect([one()]).not.toEqual(expect.arrayContaining([two()]));
+  });
+
+  test("toBeOneOf reads a cycle the same way", () => {
+    expect(one()).not.toEqual(expect.toBeOneOf([two()]));
+  });
+
+  test("toThrow with an error reads a cycle the same way", () => {
+    const thrown = Object.assign(new Error("m"), { d: one() });
+    expect(() => {
+      throw thrown;
+    }).not.toThrow(Object.assign(new Error("m"), { d: two() }));
+  });
+
+  test("arrayContaining and objectContaining take the sample first, so a Set's cycle stack looks on the received side", () => {
+    const ring = () => {
+      const s = new Set();
+      s.add([s]);
+      return s;
+    };
+    const keyed = () => {
+      const s = new Set();
+      s.add({ s });
+      return s;
+    };
+    const mapped = () => {
+      const m = new Map();
+      m.set("k", [m]);
+      return m;
+    };
+    expect(ring()).toEqual(new Set([expect.arrayContaining([ring()])]));
+    expect(keyed()).toEqual(new Set([expect.objectContaining({ s: keyed() })]));
+    expect(mapped()).toEqual(new Map([["k", expect.arrayContaining([mapped()])]]));
+  });
+
+  const receivedSideOnly = (make) => {
+    const x = make();
+    x.self = x;
+    const leadIn = Object.assign(make(), { self: x });
+    const self = make();
+    self.self = self;
+    const b1 = make();
+    const b2 = make();
+    b1.self = b2;
+    b2.self = b1;
+    expect(leadIn).toEqual(self);
+    expect(self).not.toEqual(leadIn);
+    expect(self).not.toEqual(b1);
+  };
+
+  test("a cycle through a typed array is looked up on the received side only", () => {
+    receivedSideOnly(() => new Uint8Array(1));
+  });
+
+  test("a cycle through another iterable is looked up on the received side only", () => {
+    receivedSideOnly(() => ({ t: 1, *[Symbol.iterator]() {} }));
+  });
+
+  test("an asymmetric matcher inside a Set member compares with the Set's cycle stack", () => {
+    const set = new Set();
+    set.add({ k: set });
+    expect(set).not.toEqual(new Set([expect.objectContaining({ k: set })]));
+  });
+
+  test("a cycle through a Set, a Map or String objects is looked up on the received side only", () => {
+    const setOne = () => {
+      const s = new Set();
+      const o = { s };
+      s.add(o);
+      return o;
+    };
+    const setTwo = () => {
+      const s1 = new Set();
+      const s2 = new Set();
+      const o1 = { s: s1 };
+      s1.add({ s: s2 });
+      s2.add(o1);
+      return o1;
+    };
+    expect(setOne()).not.toEqual(setTwo());
+    expect(setTwo()).toEqual(setOne());
+    const mapOne = () => {
+      const m = new Map();
+      const o = { m };
+      m.set("k", o);
+      return o;
+    };
+    const mapTwo = () => {
+      const m1 = new Map();
+      const m2 = new Map();
+      const o1 = { m: m1 };
+      m1.set("k", { m: m2 });
+      m2.set("k", o1);
+      return o1;
+    };
+    expect(mapOne()).not.toEqual(mapTwo());
+    expect(mapTwo()).toEqual(mapOne());
+    const self = () => {
+      const s = new String("a");
+      s.self = s;
+      return s;
+    };
+    const ring = () => {
+      const t1 = new String("a");
+      const t2 = new String("a");
+      const t3 = new String("a");
+      t1.self = t2;
+      t2.self = t3;
+      t3.self = t1;
+      return t1;
+    };
+    expect(self()).not.toEqual(ring());
+    expect(ring()).toEqual(self());
+  });
+
+  test("a Set met again inside its own member is unequal even to itself when paired with another", () => {
+    const held = new Set();
+    held.add({ x: held });
+    expect(held).not.toEqual(new Set([{ x: held }]));
+  });
+
+  test("error cause cycles of different lengths are unequal", () => {
+    const e = new Error("m");
+    e.cause = e;
+    const e1 = new Error("m");
+    const e2 = new Error("m");
+    e1.cause = e2;
+    e2.cause = e1;
+    expect(e).not.toEqual(e1);
+  });
+
+  test("toStrictEqual starts the path again at the first array", () => {
+    const self = () => {
+      const o = { arr: [] };
+      o.arr.push(o);
+      return o;
+    };
+    const leadIn = () => {
+      const B = [];
+      B.push({ arr: B });
+      return { arr: B };
+    };
+    expect(self()).toStrictEqual(leadIn());
+    expect(self()).not.toEqual(leadIn());
+    expect([self()]).not.toStrictEqual([leadIn()]);
+    expect(new Set([self()])).toStrictEqual(new Set([leadIn()]));
+  });
+
+  test("toStrictEqual gives an iterable below an array inside an iterable the restart back", () => {
+    const self = () => {
+      const o = { arr: [] };
+      o.arr.push(o);
+      return o;
+    };
+    const leadIn = () => {
+      const B = [];
+      B.push({ arr: B });
+      return { arr: B };
+    };
+    expect(new Set([[new Set([self()])]])).toStrictEqual(new Set([[new Set([leadIn()])]]));
+    const nest = (o) => new Map([["k", [new Map([["k", o]])]]]);
+    expect(nest(self())).toStrictEqual(nest(leadIn()));
+    expect([new Set([self()])]).not.toStrictEqual([new Set([leadIn()])]);
+  });
+
+  test("objectContaining compares the sample's Set first, so each of its members needs a partner", () => {
+    expect({ s: new Set([{ n: 1 }, { n: 1 }]) }).not.toEqual(expect.objectContaining({ s: new Set([{ n: 1 }, { n: 2 }]) }));
+  });
+
+  test("arrayContaining compares the sample's Set first, so each of its members needs a partner", () => {
+    expect([new Set([{ n: 1 }, { n: 1 }])]).not.toEqual(expect.arrayContaining([new Set([{ n: 1 }, { n: 2 }])]));
+  });
+
+  test("toMatchObject's full comparison pairs a String object met again with its first partner", () => {
+    const self = () => {
+      const s = new String("a");
+      s.self = s;
+      return s;
+    };
+    const ring = () => {
+      const t1 = new String("a");
+      const t2 = new String("a");
+      const t3 = new String("a");
+      t1.self = t2;
+      t2.self = t3;
+      t3.self = t1;
+      return t1;
+    };
+    expect({ x: self() }).not.toMatchObject({ x: ring() });
+    expect({ x: ring() }).toMatchObject({ x: self() });
+  });
+});
+
 describe("toMatchObject through a cycle", () => {
   test("an equal shape through a cycle matches", () => {
     const a = { v: 1 };

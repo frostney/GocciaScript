@@ -40,6 +40,11 @@ describe("expect.objectContaining", () => {
     expect([undefined]).not.toStrictEqual([,]);
   });
 
+  test("compares the sample's value first, so each member of its Set needs a partner in the received one", () => {
+    expect({ s: new Set([{ n: 1 }, { n: 1 }]) }).not.toEqual(expect.objectContaining({ s: new Set([{ n: 1 }, { n: 2 }]) }));
+    expect({ s: new Set([{ n: 1 }, { n: 2 }]) }).toEqual(expect.objectContaining({ s: new Set([{ n: 1 }, { n: 2 }]) }));
+  });
+
   test("rejects a non-object sample when matched", () => {
     expect(() => expect({}).toEqual(expect.objectContaining(1))).toThrow(
       "You must provide an object to ObjectContaining",

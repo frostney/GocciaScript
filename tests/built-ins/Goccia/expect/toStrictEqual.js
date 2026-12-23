@@ -355,3 +355,61 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(new SubMap([[1, 1]])).not.toStrictEqual(new Map([[1, 1]]));
   });
 });
+
+describe("toStrictEqual through a cycle", () => {
+  // o holds itself in an array; the expected object's array holds c, whose array is that same array
+  const self = () => {
+    const o = { arr: [] };
+    o.arr.push(o);
+    return o;
+  };
+  const leadIn = () => {
+    const B = [];
+    B.push({ arr: B });
+    return { arr: B };
+  };
+
+  test("an object that holds itself does not strictly equal two objects that hold each other", () => {
+    const one = () => {
+      const a = { v: 1 };
+      a.self = a;
+      return a;
+    };
+    const two = () => {
+      const b = { v: 1 };
+      b.self = { v: 1, self: b };
+      return b;
+    };
+    expect(one()).not.toStrictEqual(two());
+    expect(two()).not.toStrictEqual(one());
+    expect(two()).toStrictEqual(two());
+  });
+
+  test("the path starts again at the first array, as Vitest's sparseArrayEquality compares it afresh", () => {
+    expect(self()).toStrictEqual(leadIn());
+  });
+
+  test("an array above the first one has already started the path again", () => {
+    expect([self()]).not.toStrictEqual([leadIn()]);
+  });
+
+  test("a Set member keeps the path's restart at its first array", () => {
+    expect(new Set([self()])).toStrictEqual(new Set([leadIn()]));
+    expect([new Set([self()])]).not.toStrictEqual([new Set([leadIn()])]);
+  });
+
+  test("a Set below an array inside a Set gets the restart back, as Vitest hands it the outer Set's testers", () => {
+    expect(new Set([[new Set([self()])]])).toStrictEqual(new Set([[new Set([leadIn()])]]));
+  });
+
+  test("a Map below an array inside a Map gets the restart back, as Vitest hands it the outer Map's testers", () => {
+    const nest = (o) => new Map([["k", [new Map([["k", o]])]]]);
+    expect(nest(self())).toStrictEqual(nest(leadIn()));
+  });
+
+  test("a String object's entries are compared as an array that has already started the path again", () => {
+    expect(Object.assign(new String("a"), { o: self() })).not.toStrictEqual(
+      Object.assign(new String("a"), { o: leadIn() }),
+    );
+  });
+});

@@ -48,6 +48,28 @@ describe("toHaveBeenCalledWith", () => {
     expect(fn).not.toHaveBeenCalledWith({});
   });
 
+  test("compares a cyclic argument or return value as toEqual does", () => {
+    const one = () => {
+      const a = { v: 1 };
+      a.self = a;
+      return a;
+    };
+    const two = () => {
+      const b = { v: 1 };
+      b.self = { v: 1, self: b };
+      return b;
+    };
+    const fn = mock();
+    fn(one());
+
+    expect(fn).toHaveBeenCalledWith(one());
+    expect(fn).not.toHaveBeenCalledWith(two());
+    const returns = mock(one);
+    returns();
+    expect(returns).toHaveReturnedWith(one());
+    expect(returns).not.toHaveReturnedWith(two());
+  });
+
   test("matches any recorded call", () => {
     const fn = mock();
     fn("first");
