@@ -431,6 +431,10 @@ var
     on macOS when no kqueue can be made, so a test can show that the critical timer is what stops a run on time
     there (scripts/engine/limit-timer-on-time-test.pas). Set as LimitTimerHoldBackMs is }
   LimitTimerPlainWait: Boolean = False;
+  { tests only: how many milliseconds past its deadline the last timer thread to fire woke for it, written as it
+    fires; a host's own code sets it to -1 before a run and reads it after, so a test can tell how late the timer
+    woke from how late the run ended (scripts/engine/limit-timer-on-time-test.pas) }
+  LimitTimerFiredLateMs: Int64 = -1;
 type
   { the writes that raise the frame bound after a look at the interrupt: SetMaxFrames', the two of CallRebased
     (before the call and after it) and the one that delivers a memory refusal }
@@ -974,7 +978,7 @@ type
   end;
   {$ELSE}
   { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit, and wakes the
-    wait it is in (RunWait). macOS delays a plain timed wait on purpose (on hosted macOS CI runners up to 160 ms past
+    wait it is in (RunWait). macOS delays a plain timed wait on purpose (on hosted macOS CI runners up to 150 ms past
     its time, and more in a process at background priority: ADR 0281 has the kernel's rule), so there this thread
     sleeps on a kqueue timer marked critical, which the system barely delays (KQ, ADR 0314). Where the system has
     none, or no kqueue can be made, it sleeps on Wake. The engine thread also fires a passed deadline itself where
@@ -1182,7 +1186,14 @@ begin
   Sleep(ATimeoutMs);
   {$ELSE}
   T := LimitTimer;
-  if (T <> nil) and not WaitWithTimer(T, AEvent) then
+  if T = nil then
+  begin
+    { no deadline: the wait as it was before the timer took part }
+    if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
+    else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+    Exit;
+  end;
+  if not WaitWithTimer(T, AEvent) then
   begin
     { the deadline in force has fired, and the caller sees the interrupt at its next look. A caller that waits on
       without looking at it (a provider's download, which only its own deadline or the host's abort ends) waits in
@@ -1196,12 +1207,9 @@ begin
     if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
     else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
   finally
-    if T <> nil then
-    begin
-      EnterCriticalSection(T.Lock);
-      T.RunWait := nil;
-      LeaveCriticalSection(T.Lock);
-    end;
+    EnterCriticalSection(T.Lock);
+    T.RunWait := nil;
+    LeaveCriticalSection(T.Lock);
   end;
   {$ENDIF}
 end;
@@ -1364,10 +1372,11 @@ const
   EV_ADD = $0001;
   EV_ONESHOT = $0010;
   EV_CLEAR = $0020;
+  EV_ERROR = $4000;
   NOTE_TRIGGER = $01000000;
   { the timer is coalesced as little as the system can (<sys/event.h>: "minimal timer coalescing"), whatever the
-    thread's latency tier, the process's priority or the user idle level: on hosted CI runners it woke within 2 ms
-    where a plain timed wait woke up to 160 ms late (ADR 0314) }
+    thread's latency tier, the process's priority or the user idle level: on hosted CI runners it woke a median of
+    0.3 ms late where a plain timed wait woke up to 150 ms late, 200 ms at background priority (ADR 0314) }
   NOTE_CRITICAL = $00000020;
   { the identifiers of the timer's two events in its kqueue }
   KQ_WAKE = 1;
@@ -1405,24 +1414,31 @@ begin
 end;
 {$ENDIF}
 
+const
+  { the longest nap: a deadline further off is looked at again a day later. The system refuses a kqueue timer of
+    about 2e13 ms (ERANGE), and the plain wait takes a 32-bit timeout }
+  NAP_MAX_MS = 86400000;
+
 procedure TLimitTimer.Nap(Ms: QWord);
 {$IFDEF DARWIN}
-var Change, Got: TKEvent;
+var Change, Got: TKEvent; Got1: LongInt;
 {$ENDIF}
 begin
+  if Ms > NAP_MAX_MS then Ms := NAP_MAX_MS;
   {$IFDEF DARWIN}
   if KQ >= 0 then
   begin
     { until the wake, or the critical timer: one shot, in milliseconds, set again by each nap that has one. A
       timer left from a nap the wake ended can end a later nap early, which the caller's loop takes as a look
-      at the clock. An error (EINTR) ends the nap early too }
-    if Ms = 0 then kevent(KQ, nil, 0, @Got, 1, nil)
+      at the clock, and so does a signal (EINTR). A kqueue that refuses the nap leaves it to the plain wait on
+      the event, which the wake sets too, so the thread neither spins nor misses a wake }
+    if Ms = 0 then Got1 := kevent(KQ, nil, 0, @Got, 1, nil)
     else
     begin
       SetKEvent(Change, KQ_TIMER, EVFILT_TIMER, EV_ADD or EV_ONESHOT, NOTE_CRITICAL, PtrInt(Ms));
-      kevent(KQ, @Change, 1, @Got, 1, nil);
+      Got1 := kevent(KQ, @Change, 1, @Got, 1, nil);
     end;
-    Exit;
+    if ((Got1 >= 0) or (fpgeterrno = ESysEINTR)) and ((Got1 <> 1) or (Got.Flags and EV_ERROR = 0)) then Exit;
   end;
   {$ENDIF}
   if Ms = 0 then RTLEventWaitFor(Wake) else RTLEventWaitFor(Wake, Ms);
@@ -1438,9 +1454,10 @@ begin
   begin
     SetKEvent(Change, KQ_WAKE, EVFILT_USER, 0, NOTE_TRIGGER, 0);
     kevent(KQ, @Change, 1, nil, 0, nil);
-    Exit;
   end;
   {$ENDIF}
+  { also with a kqueue: a nap the kqueue refused waits on the event (Nap). A set left over ends a later plain nap
+    early, which the caller's loop takes as a look at the clock }
   RTLEventSetEvent(Wake);
 end;
 
@@ -1488,6 +1505,7 @@ begin
         System.WriteBarrier;
         PFrameLimit^ := 0;
         Fired := D;
+        LimitTimerFiredLateMs := Int64(Now - D);
         { the engine's thread waits for something else: the wait ends now, and its caller sees the interrupt }
         if RunWait <> nil then RTLEventSetEvent(RunWait);
       end;

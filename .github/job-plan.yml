@@ -235,6 +235,6 @@ workflows:
       reads: ["@engine", scripts/engine/**, scripts/fetch_test_server.py]
     platform-build:
       reads: ["@engine"]
-      checks: [scripts/engine/limit-timer-on-time-test.pas]
+      checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]
