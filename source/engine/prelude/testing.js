@@ -65,7 +65,7 @@
   const setForEach = Set.prototype.forEach, setHas = Set.prototype.has;
   const mapForEach = Map.prototype.forEach, mapHas = Map.prototype.has, mapGet = Map.prototype.get;
   const promiseThen = Promise.prototype.then;
-  const PromisePrototype = Promise.prototype;
+  const PromiseIntrinsic = Promise, PromisePrototype = Promise.prototype;
   const DatePrototype = global.Date.prototype;
   const RegExpPrototype = RegExp.prototype;
   const BooleanPrototype = Boolean.prototype;
@@ -951,7 +951,9 @@
         // Vitest's, an expect.extend matcher, reads only the custom testers registered globally. Two matchers compare
         // their samples with the key check of the place where they meet (strict outside a matcher or below an array,
         // loose inside a matcher), as Vitest compares them there as objects: on this comparison's path, so a pair of
-        // matchers met again in their own samples is a cycle (#3276), and the memo keeps no pair above them.
+        // matchers met again in their own samples is a cycle (#3276), and the memo keeps no pair above them. Under
+        // toMatchObject, Vitest compares two matchers as a subset, each key in a fresh equals; here they compare in
+        // full, as on main, so a cycle through their samples is decided on this path there as well.
         if (am && bm) {
           equalTaint++;
           // Vitest's Object.is comes before its cycle check
@@ -959,7 +961,7 @@
           const paired = pathPair(path, a, b);
           if (paired !== undefined) return paired;
           const below = { a, b, next: path };
-          const inner = run.sub === undefined ? run : { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined };
+          const inner = { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined };
           return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) => deepEqual(x, y, strict, below, inner));
         }
         const own = AsymmetricMatcher.spec(am ? a : b).ownEquality;
@@ -2391,14 +2393,21 @@
       // custom matchers (expect.extend) run with the actual value and the polarity. A result that is an object with
       // a then method, such as an async matcher's Promise, is settled as Vitest's JestExtendPlugin settles it: the
       // assertion returns what result.then(settle) returns, and settle reads pass and message from the value it is
-      // given, throwing the matcher's message when that fails. An unmodified Promise (no own then or constructor) is
-      // awaited instead, which settles it in the same turn and subscribes with the realm's own steps, so neither a
-      // script's Promise.prototype.then nor its Promise[Symbol.species] changes the verdict; and a then is looked up
-      // only when the result or a prototype other than Object.prototype has one, so a then a script puts on
-      // Object.prototype makes no result a thenable. Such an assertion counts when it is made, as Vitest counts an
-      // expect call, so one nobody awaits counts for its own test and never for a later one
+      // given, throwing the matcher's message when that fails. A Promise with no own then or constructor is settled
+      // without looking up its then: awaited when its constructor is the realm's Promise (Await then subscribes with
+      // the realm's own steps, in the same turn result.then would), and otherwise through the then the realm started
+      // with, which asks that constructor, not Promise, for a species; so neither a script's Promise.prototype.then nor
+      // its Promise[Symbol.species] changes the verdict. A then counts only when the result or one of its prototypes
+      // below Object.prototype has it, so a then a script puts on Object.prototype makes no result a thenable. Such an
+      // assertion counts when it is made, as Vitest counts an expect call, so one nobody awaits counts for its own
+      // test and never for a later one, and so does one whose then getter throws
       static custom(name, fn) {
         const awaited = async (p, settle) => settle(await p);
+        const thenBelowObjectPrototype = (o) => {
+          for (let p = o; p !== null && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+            if (ObjectPrototypeHasOwnProperty(p, 'then')) return true;
+          return false;
+        };
         put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
@@ -2407,13 +2416,23 @@
           if (r !== null && typeof r === 'object') {
             const plain = ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'then') &&
               !ObjectPrototypeHasOwnProperty(r, 'constructor');
-            if (plain || (subsetHasKey(r, 'then') && typeof r.then === 'function')) {
+            let thenable = plain;
+            if (!plain && thenBelowObjectPrototype(r)) {
+              try {
+                thenable = typeof r.then === 'function';
+              } catch (e) {
+                assertionCount++;
+                throw e;
+              }
+            }
+            if (thenable) {
               const negated = this.#not;
               const settle = (v) => {
                 if (!!v.pass === negated) throw new AssertionError(message(v));
               };
               assertionCount++;
-              return plain ? awaited(r, settle) : r.then(settle);
+              if (!plain) return r.then(settle);
+              return r.constructor === PromiseIntrinsic ? awaited(r, settle) : apply(promiseThen, r, [settle]);
             }
           }
           this.#check(!!r.pass, () => message(r));

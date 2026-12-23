@@ -1,3 +1,5 @@
+import { arrayHolding, objectHolding, lengthTwo, holdingThrough, holdingWith } from "./helpers/self-holding.js";
+
 class Point {
   constructor(x) {
     this.x = x;
@@ -1343,19 +1345,6 @@ describe("toEqual with matchers whose samples hold themselves", () => {
     },
   });
   const standard = { version: 1, vendor: "test", validate: () => ({ value: 1 }) };
-  // a matcher whose sample holds the matcher itself
-  const arrayHolding = (ns = expect) => {
-    const sample = [];
-    const m = ns.arrayContaining(sample);
-    sample.push(m);
-    return m;
-  };
-  const objectHolding = (ns = expect) => {
-    const sample = {};
-    const m = ns.objectContaining(sample);
-    sample.self = m;
-    return m;
-  };
   const oneOfHolding = () => {
     const sample = [];
     const m = expect.toBeOneOf(sample);
@@ -1371,27 +1360,6 @@ describe("toEqual with matchers whose samples hold themselves", () => {
   const extendHolding = () => {
     const sample = [];
     const m = expect.toHoldAnything(sample);
-    sample.push(m);
-    return m;
-  };
-  // a cycle through the given container between the matcher and its sample
-  const holdingThrough = (wrap) => {
-    const sample = [];
-    const m = expect.arrayContaining(sample);
-    sample.push(wrap(m));
-    return m;
-  };
-  // m1 -> [m2] -> m2 -> [m1]: a cycle through two matchers of one kind
-  const lengthTwo = () => {
-    const s1 = [], s2 = [];
-    const m1 = expect.arrayContaining(s1);
-    s1.push(expect.arrayContaining(s2));
-    s2.push(m1);
-    return m1;
-  };
-  const holdingWith = (x) => {
-    const sample = [x];
-    const m = expect.arrayContaining(sample);
     sample.push(m);
     return m;
   };

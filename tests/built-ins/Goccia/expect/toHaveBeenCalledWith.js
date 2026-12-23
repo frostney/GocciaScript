@@ -1,3 +1,5 @@
+import { arrayHolding } from "./helpers/self-holding.js";
+
 describe("toHaveBeenCalledWith", () => {
   test("matches a call by its arguments", () => {
     const fn = mock();
@@ -198,14 +200,6 @@ describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () =
 });
 
 describe("toHaveBeenCalledWith and matchers whose samples hold themselves", () => {
-  // a matcher whose sample holds the matcher itself
-  const arrayHolding = (ns = expect) => {
-    const sample = [];
-    const m = ns.arrayContaining(sample);
-    sample.push(m);
-    return m;
-  };
-
   test("a call with one is matched by another", () => {
     const fn = mock();
     fn(arrayHolding(), { k: arrayHolding() });

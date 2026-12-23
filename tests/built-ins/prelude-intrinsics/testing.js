@@ -290,6 +290,29 @@ test("a script's Promise.prototype.then, Promise[Symbol.species] and Object.prot
   expect(thrown).toBe("odd");
 });
 
+test("a script's Promise.prototype.constructor and then together leave an expect.extend matcher's verdict alone", async () => {
+  const saved = [Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor"), PromiseCtor.prototype.then];
+  let failing;
+  // awaiting the Promise would then ask the replaced then, which answers at once with a pass
+  Object.defineProperty(PromiseCtor.prototype, "constructor", { value: Object, writable: true, configurable: true });
+  PromiseCtor.prototype.then = (resolve) => {
+    resolve({ pass: true, message: () => "" });
+  };
+  try {
+    failing = expect(3).toBeEvenLater();
+  } finally {
+    Object.defineProperty(PromiseCtor.prototype, "constructor", saved[0]);
+    PromiseCtor.prototype.then = saved[1];
+  }
+  let message;
+  try {
+    await failing;
+  } catch (e) {
+    message = e.message;
+  }
+  expect(message).toBe("odd later");
+});
+
 test("a Promise with its own constructor is settled through its then, as any thenable is", () => {
   expect.extend({
     toReturnOwnConstructor() {

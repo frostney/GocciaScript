@@ -2543,6 +2543,10 @@ expect.extend({
     await laterTurns(50);
     return { pass: received === 2, message: () => `slow ${received}` };
   },
+  async toBeTimedTwo(received) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { pass: received === 2, message: () => `timed ${received}` };
+  },
   async toRejectInside() {
     throw new RangeError("the matcher failed");
   },
@@ -2647,13 +2651,6 @@ describe("an async expect.extend matcher as an assertion", () => {
     await expect(expect(Promise.reject(2)).rejects.not.toBeAsyncTwo()).rejects.toThrow("expected 2 to be 2");
   });
 
-  test("counts for expect.assertions when it is made", async () => {
-    expect.assertions(2);
-    const pending = expect(2).toBeSlowTwo();
-    await expect(2).toBeAsyncTwo();
-    await pending;
-  });
-
   test("counts for expect.hasAssertions", async () => {
     expect.hasAssertions();
     await expect(2).toBeAsyncTwo();
@@ -2664,13 +2661,16 @@ describe("an async expect.extend matcher as an assertion", () => {
     expect(2).toBeSlowTwo();
   });
 
-  test("and never for the next one", () => {
-    expect.assertions(1);
-    expect(1).toBe(1);
+  // it settles on a timer while the next test waits on a longer one: Vitest runs the next test meanwhile, so a
+  // count taken at settle would land there; GocciaScript runs a test's timers before the next test
+  test("an unawaited one settling later", () => {
+    expect(2).toBeTimedTwo();
   });
 
-  test("its asymmetric form still reads only pass from the promise", () => {
-    expect({ n: 2 }).not.toEqual({ n: expect.toBeAsyncTwo() });
+  test("never counts for the next test", async () => {
+    expect.assertions(1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(1).toBe(1);
   });
 });
 

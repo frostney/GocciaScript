@@ -59,7 +59,9 @@ The assertion returns a Promise. It resolves when the matcher's answer passes, a
 
 Always `await` it. The assertion counts for `expect.assertions()` and `expect.hasAssertions()` when you make it, so one you forget to await still counts for its own test, and never for a later one. If it then fails, the failure is an unhandled rejection: it fails that test, or the file when the test has already ended.
 
-This works for any result with a `then` method, not only a Promise. The assertion calls `then` with a function that checks the answer and returns whatever `then` returned, as Vitest does. A `then` that a script adds to `Object.prototype` does not count, and a script's `Promise.prototype.then` or `Promise[Symbol.species]` does not change the verdict.
+This works for any object with a `then` method, not only a Promise. The assertion calls `then` with a function that checks the answer, and returns what `then` returned. A function with a `then` is not settled this way, in Vitest either.
+
+A script that changes the built-ins cannot change the verdict this way: a `then` it adds to `Object.prototype` does not make a result a thenable, and its `Promise.prototype.then` or `Promise[Symbol.species]` is not used for a Promise the matcher returns, such as an async matcher's, unless that Promise has a `then` or `constructor` of its own. Vitest uses all three ([Differences from Vitest](#differences-from-vitest)).
 
 The asymmetric form, `expect.name(...)` inside another value, is not awaited ([Using a matcher inside another value](#using-a-matcher-inside-another-value)).
 
@@ -87,7 +89,7 @@ In messages it prints with its arguments, as `toBeDivisibleBy<10>`, or `not.toBe
 
 Two of these matchers compared with each other are equal when one `expect.extend` call added them under the same name, they have the same polarity and they have equal arguments. Under `.toEqual()`, two matchers with different names but equal arguments are equal too, because Vitest compares them as plain objects. `.toStrictEqual()` tells them apart.
 
-A matcher's arguments can hold the matcher itself, directly or through objects, arrays, `Set`s, `Map`s or other matchers. Two such matchers are compared as Vitest compares two objects that hold themselves: when the comparison meets the same two matchers again inside their own arguments, that pair counts as equal, and meeting one of them beside a different partner makes the two unequal.
+A matcher's arguments can hold the matcher itself, directly or through objects, arrays, `Set`s, `Map`s or other matchers. Two such matchers are compared as Vitest compares two objects that hold themselves: when the comparison meets the same two matchers again inside their own arguments, that pair counts as equal, and meeting one of them beside a different partner makes the two unequal. That is what `.toEqual()`, `.toStrictEqual()`, the call matchers and `this.equals` do in Vitest too; `.toMatchObject()` differs ([Differences from Vitest](#differences-from-vitest)).
 
 ## The matcher's context
 
@@ -144,8 +146,10 @@ The fourth argument, `strictCheck`, makes the comparison count a key that holds 
 - **`pass` counts by its truthiness.** In Vitest the asymmetric form returns `pass` as the matcher gave it, so `this.equals(4, expect.name())` can return `1`, and a `pass` of `1` does not match inside a `Set`. Here the asymmetric form always answers `true` or `false`.
 - **`expect.toBeOneOf()` compares through `.toEqual()`'s comparison** inside `this.equals` too, as it does everywhere ([Test Framework API](testing-api.md#deep-equality)).
 - **`message` is read more freely.** Vitest calls `message` and throws a `TypeError` when it is a string or missing. Here a string is used as the message, and a missing one gives the matcher's name. On a failure `message` is read twice, where Vitest reads it once.
-- **Assertions return less.** A matcher whose result has no `then` returns `undefined` from the assertion, where Vitest returns its chai assertion. With `.resolves` and `.rejects` the assertion returns a Promise, where Vitest returns a thenable of its own. A failed assertion throws an `AssertionError`, where Vitest throws an `Error`.
+- **Built-ins a script changed are not used.** For a Promise the matcher returns, Vitest calls the `then` it finds, a script's `Promise.prototype.then` included, and it takes a `then` on `Object.prototype` as making any result a thenable. Here neither changes the verdict.
+- **Assertions return less.** A matcher whose result has no `then` returns `undefined` from the assertion, where Vitest returns its chai assertion; so does a thenable whose `then` returns `undefined`. With `.resolves` and `.rejects` the assertion returns a Promise, where Vitest returns a thenable of its own. A failed assertion throws an `AssertionError`, where Vitest throws an `Error`.
 - **An unawaited failure fails the test.** In Vitest the test passes and the run fails with an unhandled rejection.
+- **Two matchers under `.toMatchObject()` compare their arguments in full.** Vitest compares them as a subset, so `expect({ k: expect.objectContaining({ a: 1, b: 2 }) }).toMatchObject({ k: expect.objectContaining({ a: 1 }) })` passes there and fails here. When the arguments lead back to the matchers, a pair met again beside a different partner is unequal here, as under `.toEqual()`, where Vitest's subset comparison can still pass it.
 - **Some shapes are not special-cased.** An object of your own with an `asymmetricMatch` method is compared as a plain object ([#3044](https://github.com/frostney/GocciaScript/issues/3044)). Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
 
 ## Related documents

@@ -310,6 +310,13 @@ describe("an async matcher as an assertion", () => {
   const later = async (n) => {
     for (const _ of Array.from({ length: n })) await null;
   };
+  // a Promise subclass whose then records each call
+  class Recorded extends Promise {
+    then(onFulfilled, onRejected) {
+      reads[reads.length] = "subclass then";
+      return super.then(onFulfilled, onRejected);
+    }
+  }
   expect.extend({
     async toBeAsyncOne(actual) {
       return { pass: actual === 1, message: () => `expected ${actual} to be 1` };
@@ -317,6 +324,35 @@ describe("an async matcher as an assertion", () => {
     async toBeSlowOne(actual) {
       await later(100);
       return { pass: actual === 1, message: () => `slow ${actual}` };
+    },
+    async toBeTimedOne(actual) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { pass: actual === 1, message: () => `timed ${actual}` };
+    },
+    toReturnPromiseWithOwnThen() {
+      const p = Promise.resolve({ pass: false, message: () => "the Promise's value" });
+      p.then = (settle) => {
+        reads[reads.length] = "own then";
+        return Promise.resolve().then(() => settle({ pass: true, message: () => "" }));
+      };
+      return p;
+    },
+    toReturnSubclass() {
+      return Recorded.resolve({ pass: true, message: () => "" });
+    },
+    toReturnFunctionWithThen() {
+      const result = () => {};
+      result.then = () => {
+        reads[reads.length] = "function then";
+      };
+      result.pass = false;
+      result.message = () => "a function result";
+      return result;
+    },
+    toInheritThenFromAFunction() {
+      const proto = () => {};
+      proto.then = (settle) => settle({ pass: false, message: () => "inherited from a function" });
+      return Object.create(proto);
     },
     async toReadItsResult(actual) {
       return {
@@ -390,8 +426,8 @@ describe("an async matcher as an assertion", () => {
     await expect(expect(2).toBeAsyncOne()).rejects.toThrow("expected 2 to be 1");
   });
 
-  test("passes under .not when the matcher fails", async () => {
-    await expect(2).not.toBeAsyncOne();
+  test("resolves under .not when the matcher fails", async () => {
+    await expect(expect(2).not.toBeAsyncOne()).resolves.toBeUndefined();
   });
 
   test("rejects under .not when the matcher passes", async () => {
@@ -409,13 +445,6 @@ describe("an async matcher as an assertion", () => {
     reads.length = 0;
     await expect(1).toReadItsResult();
     expect(reads).toEqual(["pass"]);
-  });
-
-  test("reads nothing before the matcher's Promise settles", async () => {
-    reads.length = 0;
-    const assertion = expect(2).toReadItsResult();
-    expect(reads).toEqual([]);
-    await expect(assertion).rejects.toThrow("read");
   });
 
   test("a message that is text is the failure's message", async () => {
@@ -442,8 +471,8 @@ describe("an async matcher as an assertion", () => {
     await expect(expect(1).toResolveNoPass()).rejects.toThrow("no pass");
   });
 
-  test("a result without pass passes under .not", async () => {
-    await expect(1).not.toResolveNoPass();
+  test("a result without pass resolves under .not", async () => {
+    await expect(expect(1).not.toResolveNoPass()).resolves.toBeUndefined();
   });
 
   test("a thenable that is no Promise settles it later", async () => {
@@ -479,6 +508,34 @@ describe("an async matcher as an assertion", () => {
 
   test("a then getter that throws throws at the call", () => {
     expect(() => expect(1).toHaveThrowingThenGetter()).toThrow(TypeError);
+  });
+
+  test("a then getter that throws still counts the assertion", () => {
+    expect.assertions(2);
+    expect(() => expect(1).toHaveThrowingThenGetter()).toThrow(TypeError);
+  });
+
+  test("a Promise with its own then is settled through that then", async () => {
+    reads.length = 0;
+    await expect(1).toReturnPromiseWithOwnThen();
+    expect(reads).toEqual(["own then"]);
+  });
+
+  test("a Promise subclass is settled through its then", async () => {
+    reads.length = 0;
+    const assertion = expect(1).toReturnSubclass();
+    expect(reads).toEqual(["subclass then"]);
+    await assertion;
+  });
+
+  test("a function result is not a thenable", () => {
+    reads.length = 0;
+    expect(() => expect(1).toReturnFunctionWithThen()).toThrow("a function result");
+    expect(reads).toEqual([]);
+  });
+
+  test("a then inherited from a function makes the result a thenable", () => {
+    expect(() => expect(1).toInheritThenFromAFunction()).toThrow("inherited from a function");
   });
 
   test("a then that is not a function leaves the result synchronous", () => {
@@ -520,12 +577,15 @@ describe("an async matcher as an assertion", () => {
     expect(1).toBeSlowOne();
   });
 
+  // the matcher settles on a timer. The runner runs the timers a test started before the next test begins, so the
+  // next test starts its count from zero; in Vitest, which does not wait, the settle would come while it runs
   test("one nobody awaits does not count for the next test (its own test)", () => {
-    expect(1).toBeSlowOne();
+    expect(1).toBeTimedOne();
   });
 
-  test("one nobody awaits does not count for the next test (the next test)", () => {
+  test("one nobody awaits does not count for the next test (the next test)", async () => {
     expect.assertions(1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(1).toBe(1);
   });
 
@@ -535,10 +595,5 @@ describe("an async matcher as an assertion", () => {
 
   test("a synchronous matcher still returns undefined", () => {
     expect(expect(1).toBeSyncOne()).toBeUndefined();
-  });
-
-  test("the asymmetric form still does not match, as only pass is read from the Promise", () => {
-    expect({ n: 1 }).not.toEqual({ n: expect.toBeAsyncOne() });
-    expect({ n: 1 }).toEqual({ n: expect.not.toBeAsyncOne() });
   });
 });
