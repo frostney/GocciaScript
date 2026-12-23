@@ -29,11 +29,15 @@ type
     UOffScript, UOffModule, UOnScript, UOnModule, ROffScript, ROffModule, ROnScript, ROnModule: UnicodeString;
   end;
 
-  TPath = (pRunScript, pRunModule, pRunDetect, pArtifactScript, pArtifactModule);
+  TPath = (pRunScript, pRunModule, pRunDetect, pArtifactScript, pArtifactModule, pArtifactDetect);
+  TPaths = set of TPath;
 
 const
   PathNames: array[TPath] of UnicodeString = ('run script', 'run module', 'run detected', 'artifact script',
-    'artifact module');
+    'artifact module', 'artifact detected');
+  { a Script's paths and a Module's, each source kind named; a detected entry's, the goal left to the source }
+  NamedPaths: TPaths = [pRunScript, pRunModule, pRunDetect, pArtifactScript, pArtifactModule];
+  DetectedPaths: TPaths = [pRunDetect, pArtifactDetect];
   Emoji: UnicodeString = #$D83D#$DE00;
 
 var
@@ -83,7 +87,7 @@ begin
       Engine.Profile := P;
       Engine.SourceKind := Kind;
       Engine.ResultForm := grfString;
-      if Path in [pArtifactScript, pArtifactModule] then
+      if Path in [pArtifactScript, pArtifactModule, pArtifactDetect] then
       begin
         R := Default(TGocciaRunResult);
         if not Engine.CompileArtifact(string(C.FileName), C.Source, Bytes, R) then Exit(Outcome(R));
@@ -109,8 +113,11 @@ begin
   end;
 end;
 
+{ an error is expected as '!' and a text its name or message contains; an exception that escaped the engine's API
+  ('!raised ...') matches no expectation }
 function Matches(const Got, Expected: UnicodeString): Boolean;
 begin
+  if Copy(Got, 1, 8) = '!raised ' then Exit(False);
   if (Expected <> '') and (Expected[1] = '!') then
     Result := (Got <> '') and (Got[1] = '!') and (Pos(Copy(Expected, 2, MaxInt), Got) > 0)
   else
@@ -118,11 +125,12 @@ begin
 end;
 
 procedure CheckProfile(const C: TCase; const ProfileName: UnicodeString; const P: TLangProfile;
-  const ScriptExpected, ModuleExpected: UnicodeString);
+  const ScriptExpected, ModuleExpected: UnicodeString; Paths: TPaths);
 var Path: TPath; Got, Expected: UnicodeString;
 begin
   for Path := Low(TPath) to High(TPath) do
   begin
+    if not (Path in Paths) then Continue;
     if Path in [pRunModule, pArtifactModule] then Expected := ModuleExpected else Expected := ScriptExpected;
     Got := RunPath(C, P, Path);
     Inc(Runs);
@@ -136,17 +144,47 @@ begin
   end;
 end;
 
-procedure Check(const C: TCase);
+procedure Check(const C: TCase; Paths: TPaths);
 var P: TLangProfile;
 begin
   P := Default(TLangProfile);
-  CheckProfile(C, 'unrestricted', P, C.UOffScript, C.UOffModule);
+  CheckProfile(C, 'unrestricted', P, C.UOffScript, C.UOffModule, Paths);
   SetSwitch(P, C.Switch);
-  CheckProfile(C, 'unrestricted with its switch', P, C.UOnScript, C.UOnModule);
+  CheckProfile(C, 'unrestricted with its switch', P, C.UOnScript, C.UOnModule, Paths);
   P := RecommendedProfile;
-  CheckProfile(C, 'restricted', P, C.ROffScript, C.ROffModule);
+  CheckProfile(C, 'restricted', P, C.ROffScript, C.ROffModule, Paths);
   SetSwitch(P, C.Switch);
-  CheckProfile(C, 'restricted with its switch', P, C.ROnScript, C.ROnModule);
+  CheckProfile(C, 'restricted with its switch', P, C.ROnScript, C.ROnModule, Paths);
+end;
+
+{ goccia:ast's parse() without compat takes the host's modes (ADR 0302), which an unrestricted profile has all of,
+  with the standard's identifiers; a compat list describes the parse alone, with GocciaScript's identifiers }
+procedure CheckAst(const ProfileName: UnicodeString; const P: TLangProfile; const Expected: UnicodeString);
+const
+  Source = 'import { parse } from "goccia:ast";' +
+    'const r = (t, o) => { try { parse(t, o); return "ok"; } catch (e) { return e.name; } };' +
+    '[r("var x = 1;", { module: false }), r("const \u{1F600} = 1;", { module: false }),' +
+    ' r("const \u{1F600} = 1;", { module: false, compat: [] })].join()';
+var Engine: TGocciaEngine; Got: UnicodeString;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.Profile := P;
+    Engine.ConfigJson := '{"experimental-ast": "true"}';
+    Engine.SourceKind := gskModule;
+    Engine.ResultForm := grfString;
+    Got := Outcome(Engine.Run('ast.js', Source));
+  finally
+    Engine.Free;
+  end;
+  Inc(Runs);
+  if Matches(Got, Expected) then
+    WriteLn('ok   goccia:ast parse | ', ProfileName, ' | run module | ', Got)
+  else
+  begin
+    Inc(Failures);
+    WriteLn('FAIL goccia:ast parse | ', ProfileName, ' | run module | got ', Got, ' | expected ', Expected);
+  end;
 end;
 
 procedure Add(const Name, FileName, Source: UnicodeString; Switch: TSwitch;
@@ -165,7 +203,25 @@ begin
   C.ROffModule := ROffModule;
   C.ROnScript := ROnScript;
   C.ROnModule := ROnModule;
-  Check(C);
+  Check(C, NamedPaths);
+end;
+
+{ a detected entry (gskDetect) whose module syntax makes it a Module: through Run and through CompileArtifact, each
+  expectation for a profile without and with the case's switch }
+procedure AddDetected(const Name, Source: UnicodeString; Switch: TSwitch;
+  const UOff, UOn, ROff, ROn: UnicodeString);
+var C: TCase;
+begin
+  C := Default(TCase);
+  C.Name := Name;
+  C.FileName := 'case.js';
+  C.Source := Source;
+  C.Switch := Switch;
+  C.UOffScript := UOff;
+  C.UOnScript := UOn;
+  C.ROffScript := ROff;
+  C.ROnScript := ROn;
+  Check(C, DetectedPaths);
 end;
 
 { a form an unrestricted profile reads without its switch, which a restricted one refuses until the switch is set }
@@ -183,9 +239,11 @@ begin
     '!''function'' declarations are not supported');
   AddForm('for(;;)', 'let s = 0; for (let i = 0; i < 3; i++) s += i; s', swForLoop, '3',
     '!Traditional ''for(;;)'' loops are not supported');
-  AddForm('while and do...while', 'let n = 0; while (n < 3) n++; do n++; while (n < 5); n', swWhileLoop, '5',
-    '!''while'' loops are not supported');
-  AddForm('loose equality', '1 == "1" && null != 0', swLooseEq, 'true', '!''=='' (loose equality) is not supported');
+  AddForm('while', 'let n = 0; while (n < 3) n++; n', swWhileLoop, '3', '!''while'' loops are not supported');
+  AddForm('do...while', 'let n = 0; do n++; while (n < 2); n', swWhileLoop, '2',
+    '!''do...while'' loops are not supported');
+  AddForm('loose equality', '1 == "1"', swLooseEq, 'true', '!''=='' (loose equality) is not supported');
+  AddForm('loose inequality', '1 != "1"', swLooseEq, 'false', '!''!='' (loose inequality) is not supported');
   AddForm('labels', 'let r = 0; outer: for (const a of [1, 2]) { for (const b of [1, 2]) { if (b === 2) continue ' +
     'outer; r += a; } } r', swLabels, '3', '!Labeled statements are not supported');
   AddForm('for...in', 'const ks = []; for (const k in { a: 1, b: 2 }) ks.push(k); ks.join()', swForIn, 'a,b',
@@ -198,19 +256,20 @@ begin
     '!''with'' statements are not allowed in strict mode', '!''with'' statements require --compat-non-strict-mode',
     '!''with'' statements are not allowed in strict mode', '6', '!''with'' statements are not allowed in strict mode');
   Add('arguments', 'case.js', '({ m() { return arguments.length; } }).m(1, 2)', swArgumentsObject,
-    '2', '2', '2', '2', '!arguments', '!arguments', '2', '2');
+    '2', '2', '2', '2', '!arguments is not defined', '!arguments is not defined', '2', '2');
   Add('Function constructor', 'case.js', 'new Function("a", "return a + 1")(1)', swFunctionCtor,
-    '2', '2', '2', '2', '!Function constructor', '!Function constructor', '2', '2');
+    '2', '2', '2', '2', '!Dynamic code generation is disabled', '!Dynamic code generation is disabled', '2', '2');
   { ShadowRealm is no part of the language (a proposal): its own switch in either profile }
   Add('ShadowRealm', 'case.js', 'typeof ShadowRealm', swShadowRealm,
     'undefined', 'undefined', 'function', 'function', 'undefined', 'undefined', 'function', 'function');
-  { ADR 0177: escape and unescape are on in an unrestricted profile }
+  { escape and unescape are on in an unrestricted profile (InstallHostFor in Goccia.Embed) }
   Add('escape and unescape', 'case.js', 'typeof escape + " " + typeof unescape', swAnnexB,
     'function function', 'function function', 'function function', 'function function',
     'undefined undefined', 'undefined undefined', 'function function', 'function function');
   { ADR 0222: HTML-like comments only under AnnexB, in Script code only, whatever the profile }
   Add('HTML-like comment', 'case.js', 'const h = 1;' + #10 + '<!-- a comment' + #10 + 'h', swAnnexB,
-    '!SyntaxError', '!SyntaxError', '1', '!SyntaxError', '!SyntaxError', '!SyntaxError', '1', '!SyntaxError');
+    '!Expected expression', '!Expected expression', '1', '!Expected expression', '!Expected expression',
+    '!Expected expression', '1', '!Expected expression');
   { warning recovery is a restricted profile's: it skips a form that is off, and an unrestricted profile has every
     form on }
   Add('warning recovery', 'case.js', 'var x = 1; typeof x', swWarningUnsupported,
@@ -218,14 +277,25 @@ begin
     '!''var'' declarations are not supported', 'undefined', 'undefined');
   { run-time type checks are a restricted profile's }
   Add('strict types', 'case.ts', 'let n: number = 1; n = "s" as any; typeof n', swStrictTypes,
-    'string', 'string', 'string', 'string', 'string', 'string', '!TypeError', '!TypeError');
+    'string', 'string', 'string', 'string', 'string', 'string', '!is not assignable to type',
+    '!is not assignable to type');
   { ES2026 12.7: an unrestricted profile's identifiers are the standard's; GocciaScript accepts any non-ASCII
     character }
   Add('non-ASCII identifier', 'case.js', 'const ' + Emoji + ' = 1; ' + Emoji, swNone,
-    '!SyntaxError', '!SyntaxError', '!SyntaxError', '!SyntaxError', '1', '1', '1', '1');
+    '!Unexpected character', '!Unexpected character', '!Unexpected character', '!Unexpected character', '1', '1',
+    '1', '1');
   { JSX is the recommended profile's front end }
   Add('JSX', 'case.jsx', 'const createElement = (t) => t; <b/>', swNone,
-    '!SyntaxError', '!SyntaxError', '!SyntaxError', '!SyntaxError', 'b', 'b', 'b', 'b');
+    '!Expected expression', '!Expected expression', '!Expected expression', '!Expected expression', 'b', 'b', 'b',
+    'b');
+  { a detected entry with module syntax runs as a Module, which is strict code whatever the profile }
+  AddDetected('detected Module', 'export const v = 1; var x = 2; x', swVarDecl,
+    '2', '2', '!''var'' declarations are not supported', '2');
+  AddDetected('detected Module with with', 'export {};' + #10 + 'with ({ w: 6 }) w', swNonStrict,
+    '!''with'' statements are not allowed in strict mode', '!''with'' statements are not allowed in strict mode',
+    '!''with'' statements are not allowed in strict mode', '!''with'' statements are not allowed in strict mode');
+  CheckAst('unrestricted', Default(TLangProfile), 'ok,SyntaxError,ok');
+  CheckAst('restricted', RecommendedProfile, 'SyntaxError,ok,ok');
   WriteLn(Runs, ' runs, ', Failures, ' failed');
   if Failures > 0 then Halt(1);
   WriteLn('Unrestricted profile: passed');

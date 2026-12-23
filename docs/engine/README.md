@@ -210,12 +210,9 @@ keeps its setting for the lazy compiles, which run under a default profile. The 
 turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
-An embedder's `TGocciaEngine` with `Profile.Restricted` False reads its entries the same way: `Run` and
-`CompileArtifact` parse an entry with the front end `HostPipelineOptions` (`Goccia.Eval`) gives, which for an
-unrestricted profile turns every other form on, reads the standard's identifiers and no JSX, with no warning
-recovery, as `ProfileOptions` does for the modules it imports and for `Function` code, and reads HTML-like comments
-only under `AnnexB`. `scripts/engine/unrestricted-profile-test.pas` runs each form through every entry path under an
-unrestricted and a restricted profile.
+An embedder's unrestricted profile reads HTML-like comments only under `AnnexB` too, on every entry path
+([Embedding](../embedding.md#preprocessors-and-compatibility), [ADR 0306](../adr/0306-unrestricted-profile-reads-an-entry-as-the-whole-language.md));
+`scripts/engine/unrestricted-profile-test.pas` checks each switch's form on those paths under both profiles.
 
 ### Script entries with imports
 

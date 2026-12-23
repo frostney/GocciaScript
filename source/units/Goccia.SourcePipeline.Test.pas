@@ -39,9 +39,8 @@ type
     procedure TestAwaitUsingSelectsModule;
     function ParseErrorOf(const ASource: string;
       const ASourceType: TGocciaSourceType;
-      const ACompatibility: TGocciaCompatibilityFlags): string;
-    function IdentifierParseErrorOf(const ASource: string;
-      const AStandardIdentifiers: Boolean): string;
+      const ACompatibility: TGocciaCompatibilityFlags;
+      const AStandardIdentifiers: Boolean = False): string;
     procedure TestHTMLLikeCommentsDetection;
     procedure TestHTMLLikeCommentModuleFallback;
     procedure TestCompatibilityModeNames;
@@ -396,7 +395,8 @@ end;
 { The parse's SyntaxError message, or '' when ASource parses. }
 function TSourcePipelineTests.ParseErrorOf(const ASource: string;
   const ASourceType: TGocciaSourceType;
-  const ACompatibility: TGocciaCompatibilityFlags): string;
+  const ACompatibility: TGocciaCompatibilityFlags;
+  const AStandardIdentifiers: Boolean): string;
 var
   Lines: TStringList;
   Options: TGocciaSourcePipelineOptions;
@@ -408,28 +408,6 @@ begin
     Options := TGocciaSourcePipeline.DefaultOptions;
     Options.SourceType := ASourceType;
     Options.Compatibility := ACompatibility;
-    try
-      TGocciaSourcePipeline.Parse(Lines, '<test>', Options).Free;
-    except
-      on E: TGocciaSyntaxError do
-        Result := E.Message;
-    end;
-  finally
-    Lines.Free;
-  end;
-end;
-
-function TSourcePipelineTests.IdentifierParseErrorOf(const ASource: string;
-  const AStandardIdentifiers: Boolean): string;
-var
-  Lines: TStringList;
-  Options: TGocciaSourcePipelineOptions;
-begin
-  Result := '';
-  Lines := TStringList.Create;
-  try
-    Lines.Text := ASource;
-    Options := TGocciaSourcePipeline.DefaultOptions;
     Options.StandardIdentifiers := AStandardIdentifiers;
     try
       TGocciaSourcePipeline.Parse(Lines, '<test>', Options).Free;
@@ -452,10 +430,11 @@ const
   // U+00E9, which is ID_Start, in UTF-8
   LETTER_IDENTIFIER = 'const ' + #$C3#$A9 + ' = 1;';
 begin
-  Expect<string>(IdentifierParseErrorOf(EMOJI_IDENTIFIER, False)).ToBe('');
-  Expect<Boolean>(IdentifierParseErrorOf(EMOJI_IDENTIFIER, True) <> '')
+  Expect<string>(ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], False)).ToBe('');
+  Expect<Boolean>(ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], True) <> '')
     .ToBe(True);
-  Expect<string>(IdentifierParseErrorOf(LETTER_IDENTIFIER, True)).ToBe('');
+  Expect<string>(ParseErrorOf(LETTER_IDENTIFIER, stScript, [], True))
+    .ToBe('');
 end;
 
 { A detected entry is lexed with HTML-like comments under compat-annex-b, and

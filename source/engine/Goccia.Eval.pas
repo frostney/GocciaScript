@@ -279,37 +279,35 @@ begin
 end;
 
 { the active profile's front end (Goccia.SourcePipeline) and the goal, which stDetect leaves to the source (ADR 0140).
-  A restricted profile's is the CLIs': its compatibility flags, its warning recovery and the JSX preprocessor. An
-  unrestricted one reads the whole language as ProfileOptions does: every form on, the standard's identifiers, no JSX
-  and no warning recovery. HTML-like comments follow AnnexB alone in either (ADR 0222, ProfileHTMLComments). }
+  Each form is on as ProfileOptions turns it on: under its switch in a restricted profile, always in an unrestricted
+  one. A restricted profile's front end is the CLIs': the JSX preprocessor and warning recovery. An unrestricted one
+  reads the standard's identifiers, as the raw parser of ParseAndCompile and ParseAndCompileModule does (ADR 0306).
+  HTML-like comments follow AnnexB alone in either (ADR 0222, ProfileHTMLComments). }
 function HostPipelineOptions(SourceType: TGocciaSourceType): TGocciaSourcePipelineOptions;
-var Pr: TLangProfile;
+var Pr: TLangProfile; Unrestricted: Boolean;
 begin
   Pr := ActiveProfile;
+  Unrestricted := not Pr.Restricted;
   Result := TGocciaSourcePipeline.DefaultOptions;
   Result.Compatibility := [];
-  if Pr.Restricted then
-  begin
-    Result.Preprocessors := [ppJSX];
-    if Pr.Asi then Include(Result.Compatibility, cfASI);
-    if Pr.VarDecl then Include(Result.Compatibility, cfVar);
-    if Pr.FuncDecl then Include(Result.Compatibility, cfFunction);
-    if Pr.ForLoop then Include(Result.Compatibility, cfTraditionalFor);
-    if Pr.WhileLoop then Include(Result.Compatibility, cfWhileLoops);
-    if Pr.LooseEq then Include(Result.Compatibility, cfLooseEquality);
-    if Pr.NonStrict then Include(Result.Compatibility, cfNonStrictMode);
-    if Pr.ArgumentsObject then Include(Result.Compatibility, cfArgumentsObject);
-    if Pr.Labels then Include(Result.Compatibility, cfLabel);
-    if Pr.ForIn then Include(Result.Compatibility, cfForIn);
-    Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
-  end
+  if Unrestricted or Pr.Asi then Include(Result.Compatibility, cfASI);
+  if Unrestricted or Pr.VarDecl then Include(Result.Compatibility, cfVar);
+  if Unrestricted or Pr.FuncDecl then Include(Result.Compatibility, cfFunction);
+  if Unrestricted or Pr.ForLoop then Include(Result.Compatibility, cfTraditionalFor);
+  if Unrestricted or Pr.WhileLoop then Include(Result.Compatibility, cfWhileLoops);
+  if Unrestricted or Pr.LooseEq then Include(Result.Compatibility, cfLooseEquality);
+  if Unrestricted or Pr.NonStrict then Include(Result.Compatibility, cfNonStrictMode);
+  if Unrestricted or Pr.ArgumentsObject then Include(Result.Compatibility, cfArgumentsObject);
+  if Unrestricted or Pr.Labels then Include(Result.Compatibility, cfLabel);
+  if Unrestricted or Pr.ForIn then Include(Result.Compatibility, cfForIn);
+  if Pr.AnnexB then Include(Result.Compatibility, cfAnnexB);
+  if Unrestricted then
+    Result.StandardIdentifiers := True
   else
   begin
-    Result.Compatibility := [cfASI, cfVar, cfFunction, cfTraditionalFor, cfWhileLoops, cfLooseEquality,
-      cfNonStrictMode, cfArgumentsObject, cfLabel, cfForIn];
-    Result.StandardIdentifiers := True;
+    Result.Preprocessors := [ppJSX];
+    Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
   end;
-  if Pr.AnnexB then Include(Result.Compatibility, cfAnnexB);
   Result.SourceType := SourceType;
 end;
 
@@ -581,7 +579,8 @@ begin
         begin
           if not ActiveProfile.Restricted then
           begin
-            { Keep the unrestricted raw-parser path (StandardIdentifiers, ModuleOptions, no JSX) for embedders }
+            { an unrestricted Module compiles as Goccia.Modules compiles the modules it imports (ParseAndCompileModule),
+              so the artifact holds the code a run of the source gets; the parse above settled the goal }
             SavedReturnLast := ModuleReturnLast;
             ModuleReturnLast := ReturnLast;
             try
