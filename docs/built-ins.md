@@ -286,7 +286,7 @@ These core constants, functions, and error constructors are always registered (n
 
 **Constants:** `undefined`, `NaN`, `Infinity`, `globalThis`
 
-`globalThis` is the realm's global object, which holds the global bindings as its properties. It includes a self-referential `globalThis` property (`globalThis.globalThis === globalThis`). A global the host adds is a property of that object, so enumeration and property access see it at once.
+`globalThis` is the realm's global object, which holds the global bindings as its properties. It includes a self-referential `globalThis` property (`globalThis.globalThis === globalThis`). A global the host adds is a property of that object, so enumeration and property access see it at once. Web platform operations and attributes on the global scope (`atob`, `btoa`, `structuredClone`, `queueMicrotask`, `reportError`, `fetch`, `performance`, `onerror`, `onunhandledrejection`, `onrejectionhandled`, and the four timers where exposed) are enumerable own properties of `globalThis`, while ECMAScript built-ins, Web IDL interface objects, and `console` stay non-enumerable ([ADR 0293](adr/0293-web-platform-global-operations-and-attributes-are-enumerable.md)).
 
 **`Goccia` object:**
 
@@ -335,7 +335,7 @@ Current default shims:
 | `os` | `string` | Operating system: `"darwin"`, `"linux"`, `"windows"`, `"freebsd"`, `"netbsd"`, `"openbsd"`, `"android"`, `"aix"`, `"solaris"`, or `"unknown"` |
 | `arch` | `string` | Processor architecture: `"x86_64"`, `"aarch64"`, `"x86"`, `"arm"`, `"powerpc64"`, `"powerpc"`, or `"unknown"` |
 | `date` | `string` | Build date in `YYYY-MM-DD` format (e.g., `"2026-04-20"`) |
-| `gcStress` | `boolean` | `true` while the engine runs under `--gc-stress` or `--gc-verify`, `false` otherwise ([Tooling](contributing/tooling.md#gc-stress), [ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)). Tests read it to shrink or skip cases whose cost grows with the live heap times the number of collections |
+| `gcStress` | `boolean` | `true` while the engine runs under `--gc-stress`, `--gc-verify` or `GOCCIA_GC_VERIFY`, `false` otherwise ([Tooling](contributing/tooling.md#gc-stress), [ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)). Tests read it to shrink or skip cases whose cost grows with the live heap times the number of collections |
 
 **`goccia:semver` module**
 

@@ -67,17 +67,11 @@
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
       "computedHash": "5eee729e76933b1d8c6d6fcab9a9fd5f9a78b7187c5e29adb7787a0ce38f03a4"
     },
-    "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
-      "skillPath": "skills/find-skills/SKILL.md",
-      "computedHash": "cf9e4b409bd965b2dedaae17ef38ab888699cc1d3b032e5bde9767735ce31ced"
-    },
     "git-workflow": {
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "git-workflow/SKILL.md",
-      "computedHash": "f2926116364b5c9e3c844e0c7bdb697aaf8c2aa09ce86d827356b3a0ca9c4f45"
+      "computedHash": "b54a8e0b12a7c1e913473bef3782578d7a811385f6798a338f99e84bf82bb3d1"
     },
     "grill-with-docs": {
       "source": "mattpocock/skills",

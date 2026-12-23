@@ -4,8 +4,9 @@
 # before the default nursery does. Then each scripts/engine/regress/*.js under 16, 64 and 128 KB nurseries (each prints ok last;
 # GOCCIA_HOST gives them GocciaHost.gc()), and every test file under tests/ (scripts/engine/gcstress-tests.py).
 #   GOCCIA_WT_DIR  the Web Tooling digest bundles; GOCCIA_JS_DIR  the JetStream bundles (jetstream-*.js);
-#   GOCCIA_AWFY_DIR  the AWFY bundles (awfy-*.js, optional); GOCCIA_ENGINE_BIN  the binary (default build/engine/goccia)
-# Every step runs a copy of that binary, made in a temporary directory at the start and removed at the end, so a
+#   GOCCIA_AWFY_DIR  the AWFY bundles (awfy-*.js, optional); GOCCIA_ENGINE_BIN  the binary (default build/engine/goccia);
+#   GOCCIA_TESTRUNNER_BIN  the GocciaTestRunner that runs tests/ (default build/GocciaTestRunner)
+# Every step runs a copy of those binaries, made in a temporary directory at the start and removed at the end, so a
 # rebuild of build/engine/goccia during the run (the build replaces that file) does not fail what is left of it.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -14,6 +15,8 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/gcstress.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 ENGINE=$WORK/goccia
 cp "${GOCCIA_ENGINE_BIN:-build/engine/goccia}" "$ENGINE" || exit 1
+TESTRUNNER=$WORK/GocciaTestRunner
+cp "${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}" "$TESTRUNNER" || exit 1
 run() {
   f=$1; n=$(basename $f .js)
   # AWFY without --gc-verify: verifying after every collection walks the whole heap, and Havlak's takes hours
@@ -42,6 +45,7 @@ export -f run regress; export ENGINE KB ref
 { ls "$GOCCIA_WT_DIR"/web-tooling-*.js "$GOCCIA_JS_DIR"/jetstream-*.js
   [ -n "${GOCCIA_AWFY_DIR:-}" ] && ls "$GOCCIA_AWFY_DIR"/awfy-*.js; } | xargs -P 16 -I{} bash -c 'run {}' | sort > build/engine/gcstress.txt
 ls scripts/engine/regress/*.js | xargs -P 8 -I{} bash -c 'regress {}' | sort >> build/engine/gcstress.txt
-# GocciaScript's own tests through goccia --test at a 16 KB nursery (scripts/engine/gcstress-tests.py): one OK line
-python3 scripts/engine/gcstress-tests.py "$ENGINE" 12 tests >> build/engine/gcstress.txt
-grep -c "^OK" build/engine/gcstress.txt | sed "s/^/ok: /"; grep "^BAD\|^TIMEOUT" build/engine/gcstress.txt; true
+# GocciaScript's own tests through GocciaTestRunner at a 16 KB nursery (scripts/engine/gcstress-tests.py): one OK
+# line, or a FAIL line for each file whose plain run did not pass
+python3 scripts/engine/gcstress-tests.py "$TESTRUNNER" 12 tests >> build/engine/gcstress.txt
+grep -c "^OK" build/engine/gcstress.txt | sed "s/^/ok: /"; grep "^BAD\|^FAIL\|^TIMEOUT" build/engine/gcstress.txt; true

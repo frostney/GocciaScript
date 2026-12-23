@@ -6,6 +6,7 @@ features: [enum-declaration, modules]
 import { Direction } from "./helpers/direction-enum.js";
 import { Keywords } from "./helpers/reserved-word-enum.js";
 import { MemberNames } from "./helpers/member-names-enum.js";
+import { Level } from "./helpers/auto-initialized-enum.js";
 
 test("imported enum members are accessible", () => {
   expect(Direction.Up).toBe(0);
@@ -39,4 +40,8 @@ test("an imported enum lists its members in declaration order, whatever their na
 test("an imported enum has a member named __proto__ as an own property", () => {
   expect(Object.hasOwn(MemberNames, "__proto__")).toBe(true);
   expect(MemberNames.__proto__).toBe(3);
+});
+
+test("an exported enum whose members have no initializers is counted in its module", () => {
+  expect([...Level]).toEqual([["Low", 0], ["Medium", 1], ["High", 10], ["Highest", 11]]);
 });

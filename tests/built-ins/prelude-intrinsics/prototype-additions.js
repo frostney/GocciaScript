@@ -310,6 +310,11 @@ describe("goccia:ast", () => {
     const names = ["tokens", "type", "start", "end", "loc", "line", "column", "children", "kind", "comments", "root", "source"];
     expect(clean(() => parse("a;\n", { __proto__: null, tokens: true }).tokens.length, names)).toBe(2);
   });
+  test("a parse with compat modes", () => {
+    const names = ["compat", "function", "var", "children", "kind", "comments", "root", "source"];
+    expect(clean(() => parse("function f() { var x = 1; }\n", { __proto__: null, compat: ["function", "var"] }).root.children[0].kind, names))
+      .toBe("FunctionDeclaration");
+  });
 });
 
 describe("the preludes' own lists", () => {

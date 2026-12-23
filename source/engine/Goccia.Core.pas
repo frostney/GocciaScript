@@ -744,7 +744,7 @@ threadvar
 
 { ---- the host clock ---- }
 { a host's mocked clocks (fake timers): the epoch time in milliseconds Date, Temporal.Now and the like read, and
-  the monotonic time performance.now reads; NaN puts the real clock back }
+  the monotonic time performance.now reads; NaN puts back the one under the mock (HostEpochNs, HostMonoNs) }
 procedure SetClockOverride(EpochMs, MonoMs: Double); noinline;
 { True with Ms the mocked epoch time }
 function EpochOverride(out Ms: Double): Boolean; noinline;
@@ -754,6 +754,8 @@ function MonoOverride(out Ms: Double): Boolean; noinline;
   False with the host clock's exception pending }
 function HostEpochNs(out Ns: Int64): Boolean; noinline;
 function HostMonoNs(out Ns: Int64): Boolean; noinline;
+{ HostEpochNs in whole milliseconds, the ones before the instant (floor, for an instant before the epoch) }
+function HostEpochMs(out Ms: Double): Boolean;
 { performance's time origin, taken as GocciaScript takes it: the monotonic time, the epoch time (the origin), the
   monotonic time again (performance.now() counts from the middle of the two); each read through the mock when
   there is one; False with the host clock's exception pending }
@@ -984,6 +986,15 @@ begin
   if Assigned(F) then Exit(F(1, Ns));
   Ns := GetNanoseconds;
   Result := True;
+end;
+
+function HostEpochMs(out Ms: Double): Boolean;
+var Ns: Int64;
+begin
+  Result := HostEpochNs(Ns);
+  if not Result then Ms := 0
+  else if Ns >= 0 then Ms := Ns div 1000000
+  else Ms := -((-(Ns + 1)) div 1000000) - 1;
 end;
 
 function TimeOriginInit: Boolean;

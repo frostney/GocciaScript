@@ -357,6 +357,9 @@ jobs:
       - name: Check the glibc limit check
         run: python3 .github/scripts/test-check-glibc-floor.py
 
+      - name: Check the Spotlight switch
+        run: python3 .github/scripts/test-disable-spotlight.py
+
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 
@@ -1503,6 +1506,7 @@ jobs:
       - name: Compare benchmarks and comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const { buildBenchmarkComparison } = require('./scripts/benchmark-compare.js');
@@ -1572,6 +1576,7 @@ jobs:
       - name: Post AWFY comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const markers = ['<!-- awfy-results -->', '<!-- awfy-smoke -->'];
@@ -1610,6 +1615,7 @@ jobs:
       - name: Post JetStream comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const marker = '<!-- jetstream-results -->';
@@ -1648,6 +1654,7 @@ jobs:
       - name: Post Web Tooling comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const marker = '<!-- web-tooling-results -->';
@@ -1690,6 +1697,7 @@ jobs:
       - name: Post timing comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const tryRead = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
@@ -1911,6 +1919,7 @@ jobs:
       - name: Post test262 comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const marker = '<!-- test262-results -->';

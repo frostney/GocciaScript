@@ -46,7 +46,7 @@ Engine.HostEnvironment := 'provider.js';   { evaluated before the entry, as --ho
 Result := Engine.Run('app.js', Source);
 ```
 
-`HostEnvironment` names the provider module above; its time zone is read once, before the first run's entry. `Deterministic := True` selects the [deterministic profile](#deterministic-profile) instead; the two are exclusive. `RandomRoot` gives a deterministic engine realm 0's `Math.random` stream, an `IGocciaHostRandom` such as another engine's `ForkRandom`, which is how a sandbox's nested run keeps a stream of its own. The engine takes no clock object: wall and monotonic time come from the system clocks, the provider module, or the profile.
+`HostEnvironment` names the provider module above; its time zone is read once, before the first run's entry. `Deterministic := True` selects the [deterministic profile](#deterministic-profile) instead; the two are exclusive, and a run with both fails with a `TypeError`. `RandomRoot` gives a deterministic engine realm 0's `Math.random` stream, an `IGocciaHostRandom` such as another engine's `ForkRandom`, which is how a sandbox's nested run keeps a stream of its own. The engine takes no clock object: wall and monotonic time come from the system clocks, the provider module, or the profile.
 
 ## Deterministic Profile
 
@@ -58,7 +58,9 @@ The sandbox virtual filesystem is such state. In `GocciaRunner`'s sandbox mode, 
 
 The test runner's fake timers (`prelude/timers.js`) layer a mocked clock over the configured providers rather than replacing them: a mocked epoch time, a mocked monotonic time, or both. This is the layer the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) installs, so `Date`, `Temporal.Now`, and `performance` all report the same simulated instant.
 
-The two halves are independent. Freezing the date alone — `vi.setSystemTime()` outside `vi.useFakeTimers()` — leaves monotonic time real, so `performance.now()` keeps measuring elapsed wall time. Under fake timers both are mocked, and `performance.now()` reports elapsed **virtual** time from the moment the clock was installed, which a `setSystemTime` jump does not move.
+The two halves are independent. Freezing the date alone — `vi.setSystemTime()` outside `vi.useFakeTimers()` — leaves the engine's own monotonic time, so `performance.now()` keeps measuring what it measured before: elapsed wall time on the system's clock. Under fake timers both are mocked, and `performance.now()` reports elapsed **virtual** time from the moment the clock was installed, which a `setSystemTime` jump does not move.
+
+The clock under the mock is the engine's own: the provider module's, the deterministic profile's fixed one, or the system's. `vi.useRealTimers()` gives it back, fake timers installed without a start time begin at it, and `vi.getRealSystemTime()` reads it. A mock ends with its engine.
 
 ## Default Compatibility
 

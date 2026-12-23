@@ -1,6 +1,9 @@
 import { defineConfig, defineDocs } from "fumadocs-mdx/config";
 import { z } from "zod";
-import { docsImageOptions } from "./src/lib/docs-image-options";
+import {
+  docsImageOptions,
+  remarkExternalImages,
+} from "./src/lib/docs-image-options";
 import { remarkAdrIndex } from "./src/lib/remark-adr-index";
 
 function titleFromMarkdown(source: string, path: string): string {
@@ -65,11 +68,12 @@ export const docs = defineDocs({
 export default defineConfig({
   mdxOptions: {
     // The ADR index's list is generated from the ADR files rather than
-    // committed (docs/adr/README.md#records).
-    remarkPlugins: [remarkAdrIndex],
-    // Reading an external image's size is a request to its host while the
-    // site builds; a host that is slow, down or refusing must not fail or
-    // stall the build (#2807, src/lib/docs-image-options.ts).
+    // committed (docs/adr/README.md#records). External images are sized by
+    // `remarkExternalImages` under a time limit, byte cap and linear-time
+    // reader rather than Fumadocs' bundled image-size 2.0.2 (#2807, #2905).
+    remarkPlugins: [remarkAdrIndex, remarkExternalImages],
+    // Local repository images stay bundled by Fumadocs' image plugin; external
+    // fetching is off there so `remarkExternalImages` owns it.
     remarkImageOptions: docsImageOptions,
   },
 });

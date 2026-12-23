@@ -106,6 +106,17 @@ jobs:
             fi
           done
 
+      # Both run whatever the suite's steps above found, so a pull request sees every result at once.
+      - name: The GC-stress and round-trip sweeps report what they could not check
+        if: ${{ !cancelled() }}
+        run: python3 scripts/engine/testfile-sweep-test.py build/GocciaTestRunner
+
+      - name: Bytecode files round-trip every test file
+        # Each file through GocciaTestRunner under its goccia.json, plainly and with GOCCIA_ARTIFACT_ROUNDTRIP=1; a
+        # file whose plain run does not pass fails the step, since two runs that fail alike would agree.
+        if: ${{ !cancelled() }}
+        run: python3 scripts/engine/artifact-roundtrip-tests.py build/GocciaTestRunner 4 tests
+
       - name: Upload results
         if: always()
         uses: ./.github/actions/upload-artifact
@@ -260,8 +271,8 @@ jobs:
         run: python3 scripts/engine/run262-test.py build/engine/goccia
 
       - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
-        # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
-        # there, they would run past the sweep's timeout and go unchecked.
+        # The tests that build large heaps read the flag to shrink under heap verification (ADR 0241). The GC-stress sweep
+        # turns that on with GOCCIA_GC_VERIFY, which scripts/test-cli-apps.ts checks in GocciaTestRunner.
         run: |
           printf '%s\n' 'test("flag", () => { console.log("gcStress=" + Goccia.build.gcStress); });' > "$RUNNER_TEMP/gcstress-flag.js"
           for flags in "" --gc-stress --gc-verify; do
@@ -459,6 +470,24 @@ jobs:
             -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
           timeout 20 build/jit-thread-test
 
+      - name: An ended engine's compiled code leaves nothing on the heap
+        # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates
+        # goes with the engine, before the nightly whole-suite run under heaptrc (fuzz.yml) would name it. The log must
+        # name an inlined call, whose guard's closure cell is one of those blocks (#3174)
+        env:
+          GOCCIA_JIT: "1"
+        run: |
+          fpc -gh -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/jit-thread-heaptrc-test scripts/engine/jit-thread-test.pas
+          rm -f build/jit-thread-heaptrc.log
+          GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 60 build/jit-thread-heaptrc-test \
+            2> build/jit-thread-opt.log || { cat build/jit-thread-opt.log; exit 1; }
+          cat build/jit-thread-opt.log build/jit-thread-heaptrc.log
+          grep -qE '^opt run .* inlined [1-9]' build/jit-thread-opt.log ||
+            { echo "::error::The JIT thread test inlined no call in run"; exit 1; }
+          grep -q '^0 unfreed memory blocks' build/jit-thread-heaptrc.log ||
+            { echo "::error::The JIT thread test left heap blocks unfreed"; exit 1; }
+
       - name: Capped and measured uncapped entries report the same instruction units
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -532,6 +561,12 @@ jobs:
             -obuild/closure-capture-test scripts/engine/closure-capture-test.pas
           timeout 20 build/closure-capture-test
 
+      - name: A host's list of rejected promises skips what is no rejected promise
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
+          timeout 20 build/unhandled-rejection-list-test
+
       - name: A module's cell table never travels in a heap snapshot
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -549,6 +584,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
+
+      - name: The engine's own clock is what a mocked one is laid over, and a mock ends with its engine
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/host-clock-test scripts/engine/host-clock-test.pas
+          timeout 60 build/host-clock-test
 
       - name: Engines cloned from an engine image run as built engines do, on fresh and reused threads, with the JIT and under GCStress
         # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
@@ -715,9 +756,6 @@ jobs:
       - name: A symlinked bytecode Script resolves import() from the real directory across runs
         run: bash scripts/engine/script-artifact-imports-test.sh
 
-      - name: Bytecode files round-trip every test file
-        run: python3 scripts/engine/artifact-roundtrip-tests.py build/engine/goccia 4 tests
-
       - name: Tampered bytecode files fail in every tier
         run: python3 scripts/engine/artifact-tamper-tests.py build/GocciaBundler build/GocciaRunner
 
@@ -775,6 +813,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -876,6 +920,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download the build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8

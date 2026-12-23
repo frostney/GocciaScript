@@ -56,7 +56,7 @@ import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -892,6 +892,42 @@ await section("Bare Loader: no runtime globals...", async () => {
   const output = proc.stdout.toString().trim();
   if (output !== "function:function:undefined:undefined:object:true")
     throw new Error(`Bare runtime-global check mismatch, got: ${output}`);
+});
+
+await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
+  const source = [
+    "print(Object.keys(globalThis).sort().join(','));",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
+    "",
+  ].join("\n");
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([BARE], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const out = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
+      throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
+await section("Runner: only the 10 web platform global operations and attributes are enumerable on globalThis...", async () => {
+  const source = "console.log(Object.keys(globalThis).sort().join(','));\n";
+  const want = "atob,btoa,fetch,onerror,onrejectionhandled,onunhandledrejection,performance,queueMicrotask,reportError,structuredClone";
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([RUNNER], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const firstLine = normalizeLineEndings(proc.stdout.toString()).split("\n")[0]?.trim() ?? "";
+    if (proc.exitCode !== 0 || firstLine !== want)
+      throw new Error(`Runner global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${proc.stdout.toString()}\nstderr=${proc.stderr.toString()}`);
+  }
 });
 
 await section("Bare Loader: module source type...", async () => {
@@ -7573,6 +7609,20 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '    expect(mismatch).toThrow(Error);',
       '    expect(mismatch).toThrow("Snapshot properties mismatched");',
       '  });',
+      '  test("cyclic property shape rejects an extra key on the received object", () => {',
+      '    const received = { v: 1, extra: 2 };',
+      '    received.self = received;',
+      '    const shape = { v: 1 };',
+      '    shape.self = shape;',
+      '    const externalMismatch = () => expect(received).toMatchSnapshot(shape);',
+      '    expect(externalMismatch).toThrow("Snapshot properties mismatched");',
+      '    const inlineMismatch = () => expect(received).toMatchInlineSnapshot(shape, `ignored`);',
+      '    expect(inlineMismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("Set size and Map value mismatches under a property shape", () => {',
+      '    expect(() => expect({ s: new Set([1, 2]) }).toMatchSnapshot({ s: new Set([1]) })).toThrow("Snapshot properties mismatched");',
+      '    expect(() => expect({ m: new Map([["k", { a: 1 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 2 }]]) }, `ignored`)).toThrow("Snapshot properties mismatched");',
+      '  });',
       '  test("special values", () => {',
       '    const date = new Date(0);',
       '    date.toISOString = () => "instance spoofed";',
@@ -7809,6 +7859,27 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     proc = run([inline]);
     if (proc.exitCode !== 0)
       throw new Error(`Inline snapshot comparison failed: ${proc.stdout}${proc.stderr}`);
+
+    const containerInline = join(tmp, "inline-containers.test.js");
+    const containerSource = [
+      'test("Set and Map subset property shapes", () => {',
+      '  expect({ s: new Set([{ a: 1, b: 2 }]) }).toMatchInlineSnapshot({ s: new Set([{ a: 1 }]) }, `',
+      '    {',
+      '      "s": {},',
+      '    }',
+      '  `);',
+      '  expect({ m: new Map([["k", { a: 1, b: 2 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 1 }]]) }, `',
+      '    {',
+      '      "m": {},',
+      '    }',
+      '  `);',
+      '});',
+      '',
+    ].join("\n");
+    writeFileSync(containerInline, containerSource);
+    proc = run([containerInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(containerInline, "utf-8") !== containerSource)
+      throw new Error(`Container property shape inline snapshot failed: ${proc.stdout}${proc.stderr}`);
 
     const unicodeInline = join(tmp, "inline-unicode.test.js");
     writeFileSync(unicodeInline,
@@ -8785,6 +8856,42 @@ await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test fil
     const small = collections("16");
     if (small <= plain)
       throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: GOCCIA_GC_VERIFY verifies the heap in every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The stressed side of scripts/engine/gcstress-tests.py runs GocciaTestRunner with GOCCIA_GC_VERIFY=1, which must
+    // turn heap verification on there as --gc-verify does in goccia: Goccia.build.gcStress reads it (ADR 0241).
+    const file = join(tmp, "gc-verify.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("gcStress", () => {',
+        '  const kept = Array.from({ length: 2000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(2000);",
+        "  expect(Goccia.build.gcStress).toBe(globalThis.expectGCStress);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    for (const [value, expected] of [[undefined, false], ["", false], ["1", true]] as const) {
+      const env: Record<string, string | undefined> = { ...process.env, GOCCIA_NURSERY_KB: "16" };
+      delete env.GOCCIA_GC_VERIFY;
+      if (value !== undefined) env.GOCCIA_GC_VERIFY = value;
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", `--global=expectGCStress=${expected}`],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_GC_VERIFY=${value}) exited ${proc.exitCode}: ${proc.stdout.toString()}\n${proc.stderr.toString()}`);
+      const report = JSON.parse(proc.stdout.toString());
+      if (report.passed !== 1)
+        throw new Error(`GOCCIA_GC_VERIFY=${value}: Goccia.build.gcStress should be ${expected}: ${proc.stdout.toString()}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -11134,6 +11241,7 @@ await section("Compile profiling: every counter grows with its shape...", verify
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
+await section("Compile profiling: a module entry is lexed and parsed once (#3010)...", verifyModuleEntryParsedOnce);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);
@@ -13105,7 +13213,7 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
       "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
       "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'PromiseRejectionEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
       "const before = keys(globalThis);",
-      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
+      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).join(','));",
       "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",
       "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
       "console.log('delete Blob:', delete globalThis.Blob, typeof globalThis.Blob);",
@@ -13142,8 +13250,8 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
     const eager = run({ GOCCIA_LAZY_SETUP: "0" });
     const deferredOut = normalizeLineEndings(deferred.stdout.toString());
     const eagerOut = normalizeLineEndings(eager.stdout.toString());
-    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable)
-    const expected = ["in: true 0", "desc: function true false true false", "delete Blob: true undefined",
+    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable; fetch is enumerable)
+    const expected = ["in: true fetch", "desc: function true false true false", "delete Blob: true undefined",
       "throws: InvalidCharacterError 5 true", "url: 1 hé", "abort: true AbortError", "response: 200 n function",
       "onerror: Uncaught Error: r", "keys kept: true false"];
     if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
@@ -22044,9 +22152,7 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // a decimal fraction's exact conversion, whose time grows with the square of its digits
-  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
-  // a decimal BigInt literal's conversion, which grows the same way
+  // a decimal BigInt literal's conversion, whose time grows with the square of its digits
   { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
   // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
   { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },

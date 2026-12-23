@@ -48,6 +48,8 @@ fixtures/ffi/*.so
 fixtures/ffi/*.dll
 fixtures/ffi/*.lib
 fixtures/ffi/*.pdb
+# fixtures/ffi/build.sh's link directories
+fixtures/ffi/.link/
 
 # Claude Code agent runtime state
 .claude/scheduled_tasks.lock

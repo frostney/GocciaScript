@@ -497,7 +497,12 @@ type
     // A later initializer can name the member: the name is written as an
     // identifier name, or is a string that spells one (not "%this", "a b").
     IsBinding: Boolean;
+    // nil for an auto-initialized member (enum E { A, B }): 0 when it is the
+    // first, the previous member's value plus one otherwise.
     Initializer: TGocciaExpression;
+    // where the name starts in the source: an auto-initialized member's
+    // run-time TypeError is reported there
+    NameOffset: Integer;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)
@@ -1650,7 +1655,9 @@ var
   I: Integer;
 begin
   for I := 0 to High(FMembers) do
-    AVisitor.VisitChild(FMembers[I].Initializer);
+    // An auto-initialized member (enum E { A, B }) has no initializer.
+    if Assigned(FMembers[I].Initializer) then
+      AVisitor.VisitChild(FMembers[I].Initializer);
 end;
 
 procedure TGocciaExportEnumDeclaration.ForEachChild(

@@ -28,9 +28,10 @@ function RunMicrotasks: Boolean;
 function TakeUnhandledRejection(var Reason: TValue): Boolean;
 { the test runner's attribution of host work to the describe body, hook or test that left it (GocciaTestRunner's
   per-unit accounting): RejectionMark counts the promises rejected without a handler so far, TakeRejections removes
-  those tracked since a mark and returns them (an array), FirstUnhandledOf finds the first of such a list that still
-  has no handler; with JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or
-  undefined) instead of ending the run; DiscardJobs drops every queued job }
+  those tracked since a mark and returns them (an array), FirstUnhandledOf goes through such a list for the first
+  promise that is rejected, has no handler and had no report of it canceled, gives its reason and skips the rest; with
+  JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or undefined) instead of ending
+  the run; DiscardJobs drops every queued job }
 function RejectionMark: Integer;
 function TakeRejections(From: Integer): TValue;
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;
@@ -436,7 +437,8 @@ begin
   for I := 0 to ArrayLen(ObjOf(List)) - 1 do
   begin
     P := ObjOf(List)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
+    if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) and
+      ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
     begin
       Reason := ObjOf(P)^.Aux1;
       Exit(True);
@@ -1814,7 +1816,7 @@ begin
 end;
 
 procedure InitPromise;
-var Q: PValueArray; I: Integer;
+var Q: PValueArray; I: Integer; F: TValue;
   { the function is made before the target is read: an argument list that read it first would keep its old cell
     when the allocation moves it (i386-win32 reads arguments in that order, #2662) }
   procedure Def(var Target: TValue; Key: PStr; Fn: TNativeFn; const Name: UnicodeString; Data: UInt32);
@@ -1877,7 +1879,9 @@ begin
   DefineNative(PromiseCtor, 'try', Promise_Try, 1);
   DefineNative(PromiseCtor, 'withResolvers', Promise_WithResolvers, 0);
   DefineNativeGetterKey(PromiseCtor, SymKey(SymSpecies), 'get [Symbol.species]', Promise_Species);
-  DefineNative(GlobalObj, 'queueMicrotask', QueueMicrotask, 1);
+  { HTML §8.2 WindowOrWorkerGlobalScope / Web IDL §3.7.7: global operation is enumerable }
+  F := NewNativeFunction(QueueMicrotask, 'queueMicrotask', 1);
+  DefineOwn(GlobalObj, AtomOf('queueMicrotask'), F, pfDefault);
 end;
 
 function NewPendingPromise: TValue;

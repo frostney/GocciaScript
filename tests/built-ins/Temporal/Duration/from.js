@@ -23,6 +23,22 @@ describe.runIf(isTemporal)("Temporal.Duration.from", () => {
     expect(d.days).toBe(0);
   });
 
+  test("from() refuses a text that ends in a number without a unit", () => {
+    for (const text of ["P5", "-P5", "PT5", "PT5.5", "P1Y5", "P1D5", "PT1H5", "P1DT5"]) {
+      expect(() => Temporal.Duration.from(text)).toThrow(RangeError);
+    }
+    expect(() => Temporal.Duration.from("P5")).toThrow("invalid duration: P5");
+  });
+
+  test("from() takes a unit in either case", () => {
+    expect(Temporal.Duration.from("p1y2m3w4dt5h6m7.5s").toString()).toBe("P1Y2M3W4DT5H6M7.5S");
+  });
+
+  test("from() refuses a letter that only upper-cases to a unit", () => {
+    // U+017F, the long s
+    expect(() => Temporal.Duration.from("PT1\u017F")).toThrow(RangeError);
+  });
+
   test("from() preserves BigInt-backed duration components", () => {
     const i1 = Temporal.Instant.fromEpochMilliseconds(-8640000000000000);
     const i2 = Temporal.Instant.fromEpochMilliseconds(8640000000000000);

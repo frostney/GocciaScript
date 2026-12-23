@@ -1,15 +1,16 @@
 name: GC stress
 
 # Runs GocciaScript's tests, the GC regression scripts and the GC-sensitive part
-# of test262 under GC stress (scripts/engine/gc-stress-ci.py): a 16 KB nursery and
-# --gc-verify, so the collector runs every few kilobytes and checks the heap
+# of test262 under GC stress (scripts/engine/gc-stress-ci.py): a small nursery and
+# heap verification, so the collector runs every few kilobytes and checks the heap
 # after each collection. A value that only a Pascal local holds across an
 # allocation is then moved or freed at once, so a missing root fails here
 # instead of in a production run that collects at the wrong moment.
 #
-# The same tests also run plainly with the same binaries, and only tests that
-# pass plainly but fail under stress fail the job. A test that fails both ways
-# is a plain failure, which the suite's own CI reports, not a GC finding.
+# The same tests also run plainly with the same binaries, and a test that
+# passes plainly but fails under stress is a finding. A tests/ file whose plain
+# run does not pass is not compared, since two runs that fail alike agree: the
+# comparison is reported as incomplete and the job fails.
 #
 # Weekly rather than per-PR: verifying the heap at every collection is two
 # orders of magnitude slower. A failing scheduled or default-branch run opens
@@ -33,7 +34,7 @@ permissions:
 jobs:
   gc-stress:
     runs-on: ubuntu-latest
-    # tests/ run twice through goccia --test, the stressed run with the heap verified
+    # tests/ run twice through GocciaTestRunner, the stressed run with the heap verified
     # at every collection: hours on four cores
     timeout-minutes: 350
     permissions:
@@ -72,14 +73,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Build the engine and the test262 runner
-        run: ./build.pas --prod engine test262runner
+      - name: Build the engine, the test runner and the test262 runner
+        run: ./build.pas --prod engine testrunner test262runner
 
       - name: Run plainly and under stress, and compare
         id: stress
         # --jobs=4 matches the 4 vCPUs of ubuntu-latest for public
-        # repositories. gc-stress-ci.py exits 1 for stress-only failures and 2
-        # when a part could not run; the result is recorded so the report and
+        # repositories. gc-stress-ci.py exits 1 for stress-only failures, even
+        # beside a part that could not run, and 2 when there is only the
+        # latter; the result is recorded so the report and
         # upload steps still run, and the last step fails.
         run: |
           set +e
@@ -121,7 +123,7 @@ jobs:
         if: steps.stress.outputs.result != 'pass'
         run: |
           if [ "${{ steps.stress.outputs.result }}" = "stress-only" ]; then
-            echo "::error::Tests pass plainly but fail under GC stress; see the job summary."
+            echo "::error::Tests pass plainly but fail under GC stress; see the job summary, which also lists anything that could not be checked."
           else
             echo "::error::The GC-stress comparison could not be completed; see the 'Run plainly and under stress, and compare' step."
           fi
