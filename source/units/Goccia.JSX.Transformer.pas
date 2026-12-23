@@ -1008,9 +1008,10 @@ begin
   else if (AWord = KEYWORD_OF) and IsForOfKeyword(AStart) then
     Result := ltkOperator
   // Not every `default`: a method of that name can have type parameters,
-  // `default<T>(x: T) {}`.
+  // `default<T>(x: T) {}`, also on the line after a member named `export`.
   else if (AWord = KEYWORD_DEFAULT) and
-          EndsInKeyword(ABefore, KEYWORD_EXPORT) then
+          EndsInKeyword(ABefore, KEYWORD_EXPORT) and
+          not HasLineBreakBetween(ABefore + 1, AStart) then
     Result := ltkOperator
   else
     Result := ltkExpressionEnd;
@@ -3229,7 +3230,10 @@ begin
         // needs parentheses: `new factory(Tag, null)()` constructs the factory.
         IsCallee := CalleeMayStart(FLastSignificant);
         if IsCallee then
-          Emit('(');
+          Emit('(')
+        // `return<b />`: the factory's name would go on with the keyword.
+        else if (FPos > 1) and IsIdentifierPart(FSource[FPos - 1]) then
+          Emit(' ');
         TransformJSXElement;
         if IsCallee then
         begin

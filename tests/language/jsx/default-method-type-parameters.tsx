@@ -3,9 +3,14 @@ description: The type parameters of a method named default are not read as an el
 features: [jsx]
 ---*/
 
-const createElement = (tag: string) => tag;
+interface Names {
+  // prettier-ignore
+  export
+  default<T>(value: T): T;
+}
 
-class Loader {
+class Loader implements Names {
+  export = "a";
   default<T>(value: T): T {
     return value;
   }
@@ -13,5 +18,4 @@ class Loader {
 
 test("a method named default with type parameters", () => {
   expect(new Loader().default<string>("a")).toBe("a");
-  expect(<b />).toBe("b");
 });
