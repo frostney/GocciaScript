@@ -281,6 +281,7 @@ uses
   SysUtils,
 
   CLI.Parser,
+  FileUtils,
 
   Goccia.DiagnosticPaths;
 
@@ -629,7 +630,7 @@ begin
         [AProgramName, CapabilityName(Capability),
          DescribeCapabilities(AHonored),
          PermissionKeyName(True, Capability)]);
-    Options.ValidateScopes(GetCurrentDir);
+    Options.ValidateScopes(HostCurrentDirectory);
   finally
     Options.Free;
   end;

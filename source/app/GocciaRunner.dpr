@@ -489,7 +489,7 @@ begin
   end
   else
   begin
-    ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(GetCurrentDir);
+    ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(HostCurrentDirectory);
     { runs read imports only from goccia.json or --import-map, so a root config in another format holds no import
       map install mode could maintain }
     if (RootConfigPath <> '') and ((ImportMapPath = '') or
@@ -497,7 +497,7 @@ begin
       raise TCLIUsageError.CreateFmt('%s is the root config, but imports are read only from goccia.json or ' +
         '--import-map; put them in a goccia.json, or pass --import-map', [RootConfigPath]);
     if ImportMapPath = '' then
-      ImportMapPath := IncludeTrailingPathDelimiter(GetCurrentDir) + PROJECT_IMPORT_MAP_NAME;
+      ImportMapPath := IncludeTrailingPathDelimiter(HostCurrentDirectory) + PROJECT_IMPORT_MAP_NAME;
     Editable := True;
   end;
 
@@ -1004,7 +1004,7 @@ begin
       one (docs/bytecode-loading.md) }
     Resolver.PreferBytecodeCompanions := ResolveFlagOption(FPreferBytecode, FileConfig);
     if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := GetCurrentDir
+      AliasBaseDirectory := HostCurrentDirectory
     else
       AliasBaseDirectory := ExtractFilePath(RootConfigPath);
     ConfigureModuleResolver(Resolver, AFileName, EngineOptions.ImportMap.ValueOr(''),
@@ -1456,7 +1456,7 @@ begin
   SandboxCommandLine.Paths := APaths;
   SandboxCommandLine.DeniedAllowFlags := HostCapabilityAllowFlags;
   SandboxCommandLine.HostOnlyOptions := HostOnlyCommandLineOptions(False);
-  SandboxCommandLine.WorkingDirectory := GetCurrentDir;
+  SandboxCommandLine.WorkingDirectory := HostCurrentDirectory;
   SandboxRequest := ResolveSandboxMode(SandboxOptions, Verdict.Request.Sandbox, Verdict.GrantsAccepted,
     SandboxCommandLine);
   if SandboxRequest.Active then
@@ -1815,7 +1815,7 @@ begin
       if ConfigPath = '' then
       begin
         if StartDirectory = '' then
-          StartDirectory := GetCurrentDir;
+          StartDirectory := HostCurrentDirectory;
         EnsureConfigParsersRegistered;
         ConfigPath := DiscoverConfigFile(StartDirectory, [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
       end;
