@@ -124,14 +124,13 @@ type
     FListLexer: TGocciaLexer;
     // FNewEnd is the FLastSignificant at which the last `new` ends; any token
     // after it moves FLastSignificant on, but an element, which is not copied,
-    // resets FNewEnd (TransformSource). FNewTakesTypeArguments says whether
-    // a `<` after a `new` and its callee may open type arguments, as it does
-    // in a TypeScript file. If so, FCalleeEnd is the FLastSignificant at which
-    // the callee read last ends, or goes on after a `.` or `#`, and
-    // FCalleeBrackets holds the depths of the open parentheses and square
-    // brackets that belong to a callee, innermost last (NoteCalleeWord,
-    // NoteCalleeOperator).
-    FNewTakesTypeArguments: Boolean;
+    // resets FNewEnd (TransformSource). In a TypeScript file (FIsTypeScript)
+    // a `<` after a `new` and its callee may open type arguments. There,
+    // FCalleeEnd is the FLastSignificant at which the callee read last ends,
+    // or goes on after a `.` or `#`, and FCalleeBrackets holds the depths of
+    // the open parentheses and square brackets that belong to a callee,
+    // innermost last (NoteCalleeWord, NoteCalleeOperator).
+    FIsTypeScript: Boolean;
     FNewEnd: Integer;
     FCalleeEnd: Integer;
     FBracketDepth: Integer;
@@ -208,7 +207,9 @@ type
 
     function IsJSXContext: Boolean;
     function IsJSXStart: Boolean;
+    function CharAt(const AIndex: Integer): Char; {$IFDEF FPC}inline;{$ENDIF}
     function OpensTypeParameterList(const ANameStart: Integer): Boolean;
+    function OpensMethodTypeParameters: Boolean;
     function StartsAssignmentExpression: Boolean;
     function FollowsOperand: Boolean;
     function RegexMayStart: Boolean;
@@ -372,7 +373,7 @@ procedure TGocciaJSXTransformer.Initialize(const ASource, AFileName,
   ACollectComments: Boolean);
 begin
   FFileName := AFileName;
-  FNewTakesTypeArguments := IsTypeScriptFileName(AFileName);
+  FIsTypeScript := IsTypeScriptFileName(AFileName);
   FSource := ASource;
   FPos := 1;
   FNextCharLook := COMPILE_LIMIT_STEPS;
@@ -885,7 +886,7 @@ end;
 procedure TGocciaJSXTransformer.NoteCalleeWord(const AWord: string;
   const ABefore: Integer);
 begin
-  if FNewTakesTypeArguments and (CalleeMayStart(ABefore) or
+  if FIsTypeScript and (CalleeMayStart(ABefore) or
      ((FCalleeEnd > 0) and (ABefore = FCalleeEnd) and
       CharInSet(FSource[ABefore], ['.', '#']))) then
     FCalleeEnd := FLastSignificant;
@@ -902,7 +903,7 @@ var
   GoesOn: Boolean;
 begin
   // Whitespace such as a form feed is copied as an operator too.
-  if not FNewTakesTypeArguments or (FLastSignificant = ABefore) then
+  if not FIsTypeScript or (FLastSignificant = ABefore) then
     Exit;
   GoesOn := (FCalleeEnd > 0) and (ABefore = FCalleeEnd);
   case FSource[FLastSignificant] of
@@ -1258,7 +1259,7 @@ end;
 
 function TGocciaJSXTransformer.IsJSXStart: Boolean;
 var
-  Index, ListEnd, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
+  Index, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
   Tail: Char;
 begin
   if not IsJSXContext then
@@ -1271,21 +1272,14 @@ begin
   // file `new` constructs none, as in TypeScript: a `<` there opens the type
   // parameters of a function or constructor type.
   if (FPos < FTypeEnd) or
-     (FNewTakesTypeArguments and CalleeMayStart(FLastSignificant)) then
+     (FIsTypeScript and CalleeMayStart(FLastSignificant)) then
     Exit(False);
-  // In a TypeScript file `delete<T>(url: T) {}` is a method. The operator
-  // could take the element `<T>(url)</T>` there, but has no use for it.
-  if FNewTakesTypeArguments and
-     EndsInKeyword(FLastSignificant, KEYWORD_DELETE) then
-  begin
-    ListEnd := JSXTypeArgumentsEnd(FPos, StoppedAt);
-    if ListEnd > 0 then
-    begin
-      ListEnd := SkipTriviaAt(ListEnd);
-      if (ListEnd <= Length(FSource)) and (FSource[ListEnd] = '(') then
-        Exit(False);
-    end;
-  end;
+  // `delete<T>(url: T) {}` is a method in a TypeScript file. The operator with
+  // an element that reads the same, `delete <T>(url)</T>.x`, is given up for
+  // it there, and needs parentheses around the element.
+  if FIsTypeScript and EndsInKeyword(FLastSignificant, KEYWORD_DELETE) and
+     OpensMethodTypeParameters then
+    Exit(False);
   // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
   // except on the line after an expression's end, where a `<` is more likely
   // a comparison. Whitespace alone does not open an element, so a spaced
@@ -1363,6 +1357,67 @@ begin
   Result := IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']);
 end;
 
+// The character at AIndex, or #0 after the end of the input.
+function TGocciaJSXTransformer.CharAt(const AIndex: Integer): Char;
+begin
+  if AIndex <= Length(FSource) then
+    Result := FSource[AIndex]
+  else
+    Result := #0;
+end;
+
+{ Whether the `<` at FPos opens a whole type parameter list with a `(` after
+  it, as a method's name is followed by: names, each with an optional `const`
+  before it and an optional constraint and default after it. }
+function TGocciaJSXTransformer.OpensMethodTypeParameters: Boolean;
+var
+  NameEnd, Next, Start, StoppedAt: Integer;
+
+  // Goes past the type after the word or `=` that ends before Next.
+  function PassType: Boolean;
+  begin
+    Next := TypeEndAt(Next, 0, StoppedAt);
+    Result := Next > 0;
+    if Result then
+      Next := SkipTriviaAt(Next);
+  end;
+
+begin
+  Result := False;
+  Next := FPos;
+  repeat
+    Start := SkipTriviaAt(Next + 1);
+    // A comma may end the list.
+    if (Next > FPos) and (CharAt(Start) = '>') then
+    begin
+      Next := Start;
+      Break;
+    end;
+    if not IsIdentifierStart(CharAt(Start)) then
+      Exit;
+    NameEnd := IdentifierEndAt(Start);
+    Next := SkipTriviaAt(NameEnd);
+    if (Copy(FSource, Start, NameEnd - Start) = KEYWORD_CONST) and
+       IsIdentifierStart(CharAt(Next)) then
+      Next := SkipTriviaAt(IdentifierEndAt(Next));
+
+    NameEnd := IdentifierEndAt(Next);
+    if Copy(FSource, Next, NameEnd - Next) = KEYWORD_EXTENDS then
+    begin
+      Next := NameEnd;
+      if not PassType then
+        Exit;
+    end;
+    if CharAt(Next) = '=' then
+    begin
+      Inc(Next);
+      if not PassType then
+        Exit;
+    end;
+  until CharAt(Next) <> ',';
+  Result := (CharAt(Next) = '>') and (CharAt(SkipTriviaAt(Next + 1)) = '(');
+end;
+
 { Whether the `<` before ANameStart opens a generic arrow's type parameter
   list rather than an element, by TypeScript's rule for JSX sources
   (parser.ts, isParenthesizedArrowFunctionExpressionWorker): a name that is
@@ -1374,14 +1429,6 @@ end;
   them. }
 function TGocciaJSXTransformer.OpensTypeParameterList(
   const ANameStart: Integer): Boolean;
-
-  function CharAt(const AIndex: Integer): Char;
-  begin
-    if AIndex <= Length(FSource) then
-      Result := FSource[AIndex]
-    else
-      Result := #0;
-  end;
 
   { TypeScript's reserved words: ECMAScript's ReservedWord less `await` and
     `yield`, which TypeScript reads as names outside the functions that

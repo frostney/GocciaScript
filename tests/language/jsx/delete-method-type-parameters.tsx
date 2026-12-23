@@ -1,6 +1,6 @@
 /*---
 description: The type parameters of a method named delete are not read as an element
-features: [jsx]
+features: [jsx, dynamic-import]
 ---*/
 
 test("a method named delete with type parameters", () => {
@@ -39,6 +39,16 @@ test("a method named delete with several type parameters and a default", () => {
   expect(new Store().delete("a")).toBe("a");
 });
 
+test("a method named delete with a comment before its type parameters", () => {
+  class Store {
+    // prettier-ignore
+    delete/* c */<T>(key: T): T {
+      return key;
+    }
+  }
+  expect(new Store().delete("a")).toBe("a");
+});
+
 test("an interface method named delete with type parameters", () => {
   interface Store {
     delete<T>(key: T): T;
@@ -69,4 +79,24 @@ test("the operator delete with an element in parentheses whose text starts with 
   const createElement = () => ({ x: 1 });
   // prettier-ignore
   expect(delete (<b>(text)</b>).x).toBe(true);
+});
+
+test("the operator delete with a fragment whose text starts with a parenthesis", () => {
+  const createElement = () => ({ x: 1 });
+  const Fragment = 0;
+  // prettier-ignore
+  expect(delete <>(text)</>.x).toBe(true);
+});
+
+test("the operator delete with an element that has comparisons in its attributes", () => {
+  const createElement = () => ({ x: 1 });
+  const n = 3;
+  // prettier-ignore
+  expect(delete <b a={n > (2)} />.x).toBe(true);
+  // prettier-ignore
+  expect([delete <b a={n < 2} />.x, String(n > (2))]).toEqual([true, "true"]);
+});
+
+test("the operator delete with an element whose text starts with a parenthesis is refused", async () => {
+  await expect(import("./helpers/delete-element-with-parenthesis.tsx")).rejects.toThrow(SyntaxError);
 });
