@@ -933,6 +933,8 @@ const NAMES: array[0..3] of UnicodeString = ('epochNanoseconds', 'monotonicNanos
 var NS, V, R: TValue; I: Integer; Z, C: string; PrevClock: THostClockFn; PrevRandom: THostRandomFn;
   Committed: Boolean; PrevOriginMs: Double; PrevOriginMonoNs: Int64;
 begin
+  if FDeterministic then
+    Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
   if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS) then Exit;
   PushRoot(NS);
@@ -1121,7 +1123,7 @@ begin
 end;
 
 { the thread's engine and the host's state around it freed (Destroy's, and an engine image's capture teardown) }
-procedure HostEngineDone(Deterministic: Boolean);
+procedure HostEngineDone;
 begin
   ModuleWarningHook := nil;
   SetModuleCache(nil, nil);
@@ -1134,7 +1136,8 @@ begin
   HostRandom := nil;
   HostClock := nil;
   TimeZoneOverride := '';
-  if Deterministic then SetClockOverride(NaN, NaN);
+  { a clock the script mocked (fake timers, a set system time) is not the thread's next engine's }
+  SetClockOverride(NaN, NaN);
   LimitsDisarm;
   SetMaxFrames(0);
   HostModulesDone;
@@ -1150,9 +1153,7 @@ begin
   {$IFDEF GOCCIA_FAULT_INJECTION}
   InjectFaultAt('engine-free');
   {$ENDIF}
-  { a clone whose host was never prepared still has its deterministic template's clocks, whatever Deterministic says
-    now }
-  HostEngineDone(FDeterministic or (FClonePending and FTemplate.Settings.Deterministic));
+  HostEngineDone;
   inherited Destroy;
 end;
 
@@ -1193,17 +1194,6 @@ begin
   Result := FRandoms[0].Fork(FRandomForks);
 end;
 
-{ the deterministic profile's clocks and time zone, before the host's globals: performance.timeOrigin is the clock
-  when they install }
-procedure DeterministicClocks;
-begin
-  SetClockOverride(TGocciaHostEnvironment.DeterministicEpochNanoseconds / 1000000,
-    TGocciaHostEnvironment.DeterministicMonotonicNanoseconds / 1000000);
-  TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
-  { the time origin under the profile's clocks (0) }
-  TimeOriginInit;
-end;
-
 { the host's globals for these settings (InstallHost's, and an engine image's capture) }
 function InstallHostFor(const S: TGocciaHostSettings; var Err: UnicodeString): Boolean;
 begin
@@ -1235,7 +1225,8 @@ procedure TGocciaEngine.ApplyEngineSettings(Clocks: Boolean);
 begin
   if FDeterministic then
   begin
-    if Clocks then DeterministicClocks;
+    { before the host's globals: performance.timeOrigin is the clock when they install }
+    if Clocks then UseDeterministicClocks;
     SetLength(FRandoms, 1);
     if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
     else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
@@ -1281,14 +1272,10 @@ begin
   if not SameHostSettings(HostSettings, FTemplate.Settings) then
   begin
     { a setting the template fixes changed after NewEngine: the engine is built with the engine's own instead. A
-      deterministic template's clocks and time zone go with its engine, as its host's teardown takes them
-      (HostEngineDone); the engine's own settings set them again when they ask for them. The rest of that teardown
-      would take what the caller has set up since NewEngine (its modules, providers and hooks), so it stays }
-    if FTemplate.Settings.Deterministic then
-    begin
-      SetClockOverride(NaN, NaN);
-      TimeZoneOverride := '';
-    end;
+      deterministic template's clocks go with its engine (EngineInit) and its time zone here, as its host's teardown
+      takes them (HostEngineDone); the engine's own settings set them again when they ask for them. The rest of that
+      teardown would take what the caller has set up since NewEngine (its modules, providers and hooks), so it stays }
+    if FTemplate.Settings.Deterministic then TimeZoneOverride := '';
     EngineDone;
     EngineInit;
     FCloned := False;
@@ -2396,7 +2383,7 @@ begin
     SetSandbox(TGocciaSandboxContext(T.FCaptureBoxes[K]));
   end;
   EngineInit;
-  if S.Deterministic then DeterministicClocks
+  if S.Deterministic then UseDeterministicClocks
   else SeedMathRandom(1);   { each clone takes a fresh seed (ApplyEngineSettings) }
   SetFetchPolicy(TGocciaCapabilities.None, 0, nil);
   SetInspectDepth(0);
@@ -2407,7 +2394,7 @@ end;
 
 procedure TeardownHostImage(Data: Pointer);
 begin
-  HostEngineDone(TGocciaEngineTemplate(Data).FSettings.Deterministic);
+  HostEngineDone;
   if TGocciaEngineTemplate(Data).FSettings.Sandbox then SetSandbox(nil);
 end;
 

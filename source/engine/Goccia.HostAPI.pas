@@ -3382,7 +3382,7 @@ begin
   end;
 end;
 
-{ setClock(epochMs, monoMs): the mocked clocks (NaN: the real one) }
+{ setClock(epochMs, monoMs): the mocked clocks (NaN: the engine's own, the host's or else the system's) }
 function Host_SetClock(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var E, M: Double;
 begin
@@ -3402,11 +3402,12 @@ begin
   Result := True;
 end;
 
-{ realNow(): the real epoch time in milliseconds, whatever is mocked }
+{ realNow(): the engine's own epoch time in milliseconds, whatever is mocked }
 function Host_RealNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ms: Double;
 begin
-  Res := MkNumber(GetEpochNanoseconds div 1000000);
-  Result := True;
+  Result := HostEpochMs(Ms);
+  if Result then Res := MkNumber(Ms);
 end;
 
 { asyncGet() and asyncSet(v): the async context (Goccia.Promise) }

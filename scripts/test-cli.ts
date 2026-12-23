@@ -781,7 +781,7 @@ console.log("--deterministic child realms use stable distinct streams...");
 
   const bareRealmSource = [
     "const realm = $262.createRealm();",
-    'print([Math.random(), realm.evalScript("Math.random()"), realm.evalScript("$262.createRealm().evalScript(\\"Math.random()\\")")].join("|"));',
+    'print([Math.random(), realm.evalScript("Math.random()"), realm.evalScript("$262.createRealm().evalScript(\\"Math.random()\\")"), Date.now(), realm.evalScript("Date.now()"), Temporal.Now.instant(), performance.now()].join("|"));',
     "",
   ].join("\n");
   const bareRealm = spawnSync(
@@ -797,7 +797,7 @@ console.log("--deterministic child realms use stable distinct streams...");
     },
   );
   const bareRealmExpected =
-    "0.8833108082136426|0.11260056966858045|0.40713339556004036";
+    "0.8833108082136426|0.11260056966858045|0.40713339556004036|0|0|1970-01-01T00:00:00Z|0";
   if (
     bareRealm.exitCode !== 0 ||
     bareRealm.stdout.toString().trim() !== bareRealmExpected
