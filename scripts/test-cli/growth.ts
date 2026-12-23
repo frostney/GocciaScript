@@ -41,7 +41,8 @@ const GROWTH_ROUNDS = 9;
 export interface GrowthWork {
   /** Module text that defines `prepare(size)`, which makes the input of one
    * size before the clock starts, and `work(input)`, the work the check
-   * times. */
+   * times. Its imports come first; the program adds `inputs`, `read` and
+   * `rounds` after it, so it declares none of those names. */
   source: string;
   /** What a size counts, for the messages: "levels", "keys". */
   unit: string;
@@ -88,8 +89,9 @@ console.log(JSON.stringify(rounds));
  * the fastest of GROWTH_ROUNDS alternating rounds in one process. Prints the
  * times it measured when it passes. `bound` sits between the largest ratio
  * the current engine gave and the smallest the regression the check guards
- * against gave, near the middle of the two as a ratio, both measured on the
- * macOS Intel runner, where they were closer than on an arm64 Mac.
+  * against gave, near the middle of the two as a ratio, both measured on the
+ * macOS Intel runner (for the parse checks they were closer there than on an
+ * arm64 Mac).
  * `timeout` only guards against a hang: it should let the regression finish
  * its rounds, so that it fails on its ratio. `bin` names another loader
  * binary.
@@ -136,7 +138,7 @@ export function expectGrowsLinearly(
   if (!(small > 0 && large > 0))
     throw new Error(`${label}: the clock did not measure the ${work.runs}; ${times}; ${each}`);
   if (!(ratio <= opts.bound))
-    throw new Error(`${label} must take time linear in its size: one ${work.run} of ${sizes[1]} ${work.unit} took ` +
+    throw new Error(`${label} must take time linear in the size: one ${work.run} of ${sizes[1]} ${work.unit} took ` +
       `${ratio.toFixed(2)} times as long as ${smaller}, over the bound of ${opts.bound}; ${times}; ${each}`);
   console.log(`  ${label}: one ${work.run} of ${sizes[1]} ${work.unit} took ${ratio.toFixed(2)} times as long as ` +
     `${smaller} (bound ${opts.bound}); ${times}`);
