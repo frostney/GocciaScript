@@ -47,8 +47,8 @@ test("a no-break space inside a tag", () => {
 
 test("a no-break space around a container's comment", () => {
   // prettier-ignore
-  const element = <b>{ /* nothing */ }</b>;
-  expect(element.children.length).toBe(0);
+  const element = <b>x{ /* nothing */ }y</b>;
+  expect(element.children).toEqual(["x", "y"]);
 });
 
 test("a no-break space inside JSX text is part of the text", () => {

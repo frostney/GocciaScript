@@ -2114,7 +2114,7 @@ console.log("JSX preprocessor termination...");
   // The same for a syntax error, whose line the source map gives, after a
   // container that holds only a comment and is left out of the output.
   for (const lineEnd of ["\n", "\u2028", "\u2029"])
-    assertSyntaxError(`const a = <p>{/* c */${lineEnd}}</p>;${lineEnd}const = 3;`,
+    assertSyntaxError(`const a = <p>{// c${lineEnd}}</p>;${lineEnd}const = 3;`,
       `JSX container with only a comment, lines ended by ${JSON.stringify(lineEnd)}`, [], {
         timeout: JSX_SCAN_TIMEOUT_MS,
         line: 3,

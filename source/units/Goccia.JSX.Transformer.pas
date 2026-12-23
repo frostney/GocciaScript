@@ -312,8 +312,9 @@ const
 // ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
 function EndsLine(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
-  Result := (AChar = #10) or (AChar = #13) or (AChar = Char($2028)) or
-    (AChar = Char($2029));
+  Result := (AChar = #10) or (AChar = #13) or
+    (AChar = Char(JSX_LINE_SEPARATOR_CODE_POINT)) or
+    (AChar = Char(JSX_PARAGRAPH_SEPARATOR_CODE_POINT));
 end;
 
 // Whether the line after the character at AIndex is a new one, as the lexer
@@ -795,7 +796,8 @@ begin
           Break;
         end;
       end;
-      #10, #13, Char($2028), Char($2029):
+      #10, #13, Char(JSX_LINE_SEPARATOR_CODE_POINT),
+      Char(JSX_PARAGRAPH_SEPARATOR_CODE_POINT):
         // Unterminated regex — bail to avoid scanning into the next line.
         Break;
     else
