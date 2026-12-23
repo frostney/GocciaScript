@@ -1047,7 +1047,9 @@ end;
 
 { The OpenSSL calls that can write, each under the guard, so the window in
   which a SIGPIPE sent to the thread for another reason would be taken is
-  the call itself and not the waits between calls. }
+  the call itself and not the waits between calls. SSL_get_error reads the
+  thread's queue of errors, which another connection may have left one in; a
+  handshake empties it, the others need it emptied. }
 function GuardedSslConnect(const ASSL: PSSL): Integer;
 var
   Guard: TSigPipeGuard;
@@ -1067,6 +1069,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslRead(ASSL, ABuffer, ALength);
   finally
     EndSigPipeGuard(Guard);
@@ -1080,6 +1083,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslWrite(ASSL, ABuffer, ALength);
   finally
     EndSigPipeGuard(Guard);
@@ -1092,6 +1096,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslShutdown(ASSL);
   finally
     EndSigPipeGuard(Guard);

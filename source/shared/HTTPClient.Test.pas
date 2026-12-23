@@ -56,6 +56,7 @@ type
     procedure TestResetReusedTLSConnectionIsReplaced;
     procedure TestSendOnResetTLSConnectionIsRetried;
     procedure TestChangedTrustStoreIsUsed;
+    procedure TestIdleTLSConnectionAfterAFailedHandshake;
     procedure TestBrotliIsAcceptedOverTLS;
     procedure TestRequestsShareATLSConnection;
     {$IFEND}
@@ -1234,6 +1235,8 @@ begin
     TestSendOnResetTLSConnectionIsRetried);
   Test('A changed SSL_CERT_FILE is the trust store of the next connection',
     TestChangedTrustStoreIsUsed);
+  Test('A failed TLS handshake does not end an idle connection''s request',
+    TestIdleTLSConnectionAfterAFailedHandshake);
   Test('A request over TLS accepts br too', TestBrotliIsAcceptedOverTLS);
   Test('Requests share an idle TLS connection',
     TestRequestsShareATLSConnection);
@@ -2170,6 +2173,8 @@ type
     procedure Execute; override;
   public
     Port: Word;
+    { How long it waits before each answer. }
+    AnswerMilliseconds: Integer;
     FailedHandshakes: Integer;
     Failure: string;
     LastRequest: RawByteString;
@@ -2231,6 +2236,7 @@ begin
             if Count <= 0 then
               Break;
             SetString(LastRequest, PAnsiChar(@Request[0]), Count);
+            Sleep(AnswerMilliseconds);
             SslWrite(Session, @KEEP_ALIVE_DONE[1], Length(KEEP_ALIVE_DONE));
           end;
       finally
@@ -2294,6 +2300,49 @@ begin
       Server.Free;
     end;
   finally
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+    DeleteFile(EmptyFile);
+  end;
+end;
+
+{ A failed handshake leaves its error in the thread's OpenSSL queue, where the
+  next request on an open connection must not take it for its own when it has
+  to wait. The first server takes one connection, so a request sent again
+  would fail. }
+procedure THTTPClientTests.TestIdleTLSConnectionAfterAFailedHandshake;
+var
+  CertificateFile, KeyFile, EmptyFile, Untrusted, URL: string;
+  Other, Server: TAnsweringTLSServer;
+  Policy: THTTPRequestPolicy;
+begin
+  TrustTestCertificate(CertificateFile, KeyFile);
+  EmptyFile := UniqueTempFileName('goccia-tls-none-');
+  WriteTestFile(EmptyFile, '');
+  Policy := DefaultHTTPPolicy;
+  Policy.Connections := CreateHTTPConnections;
+  Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1, 2);
+  Other := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1);
+  try
+    Server.AnswerMilliseconds := 50;
+    URL := 'https://localhost:%d/';
+    Expect<Integer>(HTTPGet(Format(URL, [Server.Port]), nil, nil, 10000,
+      Policy).StatusCode).ToBe(200);
+    Setenv('SSL_CERT_FILE', PAnsiChar(AnsiString(EmptyFile)), 1);
+    Untrusted := '';
+    try
+      HTTPGet(Format(URL, [Other.Port]), nil, nil, 10000, Policy);
+    except
+      on E: Exception do
+        Untrusted := E.Message;
+    end;
+    Expect<Boolean>(Untrusted <> '').ToBe(True);
+    Expect<Integer>(HTTPGet(Format(URL, [Server.Port]), nil, nil, 10000,
+      Policy).StatusCode).ToBe(200);
+  finally
+    Policy.Connections.Free;
+    Other.Free;
+    Server.Free;
     DeleteFile(CertificateFile);
     DeleteFile(KeyFile);
     DeleteFile(EmptyFile);
