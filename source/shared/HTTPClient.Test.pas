@@ -84,6 +84,7 @@ type
     procedure TestResponseBodyIsDecoded;
     procedure TestUndecodableBodyIsAnError;
     procedure TestDecodedBodyKeepsTheResponseLimit;
+    procedure TestDeadlineEndsTheDecoding;
     procedure TestCancelEndsTheDecoding;
     procedure TestAcceptEncoding;
     procedure TestPostSendsBodyAndContentLength;
@@ -1251,6 +1252,7 @@ begin
     TestUndecodableBodyIsAnError);
   Test('A decoded body keeps the response limit',
     TestDecodedBodyKeepsTheResponseLimit);
+  Test('A deadline ends the decoding of a body', TestDeadlineEndsTheDecoding);
   Test('A cancel ends the decoding of a body', TestCancelEndsTheDecoding);
   Test('Accept-Encoding is the client''s, the caller''s, or identity for a Range',
     TestAcceptEncoding);
@@ -3136,19 +3138,51 @@ begin
   end;
 end;
 
+const
+  { A Brotli stream of 6,400,000 empty blocks, itself deflated: a few bytes
+    that decode to nothing and take far longer than either test below lets
+    them. }
+  EMPTY_BLOCKS_DEFLATE_BROTLI =
+    '9f01127af88fd456332cedae0610400054032025c96b51c0da043d3b00';
+
+procedure THTTPClientTests.TestDeadlineEndsTheDecoding;
+var
+  Outcome: string;
+  Server: TCannedResponseServer;
+begin
+  Server := TCannedResponseServer.Create(
+    [CodedResponse('deflate, br', EMPTY_BLOCKS_DEFLATE_BROTLI)]);
+  try
+    Outcome := 'decoded';
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 50);
+    except
+      on E: EHTTPError do
+        Outcome := E.Message;
+    end;
+    Server.WaitFor;
+    Expect<string>(Outcome).ToBe('HTTP request timed out');
+  finally
+    Server.Free;
+  end;
+end;
+
 type
-  { Cancels a request a moment after it started. }
+  { Cancels a request a moment after Server has answered it. }
   TCancelThread = class(TThread)
   protected
     procedure Execute; override;
   public
     Cancellation: TNetworkCancellation;
+    Server: TCannedResponseServer;
   end;
 
 procedure TCancelThread.Execute;
 const
   DELAY_MILLISECONDS = 50;
 begin
+  while not Server.Finished do
+    Sleep(1);
   Sleep(DELAY_MILLISECONDS);
   Cancellation.Cancel;
 end;
@@ -3156,11 +3190,6 @@ end;
 { A cancel ends a body that is still being decoded, and the hop, whose
   response had arrived, is reported with it. }
 procedure THTTPClientTests.TestCancelEndsTheDecoding;
-const
-  { a Brotli stream of 6,400,000 empty blocks, itself deflated: a few bytes
-    that take far longer to decode than the cancel takes to come }
-  EMPTY_BLOCKS_DEFLATE_BROTLI =
-    '9f01127af88fd456332cedae0610400054032025c96b51c0da043d3b00';
 var
   Canceller: TCancelThread;
   Log: TExchangeLog;
@@ -3176,6 +3205,7 @@ begin
   Policy.OnExchange := Log.Add;
   Server := TCannedResponseServer.Create(
     [CodedResponse('deflate, br', EMPTY_BLOCKS_DEFLATE_BROTLI)]);
+  Canceller.Server := Server;
   try
     Canceller.Start;
     Expect<string>(FetchStart(Server, Policy, Response))

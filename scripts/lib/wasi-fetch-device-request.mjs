@@ -46,15 +46,18 @@ function clientHeaders(headers) {
   return sent;
 }
 
+// the content codings as the built-in client has them (ContentCoding.pas)
+export const ACCEPTED_CONTENT_CODINGS_HTTPS = 'gzip, deflate, br';
+export const ACCEPTED_CONTENT_CODINGS_HTTP = 'gzip, deflate';
+export const MAXIMUM_CONTENT_CODINGS = 5;
+
 /** The built-in client's Accept-Encoding for a hop whose request names none (HTTPClient.pas, AcceptedContentCodings). */
 function withAcceptEncoding(headers, scheme) {
   const names = new Set(headers.map(([name]) => name.toLowerCase()));
   if (names.has('accept-encoding')) return headers;
-  const accepted = scheme === 'https:' ? 'gzip, deflate, br' : 'gzip, deflate';
+  const accepted = scheme === 'https:' ? ACCEPTED_CONTENT_CODINGS_HTTPS : ACCEPTED_CONTENT_CODINGS_HTTP;
   return [...headers, ['accept-encoding', names.has('range') ? 'identity' : accepted]];
 }
-
-const MAX_CONTENT_CODINGS = 5;
 
 /** "deflate" names a zlib stream, or the bare DEFLATE data some servers send. */
 function decodeDeflate(body, options) {
@@ -63,23 +66,37 @@ function decodeDeflate(body, options) {
 }
 
 const GZIP_HEADER_BYTES = 10;
+const GZIP_FLAGS_OFFSET = 3;
+const GZIP_FLAG_HEADER_CRC = 0x02;
+const GZIP_FLAG_EXTRA = 0x04;
+const GZIP_FLAG_NAME = 0x08;
+const GZIP_FLAG_COMMENT = 0x10;
 const GZIP_TRAILER_BYTES = 8;
 
-/** Where the gzip member at `start` ends (RFC 1952 section 2.3). */
-function gzipMemberEnd(body, start, options) {
-  const flags = body[start + 3];
+/** Where the gzip member at `start` ends (RFC 1952 section 2.3), and how many bytes it decodes to. */
+function readGzipMember(body, start, options) {
+  const flags = body[start + GZIP_FLAGS_OFFSET];
   let position = start + GZIP_HEADER_BYTES;
-  if (flags & 4) position += 2 + (body[position] | (body[position + 1] << 8));
-  for (const text of [8, 16]) if (flags & text) position = body.indexOf(0, position) + 1 || body.length;
-  if (flags & 2) position += 2;
-  const { engine } = zlib.inflateRawSync(body.subarray(position), { ...options, info: true });
-  return position + engine.bytesWritten + GZIP_TRAILER_BYTES;
+  if (flags & GZIP_FLAG_EXTRA) position += 2 + (body[position] | (body[position + 1] << 8));
+  for (const text of [GZIP_FLAG_NAME, GZIP_FLAG_COMMENT]) {
+    if (flags & text) position = body.indexOf(0, position) + 1 || body.length;
+  }
+  if (flags & GZIP_FLAG_HEADER_CRC) position += 2;
+  const { buffer, engine } = zlib.inflateRawSync(body.subarray(position), { ...options, info: true });
+  return { end: position + engine.bytesWritten + GZIP_TRAILER_BYTES, size: buffer.length };
 }
 
-/** Every gzip member. What follows the last one is ignored, where zlib's own loop over them refuses it. */
+/** Every gzip member. What follows the last one is ignored, where zlib's own loop over them refuses it. The members
+ * share the limit, so finding the last one decodes no more than the limit either. */
 function decodeGzip(body, options) {
   let end = 0;
-  while (body[end] === 0x1f && body[end + 1] === 0x8b) end = gzipMemberEnd(body, end, options);
+  let left = options.maxOutputLength;
+  while (left >= 0 && body[end] === 0x1f && body[end + 1] === 0x8b) {
+    // zlib takes no limit of 0: gunzipSync refuses the byte too many
+    const member = readGzipMember(body, end, { maxOutputLength: Math.max(left, 1) });
+    left -= member.size;
+    end = member.end;
+  }
   return zlib.gunzipSync(end === 0 ? body : body.subarray(0, end), options);
 }
 
@@ -90,6 +107,7 @@ const CONTENT_DECODERS = new Map([
   ['br', zlib.brotliDecompressSync],
   ['identity', (body) => body],
 ]);
+export const CONTENT_CODINGS = [...CONTENT_DECODERS.keys()];
 
 /** The body with its content codings undone, as the built-in client does it (ContentCoding.pas), but with zlib's
  * words for what is wrong with a body that does not decode. */
@@ -99,8 +117,8 @@ function decodeContentCodings(contentEncoding, body, limit) {
     .map((name) => name.trim().toLowerCase())
     .filter((name) => name !== '');
   if (body.length === 0 || codings.some((name) => !CONTENT_DECODERS.has(name))) return body;
-  if (codings.length > MAX_CONTENT_CODINGS) {
-    throw new DeviceError(CLIENT_MESSAGES.undecodableBody(`it has more than ${MAX_CONTENT_CODINGS} content codings`));
+  if (codings.length > MAXIMUM_CONTENT_CODINGS) {
+    throw new DeviceError(CLIENT_MESSAGES.undecodableBody(`it has more than ${MAXIMUM_CONTENT_CODINGS} content codings`));
   }
   try {
     let decoded = body;

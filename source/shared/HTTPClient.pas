@@ -130,8 +130,10 @@ uses
   {$IFDEF MSWINDOWS}
   WinSock2,
   {$ENDIF}
+  {$IFNDEF GOCCIA_NO_SOCKETS}
   CompressedData,
   ContentCoding,
+  {$ENDIF}
   CriticalSections,
   NetworkAddress,
   NetworkCancellation,
