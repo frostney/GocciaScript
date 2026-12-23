@@ -22,7 +22,6 @@ import {
   yamlScalar,
 } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
-import { compatibilityPercent } from "@/lib/test262-percent";
 
 const emptyPerformanceSuite: PerformanceSuiteData = {
   latest: null,
@@ -285,7 +284,7 @@ describe("createSiteMarkdown", () => {
       markdown.indexOf("## Quick install"),
     );
     expect(markdown).toContain(
-      `${passed} of ${totalRun} runs passing (${compatibilityPercent(passed, totalRun)})`,
+      `${passed} of ${totalRun} tests passing; see results`,
     );
     expect(markdown).toContain(
       "The latest published report, Annex B excluded, has",
@@ -294,7 +293,7 @@ describe("createSiteMarkdown", () => {
       "by area on the compatibility dashboard](/compatibility)",
     );
     expect(markdown).toContain(
-      "40,000+ JavaScript tests run on every pull request",
+      "40,000+ JavaScript tests run on every pull request that changes the engine",
     );
     expect(markdown).toContain("checked against Bun and Vitest");
     expect(markdown).toContain("/actions/workflows/fuzz.yml");
@@ -347,7 +346,7 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain(
       "by area on the compatibility dashboard](/compatibility)",
     );
-    expect(markdown).not.toContain("runs passing (");
+    expect(markdown).not.toContain(" passing; see results");
     expect(markdown).not.toContain("undefined");
   });
 
@@ -358,12 +357,14 @@ describe("createSiteMarkdown", () => {
       "concise Markdown representation of the authoritative GocciaScript compatibility page",
     );
     expect(markdown).toContain(
-      "Overall test262 corpus pass rate: **99.0%** (99 passed / 100 runs)",
+      "- test262 tests passing: **99 of 100** (99.0%)\n- Runs passing: 99 of 100\n",
     );
     expect(markdown).toContain("| language | 100.0% | 50 / 50 | n/a | n/a |");
-    expect(markdown).toContain("- Test files discovered: 100");
     expect(markdown).toContain(
-      "Every pass and fail count is a count of runs, not of test files",
+      "| Group | Pass rate | Passing tests | Non-strict runs | Strict runs |",
+    );
+    expect(markdown).toContain(
+      "a test passes when every run it had passed. Nothing is skipped",
     );
     // A report without modes must not show a guessed split.
     expect(markdown).toContain("Per-mode figures are not available");
@@ -384,12 +385,14 @@ describe("createSiteMarkdown", () => {
         ...compatibilityData.latest,
         summary: {
           ...summary,
+          tests: { passed: 3999, total: 4000 },
           byMode: {
             "non-strict": { run: 60, passed: 60, ...counts },
             strict: { run: 40, passed: 39, ...counts, failed: 1 },
           },
           byCategory: summary.byCategory.map((category) => ({
             ...category,
+            tests: { passed: category.passed - 25, total: 25 },
             byMode: {
               "non-strict": { run: 25, passed: 25, ...counts },
               strict: { run: 25, passed: category.passed - 25, ...counts },
@@ -403,14 +406,17 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain("| Non-strict | 100.0% | 60 / 60 | 0 | 0 |");
     expect(markdown).toContain("| Strict | 97.5% | 39 / 40 | 1 | 0 |");
     expect(markdown).toContain(
-      "| language | 100.0% | 50 / 50 | 100.0% | 100.0% |",
+      "| language | 100.0% | 25 / 25 | 100.0% | 100.0% |",
     );
     expect(markdown).toContain(
-      "| staging | 98.0% | 49 / 50 | 100.0% | 96.0% |",
+      "| staging | 96.0% | 24 / 25 | 100.0% | 96.0% |",
     );
     expect(markdown).not.toContain("Per-mode figures are not available");
+    expect(markdown).toContain(
+      "- test262 tests passing: **3,999 of 4,000** (>99.9%)\n- Runs passing: 99 of 100\n",
+    );
     expect(renderHomeMarkdown(null, withModes)).toContain(
-      "(99.0%; non-strict 100.0%, strict 97.5%)",
+      "has 3,999 of 4,000 tests passing; see results",
     );
   });
 

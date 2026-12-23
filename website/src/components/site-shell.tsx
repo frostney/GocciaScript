@@ -12,6 +12,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { GITHUB_REPO_URL } from "@/lib/github";
+import { test262FigureText } from "@/lib/test262-counts";
 import { chooseTheme, followThemeChanges } from "@/lib/theme";
 import { useTheme } from "@/lib/use-theme";
 
@@ -30,9 +31,7 @@ function isActive(pathname: string, href: string): boolean {
 }
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
-  const [conformancePercent, setConformancePercent] = useState<string | null>(
-    null,
-  );
+  const [conformance, setConformance] = useState<string | null>(null);
   const theme = useTheme();
   const pathname = usePathname() ?? "/";
 
@@ -45,8 +44,13 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
         });
         if (!response.ok) return;
         const data = await response.json();
-        if (!controller.signal.aborted && typeof data.percent === "string") {
-          setConformancePercent(data.percent);
+        if (
+          !controller.signal.aborted &&
+          typeof data.passed === "number" &&
+          typeof data.total === "number" &&
+          typeof data.unit === "string"
+        ) {
+          setConformance(test262FigureText(data));
         }
       } catch {
         // The live figure is optional; leave navigation unchanged on failure.
@@ -81,8 +85,8 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             as={Link}
             href={tab.href}
             label={
-              tab.href === "/compatibility" && conformancePercent
-                ? `Compatibility · test262 ${conformancePercent}`
+              tab.href === "/compatibility" && conformance
+                ? `Compatibility · ${conformance}`
                 : tab.label
             }
             isSelected={isActive(pathname, tab.href)}
@@ -154,13 +158,13 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                     }
                   />
                   <div className="astryx-desktop-actions">
-                    {conformancePercent && (
+                    {conformance && (
                       <Link
                         className="nav-conformance"
                         href="/compatibility"
-                        aria-label={`test262 ${conformancePercent}: live pass rate on main, runs in both modes combined. Open the compatibility dashboard`}
+                        aria-label={`test262 ${conformance} passing on main. Open the compatibility dashboard`}
                       >
-                        test262 {conformancePercent}
+                        test262 {conformance}
                       </Link>
                     )}
                     <a

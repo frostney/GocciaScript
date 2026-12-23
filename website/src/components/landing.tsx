@@ -63,11 +63,7 @@ import {
   VITEST_COMPATIBILITY_QUESTION,
 } from "@/lib/positioning";
 import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
-import {
-  type Test262ModeBreakdown,
-  test262ModeRates,
-} from "@/lib/test262-modes";
-import { compatibilityPercent } from "@/lib/test262-percent";
+import { type Test262Count, test262CountText } from "@/lib/test262-counts";
 
 const FEATURE_ICONS: Record<
   FeatureIcon,
@@ -917,11 +913,8 @@ export function Landing({
   locale,
 }: {
   compatibility?: {
-    passed: number;
-    totalRun: number;
+    count: Test262Count;
     annexBIncluded: boolean;
-    /** Per-mode figures; absent for a report that predates them. */
-    byMode?: Test262ModeBreakdown;
   } | null;
   release?: ReleaseInfo | null;
   /** BCP-47 locale tag from `Accept-Language` so the release-date in
@@ -929,7 +922,6 @@ export function Landing({
    *  the browser. */
   locale: string;
 }) {
-  const modeRates = test262ModeRates(compatibility?.byMode);
   return (
     <>
       <section className="hero">
@@ -1034,8 +1026,8 @@ export function Landing({
                 <Heading level={4}>Conformance</Heading>
                 <Text as="p" type="supporting" display="block">
                   test262, the official ECMAScript conformance suite, runs on
-                  every pull request and on main, and a regression against main
-                  fails the pull request.{" "}
+                  every pull request that changes the engine and on main, and a
+                  regression against main fails the pull request.{" "}
                   {compatibility ? (
                     <>
                       The latest published report
@@ -1044,16 +1036,9 @@ export function Landing({
                         : ", Annex B excluded,"}{" "}
                       has{" "}
                       <strong>
-                        {compatibility.passed.toLocaleString(locale)} of{" "}
-                        {compatibility.totalRun.toLocaleString(locale)}
+                        {test262CountText(compatibility.count, locale)}
                       </strong>{" "}
-                      runs passing (
-                      {compatibilityPercent(
-                        compatibility.passed,
-                        compatibility.totalRun,
-                      )}
-                      {modeRates ? `; ${modeRates}` : ""}
-                      ); see results{" "}
+                      {compatibility.count.unit} passing; see results{" "}
                     </>
                   ) : (
                     <>See results </>
@@ -1067,11 +1052,11 @@ export function Landing({
             </Card>
             <Card className="paper-card feature-card" padding={6}>
               <VStack gap={2}>
-                <Heading level={4}>Tested on every change</Heading>
+                <Heading level={4}>Tested on every engine change</Heading>
                 <Text as="p" type="supporting" display="block">
-                  40,000+ JavaScript tests run on every pull request on Linux
-                  x64 and on six targets on main. Differential suites are
-                  checked against Bun and Vitest.
+                  40,000+ JavaScript tests run on every pull request that
+                  changes the engine, on Linux x64, and on six targets on main.
+                  Differential suites are checked against Bun and Vitest.
                 </Text>
               </VStack>
             </Card>

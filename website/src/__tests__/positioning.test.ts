@@ -289,7 +289,7 @@ describe("GocciaScript positioning", () => {
         "a reference host for code that AI agents generate",
       );
       expect(distinctions).toContain(
-        "- Evidence: test262 on every pull request",
+        "- Evidence: test262 on every pull request that changes the engine",
       );
       expect(distinctions).toContain("weekly GC stress");
       expect(distinctions).toContain(
