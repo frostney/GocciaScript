@@ -1531,11 +1531,11 @@ console.log("await outside [+Await] code...");
       AWAIT_SYNC, 2, 19, ASYNC_HINT],
     ["await and an operand on the next line in a Module", "const f = () => { await\nload(); };\n", MODULE,
       AWAIT_SYNC, 1, 19, ASYNC_HINT],
-    // no operand: a Module is told that `await` cannot be a name
     // a setter's parameter takes no yield from the generator around it (#2841)
     ["yield and an operand in a setter's parameter in a generator",
       "const o = { *g() { return { set x(a = yield 1) {} }; } };\n", [],
       "Expected \")\" after setter parameter", 1, 45, ""],
+    // no operand: a Module is told that `await` cannot be a name
     ["await as a name in a setter's parameter in an async function in a Module",
       "const f = async () => ({ set x(a = await) {} });\n", MODULE,
       "Module code must not use await as an identifier", 1, 36, ""],
