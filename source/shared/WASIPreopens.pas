@@ -12,7 +12,8 @@ unit WASIPreopens;
   not normalize the first level of a path on WASI (#3281).
 
   `data` is `/data` as well, as wasi-libc reads it: WasmEdge drops the leading `/` of a name before the module sees it,
-  so a directory its user preopened as `/data` arrives as `data`.
+  so a directory its user preopened as `/data` arrives as `data`. As the current directory it is `/data`, so a script
+  given by a relative path imports the same module from `./x.js` as from `/data/x.js`.
 
   The runtime has no call to rename a preopened directory, so this writes its tables (rtl/wasicommon/system.pp of the
   build toolchain.lock pins); scripts/check-wasm-modules.js fails when a toolchain's differ. FileUtils uses the unit,
@@ -76,6 +77,14 @@ begin
   Result := ExcludeTrailingPathDelimiter(ExpandFileName(ADirectory + '/' + AName));
 end;
 
+function CurrentName(const AName: RawByteString): RawByteString;
+begin
+  Result := NameBelow('', AName);
+  { ExpandFileName drops the separator after a current directory of three characters, such as `/js` (#3281) }
+  if StartsWithDotSegment(AName) or (Length(UTF8Decode(Result)) = 3) then
+    Result := NameBelow(WASI_WORKING_DIRECTORY, AName);
+end;
+
 procedure AddPreopen(const AName: RawByteString; const ADescriptor: LongInt);
 begin
   ReAllocMem(Preopened, (PreopenedCount + 1) * SizeOf(TPreopenedDirectory));
@@ -100,7 +109,7 @@ begin
       AddPreopen(NameBelow('', Name), Preopened[I].Descriptor);
   end;
   if (DriveCount > 0) and IsRelative(CurrentDirectories[0].Name) then
-    CurrentDirectories[0].Name := NameBelow(WASI_WORKING_DIRECTORY, CurrentDirectories[0].Name);
+    CurrentDirectories[0].Name := CurrentName(CurrentDirectories[0].Name);
 end;
 
 initialization

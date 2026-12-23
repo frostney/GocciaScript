@@ -106,11 +106,12 @@ FreePascal's runtime takes the first preopened directory as the current one, whi
 host preopens none, there is no current directory, and relative paths start from `/`.
 
 A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
-`/host/cwd` in error messages and `import.meta.url`, and `../lib` is `/host/lib`. `app` is `/host/cwd/app` and also
-`/app`, since WasmEdge drops the leading `/` of a name: the command above hands the module a directory named `app`. The
-runtime itself keeps the relative name, under which no expanded path is absolute; the module loader then read an
-imported data file as JavaScript ([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `WASIPreopens` writes
-the runtime's own tables, as it offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
+`/host/cwd` in error messages and `import.meta.url`, and `../lib` is `/host/lib`. `app` is `/app`, and beside `.` also
+`/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a directory named
+`app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module loader then
+read an imported data file as JavaScript ([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
+`WASIPreopens` writes the runtime's own tables, as it offers no call for this, so a new toolchain can break it; the
+`wasm` job checks it.
 
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
