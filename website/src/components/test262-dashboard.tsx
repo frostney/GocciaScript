@@ -8,6 +8,7 @@ import { type CSSProperties, useMemo, useRef, useState } from "react";
 import {
   TEST262_COUNT_NOTE,
   type Test262Count,
+  type Test262TestCounts,
   test262CategoryCount,
   test262CountText,
   test262SummaryCount,
@@ -57,7 +58,7 @@ const TIMELINE_RANGES: { value: TimelineRange; label: string; days: number }[] =
 
 /** Why the two charts step, and what the points without test counts show. */
 const RATE_CHART_NOTE =
-  "The share of tests that pass. Points published while the reports counted only runs show the share of runs that pass, and their tooltips say so. The rate steps where the runner began to run tests in both modes. A category's line starts at the first report that covers it, as annexB's does.";
+  "The share of tests that pass. Points published while the reports counted only runs show the share of runs that pass, and their tooltips say so. The rate steps where the runner began to run tests in both modes, and can step again where the counts change from runs to tests. A category's line starts at the first report that covers it, as annexB's does.";
 const DURATION_CHART_NOTE =
   "The duration steps where the runner began to run tests in both modes.";
 
@@ -78,7 +79,7 @@ function passRate(passed: number, total: number): number {
   return total > 0 ? passed / total : 0;
 }
 
-function countRate({ passed, total }: Test262Count): string {
+function countRate({ passed, total }: Test262TestCounts): string {
   return compatibilityPercent(passed, total);
 }
 
@@ -259,7 +260,7 @@ function DurationTooltipContent({ point }: { point: Test262TimelinePoint }) {
 
 /** Whether a point's date is on the axis: at most about ten are, so that a long
  *  timeline's dates do not run into each other. */
-function showsDate(index: number, count: number): boolean {
+export function showsDate(index: number, count: number): boolean {
   const last = count - 1;
   const step = Math.max(4, Math.ceil(last / 8));
   return (
@@ -817,7 +818,11 @@ function ModeSplit({ point }: { point: Test262TimelinePoint }) {
                   aria-hidden="true"
                 />
                 <p>
-                  {fmt(counts.passed)} of {fmt(counts.run)} runs passing
+                  {test262CountText({
+                    passed: counts.passed,
+                    total: counts.run,
+                  })}{" "}
+                  runs passing
                 </p>
                 <p>
                   {fmt(counts.failed)} failed · {fmt(counts.timeouts)} timeouts
@@ -914,7 +919,7 @@ function GroupTable({
                     aria-hidden="true"
                   />
                   <strong>
-                    {compatibilityPercent(group.passed, group.tests)}
+                    {countRate({ passed: group.passed, total: group.tests })}
                   </strong>
                 </span>
               </td>
@@ -965,7 +970,7 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
 
   const latest = data.latest;
   const count = test262SummaryCount(latest.summary);
-  const runs = `${fmt(latest.summary.passed)} of ${fmt(latest.summary.totalRun)} runs`;
+  const runs = `${test262CountText({ passed: latest.summary.passed, total: latest.summary.totalRun })} runs`;
 
   return (
     <main className="container compat-page">

@@ -6,9 +6,11 @@ import {
   formatTest262CategoryLabel,
   formatTest262DurationTooltip,
   formatTest262TimelineTooltip,
+  showsDate,
   Test262Dashboard,
 } from "@/components/test262-dashboard";
 import type { Test262BlobRun } from "@/lib/test262-blob-store";
+import { test262HeaderText } from "@/lib/test262-counts";
 import {
   createTest262DashboardData,
   createTest262DashboardFallback,
@@ -24,6 +26,14 @@ import {
   test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
 import { test262ModeRates } from "@/lib/test262-modes";
+
+const modeCounts = (run: number, passed: number) => ({
+  run,
+  passed,
+  failed: run - passed,
+  wrapperInfra: 0,
+  timeouts: 0,
+});
 
 function buildZip(name: string, text: string): Uint8Array {
   const nameBytes = Buffer.from(name);
@@ -185,14 +195,6 @@ describe("test262 dashboard data helpers", () => {
     });
   });
 
-  const modeCounts = (run: number, passed: number) => ({
-    run,
-    passed,
-    failed: run - passed,
-    wrapperInfra: 0,
-    timeouts: 0,
-  });
-
   test("keeps mode and byMode, and counts a file that ran in both modes as one test", () => {
     const report = normalizeTest262Report({
       summary: {
@@ -302,6 +304,33 @@ describe("test262 dashboard data helpers", () => {
     expect(report.summary.byMode).toBeUndefined();
     expect(report.summary.byCategory[0]?.byMode).toBeUndefined();
     expect(report.results.map((r) => r.mode)).toEqual([undefined, "strict"]);
+  });
+
+  test("counts each category from its own results", () => {
+    const report = normalizeTest262Report({
+      summary: {
+        totalDiscovered: 3,
+        totalRun: 5,
+        passed: 4,
+        failed: 1,
+        byCategory: [
+          { category: "language", run: 3, passed: 2, failed: 1 },
+          { category: "built-ins", run: 2, passed: 2, failed: 0 },
+        ],
+      },
+      results: [
+        { id: "language/a.js", mode: "non-strict", status: "PASS" },
+        { id: "language/a.js", mode: "strict", status: "FAIL" },
+        { id: "built-ins/b.js", mode: "non-strict", status: "PASS" },
+        { id: "built-ins/b.js", mode: "strict", status: "PASS" },
+        { id: "language/c.js", mode: "strict", status: "PASS" },
+      ],
+    });
+    expect(report?.summary.tests).toEqual({ passed: 2, total: 3 });
+    expect(report?.summary.byCategory.map((c) => c.tests)).toEqual([
+      { passed: 1, total: 2 },
+      { passed: 1, total: 1 },
+    ]);
   });
 
   test("counts a discovered test without a result as not passing", () => {
@@ -448,6 +477,58 @@ describe("test262 dashboard component helpers", () => {
         "Built-ins: 75.0% (15,000 of 20,000 tests)",
         "Future-Category: 20.0% (5 of 25 tests)",
       ].join("\n"),
+    );
+  });
+
+  test("labels a point's figures as runs when it ran both modes and has no test counts", () => {
+    const tooltip = formatTest262TimelineTooltip({
+      runId: 1,
+      runNumber: 1,
+      title: "CI",
+      headSha: "abc",
+      shortSha: "abc",
+      runUrl: "https://example.test/runs/1",
+      createdAt: "2026-12-01T12:00:00.000Z",
+      updatedAt: "2026-12-01T12:21:00.000Z",
+      artifactId: 1,
+      artifactCreatedAt: "2026-12-01T12:21:00.000Z",
+      jsonUrl: "/api/test262/results/1",
+      summary: {
+        totalDiscovered: 2,
+        totalRun: 4,
+        passed: 3,
+        failed: 1,
+        wrapperInfraFailures: 0,
+        timeouts: 0,
+        durationSeconds: 1,
+        byMode: {
+          "non-strict": modeCounts(2, 2),
+          strict: modeCounts(2, 1),
+        },
+        byCategory: [],
+      },
+    });
+    expect(tooltip).toContain("Total: 75.0% (3 of 4 runs)");
+  });
+
+  test("dates the first and last point of a chart, and no more than fit between", () => {
+    const dated = (count: number) =>
+      Array.from({ length: count }, (_, i) => i).filter((i) =>
+        showsDate(i, count),
+      );
+    expect(dated(1)).toEqual([0]);
+    expect(dated(2)).toEqual([0, 1]);
+    expect(dated(7)).toEqual([0, 4, 6]);
+    expect(dated(365)).toEqual([0, 46, 92, 138, 184, 230, 276, 322, 364]);
+  });
+
+  test("the site header's figure names what it counts", () => {
+    const count = { passed: 53998, total: 53999 };
+    expect(test262HeaderText({ ...count, unit: "tests" })).toBe(
+      "test262 53,998 of 53,999 tests",
+    );
+    expect(test262HeaderText({ ...count, unit: "runs" })).toBe(
+      "test262 53,998 of 53,999 runs",
     );
   });
 

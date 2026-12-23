@@ -60,8 +60,8 @@ export type Test262CategorySummary = {
 export type Test262SuiteSummary = {
   /** Test files discovered, not runs. */
   totalDiscovered: number;
-  /** Counted from the result list when the report is read, so the daily points
-   *  published before that lack it. */
+  /** Counted from the result list when the report is published or read. A daily
+   *  point published before that lacks it. */
   tests?: Test262TestCounts;
   /** Runs executed: a file that runs in both modes counts twice. */
   totalRun: number;
@@ -258,11 +258,16 @@ export function normalizeTest262Report(value: unknown): Test262Report | null {
       passed: counted.passed,
       total: Math.max(counted.total, totalDiscovered),
     };
+    const resultsByCategory = new Map<string, Test262Record[]>();
+    for (const result of normalizedResults) {
+      const key = result.id.split("/")[0] || "unknown";
+      const group = resultsByCategory.get(key);
+      if (group) group.push(result);
+      else resultsByCategory.set(key, [result]);
+    }
     for (const category of byCategory) {
       category.tests = countTests(
-        normalizedResults.filter(
-          (r) => r.id.split("/")[0] === category.category,
-        ),
+        resultsByCategory.get(category.category) ?? [],
       );
     }
   }

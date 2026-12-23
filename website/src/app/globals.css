@@ -404,7 +404,7 @@ p {
   text-decoration: none;
 }
 /* Below this width the count would cover the last menu items. */
-@media (max-width: 1249px) {
+@media (max-width: 1269px) {
   .nav-conformance {
     display: none;
   }
@@ -413,6 +413,8 @@ p {
   .site-top-nav {
     padding-inline: 1rem;
   }
+}
+@media (min-width: 1025px) and (max-width: 1319px) {
   .astryx-desktop-nav {
     gap: 0.35rem;
   }

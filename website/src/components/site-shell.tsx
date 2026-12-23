@@ -12,7 +12,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { GITHUB_REPO_URL } from "@/lib/github";
-import { test262CountText } from "@/lib/test262-counts";
+import { test262HeaderText } from "@/lib/test262-counts";
 
 type Theme = "cream" | "espresso";
 
@@ -31,10 +31,7 @@ function isActive(pathname: string, href: string): boolean {
 }
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
-  const [conformance, setConformance] = useState<{
-    text: string;
-    label: string;
-  } | null>(null);
+  const [conformance, setConformance] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>("cream");
   const userOverrideRef = useRef(false);
   const pathname = usePathname() ?? "/";
@@ -54,12 +51,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           typeof data.total === "number" &&
           typeof data.unit === "string"
         ) {
-          const counted = `test262 ${test262CountText(data)}`;
-          // test262 counts tests, so the visible text names only runs.
-          setConformance({
-            text: data.unit === "runs" ? `${counted} runs` : counted,
-            label: `${counted} ${data.unit} passing on main`,
-          });
+          setConformance(test262HeaderText(data));
         }
       } catch {
         // The live figure is optional; leave navigation unchanged on failure.
@@ -115,7 +107,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             href={tab.href}
             label={
               tab.href === "/compatibility" && conformance
-                ? `Compatibility · ${conformance.text}`
+                ? `Compatibility · ${conformance}`
                 : tab.label
             }
             isSelected={isActive(pathname, tab.href)}
@@ -192,9 +184,9 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                       <Link
                         className="nav-conformance"
                         href="/compatibility"
-                        aria-label={`${conformance.label}. Open the compatibility dashboard`}
+                        aria-label={`${conformance} passing on main. Open the compatibility dashboard`}
                       >
-                        {conformance.text}
+                        {conformance}
                       </Link>
                     )}
                     <a

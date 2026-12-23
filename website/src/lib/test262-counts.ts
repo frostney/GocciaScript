@@ -6,8 +6,9 @@ import type { Test262ModeBreakdown } from "@/lib/test262-modes";
  * non-strict and once strict. A test passes when every run it had passed, so a
  * failure, a timeout or a wrapper error in either mode leaves it out of
  * `passed`. The runner skips nothing: a test that needs a feature GocciaScript
- * lacks runs and fails. `total` is every test discovered, so a test an older
- * runner skipped counts as one that did not pass.
+ * lacks runs and fails. `total` is every test in the results; a report's
+ * summary also counts the tests it discovered but has no result for, which did
+ * not pass.
  */
 export type Test262TestCounts = { passed: number; total: number };
 
@@ -75,4 +76,9 @@ export function test262CountText(
   locale = "en-US",
 ): string {
   return `${passed.toLocaleString(locale)} of ${total.toLocaleString(locale)}`;
+}
+
+/** `test262 1,234 of 1,235 tests`, the site header's figure. */
+export function test262HeaderText(count: Test262Count): string {
+  return `test262 ${test262CountText(count)} ${count.unit}`;
 }

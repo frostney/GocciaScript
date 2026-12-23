@@ -78,6 +78,10 @@ from a run in both modes, shows its run counts, labelled as runs. Reports
 graded before contract 4 ran each file once and show no per-mode figures, so
 the pass-rate timeline steps where the two-mode runs begin.
 
+`/api/test262/headline` returns the latest report's `passed` and `total` with
+the `unit` they count (`tests` or `runs`), `percent`, the run counts as `runs`
+and the per-mode run counts as `byMode`.
+
 Dashboard data is built from Vercel Blob at request time and served with CDN
 caching. Main CI publishes future dashboard points directly to Blob. To seed
 historical data, run the one-off backfill command: it first copies any

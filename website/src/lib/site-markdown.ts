@@ -409,7 +409,7 @@ export function renderCompatibilityMarkdown(
           `- test262 ${count.unit} passing: **${test262CountText(count)}** (${compatibilityPercent(count.passed, count.total)})`,
           ...(count.unit === "tests"
             ? [
-                `- Runs passing: ${compatibilityNumber(summary.passed)} of ${compatibilityNumber(summary.totalRun)}`,
+                `- Runs passing: ${test262CountText({ passed: summary.passed, total: summary.totalRun })}`,
               ]
             : []),
           `- Failed runs: ${compatibilityNumber(summary.failed)}`,
