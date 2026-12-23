@@ -12,7 +12,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { GITHUB_REPO_URL } from "@/lib/github";
-import { chooseTheme, followSystemTheme } from "@/lib/theme";
+import { chooseTheme, followThemeChanges } from "@/lib/theme";
 import { useTheme } from "@/lib/use-theme";
 
 const TABS = [
@@ -56,7 +56,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  useEffect(followSystemTheme, []);
+  useEffect(followThemeChanges, []);
 
   const navigation = (
     <div className="astryx-desktop-nav">

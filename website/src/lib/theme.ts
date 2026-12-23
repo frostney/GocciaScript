@@ -47,13 +47,20 @@ export function chooseTheme(theme: Theme): void {
   } catch {}
 }
 
-/** Follows the system's theme while the visitor has not chosen one, until the
- *  returned function is called. */
-export function followSystemTheme(): () => void {
+/** Follows the choice made in another tab and, while there is none, the
+ *  system's theme, until the returned function is called. */
+export function followThemeChanges(): () => void {
   const media = window.matchMedia(SYSTEM_DARK);
   const onChange = () => {
     document.documentElement.dataset.theme = resolveTheme();
   };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === THEME_STORAGE_KEY) onChange();
+  };
   media.addEventListener("change", onChange);
-  return () => media.removeEventListener("change", onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    media.removeEventListener("change", onChange);
+    window.removeEventListener("storage", onStorage);
+  };
 }

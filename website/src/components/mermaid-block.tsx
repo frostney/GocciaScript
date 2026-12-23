@@ -30,7 +30,12 @@ export function MermaidBlock({ code }: { code: string }) {
   const [theme, setTheme] = useState<Theme>(() =>
     typeof document === "undefined" ? "light" : readTheme(),
   );
-  useEffect(() => subscribeToTheme(() => setTheme(readTheme())), []);
+  useEffect(() => {
+    const update = () => setTheme(readTheme());
+    const unsubscribe = subscribeToTheme(update);
+    update(); // The theme may have changed since the render.
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

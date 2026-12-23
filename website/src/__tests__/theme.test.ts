@@ -2,12 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import {
-  chooseTheme,
-  followSystemTheme,
-  THEME_INIT_SCRIPT,
-  THEME_STORAGE_KEY,
-} from "@/lib/theme";
+import { THEME_INIT_SCRIPT, THEME_STORAGE_KEY } from "@/lib/theme";
 
 const GLOBALS = path.resolve(import.meta.dir, "../app/globals.css");
 const css = readFileSync(GLOBALS, "utf8");
@@ -47,8 +42,11 @@ describe("theme after the page has loaded", () => {
   const real = { window: globals.window, document: globals.document };
   afterEach(() => Object.assign(globals, real));
 
-  /** A page whose system theme can change; `storage` null refuses every use. */
-  function page(storage: Map<string, string> | null) {
+  let pages = 0;
+
+  /** A page, with a theme module of its own, whose system theme can change;
+   *  `storage` null refuses every use. */
+  async function page(storage: Map<string, string> | null) {
     const refuse = () => {
       throw new Error("storage is blocked");
     };
@@ -56,7 +54,7 @@ describe("theme after the page has loaded", () => {
     const media = new EventTarget() as EventTarget & { matches: boolean };
     media.matches = false;
     globals.document = { documentElement: { dataset } };
-    globals.window = {
+    const window = Object.assign(new EventTarget(), {
       matchMedia: () => media,
       localStorage: {
         getItem: (key: string) =>
@@ -64,9 +62,19 @@ describe("theme after the page has loaded", () => {
         setItem: (key: string, value: string) =>
           storage ? storage.set(key, value) : refuse(),
       },
-    };
+    });
+    globals.window = window;
+    const theme = (await import(
+      `../lib/theme?page=${++pages}`
+    )) as typeof import("@/lib/theme");
     return {
+      ...theme,
       dataset,
+      anotherTabChooses(choice: string) {
+        storage?.set(THEME_STORAGE_KEY, choice);
+        const event = new Event("storage");
+        window.dispatchEvent(Object.assign(event, { key: THEME_STORAGE_KEY }));
+      },
       systemTurns(dark: boolean) {
         media.matches = dark;
         media.dispatchEvent(new Event("change"));
@@ -74,11 +82,11 @@ describe("theme after the page has loaded", () => {
     };
   }
 
-  // Runs first: a choice also stays in the module for the cases below.
-  test("follows the system until the visitor chooses", () => {
+  test("follows the system until the visitor chooses", async () => {
     const storage = new Map<string, string>();
-    const { dataset, systemTurns } = page(storage);
-    const stop = followSystemTheme();
+    const { chooseTheme, followThemeChanges, dataset, systemTurns } =
+      await page(storage);
+    const stop = followThemeChanges();
     systemTurns(true);
     expect(dataset.theme).toBe("dark");
     systemTurns(false);
@@ -91,9 +99,22 @@ describe("theme after the page has loaded", () => {
     stop();
   });
 
-  test("keeps the choice for the page when storage is blocked", () => {
-    const { dataset, systemTurns } = page(null);
-    const stop = followSystemTheme();
+  test("follows a choice made in another tab", async () => {
+    const { chooseTheme, followThemeChanges, dataset, anotherTabChooses } =
+      await page(new Map());
+    const stop = followThemeChanges();
+    chooseTheme("light");
+    anotherTabChooses("dark");
+    expect(dataset.theme).toBe("dark");
+    stop();
+    anotherTabChooses("light");
+    expect(dataset.theme).toBe("dark");
+  });
+
+  test("keeps the choice for the page when storage is blocked", async () => {
+    const { chooseTheme, followThemeChanges, dataset, systemTurns } =
+      await page(null);
+    const stop = followThemeChanges();
     chooseTheme("dark");
     systemTurns(false);
     expect(dataset.theme).toBe("dark");
@@ -113,16 +134,16 @@ describe("stylesheet layers", () => {
   test("every imported layer has its place, and resets come first", () => {
     const order = layersIn(css.slice(0, css.indexOf("@import")));
     const require = createRequire(GLOBALS);
-    const imported = [...css.matchAll(/^@import "([^"]+)";$/gm)].flatMap(
-      ([, id]) =>
-        layersIn(
-          readFileSync(
-            require.resolve(
-              id === "tailwindcss" ? "tailwindcss/index.css" : id,
-            ),
-            "utf8",
-          ),
+    const imports = [...css.matchAll(/^@import "([^"]+)";$/gm)];
+    // An import written another way, such as with `layer(…)`, would go unread.
+    expect(imports.length).toBe(css.match(/@import\b/g)?.length ?? 0);
+    const imported = imports.flatMap(([, id]) =>
+      layersIn(
+        readFileSync(
+          require.resolve(id === "tailwindcss" ? "tailwindcss/index.css" : id),
+          "utf8",
         ),
+      ),
     );
     expect(imported).toContain("reset");
     expect(imported).toContain("astryx-base");
