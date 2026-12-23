@@ -7,6 +7,7 @@ import { LogoMark } from "@/components/logo-mark";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { resolveRepositoryHref } from "@/lib/docs-links";
 import type { DocsPage } from "@/lib/docs-source";
+import { isReadmeLogo } from "@/lib/readme-logo";
 
 function textContent(value: ReactNode): string {
   if (typeof value === "string" || typeof value === "number") {
@@ -52,9 +53,7 @@ export function docsMdxComponents(page: DocsPage) {
       return <Code className={className}>{children}</Code>;
     },
     img({ src, alt = "", className, ...props }: ComponentProps<"img">) {
-      // The README's logo is a file in light colours; the mark drawn here
-      // follows the site's theme.
-      if (page.path === "README.md" && alt === "GocciaScript logo") {
+      if (isReadmeLogo(page.path, alt)) {
         return (
           <span role="img" aria-label={alt} className="docs-markdown-image">
             <LogoMark size={128} />

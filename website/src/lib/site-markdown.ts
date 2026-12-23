@@ -42,6 +42,7 @@ import {
   PRODUCTION_READY_QUESTION,
   TYPE_ANNOTATIONS_ANSWER,
 } from "@/lib/positioning";
+import { linkServedLogo } from "@/lib/readme-logo";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import {
   latestTest262Summary,
@@ -157,11 +158,7 @@ async function docsMarkdown(id: string): Promise<string | null> {
   if (!page) return null;
   const markdown = await page.data.getText("processed");
   if (markdown) {
-    // The README's logo is HTML that names files only GitHub serves.
-    return resolveRepositoryLinks(markdown, page).replace(
-      /<picture>.*?<\/picture>/,
-      "![GocciaScript logo](/logo.png)",
-    );
+    return linkServedLogo(resolveRepositoryLinks(markdown, page), page.path);
   }
 
   return [

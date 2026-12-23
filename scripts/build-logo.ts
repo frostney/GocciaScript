@@ -22,8 +22,8 @@ if (!Bun.which("magick")) {
 
 $.cwd(join(import.meta.dir, ".."));
 
-// 1536 dpi draws the 64-unit box at 1024 px, so every size is scaled down.
-await $`magick -background none -density 1536 logo.svg -resize 256x256 -strip website/public/logo.png`;
+// 1536 dpi draws each source at 1024 px or more, so every size is scaled down.
+await $`magick -background none -density 1536 logo.svg -resize 256x256 -depth 8 -strip website/public/logo.png`;
 await $`magick -background none -density 1536 website/src/app/icon.svg -strip -define icon:auto-resize=48,32,16 website/src/app/favicon.ico`;
 
 console.log("wrote website/public/logo.png and website/src/app/favicon.ico");
