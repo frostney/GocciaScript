@@ -357,7 +357,10 @@ begin
   CountStep;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
-     (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) then
+     (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) or
+     (ANode is TGocciaClassDeclaration) or
+     { a direct eval's code gets the bindings around it }
+     ((ANode is TGocciaIdentifierExpression) and (TGocciaIdentifierExpression(ANode).Name = 'eval')) then
   begin
     Found := True;
     Exit;
@@ -603,13 +606,16 @@ type
 
   TJumpList = array of Integer;
 
+  TLoopClosures = (lcUnknown, lcNone, lcSome);
+
   TLoopInfo = record
     Labels: TStringList;     { labels that name this statement }
     BreakJumps: TJumpList;
     ContJumps: TJumpList;
     IsLoop: Boolean;
     IsSwitch: Boolean;       { with neither set: a labelled statement, which only a break naming its label leaves }
-    Node: TGocciaASTNode;    { the loop statement, nil once it is known to make no closure (EmitCloseLeft) }
+    Node: TGocciaASTNode;    { the loop statement, nil when it is no loop }
+    Closures: TLoopClosures; { whether Node makes a closure, scanned at the first jump that asks (EmitCloseLeft) }
     ScopeDepth: Integer;     { scope count when the loop/switch began }
     TryDepth: Integer;
     { the base register of the loop's per-iteration scope when its body makes a closure, else -1: a break or
@@ -2487,15 +2493,15 @@ procedure TCompiler.EmitCloseLeft(ScopeDepth, LoopDepth: Integer);
 var I: Integer;
 begin
   for I := LoopDepth to FS.LoopCount - 1 do
-    if FS.Loops[I].Node <> nil then
+  begin
+    if (FS.Loops[I].Node <> nil) and (FS.Loops[I].Closures = lcUnknown) then
+      if MakesClosure(FS.Loops[I].Node) then FS.Loops[I].Closures := lcSome else FS.Loops[I].Closures := lcNone;
+    if FS.Loops[I].Closures = lcSome then
     begin
-      if MakesClosure(FS.Loops[I].Node) then
-      begin
-        if ScopeDepth < FS.ScopeCount then Emit(Ins(opClose, FS.Scopes[ScopeDepth].BaseReg, 0, 0));
-        Exit;
-      end;
-      FS.Loops[I].Node := nil;
+      if ScopeDepth < FS.ScopeCount then Emit(Ins(opClose, FS.Scopes[ScopeDepth].BaseReg, 0, 0));
+      Exit;
     end;
+  end;
   EmitCloseFrom(ScopeDepth);
 end;
 
@@ -5848,6 +5854,7 @@ begin
   end;
   FS.Loops[FS.LoopCount].IsLoop := Loop <> nil;
   FS.Loops[FS.LoopCount].Node := Loop;
+  FS.Loops[FS.LoopCount].Closures := lcUnknown;
   FS.Loops[FS.LoopCount].IsSwitch := IsSwitch;
   FS.Loops[FS.LoopCount].IterBase := -1;
   FS.PendingLabels := nil;
