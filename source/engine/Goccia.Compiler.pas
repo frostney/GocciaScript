@@ -608,6 +608,7 @@ type
     BreakJumps: TJumpList;
     ContJumps: TJumpList;
     IsLoop: Boolean;
+    IsSwitch: Boolean;       { with neither set: a labelled statement, which only a break naming its label leaves }
     ScopeDepth: Integer;     { scope count when the loop/switch began }
     TryDepth: Integer;
     { the base register of the loop's per-iteration scope when its body makes a closure, else -1: a break or
@@ -619,6 +620,7 @@ type
   TFinallyInfo = record
     Block: TGocciaBlockStatement;   { finally body, nil for a catch-only try }
     ScopeDepth: Integer;
+    LoopDepth: Integer;             { with a Block: loop and switch count when the try statement began }
     IterReg: Integer;               { >= 0: a for-of loop's iterator, closed when a jump leaves the loop }
     UsingCap: Integer;              { >= 0: a using block's dispose capability, disposed when a jump leaves it }
     UsingAsync: Boolean;            { the block has an await using: its disposal awaits }
@@ -886,7 +888,7 @@ type
     procedure FinishMappedArgTypes(PC: Integer);
     procedure RecordCallSite(Callee: TGocciaExpression);
     function ParamInTDZ(const N: UnicodeString; Reg: Integer): Boolean;
-    procedure FinallyAtDepth(B: TGocciaASTNode; Depth: Integer);
+    procedure FinallyOnExit(TryIndex: Integer);
     procedure MarkIterationScope(Body: TGocciaASTNode);
     procedure EmitIntrinsic(Idx, Base, Argc: Integer);
     procedure CompileKeyedValue(Init: TGocciaExpression; V, K: Integer);
@@ -977,7 +979,7 @@ type
     procedure CompilePrivateGet(E: TGocciaPrivateMemberExpression; Dest: Integer; ThisDest: Integer = -1);
     function InDerivedCtor: Boolean;
     procedure LoadThis(Dest: Integer);
-    procedure BeginLoop(IsLoop: Boolean);
+    procedure BeginLoop(IsLoop: Boolean; IsSwitch: Boolean = False);
     procedure EndLoop(ContTarget, BreakTarget: Integer);
     procedure EmitFinallyUnwind(ToTryDepth: Integer);
     { expressions }
@@ -5811,7 +5813,7 @@ begin
   PatchHere(J);
 end;
 
-procedure TCompiler.BeginLoop(IsLoop: Boolean);
+procedure TCompiler.BeginLoop(IsLoop: Boolean; IsSwitch: Boolean);
 begin
   if FS.LoopCount >= Length(FS.Loops) then SetLength(FS.Loops, FS.LoopCount * 2 + 8);
   with FS.Loops[FS.LoopCount] do
@@ -5823,6 +5825,7 @@ begin
     TryDepth := FS.TryCount;
   end;
   FS.Loops[FS.LoopCount].IsLoop := IsLoop;
+  FS.Loops[FS.LoopCount].IsSwitch := IsSwitch;
   FS.Loops[FS.LoopCount].IterBase := -1;
   FS.PendingLabels := nil;
   Inc(FS.LoopCount);
@@ -5846,28 +5849,53 @@ begin
   end;
 end;
 
-{ a finally block an abrupt exit runs where it leaves: its names resolve in the scope enclosing the try statement
-  (Depth scopes), so the scopes the exit leaves are hidden while it compiles; their registers stay allocated, so the
-  value on its way out and their locals are kept }
-procedure TCompiler.FinallyAtDepth(B: TGocciaASTNode; Depth: Integer);
-var Hidden: array of TScope; J, N, SavedCount, SavedWith: Integer;
+{ the finally block of FS.Tries[TryIndex], compiled where an abrupt exit leaves the try statement. The block stands
+  outside the statement: its names resolve in the scope enclosing it, and its jumps go to the loops and try
+  statements enclosing it. So the scopes, loops and try statements the exit leaves are hidden while it compiles, and
+  their records, which the block's own overwrite, are put back for the rest of the try block. The registers of the
+  hidden scopes stay allocated, so the value on its way out and their locals are kept }
+procedure TCompiler.FinallyOnExit(TryIndex: Integer);
+var Info: TFinallyInfo; Scopes: array of TScope; Loops: array of TLoopInfo; Tries: array of TFinallyInfo;
+  J, SavedScopes, SavedLoops, SavedTries, SavedWith: Integer;
 begin
-  SavedCount := FS.ScopeCount;
-  N := SavedCount - Depth;
-  if N <= 0 then begin FinallyStmt(B); Exit; end;
-  SetLength(Hidden, N);
-  for J := 0 to N - 1 do Hidden[J] := FS.Scopes[Depth + J];
+  Info := FS.Tries[TryIndex];
+  SavedScopes := FS.ScopeCount;
+  SavedLoops := FS.LoopCount;
+  SavedTries := FS.TryCount;
+  SavedWith := WithCount;
+  SetLength(Scopes, SavedScopes - Info.ScopeDepth);
+  for J := 0 to High(Scopes) do Scopes[J] := FS.Scopes[Info.ScopeDepth + J];
+  SetLength(Loops, SavedLoops - Info.LoopDepth);
+  for J := 0 to High(Loops) do Loops[J] := FS.Loops[Info.LoopDepth + J];
+  SetLength(Tries, SavedTries - TryIndex);
+  for J := 0 to High(Tries) do Tries[J] := FS.Tries[TryIndex + J];
   { the with statements inside the try statement are left too: their object environments are hidden with their
     scopes }
-  SavedWith := WithCount;
   while (WithCount > 0) and (WithFuncs[WithCount - 1] = FS) and (WithKinds[WithCount - 1] = 0) and
-        (WithScopes[WithCount - 1] > Depth) do Dec(WithCount);
-  FS.ScopeCount := Depth;
+        (WithScopes[WithCount - 1] > Info.ScopeDepth) do Dec(WithCount);
+  FS.ScopeCount := Info.ScopeDepth;
+  FS.LoopCount := Info.LoopDepth;
+  FS.TryCount := TryIndex;
   try
-    FinallyStmt(B);
+    FinallyStmt(Info.Block);
   finally
-    for J := 0 to N - 1 do FS.Scopes[Depth + J] := Hidden[J];
-    FS.ScopeCount := SavedCount;
+    { a compile error in the block leaves its scopes and loops open }
+    while FS.ScopeCount > Info.ScopeDepth do
+    begin
+      Dec(FS.ScopeCount);
+      FreeAndNil(FS.Scopes[FS.ScopeCount]);
+    end;
+    while FS.LoopCount > Info.LoopDepth do
+    begin
+      Dec(FS.LoopCount);
+      FreeAndNil(FS.Loops[FS.LoopCount].Labels);
+    end;
+    for J := 0 to High(Scopes) do FS.Scopes[Info.ScopeDepth + J] := Scopes[J];
+    for J := 0 to High(Loops) do FS.Loops[Info.LoopDepth + J] := Loops[J];
+    for J := 0 to High(Tries) do FS.Tries[TryIndex + J] := Tries[J];
+    FS.ScopeCount := SavedScopes;
+    FS.LoopCount := SavedLoops;
+    FS.TryCount := SavedTries;
     WithCount := SavedWith;
   end;
 end;
@@ -5886,13 +5914,7 @@ begin
       EmitAsyncIterClose(-2 - FS.Tries[I].IterReg, T);
       FreeTo(T);
     end;
-    if Assigned(FS.Tries[I].Block) then
-    begin
-      Saved := FS.TryCount;
-      FS.TryCount := I;   { a jump inside the finally body must not re-run it }
-      FinallyAtDepth(FS.Tries[I].Block, FS.Tries[I].ScopeDepth);
-      FS.TryCount := Saved;
-    end;
+    if Assigned(FS.Tries[I].Block) then FinallyOnExit(I);
     if FS.Tries[I].UsingCap >= 0 then
     begin
       Saved := FS.TryCount;
@@ -5911,7 +5933,7 @@ begin
   begin
     if Lbl = '' then
     begin
-      if IsBreak or FS.Loops[I].IsLoop then begin Found := I; Break; end;
+      if FS.Loops[I].IsLoop or (IsBreak and FS.Loops[I].IsSwitch) then begin Found := I; Break; end;
     end
     else if Assigned(FS.Loops[I].Labels) and (FS.Loops[I].Labels.IndexOf(Lbl) >= 0) then
     begin
@@ -6687,7 +6709,7 @@ begin
     FreeTo(T);
   end;
   JDefault := EmitJ(opJmp, 0, 0);
-  BeginLoop(False);
+  BeginLoop(False, True);
   SetLength(Bodies, S.Cases.Count);
   for I := 0 to S.Cases.Count - 1 do
   begin
@@ -6739,6 +6761,7 @@ begin
     FS.Tries[FS.TryCount].IterReg := -1;
     FS.Tries[FS.TryCount].UsingCap := -1;
     FS.Tries[FS.TryCount].ScopeDepth := FS.ScopeCount;
+    FS.Tries[FS.TryCount].LoopDepth := FS.LoopCount;
     Inc(FS.TryCount);
     Outer := Emit(Ins(opTry, ExcReg, 1, 0));   { kind 1: finally }
   end
