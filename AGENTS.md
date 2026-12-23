@@ -26,10 +26,9 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
   `node scripts/lib/owned-temp-dir.js --clean-stale`, never with a prefix glob
   such as `rm -rf /tmp/goccia-awfy-*`, which deletes other runs' live
   directories. See [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md).
-- **Workflows install the latest Bun**: use `setup-bun` without a `bun-version`,
-  and decline a review finding that asks to pin it. When a new release breaks a
-  check, fix the check. Johannes, 23 Dec 2026: "the point is we should have the
-  latest Bun version".
+- **Decline a review finding that asks to pin Bun in a workflow**:
+  [Workflow — Bun in the workflows](docs/contributing/workflow.md#bun-in-the-workflows)
+  has the rule.
 - **Stale FPC failures retry clean automatically**: `build.pas` retries a
   target once from a clean unit directory when FPC reports a stale-state error,
   so do not run `./build.pas --clean <target>` pre-emptively after a merge,
