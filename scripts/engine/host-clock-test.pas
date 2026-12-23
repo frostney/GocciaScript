@@ -1,7 +1,8 @@
 program HostClockTest;
 
 { The engine's own clock under a mocked one (goccia:timers): a provider module's time is what fake timers start at and
-  what comes back after them, console.time measures on it whatever is mocked, and a clock a script left mocked ends with its engine.
+  what comes back after them, console.time measures on the clock scripts read, and a clock a script left mocked ends
+  with its engine.
 
   Run it: fpc -Fubuild/compiled/targets/engine -obuild/host-clock-test scripts/engine/host-clock-test.pas &&
     build/host-clock-test }
@@ -103,10 +104,10 @@ begin
     Engine.OnConsole := Lines.Add;
     RunResult := Engine.Run('main.mjs',
       'import { advanceTimersByTime, useFakeTimers, useRealTimers } from "goccia:timers";' +
-      'useFakeTimers(); advanceTimersByTime(5); console.time("over"); console.time("under");' +
-      'advanceTimersByTime(5); console.timeEnd("under"); useRealTimers(); console.timeEnd("over");');
+      'console.time("own"); console.timeEnd("own"); useFakeTimers(); console.time("mocked");' +
+      'advanceTimersByTime(5); console.timeEnd("mocked"); useRealTimers();');
     if not RunResult.Ok then raise Exception.Create('console.time under fake timers: ' + string(RunResult.ErrorMessage));
-    if Lines.FText <> 'under: 0ms|over: 0ms|' then
+    if Lines.FText <> 'own: 0ms|mocked: 5ms|' then
       raise Exception.Create('console.time under fake timers: ' + string(Lines.FText));
   finally
     Engine.Free;

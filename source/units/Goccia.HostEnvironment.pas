@@ -103,7 +103,8 @@ type
     class function DeterministicClock: IGocciaHostClock; static;
     { The profile's clocks as the engine's host clock (Goccia.Core HostClock):
       epoch time for AKind 0, monotonic time for 1. A provider rather than a
-      mocked clock, so what a mock leaves behind is still the profile's time. }
+      mocked clock, so what a mock leaves behind is still the profile's time.
+      Not static: HostClock is a method pointer. }
     class function DeterministicTime(AKind: Integer;
       out ANanoseconds: Int64): Boolean;
     procedure ConfigureAsChildOf(const AParent: TGocciaHostEnvironment);
