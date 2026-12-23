@@ -5,6 +5,8 @@
 // - GocciaRunner ends at its --timeout a script that never stops, and one
 //   stuck in a BigInt operation, which on WebAssembly has no timer thread to
 //   do it;
+// - GocciaRunner's --max-instructions stops at the same instruction whether the
+//   fast loop or the full interpreter charges it;
 // - GocciaTestRunner runs a directory in one instance: a file that times out
 //   leaves the next file's engine as fresh as the first one's;
 // - a program from stdin runs, with its output, errors and exit code, when the
@@ -76,6 +78,53 @@ function checkTimeout(runner, name, source) {
       throw new Error(`${name} did not time out (exit ${r.status}, ${r.elapsed} ms):\n${r.output}`);
     }
     console.log(`${runner}: ${name} times out after ${r.elapsed} ms`);
+  });
+}
+
+// Loops, calls, accessors, constructors, generators, callbacks from built-ins, and caught throws
+// from a plain instruction, an accessor, a built-in, its callback and a constructor
+const COUNTED_SCRIPT = `
+const add = (a, b) => a + b;
+class Base { constructor(x) { this.x = x; } get double() { return this.x * 2; } }
+class Derived extends Base { constructor(x) { super(x); this.y = x; } }
+function* upTo(n) { let i = 0; while (i < n) { yield i; i = i + 1; } }
+let n = 0;
+let i = 0;
+while (i < 9000) { n = add(n, i) | 0; i = i + 1; if (i % 7 === 0) continue; n = n ^ i; }
+for (const v of upTo(500)) n = n + v;
+for (const v of [3, 1, 2]) n = n + new Derived(v).double;
+n = n + [5, 4, 9, 1].sort((a, b) => a - b).map((x) => x + 1)[0];
+class Refuses { constructor() { throw 1; } get x() { throw 1; } }
+const throwers = [() => null.x, () => Refuses.prototype.x, () => [].reduce(add), () => [1].map(() => { throw 1; }),
+  () => new Refuses(), () => new Derived(1n).double];
+for (const v of upTo(60)) try { throwers[v % 6](); } catch { n = n + 1; }
+console.log("ran to its end");
+`;
+
+// Finds the smallest --max-instructions the script runs under, then runs it at that limit and one below with the
+// function profile on, which keeps every instruction out of the fast loop
+function checkInstructionCount(runner) {
+  withScratch({ 'script.js': COUNTED_SCRIPT }, (dir) => {
+    const finishes = (limit, ...flags) => {
+      const r = runModule(runner, dir, ['--compat-while-loops', '--compat-function', `--max-instructions=${limit}`,
+        ...flags, path.join(dir, 'script.js')]);
+      if (r.status === 0 && r.output.includes('ran to its end')) return true;
+      if (r.status === 1 && r.output.includes(`exceeded instruction limit of ${limit}`)) return false;
+      throw new Error(`a run limited to ${limit} instructions neither finished nor stopped at its limit ` +
+        `(exit ${r.status}):\n${r.output}`);
+    };
+    let below = 1;
+    let enough = 1000000;
+    if (finishes(below) || !finishes(enough)) throw new Error(`the script does not take 2 to ${enough} instructions`);
+    while (enough - below > 1) {
+      const middle = Math.floor((below + enough) / 2);
+      if (finishes(middle)) enough = middle; else below = middle;
+    }
+    const interpreted = ['--profile=functions', `--profile-output=${path.join(dir, 'profile.json')}`];
+    if (!finishes(enough, ...interpreted) || finishes(below, ...interpreted)) {
+      throw new Error(`a script needs ${enough} instructions in the fast loop and another number outside it`);
+    }
+    console.log(`${runner}: a script takes ${enough} instructions with the fast loop and without it`);
   });
 }
 
@@ -289,6 +338,7 @@ async function main() {
   await checkImports(testRunner);
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
+  checkInstructionCount(runner);
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
   checkRelativeDirectory(runner, testRunner);

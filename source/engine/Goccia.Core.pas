@@ -1801,6 +1801,11 @@ begin
   end;
   NurseryTop := NurseryStart;
   NurseryFitCeiling;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { a collection under a deep stack scans every frame, so the instructions between two looks at the deadline can take
+    hundreds of milliseconds when each allocates: look here too }
+  if Assigned(DeadlinePollHook) then DeadlinePollHook;
+  {$ENDIF}
 end;
 
 procedure SweepPages;
