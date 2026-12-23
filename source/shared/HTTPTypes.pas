@@ -95,9 +95,9 @@ type
     RemoteAddress: string;
     { The hop used a connection an earlier one had opened. }
     ReusedConnection: Boolean;
-    { The version the status line names, such as 'HTTP/1.1'. This and the
-      fields down to ResponseBodyBytes are empty for a hop no response's
-      headers arrived for. }
+    { The version the status line names, such as 'HTTP/1.1', or 'HTTP/2', which
+      has no status text. This and the fields down to ResponseBodyBytes are
+      empty for a hop no response's headers arrived for. }
     ResponseProtocol: string;
     StatusCode: Integer;
     StatusText: string;
@@ -116,7 +116,8 @@ type
     { Each step's time, up to the failure for the one that failed, and
       HTTP_STEP_NOT_MADE for a step the hop did not make. What they leave of
       the hop's whole time was spent on none of them, such as an attempt on
-      an open connection the server had closed. }
+      an open connection the server had closed, or the wait for another
+      request to open one that both use. }
     StepNanoseconds: array[THTTPExchangeStep] of Int64;
     { Why the request ended here without a response: the hop failed, or its
       redirect could not be followed or its body not decoded. Empty

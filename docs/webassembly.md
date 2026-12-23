@@ -175,8 +175,8 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
   exposes none beyond the CORS-safelisted ones. A `PUT`, `PATCH` or `DELETE` to another origin is always preflighted: the
   server must allow the method in `Access-Control-Allow-Methods`.
 - It drops request headers it forbids, such as `Host` and `Connection`.
-- A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
-  speaks HTTP/1.1, reports one such as `OK`.
+- A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the native client reports
+  one such as `OK` over HTTP/1.1.
 - It sends an `Accept-Encoding` of its own, whatever the script asks for, and may undo a coding the server's client
   leaves, such as `zstd`.
 - It checks the body against the ceiling once all of it has arrived and is decoded.
