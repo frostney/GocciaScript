@@ -794,7 +794,7 @@ begin
   else
     CurrentDirectory := HostCurrentDirectory;
 
-  if not DirectoryExists(CurrentDirectory) then
+  if not HostDirectoryExists(CurrentDirectory) then
     CurrentDirectory := ExtractFilePath(CurrentDirectory);
 
   CurrentDirectory := ExcludeTrailingPathDelimiter(CurrentDirectory);
