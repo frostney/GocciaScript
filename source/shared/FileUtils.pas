@@ -529,6 +529,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}InitC,{$ENDIF}
+  {$IFDEF WASI}WASIPreopens,{$ENDIF}
   OSErrors,
   ProcessEncoding,
   TextEncoding;

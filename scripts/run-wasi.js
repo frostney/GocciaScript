@@ -6,12 +6,13 @@
 // Node.js 24.15.0+ or 25+ by default (--experimental-wasm-exnref on
 // Node.js 22 through 24.14).
 //
-//   node scripts/run-wasi.js [--dir <path>]... | --no-dir [--icu-data <directory>]
+//   node scripts/run-wasi.js [--dir <path>[::<name>]]... | --no-dir [--icu-data <directory>]
 //     [--fetch-device [--fetch-device-log <file>]] <module> [arguments...]
 //
 // Each --dir preopens a host directory at the same path inside the module, so
-// paths in the arguments mean what they mean outside it; without one, the
-// current directory is preopened. The module's current directory is the
+// paths in the arguments mean what they mean outside it, or under the name
+// after "::", as Wasmtime's --dir does; without one, the current directory is
+// preopened. The module's current directory is the
 // first one preopened, so relative paths resolve from there. --no-dir preopens
 // none, as a host that shares no files with the module
 // (docs/webassembly.md#files-the-host-preopens). The environment passes
@@ -35,7 +36,7 @@ const path = require('path');
 const { WASI } = require('node:wasi');
 const { createFetchDevice } = require('./lib/wasi-fetch-device');
 
-const USAGE = 'usage: node scripts/run-wasi.js [--dir <path>]... | --no-dir [--icu-data <directory>] ' +
+const USAGE = 'usage: node scripts/run-wasi.js [--dir <path>[::<name>]]... | --no-dir [--icu-data <directory>] ' +
   '[--fetch-device [--fetch-device-log <file>]] <module> [arguments...]';
 // where a module that links ICU looks for its data (ICU_WASI_DATA_DIRECTORY in source/shared/ICU.pas)
 const ICU_DATA_DIRECTORY = '/.goccia/icu';
@@ -50,7 +51,9 @@ const WASM_EXNREF_PROBE = new Uint8Array([
 ]);
 
 function parseArguments(argv) {
-  const dirs = [];
+  // the name inside the module and the host directory: a name given twice is preopened once, so the device's
+  // descriptor follows the distinct ones
+  const dirs = new Map();
   let noDir = false;
   let fetchDevice = false;
   let fetchDeviceLog = null;
@@ -69,7 +72,11 @@ function parseArguments(argv) {
     }
     if (argv[i] !== '--dir' && argv[i] !== '--fetch-device-log' && argv[i] !== '--icu-data') break;
     if (i + 1 >= argv.length) throw new Error(`${argv[i]} needs a path`);
-    if (argv[i] === '--dir') dirs.push(path.resolve(argv[i + 1]));
+    if (argv[i] === '--dir') {
+      const separator = argv[i + 1].lastIndexOf('::');
+      const dir = path.resolve(separator < 0 ? argv[i + 1] : argv[i + 1].slice(0, separator));
+      dirs.set(separator < 0 ? dir : argv[i + 1].slice(separator + 2), dir);
+    }
     else if (argv[i] === '--icu-data') icuData = path.resolve(argv[i + 1]);
     else fetchDeviceLog = path.resolve(argv[i + 1]);
     i += 2;
@@ -79,10 +86,9 @@ function parseArguments(argv) {
   if (icuData && !fs.statSync(icuData, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`--icu-data ${icuData} is not a directory`);
   }
-  if (noDir && dirs.length > 0) throw new Error('--no-dir and --dir exclude each other');
-  if (dirs.length === 0 && !noDir) dirs.push(process.cwd());
-  // a directory named twice is preopened once, so the device's descriptor follows the distinct ones
-  return { dirs: [...new Set(dirs)], icuData, fetchDevice, fetchDeviceLog, module: argv[i], args: argv.slice(i + 1) };
+  if (noDir && dirs.size > 0) throw new Error('--no-dir and --dir exclude each other');
+  if (dirs.size === 0 && !noDir) dirs.set(process.cwd(), process.cwd());
+  return { dirs, icuData, fetchDevice, fetchDeviceLog, module: argv[i], args: argv.slice(i + 1) };
 }
 
 async function main() {
@@ -92,14 +98,13 @@ async function main() {
   // the host's directories are preopened after the run's: the first is the module's current directory.
   // The device's comes last, as its descriptor number says.
   const device = fetchDevice
-    ? createFetchDevice({ log: fetchDeviceLog, directoryFd: 3 + dirs.length + (icuData ? 1 : 0) })
+    ? createFetchDevice({ log: fetchDeviceLog, directoryFd: 3 + dirs.size + (icuData ? 1 : 0) })
     : null;
   try {
-    const preopens = {};
-    for (const dir of dirs) preopens[dir] = dir;
+    const preopens = Object.fromEntries(dirs);
     if (icuData) preopens[ICU_DATA_DIRECTORY] = icuData;
     if (device) Object.assign(preopens, device.preopens);
-    if (dirs.length > 0) process.chdir(dirs[0]);
+    if (dirs.size > 0) process.chdir([...dirs.values()][0]);
     const wasi = new WASI({
       version: 'preview1',
       args: [path.basename(module), ...args],
