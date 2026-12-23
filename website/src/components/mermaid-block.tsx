@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useTheme } from "@/lib/use-theme";
+import { readTheme, subscribeToTheme, type Theme } from "@/lib/theme";
 
 type State =
   | { kind: "loading" }
@@ -25,7 +25,12 @@ let renderSeq = 0;
  */
 export function MermaidBlock({ code }: { code: string }) {
   const [state, setState] = useState<State>({ kind: "loading" });
-  const theme = useTheme();
+  // Reads the theme on the first client render: `useTheme` answers `light`
+  // while hydrating, which would draw every diagram twice on the dark theme.
+  const [theme, setTheme] = useState<Theme>(() =>
+    typeof document === "undefined" ? "light" : readTheme(),
+  );
+  useEffect(() => subscribeToTheme(() => setTheme(readTheme())), []);
 
   useEffect(() => {
     let cancelled = false;
