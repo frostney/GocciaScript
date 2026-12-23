@@ -421,8 +421,8 @@ describe("toStrictEqual compares a Set member or Map entry with every candidate,
       throw new Boom("read");
     },
   });
-  // a key whose getter throws once it is compared with a received key that has k (a received key without k is
-  // told apart from it before its getter is read)
+  // a key whose getter throws once it is compared with a received key that has k; a received key without k is
+  // told apart from it here before the getter is read, where Vitest reads it first (#3251)
   const boomKey = () => ({
     get k() {
       throw new Boom("read");
@@ -440,7 +440,7 @@ describe("toStrictEqual compares a Set member or Map entry with every candidate,
     ).toThrow(Boom);
   });
 
-  test("a later Map entry's getter runs after an earlier one matched", () => {
+  test("a later Map key's getter runs after an earlier entry matched", () => {
     expect(() =>
       expect(new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]])).not.toStrictEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
     ).toThrow(Boom);

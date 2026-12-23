@@ -1437,8 +1437,8 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
       throw new Boom("read");
     },
   });
-  // a key whose getter throws once it is compared with a received key that has k (a received key without k is
-  // told apart from it before its getter is read)
+  // a key whose getter throws once it is compared with a received key that has k; a received key without k is
+  // told apart from it here before the getter is read, where Vitest reads it first (#3251)
   const boomKey = () => ({
     get k() {
       throw new Boom("read");
@@ -1457,7 +1457,7 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     ).toThrow(Boom);
   });
 
-  test("a later Map entry's getter runs after an earlier one matched", () => {
+  test("a later Map key's getter runs after an earlier entry matched", () => {
     expect(() =>
       expect(new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
     ).toThrow(Boom);
@@ -1524,7 +1524,7 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     expect(seen).toEqual([value]);
   });
 
-  test("a Map entry whose value differs from the one under its key is compared with every entry", () => {
+  test("a Map entry whose value differs from the one under its key is compared with the entries again", () => {
     const seen = [];
     const key = {}, value = { v: 2 };
     expect(new Map([[key, value]])).not.toEqual(new Map([[key, recording(seen, 1)]]));
@@ -1539,28 +1539,61 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     expect(a).toEqual(b);
   });
 
-  test("Sets and Maps that hold each other keep their verdicts", () => {
+  test("a Set that holds itself does not equal two Sets that hold each other", () => {
     const self = new Set();
     self.add(self);
     const b1 = new Set();
     const b2 = new Set([b1]);
     b1.add(b2);
     expect(self).not.toEqual(b1);
-    expect(b1).toEqual(self);
+  });
+
+  test("two Sets that hold each other equal a Set that holds itself", () => {
+    const self = new Set();
+    self.add(self);
+    const a1 = new Set();
+    const a2 = new Set([a1]);
+    a1.add(a2);
+    expect(a1).toEqual(self);
+  });
+
+  test("two Maps that hold each other equal a Map that holds itself", () => {
     const m1 = new Map();
     const m2 = new Map([["k", m1]]);
     m1.set("k", m2);
     const m = new Map();
     m.set("k", m);
     expect(m1).toEqual(m);
+  });
+
+  test("a Map that is its own key and value equals another such Map", () => {
     const k = new Map();
     k.set(k, k);
     const j = new Map();
     j.set(j, j);
     expect(k).toEqual(j);
   });
+
+  test("an asymmetric matcher on a later Set candidate runs, and what it throws propagates", () => {
+    const throwing = expect.toSatisfy(() => {
+      throw new Boom("matcher");
+    });
+    expect(() => expect(new Set([{ v: 1 }, { v: 1 }])).toEqual(new Set([{ v: 1 }, throwing]))).toThrow(Boom);
+  });
+
+  test("the first received Map entry that matches nothing ends the comparison", () => {
+    const first = [], second = [];
+    const unmatched = { w: 9 };
+    expect(new Map([[unmatched, 1], [{ v: 1 }, 1]])).not.toEqual(
+      new Map([[recording(first, 1), 1], [recording(second, 1), 1]]),
+    );
+    expect(first).toEqual([unmatched]);
+    expect(second).toEqual([unmatched]);
+  });
 });
 
+// Vitest's toContainEqual, toHaveProperty with a value and return-value matchers pass no iterableEquality, so they
+// compare no Set contents there; these tests pin Goccia's own rule for them
 describe("toContainEqual compares a Set member with every candidate", () => {
   const recording = (seen, value) =>
     expect.toSatisfy((x) => {
