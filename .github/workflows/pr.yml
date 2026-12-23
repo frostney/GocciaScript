@@ -44,8 +44,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
@@ -136,8 +151,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # The PR's toolchain.lock and shared upload action over the base's, so
@@ -231,8 +261,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # The PR's toolchain.lock, linker wrapper, and shared upload action on
@@ -330,8 +375,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
@@ -416,8 +476,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Check whether the change can change a Win32 link
@@ -503,8 +578,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Lint Markdown
@@ -583,8 +673,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -687,8 +792,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -767,8 +887,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC with the wasm32-wasip1 units
@@ -918,8 +1053,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download build
@@ -1099,8 +1249,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download build
@@ -1330,8 +1495,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Set up latest Node.js reference
@@ -1470,8 +1650,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Set up latest Node.js reference
@@ -1604,8 +1799,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Check Web Tooling driver helpers
@@ -1673,8 +1883,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Set up latest Node.js tooling runtime
@@ -1790,8 +2015,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download Web Tooling workload reports
@@ -1869,8 +2109,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -2009,8 +2264,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -2090,8 +2360,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # No chmod after the download on purpose: the release job gets the
@@ -2204,8 +2489,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download build
@@ -2324,8 +2624,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -2409,8 +2724,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download benchmark results
@@ -2542,8 +2872,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download AWFY report
@@ -2625,8 +2970,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download JetStream report
@@ -2708,8 +3068,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download Web Tooling report
@@ -2796,8 +3171,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download test results
@@ -3035,8 +3425,23 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
-          # git re-reads every racily clean file once; let it do so before the marker
-          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          # git re-reads every racily clean file once: let it do so now, then put each tracked
+          # file's and directory's access time back to its mtime, so relatime stamps its next read,
+          # and have git ignore the ctime that resetting moves
+          sleep 1
+          (cd "$GITHUB_WORKSPACE" && git config core.trustctime false && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
+          (cd "$GITHUB_WORKSPACE" && git ls-files -z | python3 -c 'import os,sys
+          paths=[p for p in sys.stdin.read().split("\0") if p]
+          dirs=set()
+          for p in paths:
+              d=os.path.dirname(p)
+              while d: dirs.add(d); d=os.path.dirname(d)
+          for p in paths+sorted(dirs):
+              try:
+                  st=os.lstat(p)
+                  if not os.path.islink(p): os.utime(p,(st.st_mtime,st.st_mtime))
+              except OSError: pass
+          print("reset", len(paths), "files", len(dirs), "dirs")') || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
