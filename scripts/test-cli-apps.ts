@@ -14386,6 +14386,116 @@ await section("Runner sandbox mode: $ takes a character outside the BMP as one c
   }
 });
 
+await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take a character outside the BMP as one character (#3268)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each command runs with U+1F600 and with U+2603 in the place of C and
+    // must give the same result with the one in place of the other. Outputs
+    // are reported as UTF-16 code units, so a split pair shows.
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const E = String.fromCodePoint(0x1F600);",
+          "const S = String.fromCharCode(0x2603);",
+          "const H = String.fromCharCode(0xD83D);",
+          "const L = String.fromCharCode(0xDE00);",
+          "const units = (text) => text.split(\"\").map((c) => c.charCodeAt(0)).join(\",\");",
+          "const perCharacter = (C) => [",
+          "  `echo ${C} | grep -c '^.$'`,",
+          "  `echo x${C}y | grep -o '[${C}]'`,",
+          "  `echo x${C}y | grep -o '[^xy]'`,",
+          "  `echo x${C}y | grep -o '.'`,",
+          "  `echo ${C}${C} | grep -c -E '^${C}{2}$'`,",
+          "  `echo ${C} | grep -c '^[a-${C}]$'`,",
+          "  `echo x${C}y | grep -o -F '${C}'`,",
+          "  `echo X${C}Y | grep -o -i 'x${C}y'`,",
+          "  `echo ${C}${C} | grep -o '(.)\\\\1'`,",
+          "  `echo ${C}a${C} | grep -o '^.|.$'`,",
+          "  `echo x${C}y | sed 's/[${C}]/-/'`,",
+          "  `echo ${C} | sed 's/./-/g'`,",
+          "  `echo ${C} | sed 's/x*/-/g'`,",
+          "  `echo a${C}b | sed 's/./<&>/g'`,",
+          "  `echo a${C}b | sed -E 's/(.)(.)/\\\\2\\\\1/'`,",
+          "  `echo ${C}a | sed '/^.a$/s/a/b/'`,",
+          "  `echo X${C}y | sed 's/x${C}Y/ok/I'`,",
+          "  `echo ${C}${C}${C} | sed 's/${C}/z/2g'`,",
+          "  `printf 'a${C}b\\\\n' | cut -c 2`,",
+          "  `printf 'a${C}b' | tr ${C} x`,",
+          "  `printf 'a${C}${C}b' | tr -s ${C}`,",
+          "];",
+          "const commands = [",
+          "  ...perCharacter(E),",
+          "  ...perCharacter(S),",
+          "  `echo ${E} | grep -c ${H}`,",
+          "  `echo ${E} | grep -c -F ${L}`,",
+          "  `echo ${E} | sed s/${L}/x/`,",
+          "  `printf '${H}\\\\n' | grep -c '^.$'`,",
+          "  `echo a${E}b | grep -o '\\\\uDE00|x*'`,",
+          "  `echo a-b | sed 's/\\\\-/+/'`,",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, units(String(result.stdout)), units(String(result.stderr))]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Astral pattern test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const units = (text: string): string => text.split("").map((c) => c.charCodeAt(0)).join(",");
+    const E = String.fromCodePoint(0x1f600);
+    const S = String.fromCharCode(0x2603);
+    const ok = (text: string): [number, string, string] => [0, units(text), ""];
+    const none = (text: string): [number, string, string] => [1, units(text), ""];
+    const perCharacter = (C: string) => [
+      ok("1\n"),
+      ok(`${C}\n`),
+      ok(`${C}\n`),
+      ok(`x\n${C}\ny\n`),
+      ok("1\n"),
+      ok("1\n"),
+      ok(`${C}\n`),
+      ok(`X${C}Y\n`),
+      ok(`${C}${C}\n`),
+      ok(`${C}\n${C}\n`),
+      ok("x-y\n"),
+      ok("-\n"),
+      ok(`-${C}-\n`),
+      ok(`<a><${C}><b>\n`),
+      ok(`${C}ab\n`),
+      ok(`${C}b\n`),
+      ok("ok\n"),
+      ok(`${C}zz\n`),
+      ok(`${C}\n`),
+      ok("axb"),
+      ok(`a${C}b`),
+    ];
+    const expected = [
+      ...perCharacter(E),
+      ...perCharacter(S),
+      none("0\n"),
+      none("0\n"),
+      ok(`${E}\n`),
+      ok("1\n"),
+      ok(""),
+      ok("a+b\n"),
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected each pattern, cut -c and tr to take U+1F600 as one character, as they take U+2603:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs writes the bytes a view holds after its buffer was resized...", async () => {
   // A length-tracking Uint8Array over a grown buffer writes the bytes the
   // buffer holds now, zeros past its old end, not bytes past the end of the

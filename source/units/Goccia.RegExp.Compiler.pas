@@ -75,10 +75,20 @@ type
   TRegExpCompileStep = procedure;
 
 { AStep, when given, is called as TRegExpCompileStep says; every caller that
-  leaves it out compiles exactly as before. }
+  leaves it out compiles exactly as before.
+  AMatchCodePoints, for a pattern compiled without the u or v flag, makes the
+  program take a surrogate pair as one character, as the u flag would, while
+  the pattern keeps the syntax, the errors and the case folding it has without
+  the flag: a pair in the pattern, written as text or as two \uXXXX escapes,
+  is one character that a quantifier or a class range takes whole, the
+  program steps over a pair of the subject as one, and an unpaired surrogate
+  is one character that never matches half of a pair. A pattern and a subject
+  without surrogates match exactly as they do without it. The sandbox shell's
+  grep and sed compile their patterns this way; scripts never do. }
 function CompileRegExp(const APattern, AFlags: string;
   const ACheckWorkspace: TRegExpWorkspaceCheck = nil;
-  const AStep: TRegExpCompileStep = nil): TRegExpProgram;
+  const AStep: TRegExpCompileStep = nil;
+  const AMatchCodePoints: Boolean = False): TRegExpProgram;
 { An instruction word for AOp with operand AOperand. Raises EConvertError
   (a SyntaxError for the pattern) when AOperand does not fit in the 24-bit
   operand, instead of losing its high bits. }
@@ -189,6 +199,9 @@ type
     FModifier: TModifierState;
     FUnicode: Boolean;
     FUnicodeSets: Boolean;
+    // CompileRegExp's AMatchCodePoints: the program reads code points, as
+    // FUnicode's does, with FUnicode's syntax and case folding left off.
+    FMatchCodePoints: Boolean;
     FPreScanCaptureCount: Integer;
     FPendingCodeUnit: Integer;
     FBackward: Boolean;
@@ -294,7 +307,8 @@ type
   public
     constructor Create(const APattern, AFlags: string;
       const ACheckWorkspace: TRegExpWorkspaceCheck;
-      const AStep: TRegExpCompileStep = nil);
+      const AStep: TRegExpCompileStep = nil;
+      const AMatchCodePoints: Boolean = False);
     destructor Destroy; override;
     function Compile: TRegExpProgram;
   end;
@@ -459,7 +473,7 @@ end;
 
 constructor TRegExpCompiler.Create(const APattern, AFlags: string;
   const ACheckWorkspace: TRegExpWorkspaceCheck;
-  const AStep: TRegExpCompileStep);
+  const AStep: TRegExpCompileStep; const AMatchCodePoints: Boolean);
 begin
   inherited Create;
   FCheckWorkspace := ACheckWorkspace;
@@ -490,6 +504,7 @@ begin
   FModifier.DotAll := HasRegExpFlag(AFlags, 's');
   FUnicodeSets := HasRegExpFlag(AFlags, 'v');
   FUnicode := HasRegExpFlag(AFlags, 'u') or FUnicodeSets;
+  FMatchCodePoints := AMatchCodePoints and not FUnicode;
   FPreScanCaptureCount := 0;
   FPendingCodeUnit := -1;
   FBackward := False;
@@ -2543,7 +2558,8 @@ begin
        ByteLen) and (ByteLen > 1) then
     begin
       Inc(FPos, ByteLen);
-      if (not FUnicode) and (CodePoint > $FFFF) then
+      if (not FUnicode) and (not FMatchCodePoints) and
+         (CodePoint > $FFFF) then
       begin
         Supplementary := CodePoint - $10000;
         FPendingCodeUnit := Integer($DC00 + (Supplementary and $3FF));
@@ -2640,7 +2656,8 @@ begin
     Exit;
   end;
   Result := ParseHexEscape(4);
-  if FUnicode and (Result >= $D800) and (Result <= $DBFF) then
+  if (FUnicode or FMatchCodePoints) and (Result >= $D800) and
+     (Result <= $DBFF) then
   begin
     HighSurrogate := Result;
     // ES2026 22.2.1 RegExpUnicodeEscapeSequence[+UnicodeMode]: the trail half
@@ -2815,14 +2832,16 @@ begin
     'b':
       begin
         WordAssertFlags := 0;
-        if FModifier.IgnoreCase then
+        // Only the u flag's case folding makes more characters word
+        // characters; the flag tells the VM so (IsWordChar).
+        if FModifier.IgnoreCase and FUnicode then
           WordAssertFlags := WordAssertFlags or WORD_ASSERT_ICASE_FLAG;
         Emit(EncodeOpBx(RX_ASSERT_WORD, WordAssertFlags));
       end;
     'B':
       begin
         WordAssertFlags := WORD_ASSERT_NEGATED_FLAG;
-        if FModifier.IgnoreCase then
+        if FModifier.IgnoreCase and FUnicode then
           WordAssertFlags := WordAssertFlags or WORD_ASSERT_ICASE_FLAG;
         Emit(EncodeOpBx(RX_ASSERT_WORD, WordAssertFlags));
       end;
@@ -4331,7 +4350,7 @@ begin
   Result.Code := FCode;
   Result.CharClasses := FCharClasses;
   Result.CaptureCount := FCaptureCount;
-  Result.FullUnicode := FUnicode;
+  Result.FullUnicode := FUnicode or FMatchCodePoints;
   BuildStartCheck(FCode, FCodeLen, FCharClasses, Result.StartCheck);
   Result.NamedGroups := FNamedGroups;
   Result.StringSets := FStringSets;
@@ -4346,11 +4365,13 @@ end;
 
 function CompileRegExp(const APattern, AFlags: string;
   const ACheckWorkspace: TRegExpWorkspaceCheck;
-  const AStep: TRegExpCompileStep): TRegExpProgram;
+  const AStep: TRegExpCompileStep;
+  const AMatchCodePoints: Boolean): TRegExpProgram;
 var
   Compiler: TRegExpCompiler;
 begin
-  Compiler := TRegExpCompiler.Create(APattern, AFlags, ACheckWorkspace, AStep);
+  Compiler := TRegExpCompiler.Create(APattern, AFlags, ACheckWorkspace, AStep,
+    AMatchCodePoints);
   try
     Result := Compiler.Compile;
   finally

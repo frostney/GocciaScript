@@ -65,7 +65,11 @@ type
   TSandboxGrepFailureTable = array of Integer;
 
   { Compiled matcher for shell grep and sed, backed by the engine's RegExp VM
-    and KMP literal search with native memory reservations and work polling. }
+    and KMP literal search with native memory reservations and work polling.
+    A pattern keeps the syntax and case folding of a RegExp without the u
+    flag and matches whole characters: CompileRegExp's AMatchCodePoints, so
+    a character outside the BMP is one character and an unpaired surrogate
+    never matches half of a pair. Positions stay UTF-16 code units. }
   TSandboxSearchRegex = class
   private
     FProgram: TRegExpProgram;
@@ -101,6 +105,7 @@ implementation
 
 uses
   TextEncoding,
+  TextSemantics,
 
   Goccia.EngineFault,
   Goccia.NativeLimits,
@@ -445,7 +450,10 @@ var
 begin
   inherited Create;
   FPattern := APattern;
-  FLiteral := ALiteral and not AIgnoreCase;
+  // The code unit search would find half of a pair; literal text with a
+  // surrogate goes to the RegExp VM as an escaped pattern instead.
+  FLiteral := ALiteral and not AIgnoreCase and
+    not HasSurrogateCodeUnit(APattern);
   FFailureBytes := 0;
   FProgramBytes := 0;
   if ALiteral then
@@ -474,7 +482,8 @@ begin
     BYTES_PER_CODE_UNIT;
   CheckSandboxRegexWorkspace(TextBytes);
   try
-    FProgram := CompileRegExp(FSource, FFlags, @CheckSandboxRegexWorkspace);
+    FProgram := CompileRegExp(FSource, FFlags, @CheckSandboxRegexWorkspace,
+      nil, True);
   except
     on E: ENativeMemoryLimit do
       raise;
