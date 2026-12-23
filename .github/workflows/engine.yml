@@ -470,6 +470,24 @@ jobs:
             -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
           timeout 20 build/jit-thread-test
 
+      - name: An ended engine's compiled code leaves nothing on the heap
+        # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates
+        # goes with the engine, before the nightly whole-suite run under heaptrc (fuzz.yml) would name it. The log must
+        # name an inlined call, whose guard's closure cell is one of those blocks (#3174)
+        env:
+          GOCCIA_JIT: "1"
+        run: |
+          fpc -gh -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/jit-thread-heaptrc-test scripts/engine/jit-thread-test.pas
+          rm -f build/jit-thread-heaptrc.log
+          GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 60 build/jit-thread-heaptrc-test \
+            2> build/jit-thread-opt.log || { cat build/jit-thread-opt.log; exit 1; }
+          cat build/jit-thread-opt.log build/jit-thread-heaptrc.log
+          grep -qE '^opt run .* inlined [1-9]' build/jit-thread-opt.log ||
+            { echo "::error::The JIT thread test inlined no call in run"; exit 1; }
+          grep -q '^0 unfreed memory blocks' build/jit-thread-heaptrc.log ||
+            { echo "::error::The JIT thread test left heap blocks unfreed"; exit 1; }
+
       - name: Capped and measured uncapped entries report the same instruction units
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
