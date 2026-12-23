@@ -697,6 +697,23 @@ describe("ast.parse with expressions", () => {
     expect(findAll(result.root, "ObjectExpression")).toEqual([]);
   });
 
+  test("with jsx on, an element after new is the callee, without parentheses the file does not have", () => {
+    const source = "const a = new <Tag b={f(1)} />(2);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+    const created = find(result.root, "NewExpression");
+
+    expect(text(result, created)).toBe("new <Tag b={f(1)} />(2)");
+    expect(kinds(created)).toEqual(["JSXElement", "NumericLiteral"]);
+    expect(text(result, created.children[0])).toBe("<Tag b={f(1)} />");
+  });
+
+  test("with jsx on, parentheses the file has around an element after new are reported", () => {
+    const source = "const a = new (<Tag />)(2);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+
+    expect(text(result, find(result.root, "ParenthesizedExpression"))).toBe("(<Tag />)");
+  });
+
   test("with jsx on, an expression after a decoded character reference is measured in the file", () => {
     const source =
       "const view = <a t=\"&amp;&amp;&#x1F600;\" u={f(1)}>\n  &copy;&lt; {g(2)}\n</a>; h(3);\n";

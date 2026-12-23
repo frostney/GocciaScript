@@ -122,13 +122,14 @@ type
     // since the parser remembers which `<` opens no list.
     FListParser: TGocciaParser;
     FListLexer: TGocciaLexer;
-    // Whether a `<` after a `new` and its callee may open type arguments, as
-    // it does in a TypeScript file. If so, FNewEnd is the FLastSignificant at
-    // which the last `new` ends, and FCalleeEnd the one at which the callee
-    // read last ends, or goes on after a `.` or `#`; any other token after
-    // either moves FLastSignificant on. FCalleeBrackets holds the depths of
-    // the open parentheses and square brackets that belong to a callee,
-    // innermost last (NoteCalleeWord, NoteCalleeOperator).
+    // FNewEnd is the FLastSignificant at which the last `new` ends; any token
+    // after it moves FLastSignificant on. FNewTakesTypeArguments says whether
+    // a `<` after a `new` and its callee may open type arguments, as it does
+    // in a TypeScript file. If so, FCalleeEnd is the FLastSignificant at which
+    // the callee read last ends, or goes on after a `.` or `#`, and
+    // FCalleeBrackets holds the depths of the open parentheses and square
+    // brackets that belong to a callee, innermost last (NoteCalleeWord,
+    // NoteCalleeOperator).
     FNewTakesTypeArguments: Boolean;
     FNewEnd: Integer;
     FCalleeEnd: Integer;
@@ -882,11 +883,9 @@ end;
 procedure TGocciaJSXTransformer.NoteCalleeWord(const AWord: string;
   const ABefore: Integer);
 begin
-  if not FNewTakesTypeArguments then
-    Exit;
-  if CalleeMayStart(ABefore) or
+  if FNewTakesTypeArguments and (CalleeMayStart(ABefore) or
      ((FCalleeEnd > 0) and (ABefore = FCalleeEnd) and
-      CharInSet(FSource[ABefore], ['.', '#'])) then
+      CharInSet(FSource[ABefore], ['.', '#']))) then
     FCalleeEnd := FLastSignificant;
   if (AWord = KEYWORD_NEW) and not IsMemberName(ABefore + 1) then
     FNewEnd := FLastSignificant;
@@ -1262,7 +1261,8 @@ begin
   // A type holds no element, which always has a `/` in it, and in a TypeScript
   // file `new` constructs none, as in TypeScript: a `<` there opens the type
   // parameters of a function or constructor type.
-  if (FPos < FTypeEnd) or CalleeMayStart(FLastSignificant) then
+  if (FPos < FTypeEnd) or
+     (FNewTakesTypeArguments and CalleeMayStart(FLastSignificant)) then
     Exit(False);
   // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
   // except on the line after an expression's end, where a `<` is more likely
@@ -3113,6 +3113,7 @@ procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
   Before, GuardPosition, BraceDepth: Integer;
+  IsCallee: Boolean;
   Context: TScanContext;
 begin
   if AContainer then
@@ -3215,8 +3216,19 @@ begin
 
       if IsJSXStart then
       begin
+        // In `new <Tag />()` the element is the callee, so the factory's call
+        // needs parentheses: `new factory(Tag, null)()` constructs the factory.
+        IsCallee := CalleeMayStart(FLastSignificant);
+        if IsCallee then
+          Emit('(');
         TransformJSXElement;
+        if IsCallee then
+        begin
+          Emit(')');
+          AnchorOrigin;
+        end;
         // Its tokens were not copied, so FLastSignificant may not have moved.
+        FNewEnd := 0;
         FCalleeEnd := 0;
         Continue;
       end;

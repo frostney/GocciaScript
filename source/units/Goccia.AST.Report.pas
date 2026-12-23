@@ -107,6 +107,8 @@ type
     procedure Describe(const ANode: TGocciaASTNode; const AIndex: Integer);
     procedure VisitNode(const ANode: TGocciaASTNode);
     function IsWrittenByPreprocessor(const ANode: TGocciaASTNode): Boolean;
+    function HasWrittenParentheses(
+      const AExpression: TGocciaExpression): Boolean;
   public
     constructor Create(const AOriginMap: TGocciaOriginMap;
       const AExpressions: Boolean);
@@ -867,6 +869,19 @@ begin
   Result := not (StartExact and EndExact);
 end;
 
+{ True when AExpression is in parentheses that a preprocessor wrote, as the JSX
+  transformer does around an element after `new`. Those start where the
+  expression does in the file, and a file's own a character before it. }
+function TASTFlattener.HasWrittenParentheses(
+  const AExpression: TGocciaExpression): Boolean;
+var
+  Exact: Boolean;
+begin
+  Result := Assigned(FOriginMap) and
+    (MapOffset(AExpression.ParenStartOffset, obStart, Exact) =
+     MapOffset(AExpression.Span.StartOffset, obStart, Exact));
+end;
+
 procedure TASTFlattener.VisitNode(const ANode: TGocciaASTNode);
 var
   Kind: string;
@@ -912,7 +927,8 @@ begin
   if FExpressions and (ANode is TGocciaExpression) then
   begin
     Expression := TGocciaExpression(ANode);
-    Parenthesized := Expression.HasParenRange;
+    Parenthesized := Expression.HasParenRange and
+      not HasWrittenParentheses(Expression);
     for I := Expression.TypeAssertionCount - 1 downto 0 do
     begin
       Assertion := Expression.TypeAssertions[I];
