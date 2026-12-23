@@ -8,6 +8,7 @@ uses
   AllocationCounter,
   TestingPascalLibrary,
 
+  Goccia.Error,
   Goccia.JSX.Transformer;
 
 type
@@ -18,6 +19,7 @@ type
     procedure TestAttributeStringAllocatesPerValueNotPerCharacter;
     procedure TestEscapeDecodedSpecialCharactersInEmittedJS;
     procedure TestKeepRawLineSeparatorsInEmittedJS;
+    procedure TestNameUnpairedSurrogateInAttributeError;
   public
     procedure SetupTests; override;
   end;
@@ -70,6 +72,8 @@ begin
     TestEscapeDecodedSpecialCharactersInEmittedJS);
   Test('emitted JS keeps a line or paragraph separator written in JSX',
     TestKeepRawLineSeparatorsInEmittedJS);
+  Test('an attribute error names an unpaired surrogate by its code point',
+    TestNameUnpairedSurrogateInAttributeError);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -170,6 +174,23 @@ begin
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;
   end;
+end;
+
+procedure TJSXTransformerTests.TestNameUnpairedSurrogateInAttributeError;
+var
+  Message: string;
+begin
+  // Only an embedder can hand the transformer an unpaired surrogate: the CLI
+  // refuses a file that is not valid UTF-8.
+  Message := '';
+  try
+    TGocciaJSXTransformer.Transform(
+      'const el = <svg fill="a" ' + #$D83D + 'nter="b" />;', 'input.jsx');
+  except
+    on E: TGocciaSyntaxError do
+      Message := E.Message;
+  end;
+  Expect<string>(Message).ToBe('JSX: Unsupported attribute syntax at "\xd83d"');
 end;
 
 begin

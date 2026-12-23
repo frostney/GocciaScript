@@ -88,6 +88,7 @@ type
     procedure TestErrorNamesEscapedCharacterOutsideBMP;
     procedure TestErrorNamesUnicodeEscapeDigitOutsideBMP;
     procedure TestErrorNamesUnpairedSurrogate;
+    procedure TestErrorNamesEscapedUnpairedSurrogate;
     // JSON5 mode
     procedure TestJSON5SingleQuotedString;
     procedure TestJSON5TrailingCommaArray;
@@ -268,6 +269,7 @@ begin
   Test('Error names an escaped character outside the BMP whole', TestErrorNamesEscapedCharacterOutsideBMP);
   Test('Error names a unicode escape digit outside the BMP whole', TestErrorNamesUnicodeEscapeDigitOutsideBMP);
   Test('Error names an unpaired surrogate by its code point', TestErrorNamesUnpairedSurrogate);
+  Test('Error names an escaped unpaired surrogate by its code point', TestErrorNamesEscapedUnpairedSurrogate);
   // JSON5 mode
   Test('JSON5 single-quoted string', TestJSON5SingleQuotedString);
   Test('JSON5 trailing comma in array', TestJSON5TrailingCommaArray);
@@ -1008,6 +1010,12 @@ procedure TJSONParserTests.TestErrorNamesUnpairedSurrogate;
 begin
   Expect<string>(ParseErrorMessage('[' + #$D83D + ']'))
     .ToBe('Unexpected character: U+D83D at position 2');
+end;
+
+procedure TJSONParserTests.TestErrorNamesEscapedUnpairedSurrogate;
+begin
+  Expect<string>(ParseErrorMessage('"\' + #$D83D + '"'))
+    .ToBe('Invalid escape character: \U+D83D at position 4');
 end;
 
 { JSON5 mode }

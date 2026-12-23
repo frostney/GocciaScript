@@ -2026,17 +2026,17 @@ console.log("JSX preprocessor termination...");
   // non-JSX before the attribute scan ever begins.
   {
     const nonAsciiSource = 'const element = <svg fill="a" \u00fcnter="b" />;\n';
-    const label = "non-ASCII attribute byte";
+    const label = "non-ASCII attribute character";
     const res = runLoaderJson(nonAsciiSource, [], {
       timeout: JSX_SCAN_TIMEOUT_MS,
     });
     const message = String(res.json.error?.message ?? "");
     if (res.json.error?.type !== "SyntaxError")
       throw new Error(`${label}: expected a SyntaxError, got ${JSON.stringify(res.json.error)}`);
-    if (!/Unsupported attribute syntax at "\\x[0-9a-f]{2}"/.test(message))
-      throw new Error(`${label}: the stalled byte should be reported as a complete lowercase hex escape, got ${message}`);
+    if (message !== 'JSX: Unsupported attribute syntax at "\\xfc"')
+      throw new Error(`${label}: U+00FC should be reported as its code point in lowercase hex, got ${JSON.stringify(message)}`);
     // The whole point of the escape: nothing outside printable ASCII may
-    // reach the envelope, because a lone high byte is not valid UTF-8.
+    // reach the envelope.
     if (/[^\x09\x0a\x0d\x20-\x7e]/.test(message))
       throw new Error(`${label}: the diagnostic should stay ASCII-only, got ${JSON.stringify(message)}`);
   }
@@ -2052,7 +2052,7 @@ console.log("JSX preprocessor termination...");
     const message = String(res.json.error?.message ?? "");
     if (res.json.error?.type !== "SyntaxError")
       throw new Error(`${label}: expected a SyntaxError, got ${JSON.stringify(res.json.error)}`);
-    if (!message.includes('Unsupported attribute syntax at "\\x1f600"'))
+    if (message !== 'JSX: Unsupported attribute syntax at "\\x1f600"')
       throw new Error(`${label}: the character should be named by its code point, got ${JSON.stringify(message)}`);
   }
 

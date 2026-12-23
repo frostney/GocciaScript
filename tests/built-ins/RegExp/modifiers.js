@@ -294,17 +294,22 @@ const modifierErrorOf = (pattern) => {
 };
 
 test("a modifier group names U+2603 as the flag it refuses", () => {
-  expect(modifierErrorOf("(?i\u2603:a)")).toContain("'\u2603' is not a valid modifier flag");
+  expect(modifierErrorOf("(?i\u2603:a)")).toBe(
+    "Invalid regular expression: /(?i\u2603:a)/: Invalid regular expression: '\u2603' is not a valid modifier flag");
 });
 
 test("a modifier group names U+1F600, outside the Basic Multilingual Plane, whole as the flag it refuses", () => {
-  expect(modifierErrorOf("(?i\u{1F600}:a)")).toContain("'\u{1F600}' is not a valid modifier flag");
+  expect(modifierErrorOf("(?i\u{1F600}:a)")).toBe(
+    "Invalid regular expression: /(?i\u{1F600}:a)/: Invalid regular expression: '\u{1F600}' is not a valid modifier flag");
 });
 
 test("a modifier group names U+1F600 whole after the - that disables flags", () => {
-  expect(modifierErrorOf("(?-\u{1F600}:a)")).toContain("'\u{1F600}' is not a valid modifier flag");
+  expect(modifierErrorOf("(?-\u{1F600}:a)")).toBe(
+    "Invalid regular expression: /(?-\u{1F600}:a)/: Invalid regular expression: '\u{1F600}' is not a valid modifier flag");
 });
 
 test("a modifier group names an unpaired surrogate by its code point", () => {
-  expect(modifierErrorOf("(?i\uD83D:a)")).toContain("'U+D83D' is not a valid modifier flag");
+  // the pattern the message quotes keeps the surrogate as written
+  expect(modifierErrorOf("(?i\uD83D:a)")).toBe(
+    "Invalid regular expression: /(?i\uD83D:a)/: Invalid regular expression: 'U+D83D' is not a valid modifier flag");
 });

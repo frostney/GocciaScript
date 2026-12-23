@@ -450,7 +450,7 @@ var
 begin
   if AIndex > Length(FSource) then
     Exit(#0);
-  if Ord(FSource[AIndex]) < 128 then
+  if FSource[AIndex] < #128 then
     Exit(FSource[AIndex]);
   TryReadCodePointAtAllowSurrogates(FSource, AIndex, CodePoint, CodeUnits);
   Result := JSX_CODE_POINT_ESCAPE_PREFIX +
