@@ -90,6 +90,20 @@ describe("toMatchInlineSnapshot", () => {
 // does, so a key is found on the received object or a prototype other than
 // Object.prototype, and a shape without keys matches any value under a key.
 describe("toMatchInlineSnapshot with a property shape", () => {
+  test("a serializer's printer prints a function's name when its config asks", () => {
+    expect.addSnapshotSerializer({
+      test(value) {
+        return value !== null && typeof value === "object" && value.kind === "wrapped-function";
+      },
+      serialize(value, config, indentation, depth, refs, printer) {
+        const named = printer(value.fn, { ...config, printFunctionName: true }, indentation, depth, refs);
+        return `W(${named}, ${printer(value.fn, config, indentation, depth, refs)})`;
+      },
+    });
+    const named = ({ named() {} }).named;
+    expect({ kind: "wrapped-function", fn: named }).toMatchInlineSnapshot(`W([Function named], [Function])`);
+  });
+
   test("does not find a key inherited from Object.prototype", () => {
     const mismatch = () => expect({}).toMatchInlineSnapshot({ toString: Object.prototype.toString }, `ignored`);
     expect(mismatch).toThrow(Error);

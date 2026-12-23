@@ -335,7 +335,7 @@ Look at `sample`'s "Sort by top of stack" section. Typical categories:
 | `sample` function | Category |
 |-------------------|----------|
 | `FastLoop` | The hot instructions and plain bytecode calls (`Goccia.VM`) |
-| `Execute` | Every other instruction, and every instruction under a profile, coverage or an instruction limit (`Goccia.VM`) |
+| `Execute` | Every other instruction, and every instruction under a profile, coverage or an instruction limit (`Goccia.VM`); on WebAssembly, `FastLoopCounted` runs the hot ones under a limit |
 | `CollectMinor`, `CollectMajor` | Minor (copying) and major (mark and sweep) collections (`Goccia.Core`) |
 | `NewObject` | Object allocation (`Goccia.Core`) |
 | `fpc_pushexceptaddr`, `fpc_popaddrstack` | An exception frame in a routine with managed locals; see the engine's [working rules](engine/README.md#working-rules) |

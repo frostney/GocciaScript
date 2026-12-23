@@ -3,7 +3,7 @@ description: The testing prelude's expect, its matchers and asymmetric matchers,
 features: [Goccia]
 ---*/
 
-import { expectClean, installTripwire } from "./helpers/tripwire.js";
+import { expectClean, installTripwire, withPrototypeAdditions } from "./helpers/tripwire.js";
 
 const wire = installTripwire();
 afterAll(() => wire.uninstall());
@@ -130,6 +130,94 @@ test("toThrow, snapshots, mocks and expect.extend", () => {
     expect.extend({ toBeTwo(actual) { return { pass: actual === 2, message: () => "not two" }; } });
     expect(2).toBeTwo();
   })).toEqual([]);
+});
+
+// a matcher added with expect.extend, its asymmetric form, and the equals and testers it is given
+let extendContext;
+expect.extend({
+  toBeEvenValue(actual) { return { pass: actual % 2 === 0, message: () => "odd" }; },
+  toKeepExtendContext() { extendContext = this; return { pass: true, message: () => "kept" }; },
+});
+expect(1).toKeepExtendContext();
+// the values first, then every case in one function, so that running them looks up nothing (building the values
+// asks the constructors, and a loop over a list would ask Array.prototype)
+const extendCases = () => {
+  const even = expect.toBeEvenValue(), odd = expect.not.toBeEvenValue();
+  const evenOne = expect.toBeEvenValue(1), evenOneAgain = expect.toBeEvenValue(1), evenList = expect.arrayContaining([even]);
+  const { equals } = extendContext;
+  const { iterableEquality, subsetEquality } = extendContext.utils;
+  const mod10 = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
+  const v = {
+    setEven: new Set([4]), setMatcher: new Set([even]), mapOdd: new Map([["k", 3]]), mapMatcher: new Map([["k", odd]]),
+    setA: new Set([1, { a: [1] }]), setB: new Set([{ a: [1] }, 1]), mapA: new Map([[1, { a: 1 }]]), mapB: new Map([[1, { a: 1 }]]),
+    strA: new String("ab"), strB: new String("ab"), taA: new Uint8Array([1, 2]), taB: new Uint8Array([1, 2]),
+    shapeSetA: new Set([{ a: 1, b: 2 }]), shapeSetB: new Set([{ a: 1 }]), errA: new TypeError("t"), errB: new TypeError("t"),
+    dated: { d: new Date(0), r: /a/g }, datedTwin: { d: new Date(0), r: /a/g },
+  };
+  const testers = { iter: [iterableEquality], subset: [subsetEquality], both: [iterableEquality, subsetEquality], mod: [mod10], none: [] };
+  return () => {
+    expect({ n: 4, m: 3 }).toEqual({ n: even, m: odd });
+    expect({ n: 4 }).toStrictEqual({ n: even });
+    expect({ n: 4, m: 3 }).toMatchObject({ n: even });
+    expect(v.setEven).toEqual(v.setMatcher);
+    expect(v.mapOdd).toEqual(v.mapMatcher);
+    expect([2]).toEqual(evenList);
+    expect({ n: evenOne }).toEqual({ n: evenOneAgain });
+    expect(`${odd} ${even.toAsymmetricMatcher()}`).toBe("not.toBeEvenValue toBeEvenValue<>");
+    expect(equals({ k: undefined }, {}, testers.none, true)).toBe(false);
+    expect(equals([, 1], [undefined, 1], testers.none, true)).toBe(false);
+    expect(equals(v.setA, v.setB, testers.iter)).toBe(true);
+    expect(equals(v.mapA, v.mapB, testers.iter)).toBe(true);
+    expect(equals(v.strA, v.strB, testers.iter)).toBe(true);
+    expect(equals(v.taA, v.taB, testers.iter)).toBe(true);
+    expect(equals({ a: { x: 1, y: 2 } }, { a: { x: 1 } }, testers.subset)).toBe(true);
+    expect(equals(v.shapeSetA, v.shapeSetB, testers.both)).toBe(true);
+    expect(equals({ a: 1, b: [12] }, { a: 11, b: [2] }, testers.mod)).toBe(true);
+    expect(equals(v.errA, v.errB)).toBe(true);
+    expect(equals(v.dated, v.datedTwin)).toBe(true);
+  };
+};
+
+test("expect.extend's asymmetric form, and the equals and testers it is given", () => {
+  expect(valueChecked(extendCases())).toEqual([]);
+});
+
+test("expect.extend's asymmetric form, and the equals and testers it is given, with fields on the prototypes", () => {
+  const r = withPrototypeAdditions(extendCases(),
+    ["equals", "utils", "isNot", "next", "family", "text", "inverse", "sample", "done"]);
+  if (r.threw) throw r.error;
+  expect(r.hits).toEqual([]);
+});
+
+test("a script's changes to the prototypes and to a matcher leave expect.extend's verdicts alone", () => {
+  const even = expect.toBeEvenValue();
+  const { equals } = extendContext;
+  const { iterableEquality } = extendContext.utils;
+  const one = new Set([1]), two = new Set([2]), oneAgain = new Set([1]), map = new Map([[1, 1]]), mapAgain = new Map([[1, 1]]);
+  const testers = [iterableEquality];
+  even.asymmetricMatch = () => false;
+  even.toString = () => "replaced";
+  const saved = [Set.prototype.has, Map.prototype.get, Array.prototype[Symbol.iterator], Set.prototype[Symbol.iterator]];
+  const nothing = ({ *nothing() {} }).nothing;
+  Set.prototype.has = () => false;
+  Map.prototype.get = () => 0;
+  Array.prototype[Symbol.iterator] = nothing;
+  Set.prototype[Symbol.iterator] = nothing;
+  Object.prototype.pass = false;
+  try {
+    expect({ n: 4 }).toEqual({ n: even });
+    expect(even.toAsymmetricMatcher()).toBe("toBeEvenValue<>");
+    expect(equals(one, two, testers)).toBe(false);
+    expect(equals(one, oneAgain, testers)).toBe(true);
+    expect(equals(map, mapAgain, testers)).toBe(true);
+    expect(equals([1, 2], [1, 2], testers)).toBe(true);
+  } finally {
+    Set.prototype.has = saved[0];
+    Map.prototype.get = saved[1];
+    Array.prototype[Symbol.iterator] = saved[2];
+    Set.prototype[Symbol.iterator] = saved[3];
+    delete Object.prototype.pass;
+  }
 });
 
 test("expect.stringMatching with a string runs its own pattern", () => {
