@@ -114,9 +114,9 @@ read an imported data file as JavaScript ([#3282](https://github.com/frostney/Go
 `wasm` job checks it.
 
 FreePascal does not expand paths directly below `/` correctly on WASI
-([#3281](https://github.com/frostney/GocciaScript/issues/3281)), so relative imports fail from a directory preopened as
-`/`, or as `../..`, which becomes `/`. As the current directory, one with a name of two characters, such as `js`, stays
-`/host/cwd/js` for the same reason: there `./x.js` and `/js/x.js` are two modules.
+([#3281](https://github.com/frostney/GocciaScript/issues/3281)), so a relative import can fail when the directory is
+preopened as `/`, or as `../..`, which becomes `/`. As the current directory, one with a name of two characters, such as
+`js`, stays `/host/cwd/js` for the same reason: there `./x.js` and `/js/x.js` are two modules.
 
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
