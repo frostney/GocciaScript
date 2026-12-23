@@ -12613,7 +12613,23 @@ console.log("An arrow function after await needs parentheses...");
       `const f = async () => await ${operand};\n`, [], { message, line: 1, column: 29 });
     refused(`${desc} after await at a module's top level`,
       `await ${operand};\n`, ["--source-type=module"], { message, line: 1, column: 7 });
+    refused(`${desc} after await in a file an import makes a module`,
+      `import "goccia:json";\nawait ${operand};\n`, [], { message, line: 2, column: 7 });
+    // Parentheses would not help here: ES2026 §15.7.1 refuses the await itself.
+    refused(`${desc} after await in a class static block`,
+      `class C { static { await ${operand}; } }\n`, [],
+      { message: "await is not allowed in a class static block", line: 1, column: 20 });
   }
+
+  // A file whose goal is still being detected: await with an operand makes it a
+  // module, except before "<", where await can also be a name that is compared.
+  refused("an arrow function after await in a file read by detection",
+    "await (x) => x;\n", [], { message, line: 1, column: 7 });
+  refused("a generic arrow function after await in a file read by detection",
+    "await <T,>(x: T): T => x;\n", [], { message: "Expected expression", line: 1, column: 10 });
+  refused("a generic arrow function after a name await in a script",
+    "const await = 1;\nawait <T,>(x) => x;\n", ["--source-type=script"],
+    { message: "Expected expression", line: 2, column: 10 });
 
   // Any other "<" is no operand, and in a script "await" is a name it compares.
   refused("a comparison sign after await in an async function",

@@ -2486,9 +2486,9 @@ begin
 end;
 
 // With `await` at FCurrent and '<' after it: whether a generic arrow function
-// follows. Asked only where `await` cannot be a name. In a Script it can, and
-// `await < 3` is a comparison; while the goal is still being detected the '<'
-// says nothing about it, so the answer there is no.
+// follows. The answer is no where `await` can be a name: in a Script, where
+// `await < 3` is a comparison, and while the goal is still being detected,
+// about which the '<' says nothing.
 function TGocciaParser.IsGenericArrowFunctionAfterAwait: Boolean;
 var
   SavedCurrent, GenericParametersEnd: Integer;
@@ -4329,7 +4329,10 @@ begin
     end
     else
       Right := NestedUnary;
-    RejectAssignmentOnlyOperand(Right);
+    // A class static block takes no `await` at all (ES2026 §15.7.1); the
+    // compiler says so, which parentheses around the arrow would not change.
+    if FStaticBlockFunctionDepth <> FFunctionDepth then
+      RejectAssignmentOnlyOperand(Right);
     Result := TGocciaAwaitExpression.Create(Right, Operator.Span);
     Exit;
   end;
