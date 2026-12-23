@@ -76,6 +76,8 @@ function parseSteps(lines, startIndex, endIndex, itemIndent) {
   const withRe = new RegExp(`^${withPrefix}([\\w-]+):(.*)$`);
 
   let current = null;
+  // The step's mapping that nested lines belong to (`with:` or `env:`).
+  let nested = null;
   let blockTarget = null;
   let blockKey = null;
   let blockIndent = 0;
@@ -101,6 +103,7 @@ function parseSteps(lines, startIndex, endIndex, itemIndent) {
     const startMatch = stepStartRe.exec(line);
     if (startMatch) {
       current = { with: {} };
+      nested = null;
       steps.push(current);
       const rest = startMatch[1];
       const kv = /^([\w-]+):(.*)$/.exec(rest);
@@ -115,8 +118,10 @@ function parseSteps(lines, startIndex, endIndex, itemIndent) {
     if (propMatch) {
       const [, key, rawVal] = propMatch;
       const trimmed = stripComment(rawVal);
-      if (key === 'with') {
-        current.with = {};
+      nested = null;
+      if (trimmed === '') {
+        current[key] = {};
+        nested = current[key];
       } else if (trimmed === '|' || trimmed === '>') {
         current[key] = '';
         blockTarget = current;
@@ -129,16 +134,16 @@ function parseSteps(lines, startIndex, endIndex, itemIndent) {
     }
 
     const withMatch = withRe.exec(line);
-    if (withMatch) {
+    if (withMatch && nested) {
       const [, key, rawVal] = withMatch;
       const trimmed = stripComment(rawVal);
       if (trimmed === '|' || trimmed === '>') {
-        current.with[key] = '';
-        blockTarget = current.with;
+        nested[key] = '';
+        blockTarget = nested;
         blockKey = key;
         blockIndent = itemIndent + 6;
       } else {
-        current.with[key] = unquote(rawVal);
+        nested[key] = unquote(rawVal);
       }
     }
   }
@@ -284,7 +289,7 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
   const byId = new Map(steps.filter(s => s.id).map(s => [s.id, s]));
   const validateStep = steps.find(s => /Validate action version/.test(s.name || ''));
   assert.ok(validateStep, 'action.yml must validate unsupported action-version values');
-  assert.match(validateStep.if || '', /always\(\)/);
+  assert.match(validateStep.if || '', /!cancelled\(\)/);
   assert.match(validateStep.run || '', /exit 1/);
 
   const waitStep = steps.find(s => /sleep 10/.test(s.run || ''));
@@ -310,11 +315,16 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
 
     assert.equal(first.uses, uses);
     assert.equal(first['continue-on-error'], 'true', `first-${ver} must set continue-on-error: true`);
-    assert.match(first.if || '', /always\(\)/, `first-${ver} must use always() so failure()/always() callers run`);
+    assert.match(
+      first.if || '',
+      /^\$\{\{ !cancelled\(\) && /,
+      `first-${ver} must run under !cancelled(), so failure() and always() callers upload and a cancelled job does not`,
+    );
+    assert.doesNotMatch(first.if || '', /always\(\)/, `first-${ver} must not upload in a cancelled job`);
     assert.equal(first.with.overwrite, '${{ inputs.overwrite }}');
 
     assert.equal(retry.uses, uses);
-    assert.notEqual(retry['continue-on-error'], 'true', `retry-${ver} must fail the job when it fails`);
+    assert.equal(retry['continue-on-error'], 'true', `retry-${ver} hands its failure to the report step`);
     assert.match(retry.if || '', new RegExp(`!cancelled\\(\\).*steps\\.first-${ver}\\.outcome == 'failure'`));
     assert.equal(retry.with.overwrite, 'true', `retry-${ver} must set overwrite: true`);
 
@@ -328,6 +338,30 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
         assert.equal(step.with.archive, undefined, `${step.id} must not pass v7-only archive input to v4`);
       }
     }
+  }
+});
+
+test('the report step warns on a recovered upload and fails the step after two failed tries', () => {
+  const steps = parseActionSteps(readFileSync(ACTION_PATH, 'utf8'));
+  const report = steps.find(s => /Report a retried upload/.test(s.name || ''));
+  assert.ok(report, 'action.yml must report the second try');
+  assert.equal(steps[steps.length - 1], report, 'the report step must come last');
+  assert.equal(report.shell, 'bash');
+  assert.match(report.if || '', /!cancelled\(\)/);
+  assert.match(report.if || '', /steps\.first-v7\.outcome == 'failure'/);
+  assert.match(report.if || '', /steps\.first-v4\.outcome == 'failure'/);
+  assert.equal(report['continue-on-error'], undefined, 'the report step must fail the upload step');
+  assert.equal(report.env?.ARTIFACT_NAME, '${{ inputs.name }}');
+  assert.equal(
+    report.env?.RECOVERED,
+    "${{ steps.retry-v7.outcome == 'success' || steps.retry-v4.outcome == 'success' }}",
+  );
+  assert.match(report.run || '', /::warning title=Artifact upload retried::.*\$ARTIFACT_NAME/);
+  assert.match(report.run || '', /::error title=Artifact upload failed::Both tries .*\$ARTIFACT_NAME[^\n]*\n\s*exit 1/);
+  const waits = steps.filter(s => /sleep \d+/.test(s.run || ''));
+  assert.equal(waits.length, 1, 'one pause between the tries');
+  for (const step of steps) {
+    assert.doesNotMatch(step.if || '', /always\(\)/, `step "${step.name}" must not run in a cancelled job`);
   }
 });
 
