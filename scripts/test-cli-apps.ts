@@ -22516,7 +22516,7 @@ await section("Runner: a file that compiles within --timeout and then loops ends
       // the start, the run takes the limit; counted from the first statement, as it was before, the limit and the
       // compile. Half the run's own compile lies between, on any machine, so the check holds no fixed time, and a
       // compile faster or slower than the runs before it moves the bound with it. A run stopped before LOOPING was
-      // still compiling at the limit, its compile slowed to twice the median of the runs before it: the attempt
+      // still compiling at the limit, its compile slowed to 2 ** n times the median of the runs before it: the attempt
       // names that apart from a late stop, and the next one gives it twice the room. The bound is the run's own, so a
       // longer limit lets no more pass.
       const limitMs = Math.max(200, Math.ceil(wholeMs * 2 ** n));
