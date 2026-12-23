@@ -5064,7 +5064,7 @@ console.log("Assertion failure text...");
       stderr: "pipe",
     });
     const consoleMatcherOut = consoleMatcher.stdout.toString();
-    if (consoleMatcher.exitCode !== 0 || !consoleMatcherOut.includes("{ n: {} }") || !consoleMatcherOut.includes("[ {} ]"))
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]"))
       throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".

@@ -141,7 +141,7 @@ expect(value).not.toBe(wrong);
 expect(value).not.toContain(item);
 ```
 
-When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does not mutate or depend on the regex object's current `lastIndex`. A failure message prints an asymmetric matcher as it does on its own, inside a value too: `expect({ id: "a" }).toEqual({ id: expect.any(Number) })` reads `Expected { id: 'a' } to equal { id: Any<Number> }`.
+When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does not mutate or depend on the regex object's current `lastIndex`.
 
 #### Deep equality
 
@@ -208,7 +208,7 @@ The braces hold the own enumerable properties, never `stack`, then an own non-en
 
 Printing an error never turns a failed assertion into a raised error. A property of the error whose getter throws, or whose value cannot be printed (a revoked proxy, an object with a throwing getter of its own), is left out; a `name` that cannot be read reads `Error` and such a `message` is taken as empty. The test then fails with the assertion's message, where a Vitest run fails it with an error raised while the value was read or printed. That holds for an error's own parts only: a plain object is still printed by reading its properties, so a getter that throws there fails the test with what it threw.
 
-A report that names a thrown value prints an error the same way: `.toThrow()`'s `but it threw: …` and its expected instance, `.toBeInstanceOf()`'s subject, a hook's `Callback threw an exception: …`, the rejection and uncaught-exception lines, and the `%s`, `%o`, `%O` and `$name` placeholders of a `test.each` title, under which an external snapshot is stored ([Snapshot Testing](testing.md#snapshot-testing)). So `expect(fn).toThrow(failed(2))` against a thrown `failed(1)` reads `Expected the function to throw Error: boom { code: 2 } but it threw: Error: boom { code: 1 }`. A thrown object that is not an error reads as `Name: message` when it carries both as strings, and as the object itself when reading them throws. Only a test that throws an error itself reports more: it fails with that error's `stack`.
+A report that names a thrown value prints an error the same way: `.toThrow()`'s `but it threw: …` and its expected instance, `.toBeInstanceOf()`'s subject, a hook's `Callback threw an exception: …`, the rejection and uncaught-exception lines, and the `%s`, `%o`, `%O` and `$name` placeholders of a `test.each` title, under which an external snapshot is stored ([Snapshot Testing](testing.md#snapshot-testing)). So `expect(fn).toThrow(failed(2))` against a thrown `failed(1)` reads `Expected the function to throw Error: boom { code: 2 } but it threw: Error: boom { code: 1 }`. A thrown object that is not an error reads as `Name: message` when it carries both as strings, and as the object itself when reading them throws. Only a test that throws an error itself reports more: it fails with that error's `stack`. An asymmetric matcher prints in each of these, and in every failure message, as it does on its own, inside a value too: `expect({ id: "a" }).toEqual({ id: expect.any(Number) })` reads `Expected { id: 'a' } to equal { id: Any<Number> }`, and a title or snapshot key names it the same way. That is its own text, so `expect.stringContaining("x")` prints as `StringContaining`, without its sample.
 
 ### Mock Functions
 

@@ -146,7 +146,11 @@ describe("each matcher prints as it does on its own", () => {
   ])("%s", (name, make, received, text) => {
     const alone = messageOf(() => expect(received).toEqual(make()));
     expect(alone.slice(alone.indexOf(" to equal ") + 10)).toBe(text);
-    expect(messageOf(() => expect([received]).toEqual([make()]))).toContain(` to equal [ ${text} ]`);
+    // the received side as the display prints it inside an array, from a message with no matcher in it
+    const inArray = messageOf(() => expect([received]).toEqual(0));
+    expect(messageOf(() => expect([received]).toEqual([make()]))).toBe(
+      inArray.slice(0, inArray.length - " to equal 0".length) + ` to equal [ ${text} ]`,
+    );
   });
 });
 
@@ -186,6 +190,13 @@ describe("a matcher's sample", () => {
     b.next = ma;
     expect(ma.toAsymmetricMatcher()).toBe(
       'toBeDivisibleBy<Object {\n  "next": toBeDivisibleBy<Object {\n  "next": [Circular],\n}>,\n}>',
+    );
+  });
+
+  test("an expect.extend matcher printed twice in one value prints in full both times", () => {
+    const m = expect.toBeDivisibleBy(2);
+    expect(messageOf(() => expect({ a: 1, b: 1 }).toEqual({ a: m, b: m }))).toBe(
+      "Expected { a: 1, b: 1 } to equal { a: toBeDivisibleBy<2>, b: toBeDivisibleBy<2> }",
     );
   });
 

@@ -2492,7 +2492,9 @@
     // Vitest reads only pass from what it returns, so a result without one, or a matcher's Promise, does not match.
     // It prints as name<sample> in a message and toAsymmetricMatcher, its toString as name (not.name for expect.not).
     // A sample that holds the matcher prints it there as [Circular], as pretty-format prints a value it is inside of
-    // (stringify starts afresh for each sample, so its own check for that cannot see the matcher)
+    // (stringify starts afresh for each sample, so its own check for that cannot see the matcher). The guard belongs to
+    // the matcher, not to one printing: a message that a getter in the sample prints while the matcher is printed shows
+    // the matcher there as [Circular] too
     function customMatcher(name, fn, family, sample, inverse) {
       let printing = false;
       return matcher('custom', [name, 'not.' + name], sample, inverse, function match(v) {
