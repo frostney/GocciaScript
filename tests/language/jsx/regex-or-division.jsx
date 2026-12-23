@@ -53,6 +53,11 @@ describe("a / in a JSX source", () => {
     expect(el.children).toEqual([4]);
   });
 
+  test("divides after a private name spelled like a keyword", () => {
+    class C { #in = 8; render() { return <p>{this.#in / 2}</p>; } }
+    expect(new C().render().children).toEqual([4]);
+  });
+
   test("divides after a non-ASCII name in a child container", () => {
     const π = 4;
     const el = <p>{π / 2}</p>;
