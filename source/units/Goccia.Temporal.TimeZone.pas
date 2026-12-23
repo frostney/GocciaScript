@@ -16,6 +16,14 @@ type
     values }
   ETemporalDisambiguationError = class(Exception);
 
+const
+  { What the names of the IANA Time Zone Database are made of. A name is part of
+    a file path, so nothing else may reach the file system: no Windows path
+    separator, drive or alternate data stream, and no letter outside ASCII, as
+    macOS finds Europe/Brussels with U+00DF in place of its ss }
+  TIME_ZONE_NAME_CHARS: TSysCharSet = ['A'..'Z', 'a'..'z', '0'..'9', '/', '_',
+    '-', '+', '.'];
+
 function GetSystemTimeZoneId: string;
 {$IFNDEF LAKON}
 { Maps the target of the /etc/localtime symlink to the zone identifier it
@@ -824,9 +832,9 @@ begin
   if Length(AName) = 0 then Exit;
   // Reject absolute paths
   if AName[1] = '/' then Exit;
-  // Reject Windows path separators, drive paths, and alternate data streams.
-  if Pos('\', AName) > 0 then Exit;
-  if Pos(':', AName) > 0 then Exit;
+  for I := 1 to Length(AName) do
+    if not CharInSet(AName[I], TIME_ZONE_NAME_CHARS) then
+      Exit;
   // Check each path segment for . and ..
   SegStart := 1;
   for I := 1 to Length(AName) + 1 do
