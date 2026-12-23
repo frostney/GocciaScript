@@ -309,6 +309,30 @@ const
   JSX_UNICODE_ESCAPE_PREFIX = '\u';
   JSX_UNICODE_ESCAPE_DIGITS = 4;
 
+// Whether AChar ends a line (ES2026 12.3). A raw U+2028 or U+2029 does, but
+// FLine and FOutputLine count neither.
+function EndsLine(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := (AChar = #10) or (AChar = #13) or (AChar = Char($2028)) or
+    (AChar = Char($2029));
+end;
+
+// Whether AChar is white space or ends a line, outside ASCII too: a no-break
+// space separates words as a space does.
+function IsWhiteSpace(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := CharInSet(AChar, [' ', #9..#13]) or
+    ((AChar >= #128) and IsECMAScriptWhitespaceCodePoint(Ord(AChar)));
+end;
+
+// Whether AChar is outside ASCII and part of a name (`π`, `größe`): the engine
+// reads every such character that is no white space as one.
+function IsNonASCIINamePart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := (AChar >= #128) and
+    not IsECMAScriptWhitespaceCodePoint(Ord(AChar));
+end;
+
 procedure WarnIfJSXExtensionMismatch(const AFilePath: string);
 begin
   if not IsJSXNativeExtension(ExtractFileExt(AFilePath)) then
@@ -577,7 +601,7 @@ begin
   C := FSource[FPos];
   FOriginRuns.NoteCopy(FOutput.Length, FPos - 1, 1);
   FOutput.AppendChar(C);
-  if C > ' ' then
+  if (C > ' ') and not IsWhiteSpace(C) then
     FLastSignificant := FPos;
   if C = #10 then
   begin
@@ -764,7 +788,7 @@ begin
           Break;
         end;
       end;
-      #10, #13:
+      #10, #13, Char($2028), Char($2029):
         // Unterminated regex — bail to avoid scanning into the next line.
         Break;
     else
@@ -782,7 +806,7 @@ var
   LastSignificant: Integer;
 begin
   LastSignificant := FLastSignificant;
-  while not IsAtEnd and (CurrentChar <> #10) do
+  while not IsAtEnd and not EndsLine(CurrentChar) do
     CopyChar;
   FLastSignificant := LastSignificant;
 end;
@@ -820,7 +844,7 @@ begin
   if FollowsOperand then
     OperandEnd := FLastSignificant;
   while not IsAtEnd and (IsIdentifierPart(CurrentChar) or
-        (CurrentChar >= #128)) do
+        IsNonASCIINamePart(CurrentChar)) do
     CopyChar;
   Result := Copy(FSource, Start, FPos - Start);
   FLastTokenKind := TokenKindAfterWord(Result, Start, Before);
@@ -901,7 +925,8 @@ procedure TGocciaJSXTransformer.NoteCalleeOperator(const ABefore: Integer);
 var
   GoesOn: Boolean;
 begin
-  // Whitespace such as a form feed is copied as an operator too.
+  // A control character, which the lexer refuses, is copied as an operator
+  // too.
   if not FNewTakesTypeArguments or (FLastSignificant = ABefore) then
     Exit;
   GoesOn := (FCalleeEnd > 0) and (ABefore = FCalleeEnd);
@@ -940,7 +965,7 @@ var
   Index: Integer;
 begin
   for Index := AStart to AEnd - 1 do
-    if CharInSet(FSource[Index], [#10, #13]) then
+    if EndsLine(FSource[Index]) then
       Exit(True);
   Result := False;
 end;
@@ -964,7 +989,7 @@ begin
   Result := (Start >= 1) and
     (Copy(FSource, Start, Length(AKeyword)) = AKeyword) and
     ((Start = 1) or not (IsIdentifierPart(FSource[Start - 1]) or
-     (FSource[Start - 1] >= #128) or
+     IsNonASCIINamePart(FSource[Start - 1]) or
      CharInSet(FSource[Start - 1], ['.', '#'])));
 end;
 
@@ -1042,7 +1067,7 @@ begin
   while Index >= 1 do
   begin
     CountStep(Steps);
-    if CharInSet(FSource[Index], [' ', #9, #10, #13]) then
+    if IsWhiteSpace(FSource[Index]) then
       Dec(Index)
     else if (Index >= 2) and (FSource[Index] = '/') and
             (FSource[Index - 1] = '*') then
@@ -1335,11 +1360,11 @@ begin
   Tail := FSource[Index];
   if CharInSet(Tail, ['/', '>']) then
     Exit(True);
-  if not CharInSet(Tail, [' ', #9, #10, #13]) then
+  if not IsWhiteSpace(Tail) then
     Exit(False);
 
   Steps := COMPILE_LIMIT_STEPS;
-  while (Index <= Length(FSource)) and CharInSet(FSource[Index], [' ', #9, #10, #13]) do
+  while (Index <= Length(FSource)) and IsWhiteSpace(FSource[Index]) do
   begin
     CountStep(Steps);
     Inc(Index);
@@ -1508,7 +1533,7 @@ end;
 
 procedure TGocciaJSXTransformer.SkipWhitespace;
 begin
-  while not IsAtEnd and CharInSet(CurrentChar, [' ', #9, #13, #10]) do
+  while not IsAtEnd and IsWhiteSpace(CurrentChar) do
     AdvanceInput;
 end;
 
@@ -1533,7 +1558,7 @@ begin
     CommentStart := FPos;
     if PeekAt(1) = '/' then
     begin
-      while not IsAtEnd and (CurrentChar <> #10) do
+      while not IsAtEnd and not EndsLine(CurrentChar) do
         AdvanceInput;
       NoteComment(gckLine, CommentStart, FPos);
     end
@@ -1599,12 +1624,12 @@ begin
   while Result <= Length(FSource) do
   begin
     CountStep(Steps);
-    if CharInSet(FSource[Result], [' ', #9, #10, #13]) then
+    if IsWhiteSpace(FSource[Result]) then
       Inc(Result)
     else if (FSource[Result] = '/') and (Result < Length(FSource)) and
             (FSource[Result + 1] = '/') then
     begin
-      while (Result <= Length(FSource)) and (FSource[Result] <> #10) do
+      while (Result <= Length(FSource)) and not EndsLine(FSource[Result]) do
       begin
         CountStep(Steps);
         Inc(Result);
@@ -1927,7 +1952,7 @@ begin
           WordEnd := Next;
           while (WordEnd <= Length(FSource)) and
                 (IsIdentifierPart(FSource[WordEnd]) or
-                 (FSource[WordEnd] >= #128)) do
+                 IsNonASCIINamePart(FSource[WordEnd])) do
           begin
             CountStep(Steps);
             Inc(WordEnd);
@@ -2875,12 +2900,12 @@ begin
   begin
     CountStep(Steps);
     CommentStart := Scan;
-    if FSource[Scan] <= ' ' then
+    if IsWhiteSpace(FSource[Scan]) then
       Inc(Scan)
     else if (FSource[Scan] = '/') and (Scan < Length(FSource)) and
             (FSource[Scan + 1] = '/') then
     begin
-      while (Scan <= Length(FSource)) and (FSource[Scan] <> #10) do
+      while (Scan <= Length(FSource)) and not EndsLine(FSource[Scan]) do
       begin
         CountStep(Steps);
         Inc(Scan);
@@ -3066,7 +3091,7 @@ begin
 
   while not IsAtEnd do
   begin
-    if CharInSet(CurrentChar, [' ', #9, #13, #10]) then
+    if IsWhiteSpace(CurrentChar) then
     begin
       AdvanceInput;
       Continue;
@@ -3075,7 +3100,7 @@ begin
     if (CurrentChar = '/') and (PeekAt(1) = '/') then
     begin
       CommentStart := FPos;
-      while not IsAtEnd and (CurrentChar <> #10) do
+      while not IsAtEnd and not EndsLine(CurrentChar) do
         AdvanceInput;
       CommentText := Copy(FSource, CommentStart, FPos - CommentStart);
       CheckPragma(CommentText);
@@ -3184,24 +3209,10 @@ begin
       // except at the top level of a for header, where none can start and the
       // token before still decides what `of` is. After an expression's end it
       // is ltkLineBreak, since the expression may also go on.
-      if C = #10 then
+      if EndsLine(C) then
       begin
         CopyChar;
-        AddIdentityMapping;
-        if not InForHeader then
-        begin
-          if FLastTokenKind in [ltkExpressionEnd, ltkLineBreak] then
-            FLastTokenKind := ltkLineBreak
-          else
-            FLastTokenKind := ltkOperator;
-        end;
-        Continue;
-      end;
-
-      if C = #13 then
-      begin
-        CopyChar;
-        if not IsAtEnd and (CurrentChar = #10) then
+        if (C = #13) and not IsAtEnd and (CurrentChar = #10) then
           CopyChar;
         AddIdentityMapping;
         if not InForHeader then
@@ -3214,7 +3225,7 @@ begin
         Continue;
       end;
 
-      if CharInSet(C, [' ', #9]) then
+      if IsWhiteSpace(C) then
       begin
         CopyChar;
         Continue;
@@ -3246,7 +3257,7 @@ begin
         Continue;
       end;
 
-      if IsIdentifierStart(C) or (C >= #128) then
+      if IsIdentifierStart(C) or IsNonASCIINamePart(C) then
       begin
         CopyIdentifierOrKeyword;
         Continue;
