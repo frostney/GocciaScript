@@ -258,6 +258,27 @@ const r = await fetch('${BASE}/text')
 console.log(r.headers.get('content-type'))
 " "text/plain"
 
+# --- Compressed responses (ADR 0311) ---
+check "a compressed body is read decoded, its headers unchanged" 0 "
+const read = async (coding) => {
+  const r = await fetch('${BASE}/coded/' + coding)
+  return r.headers.get('content-encoding') + ' ' + await r.text()
+}
+console.log(await read('gzip'), await read('deflate'))
+" "gzip decoded text deflate decoded text"
+
+check "a compressed body cut short rejects with TypeError" 0 "
+try { await fetch('${BASE}/coded/gzip/bad') } catch (e) { console.log(e.name, e.message) }
+" "TypeError HTTP response body could not be decoded: the data ends too early"
+
+check "the client's Accept-Encoding, a script's own, and identity for a Range" 0 "
+const sent = async (headers) => {
+  const seen = (await (await fetch('${BASE}/echo-headers', { headers })).json()).headers
+  return Object.entries(seen).filter(([name]) => name.toLowerCase() === 'accept-encoding').map(([, value]) => value).join('|')
+}
+console.log(await sent({}), await sent({ 'Accept-Encoding': 'br' }), await sent({ Range: 'bytes=0-1' }), 'end')
+" "gzip, deflate br identity end"
+
 # --- arrayBuffer ---
 check "arrayBuffer() has correct byteLength" 0 "
 const r = await fetch('${BASE}/text')

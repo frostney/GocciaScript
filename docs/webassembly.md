@@ -144,6 +144,10 @@ A network error is `{"ok":false,"error":"<the TypeError's message>"}`, with `"de
 host refused the destination, which rejects the fetch with `PermissionDenied` for that scope. Fields the transport does
 not know are skipped (`Goccia.FetchDevice.Protocol`).
 
+The body is what the script reads: a host that asks for a compressed response undoes the response's content codings, as
+the server's client does ([Compressed responses](built-ins-fetch.md#compressed-responses)) and a browser does by
+itself.
+
 Everything `fetch` decides before network work stays in the engine: the device never sees a host `--allow-net`
 refuses. A host that follows redirects and resolves names itself checks each hop and each resolved address against
 `net` before it requests or connects to it, and answers a refusal with its `deniedScope`; the Node test host does. The

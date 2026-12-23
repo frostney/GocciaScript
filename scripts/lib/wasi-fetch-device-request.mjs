@@ -9,14 +9,16 @@
 // connecting only to an allowed one (fetch-device-net.mjs); a refusal answers
 // with the refused destination as its denied scope. It applies the redirect
 // mode, the timeout and the response ceiling with the client's messages, sends
-// the client's own Host and, when the script names none, its User-Agent, and
-// drops Authorization, Cookie and Proxy-Authorization once a redirect leaves
-// the request's origin.
+// the client's own Host and, when the script names none, its User-Agent and
+// Accept-Encoding, undoes the response's content codings, and drops
+// Authorization, Cookie and Proxy-Authorization once a redirect leaves the
+// request's origin.
 
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
 import {
   CLIENT_MESSAGES,
   destinationScope,
@@ -41,6 +43,50 @@ function clientHeaders(headers) {
   const sent = headers.filter(([name]) => !FRAMING_HEADERS.has(name.toLowerCase()));
   if (!sent.some(([name]) => name.toLowerCase() === 'user-agent')) sent.push(['user-agent', CLIENT_USER_AGENT]);
   return sent;
+}
+
+/** The built-in client's Accept-Encoding for a hop whose request names none (HTTPClient.pas, AcceptedContentCodings). */
+function withAcceptEncoding(headers, scheme) {
+  const names = new Set(headers.map(([name]) => name.toLowerCase()));
+  if (names.has('accept-encoding')) return headers;
+  const accepted = scheme === 'https:' ? 'gzip, deflate, br' : 'gzip, deflate';
+  return [...headers, ['accept-encoding', names.has('range') ? 'identity' : accepted]];
+}
+
+const MAX_CONTENT_CODINGS = 5;
+
+/** "deflate" names a zlib stream, or the bare DEFLATE data some servers send. */
+function decodeDeflate(body, options) {
+  const isZlib = body.length >= 2 && (body[0] & 0x0f) === 8 && body[0] >> 4 <= 7 && ((body[0] << 8) | body[1]) % 31 === 0;
+  return isZlib ? zlib.inflateSync(body, options) : zlib.inflateRawSync(body, options);
+}
+
+const CONTENT_DECODERS = new Map([
+  ['gzip', zlib.gunzipSync],
+  ['x-gzip', zlib.gunzipSync],
+  ['deflate', decodeDeflate],
+  ['br', zlib.brotliDecompressSync],
+  ['identity', (body) => body],
+]);
+
+/** The body with its content codings undone, as the built-in client does it (ContentCoding.pas). */
+function decodeContentCodings(contentEncoding, body, limit) {
+  const codings = contentEncoding
+    .split(',')
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name !== '');
+  if (body.length === 0 || codings.some((name) => !CONTENT_DECODERS.has(name))) return body;
+  if (codings.length > MAX_CONTENT_CODINGS) {
+    throw new DeviceError(CLIENT_MESSAGES.undecodableBody(`it has more than ${MAX_CONTENT_CODINGS} content codings`));
+  }
+  try {
+    let decoded = body;
+    for (const name of codings.reverse()) decoded = CONTENT_DECODERS.get(name)(decoded, { maxOutputLength: limit });
+    return new Uint8Array(decoded);
+  } catch (error) {
+    if (error.code === 'ERR_BUFFER_TOO_LARGE') throw new DeviceError(CLIENT_MESSAGES.bodyLimit(limit));
+    throw new DeviceError(CLIENT_MESSAGES.undecodableBody(error.message));
+  }
 }
 
 class DeviceError extends Error {
@@ -161,7 +207,9 @@ export async function perform(request, deps = {}) {
     let failure = '';
     for (const address of addresses) {
       try {
-        response = await sendRequest(url, address, method, headers, body, signal);
+        response = await sendRequest(
+          url, address, method, withAcceptEncoding(headers, url.protocol), body, signal,
+        );
         break;
       } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
@@ -197,7 +245,12 @@ export async function perform(request, deps = {}) {
         response.resume();
         responseBody = new Uint8Array(0);
       } else {
-        responseBody = await readBody(response, request.maxResponseBytes);
+        const received = await readBody(response, request.maxResponseBytes);
+        responseBody = decodeContentCodings(
+          response.headers['content-encoding'] ?? '',
+          received,
+          request.maxResponseBytes,
+        );
       }
     } catch (error) {
       if (error instanceof DeviceError) throw error;

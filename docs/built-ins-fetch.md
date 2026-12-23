@@ -46,6 +46,14 @@ A redirect to the same origin is sent over the connection that carried the redir
 
 Under `"manual"` and `"error"`, and on the request that reaches the redirect limit, the request asks the server to close the connection. Every other request leaves it open for a redirect, so a server that answers with neither `Content-Length` nor `chunked` and keeps the connection open holds the fetch until its timeout.
 
+### Compressed responses
+
+A request asks for a compressed response with `Accept-Encoding: gzip, deflate, br`, or `gzip, deflate` over plain http, and the script reads the body decoded ([WHATWG Fetch, HTTP-network fetch](https://fetch.spec.whatwg.org/#http-network-fetch); [ADR 0311](adr/0311-fetch-decodes-compressed-responses.md)). A script's own `Accept-Encoding` replaces the client's, and a request with a `Range` header asks for `identity`.
+
+The response's `Content-Encoding` decides what is undone, whatever the request asked for: `gzip` (or `x-gzip`), `deflate` and `br`, several in one list from the last to the first. A list that names another coding, such as `zstd`, leaves the body as it came. The response's headers do not change, so `content-length` is the length of the compressed body.
+
+A body that does not decode (malformed, cut short, a wrong checksum, or more than five codings) rejects with `TypeError: HTTP response body could not be decoded: <reason>`. The response-body ceiling (`--max-fetch-bytes`) holds for the bytes received and for the decoded body. A `data:` URL's body and an embedder transport's answer are never decoded.
+
 ### Transport security
 
 HTTPS uses SecureTransport on macOS, SChannel on Windows, and OpenSSL on Linux. On Linux the first HTTPS request loads OpenSSL once for the whole process, so concurrent first requests share that load. If OpenSSL is missing, every HTTPS request rejects with a `TypeError` saying that HTTPS requires OpenSSL.

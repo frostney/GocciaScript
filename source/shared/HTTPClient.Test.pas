@@ -55,6 +55,7 @@ type
     procedure TestResetReusedTLSConnectionIsReplaced;
     procedure TestSendOnResetTLSConnectionIsRetried;
     procedure TestChangedTrustStoreIsUsed;
+    procedure TestBrotliIsAcceptedOverTLS;
     {$IFEND}
     procedure TestRejectsAmbiguousAuthority;
     procedure TestAcceptsValidIPv6Literals;
@@ -80,6 +81,10 @@ type
     procedure TestOnlyRedirectStatusesAreFollowed;
     procedure TestRedirectStatusesAreFollowed;
     procedure TestSeeOtherKeepsHead;
+    procedure TestResponseBodyIsDecoded;
+    procedure TestUndecodableBodyIsAnError;
+    procedure TestDecodedBodyKeepsTheResponseLimit;
+    procedure TestAcceptEncoding;
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
     procedure TestPostRedirectPreservesBodyOn307_308;
@@ -1130,6 +1135,7 @@ begin
     TestSendOnResetTLSConnectionIsRetried);
   Test('A changed SSL_CERT_FILE is the trust store of the next connection',
     TestChangedTrustStoreIsUsed);
+  Test('A request over TLS accepts br too', TestBrotliIsAcceptedOverTLS);
   {$IFEND}
   Test('Rejects ambiguous authority', TestRejectsAmbiguousAuthority);
   Test('Accepts valid IPv6 literals', TestAcceptsValidIPv6Literals);
@@ -1171,6 +1177,14 @@ begin
   Test('301, 302, 303, 307 and 308 are followed',
     TestRedirectStatusesAreFollowed);
   Test('A 303 keeps a HEAD request HEAD', TestSeeOtherKeepsHead);
+  Test('A gzip, deflate or br body is decoded, its headers unchanged',
+    TestResponseBodyIsDecoded);
+  Test('A body that does not decode is an error',
+    TestUndecodableBodyIsAnError);
+  Test('A decoded body keeps the response limit',
+    TestDecodedBodyKeepsTheResponseLimit);
+  Test('Accept-Encoding is the client''s, the caller''s, or identity for a Range',
+    TestAcceptEncoding);
   Test('HTTPPost sends body bytes and owns Content-Length',
     TestPostSendsBodyAndContentLength);
   Test('POST redirects 301, 302 and 303 become GET without body or content headers',
@@ -2007,6 +2021,7 @@ type
     Port: Word;
     FailedHandshakes: Integer;
     Failure: string;
+    LastRequest: RawByteString;
     constructor Create(const ACertificateFile, AKeyFile: string;
       const AConnections: Integer);
     destructor Destroy; override;
@@ -2035,7 +2050,7 @@ var
   Context: PSSL_CTX;
   Request: array[0..4095] of Byte;
   Session: PSSL;
-  I: Integer;
+  Count, I: Integer;
 begin
   Context := nil;
   try
@@ -2057,8 +2072,15 @@ begin
         SslSetFd(Session, Connection);
         if SslAccept(Session) <> 1 then
           Inc(FailedHandshakes)
-        else if SslRead(Session, @Request[0], SizeOf(Request)) > 0 then
-          SslWrite(Session, @KEEP_ALIVE_DONE[1], Length(KEEP_ALIVE_DONE));
+        else
+        begin
+          Count := SslRead(Session, @Request[0], SizeOf(Request));
+          if Count > 0 then
+          begin
+            SetString(LastRequest, PAnsiChar(@Request[0]), Count);
+            SslWrite(Session, @KEEP_ALIVE_DONE[1], Length(KEEP_ALIVE_DONE));
+          end;
+        end;
       finally
         if Assigned(Session) then
           SslFree(Session);
@@ -2123,6 +2145,28 @@ begin
     DeleteFile(CertificateFile);
     DeleteFile(KeyFile);
     DeleteFile(EmptyFile);
+  end;
+end;
+
+procedure THTTPClientTests.TestBrotliIsAcceptedOverTLS;
+var
+  CertificateFile, KeyFile: string;
+  Server: TAnsweringTLSServer;
+begin
+  TrustTestCertificate(CertificateFile, KeyFile);
+  try
+    Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1);
+    try
+      HTTPGet(Format('https://localhost:%d/', [Server.Port]), nil, nil, 10000);
+      Server.WaitFor;
+      Expect<Boolean>(Pos('Accept-Encoding: gzip, deflate, br'#13#10,
+        Server.LastRequest) > 0).ToBe(True);
+    finally
+      Server.Free;
+    end;
+  finally
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
   end;
 end;
 
@@ -2872,6 +2916,129 @@ begin
     Server.WaitFor;
     Expect<Integer>(Response.StatusCode).ToBe(200);
     Expect<Boolean>(Pos('HEAD /next ', Server.RequestHead(2)) = 1).ToBe(True);
+  finally
+    Server.Free;
+  end;
+end;
+
+const
+  CODED_TEXT = 'decoded';
+  CODED_TEXT_GZIP = '1f8b08000000000000034b494dce4f494d0100f69af01a07000000';
+  CODED_TEXT_ZLIB = '789c4b494dce4f494d01000b2602c9';
+  CODED_TEXT_BROTLI = '0b03806465636f64656403';
+
+{ A 200 with ACoding's Content-Encoding and the bytes ABodyHex writes. }
+function CodedResponse(const ACoding, ABodyHex: string): RawByteString;
+var
+  Body: RawByteString;
+  I: Integer;
+begin
+  SetLength(Body, Length(ABodyHex) div 2);
+  for I := 1 to Length(Body) do
+    Body[I] := AnsiChar(StrToInt('$' + Copy(ABodyHex, I * 2 - 1, 2)));
+  Result := RawByteString(Format('HTTP/1.1 200 OK'#13#10 +
+    'Content-Encoding: %s'#13#10'Content-Length: %d'#13#10 +
+    'Connection: close'#13#10#13#10, [ACoding, Length(Body)])) + Body;
+end;
+
+procedure THTTPClientTests.TestResponseBodyIsDecoded;
+var
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Expect<string>(FetchCanned(CodedResponse('gzip', CODED_TEXT_GZIP)))
+    .ToBe(CODED_TEXT);
+  Expect<string>(FetchCanned(CodedResponse('deflate', CODED_TEXT_ZLIB)))
+    .ToBe(CODED_TEXT);
+  Expect<string>(FetchCanned(CodedResponse('br', CODED_TEXT_BROTLI)))
+    .ToBe(CODED_TEXT);
+  Expect<string>(FetchCanned(CodedResponse('zstd', '6b657074')))
+    .ToBe('kept');
+
+  Server := TCannedResponseServer.Create([
+    CodedResponse('gzip', CODED_TEXT_GZIP), CodedResponse('gzip', '')]);
+  try
+    Response := HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil,
+      nil, 5000);
+    Expect<string>(FindHeader(Response.Headers, 'content-encoding'))
+      .ToBe('gzip');
+    Expect<string>(FindHeader(Response.Headers, 'content-length'))
+      .ToBe(IntToStr(Length(CODED_TEXT_GZIP) div 2));
+    // a HEAD's answer names the coding of a body it does not carry
+    Response := HTTPHead(Format('http://127.0.0.1:%d/', [Server.Port]), nil,
+      nil, 5000);
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    Expect<Integer>(Length(Response.Body)).ToBe(0);
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestUndecodableBodyIsAnError;
+begin
+  Expect<string>(FetchCanned(CodedResponse('gzip', '706c61696e20746578742c206e6f7420677a6970')))
+    .ToBe('error: HTTP response body could not be decoded: ' +
+      'the gzip header is malformed');
+  Expect<string>(FetchCanned(CodedResponse('br',
+    Copy(CODED_TEXT_BROTLI, 1, Length(CODED_TEXT_BROTLI) - 2))))
+    .ToBe('error: HTTP response body could not be decoded: ' +
+      'the data ends too early');
+end;
+
+procedure THTTPClientTests.TestDecodedBodyKeepsTheResponseLimit;
+const
+  LIMIT = 1000;
+  { 100,000 zero bytes }
+  ZEROS_BROTLI = '5b9f86817f02201e0b04b2fc0200';
+var
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Policy := DefaultHTTPPolicy;
+  Policy.MaxResponseBytes := LIMIT;
+  Server := TCannedResponseServer.Create([CodedResponse('br', ZEROS_BROTLI)]);
+  try
+    Expect<string>(FetchStart(Server, Policy, Response)).ToBe(
+      Format('error: HTTP response body exceeds %d byte limit', [LIMIT]));
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestAcceptEncoding;
+var
+  Server: TCannedResponseServer;
+  URL: string;
+
+  procedure Fetch(const AName, AValue: string);
+  var
+    Headers: THTTPHeaders;
+  begin
+    SetLength(Headers, 1);
+    Headers[0].Name := AName;
+    Headers[0].Value := AValue;
+    HTTPGet(URL, Headers, nil, 5000);
+  end;
+
+begin
+  Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK, FINAL_OK]);
+  try
+    URL := Format('http://127.0.0.1:%d/', [Server.Port]);
+    Fetch('Accept', '*/*');
+    Fetch('accept-encoding', 'br');
+    Fetch('Range', 'bytes=0-3');
+    Server.WaitFor;
+    Expect<Boolean>(Pos('Accept-Encoding: gzip, deflate'#13#10,
+      Server.RequestHead(1)) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Accept-Encoding:', Server.RequestHead(2)) = 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('accept-encoding: br'#13#10, Server.RequestHead(2)) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('Accept-Encoding: identity'#13#10,
+      Server.RequestHead(3)) > 0).ToBe(True);
   finally
     Server.Free;
   end;

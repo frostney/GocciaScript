@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  brotliCompressSync,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+} from "node:zlib";
 import { KILL_GRACE_MS } from "@/lib/engine-args";
 import {
   createFetchDeviceExchange,
@@ -327,6 +333,102 @@ describe("the XMLHttpRequest device", () => {
       },
     ],
     body: encoder.encode("hi"),
+  });
+
+  /** A server that answers every request with one coded body, and the Accept-Encoding it saw. */
+  const codedServer = (coding: string, payload: Uint8Array) => {
+    const accepted: (string | undefined)[] = [];
+    const request = (opts: { headers: Record<string, string> }) => {
+      accepted.push(opts.headers["accept-encoding"]);
+      const req = new EventEmitter() as EventEmitter & { end: () => void };
+      req.end = () => {
+        queueMicrotask(() =>
+          req.emit("response", {
+            statusCode: 200,
+            statusMessage: "OK",
+            headers: { "content-encoding": coding },
+            rawHeaders: ["Content-Encoding", coding],
+            destroy: () => {},
+            resume: () => {},
+            [Symbol.asyncIterator]: async function* () {
+              yield Buffer.from(payload);
+            },
+          }),
+        );
+      };
+      return req;
+    };
+    return { accepted, transports: { http: { request }, https: { request } } };
+  };
+  const codedRequest = (url: string, headers: [string, string][] = []) => ({
+    ...nodeRedirectBaseRequest(),
+    method: "GET",
+    url,
+    headers,
+    net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+    body: new Uint8Array(0),
+  });
+  const HTTP_URL = "http://93.184.216.34/";
+
+  test("Node WASI host undoes the content codings the built-in client does", async () => {
+    const text = encoder.encode("decoded");
+    for (const [coding, payload] of [
+      ["gzip", gzipSync(text)],
+      ["X-GZIP", gzipSync(text)],
+      ["deflate", deflateSync(text)],
+      ["deflate", deflateRawSync(text)],
+      ["br", brotliCompressSync(text)],
+      ["gzip, br", brotliCompressSync(gzipSync(text))],
+      ["zstd", text],
+    ] as const) {
+      const { transports } = codedServer(coding, payload);
+      const answer = await performNodeFetch(codedRequest(HTTP_URL), {
+        transports,
+      });
+      expect(decoder.decode(answer.body)).toBe("decoded");
+      expect(answer.headers).toEqual([["content-encoding", coding]]);
+    }
+  });
+
+  test("Node WASI host refuses a body that does not decode, or decodes past the ceiling", async () => {
+    const fetchCoded = (coding: string, payload: Uint8Array) =>
+      performNodeFetch(codedRequest(HTTP_URL), {
+        transports: codedServer(coding, payload).transports,
+      });
+    await expect(fetchCoded("gzip", encoder.encode("plain"))).rejects.toThrow(
+      "HTTP response body could not be decoded",
+    );
+    await expect(
+      fetchCoded(
+        "gzip,identity,identity,identity,identity,identity",
+        gzipSync("a"),
+      ),
+    ).rejects.toThrow("it has more than 5 content codings");
+    await expect(
+      fetchCoded("gzip", gzipSync(new Uint8Array(2000))),
+    ).rejects.toThrow("HTTP response body exceeds 1024 byte limit");
+  });
+
+  test("Node WASI host asks for the codings the built-in client asks for", async () => {
+    const accepted: (string | undefined)[] = [];
+    for (const [url, headers] of [
+      [HTTP_URL, []],
+      ["https://93.184.216.34/", []],
+      [HTTP_URL, [["accept-encoding", "br"]]],
+      [HTTP_URL, [["range", "bytes=0-1"]]],
+    ] as [string, [string, string][]][]) {
+      const server = codedServer("identity", encoder.encode("ab"));
+      await performNodeFetch(codedRequest(url, headers), {
+        transports: server.transports,
+      });
+      accepted.push(...server.accepted);
+    }
+    expect(accepted).toEqual([
+      "gzip, deflate",
+      "gzip, deflate, br",
+      "br",
+      "identity",
+    ]);
   });
 
   test("Node WASI host refuses a 307 redirect when target disallows POST", async () => {
