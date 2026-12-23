@@ -97,8 +97,7 @@ jobs:
         run: |
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
-          mkdir -p .github/actions/upload-artifact
-          git show "$GITHUB_SHA:.github/actions/upload-artifact/action.yml" > .github/actions/upload-artifact/action.yml
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -151,8 +150,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/layout"
           git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
           chmod +x "$RUNNER_TEMP/layout/ld.bfd"
-          mkdir -p .github/actions/upload-artifact
-          git show "$GITHUB_SHA:.github/actions/upload-artifact/action.yml" > .github/actions/upload-artifact/action.yml
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1

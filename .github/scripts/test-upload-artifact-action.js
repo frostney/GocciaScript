@@ -235,6 +235,16 @@ test('every workflow artifact upload uses the shared composite action with requi
   assert.ok(sharedCount >= 47, `expected at least 47 shared upload steps, found ${sharedCount}`);
 });
 
+test('no workflow names actions/upload-artifact, whatever its YAML style', () => {
+  for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/i.test(name))) {
+    assert.doesNotMatch(
+      readFileSync(join(WORKFLOWS_DIR, file), 'utf8'),
+      /actions\/upload-artifact@/i,
+      `${file} names actions/upload-artifact; upload through ${SHARED_USES}`,
+    );
+  }
+});
+
 test('fuzz.yml pins action-version v4 and all other workflows default to v7', () => {
   const workflows = loadWorkflows();
   for (const [file, jobs] of workflows) {
@@ -283,13 +293,17 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
 
   for (const out of ['artifact-id', 'artifact-url', 'artifact-digest']) {
     assert.ok(outputs.has(out), `action.yml must declare output ${out}`);
-    assert.match(outputs.get(out).value, /retry-v7.*retry-v4.*first-v7.*first-v4/);
+    assert.equal(
+      outputs.get(out).value,
+      `\${{ ${['retry-v7', 'retry-v4', 'first-v7', 'first-v4'].map(id => `steps.${id}.outputs.${out}`).join(' || ')} }}`,
+      `output ${out} must read ${out} from the try that uploaded`,
+    );
   }
 
   const byId = new Map(steps.filter(s => s.id).map(s => [s.id, s]));
   const validateStep = steps.find(s => /Validate action version/.test(s.name || ''));
   assert.ok(validateStep, 'action.yml must validate unsupported action-version values');
-  assert.match(validateStep.if || '', /!cancelled\(\)/);
+  assert.equal(validateStep.if, "${{ !cancelled() && inputs.action-version != 'v7' && inputs.action-version != 'v4' }}");
   assert.match(validateStep.run || '', /exit 1/);
 
   const waitStep = steps.find(s => /sleep 10/.test(s.run || ''));
@@ -315,17 +329,16 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
 
     assert.equal(first.uses, uses);
     assert.equal(first['continue-on-error'], 'true', `first-${ver} must set continue-on-error: true`);
-    assert.match(
-      first.if || '',
-      /^\$\{\{ !cancelled\(\) && /,
-      `first-${ver} must run under !cancelled(), so failure() and always() callers upload and a cancelled job does not`,
+    assert.equal(
+      first.if,
+      `\${{ always() && inputs.action-version == '${ver}' }}`,
+      `first-${ver} must run under always() for its own version, so the calling step's if: decides as it did for a direct upload`,
     );
-    assert.doesNotMatch(first.if || '', /always\(\)/, `first-${ver} must not upload in a cancelled job`);
     assert.equal(first.with.overwrite, '${{ inputs.overwrite }}');
 
     assert.equal(retry.uses, uses);
     assert.equal(retry['continue-on-error'], 'true', `retry-${ver} hands its failure to the report step`);
-    assert.match(retry.if || '', new RegExp(`!cancelled\\(\\).*steps\\.first-${ver}\\.outcome == 'failure'`));
+    assert.equal(retry.if, `\${{ !cancelled() && steps.first-${ver}.outcome == 'failure' }}`);
     assert.equal(retry.with.overwrite, 'true', `retry-${ver} must set overwrite: true`);
 
     for (const step of [first, retry]) {
@@ -356,12 +369,19 @@ test('the report step warns on a recovered upload and fails the step after two f
     report.env?.RECOVERED,
     "${{ steps.retry-v7.outcome == 'success' || steps.retry-v4.outcome == 'success' }}",
   );
-  assert.match(report.run || '', /::warning title=Artifact upload retried::.*\$ARTIFACT_NAME/);
-  assert.match(report.run || '', /::error title=Artifact upload failed::Both tries .*\$ARTIFACT_NAME[^\n]*\n\s*exit 1/);
+  const lines = (report.run || '').split('\n').map(line => line.trim()).filter(Boolean);
+  assert.equal(lines[0], 'if [ "$RECOVERED" = true ]; then', 'the warning branch must be the recovered one');
+  assert.match(lines[1], /^echo "::warning title=Artifact upload retried::.*\$ARTIFACT_NAME/);
+  assert.equal(lines[2], 'else');
+  assert.match(lines[3], /^echo "::error title=Artifact upload failed::.*\$ARTIFACT_NAME.*both tries failed/);
+  assert.equal(lines[4], 'exit 1', 'two failed tries must fail the step');
+  assert.equal(lines[5], 'fi');
   const waits = steps.filter(s => /sleep \d+/.test(s.run || ''));
   assert.equal(waits.length, 1, 'one pause between the tries');
   for (const step of steps) {
+    if (/^first-v[47]$/.test(step.id || '')) continue;
     assert.doesNotMatch(step.if || '', /always\(\)/, `step "${step.name}" must not run in a cancelled job`);
+    assert.match(step.if || '', /^\$\{\{ !cancelled\(\) && /, `step "${step.name}" must skip in a cancelled job`);
   }
 });
 
@@ -379,10 +399,8 @@ test('jobs checking out base.sha restore the PR upload action before uploading',
       const restoreIdx = steps.findIndex(
         s =>
           s.run &&
-          /^\s*mkdir -p \.github\/actions\/upload-artifact\s*$/m.test(s.run) &&
-          s.run.includes(
-            'git show "$GITHUB_SHA:.github/actions/upload-artifact/action.yml" > .github/actions/upload-artifact/action.yml',
-          ),
+          /^\s*git fetch --no-tags origin "\$GITHUB_SHA"\s*$/m.test(s.run) &&
+          /^\s*git checkout "\$GITHUB_SHA" -- \.github\/actions\/upload-artifact\s*$/m.test(s.run),
       );
       assert.ok(
         restoreIdx !== -1 && restoreIdx < uploadIdx,
