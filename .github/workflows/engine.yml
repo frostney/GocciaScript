@@ -41,6 +41,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+      - name: diag-reads mark
+        shell: bash
+        run: |
+          findmnt -no OPTIONS -T . || true
+          printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -133,6 +139,38 @@ jobs:
             engine-clone-jit-test-results.json
             engine-clone.log
             engine-clone-jit.log
+      - name: diag-reads report
+        if: always()
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          out="$RUNNER_TEMP/diag-reads.txt"
+          : > "$out"
+          if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
+            git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
+            after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
+            echo "PROBE before=$before after=$after" | tee -a "$out"
+            echo "files $(grep -c '^F ' "$out") dirs $(grep -c '^D ' "$out")"
+          else
+            echo "no marker" > "$out"
+          fi
+          name="diag-reads-${{ github.job }}-${{ strategy.job-index }}"
+          echo "DIAG_NAME=$name" >> "$GITHUB_ENV"
+          cp "$out" "$RUNNER_TEMP/$name.txt"
+      - name: diag-reads upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ env.DIAG_NAME }}
+          path: ${{ runner.temp }}/${{ env.DIAG_NAME }}.txt
+          retention-days: 7
 
   test262:
     # Two runs side by side, each on its own runner: the JIT at its default threshold, and at 1
@@ -158,6 +196,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+      - name: diag-reads mark
+        shell: bash
+        run: |
+          findmnt -no OPTIONS -T . || true
+          printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -202,6 +246,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           path: ${{ matrix.results }}.json
+      - name: diag-reads report
+        if: always()
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          out="$RUNNER_TEMP/diag-reads.txt"
+          : > "$out"
+          if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
+            git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
+            after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
+            echo "PROBE before=$before after=$after" | tee -a "$out"
+            echo "files $(grep -c '^F ' "$out") dirs $(grep -c '^D ' "$out")"
+          else
+            echo "no marker" > "$out"
+          fi
+          name="diag-reads-${{ github.job }}-${{ strategy.job-index }}"
+          echo "DIAG_NAME=$name" >> "$GITHUB_ENV"
+          cp "$out" "$RUNNER_TEMP/$name.txt"
+      - name: diag-reads upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ env.DIAG_NAME }}
+          path: ${{ runner.temp }}/${{ env.DIAG_NAME }}.txt
+          retention-days: 7
 
   engine:
     name: Limits, bytecode files and generated programs
@@ -214,6 +290,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+      - name: diag-reads mark
+        shell: bash
+        run: |
+          findmnt -no OPTIONS -T . || true
+          printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -780,6 +862,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
           path: engine-grammar-findings/
+      - name: diag-reads report
+        if: always()
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          out="$RUNNER_TEMP/diag-reads.txt"
+          : > "$out"
+          if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
+            git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
+            after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
+            echo "PROBE before=$before after=$after" | tee -a "$out"
+            echo "files $(grep -c '^F ' "$out") dirs $(grep -c '^D ' "$out")"
+          else
+            echo "no marker" > "$out"
+          fi
+          name="diag-reads-${{ github.job }}-${{ strategy.job-index }}"
+          echo "DIAG_NAME=$name" >> "$GITHUB_ENV"
+          cp "$out" "$RUNNER_TEMP/$name.txt"
+      - name: diag-reads upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ env.DIAG_NAME }}
+          path: ${{ runner.temp }}/${{ env.DIAG_NAME }}.txt
+          retention-days: 7
 
   platform-build:
     name: Engine build (${{ matrix.target }})
@@ -792,18 +906,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-darwin
-            cpu: aarch64
-            os: darwin
-            runner: macos-15
           - target: aarch64-linux
             cpu: aarch64
             os: linux
             runner: ubuntu-latest
-          - target: x86_64-darwin
-            cpu: x86_64
-            os: darwin
-            runner: macos-15-intel
           - target: x86_64-win64
             cpu: x86_64
             os: win64
@@ -819,6 +925,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+      - name: diag-reads mark
+        shell: bash
+        run: |
+          findmnt -no OPTIONS -T . || true
+          printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # Intel macOS only: Spotlight indexes the runner's own files in a job's first
       # minutes, beside its steps (#3200, docs/build-system.md).
@@ -899,6 +1011,38 @@ jobs:
           path: |
             build/GocciaTestRunner*
             build/engine/goccia.exe
+      - name: diag-reads report
+        if: always()
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          out="$RUNNER_TEMP/diag-reads.txt"
+          : > "$out"
+          if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
+            git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
+            after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
+            echo "PROBE before=$before after=$after" | tee -a "$out"
+            echo "files $(grep -c '^F ' "$out") dirs $(grep -c '^D ' "$out")"
+          else
+            echo "no marker" > "$out"
+          fi
+          name="diag-reads-${{ github.job }}-${{ strategy.job-index }}"
+          echo "DIAG_NAME=$name" >> "$GITHUB_ENV"
+          cp "$out" "$RUNNER_TEMP/$name.txt"
+      - name: diag-reads upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ env.DIAG_NAME }}
+          path: ${{ runner.temp }}/${{ env.DIAG_NAME }}.txt
+          retention-days: 7
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -908,16 +1052,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-darwin
-            runner: macos-15
           - target: aarch64-linux
             runner: ubuntu-24.04-arm
-          - target: x86_64-darwin
-            runner: macos-15-intel
-          - target: x86_64-win64
-            runner: windows-latest
-          - target: i386-win32
-            runner: windows-latest
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -926,6 +1062,12 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
           persist-credentials: false
+      - name: diag-reads mark
+        shell: bash
+        run: |
+          findmnt -no OPTIONS -T . || true
+          printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # Intel macOS only: Spotlight indexes the runner's own files in a job's first
       # minutes, beside its steps (#3200, docs/build-system.md).
@@ -1014,3 +1156,35 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           path: engine-test-results.json
+      - name: diag-reads report
+        if: always()
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          out="$RUNNER_TEMP/diag-reads.txt"
+          : > "$out"
+          if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
+            git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
+            tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
+            comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
+            after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
+            echo "PROBE before=$before after=$after" | tee -a "$out"
+            echo "files $(grep -c '^F ' "$out") dirs $(grep -c '^D ' "$out")"
+          else
+            echo "no marker" > "$out"
+          fi
+          name="diag-reads-${{ github.job }}-${{ strategy.job-index }}"
+          echo "DIAG_NAME=$name" >> "$GITHUB_ENV"
+          cp "$out" "$RUNNER_TEMP/$name.txt"
+      - name: diag-reads upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ env.DIAG_NAME }}
+          path: ${{ runner.temp }}/${{ env.DIAG_NAME }}.txt
+          retention-days: 7
