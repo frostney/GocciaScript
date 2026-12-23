@@ -1,0 +1,97 @@
+name: Homebrew formula
+
+# Opens, or updates, the pull request in frostney/homebrew-tap that moves the
+# formula to a release. ci.yml calls it once a tag's release is published; a
+# manual run does the same for the latest release, or the one it names, when
+# that job failed.
+#
+# It publishes as the repository App (SKILLS_APP_ID, SKILLS_APP_PRIVATE_KEY)
+# that update-project-skills.yml uses, with a token limited to the tap, because
+# the workflow's own token cannot write to another repository. The App's pull
+# request starts the tap's own checks, which install and test the formula on
+# macOS and Linux. Nothing here merges it.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      SKILLS_APP_PRIVATE_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to move the formula to (default is the latest)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-formula
+
+jobs:
+  formula:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Check out the tap
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: frostney/homebrew-tap
+          path: tap
+          persist-credentials: false
+
+      - name: Update the formula from the release's archives
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="${TAG:-$(gh release view --json tagName --jq .tagName)}"
+          gh release download "$version" --dir archives \
+            --pattern "gocciascript-${version}-macos-*.zip" \
+            --pattern "gocciascript-${version}-linux-*.tar.gz"
+          python3 .github/scripts/update-homebrew-formula.py \
+            tap/Formula/gocciascript.rb "$version" archives
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create a token for the tap
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SKILLS_APP_ID }}
+          private-key: ${{ secrets.SKILLS_APP_PRIVATE_KEY }}
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the pull request
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: tap
+          branch: automation/gocciascript
+          add-paths: Formula/gocciascript.rb
+          commit-message: "chore(gocciascript): bump the formula to ${{ steps.update.outputs.version }}"
+          title: "chore(gocciascript): bump the formula to ${{ steps.update.outputs.version }}"
+          body: |
+            ## What changed
+
+            Moves the formula to GocciaScript [${{ steps.update.outputs.version }}](https://github.com/frostney/GocciaScript/releases/tag/${{ steps.update.outputs.version }}). The archive URLs, their SHA-256 checksums and the list of installed programs come from the release's four macOS and Linux archives.
+
+            ## How to test
+
+            The checks on this pull request install and test the formula on macOS and Linux. Merge it once they pass.
+
+            Opened by GocciaScript's `.github/workflows/homebrew.yml`.

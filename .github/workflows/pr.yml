@@ -358,6 +358,9 @@ jobs:
       - name: Check the Spotlight switch
         run: python3 .github/scripts/test-disable-spotlight.py
 
+      - name: Check the Homebrew formula update
+        run: python3 .github/scripts/test-update-homebrew-formula.py
+
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 

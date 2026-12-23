@@ -1958,3 +1958,13 @@ jobs:
               exit 1
               ;;
           esac
+
+  # Proposes the release to frostney/homebrew-tap. A failure shows on the tag's
+  # CI run; homebrew.yml can then be run by hand.
+  homebrew:
+    needs: [release]
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      SKILLS_APP_PRIVATE_KEY: ${{ secrets.SKILLS_APP_PRIVATE_KEY }}
