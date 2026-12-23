@@ -21,7 +21,13 @@ import {
   parseFetchDeviceRequest,
 } from "@/lib/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
-import { perform as performNodeFetch } from "../../../scripts/lib/wasi-fetch-device-request.mjs";
+import {
+  ACCEPTED_CONTENT_CODINGS_HTTP,
+  ACCEPTED_CONTENT_CODINGS_HTTPS,
+  CONTENT_CODINGS,
+  MAXIMUM_CONTENT_CODINGS,
+  perform as performNodeFetch,
+} from "../../../scripts/lib/wasi-fetch-device-request.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();
@@ -336,7 +342,7 @@ describe("the XMLHttpRequest device", () => {
   });
 
   /** A server that answers every request with one coded body, and the Accept-Encoding it saw. */
-  const codedServer = (coding: string, payload: Uint8Array) => {
+  const codedServer = (coding: string, payload: Uint8Array, status = 200) => {
     const accepted: (string | undefined)[] = [];
     const request = (opts: { headers: Record<string, string> }) => {
       accepted.push(opts.headers["accept-encoding"]);
@@ -344,7 +350,7 @@ describe("the XMLHttpRequest device", () => {
       req.end = () => {
         queueMicrotask(() =>
           req.emit("response", {
-            statusCode: 200,
+            statusCode: status,
             statusMessage: "OK",
             headers: { "content-encoding": coding },
             rawHeaders: ["Content-Encoding", coding],
@@ -407,6 +413,37 @@ describe("the XMLHttpRequest device", () => {
       expect(decoder.decode(answer.body)).toBe("decoded");
       expect(answer.headers).toEqual([["content-encoding", coding]]);
     }
+  });
+
+  test("Node WASI host leaves the body of a 205 as it came, as the built-in client does", async () => {
+    const payload = gzipSync("text");
+    const answer = await performNodeFetch(codedRequest(HTTP_URL), {
+      transports: codedServer("gzip", payload, 205).transports,
+    });
+    expect(Buffer.from(answer.body)).toEqual(payload);
+  });
+
+  test("Node WASI host's members share the ceiling, before the last one is found", async () => {
+    // 1,024 bytes in all: at the ceiling, and past it by one byte
+    const members = Array<Uint8Array>(16).fill(gzipSync(new Uint8Array(64)));
+    const fetchMembers = (payload: Uint8Array) =>
+      performNodeFetch(codedRequest(HTTP_URL), {
+        transports: codedServer("gzip", payload).transports,
+      });
+    const answer = await fetchMembers(
+      Buffer.concat([...members, gzipSync("")]),
+    );
+    expect(answer.body.length).toBe(1024);
+    await expect(
+      // the last member would fail to decode, were it read
+      fetchMembers(
+        Buffer.concat([
+          ...members,
+          gzipSync("a"),
+          Uint8Array.of(0x1f, 0x8b, 8, 0),
+        ]),
+      ),
+    ).rejects.toThrow("HTTP response body exceeds 1024 byte limit");
   });
 
   test("Node WASI host refuses a body that does not decode, or decodes past the ceiling", async () => {
@@ -763,6 +800,30 @@ describe("the constants the hosts share with the engine", () => {
     expect(
       KILL_GRACE_MS - FETCH_DEVICE_DEADLINE_SLACK_MS,
     ).toBeGreaterThanOrEqual(500);
+  });
+  test("the Node host asks for and undoes the content codings the built-in client does", () => {
+    const source = readFileSync(
+      path.join(import.meta.dir, "../../../source/shared/ContentCoding.pas"),
+      "utf8",
+    );
+    const text = (name: string) =>
+      source.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)';`))?.[1];
+    expect(text("ACCEPTED_CONTENT_CODINGS_HTTPS")).toBe(
+      ACCEPTED_CONTENT_CODINGS_HTTPS,
+    );
+    expect(text("ACCEPTED_CONTENT_CODINGS_HTTP")).toBe(
+      ACCEPTED_CONTENT_CODINGS_HTTP,
+    );
+    expect(
+      pascalConstant(
+        "source/shared/ContentCoding.pas",
+        "MAXIMUM_CONTENT_CODINGS",
+      ),
+    ).toBe(MAXIMUM_CONTENT_CODINGS);
+    const names = [...source.matchAll(/AName = '([^']+)'/g)].map(
+      ([, name]) => name,
+    );
+    expect(names.toSorted()).toEqual(CONTENT_CODINGS.toSorted());
   });
   test("the Node host follows as many redirects as the built-in client", () => {
     expect(

@@ -84,6 +84,7 @@ type
     procedure TestResponseBodyIsDecoded;
     procedure TestUndecodableBodyIsAnError;
     procedure TestDecodedBodyKeepsTheResponseLimit;
+    procedure TestDeadlineEndsTheDecoding;
     procedure TestAcceptEncoding;
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
@@ -1183,6 +1184,7 @@ begin
     TestUndecodableBodyIsAnError);
   Test('A decoded body keeps the response limit',
     TestDecodedBodyKeepsTheResponseLimit);
+  Test('A deadline ends the decoding of a body', TestDeadlineEndsTheDecoding);
   Test('Accept-Encoding is the client''s, the caller''s, or identity for a Range',
     TestAcceptEncoding);
   Test('HTTPPost sends body bytes and owns Content-Length',
@@ -3037,6 +3039,33 @@ begin
     Expect<string>(FetchStart(Server, Policy, Response)).ToBe(
       Format('error: HTTP response body exceeds %d byte limit', [LIMIT]));
     Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+{ A body of a few bytes that takes far longer to decode than the request may
+  last, and decodes to nothing: 6,400,000 empty blocks. }
+procedure THTTPClientTests.TestDeadlineEndsTheDecoding;
+const
+  EMPTY_BLOCKS_DEFLATE_BROTLI =
+    '9f01127af88fd456332cedae0610400054032025c96b51c0da043d3b00';
+var
+  Outcome: string;
+  Server: TCannedResponseServer;
+begin
+  Server := TCannedResponseServer.Create(
+    [CodedResponse('deflate, br', EMPTY_BLOCKS_DEFLATE_BROTLI)]);
+  try
+    Outcome := 'decoded';
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 50);
+    except
+      on E: EHTTPError do
+        Outcome := E.Message;
+    end;
+    Server.WaitFor;
+    Expect<string>(Outcome).ToBe('HTTP request timed out');
   finally
     Server.Free;
   end;

@@ -44,6 +44,9 @@ const
     '55693fd5ab4594aaec8c0eff684a4eca25800429217da244ce6f946dfa7295b4' +
     '4e0868e8e82400b7a2a9add88ea55fceb52b37de0bded41becd696497232ec67' +
     'fd592d5c843ffc0dd9f8fba9b4a3d10f0b0f99801e1ef5a45f8f48f802';
+  { gzip data with extra data, a name, a comment and a header checksum }
+  GZIP_ALL_FIELDS = '1f8b081f000000000003020041426e616d65006e6f74650013be' +
+    'ab00008316dc8c01000000';
   ONE_GZIP = '1f8b0800000000000003cbcf4b5500004961ac2304000000';
   { 100,000 zero bytes }
   ZEROS_BROTLI = '5b9f86817f02201e0b04b2fc0200';
@@ -74,11 +77,13 @@ type
     procedure TestWrongDeflateData;
     procedure TestBrotli;
     procedure TestBrotliDictionary;
+    procedure TestBrotliBlocks;
     procedure TestWrongBrotliData;
     procedure TestTruncation;
     procedure TestDamage;
     procedure TestOutputLimit;
     procedure TestCheckStopsTheWork;
+    procedure TestEmptyBlocksAreWork;
   public
     procedure SetupTests; override;
   end;
@@ -159,12 +164,16 @@ begin
     TestWrongDeflateData);
   Test('Brotli decodes', TestBrotli);
   Test('Brotli decodes words of its dictionary', TestBrotliDictionary);
+  Test('Brotli decodes blocks of several kinds past its window',
+    TestBrotliBlocks);
   Test('Brotli data that breaks a rule is refused for it',
     TestWrongBrotliData);
   Test('data that ends early is refused, wherever it ends', TestTruncation);
   Test('data with any one bit changed decodes or is refused', TestDamage);
   Test('output past the limit is refused', TestOutputLimit);
   Test('the check stops a decoder at work', TestCheckStopsTheWork);
+  Test('the check stops a decoder that only reads empty blocks',
+    TestEmptyBlocksAreWork);
 end;
 
 procedure TDecoderTests.TestGzip;
@@ -175,13 +184,10 @@ end;
 
 procedure TDecoderTests.TestGzipHeaderFields;
 const
-  { extra data, a name, a comment and a header checksum }
-  ALL_FIELDS = '1f8b081f000000000003020041426e616d65006e6f74650013be' +
-    'ab00008316dc8c01000000';
   WRONG_HEADER_CHECKSUM = '1f8b081f000000000003020041426e616d65006e6f74650014be' +
     'ab00008316dc8c01000000';
 begin
-  Expect<string>(Outcome(DecodeGzip, FromHex(ALL_FIELDS))).ToBe('x');
+  Expect<string>(Outcome(DecodeGzip, FromHex(GZIP_ALL_FIELDS))).ToBe('x');
   Expect<string>(Outcome(DecodeGzip, FromHex(WRONG_HEADER_CHECKSUM)))
     .ToBe('refused');
 end;
@@ -369,6 +375,60 @@ begin
       'government');
 end;
 
+{ Text of five kinds in turns, coded with a window of 1,008 bytes: four codes
+  for its literals and two for its commands, chosen by block, contexts that
+  share codes, and dictionary words past the window. }
+procedure TDecoderTests.TestBrotliBlocks;
+const
+  BLOCKS =
+    'a110f6981914360e9032eb5194cc4111a03a17ec580953977ccc0bba4245017a' +
+    '38aef7a4b08d485358591d26064235d02c9a397b9b942f2d0ae96a641c467732' +
+    'cb170abf43e99be54fe057a5aeb2188bf2680bf0cf779fea1f4b17a162d1429c' +
+    '39f3bb6f1ed1dc7feecb4aad68b1142fcba66b281ddaf163b7422088bf7e5305' +
+    '89248a2aa55228815509cd6abdb059ad518e00a252aac1a6f3078dba93441c13' +
+    'ddf06103719a539af69254d2a8c8113602ec48e8238da0be9b7549969254d6c9' +
+    'a37c79eedc29b9fb68192198a0c310071ef14c65349e9b14ca18060e0daef010' +
+    '6a06430f24a841fcb9c82d8b3da9f3fbecea715835c65ba03edf87e072908aaa' +
+    '41403f804e376c84c8c72e739a0cf2c365e3c3df80e3b13200df2d6d2cefd1f0' +
+    'a1aefe00e787d3ce439d12ce0649490a85106e6bf013319a804713a29f2fb11f' +
+    'd0f4f9bba3bf8d7d365c506a1bfc0798fbc6393edbafdb758e776dd6751e6bad' +
+    '6f7efff1ee8d75cce19e73afefb9ded671fda36bdef37be7f9b87e5868b0811e' +
+    'e2c035ec212abe38260844c5011bf8fb57cf7e5cf7beadb5bd1b2ef420aac307' +
+    '047c808ba67217eba571d326ce35ecd59ca96b88d28bfd4162ce6890b80e6013' +
+    'f3496bd1cdbd92b972535890b9ae07f249e746d5533a1f794e55ad287fd0531c' +
+    '16b6ae622cc51fd7aafee69a6b358616cf6b5c37b089d7363a9aca979aef14cb' +
+    '5dab8e967273f3aa7cc7b122efe019dbc473a07c180ec44a6bc8f98bf318d7a5' +
+    'b2475fd85a82283ecc512ab88e6b1a71a3ab3ed738629ef11a337af40d3e717c' +
+    'aaa9dca9da9daba8bcc7b58e6b851b73fb9e8aa42e275b51870f43d47395f614' +
+    '49ddda5767ed752f4a309f1617edec4c1eb93dc4b25df7715769e8b3c18f0a0a' +
+    '84a93b35ce015c623613eb7e3dd2fab77169a5f7aa8d8c760de4ea5c6bde7ab4' +
+    '4bb44a2b3e20cb1bf2044a0da507435d6deb1c5a916c7ba6ddeeaf2cd73b3fae' +
+    'acbd37a0a0d85e2774d629de59f6af114670a029156140fb4bc1c04785756e1f' +
+    'e27f6687dc218ce0f3e66c2c2d503ba0ca1ef1df7e877d3c81594f09b6308276' +
+    '13ed750b22df3567cb0effd29880d59dc957aacc7307edaa102219b71dedb5ac' +
+    'e217dba574be4c526a7d8e092c17d9e780f6b39b0ad543dc9a48368e09d4b409' +
+    '23e0e46b524607fde3cbb1d53b676a19e990b87067d5eaaf35512a4fb06c1afd' +
+    'b875a1da2b825652a358fb56c967e6742ed297c4758f9170333d131d76528d56' +
+    '72cf22ab48549b0414976b4904479ce8490b633dd082b0f6ed2a698f2939b875' +
+    '2290c4b8780ce5baf589332ef16beb1eeae2ac61df79cd97a2e56d3fb02f146d' +
+    '24ba2f449fa4c4e9c3d67f4a826aae7c0b01c87592242ac0bd6e7d1a1de044c5' +
+    '6bbe7e175fac35d8d4a3b6f9a5fa514921aeb627485fb210b56b66c5b575afc2' +
+    '851c10b851f6378e049185ac360edf86aaccf1f2feb055777d4edb65a2cd745a' +
+    '21d533ea85e28f835494dc38cb7615e25a7c8721140f7c4ee101030a86c70276' +
+    '189a124da064d85ddb6f11368b88787483afd500f7e5e45e950696bb35b4609a' +
+    'a2041d30e0901ebc354d4ba2a9ea1232c695e83fa36cb23d277ea0a3992c247f' +
+    '27f672f63f8482ff16fa7727';
+  BLOCKS_LENGTH = 7875;
+  BLOCKS_SHA256 =
+    '7b3efa3713efedae6ae3cae09d868a17fab8a41812539a8f59aed4e372448825';
+var
+  Data: TBytes;
+begin
+  Data := DecodeBrotli(FromHex(BLOCKS), MAXIMUM);
+  Expect<Integer>(Length(Data)).ToBe(BLOCKS_LENGTH);
+  Expect<string>(SHA256Hex(Data)).ToBe(BLOCKS_SHA256);
+end;
+
 { Node.js's Brotli refuses each for the same reason. }
 procedure TDecoderTests.TestWrongBrotliData;
 begin
@@ -443,6 +503,7 @@ procedure TDecoderTests.TestTruncation;
 
 begin
   RefusedWhereverItEnds(DecodeGzip, TEXT_GZIP);
+  RefusedWhereverItEnds(DecodeGzip, GZIP_ALL_FIELDS);
   RefusedWhereverItEnds(DecodeDeflate, TEXT_ZLIB);
   RefusedWhereverItEnds(DecodeDeflate, TEXT_DEFLATE);
   RefusedWhereverItEnds(DecodeBrotli, TEXT_BROTLI);
@@ -523,6 +584,34 @@ begin
   finally
     Stopper.Free;
   end;
+end;
+
+procedure TDecoderTests.TestEmptyBlocksAreWork;
+const
+  EMPTY_STORED_BLOCK: array[0..4] of Byte = (0, 0, 0, $FF, $FF);
+var
+  Data: TBytes;
+  Index: Integer;
+  Stopped: Boolean;
+  Stopper: TStopper;
+begin
+  Data := nil;
+  SetLength(Data, COMPRESSED_DATA_WORK_SLICE * Length(EMPTY_STORED_BLOCK));
+  for Index := 0 to High(Data) do
+    Data[Index] := EMPTY_STORED_BLOCK[Index mod Length(EMPTY_STORED_BLOCK)];
+  Stopped := False;
+  Stopper := TStopper.Create;
+  try
+    try
+      DecodeDeflate(Data, MAXIMUM, Stopper.Stop);
+    except
+      on EStopped do
+        Stopped := True;
+    end;
+  finally
+    Stopper.Free;
+  end;
+  Expect<Boolean>(Stopped).ToBe(True);
 end;
 
 procedure TContentCodingTests.SetupTests;
