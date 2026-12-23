@@ -3249,6 +3249,8 @@ var
               // The flags are read as GNU sed reads them: blanks before a
               // flag are skipped, the number is one run of digits taken by
               // its value (02 is 2), and the number, g and p come once each.
+              // A carriage return ends them as it did before, alone too, where
+              // GNU sed takes one only before a line feed.
               while Cursor <= ScriptLen do
               begin
                 while (Cursor <= ScriptLen) and
