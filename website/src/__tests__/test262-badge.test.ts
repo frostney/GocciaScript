@@ -9,7 +9,7 @@ describe("test262 badge endpoint", () => {
       const fixtures = [
         {
           status: "ready",
-          latest: { summary: { passed: 2, totalRun: 3 } },
+          latest: { summary: { tests: { passed: 3999, total: 4000 }, passed: 3995, totalRun: 3997 } },
           timeline: [{ summary: { passed: 3, totalRun: 3 } }],
         },
         { status: "ready", latest: null },
@@ -45,7 +45,7 @@ describe("test262 badge endpoint", () => {
         body: {
           schemaVersion: 1,
           label: "test262",
-          message: "66.7% passing",
+          message: "3,999 of 4,000 tests passing",
           color: "blue",
         },
       },
