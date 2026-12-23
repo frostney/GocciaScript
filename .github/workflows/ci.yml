@@ -1962,8 +1962,9 @@ jobs:
               ;;
           esac
 
-  # Proposes the release to frostney/homebrew-tap. A failure shows on the tag's
-  # CI run; homebrew.yml can then be run by hand.
+  # Proposes the release to frostney/homebrew-tap. When this fails, or is skipped
+  # because `release` failed after publishing, the tag's CI run is red;
+  # homebrew.yml can then be run by hand.
   homebrew:
     needs: [release]
     uses: ./.github/workflows/homebrew.yml
