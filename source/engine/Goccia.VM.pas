@@ -426,6 +426,10 @@ var
     which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
     made. Set as LimitTimerMoveAwaitsFireMs is }
   LimitTimerFailsStart: LongInt = 0;
+  { tests only: every timer thread sleeps in the plain timed wait it uses where the system has no critical timer, as
+    on macOS when no kqueue can be made, so a test can show that the critical timer is what stops a run on time
+    there (scripts/engine/limit-timer-on-time-test.pas). Set as LimitTimerHoldBackMs is }
+  LimitTimerPlainWait: Boolean = False;
 type
   { the writes that raise the frame bound after a look at the interrupt: SetMaxFrames', the two of CallRebased
     (before the call and after it) and the one that delivers a memory refusal }
@@ -968,10 +972,12 @@ type
     PFrameLimit: PInteger;
   end;
   {$ELSE}
-  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit. A system may
-    delay this thread's timed wait (on hosted macOS CI runners it woke up to 150 ms past the deadline, and a plain
-    timed wait up to 160 ms: ADR 0281 has the measurements and the kernel's rule), so the engine thread fires a
-    passed deadline itself where it looks at the clock (FireLimitTimerIfDue) }
+  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit, and wakes the
+    wait it is in (RunWait). macOS delays a plain timed wait on purpose (on hosted macOS CI runners up to 160 ms past
+    its time, and more in a process at background priority: ADR 0281 has the kernel's rule), so there this thread
+    sleeps on a kqueue timer marked critical, which the system does not delay (KQ, ADR 0310). Where the system has
+    none, or no kqueue can be made, it sleeps on Wake. The engine thread also fires a passed deadline itself where
+    it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
     Deadline: QWord;
     { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
@@ -987,7 +993,20 @@ type
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
+    { the event the engine's thread waits on while it waits for something else (WaitForRunEvent), nil when it waits
+      for nothing: set with the lock held, and set by this thread's fire, so the wait ends at the fire and not at
+      the end of its slice, whose timed wait the system may delay as it delays this thread's }
+    RunWait: PRTLEvent;
+    {$IFDEF DARWIN}
+    { the kqueue this thread sleeps on, with its critical timer and the user event that wakes it; -1 when none could
+      be made, and then this thread sleeps on Wake }
+    KQ: LongInt;
+    {$ENDIF}
     procedure Execute; override;
+    { asleep until woken (WakeUp), or at most Ms milliseconds when Ms is above 0 }
+    procedure Nap(Ms: QWord);
+    { wakes this thread from its nap, or makes its next nap return at once }
+    procedure WakeUp;
   end;
   {$ENDIF}
 
@@ -1137,15 +1156,43 @@ begin
   end;
 end;
 
+{ the wait of the engine's thread for another thread's event, which the timer's fire ends (RunWait): a wait sliced to
+  the next look at the interrupt then ends at the fire, not at the end of its slice. Registered with the timer's
+  lock held, where the timer thread fires: a fire made before the registration has fired the deadline in force and
+  set the interrupt, so there is nothing to wait for, and one made after it sets the event }
+{$IFNDEF GOCCIA_NO_THREADS}
+function WaitWithTimer(T: TLimitTimer; AEvent: PRTLEvent): Boolean;
+begin
+  EnterCriticalSection(T.Lock);
+  Result := not ((T.Fired = T.Deadline) and (Interrupt <> 0));
+  if Result then T.RunWait := AEvent;
+  LeaveCriticalSection(T.Lock);
+end;
+{$ENDIF}
+
 procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
 begin
   {$IFDEF GOCCIA_NO_THREADS}
   { no other thread can set the event on a host without threads, and its events do not wait: the time passes asleep
     (the callers' slices end at the run's deadline) }
   Sleep(ATimeoutMs);
   {$ELSE}
-  if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
-  else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+  T := LimitTimer;
+  if (T <> nil) and not WaitWithTimer(T, AEvent) then Exit;
+  try
+    if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
+    else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+  finally
+    if T <> nil then
+    begin
+      EnterCriticalSection(T.Lock);
+      T.RunWait := nil;
+      LeaveCriticalSection(T.Lock);
+    end;
+  end;
   {$ENDIF}
 end;
 
@@ -1288,6 +1335,104 @@ begin
 end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
+{$IFDEF DARWIN}
+type
+  { struct kevent of <sys/event.h>, the same on 64-bit arm and x86 }
+  TKEvent = record
+    Ident: PtrUInt;
+    Filter: SmallInt;
+    Flags: Word;
+    FFlags: LongWord;
+    Data: PtrInt;
+    UData: Pointer;
+  end;
+  PKEvent = ^TKEvent;
+
+const
+  EVFILT_TIMER = -7;
+  EVFILT_USER = -10;
+  EV_ADD = $0001;
+  EV_ONESHOT = $0010;
+  EV_CLEAR = $0020;
+  NOTE_TRIGGER = $01000000;
+  { the timer's leeway is none: the kernel does not coalesce it with others, whatever the thread's latency tier,
+    the process's priority or the user idle level (ADR 0310) }
+  NOTE_CRITICAL = $00000020;
+  { the identifiers of the timer's two events in its kqueue }
+  KQ_WAKE = 1;
+  KQ_TIMER = 2;
+
+function kqueue: LongInt; cdecl; external 'c' name 'kqueue';
+function kevent(AKQ: LongInt; AChanges: PKEvent; ANChanges: LongInt; AEvents: PKEvent; ANEvents: LongInt;
+  ATimeout: Pointer): LongInt; cdecl; external 'c' name 'kevent';
+
+procedure SetKEvent(out E: TKEvent; AIdent: PtrUInt; AFilter: SmallInt; AFlags: Word; AFFlags: LongWord;
+  AData: PtrInt);
+begin
+  E.Ident := AIdent;
+  E.Filter := AFilter;
+  E.Flags := AFlags;
+  E.FFlags := AFFlags;
+  E.Data := AData;
+  E.UData := nil;
+end;
+
+{ the timer's kqueue, with the user event that wakes it registered, closed when the child of an exec starts; -1
+  when the system makes none (no file descriptor left), and the timer then naps on its event }
+function MakeTimerQueue: LongInt;
+var Change: TKEvent;
+begin
+  if LimitTimerPlainWait then Exit(-1);
+  Result := kqueue;
+  if Result < 0 then Exit(-1);
+  SetKEvent(Change, KQ_WAKE, EVFILT_USER, EV_ADD or EV_CLEAR, 0, 0);
+  if (FpFcntl(Result, F_SETFD, FD_CLOEXEC) < 0) or (kevent(Result, @Change, 1, nil, 0, nil) < 0) then
+  begin
+    FpClose(Result);
+    Result := -1;
+  end;
+end;
+{$ENDIF}
+
+procedure TLimitTimer.Nap(Ms: QWord);
+{$IFDEF DARWIN}
+var Change, Got: TKEvent;
+{$ENDIF}
+begin
+  {$IFDEF DARWIN}
+  if KQ >= 0 then
+  begin
+    { until the wake, or the critical timer: one shot, in milliseconds, set again by each nap that has one. A
+      timer left from a nap the wake ended can end a later nap early, which the caller's loop takes as a look
+      at the clock. An error (EINTR) ends the nap early too }
+    if Ms = 0 then kevent(KQ, nil, 0, @Got, 1, nil)
+    else
+    begin
+      SetKEvent(Change, KQ_TIMER, EVFILT_TIMER, EV_ADD or EV_ONESHOT, NOTE_CRITICAL, PtrInt(Ms));
+      kevent(KQ, @Change, 1, @Got, 1, nil);
+    end;
+    Exit;
+  end;
+  {$ENDIF}
+  if Ms = 0 then RTLEventWaitFor(Wake) else RTLEventWaitFor(Wake, Ms);
+end;
+
+procedure TLimitTimer.WakeUp;
+{$IFDEF DARWIN}
+var Change: TKEvent;
+{$ENDIF}
+begin
+  {$IFDEF DARWIN}
+  if KQ >= 0 then
+  begin
+    SetKEvent(Change, KQ_WAKE, EVFILT_USER, 0, NOTE_TRIGGER, 0);
+    kevent(KQ, @Change, 1, nil, 0, nil);
+    Exit;
+  end;
+  {$ENDIF}
+  RTLEventSetEvent(Wake);
+end;
+
 procedure TLimitTimer.Execute;
 var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
@@ -1298,7 +1443,7 @@ begin
     if D = Fired then
     begin
       { fired: asleep until a later deadline or the stop }
-      RTLEventWaitFor(Wake);
+      Nap(0);
       Continue;
     end;
     Due := D + Lag;
@@ -1308,7 +1453,7 @@ begin
       if LimitTimerHoldsFire then
       begin
         InterLockedExchange(LimitTimerHolding, 1);
-        while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
+        while not Terminated and (Deadline = D) do Nap(0);
       end;
       { one of the two threads at a time: the engine's holds the lock while it moves the deadline }
       Waits := LimitTimerMoveWaits;
@@ -1332,13 +1477,15 @@ begin
         System.WriteBarrier;
         PFrameLimit^ := 0;
         Fired := D;
+        { the engine's thread waits for something else: the wait ends now, and its caller sees the interrupt }
+        if RunWait <> nil then RTLEventSetEvent(RunWait);
       end;
       LeaveCriticalSection(Lock);
       { tests only: this thread is past its stores for that deadline, made or not }
       if LimitTimerHoldsFire or (LimitTimerKeepsLockMs <> 0) then InterLockedExchange(LimitTimerHolding, 0);
       Continue;
     end;
-    RTLEventWaitFor(Wake, Due - Now);
+    Nap(Due - Now);
   end;
 end;
 {$ENDIF}
@@ -1379,7 +1526,8 @@ procedure CountForDeadline; forward;
   (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
   can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
   An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
-  nil does not sleep }
+  nil does not sleep. On macOS the timer also gets its kqueue; one the system cannot make (no file descriptor left)
+  fails nothing: the timer then naps on its event, as late as the system wakes that }
 procedure StartLimitTimer(Ms: Int64);
 var
   T: TLimitTimer;
@@ -1396,6 +1544,9 @@ begin
   CountForDeadline;
   {$ELSE}
   T.Lag := LimitTimerHoldBackMs;
+  {$IFDEF DARWIN}
+  T.KQ := -1;
+  {$ENDIF}
   Made := False;
   try
     T.Wake := RTLEventCreate;
@@ -1408,6 +1559,10 @@ begin
     if (T.Wake = nil) or (LimitTimerFailsStart = 2) then
       raise EThread.Create('The deadline''s timer could not be started');
     InitCriticalSection(T.Lock);
+    {$IFDEF DARWIN}
+    { a timer with no kqueue still keeps its deadline, as late as the system's plain timed wait wakes }
+    T.KQ := MakeTimerQueue;
+    {$ENDIF}
     Made := True;
   finally
     if not Made then
@@ -1444,7 +1599,7 @@ begin
   if EndsAbort then ClearTimeoutAbort;
   {$IFNDEF GOCCIA_NO_THREADS}
   LeaveCriticalSection(LimitTimer.Lock);
-  RTLEventSetEvent(LimitTimer.Wake);
+  LimitTimer.WakeUp;
   { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
@@ -1990,11 +2145,14 @@ procedure StopLimitTimer;
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
   LimitTimer.Terminate;
-  RTLEventSetEvent(LimitTimer.Wake);
+  LimitTimer.WakeUp;
   while not LimitTimer.Finished do ThreadSwitch;
   LimitTimer.WaitFor;
   RTLEventDestroy(LimitTimer.Wake);
   DoneCriticalSection(LimitTimer.Lock);
+  {$IFDEF DARWIN}
+  if LimitTimer.KQ >= 0 then FpClose(LimitTimer.KQ);
+  {$ENDIF}
   {$ENDIF}
   LimitTimer.Free;
   LimitTimer := nil;
