@@ -83,11 +83,17 @@ describe("a / in a JSX source", () => {
     expect(el.children).toEqual([NaN, 0.25, [0.5, 0.5], 2.5]);
   });
 
-  test("divides after a type whose type arguments hold a number that ends in a dot", () => {
+  test("divides after a spread number that ends in a dot", () => {
+    // prettier-ignore
+    const el = <p>{{ ...1. / 2 }}{[...1. + "a"]}</p>;
+    expect(el.children).toEqual([{}, ["1", "a"]]);
+  });
+
+  test("divides after a type whose type arguments hold a number with a dot at an end", () => {
     const x = 1;
     // prettier-ignore
-    const el = <p>{x as Foo<1.> / 2}</p>;
-    expect(el.children).toEqual([0.5]);
+    const el = <p>{x as Foo<1.> / 2}{x as Foo<.5> / 2}{x as Foo<-.5, 1.5> / 2}</p>;
+    expect(el.children).toEqual([0.5, 0.5, 0.5]);
   });
 
   test("divides after a parenthesized operand", () => {
