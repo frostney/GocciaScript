@@ -118,6 +118,21 @@ frame bound dropped when it is set. `scripts/engine/frame-bound-stop-test.pas` p
 inside each of the four windows (`FrameBoundWindowHook` in `Goccia.VM`, a hook for tests that only a host's own code
 sets) and checks that the next call ends the run.
 
+The timer thread wakes on time on macOS. A plain timed wait there wakes late on purpose, up to 150 ms on a hosted CI
+runner and more at background priority, so the thread sleeps on a kqueue timer marked critical (`NOTE_CRITICAL`),
+which the system does not delay. Each timer has its own kqueue, made close-on-exec and closed when the timer stops.
+When no kqueue can be made, the timer uses the plain timed wait and the run goes on. Other platforms keep their
+timed wait: on Windows it wakes at the system's tick, up to about 27 ms late.
+
+The fire also ends a wait the engine's thread is in. While that thread waits for a fetch, an `Atomics.waitAsync`
+timeout, a host's work or an `Atomics.wait` (`WaitForRunEvent` in `Goccia.VM`), it gives its event to the timer
+(`RunWait`), and the timer thread sets it as it fires. Both happen under the timer's lock, so a fire is never missed.
+[ADR 0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements.
+`scripts/engine/limit-timer-on-time-test.pas` checks both: a native wait of a minute under a deadline of 200 ms must
+end within 2 s, and on macOS, at background priority, a loop, calls, native work and the waits must each end within
+260 ms. `LimitTimerPlainWait` (`Goccia.VM`, a setting for tests that only a host's own code sets) makes the timer use
+the plain timed wait, so the test can show what the critical timer changes.
+
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
 runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
@@ -129,10 +144,9 @@ on an idle machine with sources that each repeat one construct, a run ended with
 100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which
 `VMInit` installs and `VMDone` clears. Under a deadline each look reads the clock and fires a deadline that has
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
-thread, whose timed wait a system may delay: on macOS a wake-up 150 ms late was measured on a hosted CI runner,
-and [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) has the
-kernel's rule. Running code still stops when that thread wakes, except at a compile it starts (the `Function`
-constructor, a dynamic `import()`), which stops by the clock too.
+thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
+code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
+`import()`), which stops by the clock too.
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
