@@ -180,11 +180,20 @@ describe("a new expression with type arguments and no argument list", () => {
     // Not a list that holds the regular expression / 2 /
     expect(new Box < (high / 2 / 1) > (low)).toBe(true);
   });
+});
 
-  test("a regular expression after a call's comparison stays one", () => {
+describe("a comparison that looks like a call's type arguments", () => {
+  test("a regular expression after the > stays one", () => {
     const high = 10;
 
     expect(5 < high > /x/.test("y")).toBe(true);
     expect(high < high > /x/.test("y")).toBe(false);
+  });
+
+  test("two divisions in parentheses leave two comparisons", () => {
+    const high = 40;
+    const low = -1;
+
+    expect(high < (high / 2 / 1) > (low)).toBe(true);
   });
 });
