@@ -362,10 +362,15 @@
 
     // ---------------- display ----------------
     // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
-    // depth by its name and message and what else the equality compares of it (console.js, displayError)
+    // depth by its name and message and what else the equality compares of it (console.js, displayError), and an
+    // asymmetric matcher by the text show prints for it on its own, at any depth the display prints an object at
+    // (beyond that depth, as [Object]). matcherName is the namer show hands the display for that: a matcher's text,
+    // or undefined for any other object. console.js calls it for each object it meets, so it is a single call, which
+    // AsymmetricMatcher's static block makes
+    let matcherName;
     function show(v) {
       if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
-      if (shared && shared.display) return shared.display(v);
+      if (shared && shared.display) return shared.display(v, undefined, matcherName);
       try { return String(v); } catch { return typeof v; }
     }
     // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
@@ -375,12 +380,12 @@
     // read) the first texts stand
     function unequal(a, e, n, relation) {
       const seen = { hidden: 0 };
-      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen));
+      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen, matcherName));
       let x = side(a), y = side(e);
       if (n === '' && x === y && seen.hidden > 0) {
         try {
-          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a);
-          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e);
+          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a, matcherName);
+          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e, matcherName);
           x = fx; y = fy;
         } catch { /* the first texts stand */ }
       }
@@ -422,6 +427,9 @@
       constructor(spec) { this.#spec = spec; }
       static is(v) { return v !== null && typeof v === 'object' && #spec in v; }
       static spec(v) { return v.#spec; }
+      // matcherName, made here so it can read the field (and is no member of the class, which a script reaches
+      // through a matcher's constructor)
+      static { matcherName = (o) => (#spec in o ? o.#spec.display() : undefined); }
       asymmetricMatch(other) { return this.#spec.match(other, looseEquals); }
       toString() { return this.#spec.text(); }
       toAsymmetricMatcher() { return this.#spec.display(); }
@@ -2483,13 +2491,21 @@
     // this as in the assertion, with isNot set for expect.not.name, which matches a value the matcher fails for.
     // Vitest reads only pass from what it returns, so a result without one, or a matcher's Promise, does not match.
     // It prints as name<sample> in a message and toAsymmetricMatcher, its toString as name (not.name for expect.not).
+    // A sample that holds the matcher prints it there as [Circular], as pretty-format prints a value it is inside of
+    // (stringify starts afresh for each sample, so its own check for that cannot see the matcher)
     function customMatcher(name, fn, family, sample, inverse) {
+      let printing = false;
       return matcher('custom', [name, 'not.' + name], sample, inverse, function match(v) {
         const callArgs = [v];
         for (let i = 0; i < sample.length; i++) append(callArgs, sample[i]);
         return not(this, !!apply(fn, extendContext(this.inverse), callArgs).pass);
       }, (spec) => ({
-        display: () => spec.name + '<' + ArrayPrototypeJoin(mapList(sample, stringify), ', ') + '>',
+        display: () => {
+          if (printing) return '[Circular]';
+          printing = true;
+          try { return spec.name + '<' + ArrayPrototypeJoin(mapList(sample, stringify), ', ') + '>'; }
+          finally { printing = false; }
+        },
         text: () => spec.name,
         family,
         // Vitest compares two of them as objects: their polarity and sample, and under toStrictEqual their class

@@ -100,6 +100,7 @@ Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes 
 expect(value).toBe(expected);           // Strict equality (===)
 expect(value).toEqual(expected);        // Deep equality, ignoring undefined-valued keys and array sparseness
 expect(value).toStrictEqual(expected);  // Deep equality, type and undefined sensitive
+expect(value).toEqual({ id: expect.any(Number) });  // Asymmetric matcher; a failure prints { id: Any<Number> }
 
 // Type checks
 expect(value).toBeNull();
