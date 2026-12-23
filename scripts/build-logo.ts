@@ -11,6 +11,7 @@
  */
 
 import { $ } from "bun";
+import { join } from "node:path";
 
 if (!Bun.which("magick")) {
   console.error(
@@ -19,7 +20,7 @@ if (!Bun.which("magick")) {
   process.exit(1);
 }
 
-$.cwd(new URL("..", import.meta.url).pathname);
+$.cwd(join(import.meta.dir, ".."));
 
 // 1536 dpi draws the 64-unit box at 1024 px, so every size is scaled down.
 await $`magick -background none -density 1536 logo.svg -resize 256x256 -strip website/public/logo.png`;

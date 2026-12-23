@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ImageResponse } from "next/og";
-import { LogoMark } from "@/components/logo-mark";
+import { LOGO_LIGHT_COLORS, LogoMark } from "@/components/logo-mark";
 import { CANONICAL_SITE_URL, SITE_TITLE } from "@/lib/site-url";
 
 export const alt = SITE_TITLE;
@@ -47,7 +47,7 @@ export default async function OpenGraphImage() {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 22 }}>
-        <LogoMark size={80} cup="#2d4a2b" drop="#b8651b" />
+        <LogoMark size={80} {...LOGO_LIGHT_COLORS} />
         <div
           style={{
             display: "flex",

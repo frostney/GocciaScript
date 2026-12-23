@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { LogoMark } from "@/components/logo-mark";
+import { LOGO_LIGHT_COLORS, LogoMark } from "@/components/logo-mark";
 
 export const size = { width: 180, height: 180 };
 export const contentType = "image/png";
@@ -17,7 +17,7 @@ export default function AppleIcon() {
         background: "#f4ecd8",
       }}
     >
-      <LogoMark size={124} cup="#2d4a2b" drop="#b8651b" />
+      <LogoMark size={124} {...LOGO_LIGHT_COLORS} />
     </div>,
     size,
   );

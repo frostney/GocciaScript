@@ -4,10 +4,13 @@ export const LOGO_CUP =
 export const LOGO_DROP =
   "M27 1C24 10 14 15 14 22A13 11 0 0 0 40 22C40 15 30 10 27 1Z M18 22Q19 27 25 29C20 30 16 27 18 22Z";
 
+/** The light theme's colours, for an image that has no style sheet. */
+export const LOGO_LIGHT_COLORS = { cup: "#2d4a2b", drop: "#b8651b" };
+
 /**
- * The GocciaScript mark, in the page theme's colours. An image generator has
- * no style sheet to read them from, so it passes its own. Text beside the mark,
- * or the element around it, names it.
+ * The GocciaScript mark, in the page theme's colours. An image generator
+ * passes `LOGO_LIGHT_COLORS`. Text beside the mark, or the element around it,
+ * names it.
  */
 export function LogoMark({
   size,

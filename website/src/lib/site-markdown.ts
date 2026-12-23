@@ -156,7 +156,13 @@ async function docsMarkdown(id: string): Promise<string | null> {
   const page = docPageForId(id);
   if (!page) return null;
   const markdown = await page.data.getText("processed");
-  if (markdown) return resolveRepositoryLinks(markdown, page);
+  if (markdown) {
+    // The README's logo is HTML that names files only GitHub serves.
+    return resolveRepositoryLinks(markdown, page).replace(
+      /<picture>.*?<\/picture>/,
+      "![GocciaScript logo](/logo.png)",
+    );
+  }
 
   return [
     frontmatter(
