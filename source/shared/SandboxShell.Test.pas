@@ -100,6 +100,7 @@ type
     procedure TestTrTranslatesWholeCharacters;
     procedure TestTrSetsHoldWholeCharacters;
     procedure TestTrBalancesMemoryWhenRefused;
+    procedure TestTrRangeLimitCountsWholeCharacters;
   end;
 
 // U+1F600 takes two UTF-16 code units; a message names it whole, names an
@@ -255,6 +256,8 @@ begin
     TestTrSetsHoldWholeCharacters);
   Test('tr gives back exactly what it reserved when a reserve is refused',
     TestTrBalancesMemoryWhenRefused);
+  Test('a tr range spans at most 4,096 characters, counted whole',
+    TestTrRangeLimitCountsWholeCharacters);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1493,6 +1496,33 @@ begin
   ExpectOutput('printf ''' + EMOJI + ''' | tr -d ' + LONE_LOW, EMOJI);
   ExpectOutput('printf ''' + LONE_HIGH + 'a' + EMOJI + ''' | tr ' +
     LONE_HIGH + ' x', 'xa' + EMOJI);
+end;
+
+procedure TTestSandboxShell.TestTrRangeLimitCountsWholeCharacters;
+const
+  // U+20600 is 4,096 code points above U+1F600, and U+20601 one more.
+  LIMIT_END = #$D841#$DE00;
+  PAST_LIMIT_END = #$D841#$DE01;
+
+  function RangeRefusal(const ACommand: string): string;
+  begin
+    Result := '';
+    try
+      FShell.Exec(ACommand);
+    except
+      on E: ESandboxShellLimitError do
+        Result := E.Message;
+    end;
+  end;
+
+begin
+  ExpectOutput('printf ''x' + EMOJI + ''' | tr ''' + EMOJI + '-' +
+    LIMIT_END + ''' y', 'xy');
+  Expect<string>(RangeRefusal('printf x | tr ''' + EMOJI + '-' +
+    PAST_LIMIT_END + ''' y')).ToBe('tr range too large');
+  Expect<string>(RangeRefusal('printf a | tr ''a-' + EMOJI + ''' x'))
+    .ToBe('tr range too large');
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
 end;
 
 procedure TTestSandboxShell.TestTrBalancesMemoryWhenRefused;

@@ -14467,6 +14467,7 @@ await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take 
           "  `echo ${C}a | sed '/^.a$/s/a/b/'`,",
           "  `echo X${C}y | sed 's/x${C}Y/ok/I'`,",
           "  `echo ${C}${C}${C} | sed 's/${C}/z/2g'`,",
+          "  `echo ${C} | grep -c '\\\\${C}'`,",
           "  `printf 'a${C}b\\\\n' | cut -c 2`,",
           "  `printf 'a${C}b' | tr ${C} x`,",
           "  `printf 'a${C}${C}b' | tr -s ${C}`,",
@@ -14479,6 +14480,8 @@ await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take 
           "  `echo ${E} | sed s/${L}/x/`,",
           "  `printf '${H}\\\\n' | grep -c '^.$'`,",
           "  `echo a${E}b | grep -o '\\\\uDE00|x*'`,",
+          "  `echo \u{10428} | grep -c -i \u{10400}`,",
+          "  `echo aaaa | sed 's/a|x/b/3g'`,",
           "  `echo a-b | sed 's/\\\\-/+/'`,",
           "];",
           "const results = [];",
@@ -14520,6 +14523,7 @@ await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take 
       ok(`${C}b\n`),
       ok("ok\n"),
       ok(`${C}zz\n`),
+      ok("1\n"),
       ok(`${C}\n`),
       ok("axb"),
       ok(`a${C}b`),
@@ -14532,6 +14536,8 @@ await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take 
       ok(`${E}\n`),
       ok("1\n"),
       ok(""),
+      ok("1\n"),
+      ok("aabb\n"),
       ok("a+b\n"),
     ];
     const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());

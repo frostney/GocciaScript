@@ -362,6 +362,16 @@ begin
     .ToBe('0-2');
   Expect<string>(CodePointMatch('^\uD83D\uDE00{2}$', '', EMOJI + EMOJI))
     .ToBe('0-4');
+  // An identity escape of a pair names the whole character too.
+  Expect<string>(CodePointMatch('^\' + EMOJI + '$', '', EMOJI)).ToBe('0-2');
+  Expect<string>(CodePointMatch('^[\' + EMOJI + ']$', '', EMOJI))
+    .ToBe('0-2');
+  Expect<string>(CodePointMatch('^\' + EMOJI + '{2}$', '', EMOJI + EMOJI))
+    .ToBe('0-4');
+  Expect<string>(CodePointMatch('^[\' + EMOJI + '-\' + GRINNING + ']$', '',
+    GRINNING)).ToBe('0-2');
+  Expect<string>(CodePointMatch('\' + LONE_HIGH, '', EMOJI)).ToBe('none');
+  Expect<string>(FirstMatch('\' + EMOJI, '', EMOJI, False)).ToBe('0-2');
 end;
 
 procedure TRegExpVMTests.TestCodePointLoneSurrogateIsOneCharacter;

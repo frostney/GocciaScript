@@ -1994,14 +1994,24 @@ var
     CharIdx, CharLength, Steps, SetPos: Integer;
     Code, OutCode, PrevCode: Cardinal;
     HasPrevCode, IsInFirst: Boolean;
+    Charged: Int64;
 
-    function CodesOf(const ACodes: TTrCodePoints;
-      const AUnits: string): TTrCodePoints;
+    // A set kept as code units becomes a list of code points here, charged
+    // to ACharged until the translation ends.
+    function CodesOf(const ACodes: TTrCodePoints; const AUnits: string;
+      var ACharged: Int64): TTrCodePoints;
     var
       UnitIdx: Integer;
+      Bytes: Int64;
     begin
       if ACodes <> nil then
         Exit(ACodes);
+      Result := nil;
+      if AUnits = '' then
+        Exit;
+      Bytes := Int64(Length(AUnits)) * SizeOf(Cardinal);
+      AShell.ChargeMemory(Bytes, True);
+      Inc(ACharged, Bytes);
       SetLength(Result, Length(AUnits));
       for UnitIdx := 1 to Length(AUnits) do
         Result[UnitIdx - 1] := Ord(AUnits[UnitIdx]);
@@ -2019,52 +2029,57 @@ var
     end;
 
   begin
-    First := CodesOf(FirstCodes, FirstSet);
-    Second := CodesOf(SecondCodes, SecondSet);
-    Squeeze := CodesOf(SqueezeCodes, SqueezeSet);
-    HasPrevCode := False;
-    PrevCode := 0;
-    CharIdx := 1;
-    Steps := 0;
-    while CharIdx <= Length(AStdin) do
-    begin
-      Inc(Steps);
-      if (Steps and 4095) = 0 then
-        AShell.PollWork;
-      TryReadCodePointAtAllowSurrogates(AStdin, CharIdx, Code, CharLength);
-      Inc(CharIdx, CharLength);
-      SetPos := IndexOfCode(First, Code);
-      IsInFirst := SetPos > 0;
-      if ComplementMode then
-        IsInFirst := not IsInFirst;
+    Charged := 0;
+    try
+      First := CodesOf(FirstCodes, FirstSet, Charged);
+      Second := CodesOf(SecondCodes, SecondSet, Charged);
+      Squeeze := CodesOf(SqueezeCodes, SqueezeSet, Charged);
+      HasPrevCode := False;
+      PrevCode := 0;
+      CharIdx := 1;
+      Steps := 0;
+      while CharIdx <= Length(AStdin) do
+      begin
+        Inc(Steps);
+        if (Steps and 4095) = 0 then
+          AShell.PollWork;
+        TryReadCodePointAtAllowSurrogates(AStdin, CharIdx, Code, CharLength);
+        Inc(CharIdx, CharLength);
+        SetPos := IndexOfCode(First, Code);
+        IsInFirst := SetPos > 0;
+        if ComplementMode then
+          IsInFirst := not IsInFirst;
 
-      if DeleteMode then
-      begin
-        if IsInFirst then
-          Continue;
-        OutCode := Code;
-      end
-      else if Length(Second) > 0 then
-      begin
-        if IsInFirst then
+        if DeleteMode then
         begin
-          if ComplementMode or (SetPos > Length(Second)) then
-            OutCode := Second[High(Second)]
+          if IsInFirst then
+            Continue;
+          OutCode := Code;
+        end
+        else if Length(Second) > 0 then
+        begin
+          if IsInFirst then
+          begin
+            if ComplementMode or (SetPos > Length(Second)) then
+              OutCode := Second[High(Second)]
+            else
+              OutCode := Second[SetPos - 1];
+          end
           else
-            OutCode := Second[SetPos - 1];
+            OutCode := Code;
         end
         else
           OutCode := Code;
-      end
-      else
-        OutCode := Code;
 
-      if SqueezeMode and HasPrevCode and (OutCode = PrevCode) and
-         (IndexOfCode(Squeeze, OutCode) > 0) then
-        Continue;
-      AppendTrCodePoint(AOutput, OutCode);
-      PrevCode := OutCode;
-      HasPrevCode := True;
+        if SqueezeMode and HasPrevCode and (OutCode = PrevCode) and
+           (IndexOfCode(Squeeze, OutCode) > 0) then
+          Continue;
+        AppendTrCodePoint(AOutput, OutCode);
+        PrevCode := OutCode;
+        HasPrevCode := True;
+      end;
+    finally
+      AShell.ChargeMemory(Charged, False);
     end;
   end;
 

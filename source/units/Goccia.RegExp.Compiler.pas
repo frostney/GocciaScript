@@ -290,6 +290,7 @@ type
     procedure GetStringPropertySequences(const APropertyName: string;
       var AContents: TRegExpClassContents);
     function ReadCodePoint: Cardinal;
+    function EscapedCodePoint(const AFirst: Char): Cardinal;
     procedure EnsureCodeCapacity(ANeeded: Integer);
     procedure EmitBody(const ABody: array of UInt32; ALen: Integer);
     procedure EmitBodyAt(const ABody: array of UInt32; ALen: Integer;
@@ -2539,6 +2540,18 @@ begin
   Emit(EncodeOpBx(Op, ClassIdx));
 end;
 
+{ The character an identity escape names, AFirst being the code unit after
+  the backslash. With AMatchCodePoints a high surrogate followed by a low one
+  is the code point of the pair, and the low surrogate is read too. }
+function TRegExpCompiler.EscapedCodePoint(const AFirst: Char): Cardinal;
+begin
+  Result := Ord(AFirst);
+  if FMatchCodePoints and (Result >= $D800) and (Result <= $DBFF) and
+     (Ord(Peek) >= $DC00) and (Ord(Peek) <= $DFFF) then
+    Result := $10000 + ((Result - $D800) shl 10) +
+      (Cardinal(Ord(Advance)) - $DC00);
+end;
+
 function TRegExpCompiler.ReadCodePoint: Cardinal;
 var
   ByteLen: Integer;
@@ -3028,7 +3041,7 @@ begin
       raise EConvertError.Create(
         'Invalid regular expression: invalid escape in unicode mode')
     else
-      EmitCharMatch(Ord(C));
+      EmitCharMatch(EscapedCodePoint(C));
   end;
 end;
 
@@ -3166,7 +3179,10 @@ begin
       raise EConvertError.Create(
         'Invalid regular expression: invalid escape in unicode mode')
     else
-      AddRange(ARanges, ARangeCount, Ord(C), Ord(C));
+    begin
+      CodePoint := EscapedCodePoint(C);
+      AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
+    end;
   end;
 end;
 
