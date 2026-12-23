@@ -202,7 +202,7 @@ end;
 
 procedure TJSXTransformerTests.TestExportedCallNamedAs;
 const
-  SOURCE = 'export default as(x) < y > /<b>/.exec(s);';
+  SOURCE = 'export default as(x).y < z > /<b>/.exec(s);';
 begin
   Expect<string>(TGocciaJSXTransformer.Transform(SOURCE, 'input.jsx').Source)
     .ToBe(SOURCE);

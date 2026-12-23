@@ -76,36 +76,132 @@ test("division on the line after an assertion", () => {
   expect(el.children).toEqual([2]);
 });
 
+test("division after a new expression's type arguments", () => {
+  class Box<T> {
+    valueOf() {
+      return 10;
+    }
+  }
+  // prettier-ignore
+  const el = <p>{new Box<number>/5}</p>;
+  expect(el.children).toEqual([2]);
+});
+
+test("division after a member of an import type", () => {
+  const n = 10;
+  // prettier-ignore
+  const el = <p>{n as import("m").Box<number>/5}</p>;
+  expect(el.children).toEqual([2]);
+});
+
+test("division after an import type's own arguments", () => {
+  const n = 10;
+  // prettier-ignore
+  const el = <p>{n as import("m")<number>/5}</p>;
+  expect(el.children).toEqual([2]);
+});
+
+test("division after a query of a binding named like a predefined type", () => {
+  const n = 10;
+  // prettier-ignore
+  const el = <p>{n as typeof number<string>/5}</p>;
+  expect(el.children).toEqual([2]);
+});
+
 test("a regular expression after a comparison stays one", () => {
   const a = 1;
   const b = 0;
   // prettier-ignore
-  const el = <p>{a > /<b>/.exec("x")}{a as number > /<b>/.exec("x")}{(a as number) < b > /<b>/.exec("x")}</p>;
-  expect(el.children).toEqual([true, true, false]);
+  const el = <p>{a > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([true]);
 });
 
-test("a name spelled as leaves a regular expression after its comparison", () => {
-  const as = 1;
-  const b = 0;
-  const o = { as };
-  // prettier-ignore
-  const el = <p>{as < b > /<b>/.exec("x")}{o.as < b > /<b>/.exec("x")}</p>;
-  expect(el.children).toEqual([false, false]);
-});
-
-test("a comparison after a type that takes no arguments keeps its regular expression", () => {
+test("a regular expression after a predefined type's comparison stays one", () => {
   const a = 1;
   const b = 0;
   // prettier-ignore
-  const el = <p>{a as number < b > /<b>/.exec("x")}{a as 1 < b > /<b>/.exec("x")}{a as const < b > /<b>/.exec("x")}{a as Set<number> < b > /<b>/.exec("x")}{a as number[] < b > /<b>/.exec("x")}</p>;
-  expect(el.children).toEqual([false, false, false, false, false]);
+  const el = <p>{a as number > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([true]);
 });
 
-test("division after an import type's arguments", () => {
-  const n = 10;
+test("a regular expression after a parenthesized assertion stays one", () => {
+  const a = 1;
+  const b = 0;
   // prettier-ignore
-  const el = <p>{n as import("m").Box<number>/5}{n as import("m")<number>/5}</p>;
-  expect(el.children).toEqual([2, 2]);
+  const el = <p>{(a as number) < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a predefined type takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as number < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a number literal type takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as 1 < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a decimal literal type takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as 1.5 < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a negative decimal literal type takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as -1.5 < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a string literal type takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as "a" < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a const assertion takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as const < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a closed list takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as Set<number> < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("an array type takes no list, so a regular expression after its comparison stays one", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as number[] < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("an inferred type's constraint does not take the conditional expression's branches", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as string extends infer U extends number ? U : never ? b : a < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([0]);
 });
 
 test("a shift after a typeof query is not a list", () => {
@@ -113,4 +209,20 @@ test("a shift after a typeof query is not a list", () => {
   // prettier-ignore
   const el = <p>{n as typeof n << 2 > /<b>/.exec("x")}</p>;
   expect(el.children).toEqual([true]);
+});
+
+test("a name spelled as keeps the regular expression after its comparison", () => {
+  const as = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{as < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
+});
+
+test("a member spelled as keeps the regular expression after its comparison", () => {
+  const o = { as: 1 };
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{o.as < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false]);
 });

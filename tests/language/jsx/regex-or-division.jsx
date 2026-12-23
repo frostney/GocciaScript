@@ -89,10 +89,26 @@ describe("a / in a JSX source", () => {
 
   test("a call of a function named as after a block keeps the regular expression", () => {
     const calls = [];
-    const as = (n) => calls.push(n);
+    const as = (element) => {
+      calls.push(element);
+      return { size: 1 };
+    };
     const y = 0;
     // prettier-ignore
-    if (y === 1) {} as(<p />) < y > /<b>/.exec("x");
+    if (y === 1) {} as(<p />).size < y > /<b>/.exec("x");
+    expect(calls[0].tag).toBe("p");
+  });
+
+  test("a call of a function named as after a line break in a comment keeps the regular expression", () => {
+    const calls = [];
+    const as = (element) => {
+      calls.push(element);
+      return { size: 1 };
+    };
+    const y = 0;
+    // prettier-ignore
+    y /*
+    */ as(<p />).size < y > /<b>/.exec("x");
     expect(calls[0].tag).toBe("p");
   });
 });

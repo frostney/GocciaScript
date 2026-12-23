@@ -4,6 +4,9 @@ unit Goccia.Keywords.Contextual;
 
 interface
 
+uses
+  Goccia.Constants.TypeNames;
+
 const
   // Module system
   KEYWORD_AS           = 'as';
@@ -73,17 +76,28 @@ const
     KEYWORD_STATIC
   );
 
-// The predefined types spelled as names, which take no type arguments.
+  // The predefined types that are spelled as identifiers. `null`, `void` and
+  // `this` are reserved words.
+  PREDEFINED_TYPE_NAME_COUNT = 11;
+  PREDEFINED_TYPE_NAMES: array[0..PREDEFINED_TYPE_NAME_COUNT - 1] of string = (
+    KEYWORD_ANY, KEYWORD_UNKNOWN, NUMBER_TYPE_NAME, BIGINT_TYPE_NAME,
+    BOOLEAN_TYPE_NAME, STRING_TYPE_NAME, SYMBOL_TYPE_NAME, OBJECT_TYPE_NAME,
+    KEYWORD_NEVER, UNDEFINED_TYPE_NAME, KEYWORD_INTRINSIC);
+
+// Whether AName is one of PREDEFINED_TYPE_NAMES. They take no type arguments,
+// except `intrinsic`: it is a keyword only as the whole body of a type alias.
 function IsPrimitiveTypeName(const AName: string): Boolean;
 
 implementation
 
 function IsPrimitiveTypeName(const AName: string): Boolean;
+var
+  Name: string;
 begin
-  Result := (AName = 'any') or (AName = 'unknown') or (AName = 'never') or
-    (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
-    (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
-    (AName = 'undefined') or (AName = 'intrinsic');
+  for Name in PREDEFINED_TYPE_NAMES do
+    if AName = Name then
+      Exit(True);
+  Result := False;
 end;
 
 end.

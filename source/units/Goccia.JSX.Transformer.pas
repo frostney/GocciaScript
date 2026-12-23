@@ -115,8 +115,8 @@ type
     FTypeEnd: Integer;
     FTypeScannedTo: Integer;
     // Whether the search is for the type arguments of a `new`. It then stops at
-    // another `new`, so that a chain of them that opens no list, as in
-    // `new a < (new a < (new a < (b)))`, reads each part of itself once.
+    // another `new`, or a chain of them that opens no list, such as
+    // `new a < (new a < (new a < (b)))`, would be read again from each.
     FAfterNew: Boolean;
     // The last character copied that is neither whitespace nor part of a
     // comment, 0 before the first: the end of the token before a `<`.
@@ -174,6 +174,7 @@ type
     procedure NoteTypeAfterWord(const AWord: string;
       const AStart, AOperandEnd: Integer);
     function EndsInDefaultKeyword(const AEnd: Integer): Boolean;
+    function HasLineBreakBetween(const AStart, AEnd: Integer): Boolean;
     procedure CopyNumber;
     procedure CopyOperator;
     procedure OpenParen;
@@ -813,7 +814,8 @@ begin
   if (AWord = KEYWORD_AS) or (AWord = KEYWORD_SATISFIES) then
   begin
     // `export default as(x)` names a function.
-    if (AOperandEnd > 0) and not EndsInDefaultKeyword(AOperandEnd) then
+    if (AOperandEnd > 0) and not EndsInDefaultKeyword(AOperandEnd) and
+       not HasLineBreakBetween(AOperandEnd + 1, AStart) then
       FTypeEnd := TypeEndAt(FPos, 0, FTypeScannedTo);
     Exit;
   end;
@@ -840,6 +842,18 @@ begin
   if (Index <= Length(FSource)) and (FSource[Index] = '/') then
     FTypeEnd := ListEnd;
   FTypeScannedTo := ListEnd;
+end;
+
+// Whether a line ends from AStart up to AEnd, in a comment too.
+function TGocciaJSXTransformer.HasLineBreakBetween(const AStart,
+  AEnd: Integer): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := AStart to AEnd - 1 do
+    if CharInSet(FSource[Index], [#10, #13]) then
+      Exit(True);
+  Result := False;
 end;
 
 // Whether the word that ends at AEnd is the keyword `default`.
@@ -1722,7 +1736,8 @@ end;
 function TGocciaJSXTransformer.TypeEndAt(const AStart, ADepth: Integer;
   out AStoppedAt: Integer): Integer;
 var
-  AfterDot, AfterOperand, InQuery, OnNextLine, TakesArguments: Boolean;
+  AfterDot, AfterInfer, AfterOperand, InferredName, InQuery, OnNextLine,
+    TakesArguments: Boolean;
   Extending, Index, Next, OperandEnd, Steps, TrueBranches, WordEnd: Integer;
   C, Following: Char;
   Word: string;
@@ -1752,7 +1767,9 @@ begin
   Index := AStart;
   OperandEnd := 0;
   AfterDot := False;
+  AfterInfer := False;
   AfterOperand := False;
+  InferredName := False;
   InQuery := False;
   TakesArguments := False;
   Extending := 0;
@@ -1809,6 +1826,16 @@ begin
           if WordEnd = Next then
             Exit(OperandEnd);
           Word := Copy(FSource, Next, WordEnd - Next);
+          if CharInSet(C, ['0'..'9']) and (WordEnd < Length(FSource)) and
+             (FSource[WordEnd] = '.') and
+             CharInSet(FSource[WordEnd + 1], ['0'..'9']) then
+          begin
+            Index := IdentifierEndAt(WordEnd + 1);
+            AfterOperand := True;
+            TakesArguments := False;
+            OperandEnd := Index;
+            Continue;
+          end;
           // A constructor type, not a `new` expression.
           if Word = KEYWORD_NEW then
           begin
@@ -1829,13 +1856,17 @@ begin
             WordEnd := Index;
           end;
           Index := WordEnd;
-          TakesArguments := AfterDot or not (CharInSet(C, ['0'..'9']) or
+          // A member's and a queried binding's name can be any word.
+          TakesArguments := AfterDot or InQuery or not (CharInSet(C, ['0'..'9']) or
             (IsPrimitiveTypeName(Word) and (Word <> KEYWORD_INTRINSIC)) or
             (Word = KEYWORD_VOID) or (Word = KEYWORD_NULL) or
             (Word = KEYWORD_TRUE) or (Word = KEYWORD_FALSE) or
             (Word = KEYWORD_THIS) or (Word = KEYWORD_CONST));
           if Word = KEYWORD_TYPEOF then
             InQuery := True;
+          // `infer U extends C` names a constraint, not a conditional type.
+          InferredName := AfterInfer;
+          AfterInfer := (Word = KEYWORD_INFER) and (Extending > 0);
           AfterDot := False;
           AfterOperand := not ((Word = KEYWORD_KEYOF) or
             (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
@@ -1847,12 +1878,11 @@ begin
         Continue;
       end;
 
-      OnNextLine := False;
-      for WordEnd := Index to Next - 1 do
-        if CharInSet(FSource[WordEnd], [#10, #13]) then
-          OnNextLine := True;
+      OnNextLine := HasLineBreakBetween(Index, Next);
       if not CharInSet(C, ['.', '<', '[']) then
         InQuery := False;
+      if not IsIdentifierStart(C) then
+        InferredName := False;
       case C of
         '.':
           begin
@@ -1911,8 +1941,9 @@ begin
         if OnNextLine or
            ((Word <> KEYWORD_EXTENDS) and (Word <> KEYWORD_IS)) then
           Exit(OperandEnd);
-        if Word = KEYWORD_EXTENDS then
+        if (Word = KEYWORD_EXTENDS) and not InferredName then
           Inc(Extending);
+        InferredName := False;
         Index := WordEnd;
         AfterOperand := False;
       end;
@@ -2796,6 +2827,7 @@ begin
     // Nesting through attributes counts toward the same bounds.
     Inner.FJSXDepth := FJSXDepth;
     Inner.FExpressionDepth := FExpressionDepth;
+    Inner.FTypeScannedTo := FTypeScannedTo;
     try
       Inner.AddIdentityMapping;
       Inner.CopyJSXExpression;
@@ -2809,6 +2841,7 @@ begin
       SetLength(Inner.FComments, Inner.FCommentCount);
       AResult.Comments := Inner.FComments;
       Result := Inner.FPos;
+      FTypeScannedTo := Inner.FTypeScannedTo;
     finally
       Inner.FSourceMap.Free;
     end;
