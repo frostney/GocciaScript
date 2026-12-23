@@ -40,9 +40,12 @@ type
     function ParseErrorOf(const ASource: string;
       const ASourceType: TGocciaSourceType;
       const ACompatibility: TGocciaCompatibilityFlags): string;
+    function IdentifierParseErrorOf(const ASource: string;
+      const AStandardIdentifiers: Boolean): string;
     procedure TestHTMLLikeCommentsDetection;
     procedure TestHTMLLikeCommentModuleFallback;
     procedure TestCompatibilityModeNames;
+    procedure TestStandardIdentifiers;
   public
     procedure SetupTests; override;
   end;
@@ -106,6 +109,8 @@ begin
     TestModuleEarlyErrorNamesTheFirstVarInSourceOrder);
   Test('Compatibility mode names map every compat flag and reject unknown names',
     TestCompatibilityModeNames);
+  Test('Standard identifiers refuse a non-ASCII character that is not ID_Start',
+    TestStandardIdentifiers);
 end;
 
 function TSourcePipelineTests.ParseNanoseconds(const ASource: TStringList;
@@ -412,6 +417,45 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+function TSourcePipelineTests.IdentifierParseErrorOf(const ASource: string;
+  const AStandardIdentifiers: Boolean): string;
+var
+  Lines: TStringList;
+  Options: TGocciaSourcePipelineOptions;
+begin
+  Result := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := ASource;
+    Options := TGocciaSourcePipeline.DefaultOptions;
+    Options.StandardIdentifiers := AStandardIdentifiers;
+    try
+      TGocciaSourcePipeline.Parse(Lines, '<test>', Options).Free;
+    except
+      on E: TGocciaSyntaxError do
+        Result := E.Message;
+    end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ ES2026 12.7: under StandardIdentifiers a non-ASCII character in an
+  identifier is ID_Start or ID_Continue; by default GocciaScript reads any
+  non-ASCII character there, emoji included. }
+procedure TSourcePipelineTests.TestStandardIdentifiers;
+const
+  // U+1F600, which is not ID_Start, in UTF-8
+  EMOJI_IDENTIFIER = 'const ' + #$F0#$9F#$98#$80 + ' = 1;';
+  // U+00E9, which is ID_Start, in UTF-8
+  LETTER_IDENTIFIER = 'const ' + #$C3#$A9 + ' = 1;';
+begin
+  Expect<string>(IdentifierParseErrorOf(EMOJI_IDENTIFIER, False)).ToBe('');
+  Expect<Boolean>(IdentifierParseErrorOf(EMOJI_IDENTIFIER, True) <> '')
+    .ToBe(True);
+  Expect<string>(IdentifierParseErrorOf(LETTER_IDENTIFIER, True)).ToBe('');
 end;
 
 { A detected entry is lexed with HTML-like comments under compat-annex-b, and
