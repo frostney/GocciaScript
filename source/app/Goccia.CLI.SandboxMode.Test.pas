@@ -747,10 +747,11 @@ begin
     'or .diff, or pass --diff=json or --diff=unified');
   Expect<string>(ResolveError(['main.js', '--sandbox', '--diff=patch'],
     Empty, CommandLine)).ToBe('TParseError: Invalid value for --diff: ' +
-    'patch (use --diff=json or --diff=unified)');
+    'patch (use --diff=json, --diff=json-contents or --diff=unified)');
   Expect<string>(ResolveError(['main.js', '--sandbox', '--diff='], Empty,
     CommandLine)).ToBe('TParseError: --diff= needs a format: use ' +
-    '--diff=json or --diff=unified, or --diff alone for json');
+    '--diff=json, --diff=json-contents or --diff=unified, or --diff ' +
+    'alone for json');
 end;
 
 procedure TSandboxModeTests.TestLimits;
