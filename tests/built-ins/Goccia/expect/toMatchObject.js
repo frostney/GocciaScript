@@ -225,6 +225,10 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
     expect(() => expect(0).not.toMatchObject({})).toThrow(Error);
   });
 
+  test("an asymmetric matcher given as the expected value matches a primitive", () => {
+    expect(5).toMatchObject(expect.any(Number));
+  });
+
   test("a string matches {} under a key", () => {
     expect({ a: "x" }).toMatchObject({ a: {} });
   });
