@@ -288,6 +288,11 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(str(undefined)).toStrictEqual(str(expect.toBeOneOf([undefined, 1])));
   });
 
+  test("keeps the class check inside a String object's own entries below an array", () => {
+    const tagged = (x) => Object.assign(new String("a"), { x });
+    expect([tagged(new Point(1))]).not.toStrictEqual([tagged({ x: 1 })]);
+  });
+
   test("compares URLs strictly by href and constructor", () => {
     expect(new URL("https://a.example")).toStrictEqual(new URL("https://a.example"));
     expect(new URL("https://a.example")).not.toStrictEqual(new URL("https://b.example"));
@@ -550,6 +555,21 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
   test("a String object's own entries compare with the strict key check, as sparseArrayEquality takes them", () => {
     const tagged = (x) => Object.assign(new String("a"), { x });
     expect({ v: tagged({ k: undefined }) }).not.toStrictEqual(expect.objectContaining({ v: tagged({}) }));
+  });
+
+  test("a String object's own entry holding undefined meets a matcher there, as the strict key check compares it", () => {
+    const tagged = (x) => Object.assign(new String("a"), { x });
+    expect({ v: tagged(undefined) }).toStrictEqual(expect.objectContaining({ v: tagged(expect.toSatisfy(() => true)) }));
+  });
+
+  test("an ownEquality a script puts on Object.prototype leaves the matcher's checks in place", () => {
+    Object.defineProperty(Object.prototype, "ownEquality", { get: () => true, configurable: true });
+    try {
+      expect({ a: [, 1] }).not.toStrictEqual(expect.objectContaining({ a: [undefined, 1] }));
+      expect({ p: new Point(1) }).not.toStrictEqual(expect.objectContaining({ p: { x: 1 } }));
+    } finally {
+      delete Object.prototype.ownEquality;
+    }
   });
 
   test("two matchers compare their samples with the strict key check outside a matcher", () => {

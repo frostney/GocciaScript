@@ -461,25 +461,25 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
     }
   }
 
-  test("objectContaining: a key holding undefined", () => {
+  test("objectContaining counts a key holding undefined as missing", () => {
     expect({ o: { k: undefined } }).toStrictEqual(expect.objectContaining({ o: {} }));
   });
 
-  test("arrayContaining: a key holding undefined", () => {
+  test("arrayContaining counts a key holding undefined as missing", () => {
     expect([{ k: undefined }]).toStrictEqual(expect.arrayContaining([{}]));
   });
 
-  test("toBeOneOf: a key holding undefined", () => {
+  test("toBeOneOf counts a key holding undefined as missing", () => {
     expect({ k: undefined }).toStrictEqual(expect.toBeOneOf([{}]));
   });
 
-  test("a matcher nested in a matcher", () => {
+  test("a matcher nested in a matcher counts a key holding undefined as missing", () => {
     expect({ v: { w: { k: undefined } } }).toStrictEqual(
       expect.objectContaining({ v: expect.objectContaining({ w: {} }) }),
     );
   });
 
-  test("a matcher inside a plain object inside a matcher", () => {
+  test("a matcher inside a plain object inside a matcher counts a key holding undefined as missing", () => {
     expect({ v: { w: { u: { k: undefined } } } }).toStrictEqual(
       expect.objectContaining({ v: { w: expect.objectContaining({ u: {} }) } }),
     );

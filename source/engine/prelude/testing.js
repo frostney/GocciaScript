@@ -427,7 +427,8 @@
     const isAsym = AsymmetricMatcher.is;
     function matcher(kind, names, sample, inverse, match, extra) {
       const spec = {
-        kind, sample, inverse: !!inverse, hasSample: true, match,
+        // ownEquality is set here so that a script's Object.prototype.ownEquality cannot loosen a matcher's comparison
+        kind, sample, inverse: !!inverse, hasSample: true, match, ownEquality: false,
         name: inverse ? names[1] : names[0],
         display() { return spec.name; },
         // matchers of the same kind and polarity whose samples are equal
