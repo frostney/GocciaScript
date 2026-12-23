@@ -338,6 +338,13 @@ describe("a back reference matched backwards with u compares whole characters", 
     expect(m[1]).toBe(LOW);
   });
 
+  test("an unpaired high surrogate before the capture still lets it match", () => {
+    const HIGH = String.fromCharCode(0xd83d);
+    const m = /(?<=\1(.))x/u.exec(HIGH + "aax");
+    expect(m.index).toBe(3);
+    expect(m[1]).toBe("a");
+  });
+
   test("a whole pair before another still matches", () => {
     const m = /(?<=\1(.))x/u.exec(PAIR + PAIR + "x");
     expect(m.index).toBe(4);

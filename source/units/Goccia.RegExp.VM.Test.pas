@@ -468,6 +468,8 @@ begin
     False)).ToBe('2-3');
   Expect<string>(FirstMatch('(?<=\1(.))x', 'u', 'a' + LONE_LOW + LONE_LOW +
     'x', False)).ToBe('3-4');
+  Expect<string>(FirstMatch('(?<=\1(.))x', 'u', LONE_HIGH + 'aax', False))
+    .ToBe('3-4');
   Expect<string>(FirstMatch('(?<=\1(.))x', 'u', EMOJI + EMOJI + 'x', False))
     .ToBe('4-5');
   // Without the flags the program compares code units.
