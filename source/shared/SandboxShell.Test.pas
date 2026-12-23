@@ -1490,6 +1490,9 @@ begin
     'sed: repeated s flag: p');
   ExpectOutput('echo Aaaa | sed s/a/b/iI', 'baaa'#10);
   ExpectOutput('echo Aaaa | sed s/a/b/ii2', 'Abaa'#10);
+  // Guards: one number with g, p and i in any order.
+  ExpectOutput('echo AaAa | sed s/a/b/i2g', 'Abbb'#10);
+  ExpectOutput('echo aaaa | sed -n s/a/b/g2p', 'abbb'#10);
 end;
 
 procedure TTestSandboxShell.TestSedNumberTakenByItsValue;
@@ -1521,10 +1524,17 @@ begin
   // Guards: a blank before a ; or a line break still ends the flags.
   ExpectOutput('echo aaaa | sed ''s/a/b/g ;p''', 'bbbb'#10'bbbb'#10);
   ExpectOutput('echo aaaa | sed ''s/a/b/2 '#10'p''', 'abaa'#10'abaa'#10);
-  // A command after a blank is no flag; w stays refused.
+  ExpectOutput('echo aaaa | sed ''s/a/b/g'#13#10'p''', 'bbbb'#10'bbbb'#10);
+  // After a blank, p and a number are flags of s, not commands: the line
+  // with no match is printed once, as GNU sed prints it.
+  ExpectOutput('echo xyz | sed ''s/a/b/ p''', 'xyz'#10);
+  // Any other command after a blank is an unknown flag; w, e and m stay
+  // refused.
   ExpectUsageError('echo aaaa | sed ''s/a/b/ s/a/c/''',
     'sed: unknown s flag: s');
   ExpectUsageError('echo aaaa | sed ''s/a/b/ w''', 'sed: unknown s flag: w');
+  ExpectUsageError('echo aaaa | sed s/a/b/e', 'sed: unknown s flag: e');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/ m''', 'sed: unknown s flag: m');
 end;
 
 procedure TTestSandboxShell.TestSedEmptyMatchStepsWholeCharacter;
