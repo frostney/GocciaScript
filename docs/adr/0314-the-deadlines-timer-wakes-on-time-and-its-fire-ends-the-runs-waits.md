@@ -131,7 +131,8 @@ The other ways considered:
   `async-await`, `promises`, `closures`, `fibonacci`, `arrays`, `json`, `regexp`; 98 benchmarks) ran with `main` and
   this change turn about, five times each, on a desktop Mac (Apple silicon). Without a limit this change ran at 1.011
   times `main`'s speed in the geometric mean, and with `--timeout=600s` at 0.990. No benchmark differed by more than
-  the spread between its own repetitions, which was 20 to 50%.
+  the spread between its own repetitions, which was 20 to 50%. The two files lowest under the limit, `atomics` and
+  `closures` at 0.952 each, ran again nine times each way: 1.000 and 1.002.
 - A stop is still as late as the next look at the limit. The `JSON.parse` and TOML stretches above are left as they
   were, and so are the regular expression calls that look at no limit: on the desktop Mac, with either engine, a
   `replace` or `match` with a global regular expression over 20 million characters, and a `test` that scans 50
