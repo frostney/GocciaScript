@@ -2400,6 +2400,7 @@ var
     FirstMethodDenied, MethodDenied: Boolean;
   begin
     ValidateName(AParsed);
+    ARecorder.BeginStep(hesLookup);
     Result := nil;
     FirstDenial := adNone;
     FirstMethodDenied := False;
@@ -2474,8 +2475,6 @@ begin
       else
         ARecorder.BeginHop(Method, CurrentURL);
       Retried := False;
-      if not Reused then
-        ARecorder.BeginStep(hesLookup);
       if Reused then
       begin
         { A redirect within the origin rides the connection that answered

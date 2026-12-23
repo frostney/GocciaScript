@@ -70,10 +70,10 @@ type
   THTTPRedirectMode = (hrmFollow, hrmError, hrmManual);
 
   { The steps of one hop, in the order it makes them. hesLookup includes the
-    checks of the destination; hesConnect covers every address tried;
+    checks of the addresses it finds; hesConnect covers every address tried;
     hesSecure is the TLS handshake; hesWait ends at the response's first
     byte. A hop on an open connection makes no lookup, connection or
-    handshake. }
+    handshake, and one to a name the policy refuses makes no step. }
   THTTPExchangeStep = (hesLookup, hesConnect, hesSecure, hesSend, hesWait,
     hesReceive);
 

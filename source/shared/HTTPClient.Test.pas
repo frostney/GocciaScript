@@ -4367,7 +4367,7 @@ begin
       on E: EHTTPDestinationDenied do
         Expect<string>(Log.Exchanges[0].Error).ToBe(E.Message);
     end;
-    Expect<string>(Log.Summary).ToBe('POST 0 new L-----');
+    Expect<string>(Log.Summary).ToBe('POST 0 new ------');
     Expect<string>(Log.Exchanges[0].DeniedScope)
       .ToBe('POST 127.0.0.1:18080');
     Expect<string>(Log.Exchanges[0].RemoteAddress).ToBe('');
