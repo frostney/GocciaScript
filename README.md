@@ -623,6 +623,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Capability Audit Events](docs/capability-audit.md) | Structured host capability decisions, embedding sink, and CLI JSONL output |
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
+| [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
 | [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where the linker put the code |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |

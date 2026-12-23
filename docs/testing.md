@@ -590,7 +590,7 @@ The script runs every program with an empty temp folder of its own and fails whe
 
 ## Writing Tests
 
-See [Test Framework API](testing-api.md) for the complete test authoring reference including assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility.
+See [Test Framework API](testing-api.md) for the complete test authoring reference including assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility. To add matchers of your own, see [Custom Matchers](testing-custom-matchers.md).
 
 ## Test Principles
 

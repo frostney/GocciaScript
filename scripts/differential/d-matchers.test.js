@@ -735,6 +735,122 @@ describe("asymmetric matchers", () => {
   });
 });
 
+// vitest's expect.extend adds each matcher to expect and expect.not as an
+// asymmetric matcher too (JestExtendPlugin's CustomMatcher): it is called with
+// the received value and its sample, and with this.isNot set for expect.not's
+// form, whose verdict it inverts. Only pass is read from what it returns, so an
+// async matcher's promise never matches.
+expect.extend({
+  toBeDivisibleBy(received, divisor) {
+    return { pass: received % divisor === 0, message: () => `expected ${received} to be divisible by ${divisor}` };
+  },
+  toTakeAnySample() {
+    return { pass: true, message: () => "took" };
+  },
+  async toBeAsyncOne(received) {
+    return { pass: received === 1, message: () => "async" };
+  },
+  toEqualStrictly(received, expected) {
+    return { pass: this.equals(received, expected, [], true), message: () => "strict" };
+  },
+  toEqualLoosely(received, expected) {
+    return { pass: this.equals(received, expected), message: () => "loose" };
+  },
+  toEqualWithIterables(received, expected) {
+    return { pass: this.equals(received, expected, [this.utils.iterableEquality]), message: () => "iterables" };
+  },
+  toMatchWithSubsets(received, expected) {
+    return { pass: this.equals(received, expected, [this.utils.iterableEquality, this.utils.subsetEquality]), message: () => "subsets" };
+  },
+  toEqualModTen(received, expected) {
+    const modTen = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
+    return { pass: this.equals(received, expected, [modTen]), message: () => "mod ten" };
+  },
+});
+
+describe("an expect.extend matcher as an asymmetric matcher", () => {
+  test("as a value", () => {
+    expect({ n: 4 }).toEqual({ n: expect.toBeDivisibleBy(2) });
+  });
+
+  test("negated", () => {
+    expect({ n: 3 }).toEqual({ n: expect.not.toBeDivisibleBy(2) });
+  });
+
+  test("a mismatch", () => {
+    expect({ n: 3 }).not.toEqual({ n: expect.toBeDivisibleBy(2) });
+  });
+
+  test("control: as an assertion", () => {
+    expect(4).toBeDivisibleBy(2);
+  });
+
+  test("under toStrictEqual and toMatchObject", () => {
+    expect({ n: 4 }).toStrictEqual({ n: expect.toBeDivisibleBy(2) });
+    expect({ n: 4, m: 1 }).toMatchObject({ n: expect.toBeDivisibleBy(2) });
+  });
+
+  test("in a Set, a Map and arrayContaining", () => {
+    expect(new Set([4])).toEqual(new Set([expect.toBeDivisibleBy(2)]));
+    expect(new Map([["k", 3]])).toEqual(new Map([["k", expect.not.toBeDivisibleBy(2)]]));
+    expect([1, 4]).toEqual(expect.arrayContaining([expect.toBeDivisibleBy(2)]));
+  });
+
+  test("toThrow matches the thrown value", () => {
+    expect(() => {
+      throw 4;
+    }).toThrow(expect.toBeDivisibleBy(2));
+  });
+
+  test("an async matcher does not match, and its expect.not form does", () => {
+    expect({ n: 1 }).not.toEqual({ n: expect.toBeAsyncOne() });
+    expect({ n: 1 }).toEqual({ n: expect.not.toBeAsyncOne() });
+  });
+
+  test("its toString and toAsymmetricMatcher", () => {
+    expect(String(expect.not.toBeDivisibleBy(2))).toBe("not.toBeDivisibleBy");
+    expect(expect.toBeDivisibleBy(2).toAsymmetricMatcher()).toBe("toBeDivisibleBy<2>");
+  });
+
+  test("two of different matchers compare equal under toEqual only", () => {
+    expect({ n: expect.toBeDivisibleBy(2) }).toEqual({ n: expect.toTakeAnySample(2) });
+    expect({ n: expect.toBeDivisibleBy(2) }).not.toStrictEqual({ n: expect.toTakeAnySample(2) });
+  });
+});
+
+describe("the equals an expect.extend matcher is given", () => {
+  test("strictCheck counts a key holding undefined", () => {
+    expect({ k: undefined }).not.toEqualStrictly({});
+  });
+
+  test("strictCheck counts a hole", () => {
+    expect([, 1]).not.toEqualStrictly([undefined, 1]);
+  });
+
+  test("control: without it the key counts as missing", () => {
+    expect({ k: undefined }).toEqualLoosely({});
+  });
+
+  test("with no testers any two Sets are equal", () => {
+    expect(new Set([1])).toEqualLoosely(new Set([2]));
+  });
+
+  test("iterableEquality compares Set members", () => {
+    expect(new Set([1])).not.toEqualWithIterables(new Set([2]));
+    expect(new Set([{ a: 1 }])).toEqualWithIterables(new Set([{ a: 1 }]));
+  });
+
+  test("subsetEquality matches a subset of the keys", () => {
+    expect({ a: { x: 1, y: 2 } }).toMatchWithSubsets({ a: { x: 1 } });
+    expect(new Set([{ a: 1, b: 2 }])).toMatchWithSubsets(new Set([{ a: 1 }]));
+  });
+
+  test("a script's own tester decides where it answers", () => {
+    expect({ a: 1, b: [12] }).toEqualModTen({ a: 11, b: [2] });
+    expect({ a: 1 }).not.toEqualModTen({ a: 2 });
+  });
+});
+
 describe("toThrow forms", () => {
   test("regex matches Error message", () => {
     expect(() => {

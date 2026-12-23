@@ -1,0 +1,233 @@
+/*---
+description: A matcher added with expect.extend is an assertion and, on expect and expect.not, an asymmetric matcher, as in Vitest
+features: [Goccia]
+---*/
+
+const mockFn = typeof vi === "object" ? vi.fn : mock;
+const received = [];
+let lastContext;
+
+expect.extend({
+  toBeDivisibleBy(actual, divisor) {
+    return { pass: actual % divisor === 0, message: () => `expected ${actual} to be divisible by ${divisor}` };
+  },
+  toTakeSample(actual, ...sample) {
+    received[received.length] = [actual, ...sample];
+    return { pass: true, message: () => "took" };
+  },
+  toKeepContext() {
+    lastContext = this;
+    return { pass: true, message: () => "kept" };
+  },
+  toThrowInside() {
+    throw new RangeError("inside the matcher");
+  },
+  toReturnNoPass() {
+    return { message: () => "no pass" };
+  },
+  async toBeAsync(actual) {
+    return { pass: actual === 1, message: () => "async" };
+  },
+});
+
+describe("expect.extend", () => {
+  describe("the asymmetric form under toEqual", () => {
+    test("matches a value the matcher passes for", () => {
+      expect({ n: 4 }).toEqual({ n: expect.toBeDivisibleBy(2) });
+    });
+
+    test("does not match a value the matcher fails for", () => {
+      expect({ n: 3 }).not.toEqual({ n: expect.toBeDivisibleBy(2) });
+    });
+
+    test("expect.not's form matches a value the matcher fails for", () => {
+      expect({ n: 3 }).toEqual({ n: expect.not.toBeDivisibleBy(2) });
+    });
+
+    test("expect.not's form does not match a value the matcher passes for", () => {
+      expect({ n: 4 }).not.toEqual({ n: expect.not.toBeDivisibleBy(2) });
+    });
+
+    test("matches as the whole expected value", () => {
+      expect(4).toEqual(expect.toBeDivisibleBy(2));
+    });
+
+    test("the assertion form still works", () => {
+      expect(4).toBeDivisibleBy(2);
+      expect(3).not.toBeDivisibleBy(2);
+    });
+  });
+
+  describe("the asymmetric form in the other matchers", () => {
+    test("toStrictEqual", () => {
+      expect({ n: 4 }).toStrictEqual({ n: expect.toBeDivisibleBy(2) });
+      expect({ n: 3 }).not.toStrictEqual({ n: expect.toBeDivisibleBy(2) });
+    });
+
+    test("toMatchObject", () => {
+      expect({ n: 4, m: 1 }).toMatchObject({ n: expect.toBeDivisibleBy(2) });
+      expect({ n: 4, m: 1 }).not.toMatchObject({ n: expect.not.toBeDivisibleBy(2) });
+    });
+
+    test("toHaveBeenCalledWith", () => {
+      const fn = mockFn();
+      fn(4, 3);
+      expect(fn).toHaveBeenCalledWith(expect.toBeDivisibleBy(2), expect.not.toBeDivisibleBy(2));
+      expect(fn).not.toHaveBeenCalledWith(expect.not.toBeDivisibleBy(2), expect.toBeDivisibleBy(2));
+    });
+
+    test("toHaveReturnedWith", () => {
+      const fn = mockFn(() => 6);
+      fn();
+      expect(fn).toHaveReturnedWith(expect.toBeDivisibleBy(3));
+      expect(fn).not.toHaveReturnedWith(expect.not.toBeDivisibleBy(3));
+    });
+
+    test("toThrow matches the thrown value", () => {
+      expect(() => { throw 4; }).toThrow(expect.toBeDivisibleBy(2));
+      expect(() => { throw 3; }).not.toThrow(expect.toBeDivisibleBy(2));
+    });
+
+    test("inside objectContaining", () => {
+      expect({ n: 4, m: 1 }).toEqual(expect.objectContaining({ n: expect.toBeDivisibleBy(2) }));
+      expect({ n: 3 }).not.toEqual(expect.objectContaining({ n: expect.toBeDivisibleBy(2) }));
+    });
+
+    test("inside arrayContaining", () => {
+      expect([1, 4]).toEqual(expect.arrayContaining([expect.toBeDivisibleBy(2)]));
+      expect([1, 3]).not.toEqual(expect.arrayContaining([expect.toBeDivisibleBy(2)]));
+    });
+
+    test("as a Set member", () => {
+      expect(new Set([4])).toEqual(new Set([expect.toBeDivisibleBy(2)]));
+      expect(new Set([3])).not.toEqual(new Set([expect.toBeDivisibleBy(2)]));
+    });
+
+    test("as a Map value", () => {
+      expect(new Map([["k", 4]])).toEqual(new Map([["k", expect.toBeDivisibleBy(2)]]));
+      expect(new Map([["k", 3]])).not.toEqual(new Map([["k", expect.toBeDivisibleBy(2)]]));
+    });
+
+    test("toContainEqual and toHaveProperty", () => {
+      expect([1, 4]).toContainEqual(expect.toBeDivisibleBy(2));
+      expect({ n: 4 }).toHaveProperty("n", expect.toBeDivisibleBy(2));
+    });
+  });
+
+  describe("how the matcher is called", () => {
+    test("with the received value and the sample", () => {
+      received.length = 0;
+      expect({ n: 7 }).toEqual({ n: expect.toTakeSample(1, "a", undefined) });
+      expect(received).toEqual([[7, 1, "a", undefined]]);
+      expect(received[0].length).toBe(4);
+    });
+
+    test("with the received value alone when there is no sample", () => {
+      received.length = 0;
+      expect({ n: 7 }).toEqual({ n: expect.toTakeSample() });
+      expect(received[0].length).toBe(1);
+    });
+
+    test("with isNot false in expect's form", () => {
+      expect({ v: 1 }).toEqual({ v: expect.toKeepContext() });
+      expect(lastContext.isNot).toBe(false);
+    });
+
+    test("with isNot true in expect.not's form", () => {
+      expect({ v: 1 }).not.toEqual({ v: expect.not.toKeepContext() });
+      expect(lastContext.isNot).toBe(true);
+    });
+
+    test("with the assertion's equals and testers", () => {
+      expect({ v: 1 }).toEqual({ v: expect.toKeepContext() });
+      const asymmetric = lastContext;
+      expect(1).toKeepContext();
+      expect(asymmetric.equals).toBe(lastContext.equals);
+      expect(asymmetric.utils.iterableEquality).toBe(lastContext.utils.iterableEquality);
+      expect(asymmetric.utils.subsetEquality).toBe(lastContext.utils.subsetEquality);
+    });
+  });
+
+  describe("what the matcher returns", () => {
+    test("an error it throws reaches the assertion", () => {
+      expect(() => expect({ n: 1 }).toEqual({ n: expect.toThrowInside() })).toThrow(RangeError);
+    });
+
+    test("a result without pass does not match", () => {
+      expect({ n: 1 }).not.toEqual({ n: expect.toReturnNoPass() });
+      expect({ n: 1 }).toEqual({ n: expect.not.toReturnNoPass() });
+    });
+
+    test("an async matcher's promise does not match, so its expect.not form matches anything", () => {
+      expect({ n: 1 }).not.toEqual({ n: expect.toBeAsync() });
+      expect({ n: 2 }).toEqual({ n: expect.not.toBeAsync() });
+    });
+  });
+
+  describe("how it prints", () => {
+    test("toString is the matcher's name", () => {
+      expect(String(expect.toBeDivisibleBy(2))).toBe("toBeDivisibleBy");
+      expect(String(expect.not.toBeDivisibleBy(2))).toBe("not.toBeDivisibleBy");
+    });
+
+    test("toAsymmetricMatcher adds the sample", () => {
+      expect(expect.toBeDivisibleBy(2).toAsymmetricMatcher()).toBe("toBeDivisibleBy<2>");
+      expect(expect.not.toTakeSample(2, "x").toAsymmetricMatcher()).toBe('not.toTakeSample<2, "x">');
+      expect(expect.toTakeSample().toAsymmetricMatcher()).toBe("toTakeSample<>");
+    });
+
+    test("a failure message shows the matcher with its sample", () => {
+      let message = "";
+      try {
+        expect(3).toEqual(expect.toBeDivisibleBy(2));
+      } catch (e) {
+        message = e.message;
+      }
+      expect(message).toContain("toBeDivisibleBy<2>");
+    });
+  });
+
+  describe("two of them compared with each other", () => {
+    test("of one matcher with equal samples are equal", () => {
+      expect({ n: expect.toBeDivisibleBy(2) }).toEqual({ n: expect.toBeDivisibleBy(2) });
+      expect({ n: expect.toBeDivisibleBy(2) }).toStrictEqual({ n: expect.toBeDivisibleBy(2) });
+    });
+
+    test("with different samples differ", () => {
+      expect({ n: expect.toBeDivisibleBy(2) }).not.toEqual({ n: expect.toBeDivisibleBy(3) });
+    });
+
+    test("of different polarity differ", () => {
+      expect({ n: expect.toBeDivisibleBy(2) }).not.toEqual({ n: expect.not.toBeDivisibleBy(2) });
+    });
+
+    test("of different matchers are equal under toEqual and differ under toStrictEqual", () => {
+      expect({ n: expect.toBeDivisibleBy(2) }).toEqual({ n: expect.toTakeSample(2) });
+      expect({ n: expect.toBeDivisibleBy(2) }).not.toStrictEqual({ n: expect.toTakeSample(2) });
+    });
+  });
+
+  describe("names", () => {
+    test("the asymmetric forms are writable, enumerable and configurable properties", () => {
+      for (const holder of [expect, expect.not]) {
+        const d = Object.getOwnPropertyDescriptor(holder, "toBeDivisibleBy");
+        expect([typeof d.value, d.writable, d.enumerable, d.configurable]).toEqual(["function", true, true, true]);
+      }
+    });
+
+    test("a name expect already has is replaced", () => {
+      const before = expect.assertions;
+      expect.extend({ assertions: () => ({ pass: true, message: () => "replaced" }) });
+      expect(expect.assertions).not.toBe(before);
+      expect(String(expect.assertions(1))).toBe("assertions");
+    });
+
+    test("a name added again replaces both forms", () => {
+      expect.extend({ toBeAddedTwice: (actual) => ({ pass: actual === 1, message: () => "first" }) });
+      expect.extend({ toBeAddedTwice: (actual) => ({ pass: actual === 2, message: () => "second" }) });
+      expect(2).toBeAddedTwice();
+      expect({ v: 2 }).toEqual({ v: expect.toBeAddedTwice() });
+      expect({ v: 1 }).toEqual({ v: expect.not.toBeAddedTwice() });
+    });
+  });
+});
