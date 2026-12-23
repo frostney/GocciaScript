@@ -301,6 +301,14 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
   }
 
   const byId = new Map(steps.filter(s => s.id).map(s => [s.id, s]));
+  const marker = byId.get('cancelled-at-start');
+  assert.ok(marker, 'action.yml must note a job cancelled before the upload');
+  assert.equal(marker.if, 'cancelled()', 'the marker must run only in a job already cancelled');
+  assert.equal(marker.shell, 'bash');
+  assert.ok(
+    steps.indexOf(marker) < steps.indexOf(byId.get('first-v7')) && steps.indexOf(marker) < steps.indexOf(byId.get('first-v4')),
+    'the marker must come before both first tries',
+  );
   const validateStep = steps.find(s => /Validate action version/.test(s.name || ''));
   assert.ok(validateStep, 'action.yml must validate unsupported action-version values');
   assert.equal(validateStep.if, "${{ !cancelled() && inputs.action-version != 'v7' && inputs.action-version != 'v4' }}");
@@ -331,8 +339,8 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
     assert.equal(first['continue-on-error'], 'true', `first-${ver} must set continue-on-error: true`);
     assert.equal(
       first.if,
-      `\${{ always() && inputs.action-version == '${ver}' }}`,
-      `first-${ver} must run under always() for its own version, so the calling step's if: decides as it did for a direct upload`,
+      `\${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && inputs.action-version == '${ver}' }}`,
+      `first-${ver} must run for its own version unless the job was cancelled after the calling step started`,
     );
     assert.equal(first.with.overwrite, '${{ inputs.overwrite }}');
 
@@ -379,7 +387,7 @@ test('the report step warns on a recovered upload and fails the step after two f
   const waits = steps.filter(s => /sleep \d+/.test(s.run || ''));
   assert.equal(waits.length, 1, 'one pause between the tries');
   for (const step of steps) {
-    if (/^first-v[47]$/.test(step.id || '')) continue;
+    if (/^(first-v[47]|cancelled-at-start)$/.test(step.id || '')) continue;
     assert.doesNotMatch(step.if || '', /always\(\)/, `step "${step.name}" must not run in a cancelled job`);
     assert.match(step.if || '', /^\$\{\{ !cancelled\(\) && /, `step "${step.name}" must skip in a cancelled job`);
   }
