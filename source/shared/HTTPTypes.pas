@@ -73,13 +73,14 @@ type
     checks of the addresses it finds; hesConnect covers every address tried;
     hesSecure is the TLS handshake; hesWait ends at the response's first
     byte. A hop on an open connection makes no lookup, connection or
-    handshake, and one to a name the policy refuses makes no step. }
+    handshake, and one to a name the policy refuses, or that was cancelled
+    before it began, makes no step. }
   THTTPExchangeStep = (hesLookup, hesConnect, hesSecure, hesSend, hesWait,
     hesReceive);
 
   { One hop of a request: what was sent, what came back and how long each
-    step took. Times are GetNanoseconds readings (TimingUtils), except the
-    start's time of day. }
+    step took. StartedNanoseconds and FinishedNanoseconds are GetNanoseconds
+    readings (TimingUtils). }
   THTTPExchange = record
     Method: string;
     { The hop's URL, without its fragment. }
@@ -94,8 +95,9 @@ type
     RemoteAddress: string;
     { The hop used a connection an earlier one had opened. }
     ReusedConnection: Boolean;
-    { 'HTTP/1.1' or 'HTTP/1.0'; empty, as every field below it, until a
-      response's headers arrived. }
+    { The version the status line names, such as 'HTTP/1.1'. This and the
+      fields down to ResponseBodyBytes are empty for a hop no response's
+      headers arrived for. }
     ResponseProtocol: string;
     StatusCode: Integer;
     StatusText: string;

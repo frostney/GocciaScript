@@ -2491,12 +2491,12 @@ begin
   try
     while True do
     begin
-      CheckCancelled;
-      Parsed := ParseHTTPURL(CurrentURL);
       if Retried then
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
+      CheckCancelled;
+      Parsed := ParseHTTPURL(CurrentURL);
       { A hop made again asks for the same name. }
       if not Retried then
         ValidateName(Parsed);
@@ -2646,6 +2646,8 @@ begin
       except
         on E: Exception do
         begin
+          { Closing the connection is no part of the step that failed. }
+          ARecorder.EndStep;
           CloseConnection;
           { A cancelled request is not retried, whatever its read reported. }
           CheckCancelled;
@@ -2738,6 +2740,7 @@ begin
       Break;
     end;
   finally
+    ARecorder.EndStep;
     CloseConnection;
   end;
 end;

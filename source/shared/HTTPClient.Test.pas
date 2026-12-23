@@ -128,6 +128,8 @@ type
     {$ENDIF}
     procedure TestReportsEachHop;
     procedure TestReportsAReplacedConnectionOnce;
+    procedure TestReportsAHopRefusedAsItIsMadeAgain;
+    procedure TestReportsACancelBetweenHops;
     procedure TestReportsAFailedHop;
     procedure TestReportsARefusedHop;
     procedure TestReportsWhyARequestEndedAtAHop;
@@ -599,6 +601,8 @@ type
   public
     Exchanges: array of THTTPExchange;
     MarkedTime: Int64;
+    { Cancelled as the first exchange is reported, when given. }
+    Cancellation: TNetworkCancellation;
     procedure MarkTime;
     procedure Add(const AExchange: THTTPExchange);
     { A line for each: the method, the status, whether the connection was new
@@ -616,6 +620,8 @@ procedure TExchangeLog.Add(const AExchange: THTTPExchange);
 begin
   SetLength(Exchanges, Length(Exchanges) + 1);
   Exchanges[High(Exchanges)] := AExchange;
+  if Assigned(Cancellation) then
+    Cancellation.Cancel;
 end;
 
 function TExchangeLog.Summary: string;
@@ -1355,6 +1361,9 @@ begin
   Test('Reports each hop it makes', TestReportsEachHop);
   Test('Reports a hop made again on a new connection once',
     TestReportsAReplacedConnectionOnce);
+  Test('Reports a hop refused as it is made again without its first attempt',
+    TestReportsAHopRefusedAsItIsMadeAgain);
+  Test('Reports a cancel between two hops', TestReportsACancelBetweenHops);
   Test('Reports a failed hop', TestReportsAFailedHop);
   Test('Reports a refused hop', TestReportsARefusedHop);
   Test('Reports why a request ended at a hop',
@@ -3295,6 +3304,9 @@ begin
     Server.WaitFor;
     Canceller.WaitFor;
     Expect<string>(Log.Summary).ToBe('GET 200 new LC-SWR');
+    { the body had been read whole }
+    Expect<Integer>(Log.Exchanges[0].ResponseBodyBytes)
+      .ToBe(Length(EMPTY_BLOCKS_DEFLATE_BROTLI) div 2);
     Expect<string>(Log.Exchanges[0].Error).ToBe('HTTP request cancelled');
   finally
     Server.Free;
@@ -4840,6 +4852,75 @@ begin
   finally
     Server.Free;
     Gate.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsAHopRefusedAsItIsMadeAgain;
+var
+  Gate: THopGate;
+  Log: TExchangeLog;
+  Outcome: string;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  Log := TExchangeLog.Create;
+  Gate := THopGate.Create;
+  { the first hop, the second on the connection it lost, and that one again }
+  Gate.DenyAddressCheck := 3;
+  Server := TKeepAliveServer.Create(['{close}' + KEEP_ALIVE_HOP]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.HostCheck := Gate.Check;
+    Policy.OnExchange := Log.Add;
+    Outcome := 'answered';
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 5000,
+        Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        Outcome := E.Scope;
+    end;
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 0 new L-----');
+    Expect<string>(Log.Exchanges[1].DeniedScope).ToBe(Outcome);
+    { its name was not asked for again }
+    Expect<Integer>(Gate.NameChecks).ToBe(2);
+    Expect<Integer>(Length(Log.Exchanges[1].RequestHeaders)).ToBe(0);
+    Expect<Integer>(Log.Exchanges[1].RequestHeaderBytes).ToBe(0);
+    Expect<string>(Log.Exchanges[1].RemoteAddress).ToBe('');
+  finally
+    Server.Free;
+    Gate.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsACancelBetweenHops;
+var
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Log := TExchangeLog.Create;
+  Log.Cancellation := TNetworkCancellation.Create;
+  Policy := DefaultHTTPPolicy;
+  Policy.Cancellation := Log.Cancellation;
+  Policy.OnExchange := Log.Add;
+  Server := TCannedResponseServer.Create([
+    'HTTP/1.1 302 Found'#13#10'Location: /next'#13#10 +
+    'Content-Length: 0'#13#10'Connection: close'#13#10#13#10]);
+  try
+    Expect<string>(FetchStart(Server, Policy, Response))
+      .ToBe('error: HTTP request cancelled');
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 0 new ------');
+    Expect<string>(Log.Exchanges[0].Error).ToBe('');
+    Expect<string>(Log.Exchanges[1].Error).ToBe('HTTP request cancelled');
+  finally
+    Server.Free;
+    Log.Cancellation.Release;
     Log.Free;
   end;
 end;
