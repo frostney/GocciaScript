@@ -1170,8 +1170,12 @@ end;
 
 // A glob that matches nothing stays as written, and ls fails on it.
 procedure TTestSandboxShell.ExpectNoMatch(const ACommand: string);
+var
+  Res: TExecResult;
 begin
-  Expect<Integer>(FShell.Exec(ACommand).ExitCode).ToBe(1);
+  Res := FShell.Exec(ACommand);
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.Output).ToBe('');
 end;
 
 procedure TTestSandboxShell.TestSplitFlagsNamesWholeCharacter;
@@ -1360,6 +1364,13 @@ begin
   ExpectOutput('find /e -type f -name ''[a-' + EMOJI + ']''',
     '/e/' + EMOJI + #10);
   ExpectOutput('grep -r --include=''?'' z /e', '/e/' + EMOJI + ':z'#10);
+  ExpectOutput('find /e -type f -iname ''[' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -path ''/e/?''', '/e/' + EMOJI + #10);
+  FFs.MakeDirectory('/x/' + EMOJI, True);
+  FFs.WriteAllText('/x/' + EMOJI + '/f', 'z');
+  FFs.WriteAllText('/x/ab', 'z');
+  ExpectOutput('grep -r --exclude-dir=''?'' z /x', '/x/ab:z'#10);
   ExpectNoMatch('cd /e && ls ??');
   ExpectNoMatch('cd /e && ls *' + LONE_LOW);
   ExpectNoMatch('cd /e && ls [' + LONE_HIGH + ']*');
