@@ -99,6 +99,11 @@ type
     // How deep expression containers and template substitutions nest, each
     // read by a TransformSource of its own.
     FExpressionDepth: Integer;
+    // How many `<` expression containers have copied so far. A container after
+    // one that copied any goes in parentheses: side by side in the factory's
+    // call, the two could read as one expression with type arguments, as
+    // `f < a, b > (c)` does.
+    FContainerLessThans: Integer;
     FHasJSX: Boolean;
     FFileName: string;
     FJSXDepth: Integer;
@@ -2449,9 +2454,9 @@ var
   GuardPosition: Integer;
   HasSpread: Boolean;
   PendingNewlines, SpreadDots, SpreadLineBreaks: Integer;
-  ShorthandLineBreaks, BraceLine, BraceColumn: Integer;
+  ShorthandLineBreaks, BraceLine, BraceColumn, LessThansBefore: Integer;
   IsSpread: Boolean;
-  ValuePrefix: string;
+  ValuePrefix, ValueSuffix: string;
   SubResult: TGocciaJSXTransformResult;
   NameStart, QuoteStart: Integer;
 
@@ -2496,6 +2501,18 @@ var
     end;
   end;
 
+  // Sets the parentheses a container's value goes in after a `<` was copied.
+  procedure SetValueParentheses;
+  begin
+    ValuePrefix := '';
+    ValueSuffix := '';
+    if FContainerLessThans > LessThansBefore then
+    begin
+      ValuePrefix := '(';
+      ValueSuffix := ')';
+    end;
+  end;
+
   { An attribute value reaches the output unchanged apart from the JSX inside
     it, so its own map is the inner transformer's, measured in this source. }
   procedure NoteAttributeValue(const ABufferOffset: Integer;
@@ -2510,6 +2527,7 @@ begin
   SegmentCount := 0;
   AttrCount := 0;
   PendingNewlines := ALeadingNewlines;
+  LessThansBefore := FContainerLessThans;
   CurrentObjAttrs := TStringBuffer.Create;
   // A local record's unmanaged fields start as whatever was on the stack.
   CurrentObjRuns.Reset;
@@ -2557,6 +2575,7 @@ begin
       AdvanceInput;
       AdvanceInput;
 
+      SetValueParentheses;
       ValueEnd := TransformContainerAt(SubResult);
       try
         while not IsAtEnd and (FPos < ValueEnd) do
@@ -2565,9 +2584,10 @@ begin
         SetLength(Segments, SegmentCount);
         Segments[SegmentCount - 1].Kind := askSpread;
         Segments[SegmentCount - 1].Content :=
-          StringOfChar(#10, SpreadLineBreaks) + SubResult.Source;
+          StringOfChar(#10, SpreadLineBreaks) + ValuePrefix +
+          SubResult.Source + ValueSuffix;
         Segments[SegmentCount - 1].Runs.AppendShifted(SubResult.OriginMap.Runs,
-          SpreadLineBreaks, 0);
+          SpreadLineBreaks + Length(ValuePrefix), 0);
         NoteNestedTokens(SubResult.Tokens);
         NoteNestedComments(SubResult.Comments);
       finally
@@ -2680,16 +2700,17 @@ begin
       begin
         NoteToken(jtkPunctuator, FPos, FPos + 1);
         AdvanceInput;
+        SetValueParentheses;
         ValueEnd := TransformContainerAt(SubResult);
         try
           while not IsAtEnd and (FPos < ValueEnd) do
             AdvanceInput;
-          ValuePrefix := ' ' + FormatPropertyKey(AttrName) + ': ';
+          ValuePrefix := ' ' + FormatPropertyKey(AttrName) + ': ' + ValuePrefix;
           NoteAttributeValue(CurrentObjAttrs.Length + Length(ValuePrefix),
             SubResult);
           NoteNestedTokens(SubResult.Tokens);
           NoteNestedComments(SubResult.Comments);
-          CurrentObjAttrs.Append(ValuePrefix + SubResult.Source);
+          CurrentObjAttrs.Append(ValuePrefix + SubResult.Source + ValueSuffix);
         finally
           SubResult.OriginMap.Free;
         end;
@@ -2748,13 +2769,15 @@ procedure TGocciaJSXTransformer.EmitJSXChildren(const ATagName: string;
 var
   Text: string;
   ChildStartLine, ChildStartColumn: Integer;
-  ContainerEnd: Integer;
+  ContainerEnd, LessThansBefore: Integer;
   GuardPosition: Integer;
+  NeedsParentheses: Boolean;
   TextStart: Integer;
   ContainerComments: TGocciaCommentSpanArray;
   Message: string;
 begin
   GuardPosition := 0;
+  LessThansBefore := FContainerLessThans;
   while not IsAtEnd do
   begin
     RequireScanProgress(GuardPosition, scChildren);
@@ -2797,7 +2820,17 @@ begin
       Emit(', ');
       FSourceMap.AddMapping(FOutputLine, FOutputColumn - 1, 0,
         ChildStartLine - 1, ChildStartColumn - 1);
+      // A spread child, `{...items}`, takes no parentheses.
+      NeedsParentheses := (FContainerLessThans > LessThansBefore) and
+        (Copy(FSource, SkipTriviaAt(FPos), 3) <> '...');
+      if NeedsParentheses then
+        Emit('(');
       CopyJSXExpression;
+      if NeedsParentheses then
+      begin
+        Emit(')');
+        AnchorOrigin;
+      end;
       if not IsAtEnd and (CurrentChar = '}') then
       begin
         NoteToken(jtkPunctuator, FPos, FPos + 1);
@@ -2955,6 +2988,7 @@ begin
       AResult.Comments := Inner.FComments;
       Result := Inner.FPos;
       FTypeScannedTo := Inner.FTypeScannedTo;
+      Inc(FContainerLessThans, Inner.FContainerLessThans);
     finally
       FListParser := Inner.FListParser;
       FListLexer := Inner.FListLexer;
@@ -3259,7 +3293,9 @@ begin
       end;
 
       if AContainer then
-        if C = '{' then
+        if C = '<' then
+          Inc(FContainerLessThans)
+        else if C = '{' then
           Inc(BraceDepth)
         else if C = '}' then
         begin
