@@ -180,6 +180,8 @@
   const taByteOffset = uncurryThis(getOwnPropertyDescriptor(TAP, 'byteOffset').get);
   const taLength = uncurryThis(getOwnPropertyDescriptor(TAP, 'length').get);
   const symbolValueOf = Symbol.prototype.valueOf;
+  const SetPrototype = Set.prototype, MapPrototype = Map.prototype;
+  const AggregateErrorPrototype = typeof global.AggregateError === 'function' ? global.AggregateError.prototype : null;
 
   // the library itself, made when goccia:test is first imported (Goccia.HostAPI InstallTestingAPI), which may be
   // after a script ran: it calls only what the lines above captured, so it uses the realm's own intrinsics however
@@ -421,7 +423,7 @@
       static is(v) { return v !== null && typeof v === 'object' && #spec in v; }
       static spec(v) { return v.#spec; }
       asymmetricMatch(other) { return this.#spec.match(other, looseEquals); }
-      toString() { return this.#spec.display(); }
+      toString() { return this.#spec.text(); }
       toAsymmetricMatcher() { return this.#spec.display(); }
     }
     const isAsym = AsymmetricMatcher.is;
@@ -431,6 +433,8 @@
         kind, sample, inverse: !!inverse, hasSample: true, match, ownEquality: false,
         name: inverse ? names[1] : names[0],
         display() { return spec.name; },
+        // toString's text, which an expect.extend matcher keeps apart from display (see customMatcher)
+        text() { return spec.display(); },
         // matchers of the same kind and polarity whose samples are equal
         equivalent(other, eq) {
           if (other.kind !== spec.kind || other.inverse !== spec.inverse) return false;
@@ -1373,6 +1377,258 @@
       return looseEquals(a, b);
     }
 
+    // ---------------- the equals an expect.extend matcher is given ----------------
+    // A matcher added with expect.extend gets Vitest's equals(a, b, customTesters, strictCheck) as this.equals, and its
+    // iterableEquality and subsetEquality testers in this.utils. The comparison above builds in the testers that each
+    // of the library's own matchers passes; this one is Vitest's eq as written, with whatever testers the script passes.
+    // At each pair a matcher on one side decides first. Then each tester is called in turn, with { equals } as this,
+    // the pair and the testers, and its first answer other than undefined is the answer. Then the pair compares by its
+    // class as above (boxed primitives, Dates, RegExps, Temporal values, errors) and last by its own enumerable keys.
+    // With no tester a Set, Map or typed array is just such an object, so any two Sets or any two Maps are equal, as in
+    // Vitest. strictCheck counts a key holding undefined and tells a hole from undefined; the testers' own comparisons
+    // do not inherit it. stack lists the pairs of objects on the current path, as eq's aStack and bStack do.
+    // The class comparison below repeats deepEqual's: a change to one (#3251) is made to both.
+    function extendEquals(a, b, customTesters, strictCheck) {
+      return testerEq(a, b, null, customTesters || [], !!strictCheck);
+    }
+    ObjectDefineProperty(extendEquals, 'name', { __proto__: null, value: 'equals', configurable: true });
+    function testerEq(a, b, stack, testers, strict) {
+      const am = isAsym(a), bm = isAsym(b);
+      // a matcher on one side (two are compared below, after the testers). asymmetricMatch(other, customTesters):
+      // objectContaining and arrayContaining compare with the testers, through a fresh equals without the strict key
+      // check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
+      if (am !== bm) {
+        const m = am ? a : b;
+        const own = AsymmetricMatcher.spec(m).ownEquality;
+        return asymMatch(m, am ? b : a, own ? looseEquals : (x, y) => extendEquals(x, y, testers));
+      }
+      for (let i = 0; i < testers.length; i++) {
+        const r = apply(testers[i], { equals: extendEquals }, [a, b, testers]);
+        if (r !== undefined) return r;
+      }
+      // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
+      // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
+      // comparison, which has none, takes any two families as equal and never shows them to a tester
+      if (am) {
+        return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) =>
+          (WeakMapPrototypeGet(matcherFamilies, x) === true && WeakMapPrototypeGet(matcherFamilies, y) === true) ||
+          testerEq(x, y, stack, testers, strict));
+      }
+      if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
+      if (ObjectIs(a, b)) return true;
+      if (a === null || b === null) return false;
+      const className = ObjectPrototypeToString(a);
+      if (className !== ObjectPrototypeToString(b)) return false;
+      switch (className) {
+        case '[object Boolean]':
+        case '[object String]':
+        case '[object Number]':
+          if (typeof a !== typeof b) return false;
+          if (typeof a !== 'object' && typeof b !== 'object') return ObjectIs(a, b);
+          return ObjectIs(boxValue(a, className), boxValue(b, className));
+        case '[object Date]': {
+          const numA = dateNumber(a), numB = dateNumber(b);
+          return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
+        }
+        case '[object RegExp]':
+          return regExpSourceOf(a) === regExpSourceOf(b) && regExpFlagsOf(a) === regExpFlagsOf(b);
+        case '[object Temporal.Instant]':
+        case '[object Temporal.ZonedDateTime]':
+        case '[object Temporal.PlainDateTime]':
+        case '[object Temporal.PlainDate]':
+        case '[object Temporal.PlainTime]':
+        case '[object Temporal.PlainYearMonth]':
+        case '[object Temporal.PlainMonthDay]':
+          return a.equals(b);
+        case '[object Temporal.Duration]':
+          return a.toString() === b.toString();
+      }
+      if (typeof a !== 'object' || typeof b !== 'object') return false;
+      const paired = pathPair(stack, a, b);
+      if (paired !== undefined) return paired;
+      const below = { a, b, next: stack };
+      if (className === '[object Array]' && a.length !== b.length) return false;
+      if (isError(a) && isError(b)) return errorsEqualWith(a, b, below, testers, strict);
+      const aKeys = extendKeys(a, strict);
+      let size = aKeys.length;
+      if (extendKeys(b, strict).length !== size) return false;
+      // the last key first, as eq walks them; the answer is the first key's, as a tester gave it
+      let result = true;
+      while (size--) {
+        const k = aKeys[size];
+        result = hasExtendKey(b, k, strict) && testerEq(a[k], b[k], below, testers, strict);
+        if (!result) return false;
+      }
+      return result;
+    }
+    // eq's hasKey: an own key, which loosely must hold something other than undefined
+    const hasExtendKey = (o, k, strict) => ObjectPrototypeHasOwnProperty(o, k) && (strict || o[k] !== undefined);
+    // eq's keys: the own enumerable string keys hasKey accepts, then the own enumerable symbols, whatever they hold
+    function extendKeys(o, strict) {
+      const out = filterList(keysOf(o), (k) => hasExtendKey(o, k, strict));
+      const symbols = getOwnPropertySymbols(o);
+      for (let i = 0; i < symbols.length; i++) {
+        const d = getOwnPropertyDescriptor(o, symbols[i]);
+        if (d !== undefined && d.enumerable) append(out, symbols[i]);
+      }
+      return out;
+    }
+    // Vitest's isErrorEqual: the class, name and message, the cause when the expected error has one, an
+    // AggregateError's errors, then the own enumerable properties, copied as a spread copies them
+    function errorsEqualWith(a, b, stack, testers, strict) {
+      let result = ObjectPrototypeToString(a) === ObjectPrototypeToString(b) && a.name === b.name && a.message === b.message;
+      if (typeof b.cause !== 'undefined') result = result && testerEq(a.cause, b.cause, stack, testers, strict);
+      if (AggregateErrorPrototype !== null && hasPrototype(a, AggregateErrorPrototype) && hasPrototype(b, AggregateErrorPrototype))
+        result = result && testerEq(a.errors, b.errors, stack, testers, strict);
+      return result && testerEq(spreadCopy(a), spreadCopy(b), stack, testers, strict);
+    }
+    function spreadCopy(o) {
+      const copy = {}, keys = Reflect.ownKeys(o);
+      for (let i = 0; i < keys.length; i++) {
+        const d = getOwnPropertyDescriptor(o, keys[i]);
+        if (d !== undefined && d.enumerable) put(copy, keys[i], o[keys[i]]);
+      }
+      return copy;
+    }
+    // A Set or Map whose own prototype is the realm's and that overrides none of what the testers call is read through
+    // the captured intrinsics, so a script that replaces Set.prototype's or Map.prototype's methods or iterator changes
+    // nothing here; any other one is read live, as Vitest reads it. Its Symbol.toStringTag is still read, as Vitest
+    // reads it, to choose the comparison.
+    const COLLECTION_READS = [SymbolIterator, 'size', 'has', 'get', 'constructor'];
+    function plainCollection(v) {
+      const proto = isSet(v) ? SetPrototype : isMap(v) ? MapPrototype : null;
+      if (proto === null || ObjectGetPrototypeOf(v) !== proto) return false;
+      for (let i = 0; i < COLLECTION_READS.length; i++) if (ObjectPrototypeHasOwnProperty(v, COLLECTION_READS[i])) return false;
+      return true;
+    }
+    // Vitest's hasIterator, and the constructor iterableEquality compares
+    const extendIterates = (v) => v !== null && (plainCollection(v) || isPlainString(v) || iterates(v, typedKind(v)));
+    function constructorOf(v) {
+      if (plainCollection(v)) return isSet(v) ? Set : Map;
+      return isPlainString(v) ? StringCtor : v.constructor;
+    }
+    const plainTypedArray = (v) => typedKind(v) !== undefined && isPlainTyped(v);
+    // f for each value a for-of over v gives, until f returns false
+    function eachValue(v, f) {
+      if (plainCollection(v)) {
+        const list = isSet(v) ? setMembers(v) : mapEntries(v);
+        for (let i = 0; i < list.length; i++) if (f(list[i]) === false) return;
+      } else if (plainTypedArray(v)) {
+        for (let i = 0; i < taLength(v); i++) if (f(v[i]) === false) return;
+      } else {
+        for (const x of isPlainString(v) ? plainCharacters(v) : v) if (f(x) === false) return;
+      }
+    }
+    // an iterator over the values eachValue gives, read the same way
+    function valueIterator(v) {
+      const list = plainCollection(v) ? (isSet(v) ? setMembers(v) : mapEntries(v)) : null;
+      if (list !== null || plainTypedArray(v)) {
+        let i = 0;
+        const size = list !== null ? list.length : taLength(v);
+        return {
+          __proto__: null,
+          next: () => (i < size ? { done: false, value: list !== null ? list[i++] : v[i++] } : { done: true, value: undefined }),
+        };
+      }
+      return (isPlainString(v) ? plainCharacters(v) : v)[SymbolIterator]();
+    }
+    // Vitest's iterableEquality: undefined unless both are objects with an iterator and neither is an array. Their
+    // constructors must match. A Set's members then match in any order, a Map's entries by key or by key and value,
+    // and another iterable's values in order, each through equals with the testers it was given, itself replaced by one
+    // that keeps the iterables under comparison; then their own entries compare as arrays. Like Vitest's, it checks
+    // only the actual side for a cycle.
+    function iterableEquality(a, b, customTesters = []) {
+      return iterablesEqualWith(a, b, customTesters, null);
+    }
+    function iterablesEqualWith(a, b, testers, stack) {
+      if (typeof a !== 'object' || typeof b !== 'object' || isArray(a) || isArray(b) || !extendIterates(a) ||
+          !extendIterates(b)) return undefined;
+      if (constructorOf(a) !== constructorOf(b)) return false;
+      const known = pairedIterable(stack, a, b);
+      if (known !== undefined) return known;
+      const below = { a, b, next: stack };
+      const inner = filterList(testers, (t) => t !== iterableEquality);
+      append(inner, (x, y) => iterablesEqualWith(x, y, copyList(testers), below));
+      const same = (x, y) => extendEquals(x, y, inner) === true;
+      const aSize = plainCollection(a) ? sizeOf(a) : a.size;
+      if (aSize !== undefined) {
+        if (aSize !== (plainCollection(b) ? sizeOf(b) : b.size)) return false;
+        const className = ObjectPrototypeToString(a);
+        if (className === '[object Set]') {
+          const has = plainCollection(b) ? (x) => apply(setHas, b, [x]) : (x) => b.has(x);
+          let allFound = true;
+          eachValue(a, (x) => {
+            if (has(x)) return true;
+            let found = false;
+            eachValue(b, (y) => { if (same(x, y)) found = true; });
+            if (!found) allFound = false;
+            return found;
+          });
+          return allFound;
+        }
+        if (className === '[object Map]') {
+          const plainB = plainCollection(b);
+          const has = plainB ? (k) => apply(mapHas, b, [k]) : (k) => b.has(k);
+          const get = plainB ? (k) => apply(mapGet, b, [k]) : (k) => b.get(k);
+          let allFound = true;
+          eachValue(a, (entry) => {
+            if (has(entry[0]) && extendEquals(entry[1], get(entry[0]), inner)) return true;
+            let found = false;
+            eachValue(b, (other) => { if (same(entry[0], other[0]) && same(entry[1], other[1])) found = true; });
+            if (!found) allFound = false;
+            return found;
+          });
+          return allFound;
+        }
+      }
+      const bIterator = valueIterator(b);
+      let inOrder = true;
+      eachValue(a, (x) => {
+        const next = bIterator.next();
+        if (next.done || !extendEquals(x, next.value, inner)) inOrder = false;
+        return inOrder;
+      });
+      if (!inOrder || !bIterator.next().done) return false;
+      const entries = (o) => mapList(keysOf(o), (k) => [k, o[k]]);
+      return !!extendEquals(entries(a), entries(b), inner);
+    }
+    // Vitest's subsetEquality: undefined unless the subset is an object with keys (not an array, error, Date, Set or
+    // Map); else whether the object has each of its keys, own or on a prototype below Object.prototype, holding an
+    // equal value, compared with the testers it was given and itself, which there matches nested objects as subsets
+    // too. A subset object met again inside itself compares in full, without this tester.
+    function subsetEquality(object, subset, customTesters = []) {
+      return subsetTester(filterList(customTesters, (t) => t !== subsetEquality), new WeakMapCtor())(object, subset);
+    }
+    function subsetTester(testers, seen) {
+      const tester = (object, subset) => {
+        if (!isObject(subset) || typeof subset !== 'object' || isArray(subset) || isError(subset) || isDateProto(subset) ||
+            hasPrototype(subset, SetPrototype) || hasPrototype(subset, MapPrototype)) return undefined;
+        return everyList(keysOf(subset), (key) => {
+          const expected = subset[key];
+          const tracked = expected !== null && typeof expected === 'object';
+          if (tracked) {
+            if (WeakMapPrototypeGet(seen, expected) === true) return extendEquals(object[key], expected, testers);
+            WeakMapPrototypeSet(seen, expected, true);
+          }
+          const result = object !== null && object !== undefined && subsetHasKey(object, key) &&
+            extendEquals(object[key], expected, concatLists(testers, [tester]));
+          if (tracked) WeakMapPrototypeSet(seen, expected, false);
+          return result;
+        });
+      };
+      return tester;
+    }
+    function subsetHasKey(o, k) {
+      for (let p = o; p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+        if (ObjectPrototypeHasOwnProperty(p, k)) return true;
+      return false;
+    }
+    // what this is in an expect.extend matcher: the expectation's polarity (an asymmetric matcher's own, which is set
+    // for expect.not's), the equals above and its testers
+    const extendContext = (isNot) => ({ isNot, equals: extendEquals, utils: { iterableEquality, subsetEquality } });
+    // the family object of each expect.extend call's matchers (see customMatcher)
+    const matcherFamilies = new WeakMapCtor();
+
     // ---------------- toThrow ----------------
     // the text the string and RegExp forms match: a thrown string itself, or an object's string message. A thrown
     // null or undefined matches any text; anything else offers none.
@@ -1480,6 +1736,12 @@
       maxWidth: Infinity, min: false, printBasicPrototype: false, printFunctionName: false, spacingInner: '\n',
       spacingOuter: '\n',
     };
+    // Vitest's stringify: pretty-format's defaults to a depth of 10, strings unescaped
+    const STRINGIFY_SETTINGS = {
+      callToJSON: true, escapeRegex: false, escapeString: false, indent: '  ', maxDepth: 10, maxWidth: Infinity,
+      min: false, printBasicPrototype: true, printFunctionName: true, spacingInner: '\n', spacingOuter: '\n', plugins: [],
+    };
+    const stringify = (v) => toLF(format(v, STRINGIFY_SETTINGS, '', 0, [], false));
     const quoteString = (s, escape) => '"' + (escape ? replaceMatches(s, /["\\]/g, (m) => '\\' + m[0]) : s) + '"';
     const escapeRegExpText = (s) => replaceMatches(s, /[$()*+.?[\\\]^{|}]/g, (m) => '\\' + m[0]);
     function stringTag(v) {
@@ -1615,7 +1877,12 @@
         case 'symbol': return String(v);
       }
       if (isMock(v)) return formatMockValue(v, s, indentation, depth, refs);
-      if (typeof v === 'function') return '[Function]';
+      // pretty-format's printFunction: the name only when the settings ask for it, anonymous when it has none
+      if (typeof v === 'function') {
+        if (!s.printFunctionName) return '[Function]';
+        const fnName = v.name;
+        return '[Function ' + (typeof fnName === 'string' && fnName !== '' ? fnName : 'anonymous') + ']';
+      }
       if (brand(symbolValueOf)(v)) return String(apply(symbolValueOf, v, []));
       if (isWeakMap(v)) return 'WeakMap {}';
       if (isWeakSet(v)) return 'WeakSet {}';
@@ -2112,7 +2379,7 @@
         put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
-          const r = apply(fn, { isNot: this.#not, equals: looseEquals }, callArgs);
+          const r = apply(fn, extendContext(this.#not), callArgs);
           this.#check(!!r.pass, () => (typeof r.message === 'function' ? r.message() : String(r.message || name)));
         });
         PromiseExpectation.forward(name);
@@ -2182,9 +2449,7 @@
     put(expect, 'toBeFasterThan', (s, o) => toBeFasterThan(s, o, false));
     put(expect, 'toBeSlowerThan', (s, o) => toBeSlowerThan(s, o, false));
     // expect.not holds the inverse matchers; there is no inverse of any or anything
-    ObjectDefineProperty(expect, 'not', {
-      __proto__: null,
-      value: {
+    const expectNot = {
         arrayContaining: (s) => arrayContaining(s, true),
         objectContaining: (s) => objectContaining(s, true),
         stringContaining: (s) => stringContaining(s, true),
@@ -2195,12 +2460,43 @@
         toSatisfy: (s) => toSatisfy(s, true),
         toBeFasterThan: (s, o) => toBeFasterThan(s, o, true),
         toBeSlowerThan: (s, o) => toBeSlowerThan(s, o, true),
-      },
-      configurable: true,
-    });
+    };
+    ObjectDefineProperty(expect, 'not', { __proto__: null, value: expectNot, configurable: true });
     put(expect, 'assertions', (n) => { expectedAssertions = n; });
     put(expect, 'hasAssertions', () => { needAssertions = true; });
-    put(expect, 'extend', (obj) => { const keys = keysOf(obj); for (let i = 0; i < keys.length; i++) Expectation.custom(keys[i], obj[keys[i]]); });
+    // expect.extend adds each matcher to every expectation and, as Vitest does, as an asymmetric matcher on expect and
+    // expect.not, replacing what either already holds under its name
+    put(expect, 'extend', (obj) => {
+      const keys = keysOf(obj);
+      for (let i = 0; i < keys.length; i++) {
+        const name = keys[i], fn = obj[name];
+        Expectation.custom(name, fn);
+        // Vitest makes a class for each matcher it adds, so two of its asymmetric matchers are of the same class only
+        // when one call added both
+        const family = new (class {})();
+        WeakMapPrototypeSet(matcherFamilies, family, true);
+        put(expect, name, (...sample) => customMatcher(name, fn, family, copyList(sample), false));
+        put(expectNot, name, (...sample) => customMatcher(name, fn, family, copyList(sample), true));
+      }
+    });
+    // expect.name(...sample) matches a value the matcher passes for: it is called with the value and the sample, and
+    // this as in the assertion, with isNot set for expect.not.name, which matches a value the matcher fails for.
+    // Vitest reads only pass from what it returns, so a result without one, or a matcher's Promise, does not match.
+    // It prints as name<sample> in a message and toAsymmetricMatcher, its toString as name (not.name for expect.not).
+    function customMatcher(name, fn, family, sample, inverse) {
+      return matcher('custom', [name, 'not.' + name], sample, inverse, function match(v) {
+        const callArgs = [v];
+        for (let i = 0; i < sample.length; i++) append(callArgs, sample[i]);
+        return not(this, !!apply(fn, extendContext(this.inverse), callArgs).pass);
+      }, (spec) => ({
+        display: () => spec.name + '<' + ArrayPrototypeJoin(mapList(sample, stringify), ', ') + '>',
+        text: () => spec.name,
+        family,
+        // Vitest compares two of them as objects: their polarity and sample, and under toStrictEqual their class
+        equivalent: (other, eq) => other.kind === 'custom' && other.inverse === spec.inverse && eq(family, other.family) &&
+          eq(sample, other.sample),
+      }));
+    }
 
     // ---------------- mocks ----------------
     function mock(...args) {
