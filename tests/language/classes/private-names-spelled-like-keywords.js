@@ -82,14 +82,19 @@ describe("private names spelled like keywords", () => {
     expect(C.read()).toBe(1);
   });
 
-  test("get and set are names after a #, not the start of an accessor", () => {
-    class C {
-      #get = 1;
-      #set() { return 2; }
-      static get #static() { return 3; }
-      all() { return [this.#get, this.#set(), C.#static]; }
-    }
-    expect(new C().all()).toEqual([1, 2, 3]);
+  test("a field named #get is not a getter", () => {
+    class C { #get = 1; read() { return this.#get; } }
+    expect(new C().read()).toBe(1);
+  });
+
+  test("a method named #set is not a setter", () => {
+    class C { #set() { return 1; } call() { return this.#set(); } }
+    expect(new C().call()).toBe(1);
+  });
+
+  test("a static private getter named #static", () => {
+    class C { static get #static() { return 1; } static read() { return C.#static; } }
+    expect(C.read()).toBe(1);
   });
 
   test("an optional chain", () => {
@@ -109,25 +114,37 @@ describe("private names spelled like keywords", () => {
     expect(C.has({})).toBe(false);
   });
 
-  test("a / after the name divides, in the scans that look ahead too", () => {
-    class Quotient {
+  test("a / after the name divides", () => {
+    class C { #in = 12; read() { return this.#in / 2 / 3; } }
+    expect(new C().read()).toBe(2);
+  });
+
+  test("a / after the name divides in an arrow function's parameters", () => {
+    class C {
       #return = 12;
-      #in = 12;
       #typeof = 12;
-      statement() { return this.#in / 2 / 3; }
-      arrow() { return ((a = this.#return / 2, b = this.#typeof / 3) => a + b)(); }
-      destructured() {
-        const { a = this.#return / 2 / 1 } = {};
-        const [b = this.#in / 3 / 1] = [];
-        return a + b;
-      }
-      template() { return `${this.#return / 2}${this.#typeof / 3 / 1}`; }
+      read() { return ((a = this.#return / 2, b = this.#typeof / 3) => a + b)(); }
     }
-    const quotient = new Quotient();
-    expect(quotient.statement()).toBe(2);
-    expect(quotient.arrow()).toBe(10);
-    expect(quotient.destructured()).toBe(10);
-    expect(quotient.template()).toBe("64");
+    expect(new C().read()).toBe(10);
+  });
+
+  test("a / after the name divides in an object pattern's default", () => {
+    class C { #return = 12; read() { const { a = this.#return / 2 / 1 } = {}; return a; } }
+    expect(new C().read()).toBe(6);
+  });
+
+  test("a / after the name divides in an array pattern's default", () => {
+    class C { #in = 12; read() { const [b = this.#in / 3 / 1] = []; return b; } }
+    expect(new C().read()).toBe(4);
+  });
+
+  test("a / after the name divides in a template's substitution", () => {
+    class C {
+      #return = 12;
+      #typeof = 12;
+      read() { return `${this.#return / 2}${this.#typeof / 3 / 1}`; }
+    }
+    expect(new C().read()).toBe("64");
   });
 
   test("an escaped spelling is the same name", () => {
@@ -138,16 +155,15 @@ describe("private names spelled like keywords", () => {
     expect(new Escaped().read()).toBe(2);
   });
 
-  test("a character that is not ASCII right after the name ends it", () => {
-    // The no-break space and the byte order mark are WhiteSpace (ES2026 §12.2).
-    class Spaced {
-      #in = 1;
-      #return = 2;
-      has(value) { return #in in value; }
-      sum() { return this.#in﻿+ this.#return ; }
-    }
-    expect(new Spaced().has(new Spaced())).toBe(true);
-    expect(new Spaced().sum()).toBe(3);
+  // The no-break space and the byte order mark are WhiteSpace (ES2026 §12.2).
+  test("a no-break space right after the name ends it", () => {
+    class C { #in = 1; has(value) { return #in in value; } }
+    expect(new C().has(new C())).toBe(true);
+  });
+
+  test("a byte order mark right after the name ends it", () => {
+    class C { #in = 1; read() { return this.#in﻿+ 1; } }
+    expect(new C().read()).toBe(2);
   });
 
   test("a decorator", () => {
