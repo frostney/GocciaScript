@@ -870,8 +870,11 @@ begin
 end;
 
 { True when AExpression is in parentheses that a preprocessor wrote, as the JSX
-  transformer does around an element after `new`. Those start where the
-  expression does in the file, and a file's own a character before it. }
+  transformer does around an element after `new`. Such a `(` stands for no text
+  of the file, so its offset maps to where the expression starts there. The `(`
+  of a file maps to itself, before the expression. Whether the offset maps
+  exactly does not tell them apart: a written `(` right after copied text maps
+  exactly to that text's end. }
 function TASTFlattener.HasWrittenParentheses(
   const AExpression: TGocciaExpression): Boolean;
 var

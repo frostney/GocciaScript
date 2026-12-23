@@ -707,6 +707,16 @@ describe("ast.parse with expressions", () => {
     expect(text(result, created.children[0])).toBe("<Tag b={f(1)} />");
   });
 
+  test("with jsx on, an element after new, a comment and a line break is measured in the file", () => {
+    const source = "const a = new /*c*/\n  <Tag />(2);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+    const created = find(result.root, "NewExpression");
+
+    expect(text(result, created)).toBe("new /*c*/\n  <Tag />(2)");
+    expect(kinds(created)).toEqual(["JSXElement", "NumericLiteral"]);
+    expect(text(result, created.children[0])).toBe("<Tag />");
+  });
+
   test("with jsx on, parentheses the file has around an element after new are reported", () => {
     const source = "const a = new (<Tag />)(2);\n";
     const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
