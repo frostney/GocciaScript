@@ -704,6 +704,14 @@ describe("an async matcher beside a script's Promise built-ins", () => {
     expect(await outcome(failing)).toBe("odd in a subclass");
   });
 
+  test("a Promise subclass that rejects rejects the assertion with its error", async () => {
+    class Rejecting extends PromiseCtor {}
+    expect.extend({
+      toRejectInASubclass: () => Rejecting.reject(new RangeError("rejected in a subclass")),
+    });
+    await expect(expect(1).toRejectInASubclass()).rejects.toThrow(RangeError);
+  });
+
   test("a Promise with a constructor of its own is settled without a script's then", async () => {
     expect.extend({
       toBeEvenWithOwnConstructor: (actual) => {

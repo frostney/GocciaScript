@@ -2399,9 +2399,10 @@
       // When that is Promise.prototype's (an async matcher's Promise, or a subclass's that keeps it), the then is not
       // looked up, and the assertion returns a Promise of the library's own that settles in the turn
       // result.then(settle) would. A Promise whose prototype is Promise.prototype, with no constructor of its own, is
-      // awaited while Promise.prototype.constructor is still the realm's Promise as a data property: Await then asks
-      // no species and no then, so no script's built-in reaches the verdict (no script runs between that check and
-      // the await). Any other is settled through the then the realm started with, whose species (another
+      // awaited while Promise.prototype.constructor is still the realm's Promise as a data property: for a Promise,
+      // Await then asks no species and no then, so no script's built-in reaches the verdict (no script runs between
+      // that check and the await). An object that only inherits Promise.prototype is no Promise: Await looks up its
+      // then, as Vitest calls it. Any other is settled through the then the realm started with, whose species (another
       // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
       // throws fails the assertion, but none can make a failing matcher pass. Such an assertion counts when it is
       // made, as Vitest counts an expect call, so one nobody awaits counts for its own test and never for a later one,
