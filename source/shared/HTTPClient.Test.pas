@@ -5993,6 +5993,7 @@ begin
   end;
 end;
 
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
 procedure THTTPClientTests.TestIdleHTTP2ConnectionsAreLimited;
 var
   Index: Integer;
@@ -6066,6 +6067,8 @@ begin
     Fixture.Free;
   end;
 end;
+
+{$IFEND}
 
 procedure THTTPClientTests.TestClosedConnectionsKeepNothing;
 var

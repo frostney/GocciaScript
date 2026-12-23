@@ -1021,7 +1021,7 @@ export function Landing({
             </AnchorH2>
           </div>
           <div className="feature-grid">
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>Conformance</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1050,7 +1050,7 @@ export function Landing({
                 </Text>
               </VStack>
             </Card>
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>Tested on every engine change</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1060,7 +1060,7 @@ export function Landing({
                 </Text>
               </VStack>
             </Card>
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>Fuzzing and memory checks</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1084,7 +1084,7 @@ export function Landing({
                 </Text>
               </VStack>
             </Card>
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>In production</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1096,7 +1096,7 @@ export function Landing({
                 </Text>
               </VStack>
             </Card>
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>Prebuilt for six targets</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1140,11 +1140,7 @@ export function Landing({
             {FEATURES.map((f) => {
               const I = FEATURE_ICONS[f.icon];
               return (
-                <Card
-                  key={f.title}
-                  className="paper-card feature-card"
-                  padding={6}
-                >
+                <Card key={f.title} className="feature-card" padding={6}>
                   <VStack gap={4}>
                     <div className="ficon">
                       <I size={20} />
@@ -1318,7 +1314,7 @@ export function Landing({
             <p>{NATIVE_PLATFORM_DESCRIPTION}</p>
           </div>
           <div className="feature-grid">
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>FreePascal</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1327,7 +1323,7 @@ export function Landing({
                 </Text>
               </VStack>
             </Card>
-            <Card className="paper-card feature-card" padding={6}>
+            <Card className="feature-card" padding={6}>
               <VStack gap={2}>
                 <Heading level={4}>Native embedding</Heading>
                 <Text as="p" type="supporting" display="block">
@@ -1350,7 +1346,7 @@ export function Landing({
               integrating the runtime.
             </p>
           </div>
-          <Card className="paper-card faq-list" padding={0}>
+          <Card padding={0}>
             <CollapsibleGroup type="multiple" hasDividers density="balanced">
               {FAQ_ITEMS.map((item) => (
                 <Collapsible

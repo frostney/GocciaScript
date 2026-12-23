@@ -41,6 +41,7 @@ function SameCharacterAt(const ALeft: string; const ALeftIndex: Integer;
   const ARight: string; const ARightIndex: Integer;
   out ALength: Integer): Boolean;
 function IsUnicodeSurrogateCodePoint(const ACodePoint: Cardinal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+function HasSurrogateCodeUnit(const AText: string): Boolean;
 function IsECMAScriptWhitespaceCodePoint(const ACodePoint: Cardinal): Boolean;
 function TrimECMAScriptWhitespace(const AText: string): string;
 function TrimECMAScriptWhitespaceStart(const AText: string): string;
@@ -303,6 +304,18 @@ end;
 function IsUnicodeSurrogateCodePoint(const ACodePoint: Cardinal): Boolean;
 begin
   Result := (ACodePoint >= $D800) and (ACodePoint <= $DFFF);
+end;
+
+// Whether AText holds a surrogate code unit, paired or not: without one,
+// every code unit of AText is a whole character.
+function HasSurrogateCodeUnit(const AText: string): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := 1 to Length(AText) do
+    if IsUnicodeSurrogateCodePoint(Ord(AText[Index])) then
+      Exit(True);
+  Result := False;
 end;
 
 function IsECMAScriptWhitespaceCodePoint(const ACodePoint: Cardinal): Boolean;
