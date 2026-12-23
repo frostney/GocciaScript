@@ -505,7 +505,8 @@ begin
     deadline at the latest, which the check below then finds passed }
   if (LimitRemainingMs > 0) and (LimitRemainingMs < T) then T := LimitRemainingMs;
   {$ENDIF}
-  R := SharedWait(SharedBlockOf(O^.Aux1), ByteIdx, @CellStillHolds, @Cell, T, WaitInterrupt);
+  { the run's own wait, which the deadline's timer ends as it fires, so the wait is not held to its piece }
+  R := SharedWait(SharedBlockOf(O^.Aux1), ByteIdx, @CellStillHolds, @Cell, T, WaitInterrupt, @WaitForRunEvent);
   PollDeadline;
   if InterruptWord^ <> 0 then Exit(AbortInterrupted);
   case R of
