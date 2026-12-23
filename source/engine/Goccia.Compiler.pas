@@ -1017,6 +1017,7 @@ type
       CallNode: TGocciaASTNode): Integer;
     procedure CompileMember(E: TGocciaMemberExpression; Dest: Integer);
     function ChainBegin(var Saved: TJumpList): Boolean;
+    function ChainLand: Integer;
     procedure ChainEnd(IsLink: Boolean; var Saved: TJumpList; Dest: Integer);
     procedure ChainObject(E: TGocciaExpression);
     procedure ChainAdd(J: Integer);
@@ -8097,7 +8098,7 @@ begin
 end;
 
 procedure TCompiler.CompileUnary(E: TGocciaUnaryExpression; Dest: Integer);
-var Save, ObjSave, R, K, J, CI: Integer; Operand: TGocciaExpression; M: TGocciaMemberExpression;
+var Save, ObjSave, R, K, J: Integer; Operand: TGocciaExpression; M: TGocciaMemberExpression;
   WEnds, SavedJ: TJumpList;
 begin
   NoBareYield(E.Operand);
@@ -8154,8 +8155,8 @@ begin
         { parentheses around the operand keep its reference, those around an optional chain too }
         Operand := ChainInParentheses(E.Operand);
         if Operand is TGocciaPrivateMemberExpression then
-          RaiseEarlyError('Private fields can not be deleted', Operand);
-        if (Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(Operand).ObjectExpr is TGocciaSuperExpression) then
+          RaiseEarlyError('Private fields can not be deleted', Operand)
+        else if (Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(Operand).ObjectExpr is TGocciaSuperExpression) then
         begin
           { 13.5.1.2 step 5.a: the reference is evaluated, then a super reference is a ReferenceError }
           M := TGocciaMemberExpression(Operand);
@@ -8188,10 +8189,9 @@ begin
           end
           else
             Emit(Ins(opDelProp, Dest, R, AtomConst(M.PropertyName)));
-          if Length(ChainJumps) > 0 then
+          J := ChainLand;
+          if J >= 0 then
           begin
-            J := EmitJ(opJmp, 0, 0);
-            for CI := 0 to High(ChainJumps) do PatchHere(ChainJumps[CI]);
             Emit(Ins(opLoadTrue, Dest, 0, 0));
             PatchHere(J);
           end;
@@ -8255,13 +8255,17 @@ end;
   Base + 1 (13.3.6.2 EvaluateCall). False, with nothing emitted, when E is none. A chain in parentheses
   ends at them: a short-circuit makes both undefined, and the call goes on to reject the value }
 function TCompiler.CompileMethodRef(E: TGocciaExpression; Base: Integer): Boolean;
-var Target: TGocciaExpression; M: TGocciaMemberExpression; P: TGocciaPrivateMemberExpression; K, I: Integer;
+var Target: TGocciaExpression; M: TGocciaMemberExpression; P: TGocciaPrivateMemberExpression; K: Integer;
   SavedJ: TJumpList;
 begin
   Target := ChainInParentheses(E);
   Result := (Target is TGocciaMemberExpression) or (Target is TGocciaPrivateMemberExpression);
   if not Result then Exit;
-  if Target <> E then ChainBegin(SavedJ);
+  if Target <> E then
+  begin
+    ChainLink := False;   { the parentheses start a chain of their own }
+    ChainBegin(SavedJ);
+  end;
   if Target is TGocciaPrivateMemberExpression then
   begin
     P := TGocciaPrivateMemberExpression(Target);
@@ -8315,10 +8319,9 @@ begin
   end;
   if Target <> E then
   begin
-    if Length(ChainJumps) > 0 then
+    K := ChainLand;
+    if K >= 0 then
     begin
-      K := EmitJ(opJmp, 0, 0);
-      for I := 0 to High(ChainJumps) do PatchHere(ChainJumps[I]);
       Emit(Ins(opLoadUndef, Base, 0, 0));
       Emit(Ins(opLoadUndef, Base + 1, 0, 0));
       PatchHere(K);
@@ -8649,15 +8652,24 @@ begin
   end;
 end;
 
+{ the end of a chain that short-circuits: they land here, where the caller loads what they give, and the whole
+  chain's value jumps over that. The result is that jump, for the caller to patch; -1 when nothing short-circuits }
+function TCompiler.ChainLand: Integer;
+var I: Integer;
+begin
+  if Length(ChainJumps) = 0 then Exit(-1);
+  Result := EmitJ(opJmp, 0, 0);
+  for I := 0 to High(ChainJumps) do PatchHere(ChainJumps[I]);
+end;
+
 { the outermost node of a chain: its short-circuits land here and give Dest undefined }
 procedure TCompiler.ChainEnd(IsLink: Boolean; var Saved: TJumpList; Dest: Integer);
-var J, I: Integer;
+var J: Integer;
 begin
   if IsLink then Exit;
-  if Length(ChainJumps) > 0 then
+  J := ChainLand;
+  if J >= 0 then
   begin
-    J := EmitJ(opJmp, 0, 0);
-    for I := 0 to High(ChainJumps) do PatchHere(ChainJumps[I]);
     Emit(Ins(opLoadUndef, Dest, 0, 0));
     PatchHere(J);
   end;
@@ -8971,6 +8983,8 @@ begin
     RaiseEarlyError('Too many substitutions in one tagged template: more than 65534', E);
   Base := FS.FreeReg;
   AllocRegs(2);
+  { no chain scope of its own: a tag holds no optional link outside parentheses (13.3.1.1, the parser refuses it), so
+    it adds no jump to a chain around the template }
   if CompileMethodRef(E.Tag, Base) then
     { obj.tag`...`, obj.#tag`...`, super.tag`...`: the value and its this are loaded }
   else if (E.Tag is TGocciaIdentifierExpression) and (WithCount > 0) then

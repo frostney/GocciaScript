@@ -83,6 +83,32 @@ describe("a call of a parenthesized optional chain", () => {
   });
 });
 
+describe("a parenthesized optional chain inside another chain", () => {
+  test("short-circuits only itself in a computed key", () => {
+    const o = { a: { undefined: () => 3 } };
+    expect((o?.a[(nothing?.x)])?.()).toBe(3);
+  });
+
+  test("short-circuits only its callee in a computed key", () => {
+    const o = { a: {} };
+    expect(() => (o?.a[(nothing?.f)()])?.()).toThrow(TypeError);
+  });
+
+  test("leaves the enclosing chain's short-circuit in place", () => {
+    let evaluated = 0;
+    expect((nothing?.a[(nothing?.f)(evaluated++)])?.()).toBe(undefined);
+    expect(evaluated).toBe(0);
+  });
+});
+
+describe("a parenthesized call with an optional chain among its arguments", () => {
+  test("goes on past the parentheses", () => {
+    const wrap = (value) => ({ value });
+    expect((wrap(nothing?.x)).value).toBe(undefined);
+    expect((wrap(receiver()?.value)).value).toBe(42);
+  });
+});
+
 describe("a parenthesized optional chain as a template tag", () => {
   test("gets the chain's object as this", () => {
     const o = receiver();

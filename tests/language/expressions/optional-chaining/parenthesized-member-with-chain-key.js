@@ -24,6 +24,19 @@ describe("a parenthesized member whose key is an optional chain", () => {
     expect(o.a).toBe(2);
   });
 
+  test("can be assigned while it is nullish", () => {
+    const o = { a: null };
+    (o[names?.key]) ??= 4;
+    (o[names?.key]) ??= 5;
+    expect(o.a).toBe(4);
+  });
+
+  test("can be the target of a for...of loop", () => {
+    const o = { a: 1 };
+    for ((o[names?.key]) of [6, 7]) {}
+    expect(o.a).toBe(7);
+  });
+
   test("can be a destructuring target", () => {
     const o = { a: 1 };
     [(o[names?.key])] = [5];

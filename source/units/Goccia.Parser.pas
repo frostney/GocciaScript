@@ -5468,6 +5468,9 @@ begin
             SSuggestCloseParenExpression);
           Expr.MarkParenthesized(Token.Span.StartOffset,
             Previous.Span.EndOffset);
+          // The one-element sequence marks where a parenthesized chain ends;
+          // the compiler and goccia:ast look through it (ChainInParentheses,
+          // Goccia.AST.Report).
           if ExpressionIsOptionalChainTag(Expr) then
             Result := WrapOptionalChainParentheses(Expr)
           else

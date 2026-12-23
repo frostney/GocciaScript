@@ -585,4 +585,17 @@ describe("tagged templates", () => {
     };
     expect(o.run("tag")).toBe("o:text");
   });
+
+  test("a super method used as a tag before super() throws a ReferenceError", () => {
+    class Base {
+      tag() {}
+    }
+    class Derived extends Base {
+      constructor() {
+        super.tag`text`;
+        super();
+      }
+    }
+    expect(() => new Derived()).toThrow(ReferenceError);
+  });
 });
