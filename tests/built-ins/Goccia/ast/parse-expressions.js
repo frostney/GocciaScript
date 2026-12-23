@@ -733,6 +733,19 @@ describe("ast.parse with expressions", () => {
     expect(text(result, find(result.root, "ParenthesizedExpression"))).toBe("(<Tag />)");
   });
 
+  test("with jsx on, a comparison in a container has no parentheses the file does not have", () => {
+    const source =
+      "const view = <a b={i < n} c={(i < n)} {...i < n} d={(i)}>{i < n}{(i < n)}{(i)}</a>;\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.tsx" });
+
+    expect(
+      findAll(result.root, "BinaryExpression").map((node) => text(result, node)),
+    ).toEqual(["i < n", "i < n", "i < n", "i < n", "i < n"]);
+    expect(
+      findAll(result.root, "ParenthesizedExpression").map((node) => text(result, node)),
+    ).toEqual(["(i < n)", "(i)", "(i < n)", "(i)"]);
+  });
+
   test("with jsx on, an expression after a decoded character reference is measured in the file", () => {
     const source =
       "const view = <a t=\"&amp;&amp;&#x1F600;\" u={f(1)}>\n  &copy;&lt; {g(2)}\n</a>; h(3);\n";
