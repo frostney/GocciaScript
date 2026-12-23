@@ -686,7 +686,7 @@ begin
   if IsAbsoluteFilePath(Spec) then Result := HostFileAddress(UnicodeString(ExpandFileName(string(Spec))))
   else
   begin
-    if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(GetCurrentDir) + '/'
+    if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(HostCurrentDirectory) + '/'
     else Base := UnicodeString(ExtractFilePath(ExpandFileName(string(Referrer))));
     Result := HostFileAddress(UnicodeString(ExpandFileName(string(Base + Spec))));
   end;
