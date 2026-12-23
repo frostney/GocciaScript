@@ -16,6 +16,14 @@ type
     values }
   ETemporalDisambiguationError = class(Exception);
 
+const
+  { What the names of the IANA Time Zone Database are made of. A name is part of
+    a file path, so nothing else may reach the file system: no Windows path
+    separator, drive or alternate data stream, and no letter outside ASCII, as
+    macOS finds Europe/Brussels with U+00DF in place of its ss }
+  TIME_ZONE_NAME_CHARS: TSysCharSet = ['A'..'Z', 'a'..'z', '0'..'9', '/', '_',
+    '-', '+', '.'];
+
 function GetSystemTimeZoneId: string;
 {$IFNDEF LAKON}
 { Maps the target of the /etc/localtime symlink to the zone identifier it
@@ -1012,12 +1020,8 @@ begin
   if Length(AName) = 0 then Exit;
   // Reject absolute paths
   if AName[1] = '/' then Exit;
-  // The characters Goccia.Temporal allows. No Windows path separator, drive or
-  // alternate data stream, and no letter outside ASCII: the macOS file system
-  // finds Europe/Brussels with U+00DF in place of its ss.
   for I := 1 to Length(AName) do
-    if not CharInSet(AName[I], ['A'..'Z', 'a'..'z', '0'..'9', '/', '_', '-', '+',
-      '.']) then
+    if not CharInSet(AName[I], TIME_ZONE_NAME_CHARS) then
       Exit;
   // Check each path segment for . and ..
   SegStart := 1;
