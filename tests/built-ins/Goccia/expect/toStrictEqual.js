@@ -604,3 +604,53 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
     expect({ o: { k: undefined } }).not.toStrictEqual({ o: {} });
   });
 });
+
+describe("toStrictEqual compares a Set member or Map entry with every candidate, as Vitest does", () => {
+  class Boom extends Error {}
+  const boom = () => ({
+    get v() {
+      throw new Boom("read");
+    },
+  });
+  // a key whose getter throws once it is compared with a received key that has k; a received key without k is
+  // told apart from it here before the getter is read, where Vitest reads it first (#3251), so the second received
+  // key is { j: 2 }: with { k: 2 } that entry would reach the getter on a search that stops at the first match too
+  const boomKey = () => ({
+    get k() {
+      throw new Boom("read");
+    },
+  });
+  const recording = (seen, value) =>
+    expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === value;
+    });
+
+  test("a later Set candidate's getter runs after an earlier one matched", () => {
+    expect(() =>
+      expect(new Set([{ v: 1 }, { w: 1 }])).not.toStrictEqual(new Set([{ v: 1 }, boom()])),
+    ).toThrow(Boom);
+  });
+
+  test("a later Map key's getter runs after an earlier entry matched", () => {
+    expect(() =>
+      expect(new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]])).not.toStrictEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
+    ).toThrow(Boom);
+  });
+
+  test("each received Set member is compared with every expected member", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Set([a, b])).toStrictEqual(new Set([recording(first, 1), recording(second, 2)]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("each received Map entry's key is compared with every expected key", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Map([[a, 1], [b, 2]])).toStrictEqual(new Map([[recording(first, 1), 1], [recording(second, 2), 2]]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+});

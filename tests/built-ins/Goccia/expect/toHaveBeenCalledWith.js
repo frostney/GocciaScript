@@ -80,3 +80,72 @@ describe("toHaveBeenCalledWith", () => {
     expect(fn).not.toHaveBeenCalledWith("third");
   });
 });
+
+describe("toHaveBeenCalledWith with a Set or Map argument", () => {
+  const recording = (seen, value) =>
+    expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === value;
+    });
+
+  test("a Set argument's member is compared with every expected member", () => {
+    const fn = mock();
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    fn(new Set([a, b]));
+    expect(fn).toHaveBeenCalledWith(new Set([recording(first, 1), recording(second, 2)]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("a Map argument's entry is compared with every expected key", () => {
+    const fn = mock();
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    fn(new Map([[a, 1], [b, 2]]));
+    expect(fn).toHaveBeenCalledWith(new Map([[recording(first, 1), 1], [recording(second, 2), 2]]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("the recorded calls are still searched only up to the first that matches", () => {
+    const fn = mock();
+    const seen = [];
+    const a = { v: 1 }, b = { v: 1 };
+    fn(a);
+    fn(b);
+    expect(fn).toHaveBeenCalledWith(recording(seen, 1));
+    expect(seen).toEqual([a]);
+  });
+});
+
+// Vitest's toHaveReturnedWith passes no testers, so it takes any two Sets as equal there; the first test pins Goccia's
+// own rule for it
+describe("toHaveReturnedWith with a Set", () => {
+  const recording = (seen, value) =>
+    expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === value;
+    });
+
+  test("a returned Set's member is compared with every expected member", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    const fn = mock(() => new Set([a, b]));
+    fn();
+    expect(fn).toHaveReturnedWith(new Set([recording(first, 1), recording(second, 2)]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("the recorded results are still searched only up to the first that matches", () => {
+    const seen = [];
+    const a = { v: 1 }, b = { v: 1 };
+    const results = [a, b];
+    const fn = mock(() => results.shift());
+    fn();
+    fn();
+    expect(fn).toHaveReturnedWith(recording(seen, 1));
+    expect(seen).toEqual([a]);
+  });
+});

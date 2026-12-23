@@ -286,3 +286,21 @@ describe("toThrow", () => {
     });
   });
 });
+
+describe("toThrow with an error holding a Set", () => {
+  test("the thrown error's Set member is compared with every expected member", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    const recording = (seen, value) =>
+      expect.toSatisfy((x) => {
+        seen.push(x);
+        return x !== null && typeof x === "object" && x.v === value;
+      });
+    const thrown = new Error("x", { cause: new Set([a, b]) });
+    expect(() => {
+      throw thrown;
+    }).toThrow(new Error("x", { cause: new Set([recording(first, 1), recording(second, 2)]) }));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+});
