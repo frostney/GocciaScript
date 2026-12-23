@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ImageResponse } from "next/og";
+import { LogoMark } from "@/components/logo-mark";
 import { CANONICAL_SITE_URL, SITE_TITLE } from "@/lib/site-url";
 
 export const alt = SITE_TITLE;
@@ -23,13 +24,11 @@ async function readFont(file: string): Promise<Buffer> {
 }
 
 export default async function OpenGraphImage() {
-  const [instrument, instrumentItalic, plex, logoBuf] = await Promise.all([
+  const [instrument, instrumentItalic, plex] = await Promise.all([
     readFont(FONT_FILES.instrumentSerifRegular),
     readFont(FONT_FILES.instrumentSerifItalic),
     readFont(FONT_FILES.ibmPlexSans600),
-    fs.readFile(path.join(process.cwd(), "public", "logo.png")),
   ]);
-  const logoDataUri = `data:image/png;base64,${logoBuf.toString("base64")}`;
 
   return new ImageResponse(
     <div
@@ -48,14 +47,7 @@ export default async function OpenGraphImage() {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 22 }}>
-        {/* biome-ignore lint/performance/noImgElement: ImageResponse renders to PNG, not HTML */}
-        <img
-          src={logoDataUri}
-          alt=""
-          width={80}
-          height={80}
-          style={{ display: "flex" }}
-        />
+        <LogoMark size={80} cup="#2d4a2b" drop="#b8651b" />
         <div
           style={{
             display: "flex",

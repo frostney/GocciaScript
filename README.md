@@ -1,6 +1,6 @@
 # GocciaScript
 
-![GocciaScript logo](./logo.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="./logo-dark.svg">![GocciaScript logo](./logo.svg)</picture>
 
 A drop of JavaScript, built for embedding.
 
