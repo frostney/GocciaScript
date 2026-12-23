@@ -4475,15 +4475,6 @@ begin
             False, SourceSpanFromToken(Token), IsOptionalChain);
         end;
       end;
-    gttHash:
-      begin
-        Token := Consume(gttIdentifier, 'Expected private field name after "#"',
-          SSuggestPrivateFieldMustFollow);
-        PropertyName := Token.Lexeme;
-        RecordPrivateNameReference(PropertyName, Token.StartLine, Token.Column);
-        Result := TGocciaPrivateMemberExpression.Create(AReceiver, PropertyName,
-          SourceSpanFromToken(SegmentToken));
-      end;
     gttLeftBracket:
       begin
         Argument := ExpressionAllowIn;
@@ -4532,7 +4523,7 @@ begin
      (Previous.TokenType = gttRightBrace) then
     Exit;
   case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
-    gttLeftParen, gttDot, gttOptionalChaining, gttHash, gttLeftBracket,
+    gttLeftParen, gttDot, gttOptionalChaining, gttLeftBracket,
     gttNot, gttIncrement, gttDecrement, gttTemplate, gttTemplateHead, gttLess:
       Result := CallTail(Result);
   end;
@@ -4596,8 +4587,12 @@ begin
           end;
           CountChainLink;
         end;
-      gttDot, gttOptionalChaining, gttHash, gttLeftBracket:
+      gttDot, gttOptionalChaining, gttLeftBracket:
         begin
+          // A private name is a member only after one of the first two (ES2026
+          // §13.3): a `#` right after an operand is no part of its chain, so
+          // under ASI the private member on the line after a field's
+          // initializer starts a member of the class.
           // A link counts once its operands are parsed: an argument or a
           // computed key is a sibling of the callee, not nested in its chain.
           Result := ParseMemberAccessSegment(Result, True);
@@ -16740,6 +16735,11 @@ begin
     if Assigned(PreviousMeaningful) and PreviousEndsType and
        IsTypeOperandToken(Token) and
        not IsInfixOperandKeyword(Token) and not StartsNextMember then
+      RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+
+    // A private name can end a type query, `typeof this.#a`, but only after
+    // the dot: `this as C #a` reads no member.
+    if (Token.TokenType = gttHash) and PreviousEndsType then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
     // A template literal is a literal too, and erasing one erases the code
