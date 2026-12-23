@@ -44,6 +44,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
@@ -91,12 +93,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -131,6 +136,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # The PR's toolchain.lock and shared upload action over the base's, so
@@ -178,12 +185,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -221,6 +231,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # The PR's toolchain.lock, linker wrapper, and shared upload action on
@@ -276,12 +288,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -315,6 +330,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC
@@ -357,12 +374,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -396,6 +416,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Check whether the change can change a Win32 link
@@ -443,12 +465,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -478,6 +503,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Lint Markdown
@@ -518,12 +545,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -553,6 +583,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -614,12 +646,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -652,6 +687,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -683,12 +720,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -727,6 +767,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Install FPC with the wasm32-wasip1 units
@@ -833,12 +875,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -873,6 +918,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download build
@@ -996,12 +1043,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1049,6 +1099,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download build
@@ -1234,12 +1286,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1275,6 +1330,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Set up latest Node.js reference
@@ -1369,12 +1426,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1410,6 +1470,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Set up latest Node.js reference
@@ -1502,12 +1564,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1539,6 +1604,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Check Web Tooling driver helpers
@@ -1558,12 +1625,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1603,6 +1673,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Set up latest Node.js tooling runtime
@@ -1671,12 +1743,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1715,6 +1790,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download Web Tooling workload reports
@@ -1749,12 +1826,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1789,6 +1869,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1885,12 +1967,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -1924,6 +2009,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1961,12 +2048,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2000,6 +2090,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       # No chmod after the download on purpose: the release job gets the
@@ -2064,12 +2156,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2109,6 +2204,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download build
@@ -2182,12 +2279,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2224,6 +2324,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -2262,12 +2364,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2304,6 +2409,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download benchmark results
@@ -2387,12 +2494,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2432,6 +2542,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download AWFY report
@@ -2465,12 +2577,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2510,6 +2625,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download JetStream report
@@ -2543,12 +2660,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2588,6 +2708,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download Web Tooling report
@@ -2621,12 +2743,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2671,6 +2796,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - name: Download test results
@@ -2860,12 +2987,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
@@ -2905,6 +3035,8 @@ jobs:
         run: |
           findmnt -no OPTIONS -T . || true
           printf x > "$GITHUB_WORKSPACE/.diag-probe"
+          # git re-reads every racily clean file once; let it do so before the marker
+          sleep 1; (cd "$GITHUB_WORKSPACE" && git update-index -q --really-refresh >/dev/null 2>&1; git status --porcelain >/dev/null 2>&1) || true
           sleep 1; touch "$RUNNER_TEMP/diag-reads-mark"; sleep 1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -2983,12 +3115,15 @@ jobs:
           : > "$out"
           if [ -f "$RUNNER_TEMP/diag-reads-mark" ]; then
             git ls-files -z > "$RUNNER_TEMP/diag-tracked" || true
-            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+            find . -path ./.git -prune -o -anewer "$RUNNER_TEMP/diag-reads-mark" ! -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
               | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-newer"
+            find . -path ./.git -prune -o -newer "$RUNNER_TEMP/diag-reads-mark" -print 2>/dev/null \
+              | sed 's|^\./||' | sort > "$RUNNER_TEMP/diag-written"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | sort > "$RUNNER_TEMP/diag-tracked-sorted"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/F /' >> "$out"
             tr '\0' '\n' < "$RUNNER_TEMP/diag-tracked" | awk -F/ '{p=""; for(i=1;i<NF;i++){p=(p==""?$i:p"/"$i); print p}}' | sort -u > "$RUNNER_TEMP/diag-dirs"
             comm -12 "$RUNNER_TEMP/diag-newer" "$RUNNER_TEMP/diag-dirs" | sed 's/^/D /' >> "$out"
+            comm -12 "$RUNNER_TEMP/diag-written" "$RUNNER_TEMP/diag-tracked-sorted" | sed 's/^/W /' >> "$out"
             before=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l); cat .diag-probe > /dev/null
             after=$(find .diag-probe -anewer "$RUNNER_TEMP/diag-reads-mark" | wc -l)
             echo "PROBE before=$before after=$after" | tee -a "$out"
