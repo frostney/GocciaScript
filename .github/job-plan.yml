@@ -14,10 +14,12 @@
 # plan job fails a run whose workflows and plan disagree (`bun .github/scripts/job-plan.ts check`).
 
 # A change here runs every job: the workflows and everything under .github/ they use (actions,
-# scripts, this plan and its planner), and .gitattributes, which changes what a checkout writes.
+# scripts, this plan and its planner); .gitattributes, which changes what a checkout writes; and
+# the .gitignore files, which git and the tools read in nearly every job.
 run-all:
   - .github/**
   - .gitattributes
+  - "**/.gitignore"
 
 # Paths no job of either workflow reads. A changed path that no job reads and that is not
 # listed here runs every job, so a new kind of file is never left out unseen.
@@ -91,7 +93,6 @@ workflows:
       reads:
         - "@markdown"
         - .markdownlint-cli2.jsonc
-        - .gitignore
         - .agents/**
         - .claude/**
         - docs/**
@@ -151,15 +152,29 @@ workflows:
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/fetch-device-xhr.ts
     test:
-      reads: ["@suite", scripts/run-unit-tests.sh]
+      # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
+      reads: ["@suite", scripts/run-unit-tests.sh, scripts/lib/net-capability-vectors.tsv]
     benchmark:
       reads: [benchmarks/**, scripts/benchmark-ab.js]
     awfy-report:
-      reads: [perf/awfy/**, scripts/awfy-ci-report.js, scripts/awfy-driver.js, scripts/cross-engine-report.js]
-      checks: [scripts/test-awfy-driver.js]
+      reads:
+        - perf/awfy/**
+        - perf/jetstream/manifest.json
+        - perf/probes/**
+        - scripts/awfy-ci-report.js
+        - scripts/awfy-driver.js
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+      checks: [scripts/test-awfy-driver.js, scripts/awfy-comment.js]
     jetstream-report:
-      reads: [perf/jetstream/**, scripts/jetstream-ci-report.js, scripts/jetstream-driver.js, scripts/cross-engine-report.js]
-      checks: [scripts/test-jetstream-driver.js]
+      reads:
+        - perf/jetstream/**
+        - scripts/jetstream-ci-report.js
+        - scripts/jetstream-driver.js
+        - scripts/jetstream-merge-reports.js
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+      checks: [scripts/test-jetstream-driver.js, scripts/jetstream-comment.js]
     web-tooling-plan:
       reads: [perf/web-tooling/**, scripts/web-tooling-ci-report.js, scripts/web-tooling-driver.js, scripts/cross-engine-report.js, scripts/lib/**]
       checks: [scripts/test-web-tooling-driver.js, scripts/web-tooling-merge-reports.js, scripts/web-tooling-comment.js]

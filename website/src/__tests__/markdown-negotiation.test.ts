@@ -294,7 +294,7 @@ describe("createSiteMarkdown", () => {
       "by area on the compatibility dashboard](/compatibility)",
     );
     expect(markdown).toContain(
-      "40,000+ JavaScript tests run on every pull request",
+      "40,000+ JavaScript tests run on every pull request that changes the engine",
     );
     expect(markdown).toContain("checked against Bun and Vitest");
     expect(markdown).toContain("/actions/workflows/fuzz.yml");

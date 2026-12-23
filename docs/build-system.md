@@ -826,7 +826,7 @@ A job's `checks` are files only its own steps read, such as `build`'s formatter 
 
 The lists come from each job's steps and the scripts they run. They were checked against the files each job opened in an instrumented run ([#3191](https://github.com/frostney/GocciaScript/issues/3191)).
 
-The plan errs towards running. A change under `.github/` (the workflows, the actions, the scripts, the plan and its planner) or to `.gitattributes` runs every job.
+The plan errs towards running. A change under `.github/` (the workflows, the actions, the scripts, the plan and its planner), to `.gitattributes` or to a `.gitignore` runs every job.
 
 So does a changed path that no job reads and that the plan's `read-by-none` list does not name. A new kind of file is never left out unseen. The `read-by-none` list holds the editor, agent and release-notes settings that no job reads.
 
