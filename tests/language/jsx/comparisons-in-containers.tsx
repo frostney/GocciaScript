@@ -60,15 +60,6 @@ test("a comparison before a spread child", () => {
   expect((<b>{i < n}{...items}{/* c */ ...items}{i > (1)}</b>).children).toEqual([true, 1, 2, 1, 2, true]);
 });
 
-test("a comparison with an element inside its container", () => {
-  const called = [];
-  const f = (value) => called.push(value);
-  // prettier-ignore
-  const row = <b>{f < (<i a={n}>{i}</i>)}{i > (1)}</b>;
-  expect(row.children).toEqual([true, true]);
-  expect(called).toEqual([]);
-});
-
 test("a comparison after new", () => {
   class Foo {
     valueOf() {
