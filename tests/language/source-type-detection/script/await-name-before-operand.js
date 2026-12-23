@@ -24,6 +24,23 @@ describe("await as a name before what could be its operand", () => {
     expect(signs(5)).toEqual([6, 4]);
   });
 
+  test("is divided, twice and in an assignment too", () => {
+    const divided = (await) => await / 2;
+    const twice = (await) => await / 6 / 2;
+    const assigned = (await) => {
+      await /= 4;
+      return await;
+    };
+    expect(divided(12)).toBe(6);
+    expect(twice(12)).toBe(1);
+    expect(assigned(12)).toBe(3);
+  });
+
+  test("ends a template's substitution", () => {
+    const text = (await) => `a${await}b${await}c`;
+    expect(text(1)).toBe("a1b1c");
+  });
+
   test("ends its line before a call, a literal and a declaration", () => {
     const lines = (await) => {
       const seen = [];

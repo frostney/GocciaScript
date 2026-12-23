@@ -382,6 +382,11 @@ type
     FStaticBlockFunctionDepth: Integer;
     FPlainArrowParamFunctionDepth: Integer;
     FInClassFieldInitializer: Boolean;
+    // The FFunctionDepth of the innermost class field initializer and of the
+    // innermost parameter list around the token, -1 outside one: a function
+    // in either is deeper, so its own body does not count
+    FClassFieldInitializerFunctionDepth: Integer;
+    FParameterListFunctionDepth: Integer;
     // super.x / super[x] is allowed here: false in a plain function's body and parameters (ES2026 15.2.1)
     FSuperPropertyAllowed: Boolean;
     // `export default @d abstract class`: the default export's decorated
@@ -1150,6 +1155,8 @@ const
     'Use explicit property access, or enable --compat-non-strict-mode';
   SUnexpectedEvalOrArgumentsInStrictMode =
     'Unexpected eval or arguments in strict mode';
+  SAwaitInFunctionParameters =
+    'await is not allowed in function parameters';
   SForHeadNeedsOfOrIn =
     'Expected "of" or "in" after the left-hand side of a for loop';
   SSuggestForOfHead =
@@ -1354,6 +1361,8 @@ begin
   FStaticBlockFunctionDepth := -1;
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
+  FClassFieldInitializerFunctionDepth := -1;
+  FParameterListFunctionDepth := -1;
   FSuperPropertyAllowed := True;
   FInGeneratorFunction := 0;
   FFunctionDepth := 0;
@@ -1392,6 +1401,8 @@ begin
   FStaticBlockFunctionDepth := -1;
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
+  FClassFieldInitializerFunctionDepth := -1;
+  FParameterListFunctionDepth := -1;
   FSuperPropertyAllowed := True;
   FInGeneratorFunction := 0;
   FFunctionDepth := 0;
@@ -1629,7 +1640,7 @@ begin
      (ParameterListContainsExpressionClass(AParameters, TGocciaAwaitExpression) or
       ParameterListBindsName(AParameters, KEYWORD_AWAIT)) then
     raise TGocciaSyntaxError.Create(
-      'await is not allowed in function parameters',
+      SAwaitInFunctionParameters,
       ALine, AColumn, FFileName, FSourceLines);
 
   if ARejectYieldExpression and
@@ -1789,6 +1800,7 @@ var
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
   SavedInAsyncFunction: Integer;
   SavedInClassFieldInitializer: Boolean;
+  SavedClassFieldInitializerFunctionDepth: Integer;
 begin
   OuterDirectEvalUsage := EnterDirectEvalScope;
   // An initializer runs as a method of its own (§15.7.10), never as part of
@@ -1797,13 +1809,16 @@ begin
   // reserved), as engines and test262's staging tests treat it
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInClassFieldInitializer := FInClassFieldInitializer;
+  SavedClassFieldInitializerFunctionDepth := FClassFieldInitializerFunctionDepth;
   FInAsyncFunction := 0;
   FInClassFieldInitializer := True;
+  FClassFieldInitializerFunctionDepth := FFunctionDepth;
   try
     Result := AssignmentAllowIn;
   finally
     FInAsyncFunction := SavedInAsyncFunction;
     FInClassFieldInitializer := SavedInClassFieldInitializer;
+    FClassFieldInitializerFunctionDepth := SavedClassFieldInitializerFunctionDepth;
     LeaveDirectEvalScope(OuterDirectEvalUsage);
   end;
 end;
@@ -2527,7 +2542,8 @@ end;
 // operand counts. In a Script it is one, and `await (x)`, `await [0]`,
 // `await + 1`, a tagged template, `await!` and an `await` that ends its line
 // are valid there. The words that continue an expression or a for head after
-// the name (`await as T`, `await of xs`) count in neither. A `{` counts though
+// the name (`await is P`, `await of xs`) count in neither, nor does `as`,
+// which has a token type of its own. A `{` counts though
 // `class C extends await {}` is valid: a heritage does not come through Unary.
 function TGocciaParser.IsAwaitOperandWithoutAwaitContext: Boolean;
 var
@@ -2551,8 +2567,8 @@ begin
     gttFrom, gttStatic:
       Result := True;
     gttIdentifier:
-      Result := (Next.Lexeme <> KEYWORD_AS) and (Next.Lexeme <> KEYWORD_IS) and
-        (Next.Lexeme <> KEYWORD_OF) and (Next.Lexeme <> KEYWORD_SATISFIES);
+      Result := (Next.Lexeme <> KEYWORD_IS) and (Next.Lexeme <> KEYWORD_OF) and
+        (Next.Lexeme <> KEYWORD_SATISFIES);
     gttLeftParen, gttLeftBracket, gttTemplate, gttTemplateHead, gttPlus,
     gttMinus, gttIncrement, gttDecrement, gttNot:
       Result := AwaitIsReserved;
@@ -6943,9 +6959,12 @@ var
   DefaultValue: TGocciaExpression;
   Pattern: TGocciaDestructuringPattern;
   SavedAllowInExpression: Boolean;
+  SavedParameterListFunctionDepth: Integer;
 begin
   SavedAllowInExpression := FAllowInExpression;
   FAllowInExpression := True;
+  SavedParameterListFunctionDepth := FParameterListFunctionDepth;
+  FParameterListFunctionDepth := FFunctionDepth;
   try
     ParamCount := 0;
 
@@ -7068,6 +7087,7 @@ begin
     SetLength(Result, ParamCount);
   finally
     FAllowInExpression := SavedAllowInExpression;
+    FParameterListFunctionDepth := SavedParameterListFunctionDepth;
   end;
 end;
 
@@ -13064,8 +13084,17 @@ begin
   if not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) or
      IsAwaitOperatorContext or not IsAwaitOperandWithoutAwaitContext then
     Exit;
-  // a class field initializer has no await in a module either
-  if ScriptRefusesTopLevelAwait and not FInClassFieldInitializer then
+  // these two have no await in a module or an async function either
+  if FClassFieldInitializerFunctionDepth = FFunctionDepth then
+    raise TGocciaSyntaxError.Create(
+      'await is not allowed in a class field initializer',
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      SSuggestAwaitInAsyncBody);
+  if FParameterListFunctionDepth = FFunctionDepth then
+    raise TGocciaSyntaxError.Create(SAwaitInFunctionParameters,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      SSuggestAwaitInAsyncBody);
+  if ScriptRefusesTopLevelAwait then
     RaiseScriptTopLevelAwait(KEYWORD_AWAIT, Peek.StartLine, Peek.Column);
   RaiseAwaitOutsideAsync(KEYWORD_AWAIT, SSuggestMakeFunctionAsync);
 end;
