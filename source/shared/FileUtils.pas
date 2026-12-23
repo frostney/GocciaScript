@@ -717,7 +717,13 @@ function HostDirectoryExists(const APath: string): Boolean;
 begin
   if HostPathHasNul(APath) then
     Exit(False);
+  {$IFDEF WASI}
+  { FreePascal's runtime finds nothing at the very name a directory is preopened under, with or without a delimiter
+    after it, but does at that name's `/.` }
+  Result := (APath <> '') and DirectoryExists(IncludeTrailingPathDelimiter(APath) + '.');
+  {$ELSE}
   Result := DirectoryExists(APath);
+  {$ENDIF}
 end;
 
 function HostFileExists(const APath: string): Boolean;
@@ -734,7 +740,7 @@ begin
   if HostPathHasNul(ADirectory) then
     Exit(False);
   if ADirectory = '' then
-    Exit(DirectoryExists(HostCurrentDirectory));
+    Exit(HostDirectoryExists(HostCurrentDirectory));
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
     attempt per level is therefore enough, and a real failure such as a
@@ -808,7 +814,7 @@ end;
 begin
   if HostPathHasNul(APath) then
     Exit(False);
-  Result := FileExists(APath) and not DirectoryExists(APath);
+  Result := FileExists(APath) and not HostDirectoryExists(APath);
 end;
 {$ENDIF}
 
@@ -1047,7 +1053,7 @@ begin
   end;
   {$ELSE}
   { The Lakon/WASI filesystem has directories and regular files only. }
-  if DirectoryExists(APath) then
+  if HostDirectoryExists(APath) then
   begin
     AError := 'not a regular file';
     Exit(rhfNotRegularFile);
@@ -1992,7 +1998,7 @@ end;
 {$ELSE}
 begin
   AIdentity := Default(THostDirectoryIdentity);
-  Result := (not HostPathHasNul(APath)) and DirectoryExists(APath);
+  Result := HostDirectoryExists(APath);
 end;
 {$ENDIF}
 
@@ -2343,7 +2349,7 @@ begin
     if AError <> '' then
       Exit;
     Path := ExcludeTrailingHostPathDelimiter(ARoot);
-    if HostPathIsSymlink(Path) or not DirectoryExists(Path) then
+    if HostPathIsSymlink(Path) or not HostDirectoryExists(Path) then
     begin
       AError := ARoot + ' is no longer the copied directory';
       Exit;
@@ -2376,13 +2382,13 @@ begin
       end;
       if I < Parts.Count - 1 then
       begin
-        if not DirectoryExists(Path) and not CreateDir(Path) then
+        if not HostDirectoryExists(Path) and not CreateDir(Path) then
         begin
           { the reason the system gave, read before any other call }
           AError := 'cannot create ' + Path + ' (' + LastOSErrorMessage + ')';
           Exit;
         end;
-        if HostPathIsSymlink(Path) or not DirectoryExists(Path) then
+        if HostPathIsSymlink(Path) or not HostDirectoryExists(Path) then
         begin
           AError := Parts[I] + ' is a symbolic link or not a directory';
           Exit;
@@ -2512,7 +2518,7 @@ begin
     begin
       Path := IncludeTrailingPathDelimiter(Path) + Parts[I];
       if (Parts[I] = '.') or (Parts[I] = '..') or HostPathIsSymlink(Path) or
-         not DirectoryExists(Path) then
+         not HostDirectoryExists(Path) then
       begin
         AError := Parts[I] + ' is a symbolic link or not a directory';
         Exit;

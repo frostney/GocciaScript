@@ -347,7 +347,7 @@ begin
     if IsVirtualModuleURI(ABaseAddress) then
       Exit(ResolveRelativeVirtualAddress(AAddress, ABaseAddress));
     BaseDirectory := ABaseAddress;
-    if (BaseDirectory = '') or not DirectoryExists(BaseDirectory) then
+    if (BaseDirectory = '') or not HostDirectoryExists(BaseDirectory) then
       BaseDirectory := ExtractFilePath(BaseDirectory);
     if BaseDirectory = '' then
       BaseDirectory := HostCurrentDirectory;

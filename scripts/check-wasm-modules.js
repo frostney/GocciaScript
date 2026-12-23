@@ -10,6 +10,8 @@
 // - a program from stdin runs, with its output, errors and exit code, when the
 //   host preopens no directory, or none but /.goccia, and a run that names a
 //   file then fails with an error naming it;
+// - a run finds the directory the host preopens itself: as a --copy source, as
+//   an argument, for --config and for a config's log file;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
@@ -77,12 +79,10 @@ function checkTimeout(runner, name, source) {
 
 function checkDirectoryRun(testRunner) {
   withScratch({
-    'suite/a-spins.js': 'test("spins", () => { while (true) {} });\n',
-    'suite/b-passes.js': 'test("passes", () => { expect([1, 2].map((x) => x * 2)).toEqual([2, 4]); });\n',
+    'a-spins.js': 'test("spins", () => { while (true) {} });\n',
+    'b-passes.js': 'test("passes", () => { expect([1, 2].map((x) => x * 2)).toEqual([2, 4]); });\n',
   }, (dir) => {
-    // a directory below the preopened one: FPC's WASI runtime does not find the preopened directory itself
-    const r = runModule(testRunner, dir, ['-P', '--no-progress', '--compat-while-loops', `--timeout=${TIMEOUT_MS}`,
-      path.join(dir, 'suite')]);
+    const r = runModule(testRunner, dir, ['-P', '--no-progress', '--compat-while-loops', `--timeout=${TIMEOUT_MS}`, dir]);
     if (!/Passed: 1\b/.test(r.output) || !/Failed: 1\b/.test(r.output)) {
       throw new Error(`a directory run did not fail the spinning file alone (exit ${r.status}):\n${r.output}`);
     }
@@ -139,6 +139,36 @@ function checkNoDirectory(runner, testRunner) {
   }
 }
 
+// FreePascal's runtime finds what lies below a preopened directory, but not the directory at its own name
+// (HostDirectoryExists in source/shared/FileUtils.pas)
+function checkPreopenedDirectory(runner) {
+  withScratch({
+    'main.js': 'console.log("ran", typeof first);\n',
+    'writes.js': 'import { writeFileSync } from "fs";\nwriteFileSync("/copy/written.txt", "back");\n',
+    'globals.json': '{"first":1}\n',
+    'goccia.json': '{"log":"run.log","globals":["globals.json"]}\n',
+  }, (dir) => {
+    const main = path.join(dir, 'main.js');
+    // [arguments, what the output holds, the file the run leaves and what that holds]
+    const cases = [
+      [[`--copy=${dir}=/copy`, '--entry=/copy/main.js'], 'ran'],
+      [[`--copy=${dir}/=/copy`, '--entry=/copy/main.js'], 'ran'],
+      [['--copy=.=/copy', '--entry=/copy/main.js'], 'ran'],
+      [[`--copy-rw=${dir}=/copy`, '--entry=/copy/writes.js'], '1 file(s) written', 'written.txt', 'back'],
+      [[`--config=${dir}`, main], 'ran number', 'run.log', 'ran number'],
+    ];
+    for (const [args, expected, file, text] of cases) {
+      const r = runModule(runner, dir, args);
+      const left = file ? fs.readFileSync(path.join(dir, file), { encoding: 'utf8', flag: 'a+' }) : '';
+      if (r.status !== 0 || !r.output.includes(expected) || (file && !left.includes(text))) {
+        throw new Error(`${[runner, ...args].join(' ')} with ${dir} preopened exited ${r.status}, not 0, or lacks ` +
+          `${JSON.stringify(expected)}${file ? `, or left ${JSON.stringify(left)} in ${file}` : ''}:\n${r.output}`);
+      }
+    }
+    console.log(`${runner}: --copy, --copy-rw, --config and a config's log find the preopened directory itself`);
+  });
+}
+
 // The data's file is read on the first use of Intl, so the script's output tells the two runs apart
 function checkIntl(runner, icuData) {
   const script = [
@@ -188,6 +218,7 @@ async function main() {
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
+  checkPreopenedDirectory(runner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }
