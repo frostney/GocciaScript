@@ -1,0 +1,210 @@
+# What each job of pr.yml and engine.yml reads, so a pull request runs only the jobs that
+# read a file it changed (docs/build-system.md, "Which jobs a pull request runs").
+#
+# .github/scripts/job-plan.ts reads this file in each workflow's `plan` job. Paths are globs
+# over the repository's paths: `**` crosses directories, `*` and `?` stay inside one name,
+# and `@name` stands for the group of that name.
+#
+# A job's `reads` are the files it, or what it builds or measures, depends on; every job that
+# needs it reads them too, since it runs that job's output. Its `checks` are files only its own
+# steps read, which no job after it depends on. A job that runs takes every job it needs with it.
+#
+# The lists come from the steps and the scripts they run, and were checked against the files
+# each job opened in a run (#3191). When a job starts to read something new, add it here; the
+# plan job fails a run whose workflows and plan disagree (`bun .github/scripts/job-plan.ts check`).
+
+# A change here runs every job: the workflows and everything under .github/ they use (actions,
+# scripts, this plan and its planner), and .gitattributes, which changes what a checkout writes.
+run-all:
+  - .github/**
+  - .gitattributes
+
+# Paths no job of either workflow reads. A changed path that no job reads and that is not
+# listed here runs every job, so a new kind of file is never left out unseen.
+read-by-none:
+  - .editorconfig
+  - .coderabbit.config.ts
+  - .vscode/**
+  - .mcp.example.json
+  # Read on GitHub's runners by something other than the jobs' steps: they show up in some
+  # jobs and not others with the same steps, and nothing in the repository reads them.
+  - .mcp.json
+  - skills-lock.json
+  - skills-lock.yaml
+  - .codex/**
+  - cliff.toml
+  - lefthook.yml
+  - logo-original.png
+  - logo.svg
+  - packaging/apt/build-deb.sh
+  - packaging/apt/gocciascript.list
+  - vitest.config.js
+
+groups:
+  # What the programs are built from: the sources, the build script and its compiler settings,
+  # the scripts build.pas runs (the listing scanners, the TLS scan), the test262 corrections the
+  # test262 runner embeds, the FFI fixture build.pas builds for the Pascal tests, and the Win32
+  # SafeSEH manifest and post-link tool.
+  engine:
+    - source/**
+    - build.pas
+    - config.cfg
+    - toolchain.lock
+    - safeseh.pas
+    - config/win32-safeseh/**
+    - scripts/engine/tlsscan.py
+    - scripts/engine/flagscan.py
+    - scripts/engine/resultscan.py
+    - scripts/test262-patches/**
+    - fixtures/ffi/**
+  # What a run of the JavaScript suite reads: the tests and the fixtures they import, read and load.
+  suite:
+    - tests/**
+    - fixtures/**
+  # Every Markdown file, which the Markdown lint and the doc checks read.
+  markdown:
+    - "**/*.md"
+
+workflows:
+  pr.yml:
+    build:
+      reads: ["@engine"]
+      checks:
+        - format.pas
+        - scripts/test-build-system.py
+        - scripts/test-format.py
+        - scripts/test-yaml-compliance-runner.py
+        - scripts/run-unit-tests.sh
+        - tests/compliance/yaml-test-suite.pin
+    # The pull request's base commit, built with the pull request's toolchain.lock.
+    build-main:
+      reads: [toolchain.lock]
+    benchmark-layouts:
+      reads: ["@engine", scripts/layout/**]
+    fault-build:
+      reads: ["@engine"]
+    win32-link:
+      reads: ["@engine"]
+    # The Markdown, the sources the doc checks read (doc symbols, conformance claims over the
+    # scripts and the site) and every tree a doc links into.
+    docs:
+      reads:
+        - "@markdown"
+        - .markdownlint-cli2.jsonc
+        - .gitignore
+        - .agents/**
+        - .claude/**
+        - docs/**
+        - scripts/**
+        - source/**
+        - website/**
+        - fixtures/**
+        - examples/**
+        - config/**
+        - toolchain.lock
+        - LICENSE
+        - logo.png
+    test-structure:
+      reads:
+        - tests/**
+        - source/**
+        - scripts/check-test-structure.ts
+        - scripts/check-fault-guards.ts
+        - scripts/check-char-set-tests.ts
+        - scripts/check-runtime-suggestions.ts
+        - scripts/generate-thread-state.ts
+        - scripts/generate-windows-manifest.js
+    website:
+      reads:
+        - website/**
+        - docs/**
+        - README.md
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+        # the fetch device's protocol, which the site's tests hold to the engine's
+        - source/engine/Goccia.Fetch.pas
+        - source/shared/HTTPClient.pas
+        - source/units/Goccia.FetchDevice.Protocol.pas
+    wasm:
+      reads:
+        - "@engine"
+        - "@suite"
+        - tests/wasm-known-failures.txt
+        - scripts/build-wasm-icu.sh
+        - scripts/wasm-icu/**
+        - scripts/install-binaryen.sh
+        - scripts/generate-wasm-icu-symbols.js
+        - scripts/check-wasm-modules.js
+        - scripts/check-wasm-fetch.js
+        - scripts/run-wasm-test-suite.js
+        - scripts/run-wasi.js
+        - scripts/lib/**
+        # the playground's browser runner and the tests the first shard runs on the modules
+        - website/package.json
+        - website/bun.lock
+        - website/tsconfig.json
+        - website/source.config.ts
+        - website/scripts/ensure-generated-manifest.ts
+        - website/src/lib/**
+        - website/src/workers/**
+        - website/src/__tests__/wasm-*.ts
+        - website/src/__tests__/examples.test.ts
+        - website/src/__tests__/fetch-device-xhr.ts
+    test:
+      reads: ["@suite", scripts/run-unit-tests.sh]
+    benchmark:
+      reads: [benchmarks/**, scripts/benchmark-ab.js]
+    awfy-report:
+      reads: [perf/awfy/**, scripts/awfy-ci-report.js, scripts/awfy-driver.js, scripts/cross-engine-report.js]
+      checks: [scripts/test-awfy-driver.js]
+    jetstream-report:
+      reads: [perf/jetstream/**, scripts/jetstream-ci-report.js, scripts/jetstream-driver.js, scripts/cross-engine-report.js]
+      checks: [scripts/test-jetstream-driver.js]
+    web-tooling-plan:
+      reads: [perf/web-tooling/**, scripts/web-tooling-ci-report.js, scripts/web-tooling-driver.js, scripts/cross-engine-report.js, scripts/lib/**]
+      checks: [scripts/test-web-tooling-driver.js, scripts/web-tooling-merge-reports.js, scripts/web-tooling-comment.js]
+    web-tooling-workload:
+      reads: [perf/web-tooling/**, scripts/web-tooling-ci-report.js, scripts/web-tooling-driver.js, scripts/cross-engine-report.js, scripts/lib/**]
+    web-tooling-report:
+      reads: [scripts/web-tooling-merge-reports.js]
+    cli:
+      reads: ["@suite", scripts/**, examples/**, benchmarks/**]
+    boot-timing:
+      reads: [scripts/measure-boot-timing.ts]
+    # The archives bundle the tests, the fixtures, the benchmarks and the examples.
+    release-packaging:
+      reads: ["@suite", benchmarks/**, examples/**]
+    test262:
+      reads: [scripts/test262-suite-sha.txt]
+    test262-merge:
+      reads: [scripts/run_test262_suite.ts]
+    benchmark-comment:
+      reads: [scripts/benchmark-compare.js, scripts/profile-diff.js]
+    awfy-comment:
+      reads: [scripts/awfy-comment.js, scripts/cross-engine-report.js]
+    jetstream-comment:
+      reads: [scripts/jetstream-comment.js, scripts/cross-engine-report.js]
+    web-tooling-comment:
+      reads: [scripts/web-tooling-comment.js, scripts/cross-engine-report.js]
+    # Reads only the reports of the jobs it needs.
+    timing-comment:
+    test262-comment:
+      reads: [scripts/run_test262_suite.ts]
+
+  engine.yml:
+    suite:
+      reads: ["@engine", "@suite"]
+      checks:
+        - scripts/engine/testfile-sweep-test.py
+        - scripts/engine/testfile_sweep.py
+        - scripts/engine/gc-stress-ci.py
+        - scripts/engine/gcstress-tests.py
+        - scripts/engine/artifact-roundtrip-tests.py
+    test262:
+      reads: ["@engine", scripts/test262-suite-sha.txt]
+    engine:
+      reads: ["@engine", scripts/engine/**]
+    platform-build:
+      reads: ["@engine"]
+    platform-test:
+      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]

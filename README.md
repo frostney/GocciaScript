@@ -23,7 +23,7 @@ Today the host is a FreePascal application; see
 [![Latest release](https://img.shields.io/github/v/release/frostney/GocciaScript?label=release)](https://github.com/frostney/GocciaScript/releases)
 
 - **Conformance you can check.** test262, the official ECMAScript conformance
-  suite, runs on every pull request and on main. When the run produces results
+  suite, runs on every pull request that changes the engine and on main. When the run produces results
   and a cached main baseline graded under the same contract is available, a
   pull request that turns a passing test into a failure other than a timeout,
   compared in the same mode, fails CI. The
@@ -186,7 +186,7 @@ and [Built-ins — Sandbox Modules](docs/built-ins.md#sandbox-modules).
 ## ECMAScript implementation and recommended profile
 
 GocciaScript implements core ECMAScript and runs the official test262 corpus on
-every PR and on main. The exact current result is rendered from published
+every PR that changes the engine and on main. The exact current result is rendered from published
 main-branch data on the live
 [ECMAScript compatibility dashboard](https://www.gocciascript.dev/compatibility);
 canonical prose does not freeze a historical percentage.

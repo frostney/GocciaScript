@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 914 -->
+<!-- doc-length-limit: 960 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -788,11 +788,11 @@ Every job on the Intel macOS runner (`macos-15-intel`: `build`, `fault-build`, `
 
 ### `pr.yml` — Pull requests
 
-Job graph: `build (+ build-main, benchmark-layouts, fault-build) -> test / benchmark -> benchmark-comment / awfy-report -> awfy-comment / jetstream-report -> jetstream-comment / web-tooling-workload -> web-tooling-report -> web-tooling-comment / test262 -> test262-merge -> test262-comment / boot-timing / cli`. `test`, `benchmark`, and `boot-timing` feed `timing-comment`; `docs`, `test-structure`, `website`, `wasm` and `win32-link` run on their own. `website` runs the site's Biome check and `bun test` in `website/`, which nothing ran before, and type-checks it without a build (`next typegen && fumadocs-mdx && tsc --noEmit`, so route types are checked too). Loading `next.config.mjs` makes Fumadocs regenerate `.source/` without waiting for the write, and `next typegen` can exit with a file truncated, so `fumadocs-mdx` writes `.source/` again, to completion, before `tsc` reads it; Vercel's `next build` type-checks as well, but only on Vercel. A new push to the pull request cancels its previous run (`cancel-in-progress`). The merge jobs (`test262-merge`, `web-tooling-report`) and the comment jobs (`awfy-comment`, `jetstream-comment`, `web-tooling-comment`, `timing-comment`, `test262-comment`) use `!cancelled()` rather than `always()`. They still run after a failed shard or workload, and a missing shard fails its merge job with the missing shards or workloads named. A cancelled run skips them, so the replaced commit shows cancelled instead of failing on artifacts the cancellation never produced, and its missing reports do not overwrite the PR comments. `.github/scripts/test-report-publishing.js` fails if a job-level `if:` in any workflow uses `always()`. The six steps that post a comment, `benchmark-comment`'s included, call GitHub's API through `actions/github-script` with `retries: 3`: a failed request, such as a `5xx` answer, a `429` or a connection that closes without an answer, is tried again after 1 s, 4 s and 9 s, and the step fails only when all four attempts do, where one such failure used to fail it. A `400`, `401`, `403`, `404` or `422` gets no pause: the action sends that request again at once, up to three times, and then fails. The same test fails if an `actions/github-script` step in any workflow sets no `retries` of 1 or more.
+Job graph: `plan -> build (+ build-main, benchmark-layouts, fault-build) -> test / benchmark -> benchmark-comment / awfy-report -> awfy-comment / jetstream-report -> jetstream-comment / web-tooling-workload -> web-tooling-report -> web-tooling-comment / test262 -> test262-merge -> test262-comment / boot-timing / cli`. `test`, `benchmark`, and `boot-timing` feed `timing-comment`; `docs`, `test-structure`, `website`, `wasm` and `win32-link` need only `plan`. Which of these jobs a pull request runs is in [Which jobs a pull request runs](#which-jobs-a-pull-request-runs). `website` runs the site's Biome check and `bun test` in `website/`, which nothing ran before, and type-checks it without a build (`next typegen && fumadocs-mdx && tsc --noEmit`, so route types are checked too). Loading `next.config.mjs` makes Fumadocs regenerate `.source/` without waiting for the write, and `next typegen` can exit with a file truncated, so `fumadocs-mdx` writes `.source/` again, to completion, before `tsc` reads it; Vercel's `next build` type-checks as well, but only on Vercel. A new push to the pull request cancels its previous run (`cancel-in-progress`). The merge jobs (`test262-merge`, `web-tooling-report`) and the comment jobs (`awfy-comment`, `jetstream-comment`, `web-tooling-comment`, `timing-comment`, `test262-comment`) use `!cancelled()` rather than `always()`. They still run after a failed shard or workload, and a missing shard fails its merge job with the missing shards or workloads named. A cancelled run skips them, so the replaced commit shows cancelled instead of failing on artifacts the cancellation never produced, and its missing reports do not overwrite the PR comments. `.github/scripts/test-report-publishing.js` fails if a job-level `if:` in any workflow uses `always()`. The six steps that post a comment, `benchmark-comment`'s included, call GitHub's API through `actions/github-script` with `retries: 3`: a failed request, such as a `5xx` answer, a `429` or a connection that closes without an answer, is tried again after 1 s, 4 s and 9 s, and the step fails only when all four attempts do, where one such failure used to fail it. A `400`, `401`, `403`, `404` or `422` gets no pause: the action sends that request again at once, up to three times, and then fails. The same test fails if an `actions/github-script` step in any workflow sets no `retries` of 1 or more.
 
 Runs on **ubuntu-latest x64 only**; workload suites may fan out through matrices on that platform. `wasm` builds `wasm32-wasip1` modules there, and `win32-link` cross-compiles for `i386-win32`.
 
-**`win32-link`** — When the pull request changes `source/`, `build.pas`, `safeseh.pas`, `toolchain.lock`, `config/win32-safeseh/`, `.github/scripts/compile-programs.py` or `pr.yml` (moving a file out of them counts), it installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Win32Exceptions.Test` stay on `main`. With no such path changed, its build steps skip. It runs beside `build`, and nothing waits on it.
+**`win32-link`** — Installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Win32Exceptions.Test` stay on `main`. It runs beside `build`, and nothing waits on it.
 
 **`build`** — Installs FPC, compiles all binaries with `--prod`, runs the YAML compliance suite with the `GocciaYAMLComplianceRunner` it built (`.github/scripts/run-yaml-compliance.sh`, as `ci.yml`'s `test` job does), stages the `source/app/*.dpr` binaries plus Pascal test executables, and uploads that staged set as `build-pr`.
 
@@ -813,6 +813,38 @@ Runs on **ubuntu-latest x64 only**; workload suites may fan out through matrices
 FPC is installed only in the `build`, `fault-build` and `wasm` jobs of both workflows and `pr.yml`'s `build-main`, `benchmark-layouts` and `win32-link`. In `ci.yml`, the test, AWFY, JetStream, Web Tooling, benchmark, cli, and test262 conformance jobs reuse the pre-built binaries and artifacts from that job; in `pr.yml`, the test, AWFY, JetStream, Web Tooling, benchmark, test262, and cli jobs do the same.
 
 Report publication uses `.github/scripts/publish-website-report.sh` for the optional Blob token check and one website dependency installation per CI job. The workflow retains report arguments, timestamps, artifact conditions, and profile archive creation. Checked-out PR report jobs share `.github/scripts/upsert-pr-comment.js`; report builders retain their markdown and comment markers.
+
+### Which jobs a pull request runs
+
+On a pull request, `pr.yml` and `engine.yml` each start with a `plan` job. It lists the files the pull request changed and runs only the jobs that read one of them. Every other job needs `plan` and shows on the pull request as skipped.
+
+A push to `main`, a tag and a dispatched run still run every job. The planner plans only `pull_request` events.
+
+What each job reads is written once, in [`.github/job-plan.yml`](../.github/job-plan.yml). A job's `reads` are the files it, or what it builds or measures, depends on. Every job that needs it reads them too, since it runs that job's output: a change to `source/` runs `build` and every job that tests or measures what `build` built.
+
+A job's `checks` are files only its own steps read, such as `build`'s formatter tests. A job that runs takes every job it needs with it, so `benchmark` always has `build`'s and `build-main`'s artifacts.
+
+The lists come from each job's steps and the scripts they run. They were checked against the files each job opened in an instrumented run ([#3191](https://github.com/frostney/GocciaScript/issues/3191)).
+
+The plan errs towards running. A change under `.github/` (the workflows, the actions, the scripts, the plan and its planner) or to `.gitattributes` runs every job.
+
+So does a changed path that no job reads and that the plan's `read-by-none` list does not name. A new kind of file is never left out unseen. The `read-by-none` list holds the editor, agent and release-notes settings that no job reads.
+
+The changed files are those between the merge base of the pull request's base and head commits and its head (`git diff --name-only --no-renames`). A renamed or deleted file counts under every name it had.
+
+`main`'s newer commits are not in that range. A branch that is behind `main` runs the jobs its own changes need, and a merge of `main` into the branch adds only what the merge brought into it. A stacked pull request compares with the branch below it.
+
+The planning job reads the names from git, from the whole history fetched without file contents. It has no file-count limit, where GitHub's API lists at most 3,000 files of a pull request. It needs no token, so a pull request from a fork plans the same way.
+
+When git cannot list the changed files, the plan job warns and every job runs. When the plan job fails, every job that needs it is skipped and the run fails, never passing with jobs left out.
+
+The merge and comment jobs that run under `!cancelled()` also require `needs.plan.result == 'success'`. A failed job they need still fails them as before.
+
+A skipped comment job posts nothing, so the pull request keeps its earlier comment: nothing that comment measured changed.
+
+`bun .github/scripts/job-plan.ts check` holds the plan to the workflows. It fails when a workflow gains a job the plan does not name, when the plan names a job that is gone, when a job's `if:` no longer asks the plan or no longer needs `plan`, and when a path in the plan matches no tracked file.
+
+The `plan` job runs that check, and the planner's own tests (`--self-test`), on every run of both workflows, so they are never left out. `replay --workflow <file>` prints the plan for a list of changed paths on its input.
 
 ## Changelog
 

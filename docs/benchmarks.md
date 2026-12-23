@@ -635,7 +635,8 @@ excluded because it does not complete inside the diagnostic time budget.
 `.github/workflows/jetstream-bump.yml` checks WebKit/JetStream `main` weekly,
 updates the manifest and current pin reference with
 `scripts/jetstream-bump-pin.ts`, and opens an automated PR only when
-the SHA changes. PR CI runs the complete frozen subset before merge.
+the SHA changes. PR CI runs the complete frozen subset before merge on a pull
+request that changes the engine or the subset.
 
 The driver concatenates the listed upstream files unchanged into one generated
 shell entry per workload. The generic adapter supplies timing, deterministic
@@ -717,7 +718,8 @@ all pinned upstream workloads: `acorn`, `babel`, `babel-minify`, `babylon`,
 `.github/workflows/web-tooling-bump.yml` checks
 `v8/web-tooling-benchmark` `master` weekly, updates the manifest with
 `scripts/web-tooling-bump-pin.ts`, and opens an automated PR only when the SHA
-changes. PR CI runs every pinned workload before merge.
+changes. PR CI runs every pinned workload before merge on a pull request that
+changes the engine or the workloads.
 
 The driver prepares upstream's generated Terser/UglifyJS self-bundles, then
 generates one static entry and payload-only `fs.readFile`/`fs.readFileSync` adapter per

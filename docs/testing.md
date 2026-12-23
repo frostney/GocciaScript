@@ -657,7 +657,7 @@ The `GocciaTestRunner` program:
 
 ## CLI Behavior Tests (CI Integration)
 
-The CLI behaviour tests are the checks `scripts/run-cli-checks.ts` lists, mostly bun scripts under `scripts/test-cli-*.ts`. Both workflows' `cli` jobs run them through it: `pr.yml` on every pull request, and `ci.yml` on `main`, tags and dispatched runs. A new top-level script goes into that runner's list; `bun run scripts/run-cli-checks.ts <name>` runs one check. Both `cli` jobs pin Bun 1.3.14 (`bun-version` in each workflow) and run the job's TypeScript scripts under it, so run a new or changed check under that release before pushing: a newer Bun can behave differently (`readdirSync(dir, { encoding: "buffer" })` returns `Uint8Array` entries under 1.3.14 and `Buffer` entries under 1.4.5, so `name.toString("hex")` prints decimal bytes under the first and hex under the second). They assert on command output, exit codes, and error envelopes rather than internal state, catching regressions in the user-facing interface. `test-cli-parser.ts` and `test-cli-lexer.ts` specifically own the parser/lexer **rejection** paths (malformed source must fail with the correct `SyntaxError` and envelope) that the JavaScript suite cannot express.
+The CLI behaviour tests are the checks `scripts/run-cli-checks.ts` lists, mostly bun scripts under `scripts/test-cli-*.ts`. Both workflows' `cli` jobs run them through it: `pr.yml` on every pull request that changes a file the job reads ([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)), and `ci.yml` on `main`, tags and dispatched runs. A new top-level script goes into that runner's list; `bun run scripts/run-cli-checks.ts <name>` runs one check. Both `cli` jobs pin Bun 1.3.14 (`bun-version` in each workflow) and run the job's TypeScript scripts under it, so run a new or changed check under that release before pushing: a newer Bun can behave differently (`readdirSync(dir, { encoding: "buffer" })` returns `Uint8Array` entries under 1.3.14 and `Buffer` entries under 1.4.5, so `name.toString("hex")` prints decimal bytes under the first and hex under the second). They assert on command output, exit codes, and error envelopes rather than internal state, catching regressions in the user-facing interface. `test-cli-parser.ts` and `test-cli-lexer.ts` specifically own the parser/lexer **rejection** paths (malformed source must fail with the correct `SyntaxError` and envelope) that the JavaScript suite cannot express.
 
 **What the CLI tests cover:**
 
@@ -821,7 +821,7 @@ The `test`, `awfy`, `jetstream`, `web-tooling`, `benchmark`, `cli`, and `test262
 
 ### PR Workflow (`.github/workflows/pr.yml`)
 
-Runs on every pull request, including stacked PRs whose base is not `main`, on **ubuntu-latest x64 only**:
+Runs for every pull request, including stacked PRs whose base is not `main`, on **ubuntu-latest x64 only**. Each job runs when the pull request changes a file it reads, and is skipped otherwise ([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)):
 
 ```text
 build → test, boot-timing, benchmark*      → timing comment (benchmark* also → benchmark comment)
