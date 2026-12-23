@@ -2832,16 +2832,18 @@ begin
     'b':
       begin
         WordAssertFlags := 0;
-        // Only the u flag's case folding makes more characters word
-        // characters; the flag tells the VM so (IsWordChar).
-        if FModifier.IgnoreCase and FUnicode then
+        // The flag makes a program that reads code points fold a character
+        // before it tests for a word character (IsWordChar). Without u, a
+        // pattern compiled with AMatchCodePoints keeps the folding of a
+        // RegExp without the flag and leaves it off.
+        if FModifier.IgnoreCase and not FMatchCodePoints then
           WordAssertFlags := WordAssertFlags or WORD_ASSERT_ICASE_FLAG;
         Emit(EncodeOpBx(RX_ASSERT_WORD, WordAssertFlags));
       end;
     'B':
       begin
         WordAssertFlags := WORD_ASSERT_NEGATED_FLAG;
-        if FModifier.IgnoreCase and FUnicode then
+        if FModifier.IgnoreCase and not FMatchCodePoints then
           WordAssertFlags := WordAssertFlags or WORD_ASSERT_ICASE_FLAG;
         Emit(EncodeOpBx(RX_ASSERT_WORD, WordAssertFlags));
       end;

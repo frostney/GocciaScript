@@ -99,6 +99,7 @@ type
     procedure TestCutCharactersAreWhole;
     procedure TestTrTranslatesWholeCharacters;
     procedure TestTrSetsHoldWholeCharacters;
+    procedure TestTrBalancesMemoryWhenRefused;
   end;
 
 // U+1F600 takes two UTF-16 code units; a message names it whole, names an
@@ -252,6 +253,8 @@ begin
     TestTrTranslatesWholeCharacters);
   Test('tr sets, ranges and complements hold whole characters',
     TestTrSetsHoldWholeCharacters);
+  Test('tr gives back exactly what it reserved when a reserve is refused',
+    TestTrBalancesMemoryWhenRefused);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1490,6 +1493,47 @@ begin
   ExpectOutput('printf ''' + EMOJI + ''' | tr -d ' + LONE_LOW, EMOJI);
   ExpectOutput('printf ''' + LONE_HIGH + 'a' + EMOJI + ''' | tr ' +
     LONE_HIGH + ' x', 'xa' + EMOJI);
+end;
+
+procedure TTestSandboxShell.TestTrBalancesMemoryWhenRefused;
+const
+  COMMANDS: array[0..1] of string = ('tr -s ' + EMOJI, 'tr a ' + EMOJI);
+var
+  Opt: TSandboxShellExecOptions;
+  Res: TExecResult;
+  CommandIdx, Idx, Reserves: Integer;
+  Raised: Boolean;
+begin
+  // Each reserve the code-point path makes, the copy of the squeeze set
+  // included, is refused in turn; every refusal leaves the count where it was.
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasStdin := True;
+  Opt.Stdin := 'a' + EMOJI + EMOJI + 'b';
+  for CommandIdx := Low(COMMANDS) to High(COMMANDS) do
+  begin
+    FMemoryReserveCount := 0;
+    FMemoryFailAfterReserves := 0;
+    Res := FShell.Exec(COMMANDS[CommandIdx], Opt);
+    Expect<Integer>(Res.ExitCode).ToBe(0);
+    Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+    Reserves := FMemoryReserveCount;
+    Expect<Boolean>(Reserves >= 2).ToBe(True);
+    for Idx := 1 to Reserves do
+    begin
+      FMemoryReserveCount := 0;
+      FMemoryFailAfterReserves := Idx;
+      Raised := False;
+      try
+        FShell.Exec(COMMANDS[CommandIdx], Opt);
+      except
+        on E: EShellTestMemoryAbort do
+          Raised := True;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+    end;
+  end;
+  FMemoryFailAfterReserves := 0;
 end;
 
 procedure TTestSandboxShell.TestTrSetsHoldWholeCharacters;

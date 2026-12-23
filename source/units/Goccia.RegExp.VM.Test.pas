@@ -28,7 +28,7 @@ type
     procedure TestCodePointDotTakesPairWhole;
     procedure TestCodePointQuantifierTakesPairWhole;
     procedure TestCodePointClassTakesPairWhole;
-    procedure TestCodePointEscapedPairIsOneCharacter;
+    procedure TestCodePointPairInPatternIsOneCharacter;
     procedure TestCodePointLoneSurrogateIsOneCharacter;
     procedure TestCodePointKeepsSyntaxWithoutU;
     procedure TestCodePointKeepsCaseFoldingWithoutU;
@@ -67,8 +67,8 @@ begin
     TestCodePointQuantifierTakesPairWhole);
   Test('matching code points, a class and its range take a pair whole',
     TestCodePointClassTakesPairWhole);
-  Test('matching code points, two \u escapes of a pair are one character',
-    TestCodePointEscapedPairIsOneCharacter);
+  Test('matching code points, a pair written as text or as two \u escapes ' +
+    'is one character', TestCodePointPairInPatternIsOneCharacter);
   Test('matching code points, an unpaired surrogate never matches half a pair',
     TestCodePointLoneSurrogateIsOneCharacter);
   Test('matching code points, a pattern keeps the syntax it has without u',
@@ -351,7 +351,7 @@ begin
   Expect<string>(CodePointMatch('^\W$', '', EMOJI)).ToBe('0-2');
 end;
 
-procedure TRegExpVMTests.TestCodePointEscapedPairIsOneCharacter;
+procedure TRegExpVMTests.TestCodePointPairInPatternIsOneCharacter;
 begin
   Expect<string>(CodePointMatch('^😀$', '', EMOJI)).ToBe('0-2');
   Expect<string>(CodePointMatch('^[😀]$', '', EMOJI)).ToBe('0-2');
@@ -381,6 +381,9 @@ end;
 procedure TRegExpVMTests.TestCodePointKeepsSyntaxWithoutU;
 begin
   Expect<string>(CompileError('[a\-z]', True)).ToBe('');
+  // The u flag refuses \- outside a class; this mode keeps it.
+  Expect<string>(CompileError('a\-z', True)).ToBe('');
+  Expect<string>(CodePointMatch('a\-z', '', 'xa-z')).ToBe('1-4');
   Expect<string>(CompileError('a{', True)).ToBe('');
   Expect<string>(CompileError('\u{1F600}', True)).ToBe('');
   Expect<string>(CompileError('(', True)).ToBe(CompileError('(', False));
@@ -400,6 +403,14 @@ begin
   Expect<string>(CodePointMatch('a\B', 'i', 'a' + #$017F)).ToBe('none');
   Expect<string>(FirstMatch('a\B', 'iu', 'a' + #$017F, False)).ToBe('0-1');
   Expect<string>(CodePointMatch('E', 'i', 'xe')).ToBe('1-2');
+  // U+10428 and U+10400 fold together as whole code points, as GNU grep -i
+  // folds them; a RegExp without u never folds their halves.
+  Expect<string>(CodePointMatch(#$D801#$DC00, 'i', 'x' + #$D801#$DC28))
+    .ToBe('1-3');
+  Expect<string>(CodePointMatch('\uD801\uDC28', 'i', #$D801#$DC00))
+    .ToBe('0-2');
+  Expect<string>(FirstMatch(#$D801#$DC00, 'i', #$D801#$DC28, False))
+    .ToBe('none');
 end;
 
 procedure TRegExpVMTests.TestCodePointBackReferenceTakesPairWhole;

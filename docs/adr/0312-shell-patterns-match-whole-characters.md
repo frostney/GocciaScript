@@ -3,15 +3,18 @@
 **Date:** 2026-12-23
 **Area:** `engine`, `regexp`, `sandbox`
 **Related:** [#3268](https://github.com/frostney/GocciaScript/issues/3268),
-[#3246](https://github.com/frostney/GocciaScript/issues/3246)
+[#3246](https://github.com/frostney/GocciaScript/issues/3246),
+[ADR 0157](0157-sandbox-search-is-native-and-pinned-by-shared-vectors.md)
 
 ## Context
 
 The sandbox shell compiles a `grep` or `sed` pattern as a JavaScript RegExp without flags, or with `i`
 (`TSandboxSearchRegex` in `Goccia.Sandbox.Search`). Without the `u` flag the RegExp reads its pattern and its
 subject as UTF-16 code units, so a character outside the Basic Multilingual Plane is two characters: `.` and
-`[😀]` take half of `😀`, `😀{2}` repeats only its second half, and `^.$` does not match it. Every other command of
-the shell takes such a character whole since [#3246](https://github.com/frostney/GocciaScript/issues/3246).
+`[😀]` take half of `😀`, `😀{2}` repeats only its second half, and `^.$` does not match it. Since
+[#3246](https://github.com/frostney/GocciaScript/issues/3246) the shell's commands that take one character, such as
+`sed`'s delimiters, `cut -d` and `wc -m`, take it whole; `cut -c`, `tr` and `printf`'s field width and precision still
+counted code units. This change brings `cut -c` and `tr` along with the patterns; `printf` stays as it is.
 
 Three ways give a pattern whole characters:
 

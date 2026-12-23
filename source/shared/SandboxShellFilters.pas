@@ -2101,10 +2101,14 @@ begin
       FirstSet := ExpandTrSet(AShell, Positional[0], FirstCodes);
       SecondSet := '';
       SqueezeSet := FirstSet;
-      SqueezeCodes := Copy(FirstCodes);
-      if SqueezeCodes <> nil then
-        AShell.ChargeMemory(Int64(Length(SqueezeCodes)) * SizeOf(Cardinal),
+      // Charged before the copy exists: a refused charge leaves nothing
+      // for the finally block to release.
+      if FirstCodes <> nil then
+      begin
+        AShell.ChargeMemory(Int64(Length(FirstCodes)) * SizeOf(Cardinal),
           True);
+        SqueezeCodes := Copy(FirstCodes);
+      end;
     end
     else
     begin
@@ -2117,10 +2121,14 @@ begin
       FirstSet := ExpandTrSet(AShell, Positional[0], FirstCodes);
       SecondSet := ExpandTrSet(AShell, Positional[1], SecondCodes);
       SqueezeSet := SecondSet;
-      SqueezeCodes := Copy(SecondCodes);
-      if SqueezeCodes <> nil then
-        AShell.ChargeMemory(Int64(Length(SqueezeCodes)) * SizeOf(Cardinal),
+      // Charged before the copy exists: a refused charge leaves nothing
+      // for the finally block to release.
+      if SecondCodes <> nil then
+      begin
+        AShell.ChargeMemory(Int64(Length(SecondCodes)) * SizeOf(Cardinal),
           True);
+        SqueezeCodes := Copy(SecondCodes);
+      end;
     end;
 
     if not AHasStdin then
