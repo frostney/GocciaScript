@@ -175,7 +175,9 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 - It drops request headers it forbids, such as `Host` and `Connection`.
 - A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
   speaks HTTP/1.1, reports one such as `OK`.
-- It checks the body against the ceiling once all of it has arrived.
+- It sends an `Accept-Encoding` of its own, whatever the script asks for, and may undo a coding the server's client
+  leaves, such as `zstd`.
+- It checks the body against the ceiling once all of it has arrived and is decoded.
 
 ### Testing the device
 
@@ -283,12 +285,12 @@ arithmetic, that a directory run in one instance fails a file that times out alo
 and fail, as elsewhere when the host preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With
 `--icu-data` it checks that `GocciaRunner` formats with ICU's data when its host offers the file and without locale
 data when it does not.
-It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
-only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
-ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
-request it also
-runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
+It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response, a
+compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and
+`ci.yml` builds ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24
+(`>=24.15.0`); on a pull request it also runs the playground's browser runner on them ([Running in the
+browser](../website/README.md#running-in-the-browser)).
 
 A file that overflows the host's stack ends its module instance, so a host runs each script in a fresh instance, or
 starts a new one after such a trap.

@@ -136,6 +136,7 @@ const
   HTTP_STATUS_MOVED_PERMANENTLY = 301;
   HTTP_STATUS_FOUND = 302;
   HTTP_STATUS_SEE_OTHER = 303;
+  HTTP_STATUS_RESET_CONTENT = 205;
   HTTP_STATUS_TEMPORARY_REDIRECT = 307;
   HTTP_STATUS_PERMANENT_REDIRECT = 308;
   REDIRECT_MODE_ERROR_MESSAGE =
@@ -1386,13 +1387,17 @@ begin
     end;
 end;
 
-{ The body a script reads: AResponse's with its content codings undone. }
+{ The body a script reads: AResponse's with its content codings undone. A 205
+  has none (WHATWG Fetch, a null body status), so what a server sends with one
+  is left as it is. }
 function DecodedBody(const AResponse: TRawHTTPResponse;
   const AMaximumBytes: Integer; const ACancellation: TNetworkCancellation;
   const ADeadlineNanoseconds: Int64): TBytes;
 var
   Check: THTTPDecodingCheck;
 begin
+  if AResponse.StatusCode = HTTP_STATUS_RESET_CONTENT then
+    Exit(AResponse.Body);
   Check := THTTPDecodingCheck.Create(ACancellation, ADeadlineNanoseconds);
   try
     try

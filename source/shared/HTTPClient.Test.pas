@@ -2926,19 +2926,37 @@ const
   CODED_TEXT_GZIP = '1f8b08000000000000034b494dce4f494d0100f69af01a07000000';
   CODED_TEXT_ZLIB = '789c4b494dce4f494d01000b2602c9';
   CODED_TEXT_BROTLI = '0b03806465636f64656403';
+  { CODED_TEXT_GZIP, coded again as Brotli }
+  CODED_TEXT_GZIP_BROTLI =
+    '0b0d801f8b08000000000000034b494dce4f494d0100f69af01a0700000003';
+
+function BytesFromHex(const AHex: string): RawByteString;
+var
+  I: Integer;
+begin
+  Result := '';
+  SetLength(Result, Length(AHex) div 2);
+  for I := 1 to Length(Result) do
+    Result[I] := AnsiChar(StrToInt('$' + Copy(AHex, I * 2 - 1, 2)));
+end;
+
+{ AHead is converted as it runs: a literal cast to RawByteString has a code
+  page of its own, for which the concatenation would convert ABody. }
+function RawResponse(const AHead: string;
+  const ABody: RawByteString): RawByteString;
+begin
+  Result := RawByteString(AHead) + ABody;
+end;
 
 { A 200 with ACoding's Content-Encoding and the bytes ABodyHex writes. }
 function CodedResponse(const ACoding, ABodyHex: string): RawByteString;
 var
   Body: RawByteString;
-  I: Integer;
 begin
-  SetLength(Body, Length(ABodyHex) div 2);
-  for I := 1 to Length(Body) do
-    Body[I] := AnsiChar(StrToInt('$' + Copy(ABodyHex, I * 2 - 1, 2)));
-  Result := RawByteString(Format('HTTP/1.1 200 OK'#13#10 +
+  Body := BytesFromHex(ABodyHex);
+  Result := RawResponse(Format('HTTP/1.1 200 OK'#13#10 +
     'Content-Encoding: %s'#13#10'Content-Length: %d'#13#10 +
-    'Connection: close'#13#10#13#10, [ACoding, Length(Body)])) + Body;
+    'Connection: close'#13#10#13#10, [ACoding, Length(Body)]), Body);
 end;
 
 procedure THTTPClientTests.TestResponseBodyIsDecoded;
@@ -2954,6 +2972,22 @@ begin
     .ToBe(CODED_TEXT);
   Expect<string>(FetchCanned(CodedResponse('zstd', '6b657074')))
     .ToBe('kept');
+  { a list in two fields }
+  Expect<string>(FetchCanned(CodedResponse(
+    'gzip'#13#10'content-encoding: br', CODED_TEXT_GZIP_BROTLI)))
+    .ToBe(CODED_TEXT);
+  { in chunks of 10, 10 and 7 bytes }
+  Expect<string>(FetchCanned(RawResponse(
+    'HTTP/1.1 200 OK'#13#10'Content-Encoding: gzip'#13#10 +
+    'Transfer-Encoding: chunked'#13#10#13#10, BytesFromHex(
+    '610d0a' + Copy(CODED_TEXT_GZIP, 1, 20) + '0d0a' +
+    '610d0a' + Copy(CODED_TEXT_GZIP, 21, 20) + '0d0a' +
+    '370d0a' + Copy(CODED_TEXT_GZIP, 41, 14) + '0d0a' + '300d0a0d0a'))))
+    .ToBe(CODED_TEXT);
+  { a 205 has no body to decode }
+  Expect<string>(FetchCanned(RawByteString(
+    'HTTP/1.1 205 Reset Content'#13#10'Content-Encoding: gzip'#13#10 +
+    'Content-Length: 4'#13#10#13#10'kept'))).ToBe('kept');
 
   Server := TCannedResponseServer.Create([
     CodedResponse('gzip', CODED_TEXT_GZIP), CodedResponse('gzip', '')]);
@@ -3024,11 +3058,15 @@ var
   end;
 
 begin
-  Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK, FINAL_OK]);
+  Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK, FINAL_OK,
+    RawByteString('HTTP/1.1 302 Found'#13#10'Location: /moved'#13#10 +
+      'Content-Length: 0'#13#10'Connection: close'#13#10#13#10), FINAL_OK]);
   try
     URL := Format('http://127.0.0.1:%d/', [Server.Port]);
     Fetch('Accept', '*/*');
     Fetch('accept-encoding', 'br');
+    Fetch('Range', 'bytes=0-3');
+    { again after a redirect }
     Fetch('Range', 'bytes=0-3');
     Server.WaitFor;
     Expect<Boolean>(Pos('Accept-Encoding: gzip, deflate'#13#10,
@@ -3039,6 +3077,8 @@ begin
       .ToBe(True);
     Expect<Boolean>(Pos('Accept-Encoding: identity'#13#10,
       Server.RequestHead(3)) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Accept-Encoding: identity'#13#10,
+      Server.RequestHead(5)) > 0).ToBe(True);
   finally
     Server.Free;
   end;

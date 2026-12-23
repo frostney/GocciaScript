@@ -61,15 +61,37 @@ function decodeDeflate(body, options) {
   return isZlib ? zlib.inflateSync(body, options) : zlib.inflateRawSync(body, options);
 }
 
+const GZIP_HEADER_BYTES = 10;
+const GZIP_TRAILER_BYTES = 8;
+
+/** Where the gzip member at `start` ends (RFC 1952 section 2.3). */
+function gzipMemberEnd(body, start, options) {
+  const flags = body[start + 3];
+  let position = start + GZIP_HEADER_BYTES;
+  if (flags & 4) position += 2 + (body[position] | (body[position + 1] << 8));
+  for (const text of [8, 16]) if (flags & text) position = body.indexOf(0, position) + 1 || body.length;
+  if (flags & 2) position += 2;
+  const { engine } = zlib.inflateRawSync(body.subarray(position), { ...options, info: true });
+  return position + engine.bytesWritten + GZIP_TRAILER_BYTES;
+}
+
+/** Every gzip member. What follows the last one is ignored, where zlib's own loop over them refuses it. */
+function decodeGzip(body, options) {
+  let end = 0;
+  while (body[end] === 0x1f && body[end + 1] === 0x8b) end = gzipMemberEnd(body, end, options);
+  return zlib.gunzipSync(end === 0 ? body : body.subarray(0, end), options);
+}
+
 const CONTENT_DECODERS = new Map([
-  ['gzip', zlib.gunzipSync],
-  ['x-gzip', zlib.gunzipSync],
+  ['gzip', decodeGzip],
+  ['x-gzip', decodeGzip],
   ['deflate', decodeDeflate],
   ['br', zlib.brotliDecompressSync],
   ['identity', (body) => body],
 ]);
 
-/** The body with its content codings undone, as the built-in client does it (ContentCoding.pas). */
+/** The body with its content codings undone, as the built-in client does it (ContentCoding.pas), but with zlib's
+ * words for what is wrong with a body that does not decode. */
 function decodeContentCodings(contentEncoding, body, limit) {
   const codings = contentEncoding
     .split(',')
@@ -245,12 +267,15 @@ export async function perform(request, deps = {}) {
         response.resume();
         responseBody = new Uint8Array(0);
       } else {
-        const received = await readBody(response, request.maxResponseBytes);
-        responseBody = decodeContentCodings(
-          response.headers['content-encoding'] ?? '',
-          received,
-          request.maxResponseBytes,
-        );
+        responseBody = await readBody(response, request.maxResponseBytes);
+        // a 205 has no body to decode, whatever came with it
+        if (response.statusCode !== 205) {
+          responseBody = decodeContentCodings(
+            response.headers['content-encoding'] ?? '',
+            responseBody,
+            request.maxResponseBytes,
+          );
+        }
       }
     } catch (error) {
       if (error instanceof DeviceError) throw error;
