@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Analytics } from "@/components/analytics";
 import { SiteShell } from "@/components/site-shell";
+import { SiteTheme } from "@/components/site-theme";
 import { WebMcpTools } from "@/components/webmcp-tools";
 import "@/lib/fonts";
 import { getSiteUrlObject, SITE_DESCRIPTION, SITE_TITLE } from "@/lib/site-url";
@@ -60,7 +61,7 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" data-accent="amber" suppressHydrationWarning>
+    <html lang="en" data-astryx-theme="goccia" suppressHydrationWarning>
       <head>
         <script
           // biome-ignore lint/security/noDangerouslySetInnerHtml: a constant from src/lib/theme.ts
@@ -68,7 +69,9 @@ export default function RootLayout({
         />
       </head>
       <body data-grain="true">
-        <SiteShell>{children}</SiteShell>
+        <SiteTheme>
+          <SiteShell>{children}</SiteShell>
+        </SiteTheme>
         {/* `<Analytics>` reads `useSearchParams()` for page-view URLs,
             which Next requires inside `<Suspense>` for a stable SSR
             boundary. Covers page views, web vitals, and uncaught

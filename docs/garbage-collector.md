@@ -196,7 +196,8 @@ The nursery never holds more than the ceiling leaves free: `NurseryFitCeiling` s
 between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's
 size. So the minor collection, and the major collection that tests the limit after it, run before the heap can pass
 the ceiling. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
-allocation runs those collections; once charges take the heap past it again by a sixteenth of the ceiling more than
+allocation runs those collections. A cell that only the cut bound makes look large is measured again after them, so a
+small cell never starts in old space. Once charges take the heap past the ceiling again by a sixteenth of it more than
 the last major collection left, they ask again. Atoms and symbols are never freed, so once they alone pass the
 ceiling the charge marks the refusal at once, without a collection.
 

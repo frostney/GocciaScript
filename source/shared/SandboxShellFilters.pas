@@ -1532,7 +1532,7 @@ var
   procedure ProcessCutText(const AText: string);
   var
     LineIdx, PosIdx, FieldStart, FieldNum, EmittedCount, RangeCursor,
-      Steps: Integer;
+      Steps, CharNum, CharLength: Integer;
     Line: string;
   begin
     Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
@@ -1544,12 +1544,24 @@ var
         RangeCursor := 0;
         if CharMode then
         begin
-          for PosIdx := 1 to Length(Line) do
+          // -c counts whole characters: a surrogate pair is one, as is an
+          // unpaired surrogate.
+          PosIdx := 1;
+          CharNum := 0;
+          while PosIdx <= Length(Line) do
           begin
-            if (PosIdx and 1023) = 0 then
+            Inc(CharNum);
+            if (CharNum and 1023) = 0 then
               AShell.PollWork;
-            if AdvanceInCutRanges(PosIdx, Ranges, RangeCursor) then
-              AOutput.AppendChar(Line[PosIdx]);
+            CharLength := CodePointSequenceLengthAt(Line, PosIdx);
+            if AdvanceInCutRanges(CharNum, Ranges, RangeCursor) then
+            begin
+              if CharLength = 1 then
+                AOutput.AppendChar(Line[PosIdx])
+              else
+                AOutput.Append(Copy(Line, PosIdx, CharLength));
+            end;
+            Inc(PosIdx, CharLength);
           end;
           AOutput.AppendChar(#10);
           Continue;
@@ -1752,32 +1764,100 @@ end;
 
 { tr }
 
-function ExpandTrSet(const AShell: TSandboxShell; const ASpec: string): string;
+type
+  TTrCodePoints = array of Cardinal;
+
+procedure AppendTrCodePoint(var ABuf: TSandboxShellBuffer;
+  const ACodePoint: Cardinal);
+var
+  Offset: Cardinal;
+begin
+  if ACodePoint > $FFFF then
+  begin
+    Offset := ACodePoint - $10000;
+    ABuf.AppendChar(Char($D800 + (Offset shr 10)));
+    ABuf.AppendChar(Char($DC00 + (Offset and $3FF)));
+  end
+  else
+    ABuf.AppendChar(Char(ACodePoint));
+end;
+
+// A tr set's characters in order. The result holds each as its UTF-16 code
+// units, as it always has; when a member is a surrogate or outside the BMP,
+// whose units the result alone cannot tell apart (two unpaired halves of a
+// range read as a pair), ACodePoints also holds every member as one code
+// point, and its bytes are charged to the run until the caller releases them
+// with ReleaseTrCodePoints. Otherwise ACodePoints is nil.
+function ExpandTrSet(const AShell: TSandboxShell; const ASpec: string;
+  out ACodePoints: TTrCodePoints): string;
 var
   Buf: TSandboxShellBuffer;
-  Index, SpecLen: Integer;
-  StartCh, EndCh, CurCh: Char;
+  Index, SpecLen, Count: Integer;
+  StartCode, EndCode, CurCode: Cardinal;
+  ChargedBytes: Int64;
   ClassName: string;
 
-  function DecodeTrChar(var AIdx: Integer): Char;
+  procedure AddCodePoint(const ACodePoint: Cardinal);
+  var
+    UnitIdx: Integer;
+    NewCapacity: Int64;
+    Units: string;
+  begin
+    if (ACodePoints = nil) and ((ACodePoint > $FFFF) or
+       IsUnicodeSurrogateCodePoint(ACodePoint)) then
+    begin
+      // The first such member: every member before it is one code unit.
+      Count := Buf.Length;
+      NewCapacity := Count + 16;
+      AShell.ChargeMemory(NewCapacity * SizeOf(Cardinal), True);
+      ChargedBytes := NewCapacity * SizeOf(Cardinal);
+      SetLength(ACodePoints, NewCapacity);
+      Units := Buf.ToString;
+      for UnitIdx := 1 to Count do
+        ACodePoints[UnitIdx - 1] := Ord(Units[UnitIdx]);
+    end;
+    AppendTrCodePoint(Buf, ACodePoint);
+    if ACodePoints = nil then
+      Exit;
+    if Count >= Length(ACodePoints) then
+    begin
+      NewCapacity := Int64(Length(ACodePoints)) * 2;
+      AShell.ChargeMemory(NewCapacity * SizeOf(Cardinal) - ChargedBytes,
+        True);
+      ChargedBytes := NewCapacity * SizeOf(Cardinal);
+      SetLength(ACodePoints, NewCapacity);
+    end;
+    ACodePoints[Count] := ACodePoint;
+    Inc(Count);
+  end;
+
+  // One character of the spec, a surrogate pair or one code unit, or an
+  // escape and the character after it.
+  function DecodeTrChar(var AIdx: Integer): Cardinal;
+  var
+    CharLength: Integer;
   begin
     if (ASpec[AIdx] = '\') and (AIdx < SpecLen) then
     begin
       Inc(AIdx);
       case ASpec[AIdx] of
-        'n': Result := #10;
-        't': Result := #9;
-        'r': Result := #13;
-        '\': Result := '\';
+        'n': Result := 10;
+        't': Result := 9;
+        'r': Result := 13;
+        '\': Result := Ord('\');
       else
-        Result := ASpec[AIdx];
+        begin
+          TryReadCodePointAtAllowSurrogates(ASpec, AIdx, Result, CharLength);
+          Inc(AIdx, CharLength);
+          Exit;
+        end;
       end;
       Inc(AIdx);
     end
     else
     begin
-      Result := ASpec[AIdx];
-      Inc(AIdx);
+      TryReadCodePointAtAllowSurrogates(ASpec, AIdx, Result, CharLength);
+      Inc(AIdx, CharLength);
     end;
   end;
 
@@ -1786,83 +1866,111 @@ var
     Code: Integer;
   begin
     for Code := Ord(ALow) to Ord(AHigh) do
-      Buf.AppendChar(Char(Code));
+      AddCodePoint(Code);
   end;
 
 var
   ClosePos, NextIdx: Integer;
 begin
+  ACodePoints := nil;
+  Count := 0;
+  ChargedBytes := 0;
   AShell.InitBuffer(Buf);
   try
-    SpecLen := Length(ASpec);
-    Index := 1;
-    while Index <= SpecLen do
-    begin
-      AShell.PollWork;
-      if (Index + 1 <= SpecLen) and (ASpec[Index] = '[') and
-         (ASpec[Index + 1] = ':') then
+    try
+      SpecLen := Length(ASpec);
+      Index := 1;
+      while Index <= SpecLen do
       begin
-        ClosePos := Pos(':]', Copy(ASpec, Index + 2, MaxInt));
-        if ClosePos > 0 then
+        AShell.PollWork;
+        if (Index + 1 <= SpecLen) and (ASpec[Index] = '[') and
+           (ASpec[Index + 1] = ':') then
         begin
-          ClassName := Copy(ASpec, Index + 2, ClosePos - 1);
-          if ClassName = 'lower' then
-            AppendRange('a', 'z')
-          else if ClassName = 'upper' then
-            AppendRange('A', 'Z')
-          else if ClassName = 'digit' then
-            AppendRange('0', '9')
-          else if ClassName = 'alpha' then
+          ClosePos := Pos(':]', Copy(ASpec, Index + 2, MaxInt));
+          if ClosePos > 0 then
           begin
-            AppendRange('A', 'Z');
-            AppendRange('a', 'z');
-          end
-          else if ClassName = 'alnum' then
-          begin
-            AppendRange('0', '9');
-            AppendRange('A', 'Z');
-            AppendRange('a', 'z');
-          end
-          else if ClassName = 'space' then
-          begin
-            Buf.AppendChar(' ');
-            Buf.AppendChar(#9);
-            Buf.AppendChar(#10);
-            Buf.AppendChar(#11);
-            Buf.AppendChar(#12);
-            Buf.AppendChar(#13);
-          end
-          else if ClassName = 'blank' then
-          begin
-            Buf.AppendChar(' ');
-            Buf.AppendChar(#9);
+            ClassName := Copy(ASpec, Index + 2, ClosePos - 1);
+            if ClassName = 'lower' then
+              AppendRange('a', 'z')
+            else if ClassName = 'upper' then
+              AppendRange('A', 'Z')
+            else if ClassName = 'digit' then
+              AppendRange('0', '9')
+            else if ClassName = 'alpha' then
+            begin
+              AppendRange('A', 'Z');
+              AppendRange('a', 'z');
+            end
+            else if ClassName = 'alnum' then
+            begin
+              AppendRange('0', '9');
+              AppendRange('A', 'Z');
+              AppendRange('a', 'z');
+            end
+            else if ClassName = 'space' then
+            begin
+              AddCodePoint(Ord(' '));
+              AddCodePoint(9);
+              AddCodePoint(10);
+              AddCodePoint(11);
+              AddCodePoint(12);
+              AddCodePoint(13);
+            end
+            else if ClassName = 'blank' then
+            begin
+              AddCodePoint(Ord(' '));
+              AddCodePoint(9);
+            end;
+            Inc(Index, ClosePos + 3);
+            Continue;
           end;
-          Inc(Index, ClosePos + 3);
-          Continue;
         end;
-      end;
 
-      StartCh := DecodeTrChar(Index);
-      if (Index <= SpecLen) and (ASpec[Index] = '-') and (Index < SpecLen) then
-      begin
-        NextIdx := Index + 1;
-        EndCh := DecodeTrChar(NextIdx);
-        if Ord(EndCh) >= Ord(StartCh) then
+        StartCode := DecodeTrChar(Index);
+        if (Index <= SpecLen) and (ASpec[Index] = '-') and (Index < SpecLen) then
         begin
-          if Ord(EndCh) - Ord(StartCh) > 4096 then
-            raise ESandboxShellLimitError.Create('tr range too large');
-          for CurCh := StartCh to EndCh do
-            Buf.AppendChar(CurCh);
-          Index := NextIdx;
-          Continue;
+          NextIdx := Index + 1;
+          EndCode := DecodeTrChar(NextIdx);
+          if EndCode >= StartCode then
+          begin
+            if EndCode - StartCode > 4096 then
+              raise ESandboxShellLimitError.Create('tr range too large');
+            for CurCode := StartCode to EndCode do
+              AddCodePoint(CurCode);
+            Index := NextIdx;
+            Continue;
+          end;
         end;
+        AddCodePoint(StartCode);
       end;
-      Buf.AppendChar(StartCh);
+      Result := Buf.ToString;
+      if ACodePoints <> nil then
+      begin
+        // What stays charged is what ReleaseTrCodePoints gives back.
+        SetLength(ACodePoints, Count);
+        AShell.ChargeMemory(ChargedBytes - Int64(Count) * SizeOf(Cardinal),
+          False);
+        ChargedBytes := Int64(Count) * SizeOf(Cardinal);
+      end;
+    except
+      ACodePoints := nil;
+      if ChargedBytes > 0 then
+        AShell.ChargeMemory(ChargedBytes, False);
+      raise;
     end;
-    Result := Buf.ToString;
   finally
     Buf.Release;
   end;
+end;
+
+// Releases the bytes ExpandTrSet charged for ACodePoints.
+procedure ReleaseTrCodePoints(const AShell: TSandboxShell;
+  var ACodePoints: TTrCodePoints);
+begin
+  if ACodePoints = nil then
+    Exit;
+  AShell.ChargeMemory(Int64(Length(ACodePoints)) * SizeOf(Cardinal), False);
+  ACodePoints := nil;
 end;
 
 procedure ExecTrCommand(const AShell: TSandboxShell;
@@ -1873,9 +1981,108 @@ var
   Positional: TStringArray;
   DeleteMode, SqueezeMode, ComplementMode: Boolean;
   FirstSet, SecondSet, SqueezeSet: string;
+  FirstCodes, SecondCodes, SqueezeCodes: TTrCodePoints;
   Index, PosInSet: Integer;
   Ch, OutCh, PrevOut: Char;
   HasPrev, InFirst: Boolean;
+
+  // Each character of the input, a surrogate pair or one code unit, is one
+  // character, and the sets are lists of code points.
+  procedure TranslateWholeCharacters;
+  var
+    First, Second, Squeeze: TTrCodePoints;
+    CharIdx, CharLength, Steps, SetPos: Integer;
+    Code, OutCode, PrevCode: Cardinal;
+    HasPrevCode, IsInFirst: Boolean;
+    Charged: Int64;
+
+    // A set kept as code units becomes a list of code points here, charged
+    // to ACharged until the translation ends.
+    function CodesOf(const ACodes: TTrCodePoints; const AUnits: string;
+      var ACharged: Int64): TTrCodePoints;
+    var
+      UnitIdx: Integer;
+      Bytes: Int64;
+    begin
+      if ACodes <> nil then
+        Exit(ACodes);
+      Result := nil;
+      if AUnits = '' then
+        Exit;
+      Bytes := Int64(Length(AUnits)) * SizeOf(Cardinal);
+      AShell.ChargeMemory(Bytes, True);
+      Inc(ACharged, Bytes);
+      SetLength(Result, Length(AUnits));
+      for UnitIdx := 1 to Length(AUnits) do
+        Result[UnitIdx - 1] := Ord(AUnits[UnitIdx]);
+    end;
+
+    function IndexOfCode(const ACodes: TTrCodePoints;
+      const ACode: Cardinal): Integer;
+    var
+      CodeIdx: Integer;
+    begin
+      for CodeIdx := 0 to High(ACodes) do
+        if ACodes[CodeIdx] = ACode then
+          Exit(CodeIdx + 1);
+      Result := 0;
+    end;
+
+  begin
+    Charged := 0;
+    try
+      First := CodesOf(FirstCodes, FirstSet, Charged);
+      Second := CodesOf(SecondCodes, SecondSet, Charged);
+      Squeeze := CodesOf(SqueezeCodes, SqueezeSet, Charged);
+      HasPrevCode := False;
+      PrevCode := 0;
+      CharIdx := 1;
+      Steps := 0;
+      while CharIdx <= Length(AStdin) do
+      begin
+        Inc(Steps);
+        if (Steps and 4095) = 0 then
+          AShell.PollWork;
+        TryReadCodePointAtAllowSurrogates(AStdin, CharIdx, Code, CharLength);
+        Inc(CharIdx, CharLength);
+        SetPos := IndexOfCode(First, Code);
+        IsInFirst := SetPos > 0;
+        if ComplementMode then
+          IsInFirst := not IsInFirst;
+
+        if DeleteMode then
+        begin
+          if IsInFirst then
+            Continue;
+          OutCode := Code;
+        end
+        else if Length(Second) > 0 then
+        begin
+          if IsInFirst then
+          begin
+            if ComplementMode or (SetPos > Length(Second)) then
+              OutCode := Second[High(Second)]
+            else
+              OutCode := Second[SetPos - 1];
+          end
+          else
+            OutCode := Code;
+        end
+        else
+          OutCode := Code;
+
+        if SqueezeMode and HasPrevCode and (OutCode = PrevCode) and
+           (IndexOfCode(Squeeze, OutCode) > 0) then
+          Continue;
+        AppendTrCodePoint(AOutput, OutCode);
+        PrevCode := OutCode;
+        HasPrevCode := True;
+      end;
+    finally
+      AShell.ChargeMemory(Charged, False);
+    end;
+  end;
+
 begin
   if not AShell.SplitFlags('tr', AArgs, 'dsc', Flags, Positional, AError,
     AExitCode) then
@@ -1883,86 +2090,121 @@ begin
   DeleteMode := Pos('d', Flags) > 0;
   SqueezeMode := Pos('s', Flags) > 0;
   ComplementMode := Pos('c', Flags) > 0;
+  FirstCodes := nil;
+  SecondCodes := nil;
+  SqueezeCodes := nil;
 
-  if DeleteMode then
-  begin
-    if (Length(Positional) < 1) or
-       ((not SqueezeMode) and (Length(Positional) > 1)) or
-       (SqueezeMode and (Length(Positional) > 2)) then
-    begin
-      AShell.WriteUsageError(AError, AExitCode, 'tr',
-        'expected: tr -d [-s] [-c] SET1 [SET2]');
-      Exit;
-    end;
-    FirstSet := ExpandTrSet(AShell, Positional[0]);
-    if SqueezeMode and (Length(Positional) = 2) then
-      SqueezeSet := ExpandTrSet(AShell, Positional[1])
-    else
-      SqueezeSet := '';
-  end
-  else if SqueezeMode and (Length(Positional) = 1) then
-  begin
-    FirstSet := ExpandTrSet(AShell, Positional[0]);
-    SecondSet := '';
-    SqueezeSet := FirstSet;
-  end
-  else
-  begin
-    if Length(Positional) <> 2 then
-    begin
-      AShell.WriteUsageError(AError, AExitCode, 'tr',
-        'expected: tr [-d] [-s] [-c] SET1 [SET2]');
-      Exit;
-    end;
-    FirstSet := ExpandTrSet(AShell, Positional[0]);
-    SecondSet := ExpandTrSet(AShell, Positional[1]);
-    SqueezeSet := SecondSet;
-  end;
-
-  if not AHasStdin then
-    Exit;
-
-  HasPrev := False;
-  PrevOut := #0;
-  for Index := 1 to Length(AStdin) do
-  begin
-    if (Index and 4095) = 0 then
-      AShell.PollWork;
-    Ch := AStdin[Index];
-    PosInSet := Pos(Ch, FirstSet);
-    InFirst := PosInSet > 0;
-    if ComplementMode then
-      InFirst := not InFirst;
-
+  try
     if DeleteMode then
     begin
-      if InFirst then
-        Continue;
-      OutCh := Ch;
-    end
-    else if SecondSet <> '' then
-    begin
-      if InFirst then
+      if (Length(Positional) < 1) or
+         ((not SqueezeMode) and (Length(Positional) > 1)) or
+         (SqueezeMode and (Length(Positional) > 2)) then
       begin
-        if ComplementMode then
-          OutCh := SecondSet[Length(SecondSet)]
-        else if PosInSet <= Length(SecondSet) then
-          OutCh := SecondSet[PosInSet]
+        AShell.WriteUsageError(AError, AExitCode, 'tr',
+          'expected: tr -d [-s] [-c] SET1 [SET2]');
+        Exit;
+      end;
+      FirstSet := ExpandTrSet(AShell, Positional[0], FirstCodes);
+      if SqueezeMode and (Length(Positional) = 2) then
+        SqueezeSet := ExpandTrSet(AShell, Positional[1], SqueezeCodes)
+      else
+        SqueezeSet := '';
+    end
+    else if SqueezeMode and (Length(Positional) = 1) then
+    begin
+      FirstSet := ExpandTrSet(AShell, Positional[0], FirstCodes);
+      SecondSet := '';
+      SqueezeSet := FirstSet;
+      // Charged before the copy exists: a refused charge leaves nothing
+      // for the finally block to release.
+      if FirstCodes <> nil then
+      begin
+        AShell.ChargeMemory(Int64(Length(FirstCodes)) * SizeOf(Cardinal),
+          True);
+        SqueezeCodes := Copy(FirstCodes);
+      end;
+    end
+    else
+    begin
+      if Length(Positional) <> 2 then
+      begin
+        AShell.WriteUsageError(AError, AExitCode, 'tr',
+          'expected: tr [-d] [-s] [-c] SET1 [SET2]');
+        Exit;
+      end;
+      FirstSet := ExpandTrSet(AShell, Positional[0], FirstCodes);
+      SecondSet := ExpandTrSet(AShell, Positional[1], SecondCodes);
+      SqueezeSet := SecondSet;
+      // Charged before the copy exists: a refused charge leaves nothing
+      // for the finally block to release.
+      if SecondCodes <> nil then
+      begin
+        AShell.ChargeMemory(Int64(Length(SecondCodes)) * SizeOf(Cardinal),
+          True);
+        SqueezeCodes := Copy(SecondCodes);
+      end;
+    end;
+
+    if not AHasStdin then
+      Exit;
+
+    // A set member that is a surrogate or outside the BMP, or a complement
+    // over input that holds a surrogate, needs whole characters; otherwise
+    // every character tr meets is one code unit.
+    if (FirstCodes <> nil) or (SecondCodes <> nil) or (SqueezeCodes <> nil) or
+       (ComplementMode and HasSurrogateCodeUnit(AStdin)) then
+    begin
+      TranslateWholeCharacters;
+      Exit;
+    end;
+
+    HasPrev := False;
+    PrevOut := #0;
+    for Index := 1 to Length(AStdin) do
+    begin
+      if (Index and 4095) = 0 then
+        AShell.PollWork;
+      Ch := AStdin[Index];
+      PosInSet := Pos(Ch, FirstSet);
+      InFirst := PosInSet > 0;
+      if ComplementMode then
+        InFirst := not InFirst;
+
+      if DeleteMode then
+      begin
+        if InFirst then
+          Continue;
+        OutCh := Ch;
+      end
+      else if SecondSet <> '' then
+      begin
+        if InFirst then
+        begin
+          if ComplementMode then
+            OutCh := SecondSet[Length(SecondSet)]
+          else if PosInSet <= Length(SecondSet) then
+            OutCh := SecondSet[PosInSet]
+          else
+            OutCh := SecondSet[Length(SecondSet)];
+        end
         else
-          OutCh := SecondSet[Length(SecondSet)];
+          OutCh := Ch;
       end
       else
         OutCh := Ch;
-    end
-    else
-      OutCh := Ch;
 
-    if SqueezeMode and HasPrev and (OutCh = PrevOut) and
-       (Pos(OutCh, SqueezeSet) > 0) then
-      Continue;
-    AOutput.AppendChar(OutCh);
-    PrevOut := OutCh;
-    HasPrev := True;
+      if SqueezeMode and HasPrev and (OutCh = PrevOut) and
+         (Pos(OutCh, SqueezeSet) > 0) then
+        Continue;
+      AOutput.AppendChar(OutCh);
+      PrevOut := OutCh;
+      HasPrev := True;
+    end;
+  finally
+    ReleaseTrCodePoints(AShell, FirstCodes);
+    ReleaseTrCodePoints(AShell, SecondCodes);
+    ReleaseTrCodePoints(AShell, SqueezeCodes);
   end;
 end;
 
@@ -2753,16 +2995,6 @@ type
 
   TSedCommandArray = array of TSedCommand;
 
-function HasSurrogateCodeUnit(const AText: string): Boolean;
-var
-  Index: Integer;
-begin
-  for Index := 1 to Length(AText) do
-    if IsUnicodeSurrogateCodePoint(Ord(AText[Index])) then
-      Exit(True);
-  Result := False;
-end;
-
 // sed's y: the code unit index in ADstChars of the character that stands
 // where the character of AText at AIndex first stands in ASrcChars, with its
 // length in ADstLength; both strings are walked a character at a time, a
@@ -3162,16 +3394,19 @@ var
     end;
   end;
 
+  // s: replaces the NthOccurrence-th match (the first without a number), and
+  // with g that match and every one after it, as GNU sed does with both. A
+  // step past an empty match takes the whole character after it.
   function ApplySubstitute(var ACmd: TSedCommand; var ALine: string): Boolean;
   var
     OutBuf: TSandboxShellBuffer;
-    SearchPos, MatchCount, LastNonEmptyEnd: Integer;
+    SearchPos, MatchCount, LastNonEmptyEnd, CharLength: Integer;
     MatchRes: TSandboxShellRegexMatchResult;
     TargetOccurrence: Integer;
   begin
     Result := False;
     TargetOccurrence := ACmd.NthOccurrence;
-    if (not ACmd.GlobalFlag) and (TargetOccurrence <= 0) then
+    if TargetOccurrence <= 0 then
       TargetOccurrence := 1;
     AShell.InitBuffer(OutBuf);
     try
@@ -3193,8 +3428,9 @@ var
         begin
           if SearchPos <= Length(ALine) then
           begin
-            OutBuf.AppendChar(ALine[SearchPos]);
-            Inc(SearchPos);
+            CharLength := CodePointSequenceLengthAt(ALine, SearchPos);
+            OutBuf.Append(Copy(ALine, SearchPos, CharLength));
+            Inc(SearchPos, CharLength);
             Continue;
           end
           else
@@ -3204,7 +3440,8 @@ var
         if MatchRes.StartIndex > SearchPos then
           OutBuf.Append(Copy(ALine, SearchPos, MatchRes.StartIndex - SearchPos));
 
-        if ACmd.GlobalFlag or (MatchCount = TargetOccurrence) then
+        if (MatchCount = TargetOccurrence) or
+           (ACmd.GlobalFlag and (MatchCount > TargetOccurrence)) then
         begin
           OutBuf.Append(ExpandSedReplacement(ACmd.Replacement, MatchRes));
           Result := True;
@@ -3224,8 +3461,10 @@ var
           LastNonEmptyEnd := -1;
           if MatchRes.StartIndex <= Length(ALine) then
           begin
-            OutBuf.AppendChar(ALine[MatchRes.StartIndex]);
-            SearchPos := MatchRes.StartIndex + 1;
+            CharLength := CodePointSequenceLengthAt(ALine,
+              MatchRes.StartIndex);
+            OutBuf.Append(Copy(ALine, MatchRes.StartIndex, CharLength));
+            SearchPos := MatchRes.StartIndex + CharLength;
           end
           else
             Break;
@@ -3730,8 +3969,11 @@ var
                   Copy(Line, BestMatch.StartIndex, BestMatch.MatchLength));
                 SearchPos := BestMatch.StartIndex + BestMatch.MatchLength;
               end
+              else if BestMatch.StartIndex <= Length(Line) then
+                SearchPos := BestMatch.StartIndex +
+                  CodePointSequenceLengthAt(Line, BestMatch.StartIndex)
               else
-                SearchPos := BestMatch.StartIndex + 1;
+                Break;
             end;
           end
           else

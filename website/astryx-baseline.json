@@ -75,7 +75,7 @@
     "raw `<p>`: use `Text`": 9
   },
   "src/components/landing.tsx": {
-    "a `className`: use a component prop or token first": 173,
+    "a `className`: use a component prop or token first": 172,
     "an inline `style`: use a component prop or token first": 1,
     "raw `<a>`: use `Link`": 5,
     "raw `<button>`: use `Button` or `IconButton`": 7,

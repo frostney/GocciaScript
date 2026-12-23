@@ -1424,6 +1424,15 @@ begin
     then die in a minor collection instead of filling old space }
   if Size > (NurseryLimit - NurseryStart) div 16 then
   begin
+    { a structure charge cut the nursery's bound to its top (HeapNativeCharge), so any cell can look like more than
+      1/16 of it. The collection the charge asked for runs here and refits the bound, then the cell is measured again:
+      a small cell is never born old, where a kind that is not remembered (an accessor, an upvalue) would keep young
+      values no collection updates }
+    if ChargePending then
+    begin
+      HeapChargeCollect;
+      Exit(AllocCell(Size, Kind));
+    end;
     { direct old-space allocation still counts toward the major trigger, with the bytes AllocOld charges for it: a
       small cell's size class (2,064 bytes take 4,096), so that a cell the test let through does not find the heap
       over the limit once it is made, and refuse with no collection before it }
