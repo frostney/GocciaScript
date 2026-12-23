@@ -1430,6 +1430,8 @@ describe("toEqual on shared objects", () => {
   });
 });
 
+// Some of these tests pin rules that held before every candidate was compared (the has and get shortcuts, the first
+// unmatched member ending the comparison, a value compared only where its key matched): they guard them against it
 describe("toEqual compares a Set member or Map entry with every candidate, as Vitest does", () => {
   class Boom extends Error {}
   const boom = () => ({
@@ -1438,7 +1440,8 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     },
   });
   // a key whose getter throws once it is compared with a received key that has k; a received key without k is
-  // told apart from it here before the getter is read, where Vitest reads it first (#3251)
+  // told apart from it here before the getter is read, where Vitest reads it first (#3251), so the second received
+  // key is { j: 2 }: with { k: 2 } that entry would reach the getter on a search that stops at the first match too
   const boomKey = () => ({
     get k() {
       throw new Boom("read");
@@ -1463,8 +1466,11 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     ).toThrow(Boom);
   });
 
-  test("equal Sets of objects still compare equal", () => {
+  test("a Set of one object equals another such Set", () => {
     expect(new Set([{ v: 1 }])).toEqual(new Set([{ v: 1 }]));
+  });
+
+  test("Sets of objects in another order still compare equal", () => {
     expect(new Set([{ v: 1 }, { v: 2 }])).toEqual(new Set([{ v: 2 }, { v: 1 }]));
   });
 
@@ -1531,6 +1537,25 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     expect(seen).toEqual([value, value]);
   });
 
+  test("an asymmetric matcher on a later Set candidate runs, and what it throws propagates", () => {
+    const throwing = expect.toSatisfy(() => {
+      throw new Boom("matcher");
+    });
+    expect(() => expect(new Set([{ v: 1 }, { v: 1 }])).toEqual(new Set([{ v: 1 }, throwing]))).toThrow(Boom);
+  });
+
+  test("the first received Map entry that matches nothing ends the comparison", () => {
+    const first = [], second = [];
+    const unmatched = { w: 9 };
+    expect(new Map([[unmatched, 1], [{ v: 1 }, 1]])).not.toEqual(
+      new Map([[recording(first, 1), 1], [recording(second, 1), 1]]),
+    );
+    expect(first).toEqual([unmatched]);
+    expect(second).toEqual([unmatched]);
+  });
+});
+
+describe("toEqual keeps its cycle verdicts for Sets and Maps while comparing every candidate", () => {
   test("a Set that holds itself and an object equals another such Set", () => {
     const a = new Set([{ v: 1 }]);
     a.add(a);
@@ -1573,27 +1598,10 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
     j.set(j, j);
     expect(k).toEqual(j);
   });
-
-  test("an asymmetric matcher on a later Set candidate runs, and what it throws propagates", () => {
-    const throwing = expect.toSatisfy(() => {
-      throw new Boom("matcher");
-    });
-    expect(() => expect(new Set([{ v: 1 }, { v: 1 }])).toEqual(new Set([{ v: 1 }, throwing]))).toThrow(Boom);
-  });
-
-  test("the first received Map entry that matches nothing ends the comparison", () => {
-    const first = [], second = [];
-    const unmatched = { w: 9 };
-    expect(new Map([[unmatched, 1], [{ v: 1 }, 1]])).not.toEqual(
-      new Map([[recording(first, 1), 1], [recording(second, 1), 1]]),
-    );
-    expect(first).toEqual([unmatched]);
-    expect(second).toEqual([unmatched]);
-  });
 });
 
 // Vitest's toContainEqual, toHaveProperty with a value and return-value matchers pass no iterableEquality, so they
-// compare no Set contents there; these tests pin Goccia's own rule for them
+// take any two Sets as equal there; these tests pin Goccia's own rule for them
 describe("toContainEqual compares a Set member with every candidate", () => {
   const recording = (seen, value) =>
     expect.toSatisfy((x) => {

@@ -422,7 +422,8 @@ describe("toStrictEqual compares a Set member or Map entry with every candidate,
     },
   });
   // a key whose getter throws once it is compared with a received key that has k; a received key without k is
-  // told apart from it here before the getter is read, where Vitest reads it first (#3251)
+  // told apart from it here before the getter is read, where Vitest reads it first (#3251), so the second received
+  // key is { j: 2 }: with { k: 2 } that entry would reach the getter on a search that stops at the first match too
   const boomKey = () => ({
     get k() {
       throw new Boom("read");

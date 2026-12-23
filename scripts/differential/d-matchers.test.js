@@ -1811,6 +1811,9 @@ describe("Set members and Map entries are compared with every candidate", () => 
 
   test("a later Set candidate's getter runs after an earlier one matched", () => {
     expect(() => expect(new Set([{ v: 1 }, { w: 1 }])).not.toEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
+  });
+
+  test("a later Set candidate's getter runs under toStrictEqual too", () => {
     expect(() => expect(new Set([{ v: 1 }, { w: 1 }])).not.toStrictEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
   });
 
@@ -1821,30 +1824,47 @@ describe("Set members and Map entries are compared with every candidate", () => 
     expect(() => expect(new Set([{ v: 1 }, { v: 1 }])).toEqual(new Set([{ v: 1 }, throwing]))).toThrow(Boom);
   });
 
+  // the second received key is { j: 2 }: { k: 2 } would reach the getter on a search that stops at the first match
+  const received = () => new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]]);
+  const expected = () => new Map([[{ k: 1 }, 1], [boom("k"), 3]]);
+
   test("a later Map key's getter runs after an earlier entry matched", () => {
-    const received = () => new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]]);
-    const expected = () => new Map([[{ k: 1 }, 1], [boom("k"), 3]]);
     expect(() => expect(received()).not.toEqual(expected())).toThrow(Boom);
+  });
+
+  test("a later Map key's getter runs under toStrictEqual too", () => {
     expect(() => expect(received()).not.toStrictEqual(expected())).toThrow(Boom);
   });
 
-  test("each received member of equal Sets is compared with every expected member", () => {
-    for (const matcher of ["toEqual", "toStrictEqual"]) {
-      const first = [], second = [], third = [];
-      const c = { v: 3 };
-      expect(new Set([a, b, c]))[matcher](new Set([recording(first, 1), recording(second, 2), recording(third, 3)]));
-      expect([first, second, third]).toEqual([[a, b, c], [a, b, c], [a, b, c]]);
-    }
+  test("each received member of equal Sets is compared with every expected member under toEqual", () => {
+    const first = [], second = [], third = [];
+    const c = { v: 3 };
+    expect(new Set([a, b, c])).toEqual(new Set([recording(first, 1), recording(second, 2), recording(third, 3)]));
+    expect([first, second, third]).toEqual([[a, b, c], [a, b, c], [a, b, c]]);
   });
 
-  test("each received member of unequal Sets is compared with every expected member", () => {
-    for (const matcher of ["toEqual", "toStrictEqual"]) {
-      const one = [], two = [];
-      const d = { w: 1 };
-      expect(new Set([a, d])).not[matcher](new Set([recording(one, 1), recording(two, 1)]));
-      expect([one, two]).toEqual([[a, d], [a, d]]);
-    }
+  test("each received member of equal Sets is compared with every expected member under toStrictEqual", () => {
+    const first = [], second = [], third = [];
+    const c = { v: 3 };
+    expect(new Set([a, b, c])).toStrictEqual(new Set([recording(first, 1), recording(second, 2), recording(third, 3)]));
+    expect([first, second, third]).toEqual([[a, b, c], [a, b, c], [a, b, c]]);
   });
+
+
+  test("each received member of unequal Sets is compared with every expected member under toEqual", () => {
+    const one = [], two = [];
+    const d = { w: 1 };
+    expect(new Set([a, d])).not.toEqual(new Set([recording(one, 1), recording(two, 1)]));
+    expect([one, two]).toEqual([[a, d], [a, d]]);
+  });
+
+  test("each received member of unequal Sets is compared with every expected member under toStrictEqual", () => {
+    const one = [], two = [];
+    const d = { w: 1 };
+    expect(new Set([a, d])).not.toStrictEqual(new Set([recording(one, 1), recording(two, 1)]));
+    expect([one, two]).toEqual([[a, d], [a, d]]);
+  });
+
 
   test("a member the expected Set holds is compared with nothing", () => {
     const seen = [];

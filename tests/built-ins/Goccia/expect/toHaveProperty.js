@@ -233,6 +233,8 @@ describe("toHaveProperty", () => {
   });
 });
 
+// Vitest's toHaveProperty passes no iterableEquality, so it takes any two Sets as equal there; this test pins Goccia's
+// own rule for it
 describe("toHaveProperty with a value compares a Set member with every candidate", () => {
   test("the property's Set member is compared with every expected member", () => {
     const first = [], second = [];
