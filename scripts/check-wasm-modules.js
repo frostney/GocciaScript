@@ -11,7 +11,7 @@
 //   host preopens no directory, or none but /.goccia, and a run that names a
 //   file then fails with an error naming it;
 // - a run finds the directory the host preopens itself: as a --copy source, as
-//   an argument, for --config and for a config's log file;
+//   an argument, for --config, for a config's log file and for a snapshot;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
@@ -141,31 +141,35 @@ function checkNoDirectory(runner, testRunner) {
 
 // FreePascal's runtime finds what lies below a preopened directory, but not the directory at its own name
 // (HostDirectoryExists in source/shared/FileUtils.pas)
-function checkPreopenedDirectory(runner) {
+function checkPreopenedDirectory(runner, testRunner) {
   withScratch({
     'main.js': 'console.log("ran", typeof first);\n',
     'writes.js': 'import { writeFileSync } from "fs";\nwriteFileSync("/copy/written.txt", "back");\n',
+    'main.test.js': 'test("matches", () => { expect(1).toMatchSnapshot(); });\n',
     'globals.json': '{"first":1}\n',
     'goccia.json': '{"log":"run.log","globals":["globals.json"]}\n',
   }, (dir) => {
     const main = path.join(dir, 'main.js');
-    // [arguments, what the output holds, the file the run leaves and what that holds]
+    // [module, arguments, what the output holds, the file the run leaves and what that holds]
     const cases = [
-      [[`--copy=${dir}=/copy`, '--entry=/copy/main.js'], 'ran'],
-      [[`--copy=${dir}/=/copy`, '--entry=/copy/main.js'], 'ran'],
-      [['--copy=.=/copy', '--entry=/copy/main.js'], 'ran'],
-      [[`--copy-rw=${dir}=/copy`, '--entry=/copy/writes.js'], '1 file(s) written', 'written.txt', 'back'],
-      [[`--config=${dir}`, main], 'ran number', 'run.log', 'ran number'],
+      [runner, [`--copy=${dir}=/copy`, '--entry=/copy/main.js'], 'ran'],
+      [runner, [`--copy=${dir}/=/copy`, '--entry=/copy/main.js'], 'ran'],
+      [runner, ['--copy=.=/copy', '--entry=/copy/main.js'], 'ran'],
+      [runner, [`--copy-rw=${dir}=/copy`, '--entry=/copy/writes.js'], '1 file(s) written', 'written.txt', 'back'],
+      [runner, [`--config=${dir}`, main], 'ran number', 'run.log', 'ran number'],
+      [testRunner, ['-P', '--no-progress', path.join(dir, 'main.test.js')], 'Passed: 1',
+        path.join('__snapshots__', 'main.test.js.snap'), 'matches'],
     ];
-    for (const [args, expected, file, text] of cases) {
-      const r = runModule(runner, dir, args);
-      const left = file ? fs.readFileSync(path.join(dir, file), { encoding: 'utf8', flag: 'a+' }) : '';
+    for (const [module, args, expected, file, text] of cases) {
+      const r = runModule(module, dir, args);
+      const left = file && fs.existsSync(path.join(dir, file)) ? fs.readFileSync(path.join(dir, file), 'utf8') : '';
       if (r.status !== 0 || !r.output.includes(expected) || (file && !left.includes(text))) {
-        throw new Error(`${[runner, ...args].join(' ')} with ${dir} preopened exited ${r.status}, not 0, or lacks ` +
+        throw new Error(`${[module, ...args].join(' ')} with ${dir} preopened exited ${r.status}, not 0, or lacks ` +
           `${JSON.stringify(expected)}${file ? `, or left ${JSON.stringify(left)} in ${file}` : ''}:\n${r.output}`);
       }
     }
-    console.log(`${runner}: --copy, --copy-rw, --config and a config's log find the preopened directory itself`);
+    console.log(`${runner}, ${testRunner}: --copy, --copy-rw, --config, a config's log and a snapshot find the ` +
+      'preopened directory itself');
   });
 }
 
@@ -218,7 +222,7 @@ async function main() {
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
-  checkPreopenedDirectory(runner);
+  checkPreopenedDirectory(runner, testRunner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }

@@ -734,13 +734,28 @@ begin
 end;
 
 function ForceHostDirectories(const ADirectory: string): Boolean;
+{$IFDEF WASI}
+{ SysUtils.ForceDirectories does not find a preopened directory at its own name (HostDirectoryExists), and tries to
+  create it }
+var
+  Parent: string;
+begin
+  if ADirectory = '' then
+    Exit(HostDirectoryExists(HostCurrentDirectory));
+  if HostDirectoryExists(ADirectory) then
+    Exit(True);
+  Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(ADirectory));
+  Result := not HostPathHasNul(ADirectory) and (Parent <> ADirectory) and ForceHostDirectories(Parent) and
+    CreateDir(ADirectory);
+end;
+{$ELSE}
 var
   Attempt, I, Levels: Integer;
 begin
   if HostPathHasNul(ADirectory) then
     Exit(False);
   if ADirectory = '' then
-    Exit(HostDirectoryExists(HostCurrentDirectory));
+    Exit(DirectoryExists(HostCurrentDirectory));
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
     attempt per level is therefore enough, and a real failure such as a
@@ -754,6 +769,7 @@ begin
       Exit(True);
   Result := False;
 end;
+{$ENDIF}
 
 function HostPathIsSymlink(const APath: string): Boolean;
 {$IFDEF UNIX}
