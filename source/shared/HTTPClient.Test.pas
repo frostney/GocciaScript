@@ -3045,11 +3045,13 @@ begin
 end;
 
 { A body of a few bytes that takes far longer to decode than the request may
-  last, and decodes to nothing: 6,400,000 empty blocks. }
+  last, and decodes to nothing: 680,000 empty blocks, each with Huffman tables
+  of its own. }
 procedure THTTPClientTests.TestDeadlineEndsTheDecoding;
 const
   EMPTY_BLOCKS_DEFLATE_BROTLI =
-    '9f01127af88fd456332cedae0610400054032025c96b51c0da043d3b00';
+    '9bdd117af89f05e5961b2b823c61aa93bf8f206ff7d84c335994822cd4248845fe43' +
+    'c2f54a6b2dbfbefafaab56929c183eecb304bd72a34107d14ef07cccc1afa12ed8ab0c';
 var
   Outcome: string;
   Server: TCannedResponseServer;
