@@ -1508,6 +1508,16 @@ describe("toMatchObject compares two arrays with toEqual's key step, as Vitest d
     expect(() => expect({ l: [9, 2] }).not.toMatchObject({ l: throwingAt([0, 0], 1) })).toThrow(Boom);
   });
 
+  test("the received elements are read before the expected ones", () => {
+    class Received extends Error {}
+    const received = Object.defineProperty([0], "0", {
+      get() {
+        throw new Received("read");
+      },
+    });
+    expect(() => expect({ l: received }).toMatchObject({ l: throwingAt([0], 0) })).toThrow(Received);
+  });
+
   test("an undefined element is not matched by a matcher where a cycle of the shape closes", () => {
     const shape = {};
     shape.self = shape;

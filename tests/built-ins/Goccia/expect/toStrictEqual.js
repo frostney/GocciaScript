@@ -688,6 +688,31 @@ describe("toStrictEqual compares keys from the last one down and Set and Map mem
     expect(() => expect(new Error("a")).not.toStrictEqual(throwing(new Error("a"), "x"))).toThrow(Boom);
   });
 
+  test("an error's received values are read before its expected ones", () => {
+    class Received extends Error {}
+    const received = Object.defineProperty(new Error("a"), "x", {
+      get() {
+        throw new Received("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(received).toStrictEqual(throwing(new Error("a"), "x"))).toThrow(Received);
+  });
+
+  test("a String object's or typed array's extra entry is compared with nothing", () => {
+    const asked = () =>
+      expect.toSatisfy(() => {
+        throw new Boom("asked");
+      });
+    expect(Object.assign(new Uint8Array([1]), { x: asked() })).not.toStrictEqual(new Uint8Array([1]));
+    expect(Object.assign(new String("a"), { x: asked() })).not.toStrictEqual(new String("a"));
+  });
+
+  test("a String object's or typed array's own getter does not run when its values differ", () => {
+    expect(new String("a")).not.toStrictEqual(throwing(new String("b"), "g"));
+    expect(new Uint8Array([1])).not.toStrictEqual(throwing(new Uint8Array([2]), "g"));
+  });
+
   test("an expected Set member's getter runs against a member without its key", () => {
     expect(() => expect(new Set([{ k: 1 }])).not.toStrictEqual(new Set([boom()]))).toThrow(Boom);
   });

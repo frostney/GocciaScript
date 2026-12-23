@@ -614,6 +614,52 @@ describe("the key step of deep equality", () => {
     const inner = { self: inner2, l: ["a"] };
     expect({ self: inner, l: ["a"] }).not.toMatchObject(shape);
   });
+
+  test("a String object's or typed array's own getter does not run when its values differ", () => {
+    expect(new String("a")).not.toEqual(throwing(new String("b"), "g"));
+    expect(new Uint8Array([1])).not.toEqual(throwing(new Uint8Array([2]), "g"));
+    expect(new Uint8Array([1])).not.toStrictEqual(throwing(new Uint8Array([1, 2]), "g"));
+  });
+
+  test("a String object's and a typed array's own getters are read once on each side", () => {
+    const log = [];
+    const counted = (o, side) => Object.defineProperty(o, "x", { get: () => (log.push(side), 1), enumerable: true });
+    expect(counted(new String("a"), "r")).toEqual(counted(new String("a"), "e"));
+    expect(counted(new Uint8Array([1]), "r")).toStrictEqual(counted(new Uint8Array([1]), "e"));
+    expect(log).toEqual(["r", "e", "r", "e"]);
+  });
+
+  test("a typed array's own key holding undefined does not match a missing key under toEqual", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect(tagged(undefined)).not.toEqual(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toEqual(tagged(undefined));
+    expect({ v: tagged(undefined) }).not.toEqual({ v: new Uint8Array([1]) });
+    expect(tagged(undefined)).toEqual(tagged(undefined));
+    expect(tagged(undefined)).not.toEqual(tagged(undefinedOrOne()));
+  });
+
+  test("an iterable's own entries are all read before their numbers are compared, and an extra one is compared with nothing", () => {
+    const asked = () =>
+      expect.toSatisfy(() => {
+        throw new Boom("asked");
+      });
+    const more = Object.assign(new Uint8Array([1]), { x: 1, y: 2 });
+    expect(() => expect(more).not.toEqual(throwing(new Uint8Array([1]), "g"))).toThrow(Boom);
+    expect(Object.assign(new Uint8Array([1]), { x: asked() })).not.toStrictEqual(new Uint8Array([1]));
+    expect(Object.assign(new String("a"), { x: asked() })).not.toStrictEqual(new String("a"));
+  });
+
+  test("a typed array's own keys are compared in order", () => {
+    expect(Object.assign(new Uint8Array([1]), { x: 1, y: 2 })).not.toEqual(
+      Object.assign(new Uint8Array([1]), { y: 2, x: 1 }),
+    );
+  });
+
+  test("a received matcher that accepts undefined does not match an expected hole", () => {
+    const holed = [];
+    holed[1] = 1;
+    expect([undefinedOrOne(), 1]).not.toEqual(holed);
+  });
 });
 
 // vitest's ObjectContaining and ArrayContaining compare through

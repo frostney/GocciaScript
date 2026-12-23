@@ -1658,7 +1658,7 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect(() => expect({ k: 1, x: 1 }).not.toEqual(boom())).toThrow(Boom);
   });
 
-  test("a received getter whose key the expected object lacks runs", () => {
+  test("a received getter whose key the expected object lacks still runs", () => {
     const received = Object.defineProperty({}, "v", {
       get() {
         throw new Boom("read");
@@ -1755,6 +1755,67 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect(() => expect(received).not.toEqual(Object.assign(new Uint8Array([1]), { x: 2, g: 1, z: 2 }))).toThrow(Boom);
   });
 
+  test("a String object's own getter does not run when its characters differ", () => {
+    const expected = Object.defineProperty(new String("b"), "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(new String("a")).not.toEqual(expected);
+  });
+
+  test("a typed array's own getter does not run when its elements differ", () => {
+    const tagged = (values) =>
+      Object.defineProperty(new Uint8Array(values), "g", {
+        get() {
+          throw new Boom("read");
+        },
+        enumerable: true,
+      });
+    expect(new Uint8Array([1])).not.toEqual(tagged([2]));
+    expect(new Uint8Array([1])).not.toEqual(tagged([1, 2]));
+  });
+
+  test("a String object's and a typed array's own getters are read once on each side", () => {
+    const log = [];
+    const str = (side) => Object.assign(new String("a"), logged(log, side, [["x", 1], ["y", 2]]));
+    const typed = (side) => Object.assign(new Uint8Array([1]), logged(log, side, [["x", 1], ["y", 2]]));
+    expect(str("r")).toEqual(str("e"));
+    expect(typed("r")).toEqual(typed("e"));
+    expect(log).toEqual(["r.x", "r.y", "e.x", "e.y", "r.x", "r.y", "e.x", "e.y"]);
+  });
+
+  test("a typed array's own key holding undefined does not match a missing key", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect(tagged(undefined)).not.toEqual(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toEqual(tagged(undefined));
+    expect({ v: tagged(undefined) }).not.toEqual({ v: new Uint8Array([1]) });
+    expect(Object.assign(new String("a"), { x: undefined })).not.toEqual(new String("a"));
+  });
+
+  test("a typed array's own key holding undefined matches only another undefined", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect(tagged(undefined)).toEqual(tagged(undefined));
+    expect(tagged(undefined)).not.toEqual(tagged(undefinedOrOne()));
+  });
+
+  test("a typed array's own entries are all read before their numbers are compared", () => {
+    const expected = Object.defineProperty(new Uint8Array([1]), "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(Object.assign(new Uint8Array([1]), { x: 1, y: 2 })).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("a typed array's own keys are compared in order", () => {
+    expect(Object.assign(new Uint8Array([1]), { x: 1, y: 2 })).not.toEqual(
+      Object.assign(new Uint8Array([1]), { y: 2, x: 1 }),
+    );
+  });
+
   test("a key holding undefined is not matched by an expected matcher that accepts undefined", () => {
     expect({ a: undefined }).not.toEqual({ a: undefinedOrOne() });
     expect({ a: undefined }).not.toEqual({ a: expect.not.stringContaining("x") });
@@ -1779,12 +1840,24 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined, b: 1 });
   });
 
-  test("the rule holds below an object key, an array, a Set member, a Map key and value and a matcher", () => {
+  test("a received matcher that accepts undefined does not match an expected hole", () => {
+    const holed = [];
+    holed[1] = 1;
+    expect([undefinedOrOne(), 1]).not.toEqual(holed);
+  });
+
+  test("the rule holds below an object key and an array", () => {
     expect({ o: { a: undefined } }).not.toEqual({ o: { a: undefinedOrOne() } });
     expect([{ a: undefined }]).not.toEqual([{ a: undefinedOrOne() }]);
+  });
+
+  test("the rule holds below a Set member and a Map key and value", () => {
     expect(new Set([{ a: undefined }])).not.toEqual(new Set([{ a: undefinedOrOne() }]));
     expect(new Map([[{ a: undefined }, 1]])).not.toEqual(new Map([[{ a: undefinedOrOne() }, 1]]));
     expect(new Map([[1, { a: undefined }]])).not.toEqual(new Map([[1, { a: undefinedOrOne() }]]));
+  });
+
+  test("the rule holds inside objectContaining and arrayContaining", () => {
     expect({ o: { a: undefined } }).not.toEqual(expect.objectContaining({ o: { a: undefinedOrOne() } }));
     expect([{ a: undefined }]).not.toEqual(expect.arrayContaining([{ a: undefinedOrOne() }]));
   });

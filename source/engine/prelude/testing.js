@@ -766,11 +766,12 @@
       return { __proto__: null, next: () => StringIteratorNext(iterator) };
     } });
     // Vitest's iterableEquality for two String-tagged objects that both have an iterator: the same constructor and
-    // size, the same values from their iterators, then the same own enumerable entries (the same keys in the same
-    // order and count, one holding undefined included), each value by the matcher's compare. It asks neither for its
-    // value, so a valueOf of their own is never called. An unmodified pair is asked nothing: its entries decide. A
-    // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it,
-    // and an unmodified object beside one is still read from the captured intrinsics, each operand by its own state.
+    // size, the same values from their iterators, then the same own enumerable entries (entriesEqual), each value by
+    // the matcher's compare. It asks neither for its value, so a valueOf of their own is never called. An unmodified
+    // pair is asked nothing: its characters are compared as its iterator would yield them, and its index entries,
+    // which then hold the same characters, are not read again. A subclass, an object with one of those members of its
+    // own, or a tagged object is read live, as Vitest reads it, and an unmodified object beside one is still read from
+    // the captured intrinsics, each operand by its own state.
     // paired answers the cycle check, after the constructor check as in Vitest; compareValue takes the iterator's
     // values and compareEntry the entries' values
     function iterableStringsEqual(a, b, paired, compareValue, compareEntry, strict) {
@@ -778,7 +779,9 @@
       if ((aPlain ? StringCtor : a.constructor) !== (bPlain ? StringCtor : b.constructor)) return false;
       const known = paired(a, b);
       if (known !== undefined) return known;
-      if (!aPlain || !bPlain) {
+      const plain = aPlain && bPlain;
+      if (plain && StringPrototypeValueOf(a) !== StringPrototypeValueOf(b)) return false;
+      if (!plain) {
         const size = aPlain ? undefined : a.size;
         if (size !== undefined && size !== (bPlain ? undefined : b.size)) return false;
         const aValues = aPlain ? plainCharacters(a) : a;
@@ -789,19 +792,29 @@
         }
         if (!bIterator.next().done) return false;
       }
-      // Vitest compares Object.entries(a) with Object.entries(b): every entry of a is read, then every one of b, and
-      // the entries are compared from the last one down, each as a [key, value] array, which a loose comparison counts
-      // an undefined value of as a missing element, so there an undefined value matches only an undefined one
-      const aKeys = keysOf(a), bKeys = keysOf(b);
-      readAll(a, aKeys);
-      readAll(b, bKeys);
+      return entriesEqual(a, b, keysOf(a), keysOf(b), plain ? StringPrototypeValueOf(a).length : 0, strict, compareEntry);
+    }
+    // Vitest's iterableEquality ends with equals(Object.entries(a), Object.entries(b)): every entry of a is read once,
+    // then every one of b, the two lists must be as long, and the entries are compared from the last one down, each as
+    // a [key, value] array, its value before its key. A loose comparison counts an undefined value as a missing
+    // element of that array, so there an undefined value matches only another, and a key holding undefined still
+    // counts as an entry. shared is how many leading entries both sides are known to hold alike (an unmodified pair's
+    // indices, whose values were compared already and which no getter can hold): they are neither read nor compared
+    function entriesEqual(a, b, aKeys, bKeys, shared, strict, compare) {
+      const xs = valuesFrom(a, aKeys, shared), ys = valuesFrom(b, bKeys, shared);
       if (aKeys.length !== bKeys.length) return false;
-      for (let i = aKeys.length - 1; i >= 0; i--) {
-        const x = a[aKeys[i]], y = b[bKeys[i]];
-        if ((!strict && (x === undefined) !== (y === undefined)) || !compareEntry(x, y) || aKeys[i] !== bKeys[i])
-          return false;
+      for (let i = xs.length - 1; i >= 0; i--) {
+        const x = xs[i], y = ys[i];
+        if ((!strict && (x === undefined) !== (y === undefined)) || ((strict || x !== undefined) && !compare(x, y)) ||
+            aKeys[shared + i] !== bKeys[shared + i]) return false;
       }
       return true;
+    }
+    // the values of o's keys from the index from on, each read once
+    function valuesFrom(o, keys, from) {
+      const out = [];
+      for (let i = from; i < keys.length; i++) append(out, o[keys[i]]);
+      return out;
     }
     // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
     // the prototype chain without calling a script's Symbol.hasInstance; a plain object throws nothing here, where a
@@ -845,9 +858,9 @@
     // a's before b's: a getter on either side runs, and what it throws propagates, before any pair is compared, and
     // runs as often as there (twice on a's side, three times on b's). The strict check (hasKey) counts keys and reads a
     // value only to compare it. aKeys and bKeys are the own enumerable keys, or null for two arrays of one length,
-    // whose keys are their indices less the holes (an index counts by `in`, as isUndefinedHole did, rather than by a
-    // hasOwnProperty call per element, which made comparing a large array several times slower). compare takes the
-    // two values; when it is null they go to deepEqual with strict, below and run
+    // whose keys are their indices less the holes (an index counts by `in`: a hasOwnProperty call per element made
+    // comparing a large array several times slower). compare takes the two values; when it is null they go to
+    // deepEqual with strict, below and run
     function keysEqual(a, b, aKeys, bKeys, strict, compare, below, run) {
       const keys = countedKeys(a, aKeys, strict);
       const size = keys === null ? a.length : keys.length;
@@ -879,20 +892,8 @@
       return out === null ? keys : out;
     }
     function countKeys(o, keys, strict) {
-      if (strict && keys !== null) return keys.length;
-      const listed = keys !== null, n = listed ? keys.length : o.length;
-      let count = 0;
-      for (let i = 0; i < n; i++) {
-        const k = listed ? keys[i] : i;
-        if ((listed || k in o) && (strict || o[k] !== undefined)) count++;
-      }
-      return count;
-    }
-    // reads the value of each of o's keys, as Object.entries does, for what a getter among them does
-    function readAll(o, keys) {
-      let value;
-      for (let i = 0; i < keys.length; i++) value = o[keys[i]];
-      return value;
+      const counted = countedKeys(o, keys, strict);
+      return counted === null ? o.length : counted.length;
     }
     // the values of o's keys on an object of their own, each read once
     function ownCopy(o, keys) {
@@ -1083,15 +1084,18 @@
         if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, below, run)))
           return false;
       }
-      // Vitest compares copies of two errors ({ ...a }), each value read once, a's before b's, under either key check,
-      // and the own entries of two iterables (Object.entries(a)), which the strict key check would not read first. An
-      // iterable's entries are read rather than copied: a typed array's indices, which no getter can hold, are most
-      // of them, and copying them made comparing a large one three times slower
-      if (iterable && strict) {
-        readAll(a, aKeys);
-        readAll(b, bKeys);
-      }
-      if (!keysEqual(both ? ownCopy(a, aKeys) : a, both ? ownCopy(b, bKeys) : b, aKeys, bKeys, strict, null, below, run))
+      if (iterable) {
+        // two unmodified typed arrays: Vitest's iterator yields their elements, which it compares before it reads any
+        // entry, and their index entries then hold the same elements, so entriesEqual skips them
+        let shared = 0;
+        if (aKind !== undefined && isPlainTyped(a) && isPlainTyped(b)) {
+          shared = taLength(a);
+          if (shared !== taLength(b)) return false;
+          for (let i = 0; i < shared; i++) if (!ObjectIs(a[i], b[i])) return false;
+        }
+        if (!entriesEqual(a, b, aKeys, bKeys, shared, strict, (x, y) => deepEqual(x, y, strict, null, run))) return false;
+        // Vitest compares copies of two errors ({ ...a }), each value read once, a's before b's, under either key check
+      } else if (!keysEqual(both ? ownCopy(a, aKeys) : a, both ? ownCopy(b, bKeys) : b, aKeys, bKeys, strict, null, below, run))
         return false;
       remember(a, b, strict, run, sparse, taint, visits);
       return true;
