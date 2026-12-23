@@ -16717,6 +16717,11 @@ begin
        not IsInfixOperandKeyword(Token) and not StartsNextMember then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
+    // A private name can end a type query, `typeof this.#a`, but only after
+    // the dot: `this as C #a` reads no member.
+    if (Token.TokenType = gttHash) and PreviousEndsType then
+      RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+
     // A template literal is a literal too, and erasing one erases the code
     // in its substitutions: `let a: Foo` and then a template with `${x++}`.
     if (Token.TokenType in [gttTemplate, gttTemplateHead]) and

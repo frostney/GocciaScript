@@ -7818,11 +7818,13 @@ console.log("A private name right after an operand...");
   // Under --compat-asi a line break ends the statement before the private name,
   // which alone is no expression.
   const nextLine = "class C { #a = 1; m() { return this\n#a; } }\n";
-  assertSyntaxError(nextLine, "a private name on the line after this", [], { line: 2, column: 1 });
-  assertSyntaxError(nextLine, "a private name on the line after this (--compat-asi)", ["--compat-asi"],
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode([])})`, [], { line: 2, column: 1 });
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode(["--compat-asi"])})`, ["--compat-asi"],
     { messageIncludes: 'Expected "in" after private field name', line: 2 });
-  for (const use of ["this #a()", "this #a = 1"])
-    assertSyntaxError(`class C { #a = 1; m() { ${use}; } }\n`, use, [], { line: 1, column: 30 });
+  // An erased type does not take the private name after it along.
+  for (const type of ["as C", "as C<T>", "satisfies C[]"])
+    assertSyntaxError(`class C { #a = 1; m() { return this ${type} #a; } }\n`, `a private name after this ${type}`, [],
+      { line: 1, column: 38 + type.length });
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------

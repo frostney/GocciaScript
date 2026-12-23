@@ -4,7 +4,7 @@ features: [classes, private-fields, optional-chaining]
 ---*/
 
 // ES2026 §13.3: MemberExpression . PrivateIdentifier, and in an optional chain
-// ?. PrivateIdentifier, with white space allowed between the tokens.
+// ?. PrivateIdentifier, with a line terminator allowed between the tokens.
 
 test("a line break around the dot", () => {
   class C {
