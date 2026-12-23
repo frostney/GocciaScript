@@ -412,7 +412,8 @@
 
     // ---------------- asymmetric matchers ----------------
     // One class holds every matcher; its spec carries the kind, the sample, the inverse flag and the behaviour.
-    // match(other, eq) runs with the equality of the comparison that reached it (loose or strict).
+    // match(other, eq) runs with the equality deepEqual hands a matcher: the testers of the comparison that reached it
+    // with the loose key check, or a fresh .toEqual() comparison for a matcher whose spec sets ownEquality.
     class AsymmetricMatcher {
       #spec;
       constructor(spec) { this.#spec = spec; }
@@ -587,7 +588,7 @@
         if (!isSet(sample)) throw new TypeError('You must provide an array or set to toBeOneOf');
         if (setSize(sample) === 0 || apply(setHas, sample, [v])) return not(this, true);
         return not(this, someList(setMembers(sample), (x) => eq(x, v)));
-      });
+      }, () => ({ ownEquality: true }));
     }
     function toSatisfy(predicate, inverse) {
       return matcher('toSatisfy', ['ToSatisfy', 'NotToSatisfy'], predicate, inverse, function match(v) {
@@ -627,11 +628,14 @@
     // equals only the partner it met there. A run holds what equals passes down unchanged: iters, the pairs of objects
     // with an iterator under comparison (Sets, Maps, String objects, typed arrays and other iterables: iterableEquality's
     // own stack, which checks the actual side alone), sparse, whether toStrictEqual's sparseArrayEquality is still
-    // among the testers (it compares the first array it meets through a fresh equals, so the path starts again there
-    // and it leaves the testers), and sub (see deepEqual). iterableEquality compares every member, value and entry
-    // through a fresh equals too, so with an empty path.
-    const LOOSE_RUN = { iters: null, sparse: false, sub: undefined };
-    const STRICT_RUN = { iters: null, sparse: true, sub: undefined };
+    // among the testers (it compares the first array it meets through a fresh equals with the strict key check, so the
+    // path starts again there and it leaves the testers), types, whether toStrictEqual's typeEquality and
+    // arrayBufferEquality are among the testers (they stay there for the whole comparison, inside an asymmetric
+    // matcher too), and sub (see deepEqual). iterableEquality compares every member, value and entry through a fresh
+    // equals too, so with an empty path. The strict argument beside the run is equals' key check: whether a key
+    // holding undefined counts, and a hole differs from undefined.
+    const LOOSE_RUN = { iters: null, sparse: false, types: false, sub: undefined };
+    const STRICT_RUN = { iters: null, sparse: true, types: true, sub: undefined };
     // equalMemo holds, for one comparison, the pairs found equal by a walk whose answer cannot depend on the path: one
     // that met no value again on the path or the iterables' stack, no identical objects (an object member or Map key
     // both sides hold included), no asymmetric matcher and no error (equalTaint counts each), outside a member's shape
@@ -836,12 +840,21 @@
     function deepEqual(a, b, strict, path, run) {
       const am = isAsym(a), bm = isAsym(b);
       if (am || bm) {
-        // the matcher compares with the testers the comparison has here, iterableEquality's stack among them
-        const base = run.iters === null && run.sparse === strict ? (strict ? strictEquals : looseEquals) : null;
+        // A matcher compares with the testers the comparison has here (iterableEquality's stack, and under
+        // toStrictEqual typeEquality, arrayBufferEquality and sparseArrayEquality while it is among them), through a
+        // fresh equals with the loose key check, as Vitest's ObjectContaining and ArrayContaining call
+        // equals(sample, other, customTesters): a key holding undefined counts as missing there, and an array still
+        // compares strictly while sparseArrayEquality is among the testers. toBeOneOf takes none of the testers, as
+        // Vitest's, an expect.extend matcher, reads only the custom testers registered globally. Two matchers compare
+        // their samples with the comparison's own key check, as Vitest compares them as objects.
+        const keyStrict = am && bm ? strict : false;
+        const own = !(am && bm) && AsymmetricMatcher.spec(am ? a : b).ownEquality;
+        const loose = own || (!keyStrict && run.iters === null && !run.sparse && !run.types);
         let compared = false;
         const eq = (x, y) => {
           compared = true;
-          return base !== null ? base(x, y) : equalsFresh(x, y, strict, { iters: run.iters, sparse: run.sparse, sub: undefined });
+          return loose ? looseEquals(x, y) :
+            equalsFresh(x, y, keyStrict, { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined });
         };
         const result = am && bm ? AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq) :
           am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
@@ -860,9 +873,9 @@
         if (run.iters === null || !isIterableKind(a)) return true;
       }
       if (!isObject(a) || !isObject(b)) return false;
-      if (strict && a.constructor !== b.constructor) return false;
+      if (run.types && a.constructor !== b.constructor) return false;
       if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
-      if (strict) {
+      if (run.types) {
         const bufEq = arrayBufferEqual(a, b);
         if (bufEq !== undefined) return bufEq;
       }
@@ -881,7 +894,7 @@
         if (remembered(a, b, strict, run, run.sparse)) return true;
         const taint = equalTaint, visits = ++equalVisits;
         const top = iterSparse(run);
-        const inner = { iters: { a, b, next: run.iters, sparse: top }, sparse: top, sub: undefined };
+        const inner = { iters: { a, b, next: run.iters, sparse: top }, sparse: top, types: run.types, sub: undefined };
         const same = (x, y) => deepEqual(x, y, strict, null, inner);
         if (!(aSet ? setsEqual(a, b, same) : mapsEqual(a, b, same))) return false;
         remember(a, b, strict, run, run.sparse, taint, visits);
@@ -907,9 +920,11 @@
                 return partialEqual(a, b, run.sub.pairs, null, null, false);
               const top = iterSparse(run);
               const iters = { a, b, next: run.iters, sparse: top };
-              const values = { iters, sparse: top, sub: undefined };
-              // Vitest compares the entries as arrays, which toStrictEqual's sparseArrayEquality takes
-              const entries = top ? { iters, sparse: false, sub: undefined } : values;
+              const values = { iters, sparse: top, types: run.types, sub: undefined };
+              // Vitest compares the entries as arrays, which toStrictEqual's sparseArrayEquality takes, and then with
+              // the strict key check
+              const entries = top ? { iters, sparse: false, types: run.types, sub: undefined } : values;
+              const entryStrict = strict || top;
               let taint, visits;
               const paired = (x, y) => {
                 const known = tainting(pairedIterable(run.iters, x, y));
@@ -920,7 +935,7 @@
                 return undefined;
               };
               if (!iterableStringsEqual(a, b, paired, (x, y) => deepEqual(x, y, strict, null, values),
-                (x, y) => deepEqual(x, y, strict, null, entries), strict)) return false;
+                (x, y) => deepEqual(x, y, entryStrict, null, entries), entryStrict)) return false;
               if (visits !== undefined) remember(a, b, strict, run, run.sparse, taint, visits);
               return true;
             }
@@ -947,11 +962,13 @@
       // distinct functions are never equal, or every schema validator would match every other
       if (typeof a === 'function' || typeof b === 'function') return false;
       const sparse = run.sparse;
-      // toStrictEqual's sparseArrayEquality compares the first array it meets through a fresh equals without itself,
-      // so the path starts again at that array
+      // toStrictEqual's sparseArrayEquality compares the first array it meets through a fresh equals without itself
+      // and with the strict key check, so the path starts again at that array, and inside an asymmetric matcher the
+      // key check is strict again from there
       if (aArray && sparse) {
         path = null;
-        run = { iters: run.iters, sparse: false, sub: run.sub };
+        strict = true;
+        run = { iters: run.iters, sparse: false, types: run.types, sub: run.sub };
       }
       // two objects with an iterator meet Vitest's iterableEquality, whose stack checks the actual side alone (a
       // String object never gets here: its class decided above)
@@ -979,9 +996,13 @@
         return true;
       }
       // iterableEquality compares an iterable's own entries as arrays, through a fresh equals that
-      // sparseArrayEquality leaves, with the pair on its stack
+      // sparseArrayEquality leaves, with the pair on its stack, and with the strict key check while it was among the
+      // testers (inside an asymmetric matcher under toStrictEqual, the first array or iterable met)
       const below = iterable ? null : { a, b, next: path };
-      if (iterable) run = { iters: { a, b, next: run.iters, sparse: iterSparse(run) }, sparse: false, sub: run.sub };
+      if (iterable) {
+        strict = strict || sparse;
+        run = { iters: { a, b, next: run.iters, sparse: iterSparse(run) }, sparse: false, types: run.types, sub: run.sub };
+      }
       // an error is never equal to a plain object, whose visible keys would otherwise match any error's
       const aError = isError(a), bError = isError(b);
       if (aError !== bError) return false;
@@ -1104,7 +1125,7 @@
       if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
           (!member && typedKind(b) !== undefined && typedKind(a) !== undefined))
         return iterablePairs === null ? looseEquals(a, b) :
-          equalsFresh(a, b, false, { iters: iterablePairs, sparse: false, sub: undefined });
+          equalsFresh(a, b, false, { iters: iterablePairs, sparse: false, types: false, sub: undefined });
       if (member || shapeMemo === null || !isObject(a) || !isObject(b))
         return partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member);
       const known = WeakMapPrototypeGet(shapeMemo, a);
@@ -1232,7 +1253,7 @@
           if (track && hasShape(activeShapes, expected)) {
             shapeHits++;
             if (!equalsFresh(a[k], expected, false,
-              root !== null ? { iters: root, sparse: false, sub: { pairs: root } } : LOOSE_RUN))
+              root !== null ? { iters: root, sparse: false, types: false, sub: { pairs: root } } : LOOSE_RUN))
               return false;
             continue;
           }

@@ -413,3 +413,140 @@ describe("toStrictEqual through a cycle", () => {
     );
   });
 });
+
+// Vitest's ObjectContaining and ArrayContaining compare through equals(sample, other, customTesters): toStrictEqual's
+// testers (typeEquality, sparseArrayEquality, arrayBufferEquality) stay, its strict key check does not
+describe("toStrictEqual inside an asymmetric matcher", () => {
+  const u8 = (n) => new Uint8Array([n]).buffer;
+
+  test("objectContaining counts a received key holding undefined as missing", () => {
+    expect({ o: { k: undefined } }).toStrictEqual(expect.objectContaining({ o: {} }));
+  });
+
+  test("objectContaining counts an expected key holding undefined as missing", () => {
+    expect({ o: {} }).toStrictEqual(expect.objectContaining({ o: { k: undefined } }));
+  });
+
+  test("arrayContaining counts a key holding undefined as missing", () => {
+    expect([{ k: undefined }]).toStrictEqual(expect.arrayContaining([{}]));
+  });
+
+  test("expect.not.objectContaining gives the inverse verdict", () => {
+    expect({ o: { k: undefined } }).not.toStrictEqual(expect.not.objectContaining({ o: {} }));
+  });
+
+  test("a matcher nested in a matcher compares the same way", () => {
+    expect({ v: { w: { k: undefined } } }).toStrictEqual(
+      expect.objectContaining({ v: expect.objectContaining({ w: {} }) }),
+    );
+  });
+
+  test("a matcher inside a plain object inside a matcher compares the same way", () => {
+    expect({ v: { w: { u: { k: undefined } } } }).toStrictEqual(
+      expect.objectContaining({ v: { w: expect.objectContaining({ u: {} }) } }),
+    );
+  });
+
+  test("a matcher inside a plain object outside any matcher compares the same way", () => {
+    expect({ v: { w: { k: undefined } } }).toStrictEqual({ v: expect.objectContaining({ w: {} }) });
+  });
+
+  test("an error's own key holding undefined counts as missing", () => {
+    expect({ v: Object.assign(new Error("m"), { x: undefined }) }).toStrictEqual(
+      expect.objectContaining({ v: new Error("m") }),
+    );
+  });
+
+  test("a Set member's key holding undefined counts as missing", () => {
+    expect({ v: new Set([{ k: undefined }]) }).toStrictEqual(expect.objectContaining({ v: new Set([{}]) }));
+  });
+
+  test("an object shared within each side compares the same way at each of its keys", () => {
+    const pad = () => Object.fromEntries(Array.from({ length: 70 }, (_, i) => ["p" + i, {}]));
+    const s = { k: undefined };
+    const t = {};
+    expect({ v: { pad: pad(), a: s, c: s } }).toStrictEqual(
+      expect.objectContaining({ v: { pad: pad(), a: t, c: t } }),
+    );
+  });
+
+  test("the class check stays", () => {
+    expect({ p: new Point(1) }).not.toStrictEqual(expect.objectContaining({ p: { x: 1 } }));
+  });
+
+  test("the sparse-array check stays", () => {
+    expect({ a: [, 1] }).not.toStrictEqual(expect.objectContaining({ a: [undefined, 1] }));
+  });
+
+  test("the class check stays inside an array", () => {
+    expect({ a: [new Point(1)] }).not.toStrictEqual(expect.objectContaining({ a: [{ x: 1 }] }));
+  });
+
+  test("the class check stays inside a Set member", () => {
+    expect({ v: new Set([new Point(1)]) }).not.toStrictEqual(expect.objectContaining({ v: new Set([{ x: 1 }]) }));
+  });
+
+  test("the class check stays inside a typed array's own entries", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect({ v: tagged(new Point(1)) }).not.toStrictEqual(expect.objectContaining({ v: tagged({ x: 1 }) }));
+  });
+
+  test("the ArrayBuffer byte comparison stays", () => {
+    expect({ b: u8(1) }).not.toStrictEqual(expect.objectContaining({ b: u8(2) }));
+  });
+
+  test("an array inside the matcher compares its elements with the strict key check, as sparseArrayEquality does", () => {
+    expect({ a: [{ k: undefined }] }).not.toStrictEqual(expect.objectContaining({ a: [{}] }));
+  });
+
+  test("an object shared within each side is compared strictly again inside an array", () => {
+    const pad = () => Object.fromEntries(Array.from({ length: 70 }, (_, i) => ["p" + i, {}]));
+    const s = { k: undefined };
+    const t = {};
+    expect({ v: { pad: pad(), a: s, b: [s] } }).not.toStrictEqual(
+      expect.objectContaining({ v: { pad: pad(), a: t, b: [t] } }),
+    );
+  });
+
+  test("a matcher below that array counts a key holding undefined as missing again", () => {
+    expect({ v: [{ w: { k: undefined } }] }).toStrictEqual(
+      expect.objectContaining({ v: [expect.objectContaining({ w: {} })] }),
+    );
+  });
+
+  test("a matcher below that array no longer applies the sparse-array check", () => {
+    expect({ v: [{ w: [, 1] }] }).toStrictEqual(
+      expect.objectContaining({ v: [expect.objectContaining({ w: [undefined, 1] })] }),
+    );
+  });
+
+  test("a typed array's own entries compare with the strict key check, as sparseArrayEquality takes them", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect({ v: tagged({ k: undefined }) }).not.toStrictEqual(expect.objectContaining({ v: tagged({}) }));
+  });
+
+  test("a String object's own entries compare with the strict key check, as sparseArrayEquality takes them", () => {
+    const tagged = (x) => Object.assign(new String("a"), { x });
+    expect({ v: tagged({ k: undefined }) }).not.toStrictEqual(expect.objectContaining({ v: tagged({}) }));
+  });
+
+  test("two matchers compare their samples with the strict key check", () => {
+    expect(expect.objectContaining({ a: undefined })).not.toStrictEqual(expect.objectContaining({}));
+  });
+
+  test("toBeOneOf counts a key holding undefined as missing", () => {
+    expect({ k: undefined }).toStrictEqual(expect.toBeOneOf([{}]));
+  });
+
+  test("toBeOneOf takes none of toStrictEqual's testers, so the class check does not apply", () => {
+    expect(new Point(1)).toStrictEqual(expect.toBeOneOf([{ x: 1 }]));
+  });
+
+  test("a matcher inside toBeOneOf takes none of them either", () => {
+    expect({ w: new Point(1) }).toStrictEqual(expect.toBeOneOf([expect.objectContaining({ w: { x: 1 } })]));
+  });
+
+  test("outside a matcher a key holding undefined still counts", () => {
+    expect({ o: { k: undefined } }).not.toStrictEqual({ o: {} });
+  });
+});
