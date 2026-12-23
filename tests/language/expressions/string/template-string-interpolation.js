@@ -39,3 +39,14 @@ test("a template assigned to a variable it reads uses the old value", () => {
   text = `<${text}|${(text = "c")}|${text}>`;
   expect(text).toBe("<aab|c|c>");
 });
+
+test("a number is substituted in decimal", () => {
+  const texts = [
+    [0, "0"], [9, "9"], [10, "10"], [1023, "1023"], [1024, "1024"], [-0, "0"], [-1, "-1"], [-10, "-10"],
+    [2147483647, "2147483647"], [-2147483648, "-2147483648"], [2147483648, "2147483648"], [1e21, "1e+21"], [1.5, "1.5"],
+  ];
+  for (const [value, text] of texts) {
+    expect(`${value}`).toBe(text);
+    expect(`<${value}>`).toBe("<" + text + ">");
+  }
+});

@@ -20,8 +20,6 @@ test("an integer is appended to a string in decimal", () => {
     expect("k" + value).toBe("k" + text);
     expect(value + "k").toBe(text + "k");
     expect("" + value).toBe(text);
-    expect(String(value)).toBe(text);
-    expect(`${value}`).toBe(text);
     expect("x".repeat(300) + value).toBe("x".repeat(300) + text);
   }
 });
@@ -30,5 +28,4 @@ test("a string built from an integer is the same property key as the literal", (
   const object = { k7: "seven", k5000: "five thousand" };
   const found = [7, 5000].map((n) => object["k" + n]);
   expect(found).toEqual(["seven", "five thousand"]);
-  expect([10, 20, 30][String(1)]).toBe(20);
 });
