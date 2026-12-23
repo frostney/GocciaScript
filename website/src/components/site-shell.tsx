@@ -32,8 +32,8 @@ function isActive(pathname: string, href: string): boolean {
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const [conformance, setConformance] = useState<{
-    count: string;
-    unit: string;
+    text: string;
+    label: string;
   } | null>(null);
   const [theme, setTheme] = useState<Theme>("cream");
   const userOverrideRef = useRef(false);
@@ -54,7 +54,12 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           typeof data.total === "number" &&
           typeof data.unit === "string"
         ) {
-          setConformance({ count: test262CountText(data), unit: data.unit });
+          const counted = `test262 ${test262CountText(data)}`;
+          // test262 counts tests, so the visible text names only runs.
+          setConformance({
+            text: data.unit === "runs" ? `${counted} runs` : counted,
+            label: `${counted} ${data.unit} passing on main`,
+          });
         }
       } catch {
         // The live figure is optional; leave navigation unchanged on failure.
@@ -110,7 +115,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             href={tab.href}
             label={
               tab.href === "/compatibility" && conformance
-                ? `Compatibility · test262 ${conformance.count}`
+                ? `Compatibility · ${conformance.text}`
                 : tab.label
             }
             isSelected={isActive(pathname, tab.href)}
@@ -187,9 +192,9 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                       <Link
                         className="nav-conformance"
                         href="/compatibility"
-                        aria-label={`test262: ${conformance.count} ${conformance.unit} passing on main. Open the compatibility dashboard`}
+                        aria-label={`${conformance.label}. Open the compatibility dashboard`}
                       >
-                        test262 {conformance.count}
+                        {conformance.text}
                       </Link>
                     )}
                     <a

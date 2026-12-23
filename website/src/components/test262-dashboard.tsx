@@ -6,6 +6,7 @@ import {
 } from "@astryxdesign/core/SegmentedControl";
 import { type CSSProperties, useMemo, useRef, useState } from "react";
 import {
+  TEST262_COUNT_NOTE,
   type Test262Count,
   test262CategoryCount,
   test262CountText,
@@ -196,7 +197,7 @@ function categoryCoverageLine(category: Test262CategorySummary): string {
 
 function coverageTooltipLines(point: Test262TimelinePoint): string[] {
   return [
-    `${dateLabel(point.createdAt)} - run #${point.runNumber} - ${point.shortSha}`,
+    `${dateLabel(point.createdAt)} - CI run #${point.runNumber} - ${point.shortSha}`,
     coverageLine("Total", test262SummaryCount(point.summary)),
     ...point.summary.byCategory.map(categoryCoverageLine),
   ];
@@ -213,7 +214,7 @@ export function formatTest262DurationTooltip(
 ): string {
   const count = test262SummaryCount(point.summary);
   return [
-    `${dateLabel(point.createdAt)} - run #${point.runNumber}`,
+    `${dateLabel(point.createdAt)} - CI run #${point.runNumber}`,
     `Commit ${point.shortSha}`,
     `Pass rate ${countRate(count)}`,
     `${test262CountText(count)} ${count.unit} passing`,
@@ -240,7 +241,7 @@ function DurationTooltipContent({ point }: { point: Test262TimelinePoint }) {
   return (
     <>
       <strong>
-        {dateLabel(point.createdAt)} · run #{point.runNumber}
+        {dateLabel(point.createdAt)} · CI run #{point.runNumber}
       </strong>
       <span>Commit {point.shortSha}</span>
       <span>{countRate(count)} pass rate</span>
@@ -261,7 +262,11 @@ function DurationTooltipContent({ point }: { point: Test262TimelinePoint }) {
 function showsDate(index: number, count: number): boolean {
   const last = count - 1;
   const step = Math.max(4, Math.ceil(last / 8));
-  return index === last || (index % step === 0 && last - index >= step / 2);
+  return (
+    index === 0 ||
+    index === last ||
+    (index % step === 0 && last - index >= step / 2)
+  );
 }
 
 function linePath(
@@ -973,12 +978,7 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
             cached for 15 minutes. The timeline keeps the latest available
             result for each day.
           </p>
-          <p>
-            A test is one file of the suite. Most run twice, once non-strict and
-            once strict, and a test passes when every run it had passed. Nothing
-            is skipped: a test that needs a feature GocciaScript lacks runs and
-            fails.
-          </p>
+          <p>{TEST262_COUNT_NOTE}</p>
         </div>
         <div className="compat-hero-actions">
           <a href="/compatibility.md">Markdown summary</a>

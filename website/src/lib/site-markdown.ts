@@ -44,6 +44,7 @@ import {
 } from "@/lib/positioning";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import {
+  TEST262_COUNT_NOTE,
   test262CategoryCount,
   test262CountText,
   test262SummaryCount,
@@ -458,7 +459,7 @@ export function renderCompatibilityMarkdown(
     "",
     "The overall count describes this pinned test262 run. Read the top-level groups separately when evaluating core language, built-ins, Annex B, ECMA-402, or staging coverage.",
     "",
-    "A test is one file of the suite. Most run twice, once non-strict and once strict, and a test passes when every run it had passed. Nothing is skipped: a test that needs a feature GocciaScript lacks runs and fails. Reports published before the runner recorded the mode ran each test once and carry no strict or non-strict split.",
+    `${TEST262_COUNT_NOTE} Reports published before the runner recorded the mode ran each test once and carry no strict or non-strict split.`,
     "",
     ...currentResult,
     "",

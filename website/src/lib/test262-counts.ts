@@ -11,6 +11,10 @@ import type { Test262ModeBreakdown } from "@/lib/test262-modes";
  */
 export type Test262TestCounts = { passed: number; total: number };
 
+/** What the figures count, as the dashboard and its Markdown view explain it. */
+export const TEST262_COUNT_NOTE =
+  "A test is one file of the suite. Most run twice, once non-strict and once strict, and a test passes when every run it had passed. Nothing is skipped: a test that needs a feature GocciaScript lacks runs and fails.";
+
 /** A count to show, with what it counts. `runs` only for a report that ran both
  *  modes and was published without its test counts. */
 export type Test262Count = Test262TestCounts & { unit: "tests" | "runs" };
@@ -34,13 +38,17 @@ type Counted = {
   passed: number;
 };
 
-function countOf(counted: Counted, runs: number, tests: number): Test262Count {
+function countOf(
+  counted: Counted,
+  runTotal: number,
+  testTotal: number,
+): Test262Count {
   if (counted.tests) return { ...counted.tests, unit: "tests" };
   // Without a mode split, the report is from when each test ran once.
   if (!counted.byMode) {
-    return { passed: counted.passed, total: tests, unit: "tests" };
+    return { passed: counted.passed, total: testTotal, unit: "tests" };
   }
-  return { passed: counted.passed, total: runs, unit: "runs" };
+  return { passed: counted.passed, total: runTotal, unit: "runs" };
 }
 
 /** What to show for a whole report. */

@@ -540,8 +540,9 @@ export function createTest262DashboardData({
     );
   }
 
-  // The report itself carries its test counts, also when it was published
-  // before the daily points did.
+  // The last point is the latest report's own run (readNewestValidTest262Report drops
+  // what follows it), and the report has test counts even when its point was
+  // published without them.
   const latest = {
     ...timeline[timeline.length - 1],
     summary: latestReport.summary,

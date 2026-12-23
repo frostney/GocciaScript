@@ -443,7 +443,7 @@ describe("test262 dashboard component helpers", () => {
 
     expect(tooltip).toBe(
       [
-        "Jun 9, 2026 - run #622 - 1699f7b7",
+        "Jun 9, 2026 - CI run #622 - 1699f7b7",
         "Total: 80.0% (41,765 of 52,233 tests)",
         "Built-ins: 75.0% (15,000 of 20,000 tests)",
         "Future-Category: 20.0% (5 of 25 tests)",
@@ -535,6 +535,24 @@ describe("test262 dashboard per-mode rendering", () => {
       }),
     );
   };
+
+  test("the newest point takes the test counts of a report whose daily point has none", () => {
+    const runsOnly: Test262SuiteSummary = {
+      ...summary,
+      byMode: { "non-strict": counts(50, 49), strict: counts(50, 41) },
+    };
+    const tests = { passed: 40, total: 50 };
+    const data = createTest262DashboardData({
+      generatedAt: "2026-06-10T02:00:00.000Z",
+      timeline: [point(runsOnly), point(runsOnly)],
+      latestReport: { summary: { ...runsOnly, tests }, results: [] },
+    });
+    expect(data.latest?.summary.tests).toEqual(tests);
+    expect(data.timeline.map((day) => day.summary.tests)).toEqual([
+      undefined,
+      tests,
+    ]);
+  });
 
   test("formats per-mode rates, and returns null without modes", () => {
     expect(test262ModeRates(undefined)).toBeNull();
