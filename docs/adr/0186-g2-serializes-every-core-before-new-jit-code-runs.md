@@ -2,7 +2,6 @@
 
 **Date:** 2026-11-22
 **Area:** `engine`, `jit`
-**Related:** [ADR 0176](0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md)
 
 ## Context
 

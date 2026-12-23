@@ -1,16 +1,18 @@
-# The barometer measures Goccia with its JIT and as the interpreter, and target 1 counts the interpreter
+# The barometer measures Goccia with its JIT and as the interpreter
 
 **Date:** 2026-11-30
 **Area:** `performance`, `benchmarking`, `ci`, `website`
 **Supersedes:** in part [ADR 0091](0091-unified-performance-barometer.md) (the dashboard's ratio convention)
-**Related:** refines [ADR 0176](0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md) and [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md), [#2187](https://github.com/frostney/GocciaScript/pull/2187), [#2061](https://github.com/frostney/GocciaScript/issues/2061)
+**Related:** refines [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md), [#2187](https://github.com/frostney/GocciaScript/pull/2187), [#2061](https://github.com/frostney/GocciaScript/issues/2061)
 
 ## Context
 
-ADR 0176 judges target 1 on the interpreter, "the Goccia bytecode VM with no
-JIT tier", measured as the default production build, through
-`geomeanRatios.goccia_over_qjs` in the AWFY and JetStream reports. It expected
-the JIT to be opt-in.
+The barometer compares Goccia's interpreter, the bytecode VM with no JIT tier,
+with QuickJS. Until #2187 it measured the interpreter as the default production
+build through `geomeanRatios.goccia_over_qjs` in the AWFY and JetStream
+reports. That build is the release binary CI builds, run with the flags the
+lane's driver passes and no performance-specific options. The JIT was expected
+to be opt-in.
 
 Since #2187 (`e938dfa5`, pushed to main 2026-11-26 19:53:49 UTC) the Linux x86-64 build
 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`) and runs it unless the
@@ -20,7 +22,7 @@ environment, so from that commit on, the `goccia` engine and
 `goccia_over_qjs` measured the JIT. On main at `90097719` (CI run
 46498112282) the AWFY and JetStream `goccia_over_qjs` geomeans were 0.215×
 and 0.252×: the JIT's ratios, which the dashboard labelled as the
-interpreter target. Before #2187 the default build had no JIT, so earlier
+interpreter's. Before #2187 the default build had no JIT, so earlier
 `goccia` results did measure the interpreter.
 
 ## Decision
@@ -41,16 +43,15 @@ flags, interleaved, in the alternating engine order. With
 each binary, so a pull request also compares the interpreter of its build
 with main's.
 
-**Target 1 counts the interpreter.** Its ratios are
+**The interpreter has its own ratios.** They are
 `geomeanRatios["goccia-interpreter_over_qjs"]` in the AWFY and JetStream
-reports, both below 1.00× on every shipped platform, as ADR 0176 sets out.
-ADR 0176's default production build is measured with `GOCCIA_JIT=0` in its
-environment, a switch that selects the tier being judged rather than a
-performance option, and that environment is part of the build and flags that
-define a target-1 segment.
+reports. The default production build is measured with `GOCCIA_JIT=0` in its
+environment, a switch that selects the tier being measured rather than a
+performance option, and that environment is part of what makes two interpreter
+results comparable.
 `goccia_over_qjs` is the default build, and on a platform without the JIT
 the two measure the same thing. Goccia with its JIT is shown beside the
-interpreter and is not a target-1 measurement.
+interpreter and is not an interpreter measurement.
 
 **The barometer charts each engine relative to QuickJS.** This replaces ADR
 0091's convention of one ratio of Goccia over each reference engine in the
@@ -72,9 +73,9 @@ Goccia lines break where the default build gained the JIT.
 
 - Each AWFY job and JetStream workload runs one more Goccia engine, and a pull
   request runs two more.
-- The barometer's target-1 history starts again where the interpreter engine
+- The barometer's interpreter history starts again where the interpreter engine
   joins. Between #2187 and this decision main measured no interpreter, so
-  that stretch has no target-1 point.
+  that stretch has no interpreter point.
 - Whether the JIT should be on by default is a separate question, still open
   in #2061, which asks for an opt-in JIT. This record only makes the
   barometer report both modes, whichever way that question is decided.
