@@ -1005,7 +1005,8 @@ describe("toEqual through a cycle", () => {
     c2.self = c3;
     return c;
   };
-  // 70 objects compared before the keys that follow, enough for the comparison to start remembering equal pairs
+  // 70 objects, enough for the comparison to start remembering equal pairs: the last key of each literal below, so
+  // they are compared before the other keys, as the keys are compared from the last one down
   const pad = () => Array.from({ length: 70 }, (_, i) => ({ i }));
 
   test("an object that holds itself does not equal two objects that hold each other", () => {
@@ -1267,7 +1268,7 @@ describe("toEqual through a cycle", () => {
     const n = { up: null };
     const B = { down: n };
     n.up = B;
-    expect({ pad: pad(), p: m, q: A }).not.toEqual({ pad: pad(), p: n, q: { down: n } });
+    expect({ q: A, p: m, pad: pad() }).not.toEqual({ q: { down: n }, p: n, pad: pad() });
   });
 
   test("a pair of arrays equal where its cycle closed is compared again where the cycle meets another partner", () => {
@@ -1277,7 +1278,7 @@ describe("toEqual through a cycle", () => {
     const n = [null];
     const B = [n];
     n[0] = B;
-    expect({ pad: pad(), p: m, q: A }).not.toEqual({ pad: pad(), p: n, q: [n] });
+    expect({ q: A, p: m, pad: pad() }).not.toEqual({ q: [n], p: n, pad: pad() });
   });
 
   test("a pair equal where its cycle closed through a Set is compared again where the Set meets another", () => {
@@ -1286,7 +1287,7 @@ describe("toEqual through a cycle", () => {
     x.s = U;
     const y = {};
     y.s = new Set([{ up: y }]);
-    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Set([{ up: y }]) });
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Set([{ up: y }]), first: y, pad: pad() });
   });
 
   test("a pair equal where its cycle closed through a String object is compared again where it meets another", () => {
@@ -1296,7 +1297,7 @@ describe("toEqual through a cycle", () => {
     x.s = U;
     const y = {};
     y.s = str(y);
-    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: str(y) });
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: str(y), first: y, pad: pad() });
   });
 
   test("a pair equal through an object both sides hold is compared again elsewhere", () => {
@@ -1304,7 +1305,7 @@ describe("toEqual through a cycle", () => {
     const x = { p: { k: m } };
     m.k2 = x;
     const y = { p: { k: m } };
-    expect({ pad: pad(), first: x, second: x.p }).not.toEqual({ pad: pad(), first: y, second: { k: { k2: y } } });
+    expect({ second: x.p, first: x, pad: pad() }).not.toEqual({ second: { k: { k2: y } }, first: y, pad: pad() });
   });
 
   test("a pair equal without the cause its expected error lacks is compared again where the cause is expected", () => {
@@ -1312,7 +1313,7 @@ describe("toEqual through a cycle", () => {
     const U = new Error("m", { cause: x });
     x.e = U;
     const y = { e: new Error("m") };
-    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Error("m", { cause: y }) });
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Error("m", { cause: y }), first: y, pad: pad() });
   });
 
   test("a pair equal through a member both Sets hold is compared again elsewhere", () => {
@@ -1321,7 +1322,7 @@ describe("toEqual through a cycle", () => {
     const U = new Set([m]);
     x.s = U;
     const y = { o: {}, s: new Set([m]) };
-    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Set([{ up: y }]) });
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Set([{ up: y }]), first: y, pad: pad() });
   });
 
   test("a pair equal through a key both Maps hold is compared again elsewhere", () => {
@@ -1330,7 +1331,7 @@ describe("toEqual through a cycle", () => {
     const U = new Map([[m, 1]]);
     x.s = U;
     const y = { o: {}, s: new Map([[m, 1]]) };
-    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Map([[{ up: y }, 1]]) });
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Map([[{ up: y }, 1]]), first: y, pad: pad() });
   });
 
 });
@@ -1346,7 +1347,7 @@ describe("toEqual on shared objects", () => {
     });
     const s = { in: { m: 1 } };
     const t = { in: { m: counted } };
-    expect({ pad: pad(), x: s, y: s }).toEqual({ pad: pad(), x: t, y: t });
+    expect({ y: s, x: s, pad: pad() }).toEqual({ y: t, x: t, pad: pad() });
     expect(calls).toBe(2);
   });
 
@@ -1360,11 +1361,13 @@ describe("toEqual on shared objects", () => {
       o: {},
     };
     const t = { v: 1, o: {} };
+    // Vitest's key step reads the received value twice on each path: once to count the defined keys, once to compare
     expect({ x: s, y: s }).toEqual({ x: t, y: t });
-    expect(reads).toBe(2);
+    expect(reads).toBe(4);
     reads = 0;
-    expect({ pad: pad(), x: s, y: s }).toEqual({ pad: pad(), x: t, y: t });
-    expect(reads).toBe(1);
+    // the keys are compared from the last one down, so the padding comes first and the second path meets the memo
+    expect({ y: s, x: s, pad: pad() }).toEqual({ y: t, x: t, pad: pad() });
+    expect(reads).toBe(2);
   });
 
   // 2^30 paths through 31 objects: comparing every path would outlast the file's time limit
@@ -1439,9 +1442,9 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
       throw new Boom("read");
     },
   });
-  // a key whose getter throws once it is compared with a received key that has k; a received key without k is
-  // told apart from it here before the getter is read, where Vitest reads it first (#3251), so the second received
-  // key is { j: 2 }: with { k: 2 } that entry would reach the getter on a search that stops at the first match too
+  // a key whose getter throws once it is compared with any received object, as Vitest reads every value of both
+  // before it compares a key; the second received key is a primitive, which is never walked, so only the first
+  // entry's comparison with every expected key reaches the getter
   const boomKey = () => ({
     get k() {
       throw new Boom("read");
@@ -1462,7 +1465,7 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
 
   test("a later Map key's getter runs after an earlier entry matched", () => {
     expect(() =>
-      expect(new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
+      expect(new Map([[{ k: 1 }, 1], [2, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
     ).toThrow(Boom);
   });
 
@@ -1622,5 +1625,195 @@ describe("toContainEqual compares a Set member with every candidate", () => {
     const a = { v: 1 }, b = { v: 1 };
     expect([a, b]).toContainEqual(recording(seen, 1));
     expect(seen).toEqual([a]);
+  });
+});
+
+describe("toEqual reads every value of both sides and counts the defined keys before it compares them, as Vitest does", () => {
+  class Boom extends Error {}
+  const boom = () => ({
+    get v() {
+      throw new Boom("read");
+    },
+  });
+  // an object whose keys are getters that record each read in log, under the name side.key
+  const logged = (log, side, entries) => {
+    const o = {};
+    for (const [k, value] of entries)
+      Object.defineProperty(o, k, {
+        get() {
+          log.push(`${side}.${k}`);
+          return value;
+        },
+        enumerable: true,
+      });
+    return o;
+  };
+  const undefinedOrOne = () => expect.toBeOneOf([undefined, 1]);
+
+  test("an expected getter whose key the received object lacks runs", () => {
+    expect(() => expect({ k: 1 }).not.toEqual(boom())).toThrow(Boom);
+  });
+
+  test("an expected getter runs when the received object has more keys", () => {
+    expect(() => expect({ k: 1, x: 1 }).not.toEqual(boom())).toThrow(Boom);
+  });
+
+  test("a received getter whose key the expected object lacks runs", () => {
+    const received = Object.defineProperty({}, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(received).not.toEqual({ k: 1 })).toThrow(Boom);
+  });
+
+  test("an expected Set member's getter runs against a member without its key", () => {
+    expect(() => expect(new Set([{ k: 1 }])).not.toEqual(new Set([boom()]))).toThrow(Boom);
+  });
+
+  test("an expected Map key's getter runs against a key without it", () => {
+    expect(() =>
+      expect(new Map([[{ k: 1 }, 1], [{ k: 2 }, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boom(), 3]])),
+    ).toThrow(Boom);
+  });
+
+  test("an expected getter runs after an earlier key already differs", () => {
+    const expected = Object.defineProperty({ a: 2 }, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect({ a: 1, v: 1 }).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("an expected array element's getter runs after an earlier element already differs", () => {
+    const expected = Object.defineProperty([9, 0], "1", {
+      get() {
+        throw new Boom("read");
+      },
+    });
+    expect(() => expect([1, 2]).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("a non-enumerable or inherited getter is never read", () => {
+    const hidden = Object.defineProperty({ k: 1 }, "v", {
+      get() {
+        throw new Boom("read");
+      },
+    });
+    const inherited = Object.create(boom());
+    inherited.k = 1;
+    expect({ k: 1 }).toEqual(hidden);
+    expect({ k: 1 }).toEqual(inherited);
+  });
+
+  test("the received values are read, then the expected ones, then each key from the last is compared", () => {
+    const log = [];
+    const received = logged(log, "r", [["a", 1], ["b", 2]]);
+    const expected = logged(log, "e", [["a", 1], ["b", 2]]);
+    expect(received).toEqual(expected);
+    expect(log).toEqual(["r.a", "r.b", "e.a", "e.b", "e.b", "r.b", "e.b", "e.a", "r.a", "e.a"]);
+  });
+
+  test("a nested getter below the last key runs before an earlier key is compared", () => {
+    expect(() => expect({ a: 1, o: { v: 1 } }).not.toEqual({ a: 2, o: boom() })).toThrow(Boom);
+  });
+
+  test("a nested getter below an earlier key does not run once the last key differs", () => {
+    expect({ o: { v: 1 }, a: 1 }).not.toEqual({ o: boom(), a: 2 });
+  });
+
+  test("a String object's entry getter between two differing entries runs", () => {
+    const received = Object.assign(new String("a"), { x: 1 });
+    Object.defineProperty(received, "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    received.z = 1;
+    expect(() => expect(received).not.toEqual(Object.assign(new String("a"), { x: 2, g: 1, z: 2 }))).toThrow(Boom);
+  });
+
+  test("a String object's entries are compared from the last one down", () => {
+    const str = (o) => Object.assign(new String("a"), o);
+    expect(() => expect(str({ x: 1, o: { v: 1 } })).not.toEqual(str({ x: 2, o: boom() }))).toThrow(Boom);
+    expect(str({ o: { v: 1 }, x: 1 })).not.toEqual(str({ o: boom(), x: 2 }));
+  });
+
+  test("a typed array's own getter between two differing keys runs", () => {
+    const received = Object.assign(new Uint8Array([1]), { x: 1 });
+    Object.defineProperty(received, "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    received.z = 1;
+    expect(() => expect(received).not.toEqual(Object.assign(new Uint8Array([1]), { x: 2, g: 1, z: 2 }))).toThrow(Boom);
+  });
+
+  test("a key holding undefined is not matched by an expected matcher that accepts undefined", () => {
+    expect({ a: undefined }).not.toEqual({ a: undefinedOrOne() });
+    expect({ a: undefined }).not.toEqual({ a: expect.not.stringContaining("x") });
+    expect({ a: undefined }).not.toEqual({ a: expect.toSatisfy((v) => v === undefined) });
+  });
+
+  test("an undefined array element is not matched by an expected matcher that accepts undefined", () => {
+    expect([undefined]).not.toEqual([undefinedOrOne()]);
+    expect([undefined, 1]).not.toEqual([expect.not.stringContaining("x"), 1]);
+  });
+
+  test("an array hole is not matched by an expected matcher that accepts undefined", () => {
+    const holed = [];
+    holed[1] = 1;
+    expect(holed).not.toEqual([undefinedOrOne(), 1]);
+  });
+
+  test("a received matcher that accepts undefined does not match an expected key holding undefined", () => {
+    expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined });
+    expect([undefinedOrOne()]).not.toEqual([undefined]);
+    // as many keys that count on each side, so only the key itself tells them apart
+    expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined, b: 1 });
+  });
+
+  test("the rule holds below an object key, an array, a Set member, a Map key and value and a matcher", () => {
+    expect({ o: { a: undefined } }).not.toEqual({ o: { a: undefinedOrOne() } });
+    expect([{ a: undefined }]).not.toEqual([{ a: undefinedOrOne() }]);
+    expect(new Set([{ a: undefined }])).not.toEqual(new Set([{ a: undefinedOrOne() }]));
+    expect(new Map([[{ a: undefined }, 1]])).not.toEqual(new Map([[{ a: undefinedOrOne() }, 1]]));
+    expect(new Map([[1, { a: undefined }]])).not.toEqual(new Map([[1, { a: undefinedOrOne() }]]));
+    expect({ o: { a: undefined } }).not.toEqual(expect.objectContaining({ o: { a: undefinedOrOne() } }));
+    expect([{ a: undefined }]).not.toEqual(expect.arrayContaining([{ a: undefinedOrOne() }]));
+  });
+
+  test("the rule holds for a class instance's and an error's own keys", () => {
+    class Point {
+      constructor(x) {
+        this.x = x;
+      }
+    }
+    expect(new Point(undefined)).not.toEqual(new Point(undefinedOrOne()));
+    expect(Object.assign(new Error("m"), { a: undefined })).not.toEqual(
+      Object.assign(new Error("m"), { a: undefinedOrOne() }),
+    );
+  });
+
+  test("a key holding undefined still matches a missing key or another undefined", () => {
+    expect({ a: undefined, k: 1 }).toEqual({ k: 1 });
+    expect({ k: 1 }).toEqual({ a: undefined, k: 1 });
+    expect({ a: undefined }).toEqual({ a: undefined });
+    expect([undefined, 1]).toEqual([, 1]);
+  });
+
+  test("a missing key is not matched by an expected matcher either", () => {
+    expect({}).not.toEqual({ a: undefinedOrOne() });
+  });
+
+  test("a defined value is still matched by an expected matcher", () => {
+    expect({ a: 1 }).toEqual({ a: undefinedOrOne() });
+    expect([1]).toEqual([undefinedOrOne()]);
   });
 });

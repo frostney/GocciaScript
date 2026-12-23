@@ -423,7 +423,8 @@ describe("toStrictEqual through a cycle", () => {
 // testers (typeEquality, sparseArrayEquality, arrayBufferEquality) stay, its strict key check does not
 describe("toStrictEqual inside an asymmetric matcher", () => {
   const u8 = (n) => new Uint8Array([n]).buffer;
-  // more than EQUAL_MEMO_AFTER (64) objects, so the comparison starts keeping equal pairs before the keys after it
+  // more than EQUAL_MEMO_AFTER (64) objects, so the comparison starts keeping equal pairs before the keys listed before
+  // it, as the keys are compared from the last one down
   const pad = () => Object.fromEntries(Array.from({ length: 70 }, (_, i) => ["p" + i, {}]));
 
   test("objectContaining counts a received key holding undefined as missing", () => {
@@ -515,8 +516,8 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
   test("an object shared within each side is compared strictly again inside an array", () => {
     const s = { k: undefined };
     const t = {};
-    expect({ v: { pad: pad(), a: s, b: [s] } }).not.toStrictEqual(
-      expect.objectContaining({ v: { pad: pad(), a: t, b: [t] } }),
+    expect({ v: { b: [s], a: s, pad: pad() } }).not.toStrictEqual(
+      expect.objectContaining({ v: { b: [t], a: t, pad: pad() } }),
     );
   });
 
@@ -612,9 +613,9 @@ describe("toStrictEqual compares a Set member or Map entry with every candidate,
       throw new Boom("read");
     },
   });
-  // a key whose getter throws once it is compared with a received key that has k; a received key without k is
-  // told apart from it here before the getter is read, where Vitest reads it first (#3251), so the second received
-  // key is { j: 2 }: with { k: 2 } that entry would reach the getter on a search that stops at the first match too
+  // a key whose getter throws once it is compared with any received object, as Vitest reads every value of both
+  // before it compares a key; the second received key is a primitive, which is never walked, so only the first
+  // entry's comparison with every expected key reaches the getter
   const boomKey = () => ({
     get k() {
       throw new Boom("read");
@@ -634,7 +635,7 @@ describe("toStrictEqual compares a Set member or Map entry with every candidate,
 
   test("a later Map key's getter runs after an earlier entry matched", () => {
     expect(() =>
-      expect(new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]])).not.toStrictEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
+      expect(new Map([[{ k: 1 }, 1], [2, 2]])).not.toStrictEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
     ).toThrow(Boom);
   });
 
@@ -652,5 +653,106 @@ describe("toStrictEqual compares a Set member or Map entry with every candidate,
     expect(new Map([[a, 1], [b, 2]])).toStrictEqual(new Map([[recording(first, 1), 1], [recording(second, 2), 2]]));
     expect(first).toEqual([a, b]);
     expect(second).toEqual([a, b]);
+  });
+});
+
+describe("toStrictEqual compares keys from the last one down and Set and Map members loosely, as Vitest does", () => {
+  class Boom extends Error {}
+  class Point {
+    constructor(x) {
+      this.x = x;
+    }
+  }
+  const throwing = (o, k) =>
+    Object.defineProperty(o, k, {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+  const boom = () => throwing({}, "v");
+
+  test("a key the received object lacks is never read", () => {
+    expect({ k: 1 }).not.toStrictEqual(boom());
+  });
+
+  test("a getter on the last key runs before an earlier key is compared", () => {
+    expect(() => expect({ a: 1, v: 1 }).not.toStrictEqual(throwing({ a: 2 }, "v"))).toThrow(Boom);
+  });
+
+  test("a getter on an earlier key does not run once the last key differs", () => {
+    expect(Object.assign(throwing({}, "v"), { a: 1 })).not.toStrictEqual({ v: 1, a: 2 });
+  });
+
+  test("an error's own values are read before its keys are counted", () => {
+    expect(() => expect(new Error("a")).not.toStrictEqual(throwing(new Error("a"), "x"))).toThrow(Boom);
+  });
+
+  test("an expected Set member's getter runs against a member without its key", () => {
+    expect(() => expect(new Set([{ k: 1 }])).not.toStrictEqual(new Set([boom()]))).toThrow(Boom);
+  });
+
+  // Vitest compares Object.entries of both, so every own entry is read before any is compared, under the strict key
+  // check too; a getter between two differing entries is reached by neither a forward nor a backward comparison
+  test("a String object's entry getter between two differing entries runs", () => {
+    const received = Object.assign(throwing(Object.assign(new String("a"), { x: 1 }), "g"), { z: 1 });
+    expect(() =>
+      expect(received).not.toStrictEqual(Object.assign(new String("a"), { x: 2, g: 1, z: 2 })),
+    ).toThrow(Boom);
+  });
+
+  test("a typed array's own getter between two differing keys runs", () => {
+    const received = Object.assign(throwing(Object.assign(new Uint8Array([1]), { x: 1 }), "g"), { z: 1 });
+    expect(() =>
+      expect(received).not.toStrictEqual(Object.assign(new Uint8Array([1]), { x: 2, g: 1, z: 2 })),
+    ).toThrow(Boom);
+  });
+
+  test("Set members that differ only by a key holding undefined are equal", () => {
+    expect(new Set([{ k: undefined }])).toStrictEqual(new Set([{}]));
+  });
+
+  test("Map values that differ only by a key holding undefined are equal", () => {
+    expect(new Map([["a", { k: undefined }]])).toStrictEqual(new Map([["a", {}]]));
+  });
+
+  test("Map keys that differ only by a key holding undefined are equal", () => {
+    expect(new Map([[{ k: undefined }, 1]])).toStrictEqual(new Map([[{}, 1]]));
+  });
+
+  test("the members of a Set nested in a Set, or below an object key or an array, compare loosely too", () => {
+    expect(new Set([new Set([{ k: undefined }])])).toStrictEqual(new Set([new Set([{}])]));
+    expect({ s: new Set([{ k: undefined }]) }).toStrictEqual({ s: new Set([{}]) });
+    expect([new Map([["a", { k: undefined }]])]).toStrictEqual([new Map([["a", {}]])]);
+  });
+
+  test("a Set member's key holding undefined is not matched by an expected matcher that accepts undefined", () => {
+    expect(new Set([{ a: undefined }])).not.toStrictEqual(new Set([{ a: expect.toBeOneOf([undefined, 1]) }]));
+  });
+
+  test("a Set member's type and an array member's holes are still compared", () => {
+    expect(new Set([new Point(1)])).not.toStrictEqual(new Set([{ x: 1 }]));
+    expect(new Set([[, 1]])).not.toStrictEqual(new Set([[undefined, 1]]));
+  });
+
+  test("a value a String-tagged iterable yields compares loosely", () => {
+    const items = new WeakMap();
+    class Yielding extends String {
+      constructor(s, item) {
+        super(s);
+        items.set(this, item);
+      }
+      *[Symbol.iterator]() {
+        yield items.get(this);
+      }
+    }
+    expect(new Yielding("a", { k: undefined })).toStrictEqual(new Yielding("a", {}));
+    expect(new Yielding("a", new Point(1))).not.toStrictEqual(new Yielding("a", { x: 1 }));
+  });
+
+  test("outside a Set or Map a key holding undefined still differs from a missing one, and asks the matcher", () => {
+    expect({ v: { k: undefined } }).not.toStrictEqual({ v: {} });
+    expect([{ k: undefined }]).not.toStrictEqual([{}]);
+    expect({ a: undefined }).toStrictEqual({ a: expect.toBeOneOf([undefined, 1]) });
   });
 });

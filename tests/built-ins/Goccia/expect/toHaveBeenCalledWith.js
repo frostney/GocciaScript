@@ -149,3 +149,26 @@ describe("toHaveReturnedWith with a Set", () => {
     expect(seen).toEqual([a]);
   });
 });
+
+describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () => {
+  class Boom extends Error {}
+
+  test("an argument's key holding undefined is not matched by an expected matcher that accepts undefined", () => {
+    const fn = mock();
+    fn({ a: undefined });
+    expect(fn).not.toHaveBeenCalledWith({ a: expect.toBeOneOf([undefined, 1]) });
+    expect(fn).toHaveBeenCalledWith({});
+  });
+
+  test("an expected argument's getter whose key the received argument lacks runs", () => {
+    const fn = mock();
+    fn({ k: 1 });
+    const expected = Object.defineProperty({}, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(fn).not.toHaveBeenCalledWith(expected)).toThrow(Boom);
+  });
+});

@@ -699,7 +699,6 @@
       }
       return undefined;
     }
-    const isUndefinedHole = (o, i) => !(i in o);
     function setMembers(s) { const out = []; apply(setForEach, s, [(x) => append(out, x)]); return out; }
     function mapEntries(m) { const out = []; apply(mapForEach, m, [(v, k) => append(out, [k, v])]); return out; }
     const isURL = shared && shared.isURL, urlHref = shared && shared.urlHref;
@@ -790,14 +789,17 @@
         }
         if (!bIterator.next().done) return false;
       }
+      // Vitest compares Object.entries(a) with Object.entries(b): every entry of a is read, then every one of b, and
+      // the entries are compared from the last one down, each as a [key, value] array, which a loose comparison counts
+      // an undefined value of as a missing element, so there an undefined value matches only an undefined one
       const aKeys = keysOf(a), bKeys = keysOf(b);
+      readAll(a, aKeys);
+      readAll(b, bKeys);
       if (aKeys.length !== bKeys.length) return false;
-      // Vitest compares the entries as [key, value] arrays, which a loose comparison counts an undefined value of as a
-      // missing element, so there an undefined value matches only an undefined one
-      for (let i = 0; i < aKeys.length; i++) {
-        if (aKeys[i] !== bKeys[i]) return false;
+      for (let i = aKeys.length - 1; i >= 0; i--) {
         const x = a[aKeys[i]], y = b[bKeys[i]];
-        if ((!strict && (x === undefined) !== (y === undefined)) || !compareEntry(x, y)) return false;
+        if ((!strict && (x === undefined) !== (y === undefined)) || !compareEntry(x, y) || aKeys[i] !== bKeys[i])
+          return false;
       }
       return true;
     }
@@ -834,6 +836,69 @@
       const len = taLength(viewA);
       for (let i = 0; i < len; i++) if (viewA[i] !== viewB[i]) return false;
       return true;
+    }
+
+    // Vitest's eq ends with one key step for objects and arrays alike: keys(a, hasKey) and keys(b, hasKey) must be as
+    // many, then each of a's keys, from the last one down, must be a key of b's whose values compare equal. Under the
+    // loose key check (hasDefinedKey) a key holding undefined, an undefined element and a hole are no keys, so one
+    // matches only another or a missing key, never a matcher that accepts undefined, and counting reads every value,
+    // a's before b's: a getter on either side runs, and what it throws propagates, before any pair is compared, and
+    // runs as often as there (twice on a's side, three times on b's). The strict check (hasKey) counts keys and reads a
+    // value only to compare it. aKeys and bKeys are the own enumerable keys, or null for two arrays of one length,
+    // whose keys are their indices less the holes (an index counts by `in`, as isUndefinedHole did, rather than by a
+    // hasOwnProperty call per element, which made comparing a large array several times slower). compare takes the
+    // two values; when it is null they go to deepEqual with strict, below and run
+    function keysEqual(a, b, aKeys, bKeys, strict, compare, below, run) {
+      const keys = countedKeys(a, aKeys, strict);
+      const size = keys === null ? a.length : keys.length;
+      if (size !== countKeys(b, bKeys, strict)) return false;
+      for (let i = size - 1; i >= 0; i--) {
+        const k = keys === null ? i : keys[i];
+        if (!(aKeys === null ? k in b : ObjectPrototypeHasOwnProperty(b, k)) || (!strict && b[k] === undefined))
+          return false;
+        if (!(compare === null ? deepEqual(a[k], b[k], strict, below, run) : compare(a[k], b[k]))) return false;
+      }
+      return true;
+    }
+    // the keys of o that count (under the loose check, those not holding undefined), each value read once under the
+    // loose check and none under the strict one: keys itself (null for an array's indices) while every one counts, so
+    // the common case builds no list
+    function countedKeys(o, keys, strict) {
+      if (strict && keys !== null) return keys;
+      const listed = keys !== null, n = listed ? keys.length : o.length;
+      let out = null;
+      for (let i = 0; i < n; i++) {
+        const k = listed ? keys[i] : i;
+        if ((listed || k in o) && (strict || o[k] !== undefined)) {
+          if (out !== null) append(out, k);
+        } else if (out === null) {
+          out = [];
+          for (let j = 0; j < i; j++) append(out, listed ? keys[j] : j);
+        }
+      }
+      return out === null ? keys : out;
+    }
+    function countKeys(o, keys, strict) {
+      if (strict && keys !== null) return keys.length;
+      const listed = keys !== null, n = listed ? keys.length : o.length;
+      let count = 0;
+      for (let i = 0; i < n; i++) {
+        const k = listed ? keys[i] : i;
+        if ((listed || k in o) && (strict || o[k] !== undefined)) count++;
+      }
+      return count;
+    }
+    // reads the value of each of o's keys, as Object.entries does, for what a getter among them does
+    function readAll(o, keys) {
+      let value;
+      for (let i = 0; i < keys.length; i++) value = o[keys[i]];
+      return value;
+    }
+    // the values of o's keys on an object of their own, each read once
+    function ownCopy(o, keys) {
+      const copy = { __proto__: null };
+      for (let i = 0; i < keys.length; i++) put(copy, keys[i], o[keys[i]]);
+      return copy;
     }
 
     // run.sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member ({ pairs }):
@@ -898,7 +963,9 @@
         const taint = equalTaint, visits = ++equalVisits;
         const top = iterSparse(run);
         const inner = { iters: { a, b, next: run.iters, sparse: top }, sparse: top, types: run.types, sub: undefined };
-        const same = (x, y) => deepEqual(x, y, strict, null, inner);
+        // iterableEquality compares members, keys and values through equals without its strict flag: the loose key
+        // check, under toStrictEqual too, which keeps its type and sparse-array checks there
+        const same = (x, y) => deepEqual(x, y, false, null, inner);
         if (!(aSet ? setsEqual(a, b, same) : mapsEqual(a, b, same))) return false;
         remember(a, b, strict, run, run.sparse, taint, visits);
         return true;
@@ -937,7 +1004,7 @@
                 visits = ++equalVisits;
                 return undefined;
               };
-              if (!iterableStringsEqual(a, b, paired, (x, y) => deepEqual(x, y, strict, null, values),
+              if (!iterableStringsEqual(a, b, paired, (x, y) => deepEqual(x, y, false, null, values),
                 (x, y) => deepEqual(x, y, entryStrict, null, entries), entryStrict)) return false;
               if (visits !== undefined) remember(a, b, strict, run, run.sparse, taint, visits);
               return true;
@@ -991,14 +1058,7 @@
       const taint = equalTaint, visits = ++equalVisits;
       if (aArray) {
         const below = { a, b, next: path };
-        for (let i = 0; i < a.length; i++) {
-          const aHole = isUndefinedHole(a, i), bHole = isUndefinedHole(b, i);
-          if (strict && (aHole || bHole)) {
-            if (aHole !== bHole) return false;
-            continue;
-          }
-          if (!deepEqual(aHole ? undefined : a[i], bHole ? undefined : b[i], strict, below, run)) return false;
-        }
+        if (!keysEqual(a, b, null, null, strict, null, below, run)) return false;
         remember(a, b, strict, run, sparse, taint, visits);
         return true;
       }
@@ -1013,7 +1073,6 @@
       // an error's stack is incidental
       const comparable = (keys) => (both ? filterList(keys, (k) => k !== 'stack') : keys);
       const aKeys = comparable(keysOf(a)), bKeys = comparable(keysOf(b));
-      if (strict && aKeys.length !== bKeys.length) return false;
       if (both) {
         equalTaint++;
         // name and message compare as values, never stringified; cause and errors only when the expected side has them
@@ -1024,16 +1083,16 @@
         if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, below, run)))
           return false;
       }
-      // loosely, a key holding undefined matches a missing one, in either direction
-      for (let i = 0; i < aKeys.length; i++) {
-        const k = aKeys[i];
-        if (!ObjectPrototypeHasOwnProperty(b, k)) {
-          if (strict || a[k] !== undefined) return false;
-          continue;
-        }
-        if (!deepEqual(a[k], b[k], strict, below, run)) return false;
+      // Vitest compares copies of two errors ({ ...a }), each value read once, a's before b's, under either key check,
+      // and the own entries of two iterables (Object.entries(a)), which the strict key check would not read first. An
+      // iterable's entries are read rather than copied: a typed array's indices, which no getter can hold, are most
+      // of them, and copying them made comparing a large one three times slower
+      if (iterable && strict) {
+        readAll(a, aKeys);
+        readAll(b, bKeys);
       }
-      for (let i = 0; i < bKeys.length; i++) { const k = bKeys[i]; if (!ObjectPrototypeHasOwnProperty(a, k) && (strict || b[k] !== undefined)) return false; }
+      if (!keysEqual(both ? ownCopy(a, aKeys) : a, both ? ownCopy(b, bKeys) : b, aKeys, bKeys, strict, null, below, run))
+        return false;
       remember(a, b, strict, run, sparse, taint, visits);
       return true;
     }
@@ -1225,15 +1284,12 @@
           shapeHits++;
           return paired;
         }
-        // Vitest counts a hole or an undefined element as a missing key on both sides, so an undefined element matches
-        // only an undefined one, even where a shape without keys or an asymmetric matcher would match undefined
+        // subsetEquality takes no array, so Vitest's eq compares two arrays with its loose key step (keysEqual): an
+        // undefined element matches only an undefined one, even where a shape without keys or an asymmetric matcher
+        // would match undefined, and every element of both is read before any is compared
         const next = { a, b, next: arrayPairs };
-        for (let i = 0; i < a.length; i++) {
-          const x = isUndefinedHole(a, i) ? undefined : a[i], y = isUndefinedHole(b, i) ? undefined : b[i];
-          if ((x === undefined) !== (y === undefined)) return false;
-          if (!partialEqual(x, y, iterablePairs, next, activeShapes, member)) return false;
-        }
-        return true;
+        return keysEqual(a, b, null, null, false,
+          (x, y) => partialEqual(x, y, iterablePairs, next, activeShapes, member));
       }
       // an object shape may describe an array, an array shape only an array
       if (isArray(b)) return false;

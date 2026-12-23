@@ -448,6 +448,174 @@ describe("toEqual and toStrictEqual with a String object's own key holding undef
   });
 });
 
+// vitest's eq counts keys(a, hasKey) and keys(b, hasKey) before it compares a
+// value, and then compares each of a's keys from the last one down. toEqual's
+// hasDefinedKey reads every own enumerable value of both sides to count them
+// and leaves out a key holding undefined, an undefined element and a hole, so a
+// getter on either side runs whatever the other side's keys are, and an expected
+// matcher that accepts undefined never meets such a key. iterableEquality
+// compares Set members and Map keys and values with that loose check under
+// toStrictEqual too (#3251, #3221, #3187).
+describe("the key step of deep equality", () => {
+  class Boom extends Error {}
+  const throwing = (o, k) =>
+    Object.defineProperty(o, k, {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+  const boom = () => throwing({}, "v");
+  const undefinedOrOne = () => expect.toBeOneOf([undefined, 1]);
+
+  test("toEqual reads an expected getter whose key the received object lacks", () => {
+    expect(() => expect({ k: 1 }).not.toEqual(boom())).toThrow(Boom);
+  });
+
+  test("toEqual reads an expected getter when the received object has more keys", () => {
+    expect(() => expect({ k: 1, x: 1 }).not.toEqual(boom())).toThrow(Boom);
+  });
+
+  test("an expected Set member's getter runs under toEqual and toStrictEqual", () => {
+    expect(() => expect(new Set([{ k: 1 }])).not.toEqual(new Set([boom()]))).toThrow(Boom);
+    expect(() => expect(new Set([{ k: 1 }])).not.toStrictEqual(new Set([boom()]))).toThrow(Boom);
+  });
+
+  test("an expected Map key's getter runs against a key without it", () => {
+    expect(() =>
+      expect(new Map([[{ k: 1 }, 1], [{ k: 2 }, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boom(), 3]])),
+    ).toThrow(Boom);
+  });
+
+  test("toStrictEqual outside a Set reads no value of a key the received object lacks", () => {
+    expect({ k: 1 }).not.toStrictEqual(boom());
+  });
+
+  test("toEqual reads an expected getter after an earlier key already differs", () => {
+    expect(() => expect({ a: 1, v: 1 }).not.toEqual(throwing({ a: 2 }, "v"))).toThrow(Boom);
+  });
+
+  test("the last key is compared first under both matchers", () => {
+    expect(() => expect({ a: 1, o: { v: 1 } }).not.toEqual({ a: 2, o: boom() })).toThrow(Boom);
+    expect({ o: { v: 1 }, a: 1 }).not.toEqual({ o: boom(), a: 2 });
+    expect(() => expect({ a: 1, v: 1 }).not.toStrictEqual(throwing({ a: 2 }, "v"))).toThrow(Boom);
+    expect(Object.assign(throwing({}, "v"), { a: 1 })).not.toStrictEqual({ v: 1, a: 2 });
+  });
+
+  test("both matchers read a String object's and a typed array's own entries before comparing one", () => {
+    const middle = (o) => Object.assign(throwing(Object.assign(o, { x: 1 }), "g"), { z: 1 });
+    const other = (o) => Object.assign(o, { x: 2, g: 1, z: 2 });
+    expect(() => expect(middle(new String("a"))).not.toEqual(other(new String("a")))).toThrow(Boom);
+    expect(() => expect(middle(new String("a"))).not.toStrictEqual(other(new String("a")))).toThrow(Boom);
+    expect(() => expect(middle(new Uint8Array([1]))).not.toEqual(other(new Uint8Array([1])))).toThrow(Boom);
+    expect(() => expect(middle(new Uint8Array([1]))).not.toStrictEqual(other(new Uint8Array([1])))).toThrow(Boom);
+  });
+
+  test("a String object's entries are compared from the last one down", () => {
+    const str = (o) => Object.assign(new String("a"), o);
+    expect(() => expect(str({ x: 1, o: { v: 1 } })).not.toEqual(str({ x: 2, o: boom() }))).toThrow(Boom);
+    expect(str({ o: { v: 1 }, x: 1 })).not.toEqual(str({ o: boom(), x: 2 }));
+  });
+
+  test("toStrictEqual reads an error's own values before it counts its keys", () => {
+    expect(() => expect(new Error("a")).not.toStrictEqual(throwing(new Error("a"), "x"))).toThrow(Boom);
+  });
+
+  test("toEqual reads the received values, then the expected ones, then compares each key from the last", () => {
+    const log = [];
+    const logged = (side) => {
+      const o = {};
+      for (const [k, v] of [["a", 1], ["b", 2]])
+        Object.defineProperty(o, k, {
+          get() {
+            log.push(`${side}.${k}`);
+            return v;
+          },
+          enumerable: true,
+        });
+      return o;
+    };
+    expect(logged("r")).toEqual(logged("e"));
+    expect(log).toEqual(["r.a", "r.b", "e.a", "e.b", "e.b", "r.b", "e.b", "e.a", "r.a", "e.a"]);
+  });
+
+  test("toEqual does not match a key holding undefined with a matcher that accepts undefined", () => {
+    expect({ a: undefined }).not.toEqual({ a: undefinedOrOne() });
+    expect({ a: undefined }).not.toEqual({ a: expect.not.stringContaining("x") });
+    expect({ a: undefined }).not.toEqual({ a: expect.toSatisfy((v) => v === undefined) });
+    expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined });
+    expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined, b: 1 });
+  });
+
+  test("toEqual does not match an undefined element or a hole with a matcher that accepts undefined", () => {
+    const holed = [];
+    holed[1] = 1;
+    expect([undefined]).not.toEqual([undefinedOrOne()]);
+    expect(holed).not.toEqual([undefinedOrOne(), 1]);
+    expect([undefinedOrOne()]).not.toEqual([undefined]);
+  });
+
+  test("the rule holds below an object, an array, a Set, a Map and a matcher", () => {
+    expect({ o: { a: undefined } }).not.toEqual({ o: { a: undefinedOrOne() } });
+    expect([{ a: undefined }]).not.toEqual([{ a: undefinedOrOne() }]);
+    expect(new Set([{ a: undefined }])).not.toEqual(new Set([{ a: undefinedOrOne() }]));
+    expect(new Map([[1, { a: undefined }]])).not.toEqual(new Map([[1, { a: undefinedOrOne() }]]));
+    expect({ o: { a: undefined } }).not.toEqual(expect.objectContaining({ o: { a: undefinedOrOne() } }));
+    expect([{ a: undefined }]).not.toEqual(expect.arrayContaining([{ a: undefinedOrOne() }]));
+    expect(new Set([{ a: undefined }])).not.toStrictEqual(new Set([{ a: undefinedOrOne() }]));
+  });
+
+  test("a key holding undefined still matches a missing key, and toStrictEqual asks the matcher", () => {
+    expect({ a: undefined, k: 1 }).toEqual({ k: 1 });
+    expect({}).not.toEqual({ a: undefinedOrOne() });
+    expect({ a: undefined }).toStrictEqual({ a: undefinedOrOne() });
+  });
+
+  test("toStrictEqual compares Set members and Map keys and values without the strict key check", () => {
+    expect(new Set([{ k: undefined }])).toStrictEqual(new Set([{}]));
+    expect(new Map([["a", { k: undefined }]])).toStrictEqual(new Map([["a", {}]]));
+    expect(new Map([[{ k: undefined }, 1]])).toStrictEqual(new Map([[{}, 1]]));
+    expect([new Map([["a", { k: undefined }]])]).toStrictEqual([new Map([["a", {}]])]);
+    expect([{ k: undefined }]).not.toStrictEqual([{}]);
+  });
+
+  test("toStrictEqual keeps its type and sparse-array checks for Set members", () => {
+    class Point {
+      constructor(x) {
+        this.x = x;
+      }
+    }
+    expect(new Set([new Point(1)])).not.toStrictEqual(new Set([{ x: 1 }]));
+    expect(new Set([[, 1]])).not.toStrictEqual(new Set([[undefined, 1]]));
+  });
+
+  test("toMatchObject reads every element of two arrays before it compares them", () => {
+    const at1 = (list) =>
+      Object.defineProperty(list, "1", {
+        get() {
+          throw new Boom("read");
+        },
+      });
+    expect(() => expect({ l: at1([0, 0]) }).not.toMatchObject({ l: [9, 2] })).toThrow(Boom);
+    expect(() => expect({ l: [9, 2] }).not.toMatchObject({ l: at1([0, 0]) })).toThrow(Boom);
+  });
+
+  test("toMatchObject asks a shape's matcher about a key holding undefined, not about an array element", () => {
+    expect({ a: undefined }).toMatchObject({ a: undefinedOrOne() });
+    expect({ l: [undefined] }).not.toMatchObject({ l: [undefinedOrOne()] });
+  });
+
+  test("toMatchObject does not match an undefined element with a matcher where a cycle of the shape closes", () => {
+    const shape = {};
+    shape.self = shape;
+    shape.l = [expect.not.stringContaining("z")];
+    const inner2 = { l: [undefined] };
+    inner2.self = inner2;
+    const inner = { self: inner2, l: ["a"] };
+    expect({ self: inner, l: ["a"] }).not.toMatchObject(shape);
+  });
+});
+
 // vitest's ObjectContaining and ArrayContaining compare through
 // equals(sample, other, customTesters): toStrictEqual's typeEquality,
 // sparseArrayEquality and arrayBufferEquality stay, its strict key check does
