@@ -1,5 +1,7 @@
 unit Goccia.Version;
 
+{ A proof run for the pull-request job plan (#3191). }
+
 {$I Goccia.inc}
 
 interface
@@ -28,4 +30,3 @@ begin
 end;
 
 end.
-{ A proof run for the pull-request job plan (#3191). }
