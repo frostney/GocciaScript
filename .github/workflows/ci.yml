@@ -191,6 +191,9 @@ jobs:
       - name: Check the glibc limit check
         run: python3 .github/scripts/test-check-glibc-floor.py
 
+      - name: Check the Spotlight switch
+        run: python3 .github/scripts/test-disable-spotlight.py
+
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 
@@ -235,6 +238,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -459,6 +468,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -706,6 +721,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download build
         id: download-build
@@ -1590,6 +1611,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
+
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
@@ -1738,6 +1765,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
+      - name: Switch Spotlight indexing off
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8

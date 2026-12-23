@@ -18,6 +18,8 @@ type
     procedure TestAttributeStringAllocatesPerValueNotPerCharacter;
     procedure TestEscapeDecodedSpecialCharactersInEmittedJS;
     procedure TestKeepRawLineSeparatorsInEmittedJS;
+    procedure TestDivisionAfterConstructorTypeArguments;
+    procedure TestExportedCallNamedAs;
   public
     procedure SetupTests; override;
   end;
@@ -70,6 +72,10 @@ begin
     TestEscapeDecodedSpecialCharactersInEmittedJS);
   Test('emitted JS keeps a line or paragraph separator written in JSX',
     TestKeepRawLineSeparatorsInEmittedJS);
+  Test('a / divides after a new expression''s type arguments in TypeScript only',
+    TestDivisionAfterConstructorTypeArguments);
+  Test('an exported call of a function named as keeps its regular expression',
+    TestExportedCallNamedAs);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -170,6 +176,36 @@ begin
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;
   end;
+end;
+
+{ In a TypeScript file `<b>` below is an element, since the `/` before it
+  divides. In a JavaScript file `new ns.Box < a.b > /2, <b>x</` compares with a
+  regular expression, which is copied as it is. }
+procedure TJSXTransformerTests.TestDivisionAfterConstructorTypeArguments;
+const
+  SOURCE = 'const e = [new ns.Box<a.b, C<d>>/2, <b>x</b>];';
+  JS_SOURCE = 'const e = [new ns.Box < a.b > /2, <b>x</g];';
+var
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  TransformResult := TGocciaJSXTransformer.Transform(SOURCE, 'input.tsx');
+  try
+    Expect<string>(TransformResult.Source).ToBe(
+      'const e = [new ns.Box<a.b, C<d>>/2, createElement("b", null, "x")];');
+  finally
+    TransformResult.SourceMap.Free;
+    TransformResult.OriginMap.Free;
+  end;
+  TransformResult := TGocciaJSXTransformer.Transform(JS_SOURCE, 'input.jsx');
+  Expect<string>(TransformResult.Source).ToBe(JS_SOURCE);
+end;
+
+procedure TJSXTransformerTests.TestExportedCallNamedAs;
+const
+  SOURCE = 'export default as(x).y < z > /<b>/.exec(s);';
+begin
+  Expect<string>(TGocciaJSXTransformer.Transform(SOURCE, 'input.jsx').Source)
+    .ToBe(SOURCE);
 end;
 
 begin

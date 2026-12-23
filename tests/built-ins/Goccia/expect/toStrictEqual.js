@@ -283,6 +283,11 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(guarded()).not.toStrictEqual(new String("a"));
   });
 
+  test("matches a String object's own key holding undefined with a matcher that accepts undefined", () => {
+    const str = (v) => Object.assign(new String("a"), { x: v });
+    expect(str(undefined)).toStrictEqual(str(expect.toBeOneOf([undefined, 1])));
+  });
+
   test("compares URLs strictly by href and constructor", () => {
     expect(new URL("https://a.example")).toStrictEqual(new URL("https://a.example"));
     expect(new URL("https://a.example")).not.toStrictEqual(new URL("https://b.example"));

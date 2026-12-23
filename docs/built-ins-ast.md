@@ -36,7 +36,13 @@ const { source, root, comments } = parse(text, { jsx: true, fileName: "App.tsx" 
 ### Language modes
 
 When `compat` is omitted or `undefined`, `parse` accepts the compatibility
-modes in force for the run, as `eval` and the `Function` constructor do.
+modes in force for the run, as `eval` and the `Function` constructor do. Under
+an embedder's unrestricted profile (`Profile.Restricted` False) that is every
+mode except `"annex-b"`, which still follows the host's `AnnexB` switch
+([ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)),
+with the standard's identifiers (ES2026 §12.7); a `compat` list keeps
+GocciaScript's identifiers, which accept any non-ASCII character
+([ADR 0306](adr/0306-unrestricted-profile-reads-an-entry-as-the-whole-language.md)).
 
 When `compat` is passed, it sets the exact compatibility modes for that single
 parse, replacing the host's modes for that call only. A tool running in the

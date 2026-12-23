@@ -1912,7 +1912,15 @@ begin
   Result := True;
 end;
 
-{ hrNow(): a monotonic time in milliseconds (an event's timeStamp) }
+{ performanceNow(): what performance.now() answers (an event's timeStamp, console.time) }
+function Host_PerformanceNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ms: Double;
+begin
+  Result := PerformanceNowMs(Ms);
+  if Result then Res := MkDouble(Ms);
+end;
+
+{ hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
 function Host_HrNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkNumber(GetTickCount64);
@@ -3382,7 +3390,7 @@ begin
   end;
 end;
 
-{ setClock(epochMs, monoMs): the mocked clocks (NaN: the real one) }
+{ setClock(epochMs, monoMs): the mocked clocks (NaN: the engine's own, the host's or else the system's) }
 function Host_SetClock(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var E, M: Double;
 begin
@@ -3402,11 +3410,12 @@ begin
   Result := True;
 end;
 
-{ realNow(): the real epoch time in milliseconds, whatever is mocked }
+{ realNow(): the engine's own epoch time in milliseconds, whatever is mocked }
 function Host_RealNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ms: Double;
 begin
-  Res := MkNumber(GetEpochNanoseconds div 1000000);
-  Result := True;
+  Result := HostEpochMs(Ms);
+  if Result then Res := MkNumber(Ms);
 end;
 
 { asyncGet() and asyncSet(v): the async context (Goccia.Promise) }
@@ -3864,6 +3873,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
+  DefineNative(RootAt(TempTop - 1), 'performanceNow', Host_PerformanceNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);

@@ -1058,15 +1058,45 @@ end;
 { A member expression's own span starts at the '.' or '[' — the parser hangs
   the accessor off the object expression rather than re-spanning the pair — so
   naming `obj.method` back to the author means covering the object's span too,
-  recursively for a chain like `o.a.b`. }
+  recursively for a chain like `o.a.b`, with the parentheses around it: no
+  span includes those. }
 function FullCalleeSpan(const AExpression: TGocciaExpression): TGocciaSourceSpan;
+
+  // A parenthesized optional chain is in a one-element sequence. The chain has
+  // the inner parentheses, and the sequence those around them.
+  function ParenthesizedChain(const ACandidate: TGocciaExpression;
+    out AChain: TGocciaExpression): Boolean;
+  begin
+    Result := (ACandidate is TGocciaSequenceExpression) and
+      (TGocciaSequenceExpression(ACandidate).Expressions.Count = 1);
+    if Result then
+      AChain := TGocciaSequenceExpression(ACandidate).Expressions[0];
+  end;
+
+  function ObjectSpan(const AObject: TGocciaExpression): TGocciaSourceSpan;
+  var
+    Chain: TGocciaExpression;
+  begin
+    if ParenthesizedChain(AObject, Chain) then
+      Result := ObjectSpan(Chain)
+    else
+      Result := FullCalleeSpan(AObject);
+    if AObject.HasParenRange then
+      Result := Result.Cover(Result.InSameSource(AObject.ParenStartOffset,
+        AObject.ParenEndOffset));
+  end;
+
+var
+  Chain: TGocciaExpression;
 begin
+  if ParenthesizedChain(AExpression, Chain) then
+    Exit(FullCalleeSpan(Chain));
   Result := AExpression.Span;
   if AExpression is TGocciaMemberExpression then
-    Result := FullCalleeSpan(
+    Result := ObjectSpan(
       TGocciaMemberExpression(AExpression).ObjectExpr).Cover(Result)
   else if AExpression is TGocciaPrivateMemberExpression then
-    Result := FullCalleeSpan(
+    Result := ObjectSpan(
       TGocciaPrivateMemberExpression(AExpression).ObjectExpr).Cover(Result);
 end;
 

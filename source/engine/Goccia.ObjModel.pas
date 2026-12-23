@@ -901,6 +901,12 @@ begin
     4: Exit(OwnPropertyKeysV(ObjOf(PV)^.Aux1, Res));
     5: Exit(Obj_StringKeys(PV, Res));
     6: Exit(EnumerableOwn(PV, 0, Res));
+    7:
+      begin
+        { whether the proxy's own property Key is enumerable, undefined when it has none }
+        if not GetOwnPropertyV(PV, Key, D, Found) then Exit(False);
+        if Found then Res := MkBool(D.Enumerable) else Res := VUndefined;
+      end;
     3:
       begin
         { CreateListFromArrayLike(trapResultArray, « String, Symbol ») into a fresh array of atoms }

@@ -9011,9 +9011,10 @@ begin
   Result := False;
 end;
 
-{ ---- the closures inlined calls' guards compare with: weak cells outside the heap, never moved or freed (machine
-  code holds their addresses), the thread's own. A collection updates a closure that moved out of the nursery and
-  puts OPT_CELL_DEAD in place of one that died, which no register ever holds (a guard on it always fails) ---- }
+{ ---- the closures inlined calls' guards compare with: weak cells outside the heap, never moved (machine code
+  holds their addresses) and freed with the engine once that code is unmapped (OptReleaseCells). A collection updates
+  a closure that moved out of the nursery and puts OPT_CELL_DEAD in place of one that died, which no register ever
+  holds (a guard on it always fails) ---- }
 
 const
   OPT_CELL_CHUNK = 256;
@@ -9025,9 +9026,18 @@ type
   POptCellChunk = ^TOptCellChunk;
 
 threadvar
-  { thread-owned: the thread's engines reuse its chunks; an engine's cells are the first OptCellCount }
+  { the engine's cells, the first OptCellCount of these chunks (OptReleaseCells frees them) }
   OptCellChunks: array of POptCellChunk;
   OptCellCount: Integer;
+
+{ frees the engine's closure cells, once the machine code that holds their addresses is unmapped }
+procedure OptReleaseCells;
+var I: Integer;
+begin
+  for I := 0 to High(OptCellChunks) do Dispose(OptCellChunks[I]);
+  OptCellChunks := nil;
+  OptCellCount := 0;
+end;
 
 procedure OptCellsHook;
 var C: Integer; P: Pointer; Cell: PValue;

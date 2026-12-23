@@ -39,10 +39,12 @@ type
     procedure TestAwaitUsingSelectsModule;
     function ParseErrorOf(const ASource: string;
       const ASourceType: TGocciaSourceType;
-      const ACompatibility: TGocciaCompatibilityFlags): string;
+      const ACompatibility: TGocciaCompatibilityFlags;
+      const AStandardIdentifiers: Boolean = False): string;
     procedure TestHTMLLikeCommentsDetection;
     procedure TestHTMLLikeCommentModuleFallback;
     procedure TestCompatibilityModeNames;
+    procedure TestStandardIdentifiers;
   public
     procedure SetupTests; override;
   end;
@@ -106,6 +108,8 @@ begin
     TestModuleEarlyErrorNamesTheFirstVarInSourceOrder);
   Test('Compatibility mode names map every compat flag and reject unknown names',
     TestCompatibilityModeNames);
+  Test('Standard identifiers refuse a non-ASCII character that is not ID_Start',
+    TestStandardIdentifiers);
 end;
 
 function TSourcePipelineTests.ParseNanoseconds(const ASource: TStringList;
@@ -286,6 +290,10 @@ begin
   ExpectParsePasses('export {};', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0];', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0]; export {};', stDetect, stModule, [], 1);
+  // await in a class field initializer is a name, which does not select Module
+  ExpectParsePasses('class C { x = await (1); }', stDetect, stScript, [], 1);
+  Expect<string>(ParseErrorOf('class C { x = await (1); } export {};',
+    stDetect, [])).ToBe('Module code must not use await as an identifier');
   // Failure of the Module reading must return the second parse, never a third.
   ExpectParsePasses('const await = {0: 1}; await[0];',
     stDetect, stScript, [], 2);
@@ -391,7 +399,8 @@ end;
 { The parse's SyntaxError message, or '' when ASource parses. }
 function TSourcePipelineTests.ParseErrorOf(const ASource: string;
   const ASourceType: TGocciaSourceType;
-  const ACompatibility: TGocciaCompatibilityFlags): string;
+  const ACompatibility: TGocciaCompatibilityFlags;
+  const AStandardIdentifiers: Boolean): string;
 var
   Lines: TStringList;
   Options: TGocciaSourcePipelineOptions;
@@ -403,6 +412,7 @@ begin
     Options := TGocciaSourcePipeline.DefaultOptions;
     Options.SourceType := ASourceType;
     Options.Compatibility := ACompatibility;
+    Options.StandardIdentifiers := AStandardIdentifiers;
     try
       TGocciaSourcePipeline.Parse(Lines, '<test>', Options).Free;
     except
@@ -412,6 +422,23 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+{ ES2026 12.7: under StandardIdentifiers a non-ASCII character in an
+  identifier is ID_Start or ID_Continue; by default GocciaScript reads any
+  non-ASCII character there, emoji included. }
+procedure TSourcePipelineTests.TestStandardIdentifiers;
+const
+  // U+1F600, which is not ID_Start, in UTF-8
+  EMOJI_IDENTIFIER = 'const ' + #$F0#$9F#$98#$80 + ' = 1;';
+  // U+00E9, which is ID_Start, in UTF-8
+  LETTER_IDENTIFIER = 'const ' + #$C3#$A9 + ' = 1;';
+begin
+  Expect<string>(ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], False)).ToBe('');
+  Expect<Boolean>(Pos('Unexpected character',
+    ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], True)) > 0).ToBe(True);
+  Expect<string>(ParseErrorOf(LETTER_IDENTIFIER, stScript, [], True))
+    .ToBe('');
 end;
 
 { A detected entry is lexed with HTML-like comments under compat-annex-b, and

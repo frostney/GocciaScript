@@ -60,8 +60,9 @@ skipped when python3 or binutils is missing. It also fails on a call whose targe
 assembler output (`-Aas`, the AFL fuzz build) writes a call of a procedural threadvar as a direct call of the variable
 (`call U_$...` for `call *%fs:...@tpoff`), which jumps into the thread's data, and ld refuses it from another unit as
 a TLS mismatch. The engine calls each of its hook threadvars through a local copy (`CallLazyCompileHook` and the
-others), which FPC calls through a register; a new hook called directly fails the AFL build's check. The full build
-(`./build.pas` without targets) includes `goccia` and every application, each built the same way.
+others), which FPC calls through a register. A new hook called directly fails the check in every native Linux x86-64
+build, though only the AFL build miscompiles it. The full build (`./build.pas` without targets) includes `goccia` and
+every application, each built the same way.
 
 The engine builds for every target GocciaScript ships: Linux and macOS on x86-64 and aarch64, Windows on x86-64 and
 i386. Only Linux x86-64 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`): it emits code for the System V calling convention
@@ -210,6 +211,9 @@ keeps its setting for the lazy compiles, which run under a default profile. The 
 turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
+An embedder's unrestricted profile reads HTML-like comments only under `AnnexB` too, on every entry path
+([Embedding](../embedding.md#preprocessors-and-compatibility), [ADR 0306](../adr/0306-unrestricted-profile-reads-an-entry-as-the-whole-language.md));
+`scripts/engine/unrestricted-profile-test.pas` checks each switch's form on those paths under both profiles.
 
 ### Script entries with imports
 
@@ -623,7 +627,8 @@ with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 thr
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
 compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the `run262.py` gate test, the
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
-macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
+macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner;
+on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's

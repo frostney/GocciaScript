@@ -56,6 +56,10 @@ type
     { Opt-in record of where erased type syntax was, which `goccia:ast`
       reports in its expression view. Off by default. }
     RecordTypeRanges: Boolean;
+    { ES2026 12.7 identifiers: a non-ASCII character in an identifier must be
+      ID_Start or ID_Continue (TGocciaLexer.StandardIdentifiers). Off by
+      default: GocciaScript accepts any non-ASCII character there. }
+    StandardIdentifiers: Boolean;
   end;
 
   { One token of TGocciaSourcePipelineResult.Tokens. Offsets index the text
@@ -648,6 +652,7 @@ begin
   Result.CollectComments := False;
   Result.CollectTokens := False;
   Result.RecordTypeRanges := False;
+  Result.StandardIdentifiers := False;
 end;
 
 class function TGocciaSourcePipeline.CurrentOptionsOrDefault: TGocciaSourcePipelineOptions;
@@ -741,6 +746,7 @@ begin
         TGocciaSourceCoordinates.Create(SourceText, @CheckCompileLimitsNow));
       Lexer.MeasureScanTime := True;
       Lexer.CollectComments := AOptions.CollectComments;
+      Lexer.StandardIdentifiers := AOptions.StandardIdentifiers;
       // ES2026 B.1.1: Script code only, and only under compat-annex-b. A
       // detected entry is read as a Script until its goal is known.
       Lexer.HTMLComments := (cfAnnexB in AOptions.Compatibility) and

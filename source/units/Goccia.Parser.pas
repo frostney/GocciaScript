@@ -570,7 +570,7 @@ type
     function ScriptRefusesTopLevelAwait: Boolean;
     procedure CheckAwaitStatement(const AConstruct: string);
     procedure RefuseAwaitUsingInSyncFunction;
-    procedure RaiseAwaitInClassStaticBlock(const ALine, AColumn: Integer);
+    procedure RefuseAwaitInClassStaticBlock;
     procedure RaiseScriptTopLevelAwait(const AConstruct: string;
       const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
@@ -873,6 +873,9 @@ type
       const AEndsAtRejection: Boolean = False;
       const ALastIndex: Integer = -1;
       const ATargetStarts: THashMap<Integer, Boolean> = nil);
+    function SkipToGenericArrowParameters(
+      out AGenericParametersEnd: Integer): Boolean;
+    function IsGenericArrowFunctionAfterAwait: Boolean;
     function TryParseGenericArrowFunction(
       out AExpression: TGocciaExpression;
       const AAsyncToken: TGocciaToken = nil): Boolean;
@@ -888,6 +891,8 @@ type
     function TrySkipTemplateLiteral(const AStopAtSlash: Boolean): Boolean;
     function SkipTemplateLiteralType(const ANesting: Integer;
       const ATypeArgumentList: Boolean = False): Boolean;
+    function CanFollowConstructorTypeArguments(const AGreater,
+      AFollower: TGocciaToken): Boolean;
     function TryReadTypeArgumentList(const AConstructor: Boolean;
       const ACallOnly: Boolean = False): Boolean;
     procedure SkipUnsupportedFunctionSignature;
@@ -1549,7 +1554,7 @@ end;
 // The level's height only grows until LeaveNesting computes it, so checking
 // it here rejects the same trees, before anything walks the chain: the
 // parser itself recurses down a chain that is used as a template tag
-// (ExpressionIsOptionalChainTag), so that check must never see a chain taller
+// (ExpressionIsOptionalChain), so that check must never see a chain taller
 // than the limit.
 //
 // A chain costs the parser no stack, but the passes after it recurse once
@@ -2026,18 +2031,23 @@ end;
 function TGocciaParser.ParseClassStaticBlockBody: TGocciaBlockStatement;
 var
   SavedStaticBlockFunctionDepth: Integer;
+  SavedPlainArrowParamFunctionDepth: Integer;
   SavedInClassFieldInitializer: Boolean;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
   OuterDirectEvalUsage := EnterDirectEvalScope;
   SavedStaticBlockFunctionDepth := FStaticBlockFunctionDepth;
   SavedInClassFieldInitializer := FInClassFieldInitializer;
+  SavedPlainArrowParamFunctionDepth := FPlainArrowParamFunctionDepth;
   FStaticBlockFunctionDepth := FFunctionDepth;
+  // the block's code is not the parameters of an arrow around the class
+  FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
   try
     Result := BlockStatement(True);
   finally
     FStaticBlockFunctionDepth := SavedStaticBlockFunctionDepth;
+    FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
     FInClassFieldInitializer := SavedInClassFieldInitializer;
     LeaveDirectEvalScope(OuterDirectEvalUsage);
   end;
@@ -2468,10 +2478,10 @@ begin
   // counting it here is what reports that rather than a missing operand.
   // `let` is the asymmetric one: Primary refuses it as a name outright in
   // strict code, so it counts as a start only where Primary takes it.
-  // The one start left out is `<`, a generic arrow function's type parameters
-  // (#3176): after `await` it is also the relational operator where `await` is
-  // an identifier, so counting it would make `await < x` ambiguous for
-  // Script-versus-Module detection.
+  // `<` starts one only as a generic arrow function's type parameters, which
+  // UnarySlow then refuses as it refuses every arrow without parentheses.
+  if NextType = gttLess then
+    Exit(IsGenericArrowFunctionAfterAwait);
   Result := IsIdentifierBindingToken(NextType) or (NextType in [
     gttNumber, gttBigInt, gttString, gttTemplate,
     gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
@@ -2480,6 +2490,32 @@ begin
     gttIncrement, gttDecrement, gttTypeof, gttVoid, gttBitwiseNot,
     gttDelete, gttHash, gttAt
   ]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
+end;
+
+// With `await` at FCurrent and '<' after it: whether a generic arrow function
+// follows. The answer is no where `await` can be a name: in a Script, where
+// `await < 3` is a comparison, and while the goal is still being detected,
+// about which the '<' says nothing.
+function TGocciaParser.IsGenericArrowFunctionAfterAwait: Boolean;
+var
+  SavedCurrent, GenericParametersEnd: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  if (FInAsyncFunction = 0) and not FModuleSource and
+     not FModuleSyntaxDetected and
+     (FStaticBlockFunctionDepth <> FFunctionDepth) then
+    Exit(False);
+  SavedCurrent := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  FCurrent := SavedCurrent + 1;
+  try
+    Result := SkipToGenericArrowParameters(GenericParametersEnd);
+  finally
+    RewindTo(SavedCurrent);
+    if Assigned(FLexer) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
 end;
 
 // A token taken other than through Advance counts as Advance's do: a list of
@@ -3378,14 +3414,21 @@ end;
 // ES2026 §15.8 AwaitExpression: `await` is the operator where the grammar's
 // [Await] parameter is set: in an async function (§15.8), in a class static
 // block (§15.7 ClassStaticBlockStatementList) and at the top level of a
-// Module (§16.2). While the source type is still being detected, the top
-// level counts as a Module's until the file is retried as a Script.
+// Module (§16.2). FStaticBlockFunctionDepth covers the parameters of a plain
+// arrow directly in the block too (§15.3 ArrowParameters[?Yield, ?Await]).
+// While the source type is still being detected, the top level counts as a
+// Module's until the file is retried as a Script. The grammar passes [Await]
+// on to a class field's Initializer as well, but this parser reads await as a
+// name in every one (ParseClassFieldInitializer), as V8 does for an instance
+// field; JavaScriptCore refuses it inside a static block. An async function in
+// the initializer has its await again, which FInAsyncFunction counts.
 function TGocciaParser.IsAwaitOperatorContext: Boolean;
 begin
   Result := (FInAsyncFunction > 0) or
-    (FStaticBlockFunctionDepth = FFunctionDepth) or
-    ((FFunctionDepth = 0) and (FModuleSource or
-     (FDetectModuleGoal and not FScriptAwaitFallback)));
+    (not FInClassFieldInitializer and
+     ((FStaticBlockFunctionDepth = FFunctionDepth) or
+      ((FFunctionDepth = 0) and (FModuleSource or
+       (FDetectModuleGoal and not FScriptAwaitFallback)))));
 end;
 
 function TGocciaParser.IsAwaitUsingDeclarationStart: Boolean;
@@ -4172,11 +4215,11 @@ end;
 procedure TGocciaParser.RejectAssignmentOnlyOperand(
   const AOperand: TGocciaExpression);
 begin
-  // ES2026 §13.5 - §13.13: the operands of the unary and binary operators
-  // are UnaryExpression and narrower productions; ArrowFunction and
-  // AsyncArrowFunction are AssignmentExpressions only. So is YieldExpression,
-  // which never reaches this check: the unary parser rejects `yield` where an
-  // operand starts.
+  // ES2026 §13.5 - §13.13 and §15.8: the operands of the unary and binary
+  // operators and of `await` are UnaryExpression and narrower productions;
+  // ArrowFunction and AsyncArrowFunction are AssignmentExpressions only. So is
+  // YieldExpression, which never reaches this check: the unary parser rejects
+  // `yield` where an operand starts.
   // (exact class: it has no subclasses, and a class walk per operand shows in parse time)
   if Assigned(AOperand) and not AOperand.Parenthesized and
      (AOperand.ClassType = TGocciaArrowFunctionExpression) then
@@ -4249,6 +4292,7 @@ begin
   // Detection tries the Module reading first; an explicit Script does not.
   if FDetectModuleGoal and not FScriptAwaitFallback and
      (FFunctionDepth = 0) and (FStaticBlockFunctionDepth < 0) and
+     not FInClassFieldInitializer and
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
   begin
     try
@@ -4279,13 +4323,11 @@ begin
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      IsAwaitOperandStart then
   begin
+    RefuseAwaitInClassStaticBlock;
     if FFunctionDepth = 0 then
     begin
       FHasTopLevelAwait := True;
-      // detection does not count an await in a class static block, an early
-      // error (ES2026 §15.7.1), as module syntax
-      if FStaticBlockFunctionDepth < 0 then
-        FTopLevelAwaitExpression := True;
+      FTopLevelAwaitExpression := True;
     end;
     Operator := Advance; // consume 'await'
     if Check(gttHash) then
@@ -4300,6 +4342,7 @@ begin
     end
     else
       Right := NestedUnary;
+    RejectAssignmentOnlyOperand(Right);
     Result := TGocciaAwaitExpression.Create(Right, Operator.Span);
     Exit;
   end;
@@ -4364,9 +4407,7 @@ begin
   end;
 end;
 
-function ExpressionContainsOptionalChain(
-  const AExpr: TGocciaExpression): Boolean; forward;
-function ExpressionIsOptionalChainTag(
+function ExpressionIsOptionalChain(
   const AExpr: TGocciaExpression): Boolean; forward;
 
 { A dotted member is located at its property name, where V8 reports a failed
@@ -4464,15 +4505,6 @@ begin
             False, SourceSpanFromToken(Token), IsOptionalChain);
         end;
       end;
-    gttHash:
-      begin
-        Token := Consume(gttIdentifier, 'Expected private field name after "#"',
-          SSuggestPrivateFieldMustFollow);
-        PropertyName := Token.Lexeme;
-        RecordPrivateNameReference(PropertyName, Token.StartLine, Token.Column);
-        Result := TGocciaPrivateMemberExpression.Create(AReceiver, PropertyName,
-          SourceSpanFromToken(SegmentToken));
-      end;
     gttLeftBracket:
       begin
         Argument := ExpressionAllowIn;
@@ -4521,7 +4553,7 @@ begin
      (Previous.TokenType = gttRightBrace) then
     Exit;
   case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
-    gttLeftParen, gttDot, gttOptionalChaining, gttHash, gttLeftBracket,
+    gttLeftParen, gttDot, gttOptionalChaining, gttLeftBracket,
     gttNot, gttIncrement, gttDecrement, gttTemplate, gttTemplateHead, gttLess:
       Result := CallTail(Result);
   end;
@@ -4585,8 +4617,12 @@ begin
           end;
           CountChainLink;
         end;
-      gttDot, gttOptionalChaining, gttHash, gttLeftBracket:
+      gttDot, gttOptionalChaining, gttLeftBracket:
         begin
+          // A private name is a member only after one of the first two (ES2026
+          // §13.3): a `#` right after an operand is no part of its chain, so
+          // under ASI the private member on the line after a field's
+          // initializer starts a member of the class.
           // A link counts once its operands are parsed: an argument or a
           // computed key is a sibling of the callee, not nested in its chain.
           Result := ParseMemberAccessSegment(Result, True);
@@ -4654,7 +4690,7 @@ begin
       gttTemplate, gttTemplateHead:
         begin
           // ES2026 §13.3.11 Tagged Templates: tag`...`
-          if ExpressionIsOptionalChainTag(Result) then
+          if ExpressionIsOptionalChain(Result) then
             raise TGocciaSyntaxError.Create(
               'Optional chains cannot be used as unparenthesized template tags',
               Peek.StartLine, Peek.Column, FFileName, FSourceLines);
@@ -4947,53 +4983,7 @@ begin
     SourceSpanFromToken(AToken));
 end;
 
-function ExpressionContainsOptionalChain(const AExpr: TGocciaExpression): Boolean;
-var
-  CallExpr: TGocciaCallExpression;
-  MemberExpr: TGocciaMemberExpression;
-  PrivateExpr: TGocciaPrivateMemberExpression;
-  I: Integer;
-begin
-  if not Assigned(AExpr) then
-    Exit(False);
-
-  if AExpr is TGocciaMemberExpression then
-  begin
-    MemberExpr := TGocciaMemberExpression(AExpr);
-    if MemberExpr.Optional or
-       ExpressionContainsOptionalChain(MemberExpr.ObjectExpr) or
-       (MemberExpr.Computed and
-        ExpressionContainsOptionalChain(MemberExpr.PropertyExpression)) then
-      Exit(True);
-  end
-  else if AExpr is TGocciaPrivateMemberExpression then
-  begin
-    PrivateExpr := TGocciaPrivateMemberExpression(AExpr);
-    if PrivateExpr.Optional or
-       ExpressionContainsOptionalChain(PrivateExpr.ObjectExpr) then
-      Exit(True);
-  end
-  else if AExpr is TGocciaCallExpression then
-  begin
-    CallExpr := TGocciaCallExpression(AExpr);
-    if CallExpr.Optional or ExpressionContainsOptionalChain(CallExpr.Callee) then
-      Exit(True);
-    for I := 0 to CallExpr.Arguments.Count - 1 do
-      if ExpressionContainsOptionalChain(CallExpr.Arguments[I]) then
-        Exit(True);
-  end
-  else if AExpr is TGocciaSequenceExpression then
-  begin
-    for I := 0 to TGocciaSequenceExpression(AExpr).Expressions.Count - 1 do
-      if ExpressionContainsOptionalChain(
-        TGocciaSequenceExpression(AExpr).Expressions[I]) then
-        Exit(True);
-  end;
-
-  Result := False;
-end;
-
-function ExpressionIsOptionalChainTag(
+function ExpressionIsOptionalChain(
   const AExpr: TGocciaExpression): Boolean;
 var
   CallExpr: TGocciaCallExpression;
@@ -5007,21 +4997,21 @@ begin
   begin
     MemberExpr := TGocciaMemberExpression(AExpr);
     Exit(MemberExpr.Optional or
-      ExpressionIsOptionalChainTag(MemberExpr.ObjectExpr));
+      ExpressionIsOptionalChain(MemberExpr.ObjectExpr));
   end;
 
   if AExpr is TGocciaPrivateMemberExpression then
   begin
     PrivateExpr := TGocciaPrivateMemberExpression(AExpr);
     Exit(PrivateExpr.Optional or
-      ExpressionIsOptionalChainTag(PrivateExpr.ObjectExpr));
+      ExpressionIsOptionalChain(PrivateExpr.ObjectExpr));
   end;
 
   if AExpr is TGocciaCallExpression then
   begin
     CallExpr := TGocciaCallExpression(AExpr);
     Exit(CallExpr.Optional or
-      ExpressionIsOptionalChainTag(CallExpr.Callee));
+      ExpressionIsOptionalChain(CallExpr.Callee));
   end;
 
   Result := False;
@@ -5270,9 +5260,8 @@ begin
         // regular expression literal. Such a literal stays on one line
         // (§12.9.5), so it swallows the text up to the next '/' on that line
         // and reports its error there rather than at the division.
-        // The type-argument probe keeps its own goals, and a '/' right after
-        // its '>' is still mis-scanned (`new Box<number>/2` in TypeScript,
-        // #3179).
+        // The type-argument probe takes that goal for the token after its '>'
+        // too, and in TypeScript a '/' there divides as well.
         while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
               [gttDot, gttLeftBracket] do
         begin
@@ -5516,7 +5505,10 @@ begin
             SSuggestCloseParenExpression);
           Expr.MarkParenthesized(Token.Span.StartOffset,
             Previous.Span.EndOffset);
-          if ExpressionContainsOptionalChain(Expr) then
+          // The one-element sequence marks where a parenthesized chain ends;
+          // the compiler and goccia:ast look through it (ChainInParentheses,
+          // Goccia.AST.Report).
+          if ExpressionIsOptionalChain(Expr) then
             Result := WrapOptionalChainParentheses(Expr)
           else
             Result := Expr;
@@ -5628,18 +5620,55 @@ end;
 
 // `<T,>(v: T): T => v` and friends. The type parameter list is collected
 // speculatively: it must be followed by '(' opening a real arrow parameter
-// list, otherwise the parser cursor and lexer are rewound so the caller can
-// report its own error. With AAsyncToken, the `async` already consumed before
-// the '<', the arrow is async and its text starts at that token.
+// list. True leaves the cursor past that '(', as ArrowFunction expects it;
+// otherwise the parser cursor and lexer are rewound to the '<'.
+function TGocciaParser.SkipToGenericArrowParameters(
+  out AGenericParametersEnd: Integer): Boolean;
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  Result := False;
+  SavedCurrent := FCurrent;
+  AGenericParametersEnd := SavedCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    try
+      if CollectGenericParameters(False) = '' then
+        Exit;
+      AGenericParametersEnd := FCurrent;
+      if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+        Exit;
+      Advance; // consume '(' so IsArrowFunction probes from the parameter list
+      Result := IsArrowFunction;
+    except
+      // A lexer error inside the probe only means "not a generic arrow"; the
+      // rewound source is re-parsed and reports the genuine error.
+      on E: TGocciaLexerError do
+        Result := False;
+    end;
+  finally
+    if not Result then
+    begin
+      RewindTo(SavedCurrent);
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
+    end;
+  end;
+end;
+
+// Parses the generic arrow function at '<', or returns False with nothing
+// read so the caller can report its own error. With AAsyncToken, the `async`
+// already consumed before the '<', the arrow is async and its text starts at
+// that token.
 function TGocciaParser.TryParseGenericArrowFunction(
   out AExpression: TGocciaExpression;
   const AAsyncToken: TGocciaToken): Boolean;
 var
   GenericParametersEnd: Integer;
   SavedCurrent: Integer;
-  SavedLexer: TGocciaLexerCheckpoint;
   Line, Column: Integer;
-  IsGenericArrow: Boolean;
 begin
   Result := False;
   AExpression := nil;
@@ -5647,36 +5676,7 @@ begin
   Line := Peek.StartLine;
   Column := Peek.Column;
   SavedCurrent := FCurrent;
-  if Assigned(FLexer) then
-    SavedLexer := FLexer.CreateCheckpoint;
-  IsGenericArrow := False;
-
-  GenericParametersEnd := SavedCurrent;
-  try
-    try
-      if CollectGenericParameters(False) = '' then
-        Exit;
-      GenericParametersEnd := FCurrent;
-      if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
-        Exit;
-      Advance; // consume '(' so IsArrowFunction probes from the parameter list
-      IsGenericArrow := IsArrowFunction;
-    except
-      // A lexer error inside the probe only means "not a generic arrow"; the
-      // rewound source is re-parsed and reports the genuine error.
-      on E: TGocciaLexerError do
-        IsGenericArrow := False;
-    end;
-  finally
-    if not IsGenericArrow then
-    begin
-      RewindTo(SavedCurrent);
-      if Assigned(FLexer) then
-        FLexer.RestoreCheckpoint(SavedLexer);
-    end;
-  end;
-
-  if not IsGenericArrow then
+  if not SkipToGenericArrowParameters(GenericParametersEnd) then
     Exit;
 
   { Committed: this really is a generic arrow, so the type parameter list is
@@ -7489,6 +7489,7 @@ var
   SavedDirectLabelStart: Integer;
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   SavedPlainArrowParamFunctionDepth: Integer;
+  SavedStaticBlockFunctionDepth: Integer;
   ParametersParsedInAwaitContext: Boolean;
   ParametersParsedInYieldContext: Boolean;
   OuterDirectEvalUsage, ArrowDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -7508,19 +7509,27 @@ begin
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInGeneratorFunction := FInGeneratorFunction;
   SavedPlainArrowParamFunctionDepth := FPlainArrowParamFunctionDepth;
+  SavedStaticBlockFunctionDepth := FStaticBlockFunctionDepth;
   Inc(FFunctionDepth);
   if Assigned(FCompileProfile) then
     BeginProfiledFunction(Line, Column);
   if AIsAsync then
     FInAsyncFunction := 1
   else
+  begin
     FPlainArrowParamFunctionDepth := FFunctionDepth;
+    // ES2026 §15.3 ArrowParameters[?Yield, ?Await]: directly in a class
+    // static block, the parameters are the block's code too
+    if FStaticBlockFunctionDepth = FFunctionDepth - 1 then
+      FStaticBlockFunctionDepth := FFunctionDepth;
+  end;
   OuterDirectEvalUsage := EnterDirectEvalScope;
   try
     Parameters := ParseParameterList;
     Consume(gttRightParen, 'Expected ")" after parameters',
       SSuggestCloseParenParameterList);
     FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
+    FStaticBlockFunctionDepth := SavedStaticBlockFunctionDepth;
     ParametersParsedInAwaitContext := FInAsyncFunction > 0;
     ParametersParsedInYieldContext := FInGeneratorFunction > 0;
     ValidateParameterEarlyErrors(Parameters, Line, Column, True,
@@ -7563,6 +7572,7 @@ begin
   finally
     ArrowDirectEvalUsage := LeaveDirectEvalScope(OuterDirectEvalUsage);
     FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
+    FStaticBlockFunctionDepth := SavedStaticBlockFunctionDepth;
     FInGeneratorFunction := SavedInGeneratorFunction;
     FInAsyncFunction := SavedInAsyncFunction;
     Dec(FFunctionDepth);
@@ -12053,10 +12063,10 @@ var
     // ES2026 §13.1.1 Module IdentifierReference).
     if AToken.Lexeme = KEYWORD_AWAIT then
     begin
-      if ((FInAsyncFunction > 0) and
-          (FPlainArrowParamFunctionDepth <> FFunctionDepth)) or
-         ((not FInClassFieldInitializer) and
-          (FStaticBlockFunctionDepth = FFunctionDepth)) then
+      if (FPlainArrowParamFunctionDepth <> FFunctionDepth) and
+         ((FInAsyncFunction > 0) or
+          ((not FInClassFieldInitializer) and
+           (FStaticBlockFunctionDepth = FFunctionDepth))) then
         RaiseReservedWordError(AToken, 'Unexpected reserved word ''', '''')
       else if (not FInClassFieldInitializer) and (FFunctionDepth = 0) then
         ValidateAwaitIdentifier(AToken);
@@ -12436,7 +12446,12 @@ begin
       IsComputed := False;
       ComputedKeyExpression := nil;
 
-      if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
+      // ES2026 §12.7: the `#` and its name are one token, so the name is the
+      // member's, `get` and `set` included.
+      if IsPrivate then
+        MemberName := Consume(gttIdentifier, 'Expected property name after "#"',
+          SSuggestPrivateFieldMustFollow).Lexeme
+      else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
         CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -12507,11 +12522,6 @@ begin
       end
       else if Check(gttLeftBracket) then
       begin
-        if IsPrivate then
-          raise TGocciaSyntaxError.Create(
-            'Computed private fields are not allowed',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
-            SSuggestPrivateFieldMustFollow);
         Advance;
         ComputedKeyExpression := AssignmentAllowIn;
         Consume(gttRightBracket, 'Expected "]" after computed property name',
@@ -12966,7 +12976,7 @@ end;
   LexicalDeclaration only with [+Await] (ES2027 §14.3.1); a ScriptBody is
   [~Await]. Outside functions in explicit Script code, a top-level block's
   included, all three are SyntaxErrors; directly in a class static block
-  RaiseAwaitInClassStaticBlock refuses them first. Detection settles them
+  RefuseAwaitInClassStaticBlock refuses them first. Detection settles them
   itself (SettleDetectedModuleGoal). }
 function TGocciaParser.ScriptRefusesTopLevelAwait: Boolean;
 begin
@@ -12984,8 +12994,7 @@ end;
   disposal when the body completes, so the module evaluates asynchronously. }
 procedure TGocciaParser.CheckAwaitStatement(const AConstruct: string);
 begin
-  if FStaticBlockFunctionDepth = FFunctionDepth then
-    RaiseAwaitInClassStaticBlock(Peek.StartLine, Peek.Column);
+  RefuseAwaitInClassStaticBlock;
   if ScriptRefusesTopLevelAwait then
     RaiseScriptTopLevelAwait(AConstruct, Peek.StartLine, Peek.Column);
   // the static block check above leaves only depth 0 outside static blocks
@@ -13008,14 +13017,14 @@ begin
 end;
 
 { ES2026 §15.7.1: it is a SyntaxError if a ClassStaticBlockStatementList
-  Contains await, a for await or for (await using … of …) head and an
-  await using declaration included; the compiler refuses an await expression
-  there with the same message }
-procedure TGocciaParser.RaiseAwaitInClassStaticBlock(const ALine,
-  AColumn: Integer);
+  Contains await. Called at the `await` of an await expression, a for await or
+  for (await using … of …) head or an await using declaration }
+procedure TGocciaParser.RefuseAwaitInClassStaticBlock;
 begin
-  raise TGocciaSyntaxError.Create('await is not allowed in a class static block',
-    ALine, AColumn, FFileName, FSourceLines);
+  if FStaticBlockFunctionDepth = FFunctionDepth then
+    raise TGocciaSyntaxError.Create(
+      'await is not allowed in a class static block',
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 end;
 
 procedure TGocciaParser.RaiseScriptTopLevelAwait(const AConstruct: string;
@@ -13652,15 +13661,6 @@ begin
   else
     Result := False;
   end;
-end;
-
-// The predefined types spelled as names, which take no type arguments.
-function IsPrimitiveTypeName(const AName: string): Boolean;
-begin
-  Result := (AName = 'any') or (AName = 'unknown') or (AName = 'never') or
-    (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
-    (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
-    (AName = 'undefined') or (AName = 'intrinsic');
 end;
 
 // Whether a preceding token in a type can take a '<...>' type argument list
@@ -16722,6 +16722,11 @@ begin
        not IsInfixOperandKeyword(Token) and not StartsNextMember then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
+    // A private name can end a type query, `typeof this.#a`, but only after
+    // the dot: `this as C #a` reads no member.
+    if (Token.TokenType = gttHash) and PreviousEndsType then
+      RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+
     // A template literal is a literal too, and erasing one erases the code
     // in its substitutions: `let a: Foo` and then a template with `${x++}`.
     if (Token.TokenType in [gttTemplate, gttTemplateHead]) and
@@ -18316,11 +18321,54 @@ begin
   Result := True;
 end;
 
+// Whether AFollower, the token after AGreater, lets the list that AGreater
+// closes be a constructor's type arguments. A JavaScript file takes only what
+// ends a `new` expression or opens its arguments, since `new a < b > /c/d`
+// compares there.
+//
+// TypeScript source takes what TypeScript's own parser does
+// (parser.ts, canFollowTypeArgumentsInExpression): any token after a line
+// break, a binary operator, and a token that cannot start an expression, but
+// never '<', '+', '-' or a token that starts with '>'. Of the binary operators
+// only '/' starts an expression too. TypeScript also closes the list before
+// '.' and '?.', where it then reports the member access, before '[' on the next
+// line, and before a template, a typed tag; this parser reads none of those.
+//
+// STARTS_EXPRESSION is TypeScript's isStartOfExpression without the tokens the
+// other two sets hold. IsAwaitOperandStart lists what starts an operand too; it
+// takes `as`, an operator here, and not '/=', which TypeScript counts as the
+// start of a regular expression.
+function TGocciaParser.CanFollowConstructorTypeArguments(const AGreater,
+  AFollower: TGocciaToken): Boolean;
+const
+  ENDS_OR_OPENS_ARGUMENTS: TGocciaTokenTypeSet = [gttLeftParen, gttSemicolon,
+    gttComma, gttRightParen, gttRightBracket, gttRightBrace, gttEOF];
+  NEVER_FOLLOWS: TGocciaTokenTypeSet = [gttLess, gttPlus, gttMinus,
+    gttGreater, gttGreaterEqual, gttRightShift, gttRightShiftAssign,
+    gttUnsignedRightShift, gttUnsignedRightShiftAssign, gttDot,
+    gttOptionalChaining, gttLeftBracket, gttTemplate, gttTemplateHead];
+  STARTS_EXPRESSION: TGocciaTokenTypeSet = [gttNumber, gttBigInt, gttString,
+    gttRegex, gttTrue, gttFalse, gttNull, gttIdentifier, gttLet, gttStatic,
+    gttFrom, gttClass, gttNew, gttThis, gttSuper, gttImport, gttFunction,
+    gttTypeof, gttVoid, gttDelete, gttNot, gttBitwiseNot, gttIncrement,
+    gttDecrement, gttSlashAssign, gttLeftBrace, gttHash, gttAt];
+begin
+  if AFollower.TokenType in ENDS_OR_OPENS_ARGUMENTS then
+    Exit(True);
+  if not FAllowsTypeScriptOnlySyntax or
+     (AFollower.TokenType in NEVER_FOLLOWS) then
+    Exit(False);
+  Result := not (AFollower.TokenType in STARTS_EXPRESSION) or
+    HasLineTerminatorBetween(AGreater, AFollower) or
+    ((AFollower.TokenType = gttIdentifier) and
+     (AFollower.Lexeme = KEYWORD_SATISFIES));
+end;
+
 // A TypeScript call or constructor probe's first try: the list read as type
 // syntax whole (SkipTemplateLiteralType), followed by a token that may
 // follow type arguments: a call's '(' or template, or what may follow a
-// constructor's type arguments with AConstructor (as in
-// TryCollectNewExpressionTypeArguments). On
+// constructor's type arguments with AConstructor
+// (CanFollowConstructorTypeArguments). On
 // failure the cursor and lexer are back at the '<', and the probe goes on
 // with its usual scan, which then gives up at any template literal: the
 // list had one and is not type syntax, so it is an expression. This reader
@@ -18328,26 +18376,26 @@ end;
 // reads as it did before.
 function TGocciaParser.TryReadTypeArgumentList(const AConstructor: Boolean;
   const ACallOnly: Boolean): Boolean;
-const
-  CONSTRUCTOR_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen, gttSemicolon,
-    gttComma, gttRightParen, gttRightBracket, gttRightBrace, gttEOF];
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
-  Followers: TGocciaTokenTypeSet;
+  Follower: TGocciaToken;
 begin
-  if AConstructor then
-    Followers := CONSTRUCTOR_FOLLOWERS
-  else if ACallOnly then
-    Followers := [gttLeftParen]
-  else
-    Followers := CALL_TYPE_ARGUMENT_FOLLOWERS;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
-    Result := SkipTemplateLiteralType(0, True) and
-      (PeekWithLexicalGoal(glgInputElementDiv).TokenType in Followers);
+    Result := SkipTemplateLiteralType(0, True);
+    if Result then
+    begin
+      Follower := PeekWithLexicalGoal(glgInputElementDiv);
+      if AConstructor then
+        Result := CanFollowConstructorTypeArguments(Previous, Follower)
+      else if ACallOnly then
+        Result := Follower.TokenType = gttLeftParen
+      else
+        Result := Follower.TokenType in CALL_TYPE_ARGUMENT_FOLLOWERS;
+    end;
   except
     on E: TGocciaLexerError do
       Result := False;
@@ -18372,6 +18420,8 @@ end;
     `typeof o.in`. A constructor's list may hold a negative number there,
     `new Box<-1>()`, which no other reader accepts in a JavaScript file: a
     '-' where a type may start, so `new Foo < out - 1 > (c)` subtracts;
+  - a '/', '/=' or regular expression at any depth, as in
+    `new Foo < (new Box<number> / 2) > (c)`;
   - a call or a tagged template: an operand followed by '(' or a template,
     bar a method signature inside an object type's braces;
   - a '?' at the top level with no `extends` before it. A conditional type
@@ -18389,9 +18439,9 @@ end;
   AElementTypeArguments: a JSX element's type arguments, which the transformer
   has matched already, so none of this applies to them
   (TryCollectCallExpressionTypeArguments). AEndsAtRejection: the scan stopped
-  at a call, a tagged template, a template with substitutions, an assertion
-  or `void` with an operand, where every probe that reaches that token stops
-  too (RememberNotTypeArguments). The other rejections depend on the depth a
+  at a call, a tagged template, a template with substitutions, an assertion,
+  `void` with an operand, a division or a regular expression, where every
+  probe that reaches that token stops too (RememberNotTypeArguments). The other rejections depend on the depth a
   probe is at, and RememberNotTypeArguments works them out for each probe. }
 function TGocciaParser.ScanTypeArgumentList(const AConstructor,
   AElementTypeArguments: Boolean; out AEndsAtRejection: Boolean): Boolean;
@@ -18442,6 +18492,13 @@ begin
       if NumberOwed and not (TokenType in [gttNumber, gttBigInt]) then
         Exit;
       NumberOwed := False;
+      // No type holds a division or a regular expression, at any depth, so
+      // `new a < (new b<c> / 2) > (d)` compares.
+      if TokenType in [gttSlash, gttSlashAssign, gttRegex] then
+      begin
+        AEndsAtRejection := True;
+        Exit;
+      end;
       if (Depth = 1) and (BracketDepth = 0) then
       begin
         if (TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS) and
@@ -18555,7 +18612,12 @@ begin
       HasTypeArgument := True;
     end;
     Advance;
-  until IsAtEnd or (Depth <= 0);
+    // A '/' after a '>' may divide what a list closes, this one or one inside
+    // it that a later probe reads (RememberNotTypeArguments), so the token
+    // there takes the division goal, as the caller's look at it does.
+    if TokenType in [gttGreater, gttRightShift, gttUnsignedRightShift] then
+      PeekWithLexicalGoal(glgInputElementDiv);
+  until (Depth <= 0) or IsAtEnd;
 
   Result := HasTypeArgument and (Depth = 0) and (BracketDepth = 0) and
     not NumberOwed;
@@ -18613,9 +18675,8 @@ begin
         Exit;
 
       if ScanTypeArgumentList(True, False, EndsAtRejection) and
-        (PeekWithLexicalGoal(glgInputElementDiv).TokenType in [
-          gttLeftParen, gttSemicolon, gttComma, gttRightParen,
-          gttRightBracket, gttRightBrace, gttEOF]) then
+         CanFollowConstructorTypeArguments(Previous,
+           PeekWithLexicalGoal(glgInputElementDiv)) then
       begin
         Result := True;
         ATypeArguments := TypeRangesBetween(tsTypeArguments, SavedCurrent,
@@ -18830,7 +18891,7 @@ end;
 // and such a probe would lex the same place with the same goal and fail on
 // the same error. A division after a chain is one such error, since the
 // probes lex what follows a '<' as the start of an expression, where '/'
-// opens a regular expression.
+// opens a regular expression, except right after a '>'.
 //
 // A probe takes a template literal whole (SkipTemplateLiteralType), so a
 // template here is one type argument that leaves the depths as they were,
@@ -19088,13 +19149,13 @@ begin
           Decided := AEndsInLexError
         else if AConstructor then
           // The probe ends at Stop; it succeeds only with depth and bracket
-          // depth back at its own, a type argument seen, and the end of the
-          // operand or its arguments next.
+          // depth back at its own, a type argument seen, and a token that may
+          // follow the list next.
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
             (Depths[Event] = Depths[I] - 1) and
             (Brackets[Event] = Brackets[I]) and
-            (TypeAt(Event + 1) in [gttLeftParen, gttSemicolon, gttComma,
-              gttRightParen, gttRightBracket, gttRightBrace, gttEOF]))
+            CanFollowConstructorTypeArguments(FTokens[AFirst + Event],
+              FTokens[AFirst + Event + 1]))
         else
           // The same, with '(' or a template next.
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
