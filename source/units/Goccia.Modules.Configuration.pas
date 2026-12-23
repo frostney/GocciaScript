@@ -44,7 +44,7 @@ var
   ExpandedFileName: string;
 begin
   if AFileName = '' then
-    Exit(GetCurrentDir);
+    Exit(HostCurrentDirectory);
 
   ExpandedFileName := ExpandHostFileName(AFileName);
   if HostDirectoryExists(ExpandedFileName) then
@@ -53,7 +53,7 @@ begin
   if HostFileExists(ExpandedFileName) or (ExtractFilePath(AFileName) <> '') then
     Exit(ExtractFilePath(ExpandedFileName));
 
-  Result := GetCurrentDir;
+  Result := HostCurrentDirectory;
 end;
 
 procedure ConfigureModuleResolver(const AResolver: TGocciaModuleResolver;

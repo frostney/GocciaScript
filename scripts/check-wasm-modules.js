@@ -7,6 +7,9 @@
 //   do it;
 // - GocciaTestRunner runs a directory in one instance: a file that times out
 //   leaves the next file's engine as fresh as the first one's;
+// - a program from stdin runs, with its output, errors and exit code, when the
+//   host preopens no directory, or none but /.goccia, and a run that names a
+//   file then fails with an error naming it;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
@@ -40,11 +43,12 @@ async function checkImports(module) {
   console.log(`${module}: imports only ${WASI_MODULE}`);
 }
 
-function runModule(module, dir, args, hostOptions = []) {
+// dir null: the host preopens no directory for the run
+function runModule(module, dir, args, hostOptions = [], input = '') {
   const started = Date.now();
   const result = spawnSync(process.execPath,
-    ['--no-warnings', RUN_WASI, '--dir', dir, ...hostOptions, path.resolve(module), ...args],
-    { encoding: 'utf8', timeout: 60000 });
+    ['--no-warnings', RUN_WASI, ...(dir === null ? ['--no-dir'] : ['--dir', dir]), ...hostOptions, path.resolve(module), ...args],
+    { encoding: 'utf8', timeout: 60000, input });
   return { status: result.status, output: `${result.stdout}${result.stderr}`, elapsed: Date.now() - started };
 }
 
@@ -84,6 +88,55 @@ function checkDirectoryRun(testRunner) {
     }
     console.log(`${testRunner}: a directory run fails the file that times out and passes the next`);
   });
+}
+
+// FreePascal's runtime takes the first preopened directory as the current one and has none without: asking it for one
+// (SysUtils.GetCurrentDir) then leaves an I/O error pending that drops the output that follows or ends the run
+// (HostCurrentDirectory in source/shared/FileUtils.pas)
+function checkNoDirectory(runner, testRunner) {
+  const logs = 'console.log("from stdin", 1 + 1);\n';
+  const throws = 'console.log("before");\nthrow new TypeError("boom");\n';
+  const spins = 'console.log("before");\nwhile (true) {}\n';
+  const grows = 'console.log("before");\nconst all = [];\nwhile (true) { all.push(new Array(1000).fill(1)); }\n';
+  const passes = 'test("adds", () => { console.log("in test"); expect(1 + 1).toBe(2); });\n';
+  const fails = 'test("adds", () => { console.log("in test"); expect(1 + 1).toBe(3); });\n';
+  const loops = '--compat-while-loops';
+  // [module, arguments, stdin, exit code, what the output holds]
+  const cases = [
+    [runner, [], logs, 0, ['from stdin 2']],
+    [runner, [`--timeout=${TIMEOUT_MS}`], logs, 0, ['from stdin 2']],
+    [runner, ['--max-memory=64000000'], logs, 0, ['from stdin 2']],
+    [runner, ['--output=json'], logs, 0, ['"ok":true', '"stdout":"from stdin 2\\n"']],
+    [runner, ['--output=compact-json'], logs, 0, ['"ok":true', '"output":["from stdin 2"]']],
+    [runner, ['--print'], '1 + 1;\n', 0, ['\n2\n']],
+    [runner, [], throws, 1, ['before', 'TypeError: boom', '<stdin>:2']],
+    [runner, ['--output=compact-json'], throws, 1, ['"ok":false', '"output":["before"]', '"message":"boom"']],
+    [runner, [], 'let x = ;\n', 1, ['SyntaxError', '<stdin>:1:9']],
+    [runner, [loops, `--timeout=${TIMEOUT_MS}`], spins, 1, ['before', `timed out after ${TIMEOUT_MS}ms`]],
+    [runner, [loops, '--max-memory=8000000'], grows, 1, ['before', 'RangeError', 'memory limit']],
+    // refused as a read permission until #3281 is fixed; then 'Module not found' belongs here too
+    [runner, [], 'import { a } from "./missing.js";\nconsole.log(a);\n', 1, ['./missing.js']],
+    [runner, ['missing.js'], '', 1, ['Path not found: missing.js']],
+    [runner, ['--output=compact-json', 'missing.js'], '', 1, ['"ok":false', 'Path not found: missing.js']],
+    [testRunner, [], passes, 0, ['in test', 'Passed: 1']],
+    [testRunner, [], fails, 1, ['in test', 'Failed: 1', 'Expected 2 to be 3']],
+    [testRunner, ['--output=compact-json'], passes, 0, ['"passed": 1', '"failed": 0']],
+    [testRunner, [loops, `--timeout=${TIMEOUT_MS}`], 'test("spins", () => { while (true) {} });\n', 1,
+      [`timed out after ${TIMEOUT_MS}ms`]],
+    [testRunner, ['missing.js'], '', 1, ['Path not found: missing.js']],
+  ];
+  // --fetch-device preopens /.goccia, so that is then the only directory
+  for (const [host, hostOptions] of [['no directory', []], ['only /.goccia', ['--fetch-device']]]) {
+    for (const [module, args, input, status, expected] of cases) {
+      const r = runModule(module, null, args, hostOptions, input);
+      const missing = expected.filter((text) => !r.output.includes(text));
+      if (r.status !== status || missing.length > 0) {
+        throw new Error(`${[module, ...args].join(' ')} on a host that preopens ${host}, given\n${input}\n` +
+          `exited ${r.status}, not ${status}, or lacks ${JSON.stringify(missing)}:\n${r.output}`);
+      }
+    }
+    console.log(`${runner}, ${testRunner}: ${cases.length} runs report as elsewhere on a host that preopens ${host}`);
+  }
 }
 
 // The data's file is read on the first use of Intl, so the script's output tells the two runs apart
@@ -134,6 +187,7 @@ async function main() {
   checkTimeout(runner, 'a script that never stops', 'let i = 0;\nwhile (true) { i++; }\n');
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
   checkDirectoryRun(testRunner);
+  checkNoDirectory(runner, testRunner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }
