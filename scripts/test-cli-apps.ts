@@ -11211,8 +11211,18 @@ await section("Loader: source maps...", async () => {
     assertValidSourceMap(customMapPath);
 
     console.log("Loader: --source-map counts lines at every line end...");
-    const lineEndLines = ["const createElement = (tag) => tag;", "const a = <b", "  c=\"1\" />;", "const d = 1;", ""];
-    const lineEndPath = join(tmp, "line-ends.jsx");
+    const lineEndLines = [
+      "const createElement = (tag) => tag;",
+      "const a = <b",
+      "  c=\"1\" />;",
+      "const C = 1;",
+      "const d = <C<",
+      "  string, /* e",
+      "  */ number",
+      "> f=\"1\" />;",
+      "",
+    ];
+    const lineEndPath = join(tmp, "line-ends.tsx");
     const mappingsWith = async (lineEnd: string) => {
       writeFileSync(lineEndPath, lineEndLines.join(lineEnd));
       await $`${RUNNER} --source-map ${lineEndPath}`.quiet();

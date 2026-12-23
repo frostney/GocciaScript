@@ -2135,6 +2135,7 @@ procedure TGocciaJSXTransformer.CopyJSXTypeArguments(const ATagName: string);
 var
   ListEnd, StoppedAt, QuotedEnd: Integer;
   C: Char;
+  LineEnds: Boolean;
 begin
   ListEnd := JSXTypeArgumentsEnd(JSXTypeArgumentsStart(FPos), StoppedAt);
   if ListEnd = 0 then
@@ -2156,15 +2157,16 @@ begin
       // Strings, templates and comments are copied as they are.
       while (FPos < QuotedEnd) and (FPos < ListEnd) do
       begin
-        C := CurrentChar;
+        LineEnds := EndsLineAt(FSource, FPos);
         CopyChar;
-        if EndsLine(C) then
+        if LineEnds then
           AddIdentityMapping;
       end;
       Continue;
     end;
+    LineEnds := EndsLineAt(FSource, FPos);
     CopyChar;
-    if EndsLine(C) then
+    if LineEnds then
       AddIdentityMapping
     else if (C = '<') and (CurrentChar = '<') then
       // `<<T>(x: T) => T>` opens a list with a generic function type, and
