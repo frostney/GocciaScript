@@ -3,6 +3,8 @@
 // disagreeing with vitest on 30 of 178 matcher probes, so bun is advisory for
 // this differential suite and never decides what an assertion below should say.
 
+import { vi } from "vitest";
+
 describe("deep equality semantics", () => {
   test("toEqual ignores explicit-undefined properties", () => {
     expect({ a: 1, b: undefined }).toEqual({ a: 1 });
@@ -647,6 +649,38 @@ describe("the key step of deep equality", () => {
     expect(() => expect(more).not.toEqual(throwing(new Uint8Array([1]), "g"))).toThrow(Boom);
     expect(Object.assign(new Uint8Array([1]), { x: asked() })).not.toStrictEqual(new Uint8Array([1]));
     expect(Object.assign(new String("a"), { x: asked() })).not.toStrictEqual(new String("a"));
+  });
+
+  test("toHaveProperty and toHaveReturnedWith compare from the expected value's last key", () => {
+    expect(() => expect({ p: { o: { v: 1 }, a: 1 } }).not.toHaveProperty("p", { a: 2, o: boom() })).toThrow(Boom);
+    const fn = vi.fn(() => ({ a: 1, o: { v: 1 } }));
+    fn();
+    expect(fn).not.toHaveReturnedWith({ o: boom(), a: 2 });
+  });
+
+  test("a received array's length is taken before its getters run", () => {
+    const expected = [1, 2];
+    const received = Object.defineProperty([1], "1", {
+      get() {
+        received.push(3);
+        expected.push(3);
+        return 2;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toEqual(expected);
+  });
+
+  test("a typed array's elements are read again after a getter among its own keys ran", () => {
+    const expected = Object.assign(new Uint8Array([1]), { x: 1 });
+    const received = Object.defineProperty(new Uint8Array([1]), "x", {
+      get() {
+        expected[0] = 9;
+        return 1;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toStrictEqual(expected);
   });
 
   test("a typed array's own keys are compared in order", () => {
@@ -2117,11 +2151,11 @@ describe("Set members and Map entries are compared with every candidate", () => 
   const a = { v: 1 }, b = { v: 2 };
 
   test("a later Set candidate's getter runs after an earlier one matched", () => {
-    expect(() => expect(new Set([{ v: 1 }, { w: 1 }])).not.toEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
+    expect(() => expect(new Set([{ v: 1 }, 2])).not.toEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
   });
 
   test("a later Set candidate's getter runs under toStrictEqual too", () => {
-    expect(() => expect(new Set([{ v: 1 }, { w: 1 }])).not.toStrictEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
+    expect(() => expect(new Set([{ v: 1 }, 2])).not.toStrictEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
   });
 
   test("a later Set candidate's asymmetric matcher runs after an earlier one matched", () => {
@@ -2131,8 +2165,9 @@ describe("Set members and Map entries are compared with every candidate", () => 
     expect(() => expect(new Set([{ v: 1 }, { v: 1 }])).toEqual(new Set([{ v: 1 }, throwing]))).toThrow(Boom);
   });
 
-  // the second received key is { j: 2 }: { k: 2 } would reach the getter on a search that stops at the first match
-  const received = () => new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]]);
+  // the second received key is a primitive, which no expected key's getter is read against: only the first entry's
+  // search, after it matched, can reach the getter
+  const received = () => new Map([[{ k: 1 }, 1], [2, 2]]);
   const expected = () => new Map([[{ k: 1 }, 1], [boom("k"), 3]]);
 
   test("a later Map key's getter runs after an earlier entry matched", () => {

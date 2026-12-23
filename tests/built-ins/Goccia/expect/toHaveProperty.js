@@ -249,3 +249,18 @@ describe("toHaveProperty with a value compares a Set member with every candidate
     expect(second).toEqual([a, b]);
   });
 });
+
+// Vitest's toHaveProperty compares the expected value with the property's, equals(expected, value), so the expected
+// value's last key is compared first
+describe("toHaveProperty compares from the expected value's last key", () => {
+  class Boom extends Error {}
+  const boom = () => ({
+    get v() {
+      throw new Boom("read");
+    },
+  });
+
+  test("a getter below the expected value's last key runs before its other keys are compared", () => {
+    expect(() => expect({ p: { o: { v: 1 }, a: 1 } }).not.toHaveProperty("p", { a: 2, o: boom() })).toThrow(Boom);
+  });
+});

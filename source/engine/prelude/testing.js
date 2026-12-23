@@ -798,8 +798,8 @@
     // then every one of b, the two lists must be as long, and the entries are compared from the last one down, each as
     // a [key, value] array, its value before its key. A loose comparison counts an undefined value as a missing
     // element of that array, so there an undefined value matches only another, and a key holding undefined still
-    // counts as an entry. shared is how many leading entries both sides are known to hold alike (an unmodified pair's
-    // indices, whose values were compared already and which no getter can hold): they are neither read nor compared
+    // counts as an entry. shared is how many leading entries both sides are known to hold alike, which are neither
+    // read nor compared: an unmodified pair's indices, whose values were compared already and which hold no getter
     function entriesEqual(a, b, aKeys, bKeys, shared, strict, compare) {
       const xs = valuesFrom(a, aKeys, shared), ys = valuesFrom(b, bKeys, shared);
       if (aKeys.length !== bKeys.length) return false;
@@ -862,38 +862,49 @@
     // comparing a large array several times slower). compare takes the two values; when it is null they go to
     // deepEqual with strict, below and run
     function keysEqual(a, b, aKeys, bKeys, strict, compare, below, run) {
-      const keys = countedKeys(a, aKeys, strict);
-      const size = keys === null ? a.length : keys.length;
-      if (size !== countKeys(b, bKeys, strict)) return false;
-      for (let i = size - 1; i >= 0; i--) {
-        const k = keys === null ? i : keys[i];
+      // a's keys are fixed before counting runs its getters, as Vitest's list is
+      const n = aKeys === null ? a.length : aKeys.length;
+      const skip = uncounted(a, aKeys, n, strict);
+      if (n - (skip === null ? 0 : skip.length) !== countKeys(b, bKeys, strict)) return false;
+      for (let i = n - 1, s = skip === null ? -1 : skip.length - 1; i >= 0; i--) {
+        if (s >= 0 && skip[s] === i) {
+          s--;
+          continue;
+        }
+        const k = aKeys === null ? i : aKeys[i];
         if (!(aKeys === null ? k in b : ObjectPrototypeHasOwnProperty(b, k)) || (!strict && b[k] === undefined))
           return false;
         if (!(compare === null ? deepEqual(a[k], b[k], strict, below, run) : compare(a[k], b[k]))) return false;
       }
       return true;
     }
-    // the keys of o that count (under the loose check, those not holding undefined), each value read once under the
-    // loose check and none under the strict one: keys itself (null for an array's indices) while every one counts, so
-    // the common case builds no list
-    function countedKeys(o, keys, strict) {
-      if (strict && keys !== null) return keys;
-      const listed = keys !== null, n = listed ? keys.length : o.length;
+    // the positions among o's first n keys (an array's indices when keys is null) that do not count, in order, or
+    // null when every one counts. A key counts when it is no hole of an array and, under the loose check, its value,
+    // read once, is not undefined; the strict check reads none. Only the positions left out are listed, so a key
+    // holding undefined costs one entry, not a copy of every key
+    function uncounted(o, keys, n, strict) {
+      if (strict && keys !== null) return null;
+      const listed = keys !== null;
       let out = null;
       for (let i = 0; i < n; i++) {
         const k = listed ? keys[i] : i;
-        if ((listed || k in o) && (strict || o[k] !== undefined)) {
-          if (out !== null) append(out, k);
-        } else if (out === null) {
-          out = [];
-          for (let j = 0; j < i; j++) append(out, listed ? keys[j] : j);
+        if (!((listed || k in o) && (strict || o[k] !== undefined))) {
+          if (out === null) out = [];
+          append(out, i);
         }
       }
-      return out === null ? keys : out;
+      return out;
     }
+    // how many of o's keys count, by the same test
     function countKeys(o, keys, strict) {
-      const counted = countedKeys(o, keys, strict);
-      return counted === null ? o.length : counted.length;
+      if (strict && keys !== null) return keys.length;
+      const listed = keys !== null, n = listed ? keys.length : o.length;
+      let count = 0;
+      for (let i = 0; i < n; i++) {
+        const k = listed ? keys[i] : i;
+        if ((listed || k in o) && (strict || o[k] !== undefined)) count++;
+      }
+      return count;
     }
     // the values of o's keys on an object of their own, each read once
     function ownCopy(o, keys) {
@@ -1084,17 +1095,20 @@
         if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, below, run)))
           return false;
       }
+      // an iterable's own entries go to entriesEqual and other keys to keysEqual, which takes copies of two errors,
+      // as Vitest compares { ...a } with { ...b }: each value read once, a's before b's, under either key check
       if (iterable) {
         // two unmodified typed arrays: Vitest's iterator yields their elements, which it compares before it reads any
-        // entry, and their index entries then hold the same elements, so entriesEqual skips them
+        // entry, and their index entries then hold the same elements, so entriesEqual skips them, unless the received
+        // one has a named entry, whose getter could write the expected one's elements before Vitest reads them again
         let shared = 0;
         if (aKind !== undefined && isPlainTyped(a) && isPlainTyped(b)) {
-          shared = taLength(a);
-          if (shared !== taLength(b)) return false;
-          for (let i = 0; i < shared; i++) if (!ObjectIs(a[i], b[i])) return false;
+          const n = taLength(a);
+          if (n !== taLength(b)) return false;
+          for (let i = 0; i < n; i++) if (!ObjectIs(a[i], b[i])) return false;
+          if (aKeys.length === n) shared = n;
         }
         if (!entriesEqual(a, b, aKeys, bKeys, shared, strict, (x, y) => deepEqual(x, y, strict, null, run))) return false;
-        // Vitest compares copies of two errors ({ ...a }), each value read once, a's before b's, under either key check
       } else if (!keysEqual(both ? ownCopy(a, aKeys) : a, both ? ownCopy(b, bKeys) : b, aKeys, bKeys, strict, null, below, run))
         return false;
       remember(a, b, strict, run, sparse, taint, visits);
@@ -1910,7 +1924,8 @@
           description = String(path);
         } else r = segments.length === 0 ? { found: false, value: undefined } : resolvePath(a, segments);
         const expectsValue = args.length === 2, e = arg(args, 1);
-        const ok = r.found && (!expectsValue || looseEquals(r.value, e));
+        // Vitest compares the expected value with the property's: equals(expected, value)
+        const ok = r.found && (!expectsValue || looseEquals(e, r.value));
         this.#check(ok, (n) => {
           if (!expectsValue) return `Expected ${show(a)}${n} to have property ${description}`;
           if (n) return `Expected ${show(a)} not to have property ${description} with value ${show(e)}`;
@@ -2027,7 +2042,8 @@
         const state = this.#mock();
         requireExactly(args, 1, 'toHaveReturnedWith');
         const e = arg(args, 0);
-        const ok = someList(state.results, (r) => returned(r) && looseEquals(r.value, e));
+        // Vitest compares the expected value with each result's: equals(value, result)
+        const ok = someList(state.results, (r) => returned(r) && looseEquals(e, r.value));
         if (ok !== this.#not) return passed();
         failed(`Expected mock${this.#not ? ' not' : ''} to have returned with ${show(e)}`);
       }

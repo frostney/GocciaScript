@@ -171,4 +171,18 @@ describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () =
     });
     expect(() => expect(fn).not.toHaveBeenCalledWith(expected)).toThrow(Boom);
   });
+
+  // Vitest's toHaveReturnedWith compares the expected value with each result, equals(value, result), so the expected
+  // value's last key is compared first
+  test("toHaveReturnedWith compares from the expected value's last key", () => {
+    const boom = () => ({
+      get v() {
+        throw new Boom("read");
+      },
+    });
+    const fn = mock(() => ({ a: 1, o: { v: 1 } }));
+    fn();
+    expect(fn).not.toHaveReturnedWith({ o: boom(), a: 2 });
+    expect(() => expect(fn).not.toHaveReturnedWith({ a: 2, o: boom() })).toThrow(Boom);
+  });
 });

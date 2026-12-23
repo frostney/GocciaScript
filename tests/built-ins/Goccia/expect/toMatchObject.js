@@ -1508,7 +1508,7 @@ describe("toMatchObject compares two arrays with toEqual's key step, as Vitest d
     expect(() => expect({ l: [9, 2] }).not.toMatchObject({ l: throwingAt([0, 0], 1) })).toThrow(Boom);
   });
 
-  test("the received elements are read before the expected ones", () => {
+  test("the received elements are still read before the expected ones", () => {
     class Received extends Error {}
     const received = Object.defineProperty([0], "0", {
       get() {

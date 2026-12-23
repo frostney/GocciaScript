@@ -1459,7 +1459,7 @@ describe("toEqual compares a Set member or Map entry with every candidate, as Vi
 
   test("a later Set candidate's getter runs after an earlier one matched", () => {
     expect(() =>
-      expect(new Set([{ v: 1 }, { w: 1 }])).not.toEqual(new Set([{ v: 1 }, boom()])),
+      expect(new Set([{ v: 1 }, 2])).not.toEqual(new Set([{ v: 1 }, boom()])),
     ).toThrow(Boom);
   });
 
@@ -1635,9 +1635,8 @@ describe("toEqual reads every value of both sides and counts the defined keys be
       throw new Boom("read");
     },
   });
-  // an object whose keys are getters that record each read in log, under the name side.key
-  const logged = (log, side, entries) => {
-    const o = {};
+  // o (a new object by default) with keys that are getters recording each read in log, under the name side.key
+  const logged = (log, side, entries, o = {}) => {
     for (const [k, value] of entries)
       Object.defineProperty(o, k, {
         get() {
@@ -1755,7 +1754,7 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect(() => expect(received).not.toEqual(Object.assign(new Uint8Array([1]), { x: 2, g: 1, z: 2 }))).toThrow(Boom);
   });
 
-  test("a String object's own getter does not run when its characters differ", () => {
+  test("a String object's own getter still does not run when its characters differ", () => {
     const expected = Object.defineProperty(new String("b"), "g", {
       get() {
         throw new Boom("read");
@@ -1765,7 +1764,7 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect(new String("a")).not.toEqual(expected);
   });
 
-  test("a typed array's own getter does not run when its elements differ", () => {
+  test("a typed array's own getter still does not run when its elements differ", () => {
     const tagged = (values) =>
       Object.defineProperty(new Uint8Array(values), "g", {
         get() {
@@ -1779,14 +1778,29 @@ describe("toEqual reads every value of both sides and counts the defined keys be
 
   test("a String object's and a typed array's own getters are read once on each side", () => {
     const log = [];
-    const str = (side) => Object.assign(new String("a"), logged(log, side, [["x", 1], ["y", 2]]));
-    const typed = (side) => Object.assign(new Uint8Array([1]), logged(log, side, [["x", 1], ["y", 2]]));
-    expect(str("r")).toEqual(str("e"));
-    expect(typed("r")).toEqual(typed("e"));
+    const entries = [["x", 1], ["y", 2]];
+    expect(logged(log, "r", entries, new String("a"))).toEqual(logged(log, "e", entries, new String("a")));
+    expect(logged(log, "r", entries, new Uint8Array([1]))).toEqual(logged(log, "e", entries, new Uint8Array([1])));
     expect(log).toEqual(["r.x", "r.y", "e.x", "e.y", "r.x", "r.y", "e.x", "e.y"]);
   });
 
-  test("a typed array's own key holding undefined does not match a missing key", () => {
+  test("an error's and another iterable's own getters are read once on each side", () => {
+    class Bag {
+      constructor(items) {
+        this.items = items;
+      }
+      *[Symbol.iterator]() {
+        yield* this.items;
+      }
+    }
+    const log = [];
+    const entries = [["x", 1], ["y", 2]];
+    expect(logged(log, "r", entries, new Error("m"))).toEqual(logged(log, "e", entries, new Error("m")));
+    expect(logged(log, "r", entries, new Bag([1]))).toEqual(logged(log, "e", entries, new Bag([1])));
+    expect(log).toEqual(["r.x", "r.y", "e.x", "e.y", "r.x", "r.y", "e.x", "e.y"]);
+  });
+
+  test("a typed array's own key holding undefined does not match a missing key, as a String object's does not", () => {
     const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
     expect(tagged(undefined)).not.toEqual(new Uint8Array([1]));
     expect(new Uint8Array([1])).not.toEqual(tagged(undefined));
@@ -1808,6 +1822,31 @@ describe("toEqual reads every value of both sides and counts the defined keys be
       enumerable: true,
     });
     expect(() => expect(Object.assign(new Uint8Array([1]), { x: 1, y: 2 })).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("a received array's length is taken before its getters run", () => {
+    const expected = [1, 2];
+    const received = Object.defineProperty([1], "1", {
+      get() {
+        received.push(3);
+        expected.push(3);
+        return 2;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toEqual(expected);
+  });
+
+  test("a typed array's elements are read again after a getter among its own keys ran", () => {
+    const expected = Object.assign(new Uint8Array([1]), { x: 1 });
+    const received = Object.defineProperty(new Uint8Array([1]), "x", {
+      get() {
+        expected[0] = 9;
+        return 1;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toEqual(expected);
   });
 
   test("a typed array's own keys are compared in order", () => {
