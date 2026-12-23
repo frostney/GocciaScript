@@ -1066,6 +1066,13 @@ type
       host whose own pre-parse already checked this source for every early
       error }
     procedure SetEarlyErrorsChecked(const AChecked: Boolean);
+    { Where the type arguments of a `new` expression end that open at AOffset,
+      the 0-based offset of a '<': the offset after their '>', or -1 when
+      they do not read as a list, so the '<' compares, or the lexer refuses
+      what follows. For a preprocessor that has to know before there is a
+      parse: it asks a parser of its own, on a lexer over its input, which
+      moves to AOffset. }
+    function NewTypeArgumentsEnd(const AOffset: Integer): Integer;
     function Expression: TGocciaExpression;
     function AtEnd: Boolean;
     function GetWarning(const AIndex: Integer): TGocciaParserWarning; {$IFDEF FPC}inline;{$ENDIF}
@@ -18707,6 +18714,23 @@ begin
         FLexer.RestoreCheckpoint(SavedLexer);
     end;
   end;
+end;
+
+// FNotNewTypeArgumentStarts holds source offsets, so what one call finds out
+// about the '<' tokens after AOffset serves the later ones, and a chain such as
+// `new a < (new a < (new a < (b)))` is not read again from each.
+function TGocciaParser.NewTypeArgumentsEnd(const AOffset: Integer): Integer;
+var
+  TypeRanges: TGocciaTypeRangeArray;
+begin
+  FLexer.Restart(AOffset, MaxInt);
+  FCurrent := 0;
+  // The probe consults and adds to the offsets only once the '<' is a token.
+  PeekWithLexicalGoal(glgInputElementDiv);
+  if TryCollectNewExpressionTypeArguments(TypeRanges) then
+    Result := Previous.Span.EndOffset
+  else
+    Result := -1;
 end;
 
 // Call-site type arguments (`fn<T>(x)`, `obj.fn<T>(x)`, `tag<T>`...``).

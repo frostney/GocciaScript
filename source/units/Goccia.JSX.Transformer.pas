@@ -15,6 +15,7 @@ uses
   Goccia.Keywords.Reserved,
   Goccia.Lexer,
   Goccia.OriginMap,
+  Goccia.Parser,
   Goccia.SourceMap;
 
 const
@@ -110,16 +111,29 @@ type
     // Where the last type argument list that did not close stopped scanning.
     // A list that starts before it would stop there too (IsJSXStart).
     FTypeArgumentsScannedTo: Integer;
-    // Where the last type found in an expression ends (NoteTypeAfterWord), and
-    // how far the search for one has read: a word before that is in a type.
+    // Where the last type found in an expression ends (NoteTypeAfterWord,
+    // NoteNewTypeArguments): before that no `<` opens an element. And how far
+    // the search for one has read: an `as` before that is in a type.
     FTypeEnd: Integer;
     FTypeScannedTo: Integer;
-    // Whether the search is for the type arguments of a `new`, which may turn
-    // out to be a comparison. It then takes no more than the parser does
-    // (NewListBracketsEndAt). It also stops at another `new`, or a chain of
-    // them that opens no list, such as `new a < (new a < (new a < (b)))`,
-    // would be read again from each.
-    FAfterNew: Boolean;
+    // The parser that says where the type arguments after a `new` end
+    // (NoteNewTypeArguments), and its lexer; nil before the first is asked
+    // for. A container's transformer uses the same two (TransformContainerAt),
+    // since the parser remembers which `<` opens no list.
+    FListParser: TGocciaParser;
+    FListLexer: TGocciaLexer;
+    // Whether a `<` after a `new` and its callee may open type arguments, as
+    // it does in a TypeScript file. If so, FNewEnd is the FLastSignificant at
+    // which the last `new` ends, and FCalleeEnd the one at which the callee
+    // read last ends, or goes on after a `.` or `#`; any other token after
+    // either moves FLastSignificant on. FCalleeBrackets holds the depths of
+    // the open parentheses and square brackets that belong to a callee,
+    // innermost last (NoteCalleeWord, NoteCalleeOperator).
+    FNewTakesTypeArguments: Boolean;
+    FNewEnd: Integer;
+    FCalleeEnd: Integer;
+    FBracketDepth: Integer;
+    FCalleeBrackets: array of Integer;
     // The last character copied that is neither whitespace nor part of a
     // comment, 0 before the first: the end of the token before a `<`.
     FLastSignificant: Integer;
@@ -175,6 +189,11 @@ type
       const AStart: Integer): TLastTokenKind;
     procedure NoteTypeAfterWord(const AWord: string;
       const AStart, AOperandEnd: Integer);
+    procedure NoteNewTypeArguments;
+    procedure NoteCalleeWord(const AWord: string; const ABefore: Integer);
+    procedure NoteCalleeOperator(const ABefore: Integer);
+    function CalleeMayStart(const ABefore: Integer): Boolean;
+    function IsMemberName(const AStart: Integer): Boolean;
     function EndsInDefaultKeyword(const AEnd: Integer): Boolean;
     function HasLineBreakBetween(const AStart, AEnd: Integer): Boolean;
     procedure CopyNumber;
@@ -205,8 +224,6 @@ type
       out AUnclosed: Boolean): Boolean;
     function BracketsEndAt(const AStart: Integer;
       out AStoppedAt: Integer): Integer;
-    function NewListBracketsEndAt(const AStart: Integer): Integer;
-    function HoldsSubstitution(const AStart, AEnd: Integer): Boolean;
     function TypeEndAt(const AStart, ADepth: Integer;
       out AStoppedAt: Integer): Integer;
     function TypeArgumentsEndAt(const AStart, ADepth: Integer;
@@ -337,6 +354,8 @@ begin
         Result.Comments := nil;
       end;
     finally
+      Transformer.FListParser.Free;
+      Transformer.FListLexer.Free;
       Transformer.FSourceMap.Free;
     end;
   finally
@@ -350,6 +369,7 @@ procedure TGocciaJSXTransformer.Initialize(const ASource, AFileName,
   ACollectComments: Boolean);
 begin
   FFileName := AFileName;
+  FNewTakesTypeArguments := IsTypeScriptFileName(AFileName);
   FSource := ASource;
   FPos := 1;
   FNextCharLook := COMPILE_LIMIT_STEPS;
@@ -789,9 +809,10 @@ end;
 // it ends an operand too: `π / 2` divides.
 function TGocciaJSXTransformer.CopyIdentifierOrKeyword: string;
 var
-  OperandEnd, Start: Integer;
+  Before, OperandEnd, Start: Integer;
 begin
   Start := FPos;
+  Before := FLastSignificant;
   OperandEnd := 0;
   if FollowsOperand then
     OperandEnd := FLastSignificant;
@@ -801,60 +822,114 @@ begin
   Result := Copy(FSource, Start, FPos - Start);
   FLastTokenKind := TokenKindAfterWord(Result, Start);
   NoteTypeAfterWord(Result, Start, OperandEnd);
+  NoteCalleeWord(Result, Before);
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
-  last `>` is not read as a comparison: the type after an assertion's `as` or
-  `satisfies`, which follow an operand on the same line, and in a TypeScript
-  file the type arguments after `new` and a name when a `/` follows them, which
-  TypeScript closes there (parser.ts, canFollowTypeArgumentsInExpression). In
-  a JavaScript file `new a < b > /c/d` compares. AStart is the word's position
-  in FSource and AOperandEnd where the operand before it ends, or 0. }
+  last `>` is not read as a comparison, nor a `<` in it as an element: the
+  type after an assertion's `as` or `satisfies`, which follow an operand on the
+  same line. AStart is the word's position in FSource and AOperandEnd where the
+  operand before it ends, or 0. }
 procedure TGocciaJSXTransformer.NoteTypeAfterWord(const AWord: string;
   const AStart, AOperandEnd: Integer);
-var
-  Index, ListEnd, StoppedAt: Integer;
 begin
-  if AStart < FTypeScannedTo then
+  if (AStart < FTypeScannedTo) or (AOperandEnd = 0) or IsMemberName(AStart) then
     Exit;
-  if (AStart > 1) and CharInSet(FSource[AStart - 1], ['.', '#']) then
-    Exit;
+  // `export default as(x)` names a function.
+  if ((AWord = KEYWORD_AS) or (AWord = KEYWORD_SATISFIES)) and
+     not EndsInDefaultKeyword(AOperandEnd) and
+     not HasLineBreakBetween(AOperandEnd + 1, AStart) then
+    FTypeEnd := TypeEndAt(FPos, 0, FTypeScannedTo);
+end;
 
-  if (AWord = KEYWORD_AS) or (AWord = KEYWORD_SATISFIES) then
+{ Notes where the type arguments end that open at FPos, a `<` after a `new` and
+  its callee in a TypeScript file, for what NoteTypeAfterWord notes a type for.
+  What is between those angles can also be an operand,
+  `new a < (f()) > /c/.test(d)`, so the parser says which it is: it reads the
+  output of this pass, and a second answer that differed would refuse valid
+  source. }
+procedure TGocciaJSXTransformer.NoteNewTypeArguments;
+var
+  ListEnd: Integer;
+begin
+  if not Assigned(FListParser) then
   begin
-    // `export default as(x)` names a function.
-    if (AOperandEnd > 0) and not EndsInDefaultKeyword(AOperandEnd) and
-       not HasLineBreakBetween(AOperandEnd + 1, AStart) then
-      FTypeEnd := TypeEndAt(FPos, 0, FTypeScannedTo);
-    Exit;
+    FListLexer := TGocciaLexer.Create(FSource, FFileName);
+    // What the lexer refuses here is often an element's text, and each error
+    // would copy every line of the source.
+    FListLexer.OmitErrorSource := True;
+    FListParser := TGocciaParser.CreateFromLexer(FListLexer, FFileName, nil);
   end;
-
-  if (AWord <> KEYWORD_NEW) or not IsTypeScriptFileName(FFileName) then
-    Exit;
-  Index := SkipTriviaAt(FPos);
-  if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
-    Exit;
-  Index := IdentifierEndAt(Index);
-  while (Index < Length(FSource)) and (FSource[Index] = '.') and
-        IsIdentifierStart(FSource[Index + 1]) do
-    Index := IdentifierEndAt(Index + 1);
-  Index := JSXTypeArgumentsStart(Index);
-  if Index = 0 then
-    Exit;
-  FAfterNew := True;
-  ListEnd := TypeArgumentsEndAt(Index, 0, StoppedAt);
-  FAfterNew := False;
+  ListEnd := FListParser.NewTypeArgumentsEnd(FPos - 1) + 1;
   // What does not read as a list is an expression, which may hold types.
   if ListEnd = 0 then
     Exit;
-  Index := SkipTriviaAt(ListEnd);
-  // On the list's own line `/=` starts a regular expression there, as the
-  // parser reads it (CanFollowConstructorTypeArguments).
-  if (Index <= Length(FSource)) and (FSource[Index] = '/') and
-     ((Copy(FSource, Index, 2) <> '/=') or
-      HasLineBreakBetween(ListEnd, Index)) then
-    FTypeEnd := ListEnd;
-  FTypeScannedTo := ListEnd;
+  FTypeEnd := ListEnd;
+  if ListEnd > FTypeScannedTo then
+    FTypeScannedTo := ListEnd;
+end;
+
+// Whether what follows ABefore, the FLastSignificant before it, starts the
+// callee of a `new`.
+function TGocciaJSXTransformer.CalleeMayStart(const ABefore: Integer): Boolean;
+begin
+  Result := (FNewEnd > 0) and (ABefore = FNewEnd);
+end;
+
+// Notes a `new`, or the callee of one that AWord, just copied, starts or goes
+// on. ABefore is the FLastSignificant before the word: in `x. new` it is the
+// `.` of a member.
+procedure TGocciaJSXTransformer.NoteCalleeWord(const AWord: string;
+  const ABefore: Integer);
+begin
+  if not FNewTakesTypeArguments then
+    Exit;
+  if CalleeMayStart(ABefore) or
+     ((FCalleeEnd > 0) and (ABefore = FCalleeEnd) and
+      CharInSet(FSource[ABefore], ['.', '#'])) then
+    FCalleeEnd := FLastSignificant;
+  if (AWord = KEYWORD_NEW) and not IsMemberName(ABefore + 1) then
+    FNewEnd := FLastSignificant;
+end;
+
+{ Notes the callee of a `new` that the character just copied starts, goes on or
+  ends: an expression in brackets, or a member after a `.` or in `[…]`. What is
+  in the brackets is read as any other source is, another `new` in it
+  included. }
+procedure TGocciaJSXTransformer.NoteCalleeOperator(const ABefore: Integer);
+var
+  GoesOn: Boolean;
+begin
+  // Whitespace such as a form feed is copied as an operator too.
+  if not FNewTakesTypeArguments or (FLastSignificant = ABefore) then
+    Exit;
+  GoesOn := (FCalleeEnd > 0) and (ABefore = FCalleeEnd);
+  case FSource[FLastSignificant] of
+    '.', '#':
+      if GoesOn then
+        FCalleeEnd := FLastSignificant;
+    '(', '[':
+      begin
+        Inc(FBracketDepth);
+        if CalleeMayStart(ABefore) or
+           (GoesOn and (FSource[FLastSignificant] = '[')) then
+        begin
+          SetLength(FCalleeBrackets, Length(FCalleeBrackets) + 1);
+          FCalleeBrackets[High(FCalleeBrackets)] := FBracketDepth;
+        end;
+      end;
+    ')', ']':
+      begin
+        if (Length(FCalleeBrackets) > 0) and
+           (FCalleeBrackets[High(FCalleeBrackets)] = FBracketDepth) then
+        begin
+          SetLength(FCalleeBrackets, Length(FCalleeBrackets) - 1);
+          FCalleeEnd := FLastSignificant;
+        end;
+        if FBracketDepth > 0 then
+          Dec(FBracketDepth);
+      end;
+  end;
 end;
 
 // Whether a line ends from AStart up to AEnd, in a comment too.
@@ -867,6 +942,15 @@ begin
     if CharInSet(FSource[Index], [#10, #13]) then
       Exit(True);
   Result := False;
+end;
+
+// Whether a word at AStart is a member's or a private name, whatever it
+// spells: it stands right after a `.` or `#`, but not after a spread's `...`.
+function TGocciaJSXTransformer.IsMemberName(const AStart: Integer): Boolean;
+begin
+  Result := (AStart > 1) and ((FSource[AStart - 1] = '#') or
+    ((FSource[AStart - 1] = '.') and
+     not ((AStart > 2) and (FSource[AStart - 2] = '.'))));
 end;
 
 // Whether the word that ends at AEnd is the keyword `default`.
@@ -893,11 +977,9 @@ end;
 function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
   const AStart: Integer): TLastTokenKind;
 begin
-  // A word right after `.` or `#` is a property or private name, whatever it
-  // spells: `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens
-  // no for header.
-  if (AStart > 1) and
-     ((FSource[AStart - 1] = '.') or (FSource[AStart - 1] = '#')) then
+  // `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens no for
+  // header.
+  if IsMemberName(AStart) then
   begin
     FForPending := False;
     FHeaderPending := False;
@@ -1176,6 +1258,11 @@ begin
   if IsAtEnd then
     Exit(False);
   if CurrentChar <> '<' then
+    Exit(False);
+  // A type holds no element, which always has a `/` in it, and in a TypeScript
+  // file `new` constructs none, as in TypeScript: a `<` there opens the type
+  // parameters of a function or constructor type.
+  if (FPos < FTypeEnd) or CalleeMayStart(FLastSignificant) then
     Exit(False);
   // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
   // except on the line after an expression's end, where a `<` is more likely
@@ -1693,7 +1780,9 @@ end;
 
 { The index after the bracket that closes the one at AStart, or 0 when it does
   not close, with AStoppedAt where the search stopped. A bracket in a string, a
-  template or a comment does not count. }
+  template or a comment does not count. A `/` that opens no comment ends the
+  search, since no type holds one: in `static as(x = <p/>)` the brackets after
+  the word `as` hold no type but an element. }
 function TGocciaJSXTransformer.BracketsEndAt(const AStart: Integer;
   out AStoppedAt: Integer): Integer;
 var
@@ -1723,145 +1812,14 @@ begin
             if Depth = 0 then
               Exit(Index + 1);
           end;
+        '/':
+          Exit;
       end;
       Inc(Index);
     end;
   finally
     AStoppedAt := Index;
   end;
-end;
-
-{ The index after the bracket that closes the one at AStart in the type
-  arguments of a `new`, or 0 when it does not close or holds what the parser
-  takes for an expression (TGocciaParser.ScanTypeArgumentList): a division or
-  a regular expression, a call or a tagged template, an assertion, `void` with
-  an operand, or angles that do not pair up. In doubt it answers 0 too, which
-  leaves the list a comparison: at another `new`, at a template with a
-  substitution, at a shift, and at `as` in a mapped type's key. }
-function TGocciaJSXTransformer.NewListBracketsEndAt(
-  const AStart: Integer): Integer;
-const
-  // What the type `void` can stand before (AFTER_VOID_TYPE).
-  AFTER_VOID = [')', ']', ',', '|', '&', '>', '[', '?', ':', '='];
-var
-  AfterDot, AfterOperand, InBraces, Unclosed: Boolean;
-  Angles, Index, Next, Start, Steps: Integer;
-  C, Following: Char;
-  // The brackets open here, innermost last.
-  Open, Word: string;
-begin
-  Result := 0;
-  Index := AStart;
-  Angles := 0;
-  AfterDot := False;
-  AfterOperand := False;
-  Open := '';
-  Steps := COMPILE_LIMIT_STEPS;
-  while Index <= Length(FSource) do
-  begin
-    CountStep(Steps);
-    C := FSource[Index];
-    if C <= ' ' then
-    begin
-      Inc(Index);
-      Continue;
-    end;
-    InBraces := (Open <> '') and (Open[Length(Open)] = '{');
-    if CharInSet(C, ['(', '`']) and AfterOperand and not InBraces then
-      Exit;
-
-    Start := Index;
-    if PassQuotedOrComment(Index, Unclosed) then
-    begin
-      if Unclosed or ((C = '`') and HoldsSubstitution(Start, Index)) then
-        Exit;
-      if C <> '/' then
-      begin
-        AfterDot := False;
-        AfterOperand := True;
-      end;
-      Continue;
-    end;
-
-    if IsIdentifierPart(C) or (C >= #128) then
-    begin
-      Index := IdentifierEndAt(Index);
-      Word := Copy(FSource, Start, Index - Start);
-      if not AfterDot then
-      begin
-        if Word = KEYWORD_NEW then
-          Exit;
-        if AfterOperand and not InBraces and
-           ((Word = KEYWORD_AS) or (Word = KEYWORD_SATISFIES)) then
-          Exit;
-        if (Word = KEYWORD_VOID) and not InBraces then
-        begin
-          Next := SkipTriviaAt(Index);
-          if (Next > Length(FSource)) or
-             not CharInSet(FSource[Next], AFTER_VOID) then
-            Exit;
-        end;
-      end;
-      AfterOperand := AfterDot or not ((Word = KEYWORD_KEYOF) or
-        (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
-        (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
-        (Word = KEYWORD_EXTENDS) or (Word = KEYWORD_IN) or
-        (Word = KEYWORD_IMPORT));
-      AfterDot := False;
-      Continue;
-    end;
-
-    if Index < Length(FSource) then
-      Following := FSource[Index + 1]
-    else
-      Following := #0;
-    AfterDot := C = '.';
-    AfterOperand := CharInSet(C, [')', ']']);
-    case C of
-      '/':
-        Exit;
-      '=':
-        if Following = '>' then
-          Inc(Index);
-      '<':
-        begin
-          if CharInSet(Following, ['<', '=']) then
-            Exit;
-          Inc(Angles);
-        end;
-      '>':
-        begin
-          Dec(Angles);
-          if (Angles < 0) or (Following = '=') then
-            Exit;
-        end;
-      '(', '[', '{':
-        Open := Open + C;
-      ')', ']', '}':
-        begin
-          SetLength(Open, Length(Open) - 1);
-          if Open = '' then
-          begin
-            if Angles = 0 then
-              Result := Index + 1;
-            Exit;
-          end;
-        end;
-    end;
-    Inc(Index);
-  end;
-end;
-
-// Whether the template from AStart up to AEnd holds a `${`.
-function TGocciaJSXTransformer.HoldsSubstitution(const AStart,
-  AEnd: Integer): Boolean;
-var
-  Index: Integer;
-begin
-  for Index := AStart to AEnd - 2 do
-    if (FSource[Index] = '$') and (FSource[Index + 1] = '{') then
-      Exit(True);
-  Result := False;
 end;
 
 (* The index after the type that starts at AStart, or 0 when none does or a
@@ -1894,11 +1852,6 @@ var
       GroupEnd := TypeArgumentsEndAt(Next, ADepth + 1, StoppedAt)
     else if C = '<' then
       GroupEnd := JSXTypeArgumentsEnd(Next, StoppedAt)
-    else if FAfterNew then
-    begin
-      GroupEnd := NewListBracketsEndAt(Next);
-      StoppedAt := Next;
-    end
     else
       GroupEnd := BracketsEndAt(Next, StoppedAt);
     Result := GroupEnd > 0;
@@ -1937,19 +1890,10 @@ begin
       if not AfterOperand then
       begin
         case C of
-          '|', '&':
+          '|', '&', '-':
             Index := Next + 1;
-          '-':
-            begin
-              // In a `new` list only a negative number's sign, which follows
-              // no word: `new a < typeof -b > /c/` compares.
-              if FAfterNew and (IsIdentifierPart(FSource[Index - 1]) or
-                 not CharInSet(Following, ['0'..'9'])) then
-                Exit(0);
-              Index := Next + 1;
-            end;
           '<':
-            if FAfterNew or not SkipGroup then
+            if not SkipGroup then
               Exit(0);
           '(', '[', '{':
             begin
@@ -1966,8 +1910,6 @@ begin
                 Index := Next;
                 Exit(0);
               end;
-              if FAfterNew and (C = '`') and HoldsSubstitution(Next, Index) then
-                Exit(0);
               AfterOperand := True;
               TakesArguments := False;
             end;
@@ -1997,7 +1939,7 @@ begin
           if (Word = KEYWORD_NEW) and not AfterDot then
           begin
             Next := SkipTriviaAt(WordEnd);
-            if FAfterNew or (Next > Length(FSource)) or
+            if (Next > Length(FSource)) or
                not CharInSet(FSource[Next], ['(', '<']) then
               Exit(0);
           end;
@@ -2028,7 +1970,7 @@ begin
             (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
             (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
             (Word = KEYWORD_NEW) or
-            ((Word = KEYWORD_ABSTRACT) and not FAfterNew));
+            (Word = KEYWORD_ABSTRACT));
           AfterDot := False;
         end;
         if AfterOperand then
@@ -2987,6 +2929,8 @@ begin
     Inner.FJSXDepth := FJSXDepth;
     Inner.FExpressionDepth := FExpressionDepth;
     Inner.FTypeScannedTo := FTypeScannedTo;
+    Inner.FListParser := FListParser;
+    Inner.FListLexer := FListLexer;
     try
       Inner.AddIdentityMapping;
       Inner.CopyJSXExpression;
@@ -3002,6 +2946,8 @@ begin
       Result := Inner.FPos;
       FTypeScannedTo := Inner.FTypeScannedTo;
     finally
+      FListParser := Inner.FListParser;
+      FListLexer := Inner.FListLexer;
       Inner.FSourceMap.Free;
     end;
   finally
@@ -3166,7 +3112,7 @@ end;
 procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
-  GuardPosition, BraceDepth: Integer;
+  Before, GuardPosition, BraceDepth: Integer;
   Context: TScanContext;
 begin
   if AContainer then
@@ -3263,9 +3209,15 @@ begin
         Continue;
       end;
 
+      if (C = '<') and (FCalleeEnd > 0) and (FLastSignificant = FCalleeEnd) and
+         (FPos >= FTypeEnd) then
+        NoteNewTypeArguments;
+
       if IsJSXStart then
       begin
         TransformJSXElement;
+        // Its tokens were not copied, so FLastSignificant may not have moved.
+        FCalleeEnd := 0;
         Continue;
       end;
 
@@ -3291,9 +3243,11 @@ begin
           Dec(BraceDepth);
         end;
 
+      Before := FLastSignificant;
       CopyOperator;
+      NoteCalleeOperator(Before);
       // The `>` that closes a type's last list ends the operand before the
-      // type (NoteTypeAfterWord).
+      // type (NoteTypeAfterWord, NoteNewTypeArguments).
       if FPos = FTypeEnd then
         FLastTokenKind := ltkExpressionEnd;
     end;

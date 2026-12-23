@@ -112,3 +112,9 @@ describe("a / in a JSX source", () => {
     expect(calls[0].tag).toBe("p");
   });
 });
+
+test("a regular expression after a keyword that a spread's dots precede", () => {
+  // prettier-ignore
+  const letters = [...typeof /<b>/];
+  expect(letters.join("")).toBe("object");
+});
