@@ -1791,3 +1791,125 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect(new Set([two()])).not.toMatchObject(new Set([one()]));
   });
 });
+
+describe("Set members and Map entries are compared with every candidate", () => {
+  class Boom extends Error {}
+  const boom = (key) =>
+    Object.defineProperty({}, key, {
+      enumerable: true,
+      get() {
+        throw new Boom("read");
+      },
+    });
+  // an expected member that records each received value it is compared with
+  const recording = (seen, value) =>
+    expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === value;
+    });
+
+  test("a later Set candidate's getter runs after an earlier one matched", () => {
+    expect(() => expect(new Set([{ v: 1 }, { w: 1 }])).not.toEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
+    expect(() => expect(new Set([{ v: 1 }, { w: 1 }])).not.toStrictEqual(new Set([{ v: 1 }, boom("v")]))).toThrow(Boom);
+  });
+
+  test("a later Map key's getter runs after an earlier entry matched", () => {
+    const received = () => new Map([[{ k: 1 }, 1], [{ j: 2 }, 2]]);
+    const expected = () => new Map([[{ k: 1 }, 1], [boom("k"), 3]]);
+    expect(() => expect(received()).not.toEqual(expected())).toThrow(Boom);
+    expect(() => expect(received()).not.toStrictEqual(expected())).toThrow(Boom);
+  });
+
+  test("each received Set member is compared with every expected member, equal or not", () => {
+    for (const matcher of ["toEqual", "toStrictEqual"]) {
+      const first = [], second = [], third = [];
+      const a = { v: 1 }, b = { v: 2 }, c = { v: 3 };
+      expect(new Set([a, b, c]))[matcher](new Set([recording(first, 1), recording(second, 2), recording(third, 3)]));
+      expect([first, second, third]).toEqual([[a, b, c], [a, b, c], [a, b, c]]);
+      const one = [], two = [];
+      const d = { w: 1 };
+      expect(new Set([a, d])).not[matcher](new Set([recording(one, 1), recording(two, 1)]));
+      expect([one, two]).toEqual([[a, d], [a, d]]);
+    }
+  });
+
+  test("a member the expected Set holds is compared with nothing, and the first unmatched member ends it", () => {
+    const seen = [];
+    const shared = { v: 1 };
+    expect(new Set([shared, 2])).not.toEqual(new Set([recording(seen, 9), shared]));
+    expect(seen).toEqual([2]);
+    const first = [], second = [];
+    const unmatched = { w: 9 };
+    expect(new Set([unmatched, { v: 1 }])).not.toEqual(new Set([recording(first, 1), recording(second, 1)]));
+    expect([first, second]).toEqual([[unmatched], [unmatched]]);
+  });
+
+  test("every expected Map key is compared, and a value only where its key matched", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Map([[a, 1], [b, 2]])).toEqual(new Map([[recording(first, 1), 1], [recording(second, 2), 2]]));
+    expect([first, second]).toEqual([[a, b], [a, b]]);
+    const one = [], two = [];
+    expect(new Map([[{ k: 1 }, a], [{ k: 2 }, b]])).toEqual(new Map([[{ k: 2 }, recording(two, 2)], [{ k: 1 }, recording(one, 1)]]));
+    expect([one, two]).toEqual([[a], [b]]);
+  });
+
+  test("a Map entry is settled under its key, or else compared with every entry", () => {
+    const key = {};
+    const same = [], differs = [];
+    const value = { v: 1 }, other = { v: 2 };
+    expect(new Map([[key, value]])).toEqual(new Map([[key, recording(same, 1)]]));
+    expect(same).toEqual([value]);
+    expect(new Map([[key, other]])).not.toEqual(new Map([[key, recording(differs, 1)]]));
+    expect(differs).toEqual([other, other]);
+  });
+
+  test("nested Sets and the other deep-equality matchers try every candidate too", () => {
+    const record = () => {
+      const first = [], second = [];
+      return { first, second, set: new Set([recording(first, 1), recording(second, 2)]) };
+    };
+    const a = { v: 1 }, b = { v: 2 };
+    let r = record();
+    expect(new Set([new Set([a, b])])).toEqual(new Set([r.set]));
+    expect([r.first, r.second]).toEqual([[a, b], [a, b]]);
+    r = record();
+    expect(new Error("x", { cause: new Set([a, b]) })).toEqual(new Error("x", { cause: r.set }));
+    expect([r.first, r.second]).toEqual([[a, b], [a, b]]);
+    const sample = [];
+    const c = { v: 1, w: 1 };
+    expect({ s: new Set([a, c]) }).toEqual(expect.objectContaining({ s: new Set([recording(sample, 1), { v: 1, w: 1 }]) }));
+    expect(sample).toEqual([a, c]);
+  });
+
+  test("Sets and Maps that hold themselves or each other keep their verdicts", () => {
+    const self = new Set();
+    self.add(self);
+    const other = new Set();
+    other.add(other);
+    expect(self).toEqual(other);
+    const b1 = new Set();
+    const b2 = new Set([b1]);
+    b1.add(b2);
+    expect(self).not.toEqual(b1);
+    expect(b1).toEqual(self);
+    const withObject = () => {
+      const s = new Set([{ v: 1 }]);
+      s.add(s);
+      return s;
+    };
+    expect(withObject()).toStrictEqual(withObject());
+    const m1 = new Map();
+    const m2 = new Map([["k", m1]]);
+    m1.set("k", m2);
+    const m = new Map();
+    m.set("k", m);
+    expect(m1).toEqual(m);
+    const keyed = () => {
+      const k = new Map();
+      k.set(k, k);
+      return k;
+    };
+    expect(keyed()).toEqual(keyed());
+  });
+});

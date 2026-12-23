@@ -1017,7 +1017,8 @@
     const isIterableKind = (v) => isSet(v) || isMap(v) ||
       (typeof v === 'object' && !isArray(v) && (isPlainString(v) || iterates(v, typedKind(v))));
     // every actual member must be held by the expected Set or equal some expected member, which may match several, as
-    // in Vitest's iterableEquality
+    // in Vitest's iterableEquality: a member the expected Set does not hold is compared with every expected member, even
+    // after one matched, and the first member that matches none ends the comparison
     function setsEqual(a, b, same) {
       const xs = setMembers(a), ys = setMembers(b);
       for (let i = 0; i < xs.length; i++) {
@@ -1027,11 +1028,15 @@
           if (isObject(x)) equalTaint++;
           continue;
         }
-        if (!someList(ys, (y) => same(x, y))) return false;
+        let found = false;
+        for (let j = 0; j < ys.length; j++) if (same(x, ys[j])) found = true;
+        if (!found) return false;
       }
       return true;
     }
-    // every actual entry must match the expected entry under its key or some expected entry on key and value
+    // every actual entry must match the expected entry under its key or some expected entry on key and value, as in
+    // Vitest's iterableEquality: once the entry under its key fails, every expected entry's key is compared, even after
+    // one matched, and the value of each whose key matched
     function mapsEqual(a, b, same) {
       const xs = mapEntries(a), ys = mapEntries(b);
       for (let i = 0; i < xs.length; i++) {
@@ -1040,7 +1045,9 @@
           if (isObject(x[0])) equalTaint++;
           if (same(x[1], apply(mapGet, b, [x[0]]))) continue;
         }
-        if (!someList(ys, (y) => same(x[0], y[0]) && same(x[1], y[1]))) return false;
+        let found = false;
+        for (let j = 0; j < ys.length; j++) if (same(x[0], ys[j][0]) && same(x[1], ys[j][1])) found = true;
+        if (!found) return false;
       }
       return true;
     }

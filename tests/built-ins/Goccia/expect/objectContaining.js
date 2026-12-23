@@ -51,3 +51,16 @@ describe("expect.objectContaining", () => {
     );
   });
 });
+
+describe("expect.objectContaining with a Set", () => {
+  test("its sample's Set member is compared with every received member", () => {
+    const seen = [];
+    const a = { v: 1 }, b = { v: 1, w: 1 };
+    const recording = expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === 1;
+    });
+    expect({ s: new Set([a, b]) }).toEqual(expect.objectContaining({ s: new Set([recording, { v: 1, w: 1 }]) }));
+    expect(seen).toEqual([a, b]);
+  });
+});
