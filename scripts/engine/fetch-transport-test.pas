@@ -704,17 +704,17 @@ end;
 
 { FetchOverNetwork with connections the host keeps across engines, and a cancel from another thread }
 procedure CheckForwardShared;
-const PORT = 'return await (await fetch(base + "/connection")).text();';
+const READ_PORT_SCRIPT = 'return await (await fetch(base + "/connection")).text();';
 var T: TTestTransport; Ref: IGocciaFetchTransport; First: string; Canceller: TCancelThread;
 begin
   T := TTestTransport.Create(mForward);
   Ref := T;
   T.Connections := CreateHTTPConnections;
   try
-    First := RunWith(Ref, PORT);
-    Expect(RunWith(Ref, PORT), First, 'the next engine''s request uses the connection the first one left');
+    First := RunWith(Ref, READ_PORT_SCRIPT);
+    Expect(RunWith(Ref, READ_PORT_SCRIPT), First, 'the next engine''s request uses the connection the first one left');
     T.Connections.Close;
-    Check(RunWith(Ref, PORT) <> First, 'closed connections are not used again');
+    Check(RunWith(Ref, READ_PORT_SCRIPT) <> First, 'closed connections are not used again');
     T.Cancellation := TNetworkCancellation.Create;
     Canceller := TCancelThread.Create(True);
     try

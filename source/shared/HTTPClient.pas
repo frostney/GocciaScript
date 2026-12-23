@@ -2444,6 +2444,23 @@ var
     FreeAndNil(Connection);
   end;
 
+  { Takes an idle connection to an address this request may reach. Another
+    policy may have opened one to an address this one refuses; the lookup
+    that follows then finds those it allows. }
+  procedure TakeConnection(const AParsed: THTTPParsedURL);
+  var
+    MethodDenied: Boolean;
+    Reason: string;
+  begin
+    Connection := Pool.Take(HTTPOrigin(AParsed));
+    if not Assigned(Connection) then
+      Exit;
+    Connection.Bind(DeadlineNs, Cancellation);
+    if AddressDenial(AParsed, Connection.Address, Reason,
+       MethodDenied) <> adNone then
+      CloseConnection;
+  end;
+
   { The hop is done with the connection, which another request may use when
     the response ended cleanly. }
   procedure ReleaseConnection;
@@ -2502,22 +2519,18 @@ begin
       { A hop made again asks for the same name. }
       if not Retried then
         ValidateName(Parsed);
-      { Only GET and HEAD use a connection again: it may turn out dead, and a
-        request that changes something is never sent twice. }
-      if Assigned(Pool) and not Assigned(Connection) and not Retried and
-         IsReadOnlyHTTPMethod(Method) then
-      begin
-        Connection := Pool.Take(HTTPOrigin(Parsed));
-        if Assigned(Connection) then
-          Connection.Bind(DeadlineNs, Cancellation);
-      end;
-      Retried := False;
-      Reused := Assigned(Connection);
-      if Reused then
+      if Assigned(Connection) then
         { The address the connection was pinned to is checked again, without a
           second lookup. }
         ValidateAddress(Parsed, Connection.Address)
-      else
+      else if Assigned(Pool) and not Retried and
+         IsReadOnlyHTTPMethod(Method) then
+        { Only GET and HEAD use a connection again: it may turn out dead, and
+          a request that changes something is never sent twice. }
+        TakeConnection(Parsed);
+      Retried := False;
+      Reused := Assigned(Connection);
+      if not Reused then
       begin
         ARecorder.BeginStep(hesLookup);
         { Runs on every pass of this loop that opens a connection, so a

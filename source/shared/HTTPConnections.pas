@@ -22,7 +22,7 @@ uses
   TransportSecurity;
 
 const
-  { An idle connection is not used after this long. Many servers close theirs
+  { A connection that was idle for longer than this is not used. Many servers close theirs
     sooner, which a request finds out before it takes one. }
   IDLE_CONNECTION_LIMIT_SECONDS = 60;
   { The idle connections a pool keeps at most, the most recent ones. }
@@ -115,9 +115,11 @@ destructor THTTPConnection.Destroy;
 begin
   try
     CloseTransportSecurity(Transport);
-  finally
-    CloseHTTPSocket(Socket);
+  except
+    { Telling the server is a courtesy: no request fails for it. }
+    on ETransportSecurityError do;
   end;
+  CloseHTTPSocket(Socket);
   inherited;
 end;
 

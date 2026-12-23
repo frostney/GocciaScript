@@ -71,7 +71,8 @@ procedure FetchDone;
   its headers, the address it connected to and how long each step took, before AResponder is answered
   (THTTPExchangeEvent).
   AConnections, when given, are the connections it shares with the caller's other requests (CreateHTTPConnections,
-  HTTPClient); without them it closes its own. Cancelling ACancellation ends it wherever it waits on the network }
+  HTTPClient); without them it closes its own. Cancelling ACancellation ends it, during a name lookup once
+  that returns }
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
   const AOnExchange: THTTPExchangeEvent = nil; const AConnections: THTTPConnections = nil;
   const ACancellation: TNetworkCancellation = nil);

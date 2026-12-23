@@ -33,6 +33,8 @@ type
 {$ENDIF}
 
 type
+  ETransportSecurityError = class(Exception);
+
   TTransportSecurityConnection = record
   public
     Active: Boolean;
@@ -67,8 +69,8 @@ procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
 procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ADeadlineNanoseconds: Int64;
   const ACancellation: TNetworkCancellation);
-{ The connection holds bytes it took from the socket and has not returned
-  from a read. }
+{ The connection holds decrypted bytes no read has returned. What it did not
+  take from the socket is still there: OpenSSL's read-ahead stays off. }
 function TransportSecurityHasInput(
   const AConnection: TTransportSecurityConnection): Boolean;
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
@@ -201,9 +203,6 @@ implementation
 
 {$IFDEF GOCCIA_NO_SOCKETS}
 
-type
-  ETransportSecurityError = class(Exception);
-
 const
   NO_TLS_ERROR = 'TLS transport is not available on this platform';
 
@@ -281,9 +280,6 @@ const
     builds on every platform, reads. }
   ERR_SEC_SUCCESS = 0;
   ERR_SSL_WOULD_BLOCK = -9803;
-
-type
-  ETransportSecurityError = class(Exception);
 
 function EncodeTLSHostName(const AHost: string): TBytes;
 var
