@@ -412,17 +412,19 @@ p {
     display: none;
   }
 }
-@media (min-width: 1025px) and (max-width: 1150px) {
+@media (min-width: 1024px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
   }
 }
-@media (min-width: 1025px) and (max-width: 1319px) {
+@media (min-width: 1024px) and (max-width: 1319px) {
   .astryx-desktop-nav {
     gap: 0.35rem;
   }
 }
-@media (max-width: 1024px) {
+/* AppShell shows its menu button below the same width (`breakpoint: "lg"` in
+   site-shell.tsx). */
+@media (width < 1024px) {
   .site-top-nav {
     padding-inline: 0.75rem;
   }
@@ -729,7 +731,7 @@ p {
 .cmd-tabs-wrap[data-command-set="os"] .cmd-tabs [role="radio"] {
   min-width: 6rem;
 }
-.cmd-tabs-wrap [role="tabpanel"] .astryx-codeblock {
+.cmd-tabs-wrap [role="tabpanel"] .astryx-code-block {
   border-start-start-radius: 0;
 }
 
@@ -2512,6 +2514,7 @@ a.info-term {
   min-height: 0;
 }
 .pg-example-button {
+  height: auto;
   width: 100%;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -2519,6 +2522,7 @@ a.info-term {
   color: var(--ink-2);
   cursor: pointer;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem;
   padding: 0.65rem 0.7rem;
   text-align: left;
@@ -2535,6 +2539,7 @@ a.info-term {
   color: var(--ink);
 }
 .pg-example-button span {
+  justify-content: start;
   font-size: 0.88rem;
   font-weight: 600;
   line-height: 1.25;
@@ -2543,6 +2548,8 @@ a.info-term {
   white-space: nowrap;
 }
 .pg-example-button small {
+  display: block;
+  margin-top: 0.25rem;
   color: var(--ink-3);
   font-size: 0.74rem;
   line-height: 1.35;
