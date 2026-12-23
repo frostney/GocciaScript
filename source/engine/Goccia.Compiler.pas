@@ -609,6 +609,7 @@ type
     ContJumps: TJumpList;
     IsLoop: Boolean;
     IsSwitch: Boolean;       { with neither set: a labelled statement, which only a break naming its label leaves }
+    Node: TGocciaASTNode;    { the loop statement, nil once it is known to make no closure (EmitCloseLeft) }
     ScopeDepth: Integer;     { scope count when the loop/switch began }
     TryDepth: Integer;
     { the base register of the loop's per-iteration scope when its body makes a closure, else -1: a break or
@@ -827,6 +828,7 @@ type
     function ResolveLocal(F: TFuncState; const N: UnicodeString; out Reg: Integer): Boolean;
     function ResolveUpval(F: TFuncState; const N: UnicodeString): Integer;
     procedure EmitCloseFrom(Depth: Integer);
+    procedure EmitCloseLeft(ScopeDepth, LoopDepth: Integer);
     { functions }
     procedure MakeLazyStub(T: PFuncTemplate; const Name: UnicodeString; Id: Integer; IsArrow, IsGenerator,
       IsAsync, IsMethod, IsClassCtor, IsDerived, ObjMeth, NoArgs, StaticBlk: Boolean);
@@ -979,7 +981,7 @@ type
     procedure CompilePrivateGet(E: TGocciaPrivateMemberExpression; Dest: Integer; ThisDest: Integer = -1);
     function InDerivedCtor: Boolean;
     procedure LoadThis(Dest: Integer);
-    procedure BeginLoop(IsLoop: Boolean; IsSwitch: Boolean = False);
+    procedure BeginLoop(Loop: TGocciaASTNode; IsSwitch: Boolean = False);
     procedure EndLoop(ContTarget, BreakTarget: Integer);
     procedure EmitFinallyUnwind(ToTryDepth: Integer);
     { expressions }
@@ -2476,6 +2478,25 @@ begin
   for I := FS.ScopeCount - 1 downto Depth do
     if FS.Scopes[I].Captured then begin Any := True; Base := FS.Scopes[I].BaseReg; end;
   if Any then Emit(Ins(opClose, Base, 0, 0));
+end;
+
+{ a jump out of the scopes from ScopeDepth on and the loops from LoopDepth on. An iteration before may have run code
+  that stands after the jump, so when one of these loops makes a closure, a scope around it can be captured although
+  its Captured flag does not say so yet: then all these scopes are closed }
+procedure TCompiler.EmitCloseLeft(ScopeDepth, LoopDepth: Integer);
+var I: Integer;
+begin
+  for I := LoopDepth to FS.LoopCount - 1 do
+    if FS.Loops[I].Node <> nil then
+    begin
+      if MakesClosure(FS.Loops[I].Node) then
+      begin
+        if ScopeDepth < FS.ScopeCount then Emit(Ins(opClose, FS.Scopes[ScopeDepth].BaseReg, 0, 0));
+        Exit;
+      end;
+      FS.Loops[I].Node := nil;
+    end;
+  EmitCloseFrom(ScopeDepth);
 end;
 
 { ---------------- identifiers ---------------- }
@@ -5756,7 +5777,7 @@ end;
 procedure TCompiler.CompileForOfUsingBody(S: TGocciaForOfStatement; V: Integer);
 var Cap, ExcReg, OuterTry, SavedCap, R: Integer;
 begin
-  BeginLoop(True);
+  BeginLoop(S);
   MarkIterationScope(S.Body);
   BeginUsingRegion(S.IsAwaitUsing, Cap, ExcReg, OuterTry, SavedCap);
   R := DeclareLocal(S.BindingName, True, S);
@@ -5813,7 +5834,8 @@ begin
   PatchHere(J);
 end;
 
-procedure TCompiler.BeginLoop(IsLoop: Boolean; IsSwitch: Boolean);
+{ Loop: the loop statement, nil for a switch or a labelled statement }
+procedure TCompiler.BeginLoop(Loop: TGocciaASTNode; IsSwitch: Boolean);
 begin
   if FS.LoopCount >= Length(FS.Loops) then SetLength(FS.Loops, FS.LoopCount * 2 + 8);
   with FS.Loops[FS.LoopCount] do
@@ -5824,7 +5846,8 @@ begin
     ScopeDepth := FS.ScopeCount;
     TryDepth := FS.TryCount;
   end;
-  FS.Loops[FS.LoopCount].IsLoop := IsLoop;
+  FS.Loops[FS.LoopCount].IsLoop := Loop <> nil;
+  FS.Loops[FS.LoopCount].Node := Loop;
   FS.Loops[FS.LoopCount].IsSwitch := IsSwitch;
   FS.Loops[FS.LoopCount].IterBase := -1;
   FS.PendingLabels := nil;
@@ -5856,9 +5879,12 @@ end;
   hidden scopes stay allocated, so the value on its way out and their locals are kept }
 procedure TCompiler.FinallyOnExit(TryIndex: Integer);
 var Info: TFinallyInfo; Scopes: array of TScope; Loops: array of TLoopInfo; Tries: array of TFinallyInfo;
-  J, SavedScopes, SavedLoops, SavedTries, SavedWith: Integer;
+  Names: array of UnicodeString; Funcs: array of TFuncState; ScopeNos, Kinds, Depths: array of Integer;
+  J, SavedScopes, SavedLoops, SavedTries, SavedWith, LeftWith: Integer;
 begin
   Info := FS.Tries[TryIndex];
+  { a break or continue of the block leaves the try statement for good, and its own closing sees no hidden scope }
+  EmitCloseLeft(Info.ScopeDepth, Info.LoopDepth);
   SavedScopes := FS.ScopeCount;
   SavedLoops := FS.LoopCount;
   SavedTries := FS.TryCount;
@@ -5873,6 +5899,12 @@ begin
     scopes }
   while (WithCount > 0) and (WithFuncs[WithCount - 1] = FS) and (WithKinds[WithCount - 1] = 0) and
         (WithScopes[WithCount - 1] > Info.ScopeDepth) do Dec(WithCount);
+  LeftWith := WithCount;
+  Names := Copy(WithNames, LeftWith, SavedWith - LeftWith);
+  Funcs := Copy(WithFuncs, LeftWith, SavedWith - LeftWith);
+  ScopeNos := Copy(WithScopes, LeftWith, SavedWith - LeftWith);
+  Kinds := Copy(WithKinds, LeftWith, SavedWith - LeftWith);
+  Depths := Copy(WithDepths, LeftWith, SavedWith - LeftWith);
   FS.ScopeCount := Info.ScopeDepth;
   FS.LoopCount := Info.LoopDepth;
   FS.TryCount := TryIndex;
@@ -5896,6 +5928,14 @@ begin
     FS.ScopeCount := SavedScopes;
     FS.LoopCount := SavedLoops;
     FS.TryCount := SavedTries;
+    for J := 0 to High(Names) do
+    begin
+      WithNames[LeftWith + J] := Names[J];
+      WithFuncs[LeftWith + J] := Funcs[J];
+      WithScopes[LeftWith + J] := ScopeNos[J];
+      WithKinds[LeftWith + J] := Kinds[J];
+      WithDepths[LeftWith + J] := Depths[J];
+    end;
     WithCount := SavedWith;
   end;
 end;
@@ -5945,7 +5985,7 @@ begin
   if Found < 0 then RaiseEarlyError('Illegal break or continue statement: no such target', Node);
   EmitFinallyUnwind(FS.Loops[Found].TryDepth);
   if FS.Loops[Found].IterBase >= 0 then Emit(Ins(opClose, FS.Loops[Found].IterBase, 0, 0))
-  else EmitCloseFrom(FS.Loops[Found].ScopeDepth);
+  else EmitCloseLeft(FS.Loops[Found].ScopeDepth, Found + 1);
   J := EmitJ(opJmp, 0, 0);
   if IsBreak then AddJump(FS.Loops[Found].BreakJumps, J) else AddJump(FS.Loops[Found].ContJumps, J);
 end;
@@ -6012,7 +6052,7 @@ begin
     StmtCore(St)
   else
   begin
-    BeginLoop(False);
+    BeginLoop(nil);
     StmtCore(St);
     EndLoop(Here, Here);
   end;
@@ -6346,7 +6386,7 @@ begin
   SetLength(FalseL, 0);
   HasCond := Assigned(S.Condition);
   if HasCond then BranchFalse(S.Condition, FalseL);
-  BeginLoop(True);
+  BeginLoop(S);
   Stmt(S.Body);
   ContTarget := Here;
   { per-iteration bindings: close the head scope's captures before the update (CreatePerIterationEnvironment);
@@ -6382,7 +6422,7 @@ begin
   Top := Here;
   SetLength(FalseL, 0);
   BranchFalse(S.Condition, FalseL);
-  BeginLoop(True);
+  BeginLoop(S);
   Stmt(S.Body);
   PatchTo(EmitJ(opJmp, 0, 0), Top);
   PatchListHere(FalseL);
@@ -6394,7 +6434,7 @@ var Top, Cont: Integer; TrueL: TJumpList; I: Integer;
 begin
   CheckStatementBody(S.Body, False, FS.Tpl^.IsStrict);
   Top := Here;
-  BeginLoop(True);
+  BeginLoop(S);
   Stmt(S.Body);
   Cont := Here;
   SetLength(TrueL, 0);
@@ -6480,7 +6520,7 @@ begin
       DeclareMatchBindings(S.MatchPattern);
       MatchTest(V, S.MatchPattern, MissL);
     end;
-    BeginLoop(True);
+    BeginLoop(S);
     MarkIterationScope(S.Body);
     Stmt(S.Body);
     PatchListHere(MissL);
@@ -6575,7 +6615,7 @@ begin
     { the binding has the value and the pattern took what it needs: nothing reads V before the next step writes
       it, so a value the body drops is not kept by the loop while the body awaits }
     Emit(Ins(opLoadUndef, V, 0, 0));
-    BeginLoop(True);
+    BeginLoop(S);
     MarkIterationScope(S.Body);
     Stmt(S.Body);
     PatchListHere(MissL);
@@ -6647,7 +6687,7 @@ begin
     BindPattern(S.BindingPattern, V, not S.IsVar, S.IsConst)
   else if Assigned(S.AssignmentTarget) then
     BindPattern(S.AssignmentTarget, V, False, False);
-  BeginLoop(True);
+  BeginLoop(S);
   MarkIterationScope(S.Body);
   Stmt(S.Body);
   PopScope;
@@ -6709,7 +6749,7 @@ begin
     FreeTo(T);
   end;
   JDefault := EmitJ(opJmp, 0, 0);
-  BeginLoop(False, True);
+  BeginLoop(nil, True);
   SetLength(Bodies, S.Cases.Count);
   for I := 0 to S.Cases.Count - 1 do
   begin
