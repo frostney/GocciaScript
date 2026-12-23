@@ -2,6 +2,9 @@
 
 **Date:** 2026-12-23
 **Area:** `runtime`, `embedding`
+**Supersedes in part:** [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md)'s "no connection outlives the
+request", "A response that did arrive is never requested twice" and "`Connection: close` is sent only when no reuse can
+follow"; ADR 0170's other decisions stand.
 **Related:** [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md), [ADR 0190](0190-fetch-connects-across-address-families.md), [ADR 0313](0313-the-http-client-reports-each-hop-it-makes-to-its-caller.md)
 
 ## Context
@@ -20,13 +23,15 @@ handshake with each of them. ADR 0170 left reuse across requests for later.
   connection. A request with any other method is never sent twice, so it opens
   its own, which later requests may use.
 - **The request that takes one runs its own checks:** the name, and the address
-  the connection was opened to, against its own policy.
+  the connection was opened to, against its own policy. When that address is
+  refused, the connection is closed and the request looks the name up. A
+  request that is made once more checks its addresses again, not its name.
 - **One that is not silent is closed, not used:** the server ended it, or sent
   bytes no request asked for. A `408` that answers a request on an open
   connection says the same (RFC 9110 section 15.5.9), so that request is made
   once more too.
 - **An engine has its own connections,** at most 16 idle ones, none of them
-  used after 60 seconds, and closes them when it ends. They are never shared between
+  used once it was idle for 60 seconds, and closes them when it ends. They are never shared between
   engines, so one script cannot learn from the time a request takes which
   servers another one used.
 - **An embedder that forwards requests decides for itself.**

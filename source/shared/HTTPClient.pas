@@ -2625,6 +2625,44 @@ var
     Result := True;
   end;
 
+  { Whether the policy allows a connection another request opened. Another
+    policy may have opened it to an address this one refuses; the lookup that
+    follows then finds those it allows. }
+  function MayReach(const AAddress: string): Boolean;
+  var
+    MethodDenied: Boolean;
+    Reason: string;
+  begin
+    Result := AddressDenial(Parsed, AAddress, Reason, MethodDenied) = adNone;
+  end;
+
+  { Finds a connection to share, or an idle one to take. Only GET and HEAD
+    take an HTTP/1.1 connection: it may turn out dead, and a request that
+    changes something is never sent twice. }
+  procedure ChooseConnection;
+  begin
+    if (Parsed.Scheme = 'https') and TransportSecurityOffersProtocols then
+    begin
+      Shared := Pool.Share(Origin, DeadlineNs, Cancellation, IsOpener);
+      { It may have waited. }
+      CheckCancelled;
+      RemainingTimeoutMilliseconds;
+      if Assigned(Shared) and not MayReach(Shared.Address) then
+        EndSharedUse;
+    end;
+    if Assigned(Shared) or (Retries > 0) or
+       not IsReadOnlyHTTPMethod(Method) then
+      Exit;
+    Connection := Pool.Take(Origin);
+    if not Assigned(Connection) then
+      Exit;
+    Connection.Bind(DeadlineNs, Cancellation);
+    if MayReach(Connection.Address) then
+      EndOpening(True)
+    else
+      CloseConnection;
+  end;
+
   { The hop is done with the connection, which another request may use when
     the response ended cleanly. }
   procedure ReleaseConnection;
@@ -2690,36 +2728,14 @@ begin
       if Retries = 0 then
         ValidateName(Parsed);
       Origin := HTTPOrigin(Parsed);
-      if Assigned(Pool) and not Assigned(Connection) then
-      begin
-        if (Parsed.Scheme = 'https') and TransportSecurityOffersProtocols then
-        begin
-          Shared := Pool.Share(Origin, DeadlineNs, Cancellation, IsOpener);
-          { It may have waited. }
-          CheckCancelled;
-          RemainingTimeoutMilliseconds;
-        end;
-        { Only GET and HEAD use an HTTP/1.1 connection again: it may turn out
-          dead, and a request that changes something is never sent twice. }
-        if not Assigned(Shared) and (Retries = 0) and
-           IsReadOnlyHTTPMethod(Method) then
-        begin
-          Connection := Pool.Take(Origin);
-          if Assigned(Connection) then
-          begin
-            EndOpening(True);
-            Connection.Bind(DeadlineNs, Cancellation);
-          end;
-        end;
-      end;
-      Reused := Assigned(Connection) or Assigned(Shared);
-      { The address the connection was pinned to is checked again, without a
-        second lookup. }
-      if Assigned(Shared) then
-        ValidateAddress(Parsed, Shared.Address)
-      else if Reused then
+      if Assigned(Connection) then
+        { The address the connection was pinned to is checked again, without a
+          second lookup. }
         ValidateAddress(Parsed, Connection.Address)
-      else
+      else if Assigned(Pool) then
+        ChooseConnection;
+      Reused := Assigned(Connection) or Assigned(Shared);
+      if not Reused then
       begin
         ARecorder.BeginStep(hesLookup);
         { Runs on every pass of this loop that opens a connection, so a

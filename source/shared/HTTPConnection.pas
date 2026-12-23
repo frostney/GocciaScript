@@ -85,9 +85,11 @@ destructor THTTPConnection.Destroy;
 begin
   try
     CloseTransportSecurity(Transport);
-  finally
-    CloseHTTPSocket(Socket);
+  except
+    { Telling the server is a courtesy: no request fails for it. }
+    on ETransportSecurityError do;
   end;
+  CloseHTTPSocket(Socket);
   inherited;
 end;
 

@@ -79,8 +79,8 @@ procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
 procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ADeadlineNanoseconds: Int64;
   const ACancellation: TNetworkCancellation);
-{ The connection holds bytes it took from the socket and has not returned
-  from a read. }
+{ The connection holds decrypted bytes no read has returned. What it did not
+  take from the socket is still there: OpenSSL's read-ahead stays off. }
 function TransportSecurityHasInput(
   const AConnection: TTransportSecurityConnection): Boolean;
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;

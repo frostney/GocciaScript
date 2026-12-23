@@ -19,8 +19,8 @@ uses
   NetworkCancellation;
 
 const
-  { An idle connection is not used after this long. Many servers close theirs
-    sooner, which a request finds out before it takes one. }
+  { A connection that was idle for longer than this is not used. Many servers
+    close theirs sooner, which a request finds out before it takes one. }
   IDLE_CONNECTION_LIMIT_SECONDS = 60;
   { The idle connections a pool keeps at most, the most recent ones, of each
     of the two kinds. }

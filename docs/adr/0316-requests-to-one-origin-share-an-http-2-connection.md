@@ -2,7 +2,10 @@
 
 **Date:** 2026-12-23
 **Area:** `runtime`, `embedding`
-**Related:** [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md), [ADR 0313](0313-the-http-client-reports-each-hop-it-makes-to-its-caller.md), [ADR 0315](0315-requests-share-idle-connections-within-an-engine.md)
+**Supersedes in part:** over HTTP/2, [ADR 0315](0315-requests-share-idle-connections-within-an-engine.md)'s "Only `GET`
+and `HEAD` take one" and "Requests that run at the same time still use a connection each"; ADR 0315's other decisions
+stand.
+**Related:** [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md), [ADR 0313](0313-the-http-client-reports-each-hop-it-makes-to-its-caller.md)
 
 ## Context
 

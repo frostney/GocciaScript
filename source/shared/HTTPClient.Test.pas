@@ -126,6 +126,7 @@ type
     procedure TestMethodHostCheckRefusesPostAfter307Redirect;
     procedure TestHostCheckFallbackWhenMethodHostCheckUnset;
     procedure TestRequestsShareAConnection;
+    procedure TestRequestsThatFollowNothingShareAConnection;
     procedure TestConnectionsOfARedirectAreShared;
     procedure TestPostNeverTakesAnIdleConnection;
     procedure TestClosedIdleConnectionIsNotUsed;
@@ -1378,6 +1379,8 @@ begin
     TestHostCheckFallbackWhenMethodHostCheckUnset);
   Test('Requests share an idle connection',
     TestRequestsShareAConnection);
+  Test('Requests that can follow no redirect share a connection too',
+    TestRequestsThatFollowNothingShareAConnection);
   Test('A redirect leaves its connections to later requests',
     TestConnectionsOfARedirectAreShared);
   Test('A POST request never takes an idle connection',
@@ -3016,10 +3019,20 @@ begin
   try
     Fixture.Policy.HostCheck := Gate.Check;
     Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
-    Gate.DenyAddressCheck := Gate.AddressChecks + 1;
+    { Every address is refused. }
+    Fixture.Policy.DenyPrivateRanges := True;
     Expect<string>(Copy(Fixture.Fetch('/ok'), 1, 6)).ToBe('error:');
+    Fixture.Policy.DenyPrivateRanges := False;
     Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
-    Expect<string>(Fixture.Finish).ToBe('1 GET /ok;GET /ok;');
+    { Only the address of the open connection is refused, so the request opens
+      its own, which the server is too busy with the first one to take. }
+    Gate.DenyAddressCheck := Gate.AddressChecks + 1;
+    Expect<string>(Copy(RequestOutcome('GET', Fixture.URL('/ok'), nil,
+      Fixture.Policy, 200), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Log.Summary).ToBe('GET 200 new LCTSWR|' +
+      'GET 0 new L-----|GET 200 reused ---SWR|GET 0 new LCT---');
+    Fixture.Finish;
+    Expect<string>(Fixture.Server.Requests).ToBe('GET /ok;GET /ok;');
   finally
     Gate.Free;
     Fixture.Free;
@@ -4382,6 +4395,9 @@ type
     Port: Word;
     Connections: Integer;
     Served: Integer;
+    { The parts after a late marker it sent, and the connections it closed. }
+    LateParts: Integer;
+    Closes: Integer;
     { 20 unless set. }
     LateMilliseconds: Integer;
     { Serves on an ephemeral 127.0.0.1 port. }
@@ -4478,6 +4494,7 @@ begin
             Sleep(LateMilliseconds);
             fpSend(Connection, @Late[1], Length(Late),
               {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+            Inc(LateParts);
           end;
           if ResetAfter then
           begin
@@ -4492,6 +4509,7 @@ begin
       finally
         if Connection >= 0 then
           CloseSocket(Connection);
+        Inc(Closes);
       end;
     end;
   finally
@@ -5153,6 +5171,20 @@ begin
     Result := Result + FetchKeepAlive(Server, Policy) + ';';
 end;
 
+{ Waits, at most 10 s, until the server's thread counted ACounter to AValue. }
+function Reaches(const ACounter: PInteger; const AValue: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to 1000 do
+  begin
+    if ACounter^ >= AValue then
+      Exit(True);
+    Sleep(10);
+  end;
+  Result := False;
+end;
+
 procedure THTTPClientTests.TestRequestsShareAConnection;
 var
   Shared: TSharedConnections;
@@ -5196,6 +5228,23 @@ begin
   end;
 end;
 
+{ A request that can follow no redirect keeps its connection too. }
+procedure THTTPClientTests.TestRequestsThatFollowNothingShareAConnection;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_HOP, KEEP_ALIVE_HOP]);
+  try
+    Shared.Policy.RedirectMode := hrmManual;
+    Expect<string>(Shared.Get(2)).ToBe('302|;302|;');
+    Expect<string>(FindHeader(Shared.Log.Exchanges[0].RequestHeaders,
+      'connection')).ToBe('');
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
 { A request that changes something is sent once, so it never risks a
   connection that may turn out dead. The server is busy with its first
   connection, so the POST request's own waits unanswered. }
@@ -5232,11 +5281,9 @@ begin
     KEEP_ALIVE_DONE]);
   try
     Shared.Get(1);
-    { the close arrives }
-    Sleep(50);
-    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
-    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
-      'GET 200 new LC-SWR');
+    Expect<Boolean>(Reaches(@Shared.Server.Closes, 1)).ToBe(True);
+    Expect<Boolean>((Shared.Policy.Connections as THTTPConnectionPool).Take(
+      Format('http://127.0.0.1:%d', [Shared.Server.Port])) = nil).ToBe(True);
   finally
     Shared.Free;
   end;
@@ -5291,7 +5338,7 @@ begin
     #13#10#13#10'stray', KEEP_ALIVE_DONE]);
   try
     Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
-    Sleep(100);
+    Expect<Boolean>(Reaches(@Shared.Server.LateParts, 1)).ToBe(True);
     Expect<string>(Shared.Get(1)).ToBe('200|ok;');
     Expect<Integer>(Shared.Server.Connections).ToBe(3);
   finally
@@ -5323,40 +5370,53 @@ begin
   end;
 end;
 
+{ The request that takes a connection runs its own checks. }
 procedure THTTPClientTests.TestIdleConnectionIsCheckedAgain;
 var
-  Denied: string;
-  DenyAddress: Boolean;
   Gate: THopGate;
   Shared: TSharedConnections;
 begin
-  for DenyAddress := False to True do
-  begin
-    Gate := THopGate.Create;
-    Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
-    try
-      Shared.Get(1);
-      if DenyAddress then
-        Gate.DenyAddressCheck := 1
-      else
-        Gate.DenyNameCheck := 1;
-      Shared.Policy.HostCheck := Gate.Check;
-      Denied := '';
-      try
-        HTTPGet(Format('http://127.0.0.1:%d/', [Shared.Server.Port]), nil,
-          nil, 5000, Shared.Policy);
-      except
-        on E: EHTTPDestinationDenied do
-          Denied := E.Scope;
-      end;
-      Expect<string>(Denied).ToBe(Format('127.0.0.1:%d',
-        [Shared.Server.Port]));
-      Expect<Integer>(Shared.Server.Served).ToBe(1);
-      Expect<Integer>(Gate.AddressChecks).ToBe(Ord(DenyAddress));
-    finally
-      Shared.Free;
-      Gate.Free;
-    end;
+  { The name is refused before anything is looked up. }
+  Gate := THopGate.Create;
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Gate.DenyNameCheck := 1;
+    Shared.Policy.HostCheck := Gate.Check;
+    Expect<string>(Shared.Get(1)).ToBe(Format('error: fetch destination not ' +
+      'allowed: 127.0.0.1:%d (denied by the test);', [Shared.Server.Port]));
+    Expect<Integer>(Gate.AddressChecks).ToBe(0);
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+    Gate.Free;
+  end;
+  { The address of the connection is refused, the one the lookup finds is
+    not. }
+  Gate := THopGate.Create;
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Gate.DenyAddressCheck := 1;
+    Shared.Policy.HostCheck := Gate.Check;
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<Integer>(Gate.NameChecks).ToBe(1);
+    Expect<Integer>(Gate.AddressChecks).ToBe(2);
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+  finally
+    Shared.Free;
+    Gate.Free;
+  end;
+  { Every address is refused. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Shared.Policy.DenyPrivateRanges := True;
+    Expect<string>(Shared.Get(1)).ToBe('error: fetch destination not allowed: '
+      + '127.0.0.1 resolves to private address 127.0.0.1;');
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
   end;
 end;
 

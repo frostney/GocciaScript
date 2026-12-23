@@ -889,13 +889,14 @@ console.log('outer', new URL(outer.url).pathname)
 # A GET or HEAD request takes a connection an earlier request left open (ADR 0315); the server answers with the
 # client's port.
 check "requests to one origin share their connections" 0 "
-const port = async () => (await fetch('${BASE}/connection')).text()
+const port = async (path = '/connection') => (await fetch('${BASE}' + path)).text()
+await fetch('${BASE}/arrivals-reset')
 const first = await port()
 const second = await port()
-const together = new Set(await Promise.all([port(), port(), port(), port()]))
+const together = new Set(await Promise.all(Array.from({ length: 4 }, () => port('/connection/4'))))
 const later = new Set([await port(), await port(), await port()])
-console.log(first === second, together.has(first), together.size > 1, [...later].every((p) => together.has(p)))
-" "true true true true"
+console.log(first === second, together.has(first), together.size, [...later].every((p) => together.has(p)))
+" "true true 4 true"
 
 # Two files are two engines, and each has its own connections.
 echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
