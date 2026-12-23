@@ -99,10 +99,15 @@ runs:
         overwrite: ${{ inputs.overwrite }}
         include-hidden-files: ${{ inputs.include-hidden-files }}
 
+    # The pause runs in the background and is waited for, so a cancel ends it
+    # at once: bash acts on a signal only after a foreground command ends.
     - name: Wait before retrying upload
       if: ${{ !cancelled() && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}
       shell: bash
-      run: sleep 10
+      run: |
+        trap 'exit 130' INT TERM
+        sleep 10 &
+        wait "$!"
 
     - name: Retry artifact upload (v7)
       id: retry-v7

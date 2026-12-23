@@ -294,6 +294,11 @@ test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, 
 
   const waitStep = steps.find(s => /sleep 10/.test(s.run || ''));
   assert.ok(waitStep, 'action.yml must pause 10 seconds before retrying');
+  assert.match(
+    waitStep.run,
+    /trap 'exit 130' INT TERM\nsleep 10 &\nwait "\$!"/,
+    'the pause must run in the background and be waited for, so a cancel ends it at once',
+  );
   assert.equal(waitStep.shell, 'bash', 'pause step must use bash for Linux/macOS/Windows portability');
   assert.match(waitStep.if || '', /!cancelled\(\)/);
   assert.match(waitStep.if || '', /steps\.first-v7\.outcome == 'failure'/);
