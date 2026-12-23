@@ -41,7 +41,7 @@ describe.runIf(isTemporal)("Temporal.ZonedDateTime constructor", () => {
 
   test("a zone keeps the identifier's own spelling however it is written", () => {
     for (const id of ["Europe/London", "Asia/Calcutta", "Etc/GMT+5", "UTC", "Zulu"]) {
-      for (const spelled of [id, id.toLowerCase(), id.toUpperCase(), id]) {
+      for (const spelled of [id, id.toLowerCase(), id.toUpperCase()]) {
         expect(new Temporal.ZonedDateTime(0n, spelled).timeZoneId).toBe(id);
       }
     }

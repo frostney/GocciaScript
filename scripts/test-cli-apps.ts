@@ -5477,6 +5477,27 @@ await section("Loader: a TZif file with only a footer rule follows it at every i
   }
 });
 
+await section("Loader: a zone list with CRLF line ends names its links without the carriage return...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "tzdata.zi"), "Z Asia/Kolkata 5:30 - IST\r\nL Asia/Kolkata Asia/Calcutta\r\n");
+    const source = [
+      "const id = (name) => {",
+      "  try { return new Temporal.ZonedDateTime(0n, name).timeZoneId; } catch (e) { return e.name; }",
+      "};",
+      '["UTC", "Asia/Calcutta", "asia/calcutta", "Asia/Calcutta\\r"].map(id).join("|");',
+      "",
+    ].join("\n");
+    const expected = "UTC|Asia/Calcutta|Asia/Calcutta|RangeError";
+    const result = runLoaderJson(source, [], { env: { ...process.env, GOCCIA_TZDIR: tmp } });
+    const actual = result.json.files?.[0]?.result;
+    if (result.exitCode !== 0 || actual !== expected)
+      throw new Error(`CRLF zone list expected ${expected}, got ${actual}${result.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: ShadowRealm.importValue inherits the host module aliases...", async () => {
   const tmp = makeTmp();
   try {

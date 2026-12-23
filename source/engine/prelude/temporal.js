@@ -918,6 +918,7 @@
         var lines = StringPrototypeSplit(text, "\n"), links = newList();
         for (var i = 0; i < lines.length; i++) {
           var l = lines[i];
+          if (StringPrototypeCharCodeAt(l, l.length - 1) === 13) l = StringPrototypeSlice(l, 0, -1);   // a CRLF file
           if (StringPrototypeCharCodeAt(l, 0) === 90 && StringPrototypeCharCodeAt(l, 1) === 32) {          // "Z name ..."
             var name = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ")[0];
             if (zoneIndex[asciiLower(name)] === undefined) indexZone(name, name);
