@@ -2093,6 +2093,7 @@ console.log("JSX preprocessor termination...");
 
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
+  // U+2028 and U+2029 end a line as a line feed does.
   for (const [label, source] of [
     ["comment and line break after <", "const createElement = (t, p) => p;\nconst el = </* c */\n  div />;\nnotDefined;\n"],
     ["line break inside a closing tag", "const createElement = (t, p) => p;\nconst el = <div>x</div\n>;\nnotDefined;\n"],
@@ -2103,9 +2104,28 @@ console.log("JSX preprocessor termination...");
     ["line break after a tag's last spread", "const createElement = (t, p) => p;\nconst el = <div {...{ q: 1 }}\n/>;\nnotDefined;\n"],
     ["line break after a shorthand's name", "const createElement = (t, p) => p;\nconst q = 1, el = <div {q\n} />;\nnotDefined;\n"],
   ] as const) {
-    const res = runLoaderJson(source, [], { timeout: JSX_SCAN_TIMEOUT_MS });
-    if (res.json.error?.type !== "ReferenceError" || res.json.error?.line !== 4)
-      throw new Error(`JSX ${label}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
+    for (const lineEnd of ["\n", "\u2028", "\u2029"]) {
+      const res = runLoaderJson(source.replaceAll("\n", lineEnd), [], { timeout: JSX_SCAN_TIMEOUT_MS });
+      if (res.json.error?.type !== "ReferenceError" || res.json.error?.line !== 4)
+        throw new Error(`JSX ${label}, lines ended by ${JSON.stringify(lineEnd)}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
+    }
+  }
+
+  // The same for a syntax error, whose line the source map gives, after a
+  // container that holds only a comment and is left out of the output.
+  for (const lineEnd of ["\n", "\u2028", "\u2029"])
+    assertSyntaxError(`const a = <p>{// c${lineEnd}}</p>;${lineEnd}const = 3;`,
+      `JSX container with only a comment, lines ended by ${JSON.stringify(lineEnd)}`, [], {
+        timeout: JSX_SCAN_TIMEOUT_MS,
+        line: 3,
+      });
+
+  // With automatic semicolons, U+2028 and U+2029 end a statement, so an
+  // element can start the next one.
+  for (const lineEnd of ["\n", "\u2028", "\u2029"]) {
+    const res = runLoaderJson(`const createElement = (t) => t; let n = 1; n++${lineEnd}<b />; n;`, ["--compat-asi"], { timeout: JSX_SCAN_TIMEOUT_MS });
+    if (!res.json.ok)
+      throw new Error(`JSX element after a statement ended by ${JSON.stringify(lineEnd)}: ${JSON.stringify(res.json.error)}`);
   }
 
   // The transformer names a non-ASCII character as '\x' and its code point in

@@ -42,7 +42,14 @@ import {
   PRODUCTION_READY_QUESTION,
   TYPE_ANNOTATIONS_ANSWER,
 } from "@/lib/positioning";
+import { linkServedLogo } from "@/lib/readme-logo";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
+import {
+  TEST262_COUNT_NOTE,
+  test262CategoryCount,
+  test262CountText,
+  test262SummaryCount,
+} from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
@@ -54,9 +61,7 @@ import {
 import {
   TEST262_MODE_LABELS,
   TEST262_MODES,
-  type Test262ModeBreakdown,
   test262ModeRate,
-  test262ModeRates,
 } from "@/lib/test262-modes";
 import { compatibilityPercent } from "@/lib/test262-percent";
 import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
@@ -156,7 +161,9 @@ async function docsMarkdown(id: string): Promise<string | null> {
   const page = docPageForId(id);
   if (!page) return null;
   const markdown = await page.data.getText("processed");
-  if (markdown) return resolveRepositoryLinks(markdown, page);
+  if (markdown) {
+    return linkServedLogo(resolveRepositoryLinks(markdown, page), page.path);
+  }
 
   return [
     frontmatter(
@@ -183,8 +190,9 @@ export function renderHomeMarkdown(
   compatibility: Test262DashboardData,
 ): string {
   const summary = latestTest262Summary(compatibility);
-  const conformanceFigure = summary
-    ? `The latest published report${test262RunIncludesAnnexB(summary) ? "" : ", Annex B excluded,"} has ${compatibilityNumber(summary.passed)} of ${compatibilityNumber(summary.totalRun)} runs passing (${compatibilityPercent(summary.passed, summary.totalRun)}${modeClause(summary.byMode)}); see results `
+  const count = summary && test262SummaryCount(summary);
+  const conformanceFigure = count
+    ? `The latest published report${test262RunIncludesAnnexB(summary) ? "" : ", Annex B excluded,"} has ${test262CountText(count)} ${count.unit} passing; see results `
     : "See results ";
   const heroExample = pickExample("coffee-typed");
 
@@ -345,11 +353,6 @@ function compatibilityNumber(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-function modeClause(byMode: Test262ModeBreakdown | undefined): string {
-  const rates = test262ModeRates(byMode);
-  return rates ? `; ${rates}` : "";
-}
-
 /** Per-mode section. A report from before the runner recorded modes gets an
  *  explicit "not available" line instead of a guessed split. */
 function modeBreakdownLines(summary: Test262SuiteSummary): string[] {
@@ -364,7 +367,7 @@ function modeBreakdownLines(summary: Test262SuiteSummary): string[] {
   return [
     "### Strict and non-strict",
     "",
-    "Each test that allows both modes runs once non-strict and once strict. Flagged tests run once and count under the mode they run in: `noStrict` and `raw` non-strict, `onlyStrict` strict, and module code counts as strict.",
+    "These figures count runs: a test that allows both modes runs once non-strict and once strict. Flagged tests run once and count under the mode they run in: `noStrict` and `raw` non-strict, `onlyStrict` strict, and module code counts as strict.",
     "",
     "| Mode | Pass rate | Passing runs | Failed | Timeouts |",
     "|------|-----------|--------------|--------|----------|",
@@ -399,28 +402,22 @@ export function renderCompatibilityMarkdown(
   data: Test262DashboardData,
 ): string {
   const summary = latestTest262Summary(data);
+  const count = summary && test262SummaryCount(summary);
   const latest = data.latest;
   const currentResult =
-    summary && latest
+    summary && count && latest
       ? [
           "## Latest main-branch result",
           "",
-          `- Overall test262 corpus pass rate: **${compatibilityPercent(
-            summary.passed,
-            summary.totalRun,
-          )}** (${compatibilityNumber(
-            summary.passed,
-          )} passed / ${compatibilityNumber(summary.totalRun)} runs)`,
-          ...(summary.totalDiscovered > 0
+          `- test262 ${count.unit} passing: **${test262CountText(count)}** (${compatibilityPercent(count.passed, count.total)})`,
+          ...(count.unit === "tests"
             ? [
-                `- Test files discovered: ${compatibilityNumber(
-                  summary.totalDiscovered,
-                )}`,
+                `- Runs passing: ${test262CountText({ passed: summary.passed, total: summary.totalRun })}`,
               ]
             : []),
-          `- Failed: ${compatibilityNumber(summary.failed)}`,
-          `- Timeouts: ${compatibilityNumber(summary.timeouts)}`,
-          `- Wrapper infrastructure failures: ${compatibilityNumber(
+          `- Failed runs: ${compatibilityNumber(summary.failed)}`,
+          `- Timed-out runs: ${compatibilityNumber(summary.timeouts)}`,
+          `- Runs with a wrapper infrastructure failure: ${compatibilityNumber(
             summary.wrapperInfraFailures,
           )}`,
           `- Commit: \`${latest.shortSha}\``,
@@ -431,19 +428,17 @@ export function renderCompatibilityMarkdown(
           "",
           "### Top-level test262 groups",
           "",
-          "| Group | Pass rate | Passing runs | Non-strict | Strict |",
-          "|-------|-----------|--------------|------------|--------|",
-          ...summary.byCategory.map(
-            (category) =>
-              `| ${category.category} | ${compatibilityPercent(
-                category.passed,
-                category.run,
-              )} | ${compatibilityNumber(
-                category.passed,
-              )} / ${compatibilityNumber(category.run)} | ${categoryModeCells(
-                category,
-              )} |`,
-          ),
+          `| Group | Pass rate | Passing ${count.unit} | Non-strict runs | Strict runs |`,
+          "|-------|-----------|---------------|-----------------|-------------|",
+          ...summary.byCategory.map((category) => {
+            const { passed, total } = test262CategoryCount(category);
+            return `| ${category.category} | ${compatibilityPercent(
+              passed,
+              total,
+            )} | ${compatibilityNumber(passed)} / ${compatibilityNumber(
+              total,
+            )} | ${categoryModeCells(category)} |`;
+          }),
         ]
       : [
           "## Latest main-branch result",
@@ -465,9 +460,9 @@ export function renderCompatibilityMarkdown(
     "",
     "This is the concise Markdown representation of the authoritative GocciaScript compatibility page. It is generated from the same published main-branch test262 data as the HTML dashboard; it is not a second scorecard.",
     "",
-    "The overall corpus pass rate describes this pinned test262 run. Read the top-level groups separately when evaluating core language, built-ins, Annex B, ECMA-402, or staging coverage.",
+    "The overall count describes this pinned test262 run. Read the top-level groups separately when evaluating core language, built-ins, Annex B, ECMA-402, or staging coverage.",
     "",
-    "Every pass and fail count is a count of runs, not of test files: a test that allows both modes runs once non-strict and once strict. Reports published before the runner recorded the mode ran each file once and carry no strict or non-strict split.",
+    `${TEST262_COUNT_NOTE} Reports published before the runner recorded the mode ran each test once and carry no strict or non-strict split.`,
     "",
     ...currentResult,
     "",

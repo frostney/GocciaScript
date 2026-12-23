@@ -2,15 +2,14 @@
    GocciaScript — warm paper aesthetic
    ============================================================ */
 
-@layer theme, base, astryx-base, astryx-theme, components, utilities;
+/* `reset` is Astryx's own reset. Left out of this list, it would load after the
+   layers named here and strip every component's padding and borders. */
+@layer reset, theme, base, astryx-base, astryx-theme, components, utilities;
 @import "tailwindcss";
 @import "@astryxdesign/core/reset.css";
 @import "@astryxdesign/core/astryx.css";
 
-@custom-variant dark (&:where(
-    [data-theme="espresso"],
-    [data-theme="espresso"] *
-  ));
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
   --color-paper: var(--paper);
@@ -43,6 +42,8 @@
 }
 
 :root {
+  color-scheme: light;
+
   /* Cream paper theme (default) */
   --paper: #f4ecd8;
   --paper-2: #ede3c8;
@@ -108,7 +109,9 @@
 }
 
 /* Dark theme — "late night espresso" */
-[data-theme="espresso"] {
+[data-theme="dark"] {
+  color-scheme: dark;
+
   --paper: #1a1510;
   --paper-2: #221b14;
   --paper-3: #2c241b;
@@ -155,13 +158,13 @@
   --accent-ink: var(--paper);
 }
 
-[data-theme="espresso"][data-accent="forest"] {
+[data-theme="dark"][data-accent="forest"] {
   --accent-ink: var(--paper);
 }
-[data-theme="espresso"][data-accent="amber"] {
+[data-theme="dark"][data-accent="amber"] {
   --accent-ink: #1a1510;
 }
-[data-theme="espresso"][data-accent="ink"] {
+[data-theme="dark"][data-accent="ink"] {
   --accent: var(--paper);
   --accent-ink: #1a1510;
 }
@@ -199,7 +202,7 @@ body[data-grain="true"]::before {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.16  0 0 0 0 0.14  0 0 0 0 0.1  0 0 0 0.08 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
 }
 
-[data-theme="espresso"] body[data-grain="true"]::before {
+[data-theme="dark"] body[data-grain="true"]::before {
   mix-blend-mode: screen;
   opacity: 0.12;
 }
@@ -347,9 +350,6 @@ p {
   letter-spacing: -0.015em;
   white-space: nowrap;
 }
-.astryx-brand img {
-  filter: drop-shadow(0 2px 4px rgba(42, 36, 25, 0.15));
-}
 .astryx-brand em {
   color: var(--accent);
   font-style: italic;
@@ -403,10 +403,18 @@ p {
   color: var(--accent);
   text-decoration: none;
 }
+/* Below this width the count would cover the last menu items. */
+@media (max-width: 1269px) {
+  .nav-conformance {
+    display: none;
+  }
+}
 @media (min-width: 1025px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
   }
+}
+@media (min-width: 1025px) and (max-width: 1319px) {
   .astryx-desktop-nav {
     gap: 0.35rem;
   }
@@ -424,7 +432,7 @@ p {
   .astryx-brand {
     font-size: 1.3rem;
   }
-  .astryx-brand img {
+  .astryx-brand svg {
     width: 30px;
     height: 30px;
   }
@@ -965,8 +973,8 @@ p {
   font-weight: 600;
 }
 
-[data-theme="espresso"] .tk-n,
-[data-theme="espresso"] .tk-pr {
+[data-theme="dark"] .tk-n,
+[data-theme="dark"] .tk-pr {
   color: #c79ad6;
 }
 
@@ -1452,7 +1460,7 @@ p {
   --perf-jsc: #8a5aa8;
   --perf-jsc-jit: #3d5a00;
 }
-[data-theme="espresso"] .perf-page {
+[data-theme="dark"] .perf-page {
   --perf-goccia-jit: #d9506f;
   --perf-node: #86b5e5;
   --perf-node-jitless: #7fcfae;
@@ -2118,9 +2126,6 @@ a.info-term {
   height: auto;
   margin-block: 0.5rem;
 }
-.docs-logo-image {
-  margin-block: -1rem;
-}
 .docs-main h1 {
   font-size: clamp(2.5rem, 4vw, 3.5rem);
   margin-bottom: 0.4rem;
@@ -2149,32 +2154,24 @@ a.info-term {
 .docs-main li {
   margin: 0.3em 0;
 }
-.docs-main code {
+.docs-main code:not(pre code) {
   background: var(--paper-2);
   border: 1px solid var(--rule-soft);
   padding: 0.08em 0.35em;
   font-size: 0.85em;
   color: var(--espresso);
 }
-[data-theme="espresso"] .docs-main code {
+[data-theme="dark"] .docs-main code:not(pre code) {
   color: var(--amber);
 }
 .docs-main pre {
   background: var(--paper-2);
   border: 1px solid var(--rule-soft);
-  padding: 1.1rem 1.25rem;
   border-radius: 10px;
   overflow-x: auto;
   font-size: 0.85rem;
   line-height: 1.6;
   margin: 1.25rem 0;
-}
-.docs-main pre code {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  color: var(--ink);
-  font-size: 1em;
 }
 .docs-main blockquote {
   border-left: 3px solid var(--accent);
@@ -2776,7 +2773,7 @@ a.info-term {
 .anim-output-line.log-result {
   color: var(--forest);
 }
-[data-theme="espresso"] .anim-output-line.log-result {
+[data-theme="dark"] .anim-output-line.log-result {
   color: var(--forest-light);
 }
 .anim-output-text {
@@ -2834,7 +2831,7 @@ a.info-term {
 .pg-log-line.log-result {
   color: var(--forest);
 }
-[data-theme="espresso"] .pg-log-line.log-result {
+[data-theme="dark"] .pg-log-line.log-result {
   color: var(--forest-light);
 }
 .pg-log-gutter {
@@ -3107,10 +3104,6 @@ a.info-term {
   font-size: 1.35rem;
   color: var(--ink);
 }
-.footer-brand img {
-  width: 28px;
-  height: 28px;
-}
 .footer-brand-row {
   display: flex;
   align-items: center;
@@ -3168,11 +3161,11 @@ a.info-term {
 [data-accent="espresso"] .wave-under {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%234a2c1a' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
-[data-theme="espresso"] .wave-under {
+[data-theme="dark"] .wave-under {
   /* dark mode — lighter accent strokes for visibility */
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%237fbf7d' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
-[data-theme="espresso"][data-accent="amber"] .wave-under {
+[data-theme="dark"][data-accent="amber"] .wave-under {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23e8a05c' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
 
