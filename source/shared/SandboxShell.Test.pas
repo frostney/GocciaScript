@@ -54,6 +54,7 @@ type
     function HandleCustomExec(const ACommand: string;
       const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
       var AResult: TExecResult): Boolean;
+    procedure ExpectUsageError(const ACommand, AExpected: string);
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -80,7 +81,18 @@ type
     procedure TestRoundOneRegressions;
     procedure TestRoundTwoRegressions;
     procedure TestRoundThreeRegressions;
+    procedure TestSplitFlagsNamesWholeCharacter;
+    procedure TestOptionLoopsNameWholeCharacter;
+    procedure TestSedScriptNamesWholeCharacter;
   end;
+
+// U+1F600 takes two UTF-16 code units; a message names it whole, names an
+// unpaired surrogate by its code point, and names a BMP character as itself.
+const
+  EMOJI = #$D83D#$DE00;
+  LONE_HIGH = #$D83D;
+  LONE_LOW = #$DE00;
+  SNOWMAN = #$2603;
 
 function TShellTestClock.Now: TDateTime;
 begin
@@ -191,6 +203,12 @@ begin
     TestRoundTwoRegressions);
   Test('Round 3 review regressions (peak reservations, fallback regex depth, redir errors, empty matches)',
     TestRoundThreeRegressions);
+  Test('A refused option of cat, ls, wc and tr names the whole character',
+    TestSplitFlagsNamesWholeCharacter);
+  Test('A refused option of sort, sed and grep names the whole character',
+    TestOptionLoopsNameWholeCharacter);
+  Test('A refused sed s flag or command names the whole character',
+    TestSedScriptNamesWholeCharacter);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1100,6 +1118,73 @@ begin
   Res := FShell.Exec('echo aba | sed "s/a*/X/g"');
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.Output).ToBe('XbX'#10);
+end;
+
+procedure TTestSandboxShell.ExpectUsageError(const ACommand,
+  AExpected: string);
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec(ACommand);
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<string>(Res.ErrorOutput).ToBe(AExpected + #10);
+end;
+
+procedure TTestSandboxShell.TestSplitFlagsNamesWholeCharacter;
+begin
+  ExpectUsageError('echo a | cat -' + EMOJI, 'cat: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | cat -n' + EMOJI,
+    'cat: unknown option -' + EMOJI);
+  ExpectUsageError('ls -' + EMOJI, 'ls: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | wc -l' + EMOJI, 'wc: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | tr -' + EMOJI + ' a b',
+    'tr: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | cat -' + LONE_HIGH,
+    'cat: unknown option -U+D83D');
+  ExpectUsageError('echo a | cat -' + LONE_HIGH + 'x',
+    'cat: unknown option -U+D83D');
+  ExpectUsageError('echo a | cat -' + LONE_LOW,
+    'cat: unknown option -U+DE00');
+  ExpectUsageError('echo a | cat -' + SNOWMAN,
+    'cat: unknown option -' + SNOWMAN);
+end;
+
+procedure TTestSandboxShell.TestOptionLoopsNameWholeCharacter;
+begin
+  ExpectUsageError('echo a | sort -' + EMOJI,
+    'sort: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | sort -r' + EMOJI,
+    'sort: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | sed -n' + EMOJI + ' p',
+    'sed: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | grep -i' + EMOJI + ' a',
+    'grep: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | sort -' + LONE_HIGH,
+    'sort: unknown option -U+D83D');
+  ExpectUsageError('echo a | sed -' + LONE_LOW + ' p',
+    'sed: unknown option -U+DE00');
+  ExpectUsageError('echo a | grep -' + SNOWMAN + ' a',
+    'grep: unknown option -' + SNOWMAN);
+end;
+
+procedure TTestSandboxShell.TestSedScriptNamesWholeCharacter;
+begin
+  ExpectUsageError('echo a | sed s/a/b/' + EMOJI,
+    'sed: unknown s flag: ' + EMOJI);
+  ExpectUsageError('echo a | sed s/a/b/g' + EMOJI,
+    'sed: unknown s flag: ' + EMOJI);
+  ExpectUsageError('echo a | sed ' + EMOJI,
+    'sed: unsupported sed command: ' + EMOJI);
+  ExpectUsageError('echo a | sed 1' + EMOJI,
+    'sed: unsupported sed command: ' + EMOJI);
+  ExpectUsageError('echo a | sed s/a/b/' + LONE_HIGH,
+    'sed: unknown s flag: U+D83D');
+  ExpectUsageError('echo a | sed ' + LONE_LOW,
+    'sed: unsupported sed command: U+DE00');
+  ExpectUsageError('echo a | sed s/a/b/' + SNOWMAN,
+    'sed: unknown s flag: ' + SNOWMAN);
+  ExpectUsageError('echo a | sed ' + SNOWMAN,
+    'sed: unsupported sed command: ' + SNOWMAN);
 end;
 
 begin
