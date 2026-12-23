@@ -98,8 +98,10 @@ instruction budget aborts the run: every taken backward jump and every call chec
 runs and no further job runs, and the host prints `Fatal error: file timed out after Nms` or `Fatal error:
 Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting
 its `Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay
-nothing extra (a host without threads polls the deadline from the instruction counter instead: [WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips `FastLoop`; the
-count is exact and the same on every run. Compiled code keeps every one of these limits: it charges its
+nothing extra (a host without threads polls the deadline from the instruction counter instead:
+[WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips
+`FastLoop` (on a host without threads it enters a copy of `FastLoop` that counts); the count is exact and the same on
+every run. Compiled code keeps every one of these limits: it charges its
 instructions per block as the interpreter would, so the count is the same with the JIT on and off, polls the
 interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
