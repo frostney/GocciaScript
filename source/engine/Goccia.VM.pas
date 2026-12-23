@@ -106,7 +106,8 @@ var
   SetReceiverHook: function(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;
   { Goccia.ObjModel's 10.5 invariant checks after a trap returned: Kind 0 get (Res the value), 1 has (reported
     absent), 2 deleteProperty (reported deleted), 3 ownKeys (Res the trap result, replaced by the key list),
-    4 ownKeys without a trap (Res the target's own keys) }
+    4 ownKeys without a trap (Res the target's own keys). Then what the VM asks a proxy for: 5 its own string keys,
+    6 the enumerable ones, 7 whether its own property Key is enumerable (undefined when it has none) }
   ProxyCheckHook: function(Kind: Integer; PV: TValue; Key: PStr; var Res: TValue): Boolean = nil;
   { Goccia.Modules: 13.3.10 import(specifier, options) from code of source Referrer (a promise in Res), and
     13.3.12 import.meta of module ModuleId }
@@ -6061,12 +6062,13 @@ begin
   Result := ProtoChainHas(V, Proto, Res);
 end;
 
-{ 20.1.3.3 / 7.3.21 steps 4-6: whether Proto is on V's prototype chain, through [[GetPrototypeOf]] (a proxy's trap) }
-function ProtoChainHas(V, Proto: TValue; var Res: Boolean): Boolean;
 const
   { an ordinary chain cannot loop (10.1.2.1 OrdinarySetPrototypeOf), but one closed through a Proxy can, and the
     walk would never end: past this many Proxy steps it ends in a RangeError, as a native recursion would }
   MAX_PROXY_STEPS = 100000;
+
+{ 20.1.3.3 / 7.3.21 steps 4-6: whether Proto is on V's prototype chain, through [[GetPrototypeOf]] (a proxy's trap) }
+function ProtoChainHas(V, Proto: TValue; var Res: Boolean): Boolean;
 var P: TValue; Steps: Integer;
 begin
   Res := False;
@@ -8269,15 +8271,78 @@ begin
   Result := True;
 end;
 
-{ an own property of an ordinary object (a proxy's are not checked: it shadows nothing here) }
+{ an own property of an ordinary object }
 function ForInOwnHas(O: PObj; Key: PStr): Boolean;
 var Idx: Int64;
 begin
-  if O^.OKind = okProxy then Exit(False);
   if (O^.OKind = okTypedArray) and IndexFromString(Key, Idx) then Exit(Idx < TALength(O));
   if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     Exit(True);
   Result := (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key);
+end;
+
+{ ForInKeys for a chain with a proxy on it: the chain is walked once, a proxy asked for its keys and then for its
+  prototype. All of a proxy's own string keys are listed, enumerable or not: ForInVisit asks for each when its turn
+  comes. Seen has the own keys of the objects walked so far, as they were then: a trap can change those objects, and
+  a chain closed through a proxy comes back to them }
+function ForInKeysProxy(V: TValue; var It, Obj: TValue): Boolean;
+var P: TValue; Steps: Integer; IsProxy: Boolean;
+
+  { the own string keys of the object on top of the roots, below it Seen and the result: those not in Seen go to the
+    result (AList) or into Seen (AMark) }
+  function TakeKeys(AEnumerable, AList, AMark: Boolean): Boolean;
+  var K: TValue; I: Integer; Key: PStr;
+  begin
+    Result := False;
+    if not OwnKeys(ObjOf(RootAt(TempTop - 1)), AEnumerable, K) then Exit;
+    PushRoot(K);
+    for I := 0 to ArrayLen(ObjOf(K)) - 1 do
+    begin
+      if not PollInterrupt then begin PopRoots(1); Exit; end;
+      Key := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
+      if ForInOwnHas(ObjOf(RootAt(TempTop - 3)), Key) then Continue;
+      if AList then ArrayPush(ObjOf(RootAt(TempTop - 4)), ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+      if AMark and not DefineOwn(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
+    end;
+    PopRoots(1);
+    Result := True;
+  end;
+
+begin
+  PushRoot(V);
+  PushRoot(MkPtr(NewArray(0, 8)));
+  PushRoot(MkPtr(NewObject(RootShapeFor(VNull), 0, okPlain)));
+  P := RootAt(TempTop - 3);
+  Steps := 0;
+  { roots, from the top: P, Seen, the result, V }
+  while IsObject(P) do
+  begin
+    PushRoot(P);
+    if not PollInterrupt then begin PopRoots(4); Exit(False); end;
+    IsProxy := ObjOf(RootAt(TempTop - 1))^.OKind = okProxy;
+    if IsProxy then
+    begin
+      Inc(Steps);
+      if Steps > MAX_PROXY_STEPS then
+      begin
+        PopRoots(4);
+        Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      end;
+      if not TakeKeys(False, True, True) or not GetProtoHook(RootAt(TempTop - 1), P) then
+      begin PopRoots(4); Exit(False); end;
+    end
+    else
+    begin
+      { an ordinary object's keys that are not enumerable are only marked: they hide a later object's }
+      if not TakeKeys(True, True, False) or not TakeKeys(False, False, True) then begin PopRoots(4); Exit(False); end;
+      P := ObjOf(RootAt(TempTop - 1))^.Shape^.Proto;
+    end;
+    PopRoots(1);
+  end;
+  It := NewArrayIterator(RootAt(TempTop - 2), 0);
+  Obj := RootAt(TempTop - 3);
+  PopRoots(3);
+  Result := True;
 end;
 
 { 14.7.5.9 EnumerateObjectProperties: the enumerable string keys of V and its prototypes, each once, a prototype's
@@ -8295,6 +8360,7 @@ begin
     It := NewArrayIterator(A, 0);
     Exit(True);
   end;
+  if ObjOf(V)^.OKind = okProxy then Exit(ForInKeysProxy(V, It, Obj));
   PushRoot(V);
   if not OwnKeys(ObjOf(V), True, A) then begin PopRoots(1); Exit(False); end;
   PushRoot(A);
@@ -8307,6 +8373,13 @@ begin
   D := 1;
   while IsObject(P) do
   begin
+    if ObjOf(P)^.OKind = okProxy then
+    begin
+      { from the start again: no trap has run, and the walk so far has no effect a script can see }
+      V := RootAt(TempTop - 2);
+      PopRoots(2);
+      Exit(ForInKeysProxy(V, It, Obj));
+    end;
     PushRoot(P);
     if not OwnKeys(ObjOf(P), True, K) then begin PopRoots(3); Exit(False); end;
     N := ArrayLen(ObjOf(K));
@@ -11405,23 +11478,38 @@ end;
 { 14.7.5.9 EnumerateObjectProperties, as its informative definition reads it: at its turn a key is visited when
   the first object on the chain with the key as an own property (V's own keys first) has it enumerable. A key
   deleted before its turn is left out (the spec requires it), and so is one made non-enumerable; one whose own
-  shadow was deleted is visited from the prototype that has it. A proxy on the chain falls back to HasProperty }
+  shadow was deleted is visited from the prototype that has it. A proxy is asked for the key's descriptor and, when
+  it has none, for its prototype }
 function ForInVisit(Key, Obj: TValue; var Res: TValue): Boolean;
-var O: PObj; P: TValue; K: PStr; S: Integer; Idx: Int64; V: TValue; Flags: Byte; Found: Boolean;
+var O: PObj; P: TValue; K: PStr; S, Steps: Integer; Idx: Int64; V: TValue; Flags: Byte; Found: Boolean;
 begin
   if not IsString(Key) or not IsObject(Obj) then
   begin
     Res := VFalse;
     Exit(True);
   end;
+  Steps := 0;
   K := Atomize(StrOf(Key));
   P := Obj;
   while IsObject(P) do
   begin
     O := ObjOf(P);
-    if O^.OKind in [okProxy, okModuleNS] then
+    if O^.OKind = okProxy then
     begin
-      Result := HasPropertyV(Obj, K, Found);
+      if not PollInterrupt then Exit(False);
+      PushRoot(P);
+      if not ProxyCheckHook(7, P, K, Res) then begin PopRoots(1); Exit(False); end;
+      P := RootAt(TempTop - 1);
+      PopRoots(1);
+      if Res <> VUndefined then Exit(True);
+      Inc(Steps);
+      if Steps > MAX_PROXY_STEPS then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      if not GetProtoHook(P, P) then Exit(False);
+      Continue;
+    end;
+    if O^.OKind = okModuleNS then
+    begin
+      Result := HasPropertyV(P, K, Found);
       Res := MkBool(Found);
       Exit;
     end;

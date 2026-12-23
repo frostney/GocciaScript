@@ -86,7 +86,7 @@ DefineOwn(SetProtoObj, AtomOf('keys'), G, pfHidden);
 
 ### Ordered own property keys
 
-`OwnKeys(O, OnlyEnumerable)` (`Goccia.VM`) returns an object's string keys in ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys order: array indices ascending (the elements, a String object's characters, a typed array's elements and index keys kept in the shape), then the other strings in creation order. `OwnPropertyKeysV` (`Goccia.ObjModel`) is the full `[[OwnPropertyKeys]]`, symbols last, and a proxy's `ownKeys` trap result goes through `ProxyOwnKeys` with its invariant checks. `for-in` (`ForInKeys`) and object spread (`CopyDataProps`) consume these lists without sorting them again.
+`OwnKeys(O, OnlyEnumerable)` (`Goccia.VM`) returns an object's string keys in ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys order: array indices ascending (the elements, a String object's characters, a typed array's elements and index keys kept in the shape), then the other strings in creation order. `OwnPropertyKeysV` (`Goccia.ObjModel`) is the full `[[OwnPropertyKeys]]`, symbols last, and a proxy's `ownKeys` trap result goes through `ProxyOwnKeys` with its invariant checks. `for-in` (`ForInKeys`) and object spread (`CopyDataProps`) consume these lists without sorting them again. A `for-in` chain with a proxy on it is walked by `ForInKeysProxy`: each proxy is asked for its keys and then for its prototype. `ForInVisit` asks a proxy for a key's descriptor when the key's turn comes, and for its prototype again when it has none.
 
 ### Binary expression levels (parser)
 
