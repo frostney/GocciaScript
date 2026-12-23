@@ -105,7 +105,7 @@ type
     procedure AddInternedIdentifier(const AStart, ALength: Integer);
     procedure AddNewIdentifier(const AStart, ALength: Integer);
     procedure RefreshTypeText(const ATokenType: TGocciaTokenType);
-    procedure RaiseUnexpectedCharacter(const AChar: Char);
+    procedure RaiseUnexpectedCharacter;
     procedure AppendStringEscape(var ASB: TStringBuffer; const AKind: Char;
       const AOctalValue: Integer);
     procedure ScanIdentifierSlow;
@@ -731,9 +731,13 @@ begin
   AddToken(NameTokenType(TokenType), Text, False);
 end;
 
-procedure TGocciaLexer.RaiseUnexpectedCharacter(const AChar: Char);
+// Refuses the character the token starts with, named whole: the source is
+// UTF-16, so a character outside the BMP is two code units (TextSemantics
+// DescribeCharacterAt).
+procedure TGocciaLexer.RaiseUnexpectedCharacter;
 begin
-  raise TGocciaLexerError.Create(Format('Unexpected character: %s', [AChar]),
+  raise TGocciaLexerError.Create(Format('Unexpected character: %s',
+    [DescribeCharacterAt(FSource, FStart)]),
     FLine, FStartColumn, FFileName, GetSourceLines,
     SSuggestInvalidCharacter);
 end;
@@ -2362,7 +2366,7 @@ begin
       begin
         { a PrivateIdentifier is # immediately followed by an IdentifierName (no space between) }
         if not StartsPrivateName then
-          RaiseUnexpectedCharacter('#');
+          RaiseUnexpectedCharacter;
         AddToken(gttHash);
       end;
     '@': AddToken(gttAt);
@@ -2391,7 +2395,7 @@ begin
          IsSourceIdentifierStartCodePoint(CodePoint) then
         ScanIdentifier
       else
-        RaiseUnexpectedCharacter(C);
+        RaiseUnexpectedCharacter;
     end
   end;
 end;

@@ -33,6 +33,8 @@ function TryReadCodePointAt(const AText: string; const AIndex: Integer;
 function TryReadCodePointAtAllowSurrogates(const AText: string;
   const AIndex: Integer; out ACodePoint: Cardinal;
   out AByteLength: Integer): Boolean;
+function DescribeCharacterAt(const AText: string;
+  const AIndex: Integer): string;
 function IsUnicodeSurrogateCodePoint(const ACodePoint: Cardinal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 function IsECMAScriptWhitespaceCodePoint(const ACodePoint: Cardinal): Boolean;
 function TrimECMAScriptWhitespace(const AText: string): string;
@@ -213,6 +215,24 @@ begin
   ACodePoint := 0;
   AByteLength := 0;
   Result := False;
+end;
+
+// The character at code unit AIndex as an error message names it: the whole
+// code point, so a character outside the BMP keeps both halves of its
+// surrogate pair, or U+XXXX for an unpaired surrogate, which an exception's
+// message cannot carry (the reader would see U+FFFD in its place).
+function DescribeCharacterAt(const AText: string;
+  const AIndex: Integer): string;
+var
+  CodePoint: Cardinal;
+  CodeUnits: Integer;
+begin
+  if (AIndex < 1) or (AIndex > Length(AText)) then
+    Exit('');
+  if TryReadCodePointAt(AText, AIndex, CodePoint, CodeUnits) then
+    Result := Copy(AText, AIndex, CodeUnits)
+  else
+    Result := Format('U+%.4X', [Ord(AText[AIndex])]);
 end;
 
 function CodePointSequenceLengthAt(const AText: string;

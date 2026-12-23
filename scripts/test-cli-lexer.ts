@@ -5,7 +5,8 @@
  * Lexer-level CLI tests: lexical syntax errors and loader error envelopes.
  */
 
-import { assertSyntaxError, runLoaderJson } from "./test-cli/assertions";
+import { assertSyntaxError, runLoaderJson, sourceInputs } from "./test-cli/assertions";
+import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Numeric separator rejection (9 cases) --------------------------------------
 
@@ -213,6 +214,35 @@ console.log("A # without a name right after it...");
     ["class C { #\\x69n; }\n", "a hexadecimal escape after #"],
   ])
     assertSyntaxError(source, desc, [], { messageIncludes: "Unexpected character: #" });
+}
+
+// -- A character outside the Basic Multilingual Plane named whole ------------------
+
+console.log("A character outside the Basic Multilingual Plane named whole...");
+{
+  // A regular expression literal's modifier flag names the whole character,
+  // not the first of its two UTF-16 code units, on standard input and from a
+  // .js or .ts file; a two- and a three-byte character keep their names. The
+  // column counts code units, so a character in the string before the second
+  // literal moves it by its length in code units.
+  const characters: [string, string][] = [
+    ["\u00a9", "a two-byte modifier flag"],
+    ["\u2603", "a three-byte modifier flag"],
+    ["\u{1F600}", "a modifier flag outside the Basic Multilingual Plane"],
+  ];
+  const tmp = mkdtemp("goccia-lexer-astral-");
+  try {
+    for (const [character, desc] of characters) {
+      const message = `Invalid regular expression: /(?i${character}:a)/: Invalid regular expression: '${character}' is not a valid modifier flag`;
+      for (const { where, stdin, args } of sourceInputs(tmp, `const r = /(?i${character}:a)/;\n`))
+        assertSyntaxError(stdin, `${desc} (${where})`, args, { message, line: 1, column: 11 });
+      for (const { where, stdin, args } of sourceInputs(tmp, `const s = "${character}", r = /(?i${character}:a)/;\n`))
+        assertSyntaxError(stdin, `${desc} after one in a string (${where})`, args,
+          { message, line: 1, column: 19 + character.length });
+    }
+  } finally {
+    clean(tmp);
+  }
 }
 
 console.log("\nAll test-cli-lexer.ts tests passed.");

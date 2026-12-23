@@ -147,7 +147,7 @@ type
       const AContext: TScanContext);
     function ScanContextName(const AContext: TScanContext): string;
     function IsUnsupportedAttributeChar(const AChar: Char): Boolean;
-    function DescribeOffenderChar(const AChar: Char): string;
+    function DescribeOffenderChar(const AIndex: Integer): string;
 
     procedure Emit(const AText: string);
     procedure EmitMapped(const AText: string; const ASourceLine, ASourceColumn: Integer);
@@ -272,11 +272,10 @@ const
   JSX_CONTEXT_CHILDREN = 'children';
   JSX_CONTEXT_EXPRESSION = 'expression';
 
-  // Rendering for an offending byte that cannot be embedded literally. Two hex
-  // digits cover the whole Char range, and the prefix matches the JavaScript
-  // escape the reader would type to reproduce the byte.
-  JSX_BYTE_ESCAPE_PREFIX = '\x';
-  JSX_BYTE_ESCAPE_DIGITS = 2;
+  // Rendering for an offending non-ASCII character: its code point in hex, at
+  // least two digits (DescribeOffenderChar).
+  JSX_CODE_POINT_ESCAPE_PREFIX = '\x';
+  JSX_CODE_POINT_ESCAPE_DIGITS = 2;
 
   // The decoded characters EscapeJSXString writes as a \u escape: NUL, the
   // two line terminators a string literal may hold raw, and a surrogate
@@ -463,17 +462,23 @@ begin
   Result := (AChar = ':') or (AChar >= #128);
 end;
 
-// A byte at or above #128 is one byte of a multi-byte UTF-8 sequence, so
-// embedding it literally would put a truncated sequence into the diagnostic and
-// from there into the CLI's JSON error envelope. Render those as '\xNN' so the
-// message stays valid UTF-8 while still naming the exact offending byte.
-function TGocciaJSXTransformer.DescribeOffenderChar(const AChar: Char): string;
+// The character at AIndex as the diagnostic names it. A non-ASCII one is
+// rendered as '\x' and its code point in hex, so the message stays ASCII on its
+// way into the CLI's JSON error envelope while still naming the exact
+// character: the whole code point of a surrogate pair (the source is UTF-16),
+// or the code unit of an unpaired surrogate.
+function TGocciaJSXTransformer.DescribeOffenderChar(const AIndex: Integer): string;
+var
+  CodePoint: Cardinal;
+  CodeUnits: Integer;
 begin
-  if AChar >= #128 then
-    Result := JSX_BYTE_ESCAPE_PREFIX +
-      LowerCase(IntToHex(Ord(AChar), JSX_BYTE_ESCAPE_DIGITS))
-  else
-    Result := AChar;
+  if AIndex > Length(FSource) then
+    Exit(#0);
+  if FSource[AIndex] < #128 then
+    Exit(FSource[AIndex]);
+  TryReadCodePointAtAllowSurrogates(FSource, AIndex, CodePoint, CodeUnits);
+  Result := JSX_CODE_POINT_ESCAPE_PREFIX +
+    LowerCase(IntToHex(CodePoint, JSX_CODE_POINT_ESCAPE_DIGITS));
 end;
 
 // Progress guard for the scanning loops. Each loop that can reach a character
@@ -501,7 +506,7 @@ begin
   end;
 
   Offender := Peek;
-  Rendered := DescribeOffenderChar(Offender);
+  Rendered := DescribeOffenderChar(FPos);
   if (AContext = scAttributes) and IsUnsupportedAttributeChar(Offender) then
     RaiseJSXError(Format('JSX: Unsupported attribute syntax at "%s"',
       [Rendered]))

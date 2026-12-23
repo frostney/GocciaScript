@@ -58,6 +58,13 @@ describe("data module load failures", () => {
     expect(error.columnNumber).toBeUndefined();
   });
 
+  test("JSON5 parse failure names a character outside the BMP whole", async () => {
+    const specifier = "../../../fixtures/modules/astral-json5-module.json5";
+    const message = await importFailureMessage(specifier);
+    expectSpecifierOnly(message, "Failed to parse JSON5 module", specifier);
+    expect(message.slice(message.indexOf("JSON5: "))).toBe("JSON5: invalid character '\u{1F600}' at 1:2");
+  });
+
   test("JSONC parse failure counts CR line ends in its message without position properties", async () => {
     const specifier = "../../../fixtures/modules/malformed-jsonc-cr.jsonc";
     const error = await importFailure(specifier);

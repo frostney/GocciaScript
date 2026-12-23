@@ -39,7 +39,9 @@ const
   { a Script's paths and a Module's, each source kind named; a detected entry's, the goal left to the source }
   NamedPaths: TPaths = [Low(TPath)..High(TPath)];
   DetectedPaths: TPaths = [pRunDetect, pArtifactDetect];
-  Emoji: UnicodeString = #$D83D#$DE00;
+  Emoji: UnicodeString = #$D83D#$DE00;   { U+1F600: four bytes in UTF-8, two UTF-16 code units }
+  Copyright: UnicodeString = #$00A9;     { two bytes in UTF-8 }
+  Snowman: UnicodeString = #$2603;       { three bytes in UTF-8 }
 
 var
   Failures, Runs: Integer;
@@ -284,10 +286,27 @@ begin
     'string', 'string', 'string', 'string', 'string', 'string', '!is not assignable to type',
     '!is not assignable to type');
   { ES2026 12.7: an unrestricted profile's identifiers are the standard's; GocciaScript accepts any non-ASCII
-    character }
+    character. The refusal names the whole character, whatever its length in UTF-8, at the column the engine counts
+    in UTF-16 code units (the last case's U+1F600 before the refused one counts two) }
   Add('non-ASCII identifier', 'case.js', 'const ' + Emoji + ' = 1; ' + Emoji, swNone,
-    '!Unexpected character', '!Unexpected character', '!Unexpected character', '!Unexpected character', '1', '1',
-    '1', '1');
+    '!SyntaxError | Unexpected character: ' + Emoji + ' @1:7', '!SyntaxError | Unexpected character: ' + Emoji + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Emoji + ' @1:7', '!SyntaxError | Unexpected character: ' + Emoji + ' @1:7',
+    '1', '1', '1', '1');
+  Add('two-byte identifier', 'case.js', 'const ' + Copyright + ' = 1; ' + Copyright, swNone,
+    '!SyntaxError | Unexpected character: ' + Copyright + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Copyright + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Copyright + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Copyright + ' @1:7', '1', '1', '1', '1');
+  Add('three-byte identifier', 'case.js', 'const ' + Snowman + ' = 1; ' + Snowman, swNone,
+    '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7',
+    '!SyntaxError | Unexpected character: ' + Snowman + ' @1:7', '1', '1', '1', '1');
+  Add('identifier after a string', 'case.js', 'const s = "' + Emoji + '"; const ' + Emoji + ' = 1; ' + Emoji, swNone,
+    '!SyntaxError | Unexpected character: ' + Emoji + ' @1:23',
+    '!SyntaxError | Unexpected character: ' + Emoji + ' @1:23',
+    '!SyntaxError | Unexpected character: ' + Emoji + ' @1:23',
+    '!SyntaxError | Unexpected character: ' + Emoji + ' @1:23', '1', '1', '1', '1');
   { JSX is the recommended profile's front end; an unrestricted profile refuses its '<' (line 1, column 33) }
   Add('JSX', 'case.jsx', 'const createElement = (t) => t; <b/>', swNone,
     '!Expected expression @1:33', '!Expected expression @1:33', '!Expected expression @1:33',
