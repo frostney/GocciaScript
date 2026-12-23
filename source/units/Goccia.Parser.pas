@@ -1155,6 +1155,16 @@ const
     'Use explicit property access, or enable --compat-non-strict-mode';
   SUnexpectedEvalOrArgumentsInStrictMode =
     'Unexpected eval or arguments in strict mode';
+  // The tokens that start an operand of await, apart from names, `<` and a
+  // regular expression: those that cannot follow a variable named `await` on
+  // its line, and those that go on with the expression after such a name.
+  AWAIT_OPERAND_ONLY_TOKENS = [gttNumber, gttBigInt, gttString, gttTrue,
+    gttFalse, gttNull, gttThis, gttSuper, gttNew, gttFunction, gttClass,
+    gttImport, gttLeftBrace, gttTypeof, gttVoid, gttBitwiseNot, gttDelete,
+    gttHash, gttAt];
+  AWAIT_OPERAND_OR_NAME_TAIL_TOKENS = [gttLeftParen, gttLeftBracket,
+    gttTemplate, gttTemplateHead, gttPlus, gttMinus, gttIncrement,
+    gttDecrement, gttNot];
   SAwaitInFunctionParameters =
     'await is not allowed in function parameters';
   SForHeadNeedsOfOrIn =
@@ -2051,6 +2061,8 @@ var
   SavedStaticBlockFunctionDepth: Integer;
   SavedPlainArrowParamFunctionDepth: Integer;
   SavedInClassFieldInitializer: Boolean;
+  SavedClassFieldInitializerFunctionDepth: Integer;
+  SavedParameterListFunctionDepth: Integer;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
   OuterDirectEvalUsage := EnterDirectEvalScope;
@@ -2058,15 +2070,21 @@ begin
   SavedInClassFieldInitializer := FInClassFieldInitializer;
   SavedPlainArrowParamFunctionDepth := FPlainArrowParamFunctionDepth;
   FStaticBlockFunctionDepth := FFunctionDepth;
-  // the block's code is not the parameters of an arrow around the class
+  SavedClassFieldInitializerFunctionDepth := FClassFieldInitializerFunctionDepth;
+  SavedParameterListFunctionDepth := FParameterListFunctionDepth;
+  // the block's code is not the parameters or the initializer around the class
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
+  FClassFieldInitializerFunctionDepth := -1;
+  FParameterListFunctionDepth := -1;
   try
     Result := BlockStatement(True);
   finally
     FStaticBlockFunctionDepth := SavedStaticBlockFunctionDepth;
     FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
     FInClassFieldInitializer := SavedInClassFieldInitializer;
+    FClassFieldInitializerFunctionDepth := SavedClassFieldInitializerFunctionDepth;
+    FParameterListFunctionDepth := SavedParameterListFunctionDepth;
     LeaveDirectEvalScope(OuterDirectEvalUsage);
   end;
 end;
@@ -2500,14 +2518,9 @@ begin
   // UnarySlow then refuses as it refuses every arrow without parentheses.
   if NextType = gttLess then
     Exit(IsGenericArrowFunctionAfterAwait);
-  Result := IsIdentifierBindingToken(NextType) or (NextType in [
-    gttNumber, gttBigInt, gttString, gttTemplate,
-    gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
-    gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftParen,
-    gttLeftBracket, gttLeftBrace, gttNot, gttMinus, gttPlus,
-    gttIncrement, gttDecrement, gttTypeof, gttVoid, gttBitwiseNot,
-    gttDelete, gttHash, gttAt
-  ]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
+  Result := IsIdentifierBindingToken(NextType) or
+    (NextType in AWAIT_OPERAND_ONLY_TOKENS + AWAIT_OPERAND_OR_NAME_TAIL_TOKENS +
+      [gttRegex]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
 end;
 
 // With `await` at FCurrent and '<' after it: whether a generic arrow function
@@ -2560,21 +2573,11 @@ begin
      HasLineTerminatorBetween(FTokens[FCurrent], Next) then
     Exit(False);
 
-  case Next.TokenType of
-    gttNumber, gttBigInt, gttString, gttTrue, gttFalse, gttNull, gttThis,
-    gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftBrace,
-    gttTypeof, gttVoid, gttBitwiseNot, gttDelete, gttHash, gttAt,
-    gttFrom, gttStatic:
-      Result := True;
-    gttIdentifier:
-      Result := (Next.Lexeme <> KEYWORD_IS) and (Next.Lexeme <> KEYWORD_OF) and
-        (Next.Lexeme <> KEYWORD_SATISFIES);
-    gttLeftParen, gttLeftBracket, gttTemplate, gttTemplateHead, gttPlus,
-    gttMinus, gttIncrement, gttDecrement, gttNot:
-      Result := AwaitIsReserved;
-  else
-    Result := False;
-  end;
+  if Next.TokenType = gttIdentifier then
+    Exit((Next.Lexeme <> KEYWORD_IS) and (Next.Lexeme <> KEYWORD_OF) and
+      (Next.Lexeme <> KEYWORD_SATISFIES));
+  Result := (Next.TokenType in AWAIT_OPERAND_ONLY_TOKENS + [gttFrom, gttStatic]) or
+    (AwaitIsReserved and (Next.TokenType in AWAIT_OPERAND_OR_NAME_TAIL_TOKENS));
 end;
 
 // A token taken other than through Advance counts as Advance's do: a list of
@@ -7266,6 +7269,15 @@ begin
   Line := Previous.StartLine;
   Column := Previous.Column;
   OuterDirectEvalUsage := EnterDirectEvalScope;
+  // ES2026 §15.4 MethodDefinition: PropertySetParameterList takes neither
+  // [Yield] nor [Await], so it is the setter's own code, as its body is
+  SavedInAsyncFunction := FInAsyncFunction;
+  SavedInGeneratorFunction := FInGeneratorFunction;
+  Inc(FFunctionDepth);
+  if Assigned(FCompileProfile) then
+    BeginProfiledFunction(Line, Column);
+  FInAsyncFunction := 0;
+  FInGeneratorFunction := 0;
   try
     Consume(gttLeftParen, 'Expected "(" after setter name',
       SSuggestOpenParenSetterParameterList);
@@ -7299,13 +7311,6 @@ begin
       Exit(nil);
     Consume(gttLeftBrace, 'Expected "{" before setter body',
       SSuggestOpenBraceSetterBody);
-    SavedInAsyncFunction := FInAsyncFunction;
-    SavedInGeneratorFunction := FInGeneratorFunction;
-    Inc(FFunctionDepth);
-    if Assigned(FCompileProfile) then
-      BeginProfiledFunction(Line, Column);
-    FInAsyncFunction := 0;
-    FInGeneratorFunction := 0;
     EnterFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
       SavedDirectLabelStart);
     try
@@ -7320,14 +7325,14 @@ begin
     finally
       LeaveFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
         SavedDirectLabelStart);
-      FInGeneratorFunction := SavedInGeneratorFunction;
-      FInAsyncFunction := SavedInAsyncFunction;
-      Dec(FFunctionDepth);
-      if Assigned(FCompileProfile) then
-        EndProfiledFunction;
     end;
   finally
     LeaveDirectEvalScope(OuterDirectEvalUsage);
+    FInGeneratorFunction := SavedInGeneratorFunction;
+    FInAsyncFunction := SavedInAsyncFunction;
+    Dec(FFunctionDepth);
+    if Assigned(FCompileProfile) then
+      EndProfiledFunction;
   end;
 end;
 

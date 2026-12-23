@@ -1455,7 +1455,7 @@ console.log("await outside [+Await] code...");
 {
   const SCRIPT_HINT = "Wrap it in an async function, or run the file as a module";
   const SYNC_HINT = "Wrap in an async function or use 'using' for synchronous disposal";
-  const ASYNC_HINT = "Make the enclosing function async";
+  const ASYNC_HINT = "Make the enclosing function async (a constructor, getter or setter cannot be)";
   const BODY_HINT = "Await the value in the body of an async function";
   const AWAIT_SYNC = "'await' is only valid in async functions and at the top level of modules";
   const FOR_AWAIT_SYNC = "'for await' is only valid in async functions and at the top level of modules";
@@ -1482,6 +1482,9 @@ console.log("await outside [+Await] code...");
     ["a for-of iterable", "const f = () => { for (const x of await load()) {} };\n", 35],
     ["a binary operand", "const f = () => 1 + await load();\n", 21],
     ["a method", "class C { m() { await load(); } }\n", 17],
+    ["a statement in a constructor", "class C { constructor() { await load(); } }\n", 27],
+    ["a statement in a getter", "const o = { get x() { return await load(); } };\n", 30],
+    ["a statement in a setter", "const o = { set x(v) { await load(); } };\n", 24],
     ["a callback in an async function", "const f = async () => { xs.forEach((x) => { await load(x); }); };\n", 45],
     ["a statement in a function in a class field initializer", "class C { x = () => { await load(); }; }\n", 23],
     ["a statement in a function in a parameter default", "const f = (a = () => { await load(); }) => a;\n", 24],
@@ -1497,6 +1500,13 @@ console.log("await outside [+Await] code...");
     ["function parameters", "const f = ({ a = await load() }) => a;\n", 18],
     ["function parameters", "const o = { m(a = await load()) {} };\n", 19],
     ["function parameters", "class C { x = (a = await load()) => a; }\n", 20],
+    // a setter's parameter is the setter's own code, whatever is around it (#2841)
+    ["function parameters", "const o = { set x(a = await 1) {} };\n", 23],
+    ["function parameters", "class C { set x(a = await 1) {} }\n", 21],
+    ["function parameters", "class C { static set x({ a = await 1 }) {} }\n", 30],
+    ["function parameters", "class C { x = { set y(a = await 1) {} }; }\n", 27],
+    ["function parameters", "class C { static { ({ set x(a = await 1) {} }); } }\n", 33],
+    ["function parameters", "const f = async () => ({ set x(a = await 1) {} });\n", 36],
   ] as const).flatMap(([where, source, column]) =>
     [[], SCRIPT, MODULE].map((args) =>
       [`await in ${where}: ${JSON.stringify(source)} (${mode(args)})`, source, args,
@@ -1522,6 +1532,13 @@ console.log("await outside [+Await] code...");
     ["await and an operand on the next line in a Module", "const f = () => { await\nload(); };\n", MODULE,
       AWAIT_SYNC, 1, 19, ASYNC_HINT],
     // no operand: a Module is told that `await` cannot be a name
+    // a setter's parameter takes no yield from the generator around it (#2841)
+    ["yield and an operand in a setter's parameter in a generator",
+      "const o = { *g() { return { set x(a = yield 1) {} }; } };\n", [],
+      "Expected \")\" after setter parameter", 1, 45, ""],
+    ["await as a name in a setter's parameter in an async function in a Module",
+      "const f = async () => ({ set x(a = await) {} });\n", MODULE,
+      "Module code must not use await as an identifier", 1, 36, ""],
     ["await as a name in a Module", "const f = () => { use(await); };\n", MODULE,
       "Module code must not use await as an identifier", 1, 23, ""],
     ["a top-level await using in a Script", "await using r = null;\n", ["--source-type=script"],

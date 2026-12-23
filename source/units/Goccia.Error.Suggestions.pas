@@ -98,7 +98,8 @@ const
 
   // Expressions and operators
   SSuggestExpressionExpected = 'Expected a value, variable, or expression here';
-  SSuggestMakeFunctionAsync = 'Make the enclosing function async';
+  SSuggestMakeFunctionAsync = 'Make the enclosing function async ' +
+    '(a constructor, getter or setter cannot be)';
   SSuggestAwaitInAsyncBody = 'Await the value in the body of an async function';
   SSuggestValidAssignmentTarget = 'Only variables and properties can be assigned to';
   SSuggestValidIncrementTarget = 'Only variables and properties can be incremented or decremented (e.g., x++ or obj.x--)';
