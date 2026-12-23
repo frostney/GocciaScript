@@ -943,6 +943,14 @@ begin
   H;
 end;
 
+{ False, nothing done, when no hook is set }
+function CallMapSetIterHook(V: TValue; var It, NextM: TValue): Boolean;
+var H: function(V: TValue; var It, NextM: TValue): Boolean;
+begin
+  H := MapSetIterHook;
+  Result := Assigned(H) and H(V, It, NextM);
+end;
+
 
 { ---------------- execution limits ---------------- }
 
@@ -3589,7 +3597,7 @@ begin
 end;
 
 function GetIteratorRec(V: TValue; var It, NextM: TValue; const NotIterable: UnicodeString): Boolean;
-var F: TValue; H: function(V: TValue; var It, NextM: TValue): Boolean;
+var F: TValue;
 begin
   if IsNullish(V) then Exit(ThrowNotIterable(V, NotIterable));
   { a generator with the intrinsics in place: itself, its next the intrinsic (stepped without a call) }
@@ -3624,11 +3632,7 @@ begin
     NextM := ArrayIterNextFn;
     Exit(True);
   end;
-  if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) then
-  begin
-    H := MapSetIterHook;
-    if Assigned(H) and H(V, It, NextM) then Exit(True);
-  end;
+  if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and CallMapSetIterHook(V, It, NextM) then Exit(True);
   PushRoot(V);
   if not GetElemV(V, SymIterator, F) then begin PopRoots(1); Exit(False); end;
   if not IsCallable(F) then
@@ -13944,7 +13948,7 @@ begin
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
-  OptCellCount := 0;
+  OptReleaseCells;
   { the caches only the JIT's thread's code reads and writes }
   if GetCurrentThreadId <> JitMainThread then Exit;
   FillChar(InstOfCache, SizeOf(InstOfCache), 0);
@@ -14234,8 +14238,11 @@ procedure GocciaVMThreadvarCleanup;
 begin
   { FPC does not finalize managed threadvars: the budget reference goes, with what it holds back to the job }
   ReleaseSharedBudget;
-  { the code a thread's engine published, when the thread ends without freeing the engine }
-  {$IFDEF GOCCIA_JIT}JitReleaseCodeMappings;{$ENDIF}
+  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the engine }
+  {$IFDEF GOCCIA_JIT}
+  JitReleaseCodeMappings;
+  OptReleaseCells;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}

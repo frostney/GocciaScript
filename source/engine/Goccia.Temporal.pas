@@ -74,7 +74,7 @@ begin
     Res := BigToValue(TBigInteger.FromInt64(Trunc(Ms)).Multiply(TBigInteger.FromInt64(1000000)));
     Exit(True);
   end;
-  { the host's epoch clock (a provider module's, which may throw), else the system's }
+  { the host's epoch clock (the deterministic profile's, or a provider module's, which may throw), else the system's }
   if not HostEpochNs(Ns) then Exit(False);
   Res := BigToValue(TBigInteger.FromInt64(Ns));
   Result := True;

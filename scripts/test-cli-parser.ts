@@ -7805,6 +7805,32 @@ console.log("Private-name membership test beside relational operators...");
   );
 }
 
+// -- A private name right after an operand (#3213) -------------------------------
+
+console.log("A private name right after an operand...");
+{
+  // ES2026 §13.3: only `.` and `?.` lead to a private member, so a private
+  // name right after an operand is a SyntaxError
+  // (tests/language/classes/private-members-across-lines.js has the ones after
+  // a dot).
+  for (const operand of ["this", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
+    const source = `class C {\n  #a = 1;\n  m(o) { return ${operand} #a; }\n}\n`;
+    const at = { line: 3, column: 18 + operand.length };
+    for (const args of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `a private name after ${operand} (${mode(args)})`, args, at);
+  }
+  // Under --compat-asi a line break ends the statement before the private name,
+  // which alone is no expression.
+  const nextLine = "class C { #a = 1; m() { return this\n#a; } }\n";
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode([])})`, [], { line: 2, column: 1 });
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode(["--compat-asi"])})`, ["--compat-asi"],
+    { messageIncludes: 'Expected "in" after private field name', line: 2 });
+  // An erased type does not take the private name after it along.
+  for (const type of ["as C", "as C<T>", "satisfies C[]"])
+    assertSyntaxError(`class C { #a = 1; m() { return this ${type} #a; } }\n`, `a private name after this ${type}`, [],
+      { line: 1, column: 38 + type.length });
+}
+
 // -- Early errors of private names spelled like keywords (#2691) -----------------
 
 console.log("Early errors of private names spelled like keywords...");
@@ -13078,6 +13104,146 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       messageIncludes: "await is not allowed in function parameters",
       line: 3,
       column: 11,
+    },
+    // ES2026 §15.3 ArrowParameters[?Await]: a plain arrow's parameters directly in a static block are the block's
+    // code, so an await there is the block's error, at the await, and not a name with something unexpected after it.
+    {
+      desc: "await in a plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = await 1) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's object pattern default in a static block",
+      source: "class C {\n  static {\n    ({ a = await 1 }) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 12,
+    },
+    {
+      desc: "await in a plain arrow's array pattern default in a static block",
+      source: "class C {\n  static {\n    ([a = await 1]) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "await in a plain arrow's computed pattern key in a static block",
+      source: "class C {\n  static {\n    ({ [await 1]: a }) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "await in a nested plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = (y = await 1) => y) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "await in a computed class key in a plain arrow's parameters in a static block",
+      source: "class C {\n  static {\n    (x = class { [await 1]() {} }) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 19,
+    },
+    {
+      desc: "await before a parenthesis in a plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = await (1)) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's parameter default in a static block in module code",
+      source: "class C {\n  static {\n    (x = await 1) => x;\n  }\n}\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's parameters in a static block inside an async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      (x = await 1) => x;\n    }\n  }\n};\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 4,
+      column: 12,
+    },
+    // The arrow's body is not the block's code: await is a name in it. What the message says is not the point here.
+    {
+      desc: "await in a plain arrow's body beside its parameters in a static block",
+      source: "class C {\n  static {\n    (x = 1) => { await 1; };\n  }\n}\n",
+      messageIncludes: "Unexpected numeric literal after expression",
+      line: 3,
+      column: 24,
+    },
+    // A field initializer runs as a method of its own, where await is a name, in a static block and at the top level of
+    // a module too (#2839).
+    {
+      desc: "await in an instance field at the top level of a module",
+      source: "class O { x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "await in a static field at the top level of a module",
+      source: "class O { static x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "await in a private field at the top level of a module",
+      source: "class O { #p = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "await in an accessor field at the top level of a module",
+      source: "class O { accessor x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "await in a parenthesized field initializer at the top level of a module",
+      source: "class O { x = (await 1); }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "await in an array in a field initializer at the top level of a module",
+      source: "class O { static s = [await 2]; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 23,
+    },
+    // In a Script the name is valid and the token after it is not. The rows pin that reading and a position, not the
+    // message's wording.
+    {
+      desc: "await in a field initializer, read as a Script",
+      source: "class O { x = await 1; }\n",
+      messageIncludes: "Expected \";\" after property",
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "await in a field initializer in a static block",
+      source: "class C { static { class D { y = await 1; } } }\n",
+      messageIncludes: "Expected \";\" after property",
+      line: 1,
+      column: 40,
     },
     // A class in the parameters evaluates its heritage, computed keys and decorators in them.
     {
