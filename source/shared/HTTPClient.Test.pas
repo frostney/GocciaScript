@@ -130,6 +130,7 @@ type
     procedure TestReportsAReplacedConnectionOnce;
     procedure TestReportsAHopRefusedAsItIsMadeAgain;
     procedure TestReportsACancelBetweenHops;
+    procedure TestReportsNoHopForAURLThatDoesNotParse;
     procedure TestReportsAFailedHop;
     procedure TestReportsARefusedHop;
     procedure TestReportsWhyARequestEndedAtAHop;
@@ -1364,6 +1365,8 @@ begin
   Test('Reports a hop refused as it is made again without its first attempt',
     TestReportsAHopRefusedAsItIsMadeAgain);
   Test('Reports a cancel between two hops', TestReportsACancelBetweenHops);
+  Test('Reports no hop for a URL that does not parse',
+    TestReportsNoHopForAURLThatDoesNotParse);
   Test('Reports a failed hop', TestReportsAFailedHop);
   Test('Reports a refused hop', TestReportsARefusedHop);
   Test('Reports why a request ended at a hop',
@@ -4921,6 +4924,36 @@ begin
   finally
     Server.Free;
     Log.Cancellation.Release;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsNoHopForAURLThatDoesNotParse;
+const
+  URLS: array[0..1] of string = ('not a url', 'ftp://127.0.0.1/file');
+var
+  Log: TExchangeLog;
+  Outcome: string;
+  Policy: THTTPRequestPolicy;
+  URLIndex: Integer;
+begin
+  Log := TExchangeLog.Create;
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    for URLIndex := Low(URLS) to High(URLS) do
+    begin
+      Outcome := 'answered';
+      try
+        HTTPGet(URLS[URLIndex], nil, nil, 5000, Policy);
+      except
+        on E: EHTTPError do
+          Outcome := 'refused';
+      end;
+      Expect<string>(Outcome).ToBe('refused');
+    end;
+    Expect<string>(Log.Summary).ToBe('');
+  finally
     Log.Free;
   end;
 end;

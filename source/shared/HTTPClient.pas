@@ -2491,12 +2491,14 @@ begin
   try
     while True do
     begin
+      { A URL that does not parse is no hop, so it is parsed before one
+        begins; a redirect's was parsed on the hop that answered it. }
+      Parsed := ParseHTTPURL(CurrentURL);
       if Retried then
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
       CheckCancelled;
-      Parsed := ParseHTTPURL(CurrentURL);
       { A hop made again asks for the same name. }
       if not Retried then
         ValidateName(Parsed);
