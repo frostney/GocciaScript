@@ -139,7 +139,7 @@ export function expectGrowsLinearly(
   if (!(small > 0 && large > 0))
     throw new Error(`${label}: the clock did not measure the ${work.runs}; ${times}; ${each}`);
   if (!(ratio <= opts.bound))
-    throw new Error(`${label} grew too fast with its size: one ${work.run} of ${sizes[1]} ${work.unit} took ` +
+    throw new Error(`${label} grew too fast with the size: one ${work.run} of ${sizes[1]} ${work.unit} took ` +
       `${ratio.toFixed(2)} times as long as ${smaller}, over the bound of ${opts.bound}; ${times}; ${each}`);
   console.log(`  ${label}: one ${work.run} of ${sizes[1]} ${work.unit} took ${ratio.toFixed(2)} times as long as ` +
     `${smaller} (bound ${opts.bound}); ${times}`);
