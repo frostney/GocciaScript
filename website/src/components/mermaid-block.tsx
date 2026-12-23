@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useTheme } from "@/lib/use-theme";
 
 type State =
   | { kind: "loading" }
@@ -8,14 +9,6 @@ type State =
   | { kind: "error"; message: string; stack?: string };
 
 let renderSeq = 0;
-
-/** Read the current document theme. Server-rendered or pre-mount → `light`. */
-function readTheme(): "light" | "dark" {
-  if (typeof document === "undefined") return "light";
-  return document.documentElement.dataset.theme === "espresso"
-    ? "dark"
-    : "light";
-}
 
 /**
  * Render a Mermaid diagram. Uses `mermaid.run()` against an off-screen DOM
@@ -32,23 +25,7 @@ function readTheme(): "light" | "dark" {
  */
 export function MermaidBlock({ code }: { code: string }) {
   const [state, setState] = useState<State>({ kind: "loading" });
-  const [theme, setTheme] = useState<"light" | "dark">(() => readTheme());
-
-  // Re-render when the user toggles the site theme. We watch
-  // `data-theme` on `<html>` rather than depending on a context to keep the
-  // component decoupled from any provider.
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const obs = new MutationObserver(() => {
-      const next = readTheme();
-      setTheme((prev) => (prev === next ? prev : next));
-    });
-    obs.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    return () => obs.disconnect();
-  }, []);
+  const theme = useTheme();
 
   useEffect(() => {
     let cancelled = false;
