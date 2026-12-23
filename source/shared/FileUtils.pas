@@ -746,7 +746,7 @@ begin
     Exit(True);
   Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(ADirectory));
   Result := not HostPathHasNul(ADirectory) and (Parent <> ADirectory) and ForceHostDirectories(Parent) and
-    CreateDir(ADirectory);
+    (CreateDir(ADirectory) or HostDirectoryExists(ADirectory));
 end;
 {$ELSE}
 var

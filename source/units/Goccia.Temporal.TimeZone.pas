@@ -154,6 +154,7 @@ end;
 
 uses
   CriticalSections,
+  FileUtils,
   ProcessEncoding,
   TextEncoding,
 
@@ -564,7 +565,7 @@ var
   Data: TTimeZoneInformationData;
 begin
   if (ACurrentDirectory = '') or (ADepth > 8) or
-     not DirectoryExists(ACurrentDirectory) then
+     not HostDirectoryExists(ACurrentDirectory) then
     Exit;
 
   Status := FindFirst(IncludeTrailingPathDelimiter(ACurrentDirectory) + '*',
@@ -1050,7 +1051,7 @@ var
 begin
   Result := False;
   AActualName := '';
-  if (ADirectory = '') or not DirectoryExists(ADirectory) then
+  if (ADirectory = '') or not HostDirectoryExists(ADirectory) then
     Exit;
 
   Status := FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*',
@@ -1096,7 +1097,7 @@ begin
         Exit;
 
       IsLastSegment := I > Length(ATimeZone);
-      if IsLastSegment and DirectoryExists(CurrentDirectory + ActualName) then
+      if IsLastSegment and HostDirectoryExists(CurrentDirectory + ActualName) then
         Exit;
 
       if ACanonicalTimeZone <> '' then

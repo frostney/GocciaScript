@@ -272,7 +272,7 @@ begin
   RefuseCacheLinks(ACacheDirectory, AHostRelative, AKey);
   { A concurrent install or engine may create it first. }
   if not HostDirectoryExists(ACacheDirectory) and
-     not ForceDirectories(ACacheDirectory) and
+     not ForceHostDirectories(ACacheDirectory) and
      (HostPathIsSymlink(ACacheDirectory) or
       not HostDirectoryExists(ACacheDirectory)) then
     raise EGocciaProviderPackageError.CreateDetailed(Format(
