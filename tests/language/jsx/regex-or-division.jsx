@@ -74,4 +74,41 @@ describe("a / in a JSX source", () => {
     const el = <p>{(4) / 2}</p>;
     expect(el.children).toEqual([2]);
   });
+
+  test("a regular expression after a new expression's comparison stays one", () => {
+    class Box {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    // prettier-ignore
+    const el = <p>{new Box < b > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("a call of a function named as after a block keeps the regular expression", () => {
+    const calls = [];
+    const as = (element) => {
+      calls.push(element);
+      return { size: 1 };
+    };
+    const y = 0;
+    // prettier-ignore
+    if (y === 1) {} as(<p />).size < y > /<b>/.exec("x");
+    expect(calls[0].tag).toBe("p");
+  });
+
+  test("a call of a function named as after a line break in a comment keeps the regular expression", () => {
+    const calls = [];
+    const as = (element) => {
+      calls.push(element);
+      return { size: 1 };
+    };
+    const y = 0;
+    // prettier-ignore
+    y /*
+    */ as(<p />).size < y > /<b>/.exec("x");
+    expect(calls[0].tag).toBe("p");
+  });
 });

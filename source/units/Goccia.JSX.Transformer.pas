@@ -110,6 +110,16 @@ type
     // Where the last type argument list that did not close stopped scanning.
     // A list that starts before it would stop there too (IsJSXStart).
     FTypeArgumentsScannedTo: Integer;
+    // Where the last type found in an expression ends (NoteTypeAfterWord), and
+    // how far the search for one has read: a word before that is in a type.
+    FTypeEnd: Integer;
+    FTypeScannedTo: Integer;
+    // Whether the search is for the type arguments of a `new`, which may turn
+    // out to be a comparison. It then takes no more than the parser does
+    // (NewListBracketsEndAt). It also stops at another `new`, or a chain of
+    // them that opens no list, such as `new a < (new a < (new a < (b)))`,
+    // would be read again from each.
+    FAfterNew: Boolean;
     // The last character copied that is neither whitespace nor part of a
     // comment, 0 before the first: the end of the token before a `<`.
     FLastSignificant: Integer;
@@ -163,6 +173,10 @@ type
     function CopyIdentifierOrKeyword: string;
     function TokenKindAfterWord(const AWord: string;
       const AStart: Integer): TLastTokenKind;
+    procedure NoteTypeAfterWord(const AWord: string;
+      const AStart, AOperandEnd: Integer);
+    function EndsInDefaultKeyword(const AEnd: Integer): Boolean;
+    function HasLineBreakBetween(const AStart, AEnd: Integer): Boolean;
     procedure CopyNumber;
     procedure CopyOperator;
     procedure OpenParen;
@@ -186,6 +200,16 @@ type
     function SkipQuotedAt(const AIndex, ADepth: Integer): Integer;
     function JSXTypeArgumentsStart(const AIndex: Integer): Integer;
     function JSXTypeArgumentsEnd(const AStart: Integer;
+      out AStoppedAt: Integer): Integer;
+    function PassQuotedOrComment(var AIndex: Integer;
+      out AUnclosed: Boolean): Boolean;
+    function BracketsEndAt(const AStart: Integer;
+      out AStoppedAt: Integer): Integer;
+    function NewListBracketsEndAt(const AStart: Integer): Integer;
+    function HoldsSubstitution(const AStart, AEnd: Integer): Boolean;
+    function TypeEndAt(const AStart, ADepth: Integer;
+      out AStoppedAt: Integer): Integer;
+    function TypeArgumentsEndAt(const AStart, ADepth: Integer;
       out AStoppedAt: Integer): Integer;
     procedure CopyJSXTypeArguments(const ATagName: string);
     procedure EmitJSXAttributes(const ALeadingNewlines: Integer;
@@ -760,14 +784,98 @@ end;
 // it ends an operand too: `π / 2` divides.
 function TGocciaJSXTransformer.CopyIdentifierOrKeyword: string;
 var
-  Start: Integer;
+  OperandEnd, Start: Integer;
 begin
   Start := FPos;
+  OperandEnd := 0;
+  if FollowsOperand then
+    OperandEnd := FLastSignificant;
   while not IsAtEnd and (IsIdentifierPart(CurrentChar) or
         (CurrentChar >= #128)) do
     CopyChar;
   Result := Copy(FSource, Start, FPos - Start);
   FLastTokenKind := TokenKindAfterWord(Result, Start);
+  NoteTypeAfterWord(Result, Start, OperandEnd);
+end;
+
+{ Notes where the type that AWord brings into an expression ends, so that its
+  last `>` is not read as a comparison: the type after an assertion's `as` or
+  `satisfies`, which follow an operand on the same line, and in a TypeScript
+  file the type arguments after `new` and a name when a `/` follows them, which
+  TypeScript closes there (parser.ts, canFollowTypeArgumentsInExpression). In
+  a JavaScript file `new a < b > /c/d` compares. AStart is the word's position
+  in FSource and AOperandEnd where the operand before it ends, or 0. }
+procedure TGocciaJSXTransformer.NoteTypeAfterWord(const AWord: string;
+  const AStart, AOperandEnd: Integer);
+var
+  Index, ListEnd, StoppedAt: Integer;
+begin
+  if AStart < FTypeScannedTo then
+    Exit;
+  if (AStart > 1) and CharInSet(FSource[AStart - 1], ['.', '#']) then
+    Exit;
+
+  if (AWord = KEYWORD_AS) or (AWord = KEYWORD_SATISFIES) then
+  begin
+    // `export default as(x)` names a function.
+    if (AOperandEnd > 0) and not EndsInDefaultKeyword(AOperandEnd) and
+       not HasLineBreakBetween(AOperandEnd + 1, AStart) then
+      FTypeEnd := TypeEndAt(FPos, 0, FTypeScannedTo);
+    Exit;
+  end;
+
+  if (AWord <> KEYWORD_NEW) or not IsTypeScriptFileName(FFileName) then
+    Exit;
+  Index := SkipTriviaAt(FPos);
+  if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
+    Exit;
+  Index := IdentifierEndAt(Index);
+  while (Index < Length(FSource)) and (FSource[Index] = '.') and
+        IsIdentifierStart(FSource[Index + 1]) do
+    Index := IdentifierEndAt(Index + 1);
+  Index := JSXTypeArgumentsStart(Index);
+  if Index = 0 then
+    Exit;
+  FAfterNew := True;
+  ListEnd := TypeArgumentsEndAt(Index, 0, StoppedAt);
+  FAfterNew := False;
+  // What does not read as a list is an expression, which may hold types.
+  if ListEnd = 0 then
+    Exit;
+  Index := SkipTriviaAt(ListEnd);
+  // On the list's own line `/=` starts a regular expression there, as the
+  // parser reads it (CanFollowConstructorTypeArguments).
+  if (Index <= Length(FSource)) and (FSource[Index] = '/') and
+     ((Copy(FSource, Index, 2) <> '/=') or
+      HasLineBreakBetween(ListEnd, Index)) then
+    FTypeEnd := ListEnd;
+  FTypeScannedTo := ListEnd;
+end;
+
+// Whether a line ends from AStart up to AEnd, in a comment too.
+function TGocciaJSXTransformer.HasLineBreakBetween(const AStart,
+  AEnd: Integer): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := AStart to AEnd - 1 do
+    if CharInSet(FSource[Index], [#10, #13]) then
+      Exit(True);
+  Result := False;
+end;
+
+// Whether the word that ends at AEnd is the keyword `default`.
+function TGocciaJSXTransformer.EndsInDefaultKeyword(
+  const AEnd: Integer): Boolean;
+var
+  Start: Integer;
+begin
+  Start := AEnd - Length(KEYWORD_DEFAULT) + 1;
+  Result := (Start >= 1) and
+    (Copy(FSource, Start, Length(KEYWORD_DEFAULT)) = KEYWORD_DEFAULT) and
+    ((Start = 1) or not (IsIdentifierPart(FSource[Start - 1]) or
+     (FSource[Start - 1] >= #128) or
+     CharInSet(FSource[Start - 1], ['.', '#'])));
 end;
 
 // What a '/' after AWord would be: a regex after a word that expects an
@@ -1498,8 +1606,9 @@ end;
 function TGocciaJSXTransformer.JSXTypeArgumentsEnd(const AStart: Integer;
   out AStoppedAt: Integer): Integer;
 var
-  Index, Depth, BracketDepth, QuotedEnd, Steps: Integer;
+  Index, Depth, BracketDepth, Steps: Integer;
   C: Char;
+  Unclosed: Boolean;
 begin
   Result := 0;
   Index := AStart;
@@ -1511,21 +1620,13 @@ begin
     begin
       CountStep(Steps);
       C := FSource[Index];
-      if (C = '/') and (Index < Length(FSource)) and
-         CharInSet(FSource[Index + 1], ['/', '*']) then
+      if PassQuotedOrComment(Index, Unclosed) then
       begin
-        Index := SkipTriviaAt(Index);
+        if Unclosed then
+          Exit;
         Continue;
       end;
       case C of
-        '''', '"', '`':
-          begin
-            QuotedEnd := SkipQuotedAt(Index, 0);
-            if QuotedEnd = 0 then
-              Exit;
-            Index := QuotedEnd;
-            Continue;
-          end;
         '=':
           if (Index < Length(FSource)) and (FSource[Index + 1] = '>') then
             Inc(Index);
@@ -1554,6 +1655,482 @@ begin
   finally
     AStoppedAt := Index;
   end;
+end;
+
+// Goes past the string, template or comment that opens at AIndex, if one does.
+// AUnclosed is whether it is a string or template that does not close.
+function TGocciaJSXTransformer.PassQuotedOrComment(var AIndex: Integer;
+  out AUnclosed: Boolean): Boolean;
+var
+  QuotedEnd: Integer;
+begin
+  AUnclosed := False;
+  case FSource[AIndex] of
+    '''', '"', '`':
+      begin
+        QuotedEnd := SkipQuotedAt(AIndex, 0);
+        AUnclosed := QuotedEnd = 0;
+        if not AUnclosed then
+          AIndex := QuotedEnd;
+        Result := True;
+      end;
+    '/':
+      begin
+        Result := (AIndex < Length(FSource)) and
+          CharInSet(FSource[AIndex + 1], ['/', '*']);
+        if Result then
+          AIndex := SkipTriviaAt(AIndex);
+      end;
+  else
+    Result := False;
+  end;
+end;
+
+{ The index after the bracket that closes the one at AStart, or 0 when it does
+  not close, with AStoppedAt where the search stopped. A bracket in a string, a
+  template or a comment does not count. }
+function TGocciaJSXTransformer.BracketsEndAt(const AStart: Integer;
+  out AStoppedAt: Integer): Integer;
+var
+  Depth, Index, Steps: Integer;
+  Unclosed: Boolean;
+begin
+  Result := 0;
+  Index := AStart;
+  Depth := 0;
+  Steps := COMPILE_LIMIT_STEPS;
+  try
+    while Index <= Length(FSource) do
+    begin
+      CountStep(Steps);
+      if PassQuotedOrComment(Index, Unclosed) then
+      begin
+        if Unclosed then
+          Exit;
+        Continue;
+      end;
+      case FSource[Index] of
+        '(', '[', '{':
+          Inc(Depth);
+        ')', ']', '}':
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+              Exit(Index + 1);
+          end;
+      end;
+      Inc(Index);
+    end;
+  finally
+    AStoppedAt := Index;
+  end;
+end;
+
+{ The index after the bracket that closes the one at AStart in the type
+  arguments of a `new`, or 0 when it does not close or holds what the parser
+  takes for an expression (TGocciaParser.ScanTypeArgumentList): a division or
+  a regular expression, a call or a tagged template, an assertion, `void` with
+  an operand, or angles that do not pair up. In doubt it answers 0 too, which
+  leaves the list a comparison: at another `new`, at a template with a
+  substitution, at a shift, and at `as` in a mapped type's key. }
+function TGocciaJSXTransformer.NewListBracketsEndAt(
+  const AStart: Integer): Integer;
+const
+  // What the type `void` can stand before (AFTER_VOID_TYPE).
+  AFTER_VOID = [')', ']', ',', '|', '&', '>', '[', '?', ':', '='];
+var
+  AfterDot, AfterOperand, InBraces, Unclosed: Boolean;
+  Angles, Index, Next, Start, Steps: Integer;
+  C, Following: Char;
+  // The brackets open here, innermost last.
+  Open, Word: string;
+begin
+  Result := 0;
+  Index := AStart;
+  Angles := 0;
+  AfterDot := False;
+  AfterOperand := False;
+  Open := '';
+  Steps := COMPILE_LIMIT_STEPS;
+  while Index <= Length(FSource) do
+  begin
+    CountStep(Steps);
+    C := FSource[Index];
+    if C <= ' ' then
+    begin
+      Inc(Index);
+      Continue;
+    end;
+    InBraces := (Open <> '') and (Open[Length(Open)] = '{');
+    if CharInSet(C, ['(', '`']) and AfterOperand and not InBraces then
+      Exit;
+
+    Start := Index;
+    if PassQuotedOrComment(Index, Unclosed) then
+    begin
+      if Unclosed or ((C = '`') and HoldsSubstitution(Start, Index)) then
+        Exit;
+      if C <> '/' then
+      begin
+        AfterDot := False;
+        AfterOperand := True;
+      end;
+      Continue;
+    end;
+
+    if IsIdentifierPart(C) or (C >= #128) then
+    begin
+      Index := IdentifierEndAt(Index);
+      Word := Copy(FSource, Start, Index - Start);
+      if not AfterDot then
+      begin
+        if Word = KEYWORD_NEW then
+          Exit;
+        if AfterOperand and not InBraces and
+           ((Word = KEYWORD_AS) or (Word = KEYWORD_SATISFIES)) then
+          Exit;
+        if (Word = KEYWORD_VOID) and not InBraces then
+        begin
+          Next := SkipTriviaAt(Index);
+          if (Next > Length(FSource)) or
+             not CharInSet(FSource[Next], AFTER_VOID) then
+            Exit;
+        end;
+      end;
+      AfterOperand := AfterDot or not ((Word = KEYWORD_KEYOF) or
+        (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
+        (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
+        (Word = KEYWORD_EXTENDS) or (Word = KEYWORD_IN) or
+        (Word = KEYWORD_IMPORT));
+      AfterDot := False;
+      Continue;
+    end;
+
+    if Index < Length(FSource) then
+      Following := FSource[Index + 1]
+    else
+      Following := #0;
+    AfterDot := C = '.';
+    AfterOperand := CharInSet(C, [')', ']']);
+    case C of
+      '/':
+        Exit;
+      '=':
+        if Following = '>' then
+          Inc(Index);
+      '<':
+        begin
+          if CharInSet(Following, ['<', '=']) then
+            Exit;
+          Inc(Angles);
+        end;
+      '>':
+        begin
+          Dec(Angles);
+          if (Angles < 0) or (Following = '=') then
+            Exit;
+        end;
+      '(', '[', '{':
+        Open := Open + C;
+      ')', ']', '}':
+        begin
+          SetLength(Open, Length(Open) - 1);
+          if Open = '' then
+          begin
+            if Angles = 0 then
+              Result := Index + 1;
+            Exit;
+          end;
+        end;
+    end;
+    Inc(Index);
+  end;
+end;
+
+// Whether the template from AStart up to AEnd holds a `${`.
+function TGocciaJSXTransformer.HoldsSubstitution(const AStart,
+  AEnd: Integer): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := AStart to AEnd - 2 do
+    if (FSource[Index] = '$') and (FSource[Index + 1] = '{') then
+      Exit(True);
+  Result := False;
+end;
+
+(* The index after the type that starts at AStart, or 0 when none does or a
+  list or bracket in it does not close, with AStoppedAt where the search
+  stopped. It reads names, literals, type arguments, unions, intersections,
+  array, indexed access, function and conditional types, and takes what is in
+  brackets as it is. As in TypeScript, a `<` or `[` on the next line is not
+  part of the type before it. ADepth bounds how deep type arguments nest.
+
+  It has to end a type where the parser does
+  (TGocciaParser.CollectExpressionTypeAnnotation, and TokenTakesTypeArguments
+  for a `<`); docs/type-annotations.md states the rules. *)
+function TGocciaJSXTransformer.TypeEndAt(const AStart, ADepth: Integer;
+  out AStoppedAt: Integer): Integer;
+var
+  AfterDot, AfterInfer, AfterOperand, InferredName, InQuery, OnNextLine,
+    TakesArguments: Boolean;
+  Extending, Index, Next, OperandEnd, Steps, TrueBranches, WordEnd: Integer;
+  C, Following: Char;
+  Word: string;
+
+  // Goes past the list or brackets that open at Next; False when they do not
+  // close, with Index where the search stopped. A list before an operand is a
+  // generic function type's parameters, `<T extends U>(x: T) => T`.
+  function SkipGroup: Boolean;
+  var
+    GroupEnd, StoppedAt: Integer;
+  begin
+    if (C = '<') and AfterOperand then
+      GroupEnd := TypeArgumentsEndAt(Next, ADepth + 1, StoppedAt)
+    else if C = '<' then
+      GroupEnd := JSXTypeArgumentsEnd(Next, StoppedAt)
+    else if FAfterNew then
+    begin
+      GroupEnd := NewListBracketsEndAt(Next);
+      StoppedAt := Next;
+    end
+    else
+      GroupEnd := BracketsEndAt(Next, StoppedAt);
+    Result := GroupEnd > 0;
+    if Result then
+      Index := GroupEnd
+    else
+      Index := StoppedAt;
+  end;
+
+begin
+  Result := 0;
+  Index := AStart;
+  OperandEnd := 0;
+  AfterDot := False;
+  AfterInfer := False;
+  AfterOperand := False;
+  InferredName := False;
+  InQuery := False;
+  TakesArguments := False;
+  Extending := 0;
+  TrueBranches := 0;
+  Steps := COMPILE_LIMIT_STEPS;
+  try
+    while True do
+    begin
+      CountStep(Steps);
+      Next := SkipTriviaAt(Index);
+      if Next > Length(FSource) then
+        Exit(OperandEnd);
+      C := FSource[Next];
+      if Next < Length(FSource) then
+        Following := FSource[Next + 1]
+      else
+        Following := #0;
+
+      if not AfterOperand then
+      begin
+        case C of
+          '|', '&':
+            Index := Next + 1;
+          '-':
+            begin
+              // In a `new` list only a negative number's sign, which follows
+              // no word: `new a < typeof -b > /c/` compares.
+              if FAfterNew and (IsIdentifierPart(FSource[Index - 1]) or
+                 not CharInSet(Following, ['0'..'9'])) then
+                Exit(0);
+              Index := Next + 1;
+            end;
+          '<':
+            if FAfterNew or not SkipGroup then
+              Exit(0);
+          '(', '[', '{':
+            begin
+              if not SkipGroup then
+                Exit(0);
+              AfterOperand := True;
+              TakesArguments := False;
+            end;
+          '''', '"', '`':
+            begin
+              Index := SkipQuotedAt(Next, 0);
+              if Index = 0 then
+              begin
+                Index := Next;
+                Exit(0);
+              end;
+              if FAfterNew and (C = '`') and HoldsSubstitution(Next, Index) then
+                Exit(0);
+              AfterOperand := True;
+              TakesArguments := False;
+            end;
+        else
+          WordEnd := Next;
+          while (WordEnd <= Length(FSource)) and
+                (IsIdentifierPart(FSource[WordEnd]) or
+                 (FSource[WordEnd] >= #128)) do
+          begin
+            CountStep(Steps);
+            Inc(WordEnd);
+          end;
+          if WordEnd = Next then
+            Exit(OperandEnd);
+          Word := Copy(FSource, Next, WordEnd - Next);
+          if CharInSet(C, ['0'..'9']) and (WordEnd < Length(FSource)) and
+             (FSource[WordEnd] = '.') and
+             CharInSet(FSource[WordEnd + 1], ['0'..'9']) then
+          begin
+            Index := IdentifierEndAt(WordEnd + 1);
+            AfterOperand := True;
+            TakesArguments := False;
+            OperandEnd := Index;
+            Continue;
+          end;
+          // A constructor type, not a `new` expression.
+          if (Word = KEYWORD_NEW) and not AfterDot then
+          begin
+            Next := SkipTriviaAt(WordEnd);
+            if FAfterNew or (Next > Length(FSource)) or
+               not CharInSet(FSource[Next], ['(', '<']) then
+              Exit(0);
+          end;
+          // `import("m")`, whose type arguments follow the parenthesis.
+          if (Word = KEYWORD_IMPORT) and not AfterDot then
+          begin
+            Next := SkipTriviaAt(WordEnd);
+            if (Next > Length(FSource)) or (FSource[Next] <> '(') then
+              Exit(0);
+            C := '(';
+            if not SkipGroup then
+              Exit(0);
+            WordEnd := Index;
+          end;
+          Index := WordEnd;
+          // A member's and a queried binding's name can be any word.
+          TakesArguments := AfterDot or InQuery or not (CharInSet(C, ['0'..'9']) or
+            (IsPrimitiveTypeName(Word) and (Word <> KEYWORD_INTRINSIC)) or
+            (Word = KEYWORD_VOID) or (Word = KEYWORD_NULL) or
+            (Word = KEYWORD_TRUE) or (Word = KEYWORD_FALSE) or
+            (Word = KEYWORD_THIS) or (Word = KEYWORD_CONST));
+          if (Word = KEYWORD_TYPEOF) and not AfterDot then
+            InQuery := True;
+          // `infer U extends C` names a constraint, not a conditional type.
+          InferredName := AfterInfer;
+          AfterInfer := (Word = KEYWORD_INFER) and (Extending > 0);
+          AfterOperand := AfterDot or not ((Word = KEYWORD_KEYOF) or
+            (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
+            (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
+            (Word = KEYWORD_NEW) or
+            ((Word = KEYWORD_ABSTRACT) and not FAfterNew));
+          AfterDot := False;
+        end;
+        if AfterOperand then
+          OperandEnd := Index;
+        Continue;
+      end;
+
+      OnNextLine := HasLineBreakBetween(Index, Next);
+      if not CharInSet(C, ['.', '<', '[']) then
+        InQuery := False;
+      if not IsIdentifierStart(C) then
+        InferredName := False;
+      case C of
+        '.':
+          begin
+            // A spread, or a number such as `.5`, is no member.
+            if CharInSet(Following, ['.', '0'..'9']) then
+              Exit(OperandEnd);
+            Index := Next + 1;
+            AfterDot := True;
+            AfterOperand := False;
+          end;
+        '<', '[':
+          begin
+            // `typeof x << 2` shifts, while `Array<<T>(x: T) => T>` opens a list.
+            if OnNextLine or ((C = '<') and
+               (not TakesArguments or (Following = '=') or
+                (InQuery and (Following = '<')))) then
+              Exit(OperandEnd);
+            if not SkipGroup then
+              Exit(0);
+            TakesArguments := False;
+            OperandEnd := Index;
+          end;
+        '|', '&':
+          begin
+            if (Following = C) or (Following = '=') then
+              Exit(OperandEnd);
+            Index := Next + 1;
+            AfterOperand := False;
+          end;
+        '=':
+          begin
+            if Following <> '>' then
+              Exit(OperandEnd);
+            Index := Next + 2;
+            AfterOperand := False;
+          end;
+        '?':
+          begin
+            if Extending = 0 then
+              Exit(OperandEnd);
+            Dec(Extending);
+            Inc(TrueBranches);
+            Index := Next + 1;
+            AfterOperand := False;
+          end;
+        ':':
+          begin
+            if TrueBranches = 0 then
+              Exit(OperandEnd);
+            Dec(TrueBranches);
+            Index := Next + 1;
+            AfterOperand := False;
+          end;
+      else
+        WordEnd := IdentifierEndAt(Next);
+        Word := Copy(FSource, Next, WordEnd - Next);
+        if OnNextLine or
+           ((Word <> KEYWORD_EXTENDS) and (Word <> KEYWORD_IS)) then
+          Exit(OperandEnd);
+        if (Word = KEYWORD_EXTENDS) and not InferredName then
+          Inc(Extending);
+        InferredName := False;
+        Index := WordEnd;
+        AfterOperand := False;
+      end;
+    end;
+  finally
+    AStoppedAt := Index;
+  end;
+end;
+
+// The index after the `>` that closes the type argument list that opens at
+// AStart, or 0 when what is there does not read as one, with AStoppedAt where
+// the search stopped.
+function TGocciaJSXTransformer.TypeArgumentsEndAt(const AStart,
+  ADepth: Integer; out AStoppedAt: Integer): Integer;
+var
+  Index: Integer;
+begin
+  AStoppedAt := AStart;
+  if ADepth > MAX_JSX_DEPTH then
+    Exit(0);
+  Index := AStart;
+  repeat
+    Index := TypeEndAt(Index + 1, ADepth, AStoppedAt);
+    if Index = 0 then
+      Exit(0);
+    Index := SkipTriviaAt(Index);
+    AStoppedAt := Index;
+    if Index > Length(FSource) then
+      Exit(0);
+  until FSource[Index] <> ',';
+  if FSource[Index] <> '>' then
+    Exit(0);
+  Result := Index + 1;
 end;
 
 { An element's type arguments are TypeScript's to check and erased at run
@@ -2404,6 +2981,7 @@ begin
     // Nesting through attributes counts toward the same bounds.
     Inner.FJSXDepth := FJSXDepth;
     Inner.FExpressionDepth := FExpressionDepth;
+    Inner.FTypeScannedTo := FTypeScannedTo;
     try
       Inner.AddIdentityMapping;
       Inner.CopyJSXExpression;
@@ -2417,6 +2995,7 @@ begin
       SetLength(Inner.FComments, Inner.FCommentCount);
       AResult.Comments := Inner.FComments;
       Result := Inner.FPos;
+      FTypeScannedTo := Inner.FTypeScannedTo;
     finally
       Inner.FSourceMap.Free;
     end;
@@ -2708,6 +3287,10 @@ begin
         end;
 
       CopyOperator;
+      // The `>` that closes a type's last list ends the operand before the
+      // type (NoteTypeAfterWord).
+      if FPos = FTypeEnd then
+        FLastTokenKind := ltkExpressionEnd;
     end;
   finally
     if AContainer then
