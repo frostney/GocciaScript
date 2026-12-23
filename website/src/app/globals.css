@@ -1328,7 +1328,7 @@ p {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--coverage-rate);
-  background: linear-gradient(90deg, var(--accent), var(--amber));
+  background: var(--forest);
 }
 .compat-groups-grid {
   display: grid;
