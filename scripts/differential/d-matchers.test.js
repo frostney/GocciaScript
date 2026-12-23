@@ -3,8 +3,6 @@
 // disagreeing with vitest on 30 of 178 matcher probes, so bun is advisory for
 // this differential suite and never decides what an assertion below should say.
 
-import { vi } from "vitest";
-
 describe("deep equality semantics", () => {
   test("toEqual ignores explicit-undefined properties", () => {
     expect({ a: 1, b: undefined }).toEqual({ a: 1 });
@@ -651,11 +649,31 @@ describe("the key step of deep equality", () => {
     expect(Object.assign(new String("a"), { x: asked() })).not.toStrictEqual(new String("a"));
   });
 
-  test("toHaveProperty and toHaveReturnedWith compare from the expected value's last key", () => {
+  test("toHaveProperty compares from the expected value's last key", () => {
     expect(() => expect({ p: { o: { v: 1 }, a: 1 } }).not.toHaveProperty("p", { a: 2, o: boom() })).toThrow(Boom);
-    const fn = vi.fn(() => ({ a: 1, o: { v: 1 } }));
-    fn();
-    expect(fn).not.toHaveReturnedWith({ o: boom(), a: 2 });
+  });
+
+  test("toHaveProperty counts the received error's cause, as it compares the expected value first", () => {
+    expect({ e: new Error("m", { cause: "c" }) }).not.toHaveProperty("e", new Error("m"));
+    expect({ e: new Error("m") }).toHaveProperty("e", new Error("m", { cause: "c" }));
+  });
+
+  test("a key a getter deleted before its turn does not count", () => {
+    // p comes before q, so p's getter deletes q before q's turn
+    const deleting = (o) =>
+      Object.assign(
+        Object.defineProperty(o, "p", {
+          get() {
+            delete o.q;
+            return 1;
+          },
+          enumerable: true,
+        }),
+        { q: 2 },
+      );
+    expect(deleting(Object.create({ q: 3 }))).not.toEqual({ p: 1, q: 3 });
+    expect(deleting(new Uint8Array([1]))).toEqual(Object.assign(new Uint8Array([1]), { p: 1 }));
+    expect(deleting(new Error("m"))).toStrictEqual(Object.assign(new Error("m"), { p: 1 }));
   });
 
   test("a received array's length is taken before its getters run", () => {

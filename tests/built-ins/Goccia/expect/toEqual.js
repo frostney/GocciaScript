@@ -1657,6 +1657,30 @@ describe("toEqual reads every value of both sides and counts the defined keys be
     expect(() => expect({ k: 1, x: 1 }).not.toEqual(boom())).toThrow(Boom);
   });
 
+  // Vitest's hasDefinedKey checks Object.hasOwn when a key's turn comes, and Object.entries reads a key's own
+  // descriptor then
+  // p comes before q, so p's getter deletes q before q's turn
+  const deleting = (o) =>
+    Object.assign(
+      Object.defineProperty(o, "p", {
+        get() {
+          delete o.q;
+          return 1;
+        },
+        enumerable: true,
+      }),
+      { q: 2 },
+    );
+
+  test("a key a getter deleted before its turn still does not count, though the prototype holds it", () => {
+    expect(deleting(Object.create({ q: 3 }))).not.toEqual({ p: 1, q: 3 });
+  });
+
+  test("a typed array's or String object's own key a getter deleted before its turn is no entry", () => {
+    expect(deleting(new Uint8Array([1]))).toEqual(Object.assign(new Uint8Array([1]), { p: 1 }));
+    expect(deleting(new String("x"))).toEqual(Object.assign(new String("x"), { p: 1 }));
+  });
+
   test("a received getter whose key the expected object lacks still runs", () => {
     const received = Object.defineProperty({}, "v", {
       get() {

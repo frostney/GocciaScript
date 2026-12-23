@@ -185,4 +185,14 @@ describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () =
     expect(fn).not.toHaveReturnedWith({ o: boom(), a: 2 });
     expect(() => expect(fn).not.toHaveReturnedWith({ a: 2, o: boom() })).toThrow(Boom);
   });
+
+  // so the returned error's cause counts, and the expected one's does not
+  test("toHaveReturnedWith counts the returned error's cause and not the expected one's", () => {
+    const returnsCause = mock(() => new Error("m", { cause: "c" }));
+    returnsCause();
+    expect(returnsCause).not.toHaveReturnedWith(new Error("m"));
+    const returnsPlain = mock(() => new Error("m"));
+    returnsPlain();
+    expect(returnsPlain).toHaveReturnedWith(new Error("m", { cause: "c" }));
+  });
 });

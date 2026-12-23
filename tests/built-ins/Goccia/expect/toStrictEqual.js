@@ -688,6 +688,23 @@ describe("toStrictEqual compares keys from the last one down and Set and Map mem
     expect(() => expect(new Error("a")).not.toStrictEqual(throwing(new Error("a"), "x"))).toThrow(Boom);
   });
 
+  // p comes before q, so p's getter deletes q before q's turn
+  const deleting = (o) =>
+    Object.assign(
+      Object.defineProperty(o, "p", {
+        get() {
+          delete o.q;
+          return 1;
+        },
+        enumerable: true,
+      }),
+      { q: 2 },
+    );
+
+  test("an error's own key a getter deleted before its turn is not copied", () => {
+    expect(deleting(new Error("m"))).toStrictEqual(Object.assign(new Error("m"), { p: 1 }));
+  });
+
   test("an error's received values are still read before its expected ones", () => {
     class Received extends Error {}
     const received = Object.defineProperty(new Error("a"), "x", {

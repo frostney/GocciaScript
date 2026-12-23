@@ -801,19 +801,26 @@
     // counts as an entry. shared is how many leading entries both sides are known to hold alike, which are neither
     // read nor compared: an unmodified pair's indices, whose values were compared already and which hold no getter
     function entriesEqual(a, b, aKeys, bKeys, shared, strict, compare) {
-      const xs = valuesFrom(a, aKeys, shared), ys = valuesFrom(b, bKeys, shared);
-      if (aKeys.length !== bKeys.length) return false;
-      for (let i = xs.length - 1; i >= 0; i--) {
-        const x = xs[i], y = ys[i];
+      const xs = entriesFrom(a, aKeys, shared), ys = entriesFrom(b, bKeys, shared);
+      if (xs.length !== ys.length) return false;
+      for (let i = xs.length - 2; i >= 0; i -= 2) {
+        const x = xs[i + 1], y = ys[i + 1];
         if ((!strict && (x === undefined) !== (y === undefined)) || ((strict || x !== undefined) && !compare(x, y)) ||
-            aKeys[shared + i] !== bKeys[shared + i]) return false;
+            xs[i] !== ys[i]) return false;
       }
       return true;
     }
-    // the values of o's keys from the index from on, each read once
-    function valuesFrom(o, keys, from) {
+    // o's entries from the key at index from on, each key followed by its value, read once: a key is left out when it
+    // is no longer o's own when its turn comes (an earlier getter deleted it), as Object.entries leaves it out
+    function entriesFrom(o, keys, from) {
       const out = [];
-      for (let i = from; i < keys.length; i++) append(out, o[keys[i]]);
+      for (let i = from; i < keys.length; i++) {
+        const k = keys[i];
+        if (ObjectPrototypeHasOwnProperty(o, k)) {
+          append(out, k);
+          append(out, o[k]);
+        }
+      }
       return out;
     }
     // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
@@ -880,15 +887,17 @@
     }
     // the positions among o's first n keys (an array's indices when keys is null) that do not count, in order, or
     // null when every one counts. A key counts when it is no hole of an array and, under the loose check, its value,
-    // read once, is not undefined; the strict check reads none. Only the positions left out are listed, so a key
-    // holding undefined costs one entry, not a copy of every key
+    // read once, is not undefined; the strict check reads none. Under the loose check a listed key counts only while
+    // it is still o's own when its turn comes, as Vitest's hasDefinedKey checks Object.hasOwn then, so a key an
+    // earlier getter deleted does not count. Only the positions left out are listed, so a key holding undefined costs
+    // one entry, not a copy of every key
     function uncounted(o, keys, n, strict) {
       if (strict && keys !== null) return null;
       const listed = keys !== null;
       let out = null;
       for (let i = 0; i < n; i++) {
         const k = listed ? keys[i] : i;
-        if (!((listed || k in o) && (strict || o[k] !== undefined))) {
+        if (!((listed ? ObjectPrototypeHasOwnProperty(o, k) : k in o) && (strict || o[k] !== undefined))) {
           if (out === null) out = [];
           append(out, i);
         }
@@ -902,15 +911,26 @@
       let count = 0;
       for (let i = 0; i < n; i++) {
         const k = listed ? keys[i] : i;
-        if ((listed || k in o) && (strict || o[k] !== undefined)) count++;
+        if ((listed ? ObjectPrototypeHasOwnProperty(o, k) : k in o) && (strict || o[k] !== undefined)) count++;
       }
       return count;
     }
-    // the values of o's keys on an object of their own, each read once
+    // the values of o's keys on an object of their own, each read once, as { ...o } copies them: a key an earlier
+    // getter deleted is left out. Returns the copy and its keys, which are keys itself when none was left out
     function ownCopy(o, keys) {
       const copy = { __proto__: null };
-      for (let i = 0; i < keys.length; i++) put(copy, keys[i], o[keys[i]]);
-      return copy;
+      let kept = keys;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (ObjectPrototypeHasOwnProperty(o, k)) {
+          put(copy, k, o[k]);
+          if (kept !== keys) append(kept, k);
+        } else if (kept === keys) {
+          kept = [];
+          for (let j = 0; j < i; j++) append(kept, keys[j]);
+        }
+      }
+      return [copy, kept];
     }
 
     // run.sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member ({ pairs }):
@@ -1109,8 +1129,10 @@
           if (aKeys.length === n) shared = n;
         }
         if (!entriesEqual(a, b, aKeys, bKeys, shared, strict, (x, y) => deepEqual(x, y, strict, null, run))) return false;
-      } else if (!keysEqual(both ? ownCopy(a, aKeys) : a, both ? ownCopy(b, bKeys) : b, aKeys, bKeys, strict, null, below, run))
-        return false;
+      } else if (both) {
+        const ac = ownCopy(a, aKeys), bc = ownCopy(b, bKeys);
+        if (!keysEqual(ac[0], bc[0], ac[1], bc[1], strict, null, below, run)) return false;
+      } else if (!keysEqual(a, b, aKeys, bKeys, strict, null, below, run)) return false;
       remember(a, b, strict, run, sparse, taint, visits);
       return true;
     }
