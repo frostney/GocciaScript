@@ -44,7 +44,7 @@ describe("this repository", () => {
       expect.arrayContaining([
         "scripts/lib/fetch-device-codec.mjs (referenced by website/src/lib/fetch-device.ts): the site is built from it, but no site_paths entry covers it",
         "scripts/lib/fetch-device-net.mjs (referenced by website/src/lib/fetch-device.ts): the site is built from it, but no site_paths entry covers it",
-        "logo.png (referenced by README.md): the site is built from it, but no site_paths entry covers it",
+        "logo.svg (referenced by README.md): the site is built from it, but no site_paths entry covers it",
       ]),
     );
   });

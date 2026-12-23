@@ -42,6 +42,7 @@ import {
   PRODUCTION_READY_QUESTION,
   TYPE_ANNOTATIONS_ANSWER,
 } from "@/lib/positioning";
+import { linkServedLogo } from "@/lib/readme-logo";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import {
   TEST262_COUNT_NOTE,
@@ -160,7 +161,9 @@ async function docsMarkdown(id: string): Promise<string | null> {
   const page = docPageForId(id);
   if (!page) return null;
   const markdown = await page.data.getText("processed");
-  if (markdown) return resolveRepositoryLinks(markdown, page);
+  if (markdown) {
+    return linkServedLogo(resolveRepositoryLinks(markdown, page), page.path);
+  }
 
   return [
     frontmatter(
