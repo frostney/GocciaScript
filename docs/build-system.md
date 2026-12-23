@@ -800,7 +800,7 @@ Runs on **ubuntu-latest x64 only**; workload suites may fan out through matrices
 
 **`benchmark`** (needs build + build-main + benchmark-layouts) — Compares the PR against a `main` build measured **on the same runner**. The `benchmark-layouts` job, one leg for the PR's base commit (`github.event.pull_request.base.sha`) and one for the PR, builds each benchmark runner with the PR's `toolchain.lock`, so a compiler change never shows up as a PR's delta, and links each four more times with its code at other addresses ([Code layouts](code-placement.md#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)); the `benchmark` job then warms up the runner (discarded) and measures both builds with [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js), each run on another layout of each, and `benchmark-comment` posts the comparison; [Benchmarks](benchmarks.md#pr-benchmark-comparison) describes the method and the comment (issue #815, [ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison is advisory (comment-only, never merge-blocking). The deterministic profile diff (opcode/allocation counts) is regenerated from `build-main`'s benchmark runner. If no `main` build is available, shows results without comparison.
 
-**`test262`** (needs build, **non-blocking**) — Checks out `tc39/test262` at the pinned SHA and runs a matrix of native `GocciaTest262Runner` shards. GitHub's strategy index and total define each shard, and `scripts/run_test262_suite.ts --merge-shards` validates and merges every downloaded shard report. Failing tests do not fail the job. The downstream `test262-comment` job (`if: ${{ !cancelled() }}`) restores the most recent `test262-baseline-` cache entry from main, then `bun scripts/run_test262_suite.ts --comment test262-results.json <baseline>` builds the markdown body and the workflow posts/updates a comment using marker `<!-- test262-results -->`. [Testing](testing.md#pr-workflow-githubworkflowspryml) describes the comment's contents. PR CI does not generate or upload the full-corpus test262 profile artifact.
+**`test262`** (needs build, **non-blocking**) — Checks out `tc39/test262` at the pinned SHA and runs a matrix of native `GocciaTest262Runner` shards. GitHub's strategy index and total define each shard, and `scripts/run_test262_suite.ts --merge-shards` validates and merges every downloaded shard report. Failing tests do not fail the job. The downstream `test262-comment` job (under `!cancelled()`, when the plan runs it) restores the most recent `test262-baseline-` cache entry from main, then `bun scripts/run_test262_suite.ts --comment test262-results.json <baseline>` builds the markdown body and the workflow posts/updates a comment using marker `<!-- test262-results -->`. [Testing](testing.md#pr-workflow-githubworkflowspryml) describes the comment's contents. PR CI does not generate or upload the full-corpus test262 profile artifact.
 
 **`awfy-report`** (needs build + build-main) — Runs the same `ciReport` AWFY set as full CI on the PR x64 build, running the PR's and its base commit's Goccia runners, each with its JIT and as the interpreter (`GOCCIA_JIT=0`), beside QuickJS, `node --jitless`, `jsc --useJIT=false`, the latest Node Current release and `jsc --useJIT=true` with six interleaved warm samples per engine. It uploads the normalized `awfy-report` JSON artifact. The downstream `awfy-comment` job posts or updates an `AWFY Results` comment with median timings, a column per engine, a PR-vs-main Δ for each Goccia mode, and geomean ratios; min/max/CV and raw samples remain in the artifact.
 
@@ -826,25 +826,29 @@ A job's `checks` are files only its own steps read, such as `build`'s formatter 
 
 The lists come from each job's steps and the scripts they run. They were checked against the files the jobs opened in an instrumented run of both workflows ([#3191](https://github.com/frostney/GocciaScript/issues/3191)). `benchmark`, `benchmark-comment` and `timing-comment` were not traced, so theirs come from their scripts alone.
 
-The plan errs towards running. A change to `pr.yml` or `engine.yml`, to `.github/actions/` or `.github/scripts/`, to the plan, to `.gitattributes` or to a `.gitignore` runs every job. The rest of `.github/` (the other workflows, the templates, the settings) is read only by the `docs` and `test-structure` checks.
+The plan errs towards running. A change to `pr.yml` or `engine.yml`, to `.github/actions/` or `.github/scripts/`, to the plan, to `.gitattributes` or to a `.gitignore` runs every job.
 
-So does a changed path that no job reads and that the plan's `read-by-none` list does not name. A new kind of file is never left out unseen. The `read-by-none` list holds what no job reads: editor and agent settings, the release-notes settings, the git hooks, the logo sources, the APT packaging files and `vitest.config.js`.
+A changed path that no job reads, and that the plan's `read-by-none` list does not name, runs every job too. A new kind of file is never left out unseen.
+
+The rest of `.github/` (the other workflows, the templates, the settings) is read only by the `docs` and `test-structure` checks, so a change to it runs those two. The `read-by-none` list holds what no job reads: editor and agent settings, the release-notes settings, the git hooks, the logo sources, the APT packaging files and `vitest.config.js`.
 
 The changed files are those between the merge base of the pull request's base and head commits and its head (`git diff --name-only --no-renames`). A renamed file counts under both names, and a deleted file counts too.
 
-`main`'s newer commits are not in that range. A branch that is behind `main` runs the jobs its own changes need, and a merge of `main` into the branch adds only what the merge brought into it. A stacked pull request compares with the branch below it.
+`main`'s newer commits are not in that range. A branch that is behind `main` runs the jobs its own changes need. After a merge of `main` into the branch, the merge base moves up to it, so none of `main`'s changes count, only what the merge itself changed, such as a resolved conflict. A stacked pull request compares with the branch below it.
 
 The planning job reads the names from git, from the whole history fetched without file contents. It has no file-count limit, where GitHub's API lists at most 3,000 files of a pull request. It needs no token, so a pull request from a fork plans the same way.
 
-When git cannot list the changed files, the plan job warns and every job runs. When the plan job fails, every job that needs it is skipped and the run fails, never passing with jobs left out.
+When git cannot list the changed files, the plan job warns and every job runs. When the plan job fails on a pull request, every job that needs it is skipped and the run fails, never passing with jobs left out.
 
-The merge and comment jobs that run under `!cancelled()` also require `needs.plan.result == 'success'`. A failed job they need still fails them as before.
+The merge and comment jobs that run under `!cancelled()` also require `needs.plan.result == 'success'`. They still run after a job they need failed, and that job still counts as failed.
 
 A skipped comment job posts nothing, so the pull request keeps its earlier comment. That comment can describe an earlier head: a later push that undoes the change it measured leaves it in place.
 
 `bun .github/scripts/job-plan.ts check` holds the plan to the workflows. It fails when a workflow gains a job the plan does not name, when the plan names a job that is gone, when a job's `if:` no longer asks the plan or no longer needs `plan`, and when a path in the plan matches no tracked file.
 
-The `plan` job runs that check, and the planner's own tests (`--self-test`), on every run of both workflows, so they are never left out. `replay --workflow <file>` prints the plan for a list of changed paths on its input.
+It also fails on a plan it cannot read (an unknown key, a list where a map belongs), an unknown or self-including group, a `read-by-none` path that a job reads, and a `plan` job that no longer plans: one with a condition, a need, another output, or a step that may continue on error or runs the planner only in a comment.
+
+The `plan` job runs that check, and the planner's own tests (`--self-test`), on every run of both workflows, so they are never left out. On a pull request a failure fails the run. On any other event it warns and every job runs, so a push to `main` never loses its jobs to a broken plan. `replay --workflow <file>` prints the plan for a list of changed paths on its input.
 
 ## Changelog
 

@@ -12,6 +12,10 @@
  * and this script). Any event other than `pull_request`, and a pull request
  * whose changed files cannot be listed, runs every job.
  *
+ * `plan` runs the self-test and `check` first. On a pull request a failure
+ * fails the plan job, so every job that needs it is skipped and the run
+ * fails. On any other event it warns and every job runs.
+ *
  * Usage:
  *   bun .github/scripts/job-plan.ts plan --workflow pr.yml
  *     (in a workflow's `plan` job; reads EVENT, BASE and HEAD from the
@@ -66,7 +70,13 @@ const matches = (pattern: string, path: string): boolean => {
 const anyMatch = (patterns: string[], path: string): boolean => patterns.some((pattern) => matches(pattern, path));
 
 // `@name` stands for the group of that name.
-const expand = (plan: Plan, entries: string[] | undefined, errors?: string[], where?: string): string[] => {
+const expand = (
+  plan: Plan,
+  entries: string[] | undefined,
+  errors?: string[],
+  where?: string,
+  within: string[] = [],
+): string[] => {
   const out: string[] = [];
   for (const entry of entries ?? []) {
     if (entry.startsWith("@")) {
@@ -75,7 +85,11 @@ const expand = (plan: Plan, entries: string[] | undefined, errors?: string[], wh
         errors?.push(`${where}: no group ${entry}`);
         continue;
       }
-      out.push(...expand(plan, group, errors, `group ${entry}`));
+      if (within.includes(entry)) {
+        errors?.push(`${where}: group ${entry} includes itself`);
+        continue;
+      }
+      out.push(...expand(plan, group, errors, `group ${entry}`, [...within, entry]));
     } else {
       out.push(entry);
     }
@@ -271,7 +285,8 @@ const checkPlan = (plan: Plan, workflows: Map<string, Workflow>, tracked: string
   for (const [name, entries] of Object.entries(plan.workflows)) {
     const workflow = workflows.get(name);
     if (!workflow) {
-      errors.push(`${name}: the plan names a workflow that does not exist`);
+      const reason = unreadable.get(name);
+      errors.push(reason ? `${name}: the workflow cannot be read: ${reason}` : `${name}: the plan names a workflow that does not exist`);
       continue;
     }
     for (const id of Object.keys(entries)) {
@@ -323,18 +338,26 @@ const readPlan = (): Plan => Bun.YAML.parse(readFileSync(join(ROOT, PLAN_FILE), 
 // The shape is checked first, so a plan the planner cannot read stops here
 // instead of failing later on a field it lacks.
 const readCheckedPlan = (): { plan: Plan } | { errors: string[] } => {
-  const plan = readPlan();
+  let plan: Plan;
+  try {
+    plan = readPlan();
+  } catch (error) {
+    return { errors: [`${PLAN_FILE} cannot be read: ${error instanceof Error ? error.message : String(error)}`] };
+  }
   const errors = checkShape(plan);
   return errors.length > 0 ? { errors } : { plan };
 };
 
+// A workflow that cannot be read or parsed is left out, with the reason, and
+// checkPlan reports it.
+const unreadable = new Map<string, string>();
 const readWorkflows = (plan: Plan): Map<string, Workflow> => {
   const workflows = new Map<string, Workflow>();
   for (const name of Object.keys(plan.workflows)) {
     try {
       workflows.set(name, Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows", name), "utf8")) as Workflow);
-    } catch {
-      // reported by checkPlan as a workflow that does not exist
+    } catch (error) {
+      unreadable.set(name, error instanceof Error ? error.message : String(error));
     }
   }
   return workflows;
@@ -379,26 +402,36 @@ const report = (workflow: Workflow, result: Result, changed: string[] | null): s
   return `${lines.join("\n")}\n`;
 };
 
+const writeSkip = (skip: string[]): void => {
+  const output = `skip=${JSON.stringify(skip)}\n`;
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, output);
+  else process.stdout.write(output);
+};
+
 const commandPlan = (): number => {
   const name = option("--workflow");
+  const event = process.env.EVENT ?? "";
+  // On a pull request a broken plan fails the run. Off one nothing is
+  // planned, so it only warns: a push to main still runs every job.
+  const broken = (errors: string[]): number => {
+    if (event === "pull_request") {
+      for (const error of errors) console.error(`::error::job-plan: ${error}`);
+      return 1;
+    }
+    for (const error of errors) console.log(`::warning::job-plan: ${error}`);
+    writeSkip([]);
+    return 0;
+  };
   const read = readCheckedPlan();
-  if ("errors" in read) {
-    for (const error of read.errors) console.error(`::error::job-plan: ${error}`);
-    return 1;
-  }
+  if ("errors" in read) return broken(read.errors);
   const { plan } = read;
   const workflows = readWorkflows(plan);
   const workflow = name ? workflows.get(name) : undefined;
-  if (!name || !workflow) {
-    console.error(`::error::job-plan: no workflow ${name ?? "(missing --workflow)"} in ${PLAN_FILE}`);
-    return 1;
-  }
+  if (!name || !workflow) return broken([`no workflow ${name ?? "(missing --workflow)"} in ${PLAN_FILE}`]);
   const errors = checkPlan(plan, workflows, trackedFiles());
-  if (errors.length > 0) {
-    for (const error of errors) console.error(`::error::job-plan: ${error}`);
-    return 1;
-  }
-  const event = process.env.EVENT ?? "";
+  if (selfTest() !== 0) errors.push("the planner's self-test failed");
+  if (errors.length > 0 && event === "pull_request") return broken(errors);
+  for (const error of errors) console.log(`::warning::job-plan: ${error}`);
   let result: Result;
   let changed: string[] | null = null;
   if (event !== "pull_request") {
@@ -416,9 +449,7 @@ const commandPlan = (): number => {
   const text = report(workflow, result, changed);
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
-  const output = `skip=${JSON.stringify(result.skip)}\n`;
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, output);
-  else process.stdout.write(output);
+  writeSkip(result.skip);
   return 0;
 };
 
@@ -441,6 +472,17 @@ const commandReplay = async (): Promise<number> => {
   const workflow = readWorkflows(plan).get(name);
   if (!workflow) {
     console.error(`job-plan: no workflow ${name}`);
+    return 1;
+  }
+  const groupErrors: string[] = [];
+  expand(plan, plan["run-all"], groupErrors, "run-all");
+  expand(plan, plan["read-by-none"], groupErrors, "read-by-none");
+  for (const [id, entry] of Object.entries(plan.workflows[name] ?? {})) {
+    expand(plan, entry?.reads, groupErrors, `${name} ${id} reads`);
+    expand(plan, entry?.checks, groupErrors, `${name} ${id} checks`);
+  }
+  if (groupErrors.length > 0) {
+    for (const error of groupErrors) console.error(`job-plan: ${error}`);
     return 1;
   }
   const changed = (await Bun.stdin.text()).split("\n").filter((path) => path !== "");
@@ -483,7 +525,7 @@ const selfTest = (): number => {
         test: { reads: ["tests/**"] },
         report: { reads: ["scripts/report.js"] },
         publish: null,
-        docs: { reads: ["docs/**", "*.md"] },
+        docs: { reads: ["docs/**", "*.md", ".github/workflows/**"] },
       },
     },
   });
@@ -570,6 +612,28 @@ const selfTest = (): number => {
   const topKey = plan() as unknown as Record<string, unknown>;
   topKey["run_all"] = [];
   failsWith("an unknown top-level key", check(topKey as unknown as Plan, workflow()), "unknown top-level key run_all");
+
+  const nested = workflow();
+  nested.jobs.docs.if = `\${{ !(github.ref == 'x' && ${askClause("docs")} && github.actor == 'y') }}`;
+  failsWith("the plan's clause inside a negated group", check(plan(), nested), "job docs's condition does not ask");
+  const grouped = workflow();
+  grouped.jobs.docs.if = `\${{ (github.ref == 'x' || github.actor == 'y') && ${askClause("docs")} }}`;
+  expect("an || inside parentheses is one term", check(plan(), grouped).length === 0, check(plan(), grouped));
+  const stepSoft = workflow();
+  (stepSoft.jobs.plan.steps as WorkflowStep[])[0]["continue-on-error"] = true;
+  failsWith("a plan step that may continue on error", check(plan(), stepSoft), "step plan may not continue on error");
+  const badRunAll = plan() as unknown as Record<string, unknown>;
+  badRunAll["run-all"] = ".github/**";
+  failsWith("run-all that is not a list", check(badRunAll as unknown as Plan, workflow()), "run-all is not a list of paths");
+  const badGroup = plan() as unknown as { groups: Record<string, unknown> };
+  badGroup.groups.engine = "source/**";
+  failsWith("a group that is not a list", check(badGroup as unknown as Plan, workflow()), "group engine is not a list of paths");
+  const badReads = plan() as unknown as { workflows: Record<string, Record<string, unknown>> };
+  badReads.workflows["w.yml"].test = { reads: "tests/**" };
+  failsWith("reads that are not a list", check(badReads as unknown as Plan, workflow()), "w.yml test reads is not a list of paths");
+  const cyclic = plan();
+  (cyclic.groups as Record<string, string[]>).engine = ["source/**", "@engine"];
+  expect("a group that includes itself", check(cyclic, workflow()).some((e) => e.includes("group @engine includes itself")), check(cyclic, workflow()));
 
   // Planning.
   const runs = (changed: string[]): string[] => [...planJobs(plan(), "w.yml", workflow(), changed).run.keys()].sort();

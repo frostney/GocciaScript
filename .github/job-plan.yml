@@ -13,9 +13,10 @@
 # each job opened in a run (#3191). When a job starts to read something new, add it here; the
 # plan job fails a run whose workflows and plan disagree (`bun .github/scripts/job-plan.ts check`).
 
-# A change here runs every job: the two workflows and what under .github/ they use (the
-# actions, the scripts, this plan and its planner); .gitattributes, which changes what a
-# checkout writes; and the .gitignore files, which git and the tools read in nearly every job.
+# A change here runs every job: the two workflows, the actions and scripts under .github/
+# (a few of the scripts serve other workflows only; the whole directory errs towards
+# running), this plan and its planner; .gitattributes, which changes what a checkout writes;
+# and the .gitignore files, which git and the site's tools read.
 # The rest of .github/ (other workflows, templates, settings) is read only by the docs and
 # test-structure checks.
 run-all:
