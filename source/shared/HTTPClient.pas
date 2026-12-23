@@ -1208,8 +1208,8 @@ type
     reused. }
   EHTTPNoResponse = class(EHTTPError);
 
-  { Fills in the THTTPExchange of the hop under way and reports it. Without
-    an event it does nothing. }
+  { Fills in the THTTPExchange of the hop under way and reports it once what
+    it led to is known. Without an event it does nothing. }
   THTTPExchangeRecorder = class
   private
     FOnExchange: THTTPExchangeEvent;
@@ -1218,8 +1218,6 @@ type
     FStepStarted: Int64;
     { A hop has begun and was not reported yet. }
     FActive: Boolean;
-    procedure EndStep;
-    procedure Report;
   public
     constructor Create(const AOnExchange: THTTPExchangeEvent);
 
@@ -1228,13 +1226,18 @@ type
     procedure RestartHop;
     { Ends the step under way, if any, and begins AStep. }
     procedure BeginStep(const AStep: THTTPExchangeStep);
+    { Ends the step under way, if any: what follows belongs to none. }
+    procedure EndStep;
     procedure SetConnection(const AAddress: string; const AReused: Boolean);
     procedure SetRequest(const AHeaders: THTTPHeaders;
       const AHeaderBytes, ABodyBytes: Integer);
     procedure SetResponse(const AProtocol: string;
       const AResponse: TRawHTTPResponse; const AHeaderBytes: Integer);
+    { The hop's response has been read; ReportHop or FailHop follows. }
     procedure EndHop(const ABodyBytes: Integer);
-    { Reports the hop under way as failed; nothing when none is. }
+    { Reports the hop under way, if any. }
+    procedure ReportHop;
+    { Reports it as the one the request failed at. }
     procedure FailHop(const AError: Exception);
   end;
 
@@ -1264,6 +1267,7 @@ begin
   FExchange := Default(THTTPExchange);
   FExchange.Method := AMethod;
   FExchange.URL := AURL;
+  FExchange.StartedEpochNanoseconds := GetEpochNanoseconds;
   FExchange.StartedNanoseconds := GetNanoseconds;
   RestartHop;
 end;
@@ -1274,6 +1278,9 @@ var
 begin
   if not Assigned(FOnExchange) then
     Exit;
+  FExchange.RequestHeaders := nil;
+  FExchange.RequestHeaderBytes := 0;
+  FExchange.RequestBodyBytes := 0;
   FExchange.RemoteAddress := '';
   FExchange.ReusedConnection := False;
   for Step := Low(THTTPExchangeStep) to High(THTTPExchangeStep) do
@@ -1330,30 +1337,34 @@ begin
   FExchange.ResponseHeaderBytes := AHeaderBytes;
 end;
 
-procedure THTTPExchangeRecorder.Report;
-begin
-  EndStep;
-  FExchange.FinishedNanoseconds := GetNanoseconds;
-  FActive := False;
-  FOnExchange(FExchange);
-end;
-
 procedure THTTPExchangeRecorder.EndHop(const ABodyBytes: Integer);
 begin
   if not FActive then
     Exit;
+  EndStep;
   FExchange.ResponseBodyBytes := ABodyBytes;
-  Report;
+  FExchange.FinishedNanoseconds := GetNanoseconds;
+end;
+
+procedure THTTPExchangeRecorder.ReportHop;
+begin
+  if not FActive then
+    Exit;
+  FActive := False;
+  FOnExchange(FExchange);
 end;
 
 procedure THTTPExchangeRecorder.FailHop(const AError: Exception);
 begin
   if not FActive then
     Exit;
+  EndStep;
+  if FExchange.FinishedNanoseconds = 0 then
+    FExchange.FinishedNanoseconds := GetNanoseconds;
   FExchange.Error := AError.Message;
   if AError is EHTTPDestinationDenied then
     FExchange.DeniedScope := EHTTPDestinationDenied(AError).Scope;
-  Report;
+  ReportHop;
 end;
 
 constructor THTTPDecodingCheck.Create(
@@ -2523,6 +2534,7 @@ begin
             raise;
           end;
         end;
+        ARecorder.EndStep;
       end
       else
       begin
@@ -2690,6 +2702,7 @@ begin
             Reused := True
           else
             CloseConnection;
+          ARecorder.ReportHop;
           Continue;
         end;
       end;
@@ -2721,6 +2734,7 @@ begin
     try
       Result := RequestWithRedirects(AMethod, AURL, AHeaders, ABody,
         AMaxRedirects, AAllowedHosts, ATimeoutMilliseconds, APolicy, Recorder);
+      Recorder.ReportHop;
     except
       on E: Exception do
       begin
