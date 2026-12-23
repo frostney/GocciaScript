@@ -32,6 +32,14 @@ function isActive(pathname: string, href: string): boolean {
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const [conformance, setConformance] = useState<string | null>(null);
+  // AppShell closes the menu for the rows it makes itself, not for these. Like
+  // there, a click that opens a new tab or window leaves the menu open.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = (event: React.MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    setMenuOpen(false);
+  };
   const theme = useTheme();
   const pathname = usePathname() ?? "/";
 
@@ -84,6 +92,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             key={tab.href}
             as={Link}
             href={tab.href}
+            onClick={closeMenu}
             label={
               tab.href === "/compatibility" && conformance
                 ? `Compatibility · ${conformance}`
@@ -94,6 +103,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
         ))}
         <SideNavItem
           href={GITHUB_REPO_URL}
+          onClick={closeMenu}
           label="GitHub"
           icon={<GithubIcon size={16} />}
         />
@@ -108,7 +118,12 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           height="auto"
           variant="section"
           contentPadding={0}
-          mobileNav={{ content: mobileNavigation, breakpoint: "lg" }}
+          mobileNav={{
+            content: mobileNavigation,
+            breakpoint: "lg",
+            isOpen: menuOpen,
+            onOpenChange: setMenuOpen,
+          }}
           topNav={
             <TopNav
               className="site-top-nav"
