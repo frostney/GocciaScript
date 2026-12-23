@@ -1,0 +1,144 @@
+/*---
+description: An operator after a new expression's type arguments, which TypeScript source takes as TypeScript does
+features: [types-as-comments, new-expression]
+---*/
+
+describe("a new expression with type arguments and no argument list", () => {
+  class Box<T> {
+    label?: T;
+
+    valueOf(): number {
+      return 10;
+    }
+  }
+
+  test("a / without spaces divides what it constructs", () => {
+    // prettier-ignore
+    expect(new Box<number>/2).toBe(5);
+  });
+
+  test("divisions chain", () => {
+    // Read as a regular expression, the first / would close at the second
+    expect(new Box<number> / 2 / 5).toBe(1);
+  });
+
+  test("a / divides after a list that closes with >>", () => {
+    expect(new Box<Box<number>> / 2).toBe(5);
+  });
+
+  test("a / divides after a template literal type", () => {
+    expect(new Box<`a${string}`> / 2).toBe(5);
+  });
+
+  test("a / divides after a type that only the token scan reads", () => {
+    expect(new Box<{ [K in "a" | "b"]: number }> / 2).toBe(5);
+  });
+
+  test("* multiplies it", () => {
+    expect(new Box<number> * 2).toBe(20);
+  });
+
+  test("% takes its remainder", () => {
+    expect(new Box<number> % 4).toBe(2);
+  });
+
+  test("** raises it to a power", () => {
+    expect(new Box<number> ** 2).toBe(100);
+  });
+
+  test("& applies to it", () => {
+    expect(new Box<number> & 2).toBe(2);
+  });
+
+  test("| applies to it", () => {
+    expect(new Box<number> | 1).toBe(11);
+  });
+
+  test("^ applies to it", () => {
+    expect(new Box<number> ^ 2).toBe(8);
+  });
+
+  test("<< shifts it", () => {
+    expect(new Box<number> << 1).toBe(20);
+  });
+
+  test("<= compares it", () => {
+    expect(new Box<number> <= 10).toBe(true);
+  });
+
+  test("=== compares it", () => {
+    expect(new Box<number> === new Box<number>).toBe(false);
+  });
+
+  test("!== compares it", () => {
+    expect(new Box<number> !== new Box<number>).toBe(true);
+  });
+
+  test("&& takes it as its left operand", () => {
+    expect(new Box<number> && 1).toBe(1);
+  });
+
+  test("|| takes it as its left operand", () => {
+    expect(new Box<number> || 1).toBeInstanceOf(Box);
+  });
+
+  test("?? takes it as its left operand", () => {
+    expect(new Box<number> ?? 1).toBeInstanceOf(Box);
+  });
+
+  test("instanceof tests it", () => {
+    expect(new Box<number> instanceof Box).toBe(true);
+  });
+
+  test("in looks a property up in it", () => {
+    expect("label" in new Box<number>).toBe(true);
+  });
+
+  test("? tests it", () => {
+    expect(new Box<number> ? 1 : 2).toBe(1);
+  });
+
+  test(": ends it as a conditional expression's second operand", () => {
+    expect(true ? new Box<number> : 2).toBeInstanceOf(Box);
+  });
+
+  test("as asserts its type", () => {
+    expect(new Box<number> as unknown).toBeInstanceOf(Box);
+  });
+
+  test("satisfies checks its type", () => {
+    expect(new Box<number> satisfies Box<number>).toBeInstanceOf(Box);
+  });
+
+  test("a / on the next line still divides", () => {
+    // prettier-ignore
+    const quotient = new Box<number>
+      / 2;
+
+    expect(quotient).toBe(5);
+  });
+
+  test("a number after the > leaves two comparisons", () => {
+    const high = 10;
+
+    expect(new Box < high > 0).toBe(false);
+  });
+
+  test("a minus sign after the > leaves two comparisons", () => {
+    const high = 10;
+
+    expect(new Box < high > -1).toBe(true);
+  });
+
+  test("a plus sign after the > leaves two comparisons", () => {
+    const high = 10;
+
+    expect(new Box < high > +0).toBe(false);
+  });
+
+  test("a name after the > leaves two comparisons", () => {
+    const high = 10;
+
+    expect(new Box < high > high).toBe(false);
+  });
+});

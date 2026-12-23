@@ -888,6 +888,8 @@ type
     function TrySkipTemplateLiteral(const AStopAtSlash: Boolean): Boolean;
     function SkipTemplateLiteralType(const ANesting: Integer;
       const ATypeArgumentList: Boolean = False): Boolean;
+    function CanFollowConstructorTypeArguments(const AGreater,
+      AFollower: TGocciaToken): Boolean;
     function TryReadTypeArgumentList(const AConstructor: Boolean;
       const ACallOnly: Boolean = False): Boolean;
     procedure SkipUnsupportedFunctionSignature;
@@ -5270,9 +5272,8 @@ begin
         // regular expression literal. Such a literal stays on one line
         // (§12.9.5), so it swallows the text up to the next '/' on that line
         // and reports its error there rather than at the division.
-        // The type-argument probe keeps its own goals, and a '/' right after
-        // its '>' is still mis-scanned (`new Box<number>/2` in TypeScript,
-        // #3179).
+        // The type-argument probe takes that goal for the token after its '>'
+        // too, and in TypeScript a '/' there divides as well.
         while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
               [gttDot, gttLeftBracket] do
         begin
@@ -18316,11 +18317,49 @@ begin
   Result := True;
 end;
 
+// Whether AFollower, the token after AGreater, lets the list that AGreater
+// closes be a constructor's type arguments. A JavaScript file takes only what
+// ends a `new` expression or opens its arguments, since `new a < b > / c / d`
+// compares there.
+//
+// TypeScript source takes what TypeScript's own parser does
+// (parser.ts, canFollowTypeArgumentsInExpression): any token after a line
+// break, a binary operator, and a token that cannot start an expression, but
+// never '<', '+', '-' or a token that starts with '>'. Of the binary operators
+// only '/' starts an expression too. TypeScript also stops at '.', '?.' and
+// '[', where it then reports the member access or goes on with the callee, and
+// at a template, a typed tag; this parser reads none of those.
+function TGocciaParser.CanFollowConstructorTypeArguments(const AGreater,
+  AFollower: TGocciaToken): Boolean;
+const
+  ENDS_OR_OPENS_ARGUMENTS: TGocciaTokenTypeSet = [gttLeftParen, gttSemicolon,
+    gttComma, gttRightParen, gttRightBracket, gttRightBrace, gttEOF];
+  NEVER_FOLLOWS: TGocciaTokenTypeSet = [gttLess, gttPlus, gttMinus,
+    gttGreater, gttGreaterEqual, gttRightShift, gttRightShiftAssign,
+    gttUnsignedRightShift, gttUnsignedRightShiftAssign, gttDot,
+    gttOptionalChaining, gttLeftBracket, gttTemplate, gttTemplateHead];
+  STARTS_EXPRESSION: TGocciaTokenTypeSet = [gttNumber, gttBigInt, gttString,
+    gttRegex, gttTrue, gttFalse, gttNull, gttIdentifier, gttLet, gttStatic,
+    gttFrom, gttClass, gttNew, gttThis, gttSuper, gttImport, gttFunction,
+    gttTypeof, gttVoid, gttDelete, gttNot, gttBitwiseNot, gttIncrement,
+    gttDecrement, gttSlashAssign, gttLeftBrace, gttHash, gttAt];
+begin
+  if AFollower.TokenType in ENDS_OR_OPENS_ARGUMENTS then
+    Exit(True);
+  if not FAllowsTypeScriptOnlySyntax or
+     (AFollower.TokenType in NEVER_FOLLOWS) then
+    Exit(False);
+  Result := not (AFollower.TokenType in STARTS_EXPRESSION) or
+    HasLineTerminatorBetween(AGreater, AFollower) or
+    ((AFollower.TokenType = gttIdentifier) and
+     (AFollower.Lexeme = KEYWORD_SATISFIES));
+end;
+
 // A TypeScript call or constructor probe's first try: the list read as type
 // syntax whole (SkipTemplateLiteralType), followed by a token that may
 // follow type arguments: a call's '(' or template, or what may follow a
-// constructor's type arguments with AConstructor (as in
-// TryCollectNewExpressionTypeArguments). On
+// constructor's type arguments with AConstructor
+// (CanFollowConstructorTypeArguments). On
 // failure the cursor and lexer are back at the '<', and the probe goes on
 // with its usual scan, which then gives up at any template literal: the
 // list had one and is not type syntax, so it is an expression. This reader
@@ -18328,26 +18367,26 @@ end;
 // reads as it did before.
 function TGocciaParser.TryReadTypeArgumentList(const AConstructor: Boolean;
   const ACallOnly: Boolean): Boolean;
-const
-  CONSTRUCTOR_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen, gttSemicolon,
-    gttComma, gttRightParen, gttRightBracket, gttRightBrace, gttEOF];
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
-  Followers: TGocciaTokenTypeSet;
+  Follower: TGocciaToken;
 begin
-  if AConstructor then
-    Followers := CONSTRUCTOR_FOLLOWERS
-  else if ACallOnly then
-    Followers := [gttLeftParen]
-  else
-    Followers := CALL_TYPE_ARGUMENT_FOLLOWERS;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
-    Result := SkipTemplateLiteralType(0, True) and
-      (PeekWithLexicalGoal(glgInputElementDiv).TokenType in Followers);
+    Result := SkipTemplateLiteralType(0, True);
+    if Result then
+    begin
+      Follower := PeekWithLexicalGoal(glgInputElementDiv);
+      if AConstructor then
+        Result := CanFollowConstructorTypeArguments(Previous, Follower)
+      else if ACallOnly then
+        Result := Follower.TokenType = gttLeftParen
+      else
+        Result := Follower.TokenType in CALL_TYPE_ARGUMENT_FOLLOWERS;
+    end;
   except
     on E: TGocciaLexerError do
       Result := False;
@@ -18613,9 +18652,8 @@ begin
         Exit;
 
       if ScanTypeArgumentList(True, False, EndsAtRejection) and
-        (PeekWithLexicalGoal(glgInputElementDiv).TokenType in [
-          gttLeftParen, gttSemicolon, gttComma, gttRightParen,
-          gttRightBracket, gttRightBrace, gttEOF]) then
+         CanFollowConstructorTypeArguments(Previous,
+           PeekWithLexicalGoal(glgInputElementDiv)) then
       begin
         Result := True;
         ATypeArguments := TypeRangesBetween(tsTypeArguments, SavedCurrent,
@@ -19088,13 +19126,13 @@ begin
           Decided := AEndsInLexError
         else if AConstructor then
           // The probe ends at Stop; it succeeds only with depth and bracket
-          // depth back at its own, a type argument seen, and the end of the
-          // operand or its arguments next.
+          // depth back at its own, a type argument seen, and a token that may
+          // follow the list next.
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
             (Depths[Event] = Depths[I] - 1) and
             (Brackets[Event] = Brackets[I]) and
-            (TypeAt(Event + 1) in [gttLeftParen, gttSemicolon, gttComma,
-              gttRightParen, gttRightBracket, gttRightBrace, gttEOF]))
+            CanFollowConstructorTypeArguments(FTokens[AFirst + Event],
+              FTokens[AFirst + Event + 1]))
         else
           // The same, with '(' or a template next.
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
