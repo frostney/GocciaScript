@@ -4,14 +4,13 @@
 **Area:** `benchmarking`, `ci`, `website`
 **Issue:** [#2066](https://github.com/frostney/GocciaScript/issues/2066)
 **Supersedes:** in part [ADR 0087](0087-awfy-cross-engine-benchmark-methodology.md) and [ADR 0091](0091-unified-performance-barometer.md)
-**Related:** [ADR 0076](0076-same-runner-benchmark-comparison.md), refines [ADR 0176](0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md), [#2102](https://github.com/frostney/GocciaScript/issues/2102)
+**Related:** [ADR 0076](0076-same-runner-benchmark-comparison.md), [#2102](https://github.com/frostney/GocciaScript/issues/2102)
 
 ## Context
 
-ADR 0176 judges the first performance target on the AWFY and JetStream QuickJS
-ratios of the Performance Barometer, and leaves two questions of the
-measurement protocol to #2066: how AWFY is timed, and in what order the engines
-run.
+The Performance Barometer compares Goccia with QuickJS on AWFY and JetStream.
+Issue #2066 asks two questions about its measurement protocol: how AWFY is
+timed, and in what order the engines run.
 
 Under driver version 1 every AWFY sample timed one cold call of the benchmark's
 `innerBenchmarkLoop` in a fresh process (two for `CD`). Several rows were below
@@ -60,7 +59,7 @@ one keeps its place, but still swaps order with every other engine. Random order
 needs a recorded seed to be reproducible. Every sample records `engine`,
 `repetition` and `position` (its place in that repetition's order), each
 target records `executionOrder`, and the report's metadata names the order
-mode and the base order. Target-1 evidence cites the order from those fields.
+mode and the base order. A result cites the order from those fields.
 
 **Interpreter-class comparators run beside QuickJS.**
 
@@ -84,15 +83,15 @@ mode and the base order. Target-1 evidence cites the order from those fields.
 
 Goccia gets a separate ratio against each comparator: `geomeanRatios` has one
 pair per engine, and the PR comments and the barometer show a column per
-comparator. QuickJS stays the only comparator target 1 counts. The
+comparator. QuickJS stays the main reference. The
 interpreter-class engines are context, and JIT-enabled Node.js stays on the
 barometer as an outside reference.
 
 ## Consequences
 
 - Driver version 2 and the protocol key break the AWFY and JetStream trend
-  lines, as ADR 0091 requires for a measurement change. A version 1 result does
-  not count toward target 1 under version 2.
+  lines, as ADR 0091 requires for a measurement change. A version 1 result is
+  not compared with a version 2 one.
 - The warm figures differ from the cold ones by benchmark. On one machine
   (Ryzen 9 6900HX, QuickJS 2026-06-04), the QuickJS geomean ratio was 4.78
   cold and 5.27 warm; `NBody` went from 5.83 to 9.18 and `Json` from 6.92 to

@@ -16,25 +16,26 @@ as a candidate until repeatable measurement and unchanged correctness accept
 it.
 
 Adapted from Wasmlight's `optimize-runtime` playbook. GocciaScript executes
-through the bytecode VM, which the performance targets call the interpreter.
+through the bytecode VM, which this skill calls the interpreter.
 The tree-walk interpreter was removed in 0.15.0 (ADR 0138). On Linux x86-64
 the build also has a template JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`), on by
 default since #2187: it compiles hot code unless the environment sets
 `GOCCIA_JIT=0`, and there is no command-line switch for it. Other platforms
-have no JIT, and there is no AOT tier. ADR 0176 sets the performance targets
-in order: the interpreter beats QuickJS, then `.gcbundle` bytecode artifacts,
-an opt-in baseline JIT, and a compiled executable. Target 1 counts the
-interpreter alone, measured as `GOCCIA_JIT=0` (ADR 0226).
+have no JIT, and there is no AOT tier.
+
+The working goal of an optimization session is an interpreter faster than
+QuickJS. It is a goal to work towards here, not a public one: never put it in
+the README, `VISION.md`, the website, an issue or a release note, which report
+measured performance only.
 
 ## Establish the experiment
 
-1. Read `.agent/HANDOFF.md` when it exists, `VISION.md` (its Performance
-   section states the ADR 0176 targets), `CONTEXT.md`, the hot-path policy
-   in `docs/contributing/code-style.md` and `docs/core-patterns.md`,
-   `docs/testing.md`, `docs/benchmarks.md`,
+1. Read `.agent/HANDOFF.md` when it exists, `VISION.md`, `CONTEXT.md`, the
+   hot-path policy in `docs/contributing/code-style.md` and
+   `docs/core-patterns.md`, `docs/testing.md`, `docs/benchmarks.md`,
    `docs/profiling.md`, `docs/bytecode-vm.md`, and the ADRs governing the
    affected seam (especially 0005, 0065, 0076, 0081, 0087, 0088, 0091, 0138,
-   0176, 0178, 0226).
+   0178, 0226).
 2. Apply `git-workflow`. Never benchmark an unexplained dirty or
    mixed-revision tree.
 3. State the target workload, expected invariant, guard workloads, platforms,
@@ -45,25 +46,27 @@ interpreter alone, measured as `GOCCIA_JIT=0` (ADR 0226).
    execution mode to compare against: rely on the JavaScript suite, test262
    and the differential suites' external oracles, and require AWFY/probe
    workloads to check their own computed result. JetStream workloads without
-   an upstream `validate()` hook run execution-only under ADR 0176, so their
-   timing does not establish result correctness; check their results with the
-   oracles above.
+   an upstream `validate()` hook run execution-only
+   (`docs/benchmarks.md`), so their timing does not establish result
+   correctness; check their results with the oracles above.
 
-Default wave target unless the user overrides it: ADR 0176's target 1, an
+Default wave goal unless the user overrides it: the working goal above, an
 interpreter **faster than QuickJS**. It is measured on the drivers'
 `goccia-interpreter` engine, the Goccia binary run as `env GOCCIA_JIT=0`, and
 read from `geomeanRatios["goccia-interpreter_over_qjs"]`: on AWFY a
 `Goccia time / QuickJS time` geomean below `1.00×`, on the JetStream subset a
 `QuickJS score / Goccia score` geomean below `1.00×` (ADR 0226). The drivers'
 `goccia` engine is the default build, which on Linux x86-64 runs the JIT, so
-its `goccia_over_qjs` is not target-1 evidence there. The target counts only
-when both hold on every shipped platform, so name the platform each
-measurement covers. A wave
-that narrows the gap without closing it still reports the remaining ratio.
-Record the exact convention used in the wave handoff. QuickJS is the target-1
-comparator. `node --jitless` and `jsc --useJIT=false` are interpreter-class
-context that target 1 does not count, and JIT-enabled Node.js is a reference
-for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
+its `goccia_over_qjs` says nothing about the interpreter there. The goal is met
+only when both hold on every shipped platform, so name the platform each
+measurement covers. Judge it on the current corpus, subset, driver version and
+pinned QuickJS: a result measured under an older one does not count.
+
+A wave that narrows the gap without closing it still reports the remaining ratio.
+Record the exact convention used in the wave handoff. QuickJS is the
+comparator to beat. `node --jitless` and `jsc --useJIT=false` are
+interpreter-class context that the goal does not count, and JIT-enabled Node.js
+is a reference for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
 
 ## Capture the baseline
 
@@ -103,8 +106,8 @@ for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-engines-alternat
    observable results, and run on the same host. Pin QuickJS to the version in
    `.github/scripts/install-quickjs.sh`. Label emulated or virtualized Linux
    results explicitly rather than presenting them as native hardware. Whether
-   emulated results can count towards target 1 is open in #2102; until it is
-   settled, do not report them as target-1 evidence.
+   emulated results count for a platform is open in #2102; until it is
+   settled, do not count them towards the goal.
 
 Use interleaved `--goccia-baseline` / `--goccia-candidate` for Goccia-vs-Goccia
 A/B; with `goccia-interpreter` in `--engines`, each binary also runs as

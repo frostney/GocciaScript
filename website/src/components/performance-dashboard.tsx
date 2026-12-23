@@ -18,6 +18,7 @@ import {
   type HardwareClassOption,
   resolveHardwareSelection,
 } from "@/lib/performance-hardware";
+import { performanceHeadline } from "@/lib/performance-headline";
 
 type TimelineRange = "14d" | "30d" | "all";
 
@@ -35,7 +36,7 @@ const RANGE_OPTIONS: Array<{
 const SERIES = [
   {
     key: "gocciaInterpreterOverQuickjs",
-    label: "Goccia interpreter (the target)",
+    label: "Goccia interpreter",
     shortLabel: "Goccia interpreter",
     color: "var(--perf-goccia)",
     dash: undefined,
@@ -49,28 +50,28 @@ const SERIES = [
   },
   {
     key: "nodeJitlessOverQuickjs",
-    label: "Node.js --jitless, interpreter-class context",
+    label: "Node.js --jitless (no JIT)",
     shortLabel: "Node.js --jitless",
     color: "var(--perf-node-jitless)",
     dash: "6 4",
   },
   {
     key: "jscOverQuickjs",
-    label: "JSC (no JIT), interpreter-class context",
+    label: "JSC (no JIT)",
     shortLabel: "JSC (no JIT)",
     color: "var(--perf-jsc)",
     dash: "2 4",
   },
   {
     key: "nodeOverQuickjs",
-    label: "Node.js with JIT (for scale)",
+    label: "Node.js with JIT",
     shortLabel: "Node.js",
     color: "var(--perf-node)",
     dash: "12 3 2 3",
   },
   {
     key: "jscJitOverQuickjs",
-    label: "JSC with JIT (for scale)",
+    label: "JSC with JIT",
     shortLabel: "JSC (JIT)",
     color: "var(--perf-jsc-jit)",
     dash: "8 3 2 3 2 3",
@@ -243,8 +244,8 @@ function tickLabel(value: number): string {
 }
 
 // A legend swatch drawn like its line: colour, dash pattern and point. Every
-// line has a dash pattern of its own (the interpreter, the target, is the one
-// solid line), so no two lines differ by colour alone.
+// line has a dash pattern of its own (the interpreter's is the one solid
+// line), so no two lines differ by colour alone.
 function LegendLine({
   color,
   dash,
@@ -338,14 +339,11 @@ function PerformanceChart({
           (no JIT), Node.js and JSC with its JIT, each relative to QuickJS on a
           logarithmic scale. The dashed line at one is QuickJS; values above one
           mean the engine was proportionally slower than QuickJS, below one
-          faster. The interpreter-speed target is the Goccia interpreter below
-          one; Node.js --jitless and JSC with its JIT off are interpreter-class
-          context the target does not count; Node.js and JSC with their JITs are
-          shown for scale. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured
-          a Goccia build without a JIT, so they count as the interpreter. Lines
-          compare like-for-like runs within one runner hardware class and break
-          when a run is incomplete, hardware class changes, or measurement
-          versions change.
+          faster. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a Goccia
+          build without a JIT, so they count as the interpreter. Lines compare
+          like-for-like runs within one runner hardware class and break when a
+          run is incomplete, hardware class changes, or measurement versions
+          change.
         </desc>
         {ticks.map((tick) => (
           <g key={tick}>
@@ -451,7 +449,7 @@ function PerformanceChart({
       <ul className="perf-legend" aria-label="Chart legend">
         <li>
           <LegendLine className="perf-legend-parity" dash="6 5" />
-          QuickJS = 1.00× (the target bar)
+          QuickJS = 1.00×
         </li>
         {SERIES.map((series) => (
           <li key={series.key}>
@@ -752,18 +750,11 @@ export function PerformanceDashboard({
     <div className="compat-page perf-page container">
       <section className="compat-hero perf-hero">
         <div>
-          <p className="section-kicker">performance target</p>
+          <p className="section-kicker">measured performance</p>
           <h1>Performance Barometer</h1>
           <p>
-            The first performance target is an interpreter faster than QuickJS:
-            the Goccia interpreter's QuickJS geomean ratios (AWFY and JetStream)
-            both below 1.00× on every shipped platform. This page tracks it on
-            Linux x64 with pinned AWFY and JetStream 3 workloads, beside Goccia
-            with its JIT, which the Linux x64 build runs by default. Node.js
-            with --jitless and JavaScriptCore with its JIT off are
-            interpreter-class context comparators that the target does not
-            count; Node.js and JavaScriptCore, each with its JIT, are shown for
-            scale.
+            {performanceHeadline(data, ratio)}{" "}
+            <a href="/docs/benchmarks">How it is measured</a>
           </p>
         </div>
         <div className="compat-hero-actions">
@@ -835,7 +826,7 @@ export function PerformanceDashboard({
             aria-labelledby={`${suite}-timeline-heading`}
           >
             <div className="section-head">
-              <p className="section-kicker">north-star trend</p>
+              <p className="section-kicker">trend</p>
               <h2 id={`${suite}-timeline-heading`}>{suiteLabel(suite)}</h2>
             </div>
             <HardwareFilterBar
@@ -879,17 +870,15 @@ export function PerformanceDashboard({
       </section>
 
       <p className="compat-note">
-        QuickJS is the bar for the interpreter-speed target, which the Goccia
-        interpreter (GOCCIA_JIT=0) has to beat; Goccia with its JIT is the
-        default Linux x64 build. Runs before {GOCCIA_JIT_DEFAULT_SINCE_LABEL}{" "}
-        measured a Goccia build without a JIT and count as the interpreter.
-        Node.js --jitless and JSC with its JIT off are interpreter-class context
-        the target does not count, and Node.js and JSC with their JITs are shown
-        for scale. Hosted CI runners vary across CPU models and cloud hosts;
-        each trend compares like-for-like runs within one hardware class, older
-        reports without recorded CPU metadata stay readable as unrecorded
-        hardware, incomplete runs remain visible as gaps, and the last complete
-        measurement is labeled stale rather than carried forward as current.
+        Goccia with JIT is the default Linux x64 build, and the Goccia
+        interpreter is the same build run with GOCCIA_JIT=0. Runs before{" "}
+        {GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a Goccia build without a JIT
+        and count as the interpreter. Hosted CI runners vary across CPU models
+        and cloud hosts; each trend compares like-for-like runs within one
+        hardware class, older reports without recorded CPU metadata stay
+        readable as unrecorded hardware, incomplete runs remain visible as gaps,
+        and the last complete measurement is labeled stale rather than carried
+        forward as current.
       </p>
     </div>
   );
