@@ -1141,6 +1141,8 @@ begin
     'tr: unknown option -' + EMOJI);
   ExpectUsageError('echo a | cat -' + LONE_HIGH,
     'cat: unknown option -U+D83D');
+  ExpectUsageError('echo a | cat -' + LONE_HIGH + 'x',
+    'cat: unknown option -U+D83D');
   ExpectUsageError('echo a | cat -' + LONE_LOW,
     'cat: unknown option -U+DE00');
   ExpectUsageError('echo a | cat -' + SNOWMAN,
