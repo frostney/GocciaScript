@@ -60,6 +60,15 @@ test("a comparison before a spread child", () => {
   expect((<b>{i < n}{...items}{/* c */ ...items}{i > (1)}</b>).children).toEqual([true, 1, 2, 1, 2, true]);
 });
 
+test("a comparison at the end of a spread child", () => {
+  const items = [1, 2];
+  // prettier-ignore
+  expect((<b>{...n ? items : i < n}{i > (1)}</b>).children).toEqual([1, 2, true]);
+  // prettier-ignore
+  expect((<b>{// c
+    ...n ? items : i < n}{i > (1)}</b>).children).toEqual([1, 2, true]);
+});
+
 test("a comparison after new", () => {
   class Foo {
     valueOf() {

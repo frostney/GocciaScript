@@ -100,9 +100,9 @@ type
     // read by a TransformSource of its own.
     FExpressionDepth: Integer;
     // Whether the container or substitution read last holds a `<` outside its
-    // own parentheses and braces. A container that does goes in parentheses: written next to
-    // each other in the factory's call, `f < a` and `b > (c)` would read as
-    // one call with type arguments.
+    // own parentheses and braces. A container that does goes in parentheses:
+    // written next to each other in the factory's call, `f < a` and `b > (c)`
+    // would read as one call with type arguments.
     FContainerHasLessThan: Boolean;
     FHasJSX: Boolean;
     FFileName: string;
@@ -2768,10 +2768,26 @@ var
   ChildStartLine, ChildStartColumn: Integer;
   ContainerEnd, SpaceIndex: Integer;
   GuardPosition: Integer;
-  IsSpread: Boolean;
   TextStart: Integer;
   ContainerComments: TGocciaCommentSpanArray;
   Message: string;
+
+  // Copies a spread child's `...` and the trivia before it.
+  procedure CopySpreadDots;
+  var
+    Dot: Integer;
+  begin
+    while CurrentChar <> '.' do
+      if (CurrentChar = '/') and (PeekAt(1) = '/') then
+        CopyLineComment
+      else if CurrentChar = '/' then
+        CopyBlockComment
+      else
+        CopyChar;
+    for Dot := 1 to Length('...') do
+      CopyChar;
+  end;
+
 begin
   GuardPosition := 0;
   while not IsAtEnd do
@@ -2813,15 +2829,15 @@ begin
           AdvanceInput;
         Continue;
       end;
-      Emit(', ');
+      Emit(',');
       FSourceMap.AddMapping(FOutputLine, FOutputColumn - 1, 0,
         ChildStartLine - 1, ChildStartColumn - 1);
+      if IsSpreadAt(FPos) then
+        CopySpreadDots;
+      Emit(' ');
       SpaceIndex := FOutput.Length;
-      IsSpread := IsSpreadAt(FPos);
       CopyJSXExpression;
-      // A spread child takes no parentheses. It needs none: a comparison there
-      // is an error, since `...` spreads no boolean.
-      if FContainerHasLessThan and not IsSpread then
+      if FContainerHasLessThan then
       begin
         FOutput.ReplaceChar(SpaceIndex, '(');
         Emit(')');
