@@ -78,7 +78,7 @@ export function test262CountText(
   return `${passed.toLocaleString(locale)} of ${total.toLocaleString(locale)}`;
 }
 
-/** `test262 1,234 of 1,235 tests`, the site header's figure. */
-export function test262HeaderText(count: Test262Count): string {
-  return `test262 ${test262CountText(count)} ${count.unit}`;
+/** `1,234 of 1,235 tests`, a count that says what it counts. */
+export function test262FigureText(count: Test262Count): string {
+  return `${test262CountText(count)} ${count.unit}`;
 }

@@ -11,6 +11,7 @@ import {
   type Test262TestCounts,
   test262CategoryCount,
   test262CountText,
+  test262FigureText,
   test262SummaryCount,
 } from "@/lib/test262-counts";
 import type {
@@ -186,7 +187,7 @@ function xForPoint(
 }
 
 function coverageLine(label: string, count: Test262Count): string {
-  return `${label}: ${countRate(count)} (${test262CountText(count)} ${count.unit})`;
+  return `${label}: ${countRate(count)} (${test262FigureText(count)})`;
 }
 
 function categoryCoverageLine(category: Test262CategorySummary): string {

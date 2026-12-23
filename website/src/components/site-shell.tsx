@@ -12,7 +12,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { GITHUB_REPO_URL } from "@/lib/github";
-import { test262HeaderText } from "@/lib/test262-counts";
+import { test262FigureText } from "@/lib/test262-counts";
 
 type Theme = "cream" | "espresso";
 
@@ -51,7 +51,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           typeof data.total === "number" &&
           typeof data.unit === "string"
         ) {
-          setConformance(test262HeaderText(data));
+          setConformance(test262FigureText(data));
         }
       } catch {
         // The live figure is optional; leave navigation unchanged on failure.
@@ -184,9 +184,9 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                       <Link
                         className="nav-conformance"
                         href="/compatibility"
-                        aria-label={`${conformance} passing on main. Open the compatibility dashboard`}
+                        aria-label={`test262 ${conformance} passing on main. Open the compatibility dashboard`}
                       >
-                        {conformance}
+                        test262 {conformance}
                       </Link>
                     )}
                     <a

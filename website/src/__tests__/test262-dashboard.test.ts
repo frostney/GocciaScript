@@ -10,7 +10,7 @@ import {
   Test262Dashboard,
 } from "@/components/test262-dashboard";
 import type { Test262BlobRun } from "@/lib/test262-blob-store";
-import { test262HeaderText } from "@/lib/test262-counts";
+import { test262FigureText } from "@/lib/test262-counts";
 import {
   createTest262DashboardData,
   createTest262DashboardFallback,
@@ -524,11 +524,11 @@ describe("test262 dashboard component helpers", () => {
 
   test("the site header's figure names what it counts", () => {
     const count = { passed: 53998, total: 53999 };
-    expect(test262HeaderText({ ...count, unit: "tests" })).toBe(
-      "test262 53,998 of 53,999 tests",
+    expect(test262FigureText({ ...count, unit: "tests" })).toBe(
+      "53,998 of 53,999 tests",
     );
-    expect(test262HeaderText({ ...count, unit: "runs" })).toBe(
-      "test262 53,998 of 53,999 runs",
+    expect(test262FigureText({ ...count, unit: "runs" })).toBe(
+      "53,998 of 53,999 runs",
     );
   });
 
