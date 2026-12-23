@@ -75,14 +75,16 @@ At background priority, six runs of each and three of the test:
 | A test under `--test-timeout`, its file under `--timeout` | 146 / 165 ms | 0.3 ms at most | 163 / 202 ms | 0.6 / 79 ms |
 
 Two causes are left, and neither is the timer. On the Intel runner a `JSON.parse` of 2 million values and the TOML
-import have stretches of 170 to 1,200 ms in which the engine's thread does not look at its limit. There the timer
-fired within 1.4 ms, and the stop still came up to 481 ms (`JSON.parse`) and 508 ms (TOML) later; on the Apple silicon
-runner at background priority a `JSON.parse` stopped 335 ms late the same way. A regular expression's match also
-looks at its limit seldom. A `test` that scans 50 million characters, in the later job, ran to its end with either way
-of waiting under limits of 150 and 300 ms: about 380 ms on the Intel runner, whatever the limit, and on the Apple
-silicon one 590 to 810 ms past the deadline in 8 of 10 runs with this change (the other two stopped within 23 ms). The
-timer fired on time in each. `main` has the same stretches. In the first job a shorter match stopped on time on the
-Intel runner and met the matcher's step cap before any limit on the Apple silicon one.
+import have stretches of about 170 to 1,200 ms in which the engine's thread does not look at its limit. There the
+timer fired within 1.4 ms, and the stop still came up to 481 ms (`JSON.parse`) and 508 ms (TOML) later; on the Apple
+silicon runner at background priority a `JSON.parse` stopped 335 ms late the same way. A regular expression's match
+also looks at its limit seldom. A `test` that scans 50 million characters, in the later job, looked at its limit about
+350 ms into the run on the Intel runner and next about 1.9 s later. With this change it stopped at that first look
+under limits of 150 and 300 ms alike. With `main`'s way of waiting under 300 ms the timer fired 47 to 133 ms late in 6
+of 8 runs, after that look, and the run went on for 2.2 to 2.4 s. On the Apple silicon runner this change stopped 590
+to 810 ms past the deadline in 8 of 10 runs (the other two within 23 ms), the timer on time in each. `main` has the
+same stretches. In the first job a shorter match stopped on time on the Intel runner and met the matcher's step cap
+before any limit on the Apple silicon one.
 
 On Linux every stop came within 3.6 ms with either way of waiting. On Windows the timer thread woke a median of 2 to
 6 ms late with either, and up to 27 ms, at the system's timer tick; ending the waits at the fire took a fetch wait's
@@ -143,7 +145,8 @@ The other ways considered:
   attempt must end as a timeout, and the timer must fire within 20 ms of the deadline in three of five attempts
   (`LimitTimerFiredLateMs`, a value for tests that the timer thread writes as it fires). The macOS step also runs
   `scripts/engine/test-deadline-end-test.pas`, which moves a timer's deadline and so wakes its kqueue. Windows has no
-  step: its CI builds there are cross-compiled and not run.
+  step: its engine is cross-compiled on another runner, and the test program would have to be built and carried there;
+  its timer was measured once instead (above).
 - The rule for the timed cases came from runs of the test on both hosted macOS runner types, ten each way per runner
   at the end. The first rules ran the cases at background priority and timed the run's end. With one or two of three
   attempts within 60 ms of the deadline, `--plain-wait` passed some runs on the Intel runner. With two of three within
@@ -155,15 +158,18 @@ The other ways considered:
   at normal priority. With the last rule this change passed 10 of 10 runs on each runner, and the same test at
   background priority 10 of 10 on the Intel runner and 7 of 10 on the Apple silicon one. From the 30 ms rule on,
   `--plain-wait` failed every run, 72 in all.
-- The test fails without each part of the change. With `main`'s way of waiting (a switch in a measurement build that
-  takes out the critical timer and the fire's wake) the native wait held each attempt for its whole length, in each
-  of six runs on the hosted runners. A copy of the test built against `main`'s engine failed the same way on a
-  desktop Mac, and so did a build of this change without the fire's wake. Without the millisecond's wait after the
-  fire, the native that goes on waiting made 13.7 million waits in 500 ms; without the kqueue's close, the test
-  failed on its count. Without the 1 ms cap the long wait held each attempt 20.5 s. Without the day's limit the run
-  under a deadline of 2e13 ms did not end. With that limit on the plain wait only, the kqueue refused the timer and
-  the fallback kept the thread asleep; without the fallback too, the process used 305 ms of processor time in the
-  300 ms run.
+- The test fails without each part of the change that it covers, as these builds showed. With `main`'s way of waiting
+  (a switch in a measurement build that takes out the critical timer and the fire's wake) the native wait held each
+  attempt for its whole length, in each of six runs on the hosted runners. A copy of the test built against `main`'s
+  engine failed the same way on a desktop Mac, and so did a build of this change without the fire's wake. Without the
+  millisecond's wait after the fire, the native that goes on waiting made 13.7 million waits in 500 ms; without the
+  kqueue's close, the test failed on its count. Without the 1 ms cap the long wait held each attempt 20.5 s. Without
+  the day's limit the run under a deadline of 2e13 ms did not end. With that limit on the plain wait only, the kqueue
+  refused the timer and the fallback kept the thread asleep; without the fallback too, the process used 305 ms of
+  processor time in the 300 ms run. `Atomics.wait` hands its event to the timer too, but no case fails without that:
+  with threads it waits in slices of 10 ms that look at the interrupt, so it ends at the next slice either way. That
+  wake was measured instead: on the Linux runner the fire woke the wait in 6 of 6 runs, and the stop came a median of
+  0.1 ms after the deadline, against 0.8 ms without the wake.
 - The CLI checks of `scripts/test-cli-apps.ts` that look at `--timeout` and `--test-timeout` ran turn about with this
   change and with `main`:
 
@@ -184,8 +190,8 @@ The other ways considered:
 - Each timer on macOS costs one file descriptor while it lives, a `kevent` call for each nap, and for each wake a
   `kevent` call and the event's set. A run without a deadline has no timer, and its waits read one more variable.
   Eight benchmark files (`atomics`, `async-await`, `promises`, `closures`, `fibonacci`, `arrays`, `json`, `regexp`; 98
-  benchmarks) ran with `main` and this change turn about, five times each, on a desktop Mac (Apple silicon), on the
-  change as merged. Without a limit this change ran at 1.000 times `main`'s speed in the geometric mean (0.975 to
+  benchmarks) ran with `main` and this change turn about, five times each, on a desktop Mac (Apple silicon), on this
+  change's final code. Without a limit this change ran at 1.000 times `main`'s speed in the geometric mean (0.975 to
   1.021 by file), and with `--timeout=600s` at 1.000 too (0.991 to 1.013). No benchmark differed by more than the
   spread between its own repetitions.
 - A stop is still as late as the next look at the limit. The `JSON.parse` and TOML stretches above are left as they
