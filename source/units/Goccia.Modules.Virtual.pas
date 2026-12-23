@@ -110,6 +110,7 @@ function VirtualModuleContentTypeName(
 implementation
 
 uses
+  FileUtils,
   StringIndex,
 
   Goccia.Base64;
@@ -349,7 +350,7 @@ begin
     if (BaseDirectory = '') or not DirectoryExists(BaseDirectory) then
       BaseDirectory := ExtractFilePath(BaseDirectory);
     if BaseDirectory = '' then
-      BaseDirectory := GetCurrentDir;
+      BaseDirectory := HostCurrentDirectory;
     Exit(NormalizeFilePath(IncludeTrailingPathDelimiter(BaseDirectory) +
       AAddress));
   end;
