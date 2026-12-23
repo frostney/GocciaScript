@@ -68,8 +68,10 @@ late with either, at the system's timer tick; ending the waits at the fire took 
 The other ways considered:
 
 - **Count instructions under a deadline, and read the clock every so many.** Under an instruction budget `Execute`
-  counts every instruction itself and skips `FastLoop`, and a counted run never enters the optimizing tier. A run with
-  a deadline would pay that, and a wait would still be as late as its slice.
+  counts every instruction itself. On a host with threads it then skips `FastLoop` (the counting copy serves hosts
+  without threads: [ADR 0309](0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md)), and a counted run
+  never enters the optimizing tier. A run with a deadline would pay that, and a wait would still be as late as its
+  slice.
 - **Read the clock where native work looks at its limit** (`PollInstructionUnits`). That covers native work only, not
   a loop, a call or a wait.
 - **Make the timer thread a real-time thread.** At normal priority it woke on time. At background priority the kernel
