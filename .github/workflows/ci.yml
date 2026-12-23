@@ -197,8 +197,8 @@ jobs:
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 
-      - name: Check shared artifact upload action
-        run: node --test .github/scripts/test-upload-artifact-action.js
+      - name: Check the shared artifact upload and download actions
+        run: node --test .github/scripts/test-artifact-actions.js
 
   build:
     needs: supersede
@@ -694,7 +694,7 @@ jobs:
 
       - name: Download build
         id: download-build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-${{ matrix.target }}
           path: build/
@@ -1022,7 +1022,7 @@ jobs:
           persist-credentials: false
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-x86_64-linux
           path: build/
@@ -1117,7 +1117,7 @@ jobs:
           no-cache: true
 
       - name: Download test262 shards
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           pattern: test262-shard-*
           path: .
@@ -1222,7 +1222,7 @@ jobs:
         run: bash ./.github/scripts/install-jsc.sh
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-x86_64-linux
           path: build/
@@ -1315,7 +1315,7 @@ jobs:
         run: bash ./.github/scripts/install-jsc.sh
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-x86_64-linux
           path: build/
@@ -1428,7 +1428,7 @@ jobs:
           package-manager-cache: false
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-x86_64-linux
           path: build/
@@ -1499,7 +1499,7 @@ jobs:
           no-cache: true
 
       - name: Download Web Tooling workload reports
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           pattern: web-tooling-report-*
           path: web-tooling-reports
@@ -1561,7 +1561,7 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-${{ matrix.target }}
           path: build/
@@ -1716,13 +1716,13 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-${{ matrix.target }}
           path: build/
 
       - name: Download the fault-injection applications
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: fault-injection-${{ matrix.target }}
           path: build/
@@ -1853,7 +1853,7 @@ jobs:
           persist-credentials: false
 
       - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: gocciascript-${{ matrix.target }}
           path: build/
@@ -1884,7 +1884,7 @@ jobs:
           fetch-depth: 0
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           path: artifacts/
 

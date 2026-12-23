@@ -183,7 +183,7 @@ jobs:
 
       - name: Download the CI run's build artifacts
         if: steps.check.outputs.skip != 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           pattern: gocciascript-*
           path: artifacts/

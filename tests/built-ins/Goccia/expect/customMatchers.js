@@ -10,6 +10,12 @@ describe("custom asymmetric matchers", () => {
     );
   });
 
+  test("toBeOneOf compares through a fresh comparison, so a Set met again inside it is not looked up on the outer Set's stack", () => {
+    const x = new Set();
+    x.add(x);
+    expect(x).toEqual(new Set([expect.toBeOneOf([x])]));
+  });
+
   test("toSatisfy invokes the predicate and supports negation", () => {
     expect(18).toEqual(expect.toSatisfy((value) => value >= 18));
     expect(17).toEqual(expect.not.toSatisfy((value) => value >= 18));
