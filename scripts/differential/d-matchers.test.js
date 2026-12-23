@@ -448,6 +448,99 @@ describe("toEqual and toStrictEqual with a String object's own key holding undef
   });
 });
 
+// vitest's ObjectContaining and ArrayContaining compare through
+// equals(sample, other, customTesters): toStrictEqual's typeEquality,
+// sparseArrayEquality and arrayBufferEquality stay, its strict key check does
+// not, so a key holding undefined counts as missing there. An array met there
+// still compares strictly while sparseArrayEquality is among the testers, and
+// toBeOneOf, an expect.extend matcher, takes none of them.
+describe("toStrictEqual inside an asymmetric matcher", () => {
+  class P {
+    constructor() {
+      this.x = 1;
+    }
+  }
+
+  test("objectContaining counts a key holding undefined as missing", () => {
+    expect({ o: { k: undefined } }).toStrictEqual(expect.objectContaining({ o: {} }));
+  });
+
+  test("arrayContaining counts a key holding undefined as missing", () => {
+    expect([{ k: undefined }]).toStrictEqual(expect.arrayContaining([{}]));
+  });
+
+  test("toBeOneOf counts a key holding undefined as missing", () => {
+    expect({ k: undefined }).toStrictEqual(expect.toBeOneOf([{}]));
+  });
+
+  test("a matcher nested in a matcher counts a key holding undefined as missing", () => {
+    expect({ v: { w: { k: undefined } } }).toStrictEqual(
+      expect.objectContaining({ v: expect.objectContaining({ w: {} }) }),
+    );
+  });
+
+  test("a matcher inside a plain object inside a matcher counts a key holding undefined as missing", () => {
+    expect({ v: { w: { u: { k: undefined } } } }).toStrictEqual(
+      expect.objectContaining({ v: { w: expect.objectContaining({ u: {} }) } }),
+    );
+  });
+
+  test("the class check stays", () => {
+    expect({ p: new P() }).not.toStrictEqual(expect.objectContaining({ p: { x: 1 } }));
+  });
+
+  test("the sparse-array check stays", () => {
+    expect({ a: [, 1] }).not.toStrictEqual(expect.objectContaining({ a: [undefined, 1] }));
+  });
+
+  test("the ArrayBuffer byte comparison stays", () => {
+    const buf = (n) => new Uint8Array([n]).buffer;
+    expect({ b: buf(1) }).not.toStrictEqual(expect.objectContaining({ b: buf(2) }));
+  });
+
+  test("an array inside the matcher compares with the strict key check", () => {
+    expect({ a: [{ k: undefined }] }).not.toStrictEqual(expect.objectContaining({ a: [{}] }));
+  });
+
+  test("a matcher below that array counts a key holding undefined as missing again", () => {
+    expect({ v: [{ w: { k: undefined } }] }).toStrictEqual(
+      expect.objectContaining({ v: [expect.objectContaining({ w: {} })] }),
+    );
+  });
+
+  test("toBeOneOf drops the class check", () => {
+    expect(new P()).toStrictEqual(expect.toBeOneOf([{ x: 1 }]));
+  });
+
+  test("a typed array below an iterable and an array keeps the strict key check", () => {
+    const tagged = (o) => Object.assign(new Uint8Array(1), { o });
+    expect(new Set([[{ t: tagged({ k: undefined }) }]])).not.toStrictEqual(
+      new Set([[expect.objectContaining({ t: tagged({}) })]]),
+    );
+  });
+
+  test("two matchers inside a matcher compare their samples loosely", () => {
+    expect({ v: expect.objectContaining({ a: undefined }) }).toStrictEqual(
+      expect.objectContaining({ v: expect.objectContaining({}) }),
+    );
+  });
+
+  test("outside a matcher a key holding undefined still counts", () => {
+    expect({ o: { k: undefined } }).not.toStrictEqual({ o: {} });
+  });
+});
+
+// vitest's toBeOneOf, an expect.extend matcher, compares through a fresh
+// equals, so a Set met again inside it is not looked up on the outer Set's
+// stack.
+describe("toBeOneOf inside a Set", () => {
+  test("compares a Set met again inside it through a fresh comparison", () => {
+    const x = new Set();
+    x.add(x);
+    expect(x).toEqual(new Set([expect.toBeOneOf([x])]));
+  });
+});
+
 // A function is not a shape and a shape names no key of one: vitest's
 // subsetEquality takes an object for a shape and its hasPropertyInObject looks
 // at objects only. Pinned per kind of function because the engine once matched
