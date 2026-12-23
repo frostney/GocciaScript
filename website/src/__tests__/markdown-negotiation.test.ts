@@ -426,7 +426,7 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain("- Node.js with JIT: **0.08x**");
     expect(markdown).toContain("- JSC with JIT: **0.05x**");
     expect(markdown).toContain(
-      "# Performance Barometer\n\nGoccia's interpreter measured 1.50x on Are We Fast Yet, and Goccia with its JIT measured 0.25x on Are We Fast Yet, relative to QuickJS: below 1.00x is faster.",
+      "# Performance Barometer\n\nGoccia relative to QuickJS (below 1.00x is faster): interpreter 1.50x and JIT 0.25x on Are We Fast Yet. Measured on Linux x64 CI runners",
     );
     expect(markdown).not.toMatch(/\btarget\b/i);
     expect(markdown).toContain("- Workloads: 14 (0 failed)");

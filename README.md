@@ -128,7 +128,7 @@ none of them ships yet.
 
 ## Where it is going
 
-The goals [VISION.md](VISION.md) sets. The stable C ABI and
+These are the goals [VISION.md](VISION.md) sets. The stable C ABI and
 `.gcbundle` are planned; neither ships yet.
 
 - **Conformance.** All of test262 in every mode it requires, strict and

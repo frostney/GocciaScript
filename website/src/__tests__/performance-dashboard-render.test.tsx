@@ -108,21 +108,46 @@ const text = html
   .replaceAll("&#x27;", "'");
 
 describe("Performance Barometer page", () => {
-  test("opens with the latest complete results, not a goal", () => {
+  test("opens with the last complete results, not a goal", () => {
     expect(text).toContain(
-      "Performance Barometer Goccia's interpreter measured 0.52× on Are We Fast Yet, and Goccia with its JIT measured 0.21× on Are We Fast Yet, relative to QuickJS: below 1.00× is faster. These are the latest complete runs on Linux x64 CI runners, and the figures differ by CPU model. How it is measured",
+      "Performance Barometer Goccia relative to QuickJS (below 1.00× is faster): interpreter 0.52× and JIT 0.21× on Are We Fast Yet. Measured on Linux x64 CI runners; the figures differ by CPU model. How it is measured",
     );
     expect(text).not.toMatch(/\btarget\b/i);
   });
 
-  test("names both suites in the opening, and says when neither has a result", () => {
-    const format = (value: number) => `${value.toFixed(2)}×`;
-    expect(
-      performanceHeadline({ awfy: suite, jetstream: suite }, format),
-    ).toContain(
-      "Goccia's interpreter measured 0.52× on Are We Fast Yet and 0.52× on JetStream 3, and Goccia with its JIT measured",
+  test("dates an opening result that a newer incomplete run follows", () => {
+    const stale = { ...latest, stale: true };
+    const incomplete = point(3, "2026-12-02T00:00:00.000Z", {
+      complete: false,
+      gocciaInterpreterOverQuickjs: 0.99,
+    });
+    const opening = renderToStaticMarkup(
+      <PerformanceDashboard
+        data={{
+          ...data,
+          awfy: { ...suite, latest: incomplete, latestComplete: stale },
+          jetstream: suite,
+        }}
+      />,
     );
+    expect(opening).toContain(
+      "interpreter 0.52× and JIT 0.21× on Are We Fast Yet (last complete run, Dec 1, 2026); interpreter 0.52× and JIT 0.21× on JetStream 3.",
+    );
+  });
+
+  test("leaves a missing engine out of the opening, and says when there is no result", () => {
+    const format = {
+      ratio: (value: number) => `${value.toFixed(2)}×`,
+      date: (value: string) => value,
+    };
     const none = { ...suite, latestComplete: null };
+    const interpreterOnly = {
+      ...suite,
+      latestComplete: { ...latest, gocciaJitOverQuickjs: null },
+    };
+    expect(
+      performanceHeadline({ awfy: none, jetstream: interpreterOnly }, format),
+    ).toContain("is faster): interpreter 0.52× on JetStream 3. Measured");
     expect(
       performanceHeadline({ awfy: none, jetstream: none }, format),
     ).toContain("no complete result is available yet");

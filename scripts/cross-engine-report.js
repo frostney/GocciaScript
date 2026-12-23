@@ -142,6 +142,10 @@ function ciReportEngines(config) {
 const GOCCIA_ENGINES_NOTE = 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; '
   + 'Goccia interpreter is the same binary run with GOCCIA_JIT=0. ';
 
+// What the PR comments say about the reference engines.
+const REFERENCE_ENGINES_NOTE = 'QuickJS is the main reference engine; Node.js --jitless and JSC (no JIT) run without '
+  + 'their JITs, Node.js and JSC (JIT) with them. ';
+
 // The protocol checks every CI report makes before it reads any target: the
 // repetition count and driver version its manifest names, the alternate engine
 // order, GOCCIA_JIT=0 recorded for each Goccia interpreter engine, and, for
@@ -882,6 +886,7 @@ module.exports = {
   ENGINE_ORDERS,
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
+  REFERENCE_ENGINES_NOTE,
   REFERENCE_ENGINES,
   engineLabel,
   gocciaEngineLabel,

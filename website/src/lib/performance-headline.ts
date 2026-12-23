@@ -1,40 +1,41 @@
 import type {
   PerformanceDashboardData,
-  PerformanceTimelinePoint,
+  PerformanceSuite,
 } from "@/lib/performance-dashboard";
+import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 
-type GocciaRatioKey = keyof Pick<
-  PerformanceTimelinePoint,
-  "gocciaInterpreterOverQuickjs" | "gocciaJitOverQuickjs"
->;
+const SUITES: readonly PerformanceSuite[] = ["awfy", "jetstream"];
 
 // The sentences the Performance page and its Markdown alternate open with: the
-// latest complete results, read from the reports. A suite or an engine without
-// a complete result is left out.
+// last complete results, read from the reports. A suite or an engine without a
+// complete result is left out, and a result older than its suite's newest run
+// is dated.
 export function performanceHeadline(
-  data: Pick<PerformanceDashboardData, "awfy" | "jetstream">,
-  formatRatio: (value: number) => string,
+  data: Pick<PerformanceDashboardData, PerformanceSuite>,
+  format: {
+    ratio: (value: number) => string;
+    date: (value: string) => string;
+  },
 ): string {
-  const suites = [
-    ["Are We Fast Yet", data.awfy.latestComplete],
-    ["JetStream 3", data.jetstream.latestComplete],
-  ] as const;
-  const measured = (engine: string, key: GocciaRatioKey): string[] => {
-    const ratios = suites.flatMap(([suite, point]) => {
-      const value = point?.[key] ?? null;
-      return value === null ? [] : [`${formatRatio(value)} on ${suite}`];
-    });
-    return ratios.length > 0 ? [`${engine} ${ratios.join(" and ")}`] : [];
-  };
-  const results = [
-    ...measured(
-      "Goccia's interpreter measured",
-      "gocciaInterpreterOverQuickjs",
-    ),
-    ...measured("Goccia with its JIT measured", "gocciaJitOverQuickjs"),
-  ];
+  const results = SUITES.flatMap((suite) => {
+    const point = data[suite].latestComplete;
+    if (!point) return [];
+    const engines = [
+      ["interpreter", point.gocciaInterpreterOverQuickjs] as const,
+      ["JIT", point.gocciaJitOverQuickjs] as const,
+    ].flatMap(([engine, value]) =>
+      value === null ? [] : [`${engine} ${format.ratio(value)}`],
+    );
+    if (engines.length === 0) return [];
+    const age = point.stale
+      ? ` (last complete run, ${format.date(point.createdAt)})`
+      : "";
+    return [
+      `${engines.join(" and ")} on ${PERFORMANCE_SUITE_LABELS[suite]}${age}`,
+    ];
+  });
   if (results.length === 0) {
-    return "Linux x64 CI runners measure GocciaScript against QuickJS on Are We Fast Yet and JetStream 3; no complete result is available yet.";
+    return "Linux x64 CI runners measure Goccia against QuickJS on Are We Fast Yet and JetStream 3; no complete result is available yet.";
   }
-  return `${results.join(", and ")}, relative to QuickJS: below ${formatRatio(1)} is faster. These are the latest complete runs on Linux x64 CI runners, and the figures differ by CPU model.`;
+  return `Goccia relative to QuickJS (below ${format.ratio(1)} is faster): ${results.join("; ")}. Measured on Linux x64 CI runners; the figures differ by CPU model.`;
 }

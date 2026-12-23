@@ -5,6 +5,7 @@ const {
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
   REFERENCE_ENGINES,
+  REFERENCE_ENGINES_NOTE,
   engineLabel,
   formatPlatformSummary,
   isGocciaInterpreterEngine,
@@ -90,7 +91,8 @@ function buildJetStreamComment(report) {
   body += '\n<sub>1.00× means aligned; values above 1.00× mean Goccia was proportionally slower after normalizing JetStream’s higher-is-better score. '
     + (runnerSummary ? `Runner: ${runnerSummary}. ` : '')
     + (interpreter ? GOCCIA_ENGINES_NOTE : '')
-    + 'QuickJS is the main reference engine; Node.js --jitless and JSC (no JIT) run without their JITs, Node.js and JSC (JIT) with them. Engines alternate their order from one repetition to the next. Raw samples, each with its place in that order, and failure details remain in the `jetstream-report` artifact.</sub>\n';
+    + REFERENCE_ENGINES_NOTE
+    + 'Engines alternate their order from one repetition to the next. Raw samples, each with its place in that order, and failure details remain in the `jetstream-report` artifact.</sub>\n';
   return body;
 }
 

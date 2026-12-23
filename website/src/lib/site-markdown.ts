@@ -27,7 +27,11 @@ import {
   type PerformanceSuite,
   type PerformanceSuiteData,
 } from "@/lib/performance-dashboard";
-import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
+import {
+  GOCCIA_JIT_DEFAULT_SINCE_LABEL,
+  PERFORMANCE_ENGINE_LABELS,
+  PERFORMANCE_SUITE_LABELS,
+} from "@/lib/performance-engines";
 import { performanceHeadline } from "@/lib/performance-headline";
 import {
   ECMASCRIPT_SCOPE_ANSWER,
@@ -479,12 +483,16 @@ export function renderCompatibilityMarkdown(
   ].join("\n");
 }
 
+const PERFORMANCE_ENGINE_KEYS = Object.keys(PERFORMANCE_ENGINE_LABELS) as Array<
+  keyof typeof PERFORMANCE_ENGINE_LABELS
+>;
+
 function performanceRatio(value: number | null): string {
   return value === null ? "n/a" : `${value.toFixed(2)}x`;
 }
 
 function performanceSuiteLabel(suite: PerformanceSuite): string {
-  return suite === "awfy" ? "Are We Fast Yet" : "JetStream 3";
+  return PERFORMANCE_SUITE_LABELS[suite];
 }
 
 function performanceSuiteMarkdown(
@@ -502,12 +510,10 @@ function performanceSuiteMarkdown(
     "",
     "Each engine relative to QuickJS (1.00x is QuickJS; above it the engine was proportionally slower):",
     "",
-    `- Goccia interpreter: **${performanceRatio(point.gocciaInterpreterOverQuickjs)}**`,
-    `- Goccia with JIT: **${performanceRatio(point.gocciaJitOverQuickjs)}**`,
-    `- Node.js --jitless (no JIT): **${performanceRatio(point.nodeJitlessOverQuickjs)}**`,
-    `- JSC (no JIT): **${performanceRatio(point.jscOverQuickjs)}**`,
-    `- Node.js with JIT: **${performanceRatio(point.nodeOverQuickjs)}**`,
-    `- JSC with JIT: **${performanceRatio(point.jscJitOverQuickjs)}**`,
+    ...PERFORMANCE_ENGINE_KEYS.map(
+      (key) =>
+        `- ${PERFORMANCE_ENGINE_LABELS[key]}: **${performanceRatio(point[key])}**`,
+    ),
     `- Workloads: ${compatibilityNumber(point.workloadCount)} (${compatibilityNumber(point.failedWorkloadCount)} failed)`,
     `- Runner: ${point.hardwareLabel}`,
     `- Commit: \`${point.shortSha}\``,
@@ -556,7 +562,13 @@ export function renderPerformanceMarkdown(
     "# Performance Barometer",
     "",
     ...(data.status === "ready"
-      ? [performanceHeadline(data, performanceRatio), ""]
+      ? [
+          performanceHeadline(data, {
+            ratio: performanceRatio,
+            date: compatibilityDate,
+          }),
+          "",
+        ]
       : []),
     "This is the concise Markdown representation of the GocciaScript Performance Barometer page. It is generated from the same retained main-branch AWFY and JetStream 3 reports as the HTML dashboard.",
     "",

@@ -8,9 +8,10 @@
 ## Context
 
 The barometer compares Goccia's interpreter, the bytecode VM with no JIT tier,
-with QuickJS. It measured the interpreter as the default production build,
-through `geomeanRatios.goccia_over_qjs` in the AWFY and JetStream reports, and
-expected the JIT to be opt-in.
+with QuickJS. Until #2187 it measured the interpreter as the default production
+build, the release binary CI builds run with the driver's flags, through
+`geomeanRatios.goccia_over_qjs` in the AWFY and JetStream reports. The JIT was
+expected to be opt-in.
 
 Since #2187 (`e938dfa5`, pushed to main 2026-11-26 19:53:49 UTC) the Linux x86-64 build
 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`) and runs it unless the

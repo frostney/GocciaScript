@@ -5,6 +5,7 @@ const {
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
   REFERENCE_ENGINES,
+  REFERENCE_ENGINES_NOTE,
   engineLabel,
   formatPlatformSummary,
   isGocciaInterpreterEngine,
@@ -283,7 +284,7 @@ function buildAwfyReportComment(report) {
   if (hasInterpreterComparison) body += 'Δ interpreter does the same for the two binaries run with GOCCIA_JIT=0. ';
   if (hasComparison) body += counterNote(report, hasCounters);
   if (engines.some(isGocciaInterpreterEngine)) body += GOCCIA_ENGINES_NOTE;
-  body += 'QuickJS is the main reference engine; Node.js --jitless and JSC (no JIT) run without their JITs, Node.js and JSC (JIT) with them. ';
+  body += REFERENCE_ENGINES_NOTE;
   body += warm
     ? 'Times are per iteration; the 0.5ms timer floor applies to each sample\'s measured window, which holds many iterations.</sub>\n'
     : 'Rows below 0.5ms are timer-floor sensitive.</sub>\n';

@@ -24,9 +24,8 @@ default since #2187: it compiles hot code unless the environment sets
 have no JIT, and there is no AOT tier.
 
 The working goal of an optimization session is an interpreter faster than
-QuickJS. It is a goal to work towards here, not a public one: never put it in
-the README, `VISION.md`, the website, an issue or a release note, which report
-measured performance only.
+QuickJS. It is a goal to work towards here, not a public one: public text sets
+no performance target (`CONTRIBUTING.md`, Documentation).
 
 ## Establish the experiment
 

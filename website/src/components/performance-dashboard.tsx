@@ -12,7 +12,11 @@ import type {
   PerformanceTarget,
   PerformanceTimelinePoint,
 } from "@/lib/performance-dashboard";
-import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
+import {
+  GOCCIA_JIT_DEFAULT_SINCE_LABEL,
+  PERFORMANCE_ENGINE_LABELS,
+  PERFORMANCE_SUITE_LABELS,
+} from "@/lib/performance-engines";
 import {
   ALL_HARDWARE_KEY,
   type HardwareClassOption,
@@ -36,42 +40,42 @@ const RANGE_OPTIONS: Array<{
 const SERIES = [
   {
     key: "gocciaInterpreterOverQuickjs",
-    label: "Goccia interpreter",
+    label: PERFORMANCE_ENGINE_LABELS.gocciaInterpreterOverQuickjs,
     shortLabel: "Goccia interpreter",
     color: "var(--perf-goccia)",
     dash: undefined,
   },
   {
     key: "gocciaJitOverQuickjs",
-    label: "Goccia with JIT",
+    label: PERFORMANCE_ENGINE_LABELS.gocciaJitOverQuickjs,
     shortLabel: "Goccia with JIT",
     color: "var(--perf-goccia-jit)",
     dash: "10 4",
   },
   {
     key: "nodeJitlessOverQuickjs",
-    label: "Node.js --jitless (no JIT)",
+    label: PERFORMANCE_ENGINE_LABELS.nodeJitlessOverQuickjs,
     shortLabel: "Node.js --jitless",
     color: "var(--perf-node-jitless)",
     dash: "6 4",
   },
   {
     key: "jscOverQuickjs",
-    label: "JSC (no JIT)",
+    label: PERFORMANCE_ENGINE_LABELS.jscOverQuickjs,
     shortLabel: "JSC (no JIT)",
     color: "var(--perf-jsc)",
     dash: "2 4",
   },
   {
     key: "nodeOverQuickjs",
-    label: "Node.js with JIT",
+    label: PERFORMANCE_ENGINE_LABELS.nodeOverQuickjs,
     shortLabel: "Node.js",
     color: "var(--perf-node)",
     dash: "12 3 2 3",
   },
   {
     key: "jscJitOverQuickjs",
-    label: "JSC with JIT",
+    label: PERFORMANCE_ENGINE_LABELS.jscJitOverQuickjs,
     shortLabel: "JSC (JIT)",
     color: "var(--perf-jsc-jit)",
     dash: "8 3 2 3 2 3",
@@ -163,7 +167,7 @@ function filterTimeline(
 }
 
 function suiteLabel(suite: PerformanceSuite): string {
-  return suite === "awfy" ? "Are We Fast Yet" : "JetStream 3";
+  return PERFORMANCE_SUITE_LABELS[suite];
 }
 
 function pointLabel(
@@ -753,7 +757,7 @@ export function PerformanceDashboard({
           <p className="section-kicker">measured performance</p>
           <h1>Performance Barometer</h1>
           <p>
-            {performanceHeadline(data, ratio)}{" "}
+            {performanceHeadline(data, { ratio, date: dateLabel })}{" "}
             <a href="/docs/benchmarks">How it is measured</a>
           </p>
         </div>
