@@ -499,6 +499,10 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
     expect({ b: u8(1) }).not.toStrictEqual(expect.objectContaining({ b: u8(2) }));
   });
 
+  test("the DataView byte comparison stays", () => {
+    expect({ d: new DataView(u8(1)) }).not.toStrictEqual(expect.objectContaining({ d: new DataView(u8(2)) }));
+  });
+
   test("an array inside the matcher compares its elements with the strict key check, as sparseArrayEquality does", () => {
     expect({ a: [{ k: undefined }] }).not.toStrictEqual(expect.objectContaining({ a: [{}] }));
   });
@@ -555,6 +559,12 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
   test("two matchers compare their samples with the loose key check inside a matcher", () => {
     expect({ v: expect.objectContaining({ a: undefined }) }).toStrictEqual(
       expect.objectContaining({ v: expect.objectContaining({}) }),
+    );
+  });
+
+  test("two matchers compare their samples with the strict key check below an array inside a matcher", () => {
+    expect({ v: [expect.objectContaining({ a: undefined })] }).not.toStrictEqual(
+      expect.objectContaining({ v: [expect.objectContaining({})] }),
     );
   });
 

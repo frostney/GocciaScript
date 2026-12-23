@@ -525,14 +525,19 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
     );
   });
 
-  test("toBeOneOf compares a Set met again inside it through a fresh comparison", () => {
+  test("outside a matcher a key holding undefined still counts", () => {
+    expect({ o: { k: undefined } }).not.toStrictEqual({ o: {} });
+  });
+});
+
+// vitest's toBeOneOf, an expect.extend matcher, compares through a fresh
+// equals, so a Set met again inside it is not looked up on the outer Set's
+// stack.
+describe("toBeOneOf inside a Set", () => {
+  test("compares a Set met again inside it through a fresh comparison", () => {
     const x = new Set();
     x.add(x);
     expect(x).toEqual(new Set([expect.toBeOneOf([x])]));
-  });
-
-  test("outside a matcher a key holding undefined still counts", () => {
-    expect({ o: { k: undefined } }).not.toStrictEqual({ o: {} });
   });
 });
 
