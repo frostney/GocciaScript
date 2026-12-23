@@ -27,9 +27,10 @@ function EagerCompileOn: Boolean; noinline;
 function LastParseWarningCount: Integer; noinline;
 { sets a TGocciaParser's options from the active language profile (Goccia.Core) }
 procedure ApplyProfileOptions(P: TObject; Module: Boolean);
-{ the CLIs' front-end options (Goccia.SourcePipeline) for the active profile and the goal }
+{ the front-end options (Goccia.SourcePipeline) for the active profile and the goal: a restricted profile's are the
+  CLIs', an unrestricted profile's read the whole language as ApplyProfileOptions does }
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
-{ an entry file under a restricted profile, parsed as the CLIs parse it (SourceType 0 detect, 1 Script, 2
+{ an entry file, parsed by the active profile's front end (ActivePipelineOptions; SourceType 0 detect, 1 Script, 2
   Module): a Script compiled (goal 1) into T; a Module reported (IsModule), and when ActiveProfile.Restricted,
   ModuleKey is given, and the source has no leading BOM on a detected entry, its parsed program is kept for the
   next ParseAndCompileModule of that key and source so Goccia.Modules compiles it without parsing the text again }
@@ -277,27 +278,38 @@ begin
   ApplyProfileOptions(P, True);
 end;
 
-{ a restricted profile's front end is the CLIs' (Goccia.SourcePipeline): its compatibility flags, the JSX
-  preprocessor, and the goal, which stDetect leaves to the source (ADR 0140) }
+{ the active profile's front end (Goccia.SourcePipeline) and the goal, which stDetect leaves to the source (ADR 0140).
+  A restricted profile's is the CLIs': its compatibility flags, its warning recovery and the JSX preprocessor. An
+  unrestricted one reads the whole language as ProfileOptions does: every form on, the standard's identifiers, no JSX
+  and no warning recovery. HTML-like comments follow AnnexB alone in either (ADR 0222, ProfileHTMLComments). }
 function HostPipelineOptions(SourceType: TGocciaSourceType): TGocciaSourcePipelineOptions;
 var Pr: TLangProfile;
 begin
   Pr := ActiveProfile;
   Result := TGocciaSourcePipeline.DefaultOptions;
-  Result.Preprocessors := [ppJSX];
   Result.Compatibility := [];
-  if Pr.Asi then Include(Result.Compatibility, cfASI);
-  if Pr.VarDecl then Include(Result.Compatibility, cfVar);
-  if Pr.FuncDecl then Include(Result.Compatibility, cfFunction);
-  if Pr.ForLoop then Include(Result.Compatibility, cfTraditionalFor);
-  if Pr.WhileLoop then Include(Result.Compatibility, cfWhileLoops);
-  if Pr.LooseEq then Include(Result.Compatibility, cfLooseEquality);
-  if Pr.NonStrict then Include(Result.Compatibility, cfNonStrictMode);
-  if Pr.ArgumentsObject then Include(Result.Compatibility, cfArgumentsObject);
-  if Pr.Labels then Include(Result.Compatibility, cfLabel);
-  if Pr.ForIn then Include(Result.Compatibility, cfForIn);
+  if Pr.Restricted then
+  begin
+    Result.Preprocessors := [ppJSX];
+    if Pr.Asi then Include(Result.Compatibility, cfASI);
+    if Pr.VarDecl then Include(Result.Compatibility, cfVar);
+    if Pr.FuncDecl then Include(Result.Compatibility, cfFunction);
+    if Pr.ForLoop then Include(Result.Compatibility, cfTraditionalFor);
+    if Pr.WhileLoop then Include(Result.Compatibility, cfWhileLoops);
+    if Pr.LooseEq then Include(Result.Compatibility, cfLooseEquality);
+    if Pr.NonStrict then Include(Result.Compatibility, cfNonStrictMode);
+    if Pr.ArgumentsObject then Include(Result.Compatibility, cfArgumentsObject);
+    if Pr.Labels then Include(Result.Compatibility, cfLabel);
+    if Pr.ForIn then Include(Result.Compatibility, cfForIn);
+    Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
+  end
+  else
+  begin
+    Result.Compatibility := [cfASI, cfVar, cfFunction, cfTraditionalFor, cfWhileLoops, cfLooseEquality,
+      cfNonStrictMode, cfArgumentsObject, cfLabel, cfForIn];
+    Result.StandardIdentifiers := True;
+  end;
   if Pr.AnnexB then Include(Result.Compatibility, cfAnnexB);
-  Result.WarningUnsupportedFeatures := Pr.WarningUnsupported;
   Result.SourceType := SourceType;
 end;
 
@@ -337,7 +349,7 @@ type
   PModuleDeclarationAt = ^TModuleDeclarationAt;
   PGocciaSourceMap = ^TGocciaSourceMap;
 
-{ Source parsed by the CLIs' front end; Settled the goal it was parsed with }
+{ Source parsed by the active profile's front end (HostPipelineOptions); Settled the goal it was parsed with }
 function HostParse(const Source, FileName: UnicodeString; SourceType: TGocciaSourceType;
   out Settled: TGocciaSourceType; Locations: PModuleDeclarationLocations = nil;
   ModuleDeclaration: PModuleDeclarationAt = nil;

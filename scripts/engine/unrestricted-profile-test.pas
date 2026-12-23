@@ -1,0 +1,232 @@
+program UnrestrictedProfileTest;
+
+{ An embedder's unrestricted profile (TLangProfile.Restricted False, docs/embedding.md) is the whole language on every
+  path an entry takes: TGocciaEngine.Run as a Script, a Module and a detected entry, and CompileArtifact as a Script
+  and a Module (each artifact then run with RunArtifact). Every compatibility switch reads as on without being set,
+  the switches it does not turn on (AnnexB's HTML-like comments, WarningUnsupported, StrictTypes) keep their own
+  reading, identifiers are the standard's, and no JSX is read. A restricted profile is unchanged: each form is refused
+  until its own switch is set. }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils,
+  Goccia.Core,
+  Goccia.Embed;
+
+type
+  { the profile switch a case turns on for its second run of each profile (swNone: none) }
+  TSwitch = (swNone, swAsi, swVarDecl, swFuncDecl, swForLoop, swWhileLoop, swLooseEq, swNonStrict, swArgumentsObject,
+    swLabels, swForIn, swAnnexB, swWarningUnsupported, swFunctionCtor, swShadowRealm, swStrictTypes);
+
+  { Expected outcomes, each a completion value (String(value)) or '!' and a text the error message contains. U is an
+    unrestricted profile, R a restricted one; Off without the case's switch, On with it; each a Script's then a
+    Module's }
+  TCase = record
+    Name, FileName, Source: UnicodeString;
+    Switch: TSwitch;
+    UOffScript, UOffModule, UOnScript, UOnModule, ROffScript, ROffModule, ROnScript, ROnModule: UnicodeString;
+  end;
+
+  TPath = (pRunScript, pRunModule, pRunDetect, pArtifactScript, pArtifactModule);
+
+const
+  PathNames: array[TPath] of UnicodeString = ('run script', 'run module', 'run detected', 'artifact script',
+    'artifact module');
+  Emoji: UnicodeString = #$D83D#$DE00;
+
+var
+  Failures, Runs: Integer;
+
+procedure SetSwitch(var P: TLangProfile; S: TSwitch);
+begin
+  case S of
+    swNone: ;
+    swAsi: P.Asi := True;
+    swVarDecl: P.VarDecl := True;
+    swFuncDecl: P.FuncDecl := True;
+    swForLoop: P.ForLoop := True;
+    swWhileLoop: P.WhileLoop := True;
+    swLooseEq: P.LooseEq := True;
+    swNonStrict: P.NonStrict := True;
+    swArgumentsObject: P.ArgumentsObject := True;
+    swLabels: P.Labels := True;
+    swForIn: P.ForIn := True;
+    swAnnexB: P.AnnexB := True;
+    swWarningUnsupported: P.WarningUnsupported := True;
+    swFunctionCtor: P.FunctionCtor := True;
+    swShadowRealm: P.ShadowRealm := True;
+    swStrictTypes: P.StrictTypes := True;
+  end;
+end;
+
+function Outcome(const R: TGocciaRunResult): UnicodeString;
+begin
+  if R.Ok then Result := R.ResultText
+  else Result := '!' + R.ErrorName + ' | ' + R.ErrorMessage;
+end;
+
+{ the case's source on one path under profile P: its completion value, or '!' and the error message }
+function RunPath(const C: TCase; const P: TLangProfile; Path: TPath): UnicodeString;
+var Engine: TGocciaEngine; R: TGocciaRunResult; Bytes: TBytes; Raw: RawByteString; Kind: TGocciaSourceKind;
+begin
+  case Path of
+    pRunScript, pArtifactScript: Kind := gskScript;
+    pRunModule, pArtifactModule: Kind := gskModule;
+  else
+    Kind := gskDetect;
+  end;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.Profile := P;
+      Engine.SourceKind := Kind;
+      Engine.ResultForm := grfString;
+      if Path in [pArtifactScript, pArtifactModule] then
+      begin
+        R := Default(TGocciaRunResult);
+        if not Engine.CompileArtifact(string(C.FileName), C.Source, Bytes, R) then Exit(Outcome(R));
+      end
+      else
+        Exit(Outcome(Engine.Run(string(C.FileName), C.Source)));
+    finally
+      Engine.Free;
+    end;
+    SetLength(Raw, Length(Bytes));
+    if Length(Bytes) > 0 then Move(Bytes[0], Raw[1], Length(Bytes));
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.Profile := P;
+      Engine.SourceKind := Kind;
+      Engine.ResultForm := grfString;
+      Result := Outcome(Engine.RunArtifact(string(C.FileName) + '.gbc', Raw));
+    finally
+      Engine.Free;
+    end;
+  except
+    on E: Exception do Result := '!raised ' + UnicodeString(E.ClassName) + ': ' + UnicodeString(E.Message);
+  end;
+end;
+
+function Matches(const Got, Expected: UnicodeString): Boolean;
+begin
+  if (Expected <> '') and (Expected[1] = '!') then
+    Result := (Got <> '') and (Got[1] = '!') and (Pos(Copy(Expected, 2, MaxInt), Got) > 0)
+  else
+    Result := Got = Expected;
+end;
+
+procedure CheckProfile(const C: TCase; const ProfileName: UnicodeString; const P: TLangProfile;
+  const ScriptExpected, ModuleExpected: UnicodeString);
+var Path: TPath; Got, Expected: UnicodeString;
+begin
+  for Path := Low(TPath) to High(TPath) do
+  begin
+    if Path in [pRunModule, pArtifactModule] then Expected := ModuleExpected else Expected := ScriptExpected;
+    Got := RunPath(C, P, Path);
+    Inc(Runs);
+    if Matches(Got, Expected) then
+      WriteLn('ok   ', C.Name, ' | ', ProfileName, ' | ', PathNames[Path], ' | ', Got)
+    else
+    begin
+      Inc(Failures);
+      WriteLn('FAIL ', C.Name, ' | ', ProfileName, ' | ', PathNames[Path], ' | got ', Got, ' | expected ', Expected);
+    end;
+  end;
+end;
+
+procedure Check(const C: TCase);
+var P: TLangProfile;
+begin
+  P := Default(TLangProfile);
+  CheckProfile(C, 'unrestricted', P, C.UOffScript, C.UOffModule);
+  SetSwitch(P, C.Switch);
+  CheckProfile(C, 'unrestricted with its switch', P, C.UOnScript, C.UOnModule);
+  P := RecommendedProfile;
+  CheckProfile(C, 'restricted', P, C.ROffScript, C.ROffModule);
+  SetSwitch(P, C.Switch);
+  CheckProfile(C, 'restricted with its switch', P, C.ROnScript, C.ROnModule);
+end;
+
+procedure Add(const Name, FileName, Source: UnicodeString; Switch: TSwitch;
+  const UOffScript, UOffModule, UOnScript, UOnModule, ROffScript, ROffModule, ROnScript, ROnModule: UnicodeString);
+var C: TCase;
+begin
+  C.Name := Name;
+  C.FileName := FileName;
+  C.Source := Source;
+  C.Switch := Switch;
+  C.UOffScript := UOffScript;
+  C.UOffModule := UOffModule;
+  C.UOnScript := UOnScript;
+  C.UOnModule := UOnModule;
+  C.ROffScript := ROffScript;
+  C.ROffModule := ROffModule;
+  C.ROnScript := ROnScript;
+  C.ROnModule := ROnModule;
+  Check(C);
+end;
+
+{ a form an unrestricted profile reads without its switch, which a restricted one refuses until the switch is set }
+procedure AddForm(const Name, Source: UnicodeString; Switch: TSwitch; const Value, Refusal: UnicodeString);
+begin
+  Add(Name, 'case.js', Source, Switch, Value, Value, Value, Value, Refusal, Refusal, Value, Value);
+end;
+
+begin
+  Failures := 0;
+  Runs := 0;
+  AddForm('asi', 'const a = 1' + #10 + 'const b = 2' + #10 + 'a + b', swAsi, '3', '!Expected ";" after variable declaration');
+  AddForm('var', 'var x = 1; x', swVarDecl, '1', '!''var'' declarations are not supported');
+  AddForm('function declaration', 'function f() { return 2; } f()', swFuncDecl, '2',
+    '!''function'' declarations are not supported');
+  AddForm('for(;;)', 'let s = 0; for (let i = 0; i < 3; i++) s += i; s', swForLoop, '3',
+    '!Traditional ''for(;;)'' loops are not supported');
+  AddForm('while and do...while', 'let n = 0; while (n < 3) n++; do n++; while (n < 5); n', swWhileLoop, '5',
+    '!''while'' loops are not supported');
+  AddForm('loose equality', '1 == "1" && null != 0', swLooseEq, 'true', '!''=='' (loose equality) is not supported');
+  AddForm('labels', 'let r = 0; outer: for (const a of [1, 2]) { for (const b of [1, 2]) { if (b === 2) continue ' +
+    'outer; r += a; } } r', swLabels, '3', '!Labeled statements are not supported');
+  AddForm('for...in', 'const ks = []; for (const k in { a: 1, b: 2 }) ks.push(k); ks.join()', swForIn, 'a,b',
+    '!''for...in'' loops are not supported');
+  { a Module is strict whatever the profile }
+  Add('sloppy this', 'case.js', 'const o = { m() { return this; } }; const m = o.m; m() === globalThis', swNonStrict,
+    'true', 'false', 'true', 'false', 'false', 'false', 'true', 'false');
+  Add('with', 'case.js', 'with ({ w: 6 }) w', swNonStrict,
+    '6', '!''with'' statements are not allowed in strict mode', '6',
+    '!''with'' statements are not allowed in strict mode', '!''with'' statements require --compat-non-strict-mode',
+    '!''with'' statements are not allowed in strict mode', '6', '!''with'' statements are not allowed in strict mode');
+  Add('arguments', 'case.js', '({ m() { return arguments.length; } }).m(1, 2)', swArgumentsObject,
+    '2', '2', '2', '2', '!arguments', '!arguments', '2', '2');
+  Add('Function constructor', 'case.js', 'new Function("a", "return a + 1")(1)', swFunctionCtor,
+    '2', '2', '2', '2', '!Function constructor', '!Function constructor', '2', '2');
+  { ShadowRealm is no part of the language (a proposal): its own switch in either profile }
+  Add('ShadowRealm', 'case.js', 'typeof ShadowRealm', swShadowRealm,
+    'undefined', 'undefined', 'function', 'function', 'undefined', 'undefined', 'function', 'function');
+  { ADR 0177: escape and unescape are on in an unrestricted profile }
+  Add('escape and unescape', 'case.js', 'typeof escape + " " + typeof unescape', swAnnexB,
+    'function function', 'function function', 'function function', 'function function',
+    'undefined undefined', 'undefined undefined', 'function function', 'function function');
+  { ADR 0222: HTML-like comments only under AnnexB, in Script code only, whatever the profile }
+  Add('HTML-like comment', 'case.js', 'const h = 1;' + #10 + '<!-- a comment' + #10 + 'h', swAnnexB,
+    '!SyntaxError', '!SyntaxError', '1', '!SyntaxError', '!SyntaxError', '!SyntaxError', '1', '!SyntaxError');
+  { warning recovery is a restricted profile's: it skips a form that is off, and an unrestricted profile has every
+    form on }
+  Add('warning recovery', 'case.js', 'var x = 1; typeof x', swWarningUnsupported,
+    'number', 'number', 'number', 'number', '!''var'' declarations are not supported',
+    '!''var'' declarations are not supported', 'undefined', 'undefined');
+  { run-time type checks are a restricted profile's }
+  Add('strict types', 'case.ts', 'let n: number = 1; n = "s" as any; typeof n', swStrictTypes,
+    'string', 'string', 'string', 'string', 'string', 'string', '!TypeError', '!TypeError');
+  { ES2026 12.7: an unrestricted profile's identifiers are the standard's; GocciaScript accepts any non-ASCII
+    character }
+  Add('non-ASCII identifier', 'case.js', 'const ' + Emoji + ' = 1; ' + Emoji, swNone,
+    '!SyntaxError', '!SyntaxError', '!SyntaxError', '!SyntaxError', '1', '1', '1', '1');
+  { JSX is the recommended profile's front end }
+  Add('JSX', 'case.jsx', 'const createElement = (t) => t; <b/>', swNone,
+    '!SyntaxError', '!SyntaxError', '!SyntaxError', '!SyntaxError', 'b', 'b', 'b', 'b');
+  WriteLn(Runs, ' runs, ', Failures, ' failed');
+  if Failures > 0 then Halt(1);
+  WriteLn('Unrestricted profile: passed');
+end.
