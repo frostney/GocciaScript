@@ -11707,6 +11707,7 @@ LReload:
 
       opRet, opRetUndef:
         begin
+          { RunPushedFrame repeats this for the frame it pushed: a change here goes there too }
           if Fr^.Kind = 4 then
           begin
             XGenInlineReturn(Fr);
