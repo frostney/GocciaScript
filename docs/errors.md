@@ -110,6 +110,8 @@ Some errors report the start of the declaration or function they are in rather t
 
 An error at a token that spans lines is reported where the token starts, not on the line it ends on. A string with a line continuation or an unescaped U+2028 or U+2029 starts at its opening quote. A template literal with a line break starts at its opening backtick, and the part of it after a `${…}` at the character after that substitution's `}`.
 
+A message that quotes a character of the source names the whole character, whatever its length: `new Function("const a = 1 \u{1F600}")` throws `SyntaxError: Unexpected character: 😀`, the whole of U+1F600 rather than the first of the two UTF-16 code units it takes, as it names `©` or `☃`. So does the message for a regular expression's refused modifier flag, and for a refused character in `goccia.json` or `package.json`. An unpaired surrogate, which an error message cannot carry (it would reach the reader as U+FFFD, below), is named by its code point: `Unexpected character: U+D83D`. A JSX error names a non-ASCII character by its code point in hex, so the message stays ASCII: `JSX: Unsupported attribute syntax at "\x1f600"`.
+
 Up to 2 lines of context are shown before and after the error line.
 
 ### Suggestions

@@ -83,6 +83,11 @@ type
     procedure TestErrorCommentsStrict;
     procedure TestErrorPlusSignStrict;
     procedure TestErrorLeadingDecimalStrict;
+    // Error cases: the character a message names
+    procedure TestErrorNamesCharacterOutsideBMP;
+    procedure TestErrorNamesEscapedCharacterOutsideBMP;
+    procedure TestErrorNamesUnicodeEscapeDigitOutsideBMP;
+    procedure TestErrorNamesUnpairedSurrogate;
     // JSON5 mode
     procedure TestJSON5SingleQuotedString;
     procedure TestJSON5TrailingCommaArray;
@@ -100,6 +105,29 @@ type
   public
     procedure SetupTests; override;
   end;
+
+const
+  // U+1F600: two UTF-16 code units
+  EMOJI = #$D83D#$DE00;
+
+{ The message of the EJSONParseError a strict parse of AText raises, '' when it raises none }
+function ParseErrorMessage(const AText: string): string;
+var
+  P: TRecordingJSONParser;
+begin
+  Result := '';
+  P := TRecordingJSONParser.Create;
+  try
+    try
+      P.Parse(AText);
+    except
+      on E: EJSONParseError do
+        Result := string(E.Message);
+    end;
+  finally
+    P.Free;
+  end;
+end;
 
 { TRecordingJSONParser }
 
@@ -235,6 +263,11 @@ begin
   Test('Error on comments in strict mode', TestErrorCommentsStrict);
   Test('Error on plus sign in strict mode', TestErrorPlusSignStrict);
   Test('Error on leading decimal in strict mode', TestErrorLeadingDecimalStrict);
+  // Error cases: the character a message names
+  Test('Error names a character outside the BMP whole', TestErrorNamesCharacterOutsideBMP);
+  Test('Error names an escaped character outside the BMP whole', TestErrorNamesEscapedCharacterOutsideBMP);
+  Test('Error names a unicode escape digit outside the BMP whole', TestErrorNamesUnicodeEscapeDigitOutsideBMP);
+  Test('Error names an unpaired surrogate by its code point', TestErrorNamesUnpairedSurrogate);
   // JSON5 mode
   Test('JSON5 single-quoted string', TestJSON5SingleQuotedString);
   Test('JSON5 trailing comma in array', TestJSON5TrailingCommaArray);
@@ -949,6 +982,32 @@ begin
   finally
     P.Free;
   end;
+end;
+
+{ Error cases: the character a message names }
+
+procedure TJSONParserTests.TestErrorNamesCharacterOutsideBMP;
+begin
+  Expect<string>(ParseErrorMessage('[' + EMOJI + ']'))
+    .ToBe('Unexpected character: ' + EMOJI + ' at position 2');
+end;
+
+procedure TJSONParserTests.TestErrorNamesEscapedCharacterOutsideBMP;
+begin
+  Expect<string>(ParseErrorMessage('"\' + EMOJI + '"'))
+    .ToBe('Invalid escape character: \' + EMOJI + ' at position 4');
+end;
+
+procedure TJSONParserTests.TestErrorNamesUnicodeEscapeDigitOutsideBMP;
+begin
+  Expect<string>(ParseErrorMessage('"\u' + EMOJI + '"'))
+    .ToBe('Invalid hex digit in unicode escape: ' + EMOJI + ' at position 5');
+end;
+
+procedure TJSONParserTests.TestErrorNamesUnpairedSurrogate;
+begin
+  Expect<string>(ParseErrorMessage('[' + #$D83D + ']'))
+    .ToBe('Unexpected character: U+D83D at position 2');
 end;
 
 { JSON5 mode }

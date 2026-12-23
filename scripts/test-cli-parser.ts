@@ -2019,12 +2019,11 @@ console.log("JSX preprocessor termination...");
       throw new Error(`JSX ${label}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
   }
 
-  // A byte at or above #128 is one byte of a multi-byte character. Embedding it
-  // literally would put a truncated sequence into the diagnostic and from there
-  // into the JSON error envelope, so the transformer renders it as '\xNN'.
-  // The stall needs a preceding well-formed attribute: a non-ASCII byte in the
-  // first attribute position makes IsJSXStart reject the construct as non-JSX
-  // before the attribute scan ever begins.
+  // The transformer names a non-ASCII character as '\x' and its code point in
+  // hex, so the diagnostic stays ASCII on its way into the JSON error envelope.
+  // The stall needs a preceding well-formed attribute: a non-ASCII character in
+  // the first attribute position makes IsJSXStart reject the construct as
+  // non-JSX before the attribute scan ever begins.
   {
     const nonAsciiSource = 'const element = <svg fill="a" \u00fcnter="b" />;\n';
     const label = "non-ASCII attribute byte";
@@ -2040,6 +2039,21 @@ console.log("JSX preprocessor termination...");
     // reach the envelope, because a lone high byte is not valid UTF-8.
     if (/[^\x09\x0a\x0d\x20-\x7e]/.test(message))
       throw new Error(`${label}: the diagnostic should stay ASCII-only, got ${JSON.stringify(message)}`);
+  }
+
+  // A character outside the Basic Multilingual Plane is named by its whole
+  // code point, not by the first of the two UTF-16 code units it takes.
+  {
+    const astralSource = 'const element = <svg fill="a" \u{1F600}nter="b" />;\n';
+    const label = "attribute character outside the Basic Multilingual Plane";
+    const res = runLoaderJson(astralSource, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+    });
+    const message = String(res.json.error?.message ?? "");
+    if (res.json.error?.type !== "SyntaxError")
+      throw new Error(`${label}: expected a SyntaxError, got ${JSON.stringify(res.json.error)}`);
+    if (!message.includes('Unsupported attribute syntax at "\\x1f600"'))
+      throw new Error(`${label}: the character should be named by its code point, got ${JSON.stringify(message)}`);
   }
 
   // The attribute-list stall is extension-sensitive, so it is pinned to real

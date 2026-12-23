@@ -3291,9 +3291,11 @@ begin
       InDisable := True;
       Continue;
     end;
+    // C is one UTF-16 code unit: name the whole character it starts
     if not CharInSet(C, ['i', 'm', 's']) then
       raise EConvertError.CreateFmt(
-        'Invalid regular expression: ''%s'' is not a valid modifier flag', [C]);
+        'Invalid regular expression: ''%s'' is not a valid modifier flag',
+        [DescribeCharacterAt(FPattern, FPos - 1)]);
     if InDisable then
     begin
       if Pos(C, DisableFlags) > 0 then

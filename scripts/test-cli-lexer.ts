@@ -215,4 +215,20 @@ console.log("A # without a name right after it...");
     assertSyntaxError(source, desc, [], { messageIncludes: "Unexpected character: #" });
 }
 
+// -- A character outside the Basic Multilingual Plane named whole ------------------
+
+console.log("A character outside the Basic Multilingual Plane named whole...");
+{
+  // A regular expression literal's modifier flag names the whole character,
+  // not the first of its two UTF-16 code units; the column counts code units,
+  // so the U+1F600 before the second literal moves it two columns.
+  const emoji = "\u{1F600}";
+  const message = `Invalid regular expression: /(?i${emoji}:a)/: Invalid regular expression: '${emoji}' is not a valid modifier flag`;
+  assertSyntaxError(`const r = /(?i${emoji}:a)/;\n`, "a modifier flag outside the Basic Multilingual Plane", [],
+    { message, line: 1, column: 11 });
+  assertSyntaxError(`const s = "${emoji}", r = /(?i${emoji}:a)/;\n`,
+    "a modifier flag outside the Basic Multilingual Plane after one in a string", [],
+    { message, line: 1, column: 21 });
+}
+
 console.log("\nAll test-cli-lexer.ts tests passed.");

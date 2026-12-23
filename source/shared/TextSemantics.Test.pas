@@ -21,6 +21,7 @@ type
     procedure TestUTF16WellFormedChecks;
     procedure TestUTF16CodePointIndexing;
     procedure TestUTF16CodeUnitIndexing;
+    procedure TestDescribeCharacterAt;
     procedure TestUTF16StringRepetition;
     procedure TestUTF16StringIdentity;
     procedure TestReplacementPatternExpansion;
@@ -53,6 +54,8 @@ begin
     TestUTF16CodePointIndexing);
   Test('UTF-16 code unit helpers count astral characters as surrogate pairs',
     TestUTF16CodeUnitIndexing);
+  Test('DescribeCharacterAt names a whole code point or an unpaired surrogate',
+    TestDescribeCharacterAt);
   Test('UTF-16 string repetition preserves exact code units',
     TestUTF16StringRepetition);
   Test('UTF-16 string identity compares canonical code units',
@@ -258,6 +261,25 @@ begin
   Expect<Integer>(UnicodeCodePointLength(Text)).ToBe(3);
   Expect<string>(UnicodeCodePointAt(Text, 0)).ToBe('a');
   Expect<string>(UnicodeCodePointAt(Text, 2)).ToBe('b');
+end;
+
+procedure TTextSemanticsTests.TestDescribeCharacterAt;
+const
+  EMOJI = #$D83D#$DE00;
+var
+  Text: string;
+begin
+  Text := 'a' + #$00A9 + #$2603 + EMOJI + #$D83D + 'b' + #$DE00;
+  Expect<string>(DescribeCharacterAt(Text, 1)).ToBe('a');
+  Expect<string>(DescribeCharacterAt(Text, 2)).ToBe(#$00A9);
+  Expect<string>(DescribeCharacterAt(Text, 3)).ToBe(#$2603);
+  Expect<string>(DescribeCharacterAt(Text, 4)).ToBe(EMOJI);
+  Expect<string>(DescribeCharacterAt(Text, 5)).ToBe('U+DE00');
+  Expect<string>(DescribeCharacterAt(Text, 6)).ToBe('U+D83D');
+  Expect<string>(DescribeCharacterAt(Text, 7)).ToBe('b');
+  Expect<string>(DescribeCharacterAt(Text, 8)).ToBe('U+DE00');
+  Expect<string>(DescribeCharacterAt(Text, 0)).ToBe('');
+  Expect<string>(DescribeCharacterAt(Text, 9)).ToBe('');
 end;
 
 procedure TTextSemanticsTests.TestUTF16CodeUnitIndexing;
