@@ -86,6 +86,14 @@ type
     procedure TestSedScriptNamesWholeCharacter;
   end;
 
+// U+1F600 takes two UTF-16 code units; a message names it whole, names an
+// unpaired surrogate by its code point, and names a BMP character as itself.
+const
+  EMOJI = #$D83D#$DE00;
+  LONE_HIGH = #$D83D;
+  LONE_LOW = #$DE00;
+  SNOWMAN = #$2603;
+
 function TShellTestClock.Now: TDateTime;
 begin
   Result := FValue;
@@ -1121,14 +1129,6 @@ begin
   Expect<Integer>(Res.ExitCode).ToBe(2);
   Expect<string>(Res.ErrorOutput).ToBe(AExpected + #10);
 end;
-
-// U+1F600 takes two UTF-16 code units; a message names it whole, names an
-// unpaired surrogate by its code point, and names a BMP character as itself.
-const
-  EMOJI = #$D83D#$DE00;
-  LONE_HIGH = #$D83D;
-  LONE_LOW = #$DE00;
-  SNOWMAN = #$2603;
 
 procedure TTestSandboxShell.TestSplitFlagsNamesWholeCharacter;
 begin
