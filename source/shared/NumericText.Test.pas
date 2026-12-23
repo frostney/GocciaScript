@@ -65,7 +65,7 @@ begin
     TestDecimalRoundingBoundaries);
   Test('long decimals truncate past 768 significant digits with sticky rounding',
     TestLongDecimalTruncationAndStickyRounding);
-  Test('exponents past 1,000,000 cancel zeros accurately without Int64 overflow',
+  Test('exponents past 1,000,000 cancel against the digits; ones beyond Int64 give signed Infinity or zero',
     TestLargeExponentCancellationAndBounds);
   Test('long decimal scan invokes and propagates step callback',
     TestLongDecimalStepCallback);

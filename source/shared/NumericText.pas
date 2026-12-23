@@ -70,11 +70,16 @@ uses
 
 const
   INFINITY_TEXT = 'Infinity';
-  { Clamp parsed explicit exponents far above High(Integer) plus the binary64
-    decimal order range so leading fractional zeros or trailing/dropped integer
-    digits of any valid string length can cancel an explicit exponent exactly,
-    while keeping ExponentValue * 10 + 9 and every subsequent Int64 sum or
-    difference far inside Int64 bounds. }
+  { The cap on the explicit exponent TryDecimalComponents reads. The digits of
+    the text move that exponent before it is used: fraction digits lower it,
+    dropped integer digits and trimmed trailing zeros raise it. The routine
+    indexes the text with an Integer, so the digits move it by less than
+    2^31 + 768 either way. The cap must meet two conditions. Cap less that
+    shift stays far outside the binary64 decimal order range (about 1,100
+    with the stored digits), so an exponent at the cap ends as Infinity or
+    zero whatever digits surround it. And cap * 10 + 9 stays below
+    High(Int64), so reading one more exponent digit cannot overflow. 10^15
+    meets both; a wider text index needs the first one checked again. }
   DECIMAL_EXPONENT_CLAMP = Int64(1000000000000000);
   { the digits TryNonDecimalIntegerToNumber checks between two calls of its
     step (a mask: a power of two less one) }
