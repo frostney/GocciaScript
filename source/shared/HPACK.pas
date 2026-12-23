@@ -430,6 +430,7 @@ begin
       SetLength(AHeaders, Count * 2 + FIRST_CAPACITY);
     AHeaders[Count - 1] := Header;
   end;
+  FBlock := nil;
   if Result then
     SetLength(AHeaders, Count);
 end;

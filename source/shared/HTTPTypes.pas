@@ -202,19 +202,26 @@ const
   HTTP_REQUEST_CANCELLED_MESSAGE = 'HTTP request cancelled';
   { The error of a request that took longer than it may. }
   HTTP_REQUEST_TIMED_OUT_MESSAGE = 'HTTP request timed out';
+  HTTP_RESPONSE_LIMIT_MESSAGE = 'HTTP response exceeds %d byte limit';
   HTTP_BODY_LIMIT_MESSAGE = 'HTTP response body exceeds %d byte limit';
   HTTP_BODY_CUT_SHORT_MESSAGE =
     'HTTP response body ended before its declared length';
+  HTTP_MALFORMED_RESPONSE_MESSAGE = 'Invalid HTTP response: %s';
+  HTTP_MALFORMED_LENGTH_REASON = 'malformed Content-Length';
   { What a length larger than any body limit parses to. }
   HTTP_LENGTH_OVERSIZED = Int64(High(Integer)) + 1;
   { The most a response's header fields may take. }
   MAX_HTTP_RESPONSE_HEADER_BYTES = 64 * 1024;
+  HTTP_STATUS_NO_CONTENT = 204;
+  HTTP_STATUS_RESET_CONTENT = 205;
+  HTTP_STATUS_NOT_MODIFIED = 304;
   { WHATWG Fetch's redirect statuses. }
   HTTP_STATUS_MOVED_PERMANENTLY = 301;
   HTTP_STATUS_FOUND = 302;
   HTTP_STATUS_SEE_OTHER = 303;
   HTTP_STATUS_TEMPORARY_REDIRECT = 307;
   HTTP_STATUS_PERMANENT_REDIRECT = 308;
+  HTTP_STATUS_REQUEST_TIMEOUT = 408;
   { THTTPExchange.StepNanoseconds of a step the hop did not make. }
   HTTP_STEP_NOT_MADE = -1;
 
@@ -235,12 +242,20 @@ function HTTPURLAuditHost(const AURL: string): string;
   without a body. }
 function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
 function IsRedirectStatus(const AStatus: Integer): Boolean;
+{ Whether a response with AStatus has no body whatever its fields say (RFC 9112
+  section 6.3): an interim one, 204 and 304. }
+function HTTPStatusHasNoBody(const AStatus: Integer): Boolean;
 { A field, its name in lower case, that signs a request in. }
 function IsCredentialHTTPHeader(const AName: string): Boolean;
 { A Content-Length value: decimal digits and nothing else. A value larger
   than any Integer parses to HTTP_LENGTH_OVERSIZED, which every body limit
   refuses. }
 function TryParseHTTPContentLength(const AText: string;
+  out ALength: Int64): Boolean;
+{ The length AHeaders, their names in lower case, declare, or -1 for none.
+  False when a Content-Length is none, or two of them differ (RFC 9112 section
+  6.3; Fetch's "extract a length"). }
+function TryReadHTTPContentLength(const AHeaders: THTTPHeaders;
   out ALength: Int64): Boolean;
 { A destination as a request names it, for a net refusal's scope and the Host
   header: the host (an IPv6 literal in brackets), plus the port when it is
@@ -274,6 +289,30 @@ begin
   Result.Cancellation := nil;
   Result.OnExchange := nil;
   Result.Connections := nil;
+end;
+
+function HTTPStatusHasNoBody(const AStatus: Integer): Boolean;
+begin
+  Result := (AStatus div 100 = 1) or (AStatus = HTTP_STATUS_NO_CONTENT) or
+    (AStatus = HTTP_STATUS_NOT_MODIFIED);
+end;
+
+function TryReadHTTPContentLength(const AHeaders: THTTPHeaders;
+  out ALength: Int64): Boolean;
+var
+  FieldLength: Int64;
+  Header: THTTPHeader;
+begin
+  ALength := -1;
+  for Header in AHeaders do
+    if Header.Name = 'content-length' then
+    begin
+      if not TryParseHTTPContentLength(Header.Value, FieldLength) or
+         ((ALength >= 0) and (FieldLength <> ALength)) then
+        Exit(False);
+      ALength := FieldLength;
+    end;
+  Result := True;
 end;
 
 constructor EHTTPDestinationDenied.CreateDenied(const AScope, AReason: string);

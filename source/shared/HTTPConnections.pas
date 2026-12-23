@@ -38,9 +38,9 @@ type
     IsOpening: Boolean;
     { How many connections to it were ever offered to share. }
     OfferedCount: Integer;
-    { The requests at once that its server was last known to allow when they
-      were used up, or 0. The next connection starts with it, because a server
-      refuses what is sent beyond it before its settings arrive. }
+    { The requests at once that its server last said it allows, or 0. The next
+      connection starts with it, because a server refuses what is sent beyond
+      it before its settings arrive. }
     StreamsMaximum: Int64;
   end;
 
@@ -90,6 +90,8 @@ type
       out AIsOpener: Boolean): THTTP2Connection;
     { Offers AConnection to later requests. }
     procedure Offer(const AConnection: THTTP2Connection);
+    { Ends a use of AConnection. }
+    procedure EndUse(const AConnection: THTTP2Connection);
     { The opener's connection was offered; or it is not one to share, when
       AHasOwnConnections; or neither, as it could not be opened. }
     procedure Opened(const AOrigin: string;
@@ -267,9 +269,12 @@ procedure THTTPConnectionPool.KeepStreamsMaximum(
   const AConnection: THTTP2Connection);
 var
   Index: Integer;
+  IsSettled: Boolean;
   Maximum: Int64;
 begin
-  Maximum := AConnection.StreamsMaximum;
+  Maximum := AConnection.StreamsMaximum(IsSettled);
+  if not IsSettled then
+    Exit;
   CriticalSectionEnter(FLock);
   try
     Index := OriginIndex(AConnection.Origin);
@@ -303,7 +308,10 @@ begin
     else if not Assigned(Result) and (Connection.Origin = AOrigin) then
       case Connection.TryUse of
         huGranted:
-          Result := Connection;
+          begin
+            KeepStreamsMaximum(Connection);
+            Result := Connection;
+          end;
         huFull:
           KeepStreamsMaximum(Connection);
         huEnding:
@@ -382,8 +390,8 @@ begin
       Event.WaitFor(Cardinal(RequestWaitMilliseconds(ADeadlineNanoseconds,
         ACancellation)));
       { The caller finds out itself that it goes no further. }
-      if NetworkCancelled(ACancellation) or ((ADeadlineNanoseconds <> 0) and
-         (GetNanoseconds >= ADeadlineNanoseconds)) then
+      if NetworkCancelled(ACancellation) or
+         DeadlinePassed(ADeadlineNanoseconds) then
         Exit;
     end;
   finally
@@ -397,15 +405,35 @@ end;
 
 procedure THTTPConnectionPool.Offer(const AConnection: THTTP2Connection);
 var
-  Connection, Oldest: THTTP2Connection;
-  IdleCount, Index: Integer;
-  IdleSince, OldestSince: Int64;
+  Index: Integer;
 begin
-  Oldest := nil;
   CriticalSectionEnter(FLock);
   try
     if FIsClosed then
       Exit;
+    Index := OriginIndex(AConnection.Origin);
+    Inc(FOrigins[Index].OfferedCount);
+    if FOrigins[Index].StreamsMaximum > 0 then
+      AConnection.ExpectStreamsMaximum(FOrigins[Index].StreamsMaximum);
+    AConnection.AddReference;
+    Insert(AConnection, FShared, Length(FShared));
+  finally
+    CriticalSectionLeave(FLock);
+  end;
+end;
+
+{ AConnection may be idle now. When that is one too many, the one idle the
+  longest is closed. }
+procedure THTTPConnectionPool.EndUse(const AConnection: THTTP2Connection);
+var
+  Connection, Oldest: THTTP2Connection;
+  IdleCount: Integer;
+  IdleSince, OldestSince: Int64;
+begin
+  AConnection.EndUse;
+  Oldest := nil;
+  CriticalSectionEnter(FLock);
+  try
     IdleCount := 0;
     OldestSince := High(Int64);
     for Connection in FShared do
@@ -420,17 +448,10 @@ begin
         OldestSince := IdleSince;
       end;
     end;
-    { The new one becomes idle too. }
-    if IdleCount < IDLE_CONNECTIONS_MAXIMUM then
+    if IdleCount <= IDLE_CONNECTIONS_MAXIMUM then
       Oldest := nil
     else
       Oldest.AddReference;
-    Index := OriginIndex(AConnection.Origin);
-    Inc(FOrigins[Index].OfferedCount);
-    if FOrigins[Index].StreamsMaximum > 0 then
-      AConnection.ExpectStreamsMaximum(FOrigins[Index].StreamsMaximum);
-    AConnection.AddReference;
-    Insert(AConnection, FShared, Length(FShared));
   finally
     CriticalSectionLeave(FLock);
   end;

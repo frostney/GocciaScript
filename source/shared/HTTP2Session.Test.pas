@@ -79,6 +79,7 @@ type
     procedure TestClosedStream;
     procedure TestAnswersToTheConnection;
     procedure TestWrongFrames;
+    procedure TestEmptyFrames;
     procedure TestEndConnection;
     procedure TestAnswerBeforeTheRequestIsSent;
     procedure TestDamage;
@@ -494,13 +495,20 @@ begin
   Expect<string>(Exchange(Frame(FRAME_WINDOW, 0, 1, Number(100000)))).ToBe('');
   Expect<string>(Exchange(Frame(FRAME_WINDOW, 0, 0, Number(3))))
     .ToBe('DATA 1 0 000000;');
-  { two bodies share the connection's window, a frame each in turn }
-  SetLength(Body, 20000);
-  Second := FSession.OpenStream(Request('PUT', Body));
-  Expect<string>(Exchange(Frame(FRAME_WINDOW, 0, 0, Number(100000)))).ToBe(
-    Format('HEADERS 3 4 (%d);DATA 1 1 (4462);DATA 3 0 (16384);DATA 3 1 (3616);',
-    [Second.RequestHeaderBytes]));
+  Expect<string>(Exchange(Frame(FRAME_WINDOW, 0, 0, Number(10000))))
+    .ToBe('DATA 1 1 (4462);');
   Expect<Boolean>(First.SentNanoseconds > 0).ToBe(True);
+  { two bodies share the connection's window, a frame each in turn }
+  Exchange(Frame(FRAME_HEADERS, END_HEADERS or END_STREAM, 1, STATUS_200) +
+    Frame(FRAME_SETTINGS, 0, 0, Setting(4, 0)) +
+    Frame(FRAME_WINDOW, 0, 0, Number(100000)));
+  SetLength(Body, 20000);
+  First := FSession.OpenStream(Request('PUT', Body));
+  Second := FSession.OpenStream(Request('PUT', Body));
+  Expect<string>(Exchange(Frame(FRAME_SETTINGS, 0, 0, Setting(4, 65535))))
+    .ToBe(Format('HEADERS 3 4 (%d);HEADERS 5 4 (%d);SETTINGS 0 1 ;' +
+    'DATA 3 0 (16384);DATA 5 0 (16384);DATA 3 1 (3616);DATA 5 1 (3616);',
+    [First.RequestHeaderBytes, Second.RequestHeaderBytes]));
   Expect<Boolean>(Second.SentNanoseconds > 0).ToBe(True);
 end;
 
@@ -661,7 +669,7 @@ begin
     Block(':status: 200|x-long: ' + StringOfChar('v', 4000)) + ADDED_FIELD)))
     .ToBe('RESET 1 0 00000008;');
   Expect<string>(Outcome(Stream)).ToBe(
-    Format('HTTP response headers exceed %d byte limit', [HEADER_MAXIMUM]));
+    Format('HTTP response exceeds %d byte limit', [HEADER_MAXIMUM]));
   { the next response names a field it added }
   Stream := FSession.OpenStream(Request);
   Exchange(Frame(FRAME_HEADERS, END_HEADERS or END_STREAM, 3,
@@ -680,6 +688,13 @@ begin
   { a whole response stays one }
   Expect<string>(OutcomeOf(Frame(FRAME_HEADERS, END_HEADERS or END_STREAM, 1,
     STATUS_200) + Frame(FRAME_RESET, 0, 1, Number(0)))).ToBe('200 ');
+  { a server that began to answer did something with the request }
+  Expect<string>(OutcomeOf(Frame(FRAME_HEADERS, END_HEADERS, 1, STATUS_200) +
+    Frame(FRAME_RESET, 0, 1, Number(7))))
+    .ToBe('HTTP/2 stream reset by the server: REFUSED_STREAM');
+  Expect<string>(OutcomeOf(Frame(FRAME_HEADERS, END_HEADERS, 1,
+    Block(':status: 103')) + Frame(FRAME_GOAWAY, 0, 0, Zeros(8))))
+    .ToBe('HTTP/2 connection closed by the server: NO_ERROR');
 end;
 
 procedure TSessionTests.TestGoAway;
@@ -849,6 +864,39 @@ begin
     .ToBe('GOAWAY 0 0 0000000000000006;');
 end;
 
+{ Frames that bring neither a request nor a response any further. }
+procedure TSessionTests.TestEmptyFrames;
+const
+  ENHANCE_YOUR_CALM = '11';
+  { below what the session takes in a row, and above it }
+  SOME = 6000;
+  TOO_MANY = 10001;
+
+  function Many(const ACount: Integer; const AFrame: string): string;
+  var
+    Index: Integer;
+  begin
+    Result := '';
+    for Index := 1 to ACount do
+      Result := Result + AFrame;
+  end;
+
+begin
+  Expect<string>(RefusalOf(Frame(FRAME_HEADERS, 0, 1, STATUS_200) +
+    Many(TOO_MANY, Frame(FRAME_CONTINUATION, 0, 1)))).ToBe(ENHANCE_YOUR_CALM);
+  Expect<string>(RefusalOf(Frame(FRAME_HEADERS, END_HEADERS, 1, STATUS_200) +
+    Many(TOO_MANY, Frame(FRAME_DATA, 0, 1)))).ToBe(ENHANCE_YOUR_CALM);
+  Expect<string>(RefusalOf(Many(TOO_MANY, Frame(FRAME_PING, 0, 0, Zeros(8)))))
+    .ToBe(ENHANCE_YOUR_CALM);
+  Expect<string>(RefusalOf(Many(TOO_MANY, Frame(FRAME_SETTINGS, 0, 0))))
+    .ToBe(ENHANCE_YOUR_CALM);
+  { a response goes on in between }
+  Expect<string>(RefusalOf(Many(SOME, Frame(FRAME_PING, 0, 0, Zeros(8))) +
+    Frame(FRAME_HEADERS, END_HEADERS, 1, STATUS_200) +
+    Many(SOME, Frame(FRAME_DATA, 0, 1)) + Frame(FRAME_DATA, 0, 1, OK_HEX) +
+    Many(SOME, Frame(FRAME_DATA, 0, 1)))).ToBe('open');
+end;
+
 procedure TSessionTests.TestEndConnection;
 var
   First, Second: THTTP2Stream;
@@ -965,6 +1013,7 @@ begin
   Test('Pings and settings are answered, unknown frames passed over',
     TestAnswersToTheConnection);
   Test('A frame a server must not send ends the connection', TestWrongFrames);
+  Test('Frames without an end or a use end the connection', TestEmptyFrames);
   Test('An ended connection fails the open requests', TestEndConnection);
   Test('An answer to half a request ends it',
     TestAnswerBeforeTheRequestIsSent);

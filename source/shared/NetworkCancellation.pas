@@ -45,6 +45,8 @@ function NetworkCancelled(
 function CancellableWaitMilliseconds(
   const ACancellation: TNetworkCancellation;
   const AMilliseconds: Int64): Int64;
+{ Whether ADeadlineNanoseconds (GetNanoseconds; 0: none) has passed. }
+function DeadlinePassed(const ADeadlineNanoseconds: Int64): Boolean;
 { Milliseconds left before ADeadlineNanoseconds (GetNanoseconds), rounded up;
   0 when it has passed. Only called with a deadline set. }
 function MillisecondsBefore(const ADeadlineNanoseconds: Int64): Int64;
@@ -111,6 +113,12 @@ begin
   if Assigned(ACancellation) and
      ((Result < 0) or (Result > NETWORK_CANCELLATION_POLL_MILLISECONDS)) then
     Result := NETWORK_CANCELLATION_POLL_MILLISECONDS;
+end;
+
+function DeadlinePassed(const ADeadlineNanoseconds: Int64): Boolean;
+begin
+  Result := (ADeadlineNanoseconds <> 0) and
+    (GetNanoseconds >= ADeadlineNanoseconds);
 end;
 
 function MillisecondsBefore(const ADeadlineNanoseconds: Int64): Int64;

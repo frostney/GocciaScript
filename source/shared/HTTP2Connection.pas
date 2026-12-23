@@ -106,9 +106,9 @@ type
 
     { Reads what arrived since the last use, and asks for another one. }
     function TryUse: THTTP2Use;
-    { The requests at once that the server allows, as far as it is known, and
-      what an earlier connection to it says about that before it is. }
-    function StreamsMaximum: Int64;
+    { The requests at once that the server allows: AIsSettled once it has said
+      so, and before what an earlier connection to it says about that. }
+    function StreamsMaximum(out AIsSettled: Boolean): Int64;
     procedure ExpectStreamsMaximum(const ACount: Int64);
     { Ends a use and releases its reference. }
     procedure EndUse;
@@ -359,9 +359,10 @@ begin
   end;
 end;
 
-function THTTP2Connection.StreamsMaximum: Int64;
+function THTTP2Connection.StreamsMaximum(out AIsSettled: Boolean): Int64;
 begin
   CriticalSectionEnter(FLock);
+  AIsSettled := FSession.HasPeerSettings;
   Result := FSession.StreamsMaximum;
   CriticalSectionLeave(FLock);
 end;
@@ -399,8 +400,7 @@ var
     Result := '';
     if NetworkCancelled(ACancellation) then
       Result := HTTP_REQUEST_CANCELLED_MESSAGE
-    else if (ADeadlineNanoseconds <> 0) and
-      (GetNanoseconds >= ADeadlineNanoseconds) then
+    else if DeadlinePassed(ADeadlineNanoseconds) then
       Result := HTTP_REQUEST_TIMED_OUT_MESSAGE;
   end;
 
@@ -458,7 +458,7 @@ begin
         Result.Outcome := hoAnswered
       else if Stream.IsRefused then
         Result.Outcome := hoRefused
-      else if (Stream.StatusCode = 0) and (FSession.Error <> '') then
+      else if (Stream.AnsweredNanoseconds = 0) and (FSession.Error <> '') then
         Result.Outcome := hoLost
       else
         Result.Outcome := hoFailed;
@@ -467,7 +467,9 @@ begin
       { Tells the server to stop when the response is not whole. }
       FSession.CloseStream(Stream);
       SendOutput;
-      { Another thread reads from now on. }
+      { Another thread reads from now on. When one reads already, no waiting
+        thread has unsent bytes: only what is read lets more of a request go,
+        and the thread that read it waits until they are written. }
       if not FIsAwaited and (Length(FWaiters) > 0) then
         FWaiters[0].Event.SetEvent;
     end;

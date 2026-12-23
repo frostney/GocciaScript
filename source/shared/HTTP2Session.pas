@@ -111,6 +111,9 @@ type
     FPeerStreamsMaximum: Int64;
     FHasPeerSettings: Boolean;
     FIsGoingAway: Boolean;
+    { The frames since one that carried a body, the client's or the server's,
+      or began a response. }
+    FEmptyFrameCount: Integer;
     FError: string;
     procedure AppendOutput(const ASource: Pointer; const ALength: Integer);
     procedure AppendFrame(const AKind, AFlags: Byte;
@@ -124,6 +127,7 @@ type
     function OpenStreamCount: Integer;
     procedure CheckUsed(const AIdentifier: Integer);
     procedure EndStream(const AStream: THTTP2Stream; const AError: string);
+    procedure RefuseStream(const AStream: THTTP2Stream; const AError: string);
     procedure ResetStream(const AStream: THTTP2Stream; const ACode: Cardinal;
       const AError: string);
     procedure FailConnection(const ACode: Cardinal; const AError: string);
@@ -176,6 +180,8 @@ type
     procedure ExpectStreamsMaximum(const ACount: Int64);
     { The streams the server lets the client have open at once. }
     property StreamsMaximum: Int64 read FPeerStreamsMaximum;
+    { The server has said how many. }
+    property HasPeerSettings: Boolean read FHasPeerSettings;
     { How much TakeOutput has to return, request bodies aside. }
     property OutputLength: Integer read FOutputLength;
     property Error: string read FError;
@@ -258,6 +264,10 @@ const
   CONNECTION_WINDOW = 16 * 1024 * 1024;
   { The streams to open at most until the server's settings say. }
   STREAMS_BEFORE_SETTINGS = 100;
+  { So many frames may follow each other that bring no request and no response
+    any further. A server that waits for long, or that reads a request in small
+    pieces, sends far fewer. }
+  EMPTY_FRAMES_MAXIMUM = 10000;
   { TakeOutput stops adding request bodies here. }
   OUTPUT_TARGET = 64 * 1024;
 
@@ -265,9 +275,10 @@ const
     to the server's table, so no size the server asks for needs an answer. }
   EMPTY_HPACK_TABLE = $20;
 
-  HEADER_LIMIT_ERROR = 'HTTP response headers exceed %d byte limit';
   LONG_BODY_ERROR = 'HTTP response body is longer than its declared length';
-  MALFORMED_RESPONSE_ERROR = 'Invalid HTTP response: %s';
+  WRONG_SIZE_ERROR = 'a frame has the wrong size';
+  WRONG_SETTINGS_ERROR = 'the server''s settings are not allowed';
+  LARGE_WINDOW_ERROR = 'the server''s window is too large';
 
 type
   { The connection breaks the protocol. }
@@ -510,6 +521,7 @@ begin
       Inc(Stream.FRequestBodySent, Integer(Size));
       Dec(Stream.FSendWindow, Size);
       Dec(FSendWindow, Size);
+      FEmptyFrameCount := 0;
       if Size = Unsent then
         Stream.FSentNanoseconds := GetNanoseconds;
       HasAdded := True;
@@ -521,7 +533,10 @@ function THTTP2Session.TakeOutput: TBytes;
 begin
   if FError = '' then
     AppendBodies;
-  Result := Copy(FOutput, 0, FOutputLength);
+  { The buffer goes too: it may have grown far beyond what comes next. }
+  SetLength(FOutput, FOutputLength);
+  Result := FOutput;
+  FOutput := nil;
   FOutputLength := 0;
 end;
 
@@ -632,6 +647,15 @@ begin
   AStream.FFinishedNanoseconds := GetNanoseconds;
 end;
 
+{ The server says it did nothing with AStream's request. One it has begun to
+  answer fails instead: it may have acted on it. }
+procedure THTTP2Session.RefuseStream(const AStream: THTTP2Stream;
+  const AError: string);
+begin
+  AStream.FIsRefused := AStream.FAnsweredNanoseconds = 0;
+  EndStream(AStream, AError);
+end;
+
 procedure THTTP2Session.ResetStream(const AStream: THTTP2Stream;
   const ACode: Cardinal; const AError: string);
 begin
@@ -717,7 +741,7 @@ end;
 procedure CheckLength(const APayload: TBytes; const ALength: Integer);
 begin
   if Length(APayload) <> ALength then
-    Fail(CODE_FRAME_SIZE_ERROR, 'a frame has the wrong size');
+    Fail(CODE_FRAME_SIZE_ERROR, WRONG_SIZE_ERROR);
 end;
 
 procedure CheckConnectionFrame(const AIdentifier: Integer);
@@ -733,7 +757,7 @@ begin
   if AFlags and FLAG_PADDED = 0 then
     Exit(APayload);
   if Length(APayload) = 0 then
-    Fail(CODE_FRAME_SIZE_ERROR, 'a frame has the wrong size');
+    Fail(CODE_FRAME_SIZE_ERROR, WRONG_SIZE_ERROR);
   if APayload[0] >= Length(APayload) then
     Fail(CODE_PROTOCOL_ERROR, 'a frame''s padding is longer than the frame');
   Result := Copy(APayload, 1, Length(APayload) - 1 - APayload[0]);
@@ -758,6 +782,10 @@ begin
   if not FHasPeerSettings and ((Kind <> FRAME_SETTINGS) or
      (Flags and FLAG_ACKNOWLEDGED <> 0)) then
     Fail(CODE_PROTOCOL_ERROR, 'the server did not start with its settings');
+
+  Inc(FEmptyFrameCount);
+  if FEmptyFrameCount > EMPTY_FRAMES_MAXIMUM then
+    Fail(CODE_ENHANCE_YOUR_CALM, 'the server sends too many empty frames');
 
   case Kind of
     FRAME_DATA:
@@ -821,6 +849,8 @@ begin
     FReceiveWindow := CONNECTION_WINDOW;
   end;
   Data := WithoutPadding(APayload, AFlags);
+  if Length(Data) > 0 then
+    FEmptyFrameCount := 0;
 
   { A stream the client has closed: the server had not read that yet. }
   Stream := FindOpenStream(AIdentifier);
@@ -830,7 +860,7 @@ begin
      (Stream.FHasNoResponseBody and (Length(Data) > 0)) then
   begin
     ResetStream(Stream, CODE_PROTOCOL_ERROR,
-      Format(MALFORMED_RESPONSE_ERROR, ['data without a place in it']));
+      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, ['data without a place in it']));
     Exit;
   end;
   if Length(Data) > Stream.FMaximumBodyBytes - Stream.FBodyLength then
@@ -874,7 +904,7 @@ begin
   if AFlags and FLAG_PRIORITY <> 0 then
   begin
     if Length(Fragment) < PRIORITY_BYTES then
-      Fail(CODE_FRAME_SIZE_ERROR, 'a frame has the wrong size');
+      Fail(CODE_FRAME_SIZE_ERROR, WRONG_SIZE_ERROR);
     Fragment := Copy(Fragment, PRIORITY_BYTES, Length(Fragment));
   end;
   FBlock := nil;
@@ -914,7 +944,7 @@ begin
     ReadFields(Stream, Headers, Size, FBlockEndsStream)
   else
     ResetStream(Stream, CODE_CANCEL,
-      Format(HEADER_LIMIT_ERROR, [FMaximumHeaderBytes]));
+      Format(HTTP_RESPONSE_LIMIT_MESSAGE, [FMaximumHeaderBytes]));
 end;
 
 // RFC 9113 sections 8.1 to 8.3
@@ -925,17 +955,15 @@ const
   FIRST_STATUS = 100;
   FIRST_FINAL_STATUS = 200;
   STATUS_SWITCHING_PROTOCOLS = 101;
-  STATUS_NO_CONTENT = 204;
-  STATUS_NOT_MODIFIED = 304;
 var
-  Declared, Size: Int64;
+  Declared: Int64;
   Fields: THTTPHeaders;
   First, Index, Status: Integer;
 
   procedure Refuse(const AReason: string);
   begin
     ResetStream(AStream, CODE_PROTOCOL_ERROR,
-      Format(MALFORMED_RESPONSE_ERROR, [AReason]));
+      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, [AReason]));
   end;
 
 begin
@@ -960,7 +988,6 @@ begin
     First := 1;
   end;
   Fields := Copy(AHeaders, First, Length(AHeaders));
-  Declared := -1;
   for Index := 0 to High(Fields) do
   begin
     if not IsValidField(Fields[Index]) or
@@ -970,16 +997,6 @@ begin
       Exit;
     end;
     Fields[Index].Value := Trim(Fields[Index].Value);
-    if (Status > 0) and (Fields[Index].Name = 'content-length') then
-    begin
-      if not TryParseHTTPContentLength(Fields[Index].Value, Size) or
-         ((Declared >= 0) and (Declared <> Size)) then
-      begin
-        Refuse('malformed Content-Length');
-        Exit;
-      end;
-      Declared := Size;
-    end;
   end;
 
   if AStream.FStatusCode <> 0 then
@@ -998,11 +1015,18 @@ begin
     Exit;
   end;
 
+  if not TryReadHTTPContentLength(Fields, Declared) then
+  begin
+    Refuse(HTTP_MALFORMED_LENGTH_REASON);
+    Exit;
+  end;
+
+  FEmptyFrameCount := 0;
   AStream.FStatusCode := Status;
   AStream.FHeaders := Fields;
   AStream.FHeaderBytes := ABlockBytes;
   AStream.FHasNoResponseBody := AStream.FHasNoResponseBody or
-    (Status = STATUS_NO_CONTENT) or (Status = STATUS_NOT_MODIFIED);
+    HTTPStatusHasNoBody(Status);
   if not AStream.FHasNoResponseBody then
     AStream.FDeclaredLength := Declared;
   if AStream.FDeclaredLength > AStream.FMaximumBodyBytes then
@@ -1031,6 +1055,7 @@ procedure THTTP2Session.ReadReset(const AIdentifier: Integer;
   const APayload: TBytes);
 var
   Code: Cardinal;
+  Error: string;
   Stream: THTTP2Stream;
 begin
   CheckUsed(AIdentifier);
@@ -1039,8 +1064,11 @@ begin
   if not Assigned(Stream) then
     Exit;
   Code := ReadNumber(APayload, 0);
-  Stream.FIsRefused := Code = CODE_REFUSED_STREAM;
-  EndStream(Stream, 'HTTP/2 stream reset by the server: ' + CodeName(Code));
+  Error := 'HTTP/2 stream reset by the server: ' + CodeName(Code);
+  if Code = CODE_REFUSED_STREAM then
+    RefuseStream(Stream, Error)
+  else
+    EndStream(Stream, Error);
 end;
 
 procedure THTTP2Session.ReadSettings(const AFlags: Byte;
@@ -1057,7 +1085,7 @@ begin
     Exit;
   end;
   if Length(APayload) mod SETTING_BYTES <> 0 then
-    Fail(CODE_FRAME_SIZE_ERROR, 'a frame has the wrong size');
+    Fail(CODE_FRAME_SIZE_ERROR, WRONG_SIZE_ERROR);
   if not FHasPeerSettings then
     FPeerStreamsMaximum := High(Cardinal);
   FHasPeerSettings := True;
@@ -1069,13 +1097,13 @@ begin
     case Setting of
       SETTING_ENABLE_PUSH:
         if Value <> 0 then
-          Fail(CODE_PROTOCOL_ERROR, 'the server''s settings are not allowed');
+          Fail(CODE_PROTOCOL_ERROR, WRONG_SETTINGS_ERROR);
       SETTING_MAX_CONCURRENT_STREAMS:
         FPeerStreamsMaximum := Value;
       SETTING_INITIAL_WINDOW_SIZE:
         begin
           if Value > WINDOW_MAXIMUM then
-            Fail(CODE_FLOW_CONTROL_ERROR, 'the server''s window is too large');
+            Fail(CODE_FLOW_CONTROL_ERROR, LARGE_WINDOW_ERROR);
           { The change counts for the open streams too, and may leave a window
             below zero (section 6.9.2). }
           for Stream in FStreams do
@@ -1084,15 +1112,14 @@ begin
               Continue;
             Inc(Stream.FSendWindow, Int64(Value) - FPeerStreamWindow);
             if Stream.FSendWindow > WINDOW_MAXIMUM then
-              Fail(CODE_FLOW_CONTROL_ERROR,
-                'the server''s window is too large');
+              Fail(CODE_FLOW_CONTROL_ERROR, LARGE_WINDOW_ERROR);
           end;
           FPeerStreamWindow := Value;
         end;
       SETTING_MAX_FRAME_SIZE:
         if (Value < FRAME_PAYLOAD_MAXIMUM) or
            (Value > FRAME_SIZE_SETTING_MAXIMUM) then
-          Fail(CODE_PROTOCOL_ERROR, 'the server''s settings are not allowed');
+          Fail(CODE_PROTOCOL_ERROR, WRONG_SETTINGS_ERROR);
     end;
   end;
   AppendFrame(FRAME_SETTINGS, FLAG_ACKNOWLEDGED, 0, nil);
@@ -1104,16 +1131,13 @@ var
   Stream: THTTP2Stream;
 begin
   if Length(APayload) < GOAWAY_BYTES then
-    Fail(CODE_FRAME_SIZE_ERROR, 'a frame has the wrong size');
+    Fail(CODE_FRAME_SIZE_ERROR, WRONG_SIZE_ERROR);
   FIsGoingAway := True;
   LastIdentifier := Integer(ReadNumber(APayload, 0) and IDENTIFIER_MASK);
   for Stream in FStreams do
     if not Stream.FIsFinished and (Stream.FIdentifier > LastIdentifier) then
-    begin
-      Stream.FIsRefused := True;
-      EndStream(Stream, 'HTTP/2 connection closed by the server: ' +
+      RefuseStream(Stream, 'HTTP/2 connection closed by the server: ' +
         CodeName(ReadNumber(APayload, NUMBER_BYTES)));
-    end;
 end;
 
 procedure THTTP2Session.ReadWindowUpdate(const AIdentifier: Integer;
@@ -1130,7 +1154,7 @@ begin
       Fail(CODE_PROTOCOL_ERROR, 'the server''s window does not grow');
     Inc(FSendWindow, Value);
     if FSendWindow > WINDOW_MAXIMUM then
-      Fail(CODE_FLOW_CONTROL_ERROR, 'the server''s window is too large');
+      Fail(CODE_FLOW_CONTROL_ERROR, LARGE_WINDOW_ERROR);
     Exit;
   end;
   CheckUsed(AIdentifier);
@@ -1140,10 +1164,10 @@ begin
   Inc(Stream.FSendWindow, Value);
   if Value = 0 then
     ResetStream(Stream, CODE_PROTOCOL_ERROR,
-      Format(MALFORMED_RESPONSE_ERROR, ['a window that does not grow']))
+      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, ['a window that does not grow']))
   else if Stream.FSendWindow > WINDOW_MAXIMUM then
     ResetStream(Stream, CODE_FLOW_CONTROL_ERROR,
-      Format(MALFORMED_RESPONSE_ERROR, ['a window that is too large']));
+      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, ['a window that is too large']));
 end;
 
 end.

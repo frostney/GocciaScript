@@ -155,8 +155,6 @@ const
   MAX_HTTP_CONNECTION_WORKERS = 16;
   CONNECT_FALLBACK_NANOSECONDS = 250 * 1000000; // RFC 8305 section 8
   MAX_REDIRECTS = 20;
-  HTTP_STATUS_RESET_CONTENT = 205;
-  HTTP_STATUS_REQUEST_TIMEOUT = 408;
   { The name HTTP/1.1 has in a TLS handshake (ALPN). }
   HTTP1_PROTOCOL_IDENTIFIER = 'http/1.1';
   HTTP2_RESPONSE_PROTOCOL = 'HTTP/2';
@@ -1075,7 +1073,7 @@ begin
   begin
     if NetworkCancelled(ACancellation) then
       raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
-    if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
+    if DeadlinePassed(ADeadlineNs) then
       raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     Len := Total - Sent;
     if Len > MAX_SEND_CHUNK then
@@ -1089,7 +1087,7 @@ begin
     begin
       if NetworkCancelled(ACancellation) then
         raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
-      if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
+      if DeadlinePassed(ADeadlineNs) then
         raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
       raise EHTTPError.Create('Send failed');
     end;
@@ -1106,8 +1104,7 @@ begin
     Exit;
   DestinationLength := Length(ADestination);
   if (DestinationLength > AMaxLength - ALength) then
-    raise EHTTPError.CreateFmt('HTTP response exceeds %d byte limit',
-      [AMaxLength]);
+    raise EHTTPError.CreateFmt(HTTP_RESPONSE_LIMIT_MESSAGE, [AMaxLength]);
   SetLength(ADestination, DestinationLength + ALength);
   Move(ASource^, ADestination[DestinationLength], ALength);
 end;
@@ -1413,8 +1410,7 @@ procedure THTTPDecodingCheck.Check;
 begin
   if NetworkCancelled(FCancellation) then
     raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
-  if (FDeadlineNanoseconds <> 0) and
-    (GetNanoseconds >= FDeadlineNanoseconds) then
+  if DeadlinePassed(FDeadlineNanoseconds) then
     raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
 end;
 
@@ -1593,7 +1589,7 @@ var
   Buf: array[0..RECV_BUF_SIZE - 1] of Byte;
   RawHeader: TBytes;
   N, HeaderEnd, I, J, ContentLen, ChunkSize: Integer;
-  DeclaredLength, FieldLength: Int64;
+  DeclaredLength: Int64;
   TrailerBytes: Integer;
   Line, HeaderBlock, Protocol: string;
   Lines: array of string;
@@ -1608,20 +1604,12 @@ var
   TransferEncodingFields: Integer;
 
   function RemainingTimeoutMilliseconds: Integer;
-  var
-    RemainingNs: Int64;
   begin
     if ADeadlineNs = 0 then
       Exit(0);
-    RemainingNs := ADeadlineNs - GetNanoseconds;
-    if RemainingNs <= 0 then
+    Result := Integer(MillisecondsBefore(ADeadlineNs));
+    if Result = 0 then
       raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
-    Result := Integer((RemainingNs + 999999) div 1000000);
-  end;
-
-  function DeadlinePassed: Boolean;
-  begin
-    Result := (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs);
   end;
 
   { An HTTP/1.x status line: version, a space, a three-digit code, and an
@@ -1668,7 +1656,7 @@ var
         { A TLS backend that cannot tell a timeout from a broken
           connection raises its read error when the socket timeout ends
           the read. Past the deadline that is the request timing out. }
-        if DeadlinePassed then
+        if DeadlinePassed(ADeadlineNs) then
           raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         raise;
       end;
@@ -1678,7 +1666,8 @@ var
       if Result < 0 then
         Failure := LastSocketReadFailure;
     until Failure <> srfInterrupted;
-    if (Result <= 0) and ((Failure = srfTimedOut) or DeadlinePassed) then
+    if (Result <= 0) and ((Failure = srfTimedOut) or
+       DeadlinePassed(ADeadlineNs)) then
       raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     { A failed read (a reset connection) is not the peer closing it, which
       is what ends a body without a declared length. }
@@ -1704,7 +1693,8 @@ begin
         { On a reused connection, a failed read before the first byte (a
           reset, or the TLS backend's read error) is no response at all; a
           timeout stays a timeout. }
-        if AReused and (Length(RawHeader) = 0) and not DeadlinePassed then
+        if AReused and (Length(RawHeader) = 0) and
+           not DeadlinePassed(ADeadlineNs) then
           raise EHTTPNoResponse.Create(E.Message);
         raise;
       end;
@@ -1828,9 +1818,7 @@ begin
     ((TransferEncodingFields > 0) and
      HasHeader(Result.Headers, 'content-length'));
 
-  // Don't read body for HEAD requests or 1xx/204/304 responses
-  if AIsHead or (Result.StatusCode div 100 = 1) or
-     (Result.StatusCode = 204) or (Result.StatusCode = 304) then
+  if AIsHead or HTTPStatusHasNoBody(Result.StatusCode) then
   begin
     Result.Reusable := Persistent and (Result.StatusCode div 100 <> 1) and
       (Length(BodyBytes) = 0);
@@ -1936,19 +1924,9 @@ begin
     ContentLen := -1;
     if HasHeader(Result.Headers, 'content-length') then
     begin
-      { Every Content-Length field must hold the same value (RFC 9112
-        section 6.3; Fetch's "extract a length"). }
-      DeclaredLength := -1;
-      for I := 0 to High(Result.Headers) do
-        if Result.Headers[I].Name = 'content-length' then
-        begin
-          if not TryParseHTTPContentLength(Result.Headers[I].Value,
-             FieldLength) or
-             ((DeclaredLength >= 0) and (FieldLength <> DeclaredLength)) then
-            raise EHTTPError.Create(
-              'Invalid HTTP response: malformed Content-Length');
-          DeclaredLength := FieldLength;
-        end;
+      if not TryReadHTTPContentLength(Result.Headers, DeclaredLength) then
+        raise EHTTPError.CreateFmt(HTTP_MALFORMED_RESPONSE_MESSAGE,
+          [HTTP_MALFORMED_LENGTH_REASON]);
       if DeclaredLength > AMaxBodyBytes then
         raise EHTTPError.CreateFmt(HTTP_BODY_LIMIT_MESSAGE, [AMaxBodyBytes]);
       ContentLen := Integer(DeclaredLength);
@@ -2302,6 +2280,8 @@ var
   Origin: string;
   { How often the hop was made again. }
   Retries: Integer;
+  { The hop was sent on a shared connection that ended without a response. }
+  HasLost: Boolean;
   Cancellation: TNetworkCancellation;
   Pool: THTTPConnectionPool;
 
@@ -2459,7 +2439,7 @@ var
       Exit;
     Used := Shared;
     Shared := nil;
-    Used.EndUse;
+    Pool.EndUse(Used);
   end;
 
   { Tells the requests that wait for this one to open a connection. }
@@ -2526,8 +2506,9 @@ var
     else if not (((Response.Outcome = hoRefused) and
         (Retries < REFUSED_RETRIES_MAXIMUM)) or
        ((Response.Outcome = hoLost) and Response.FollowedAnother and
-        (Retries = 0) and IsReadOnlyHTTPMethod(Method))) then
+        not HasLost and IsReadOnlyHTTPMethod(Method))) then
       raise EHTTPError.Create(Response.Error);
+    HasLost := HasLost or (Response.Outcome = hoLost);
   end;
 
   { Performs the hop on Connection. False when it is to be made again, as
@@ -2581,7 +2562,7 @@ var
         CheckCancelled;
         { A send or a read the deadline ended is the request timing out:
           the TLS backends end a send by it, as they end a read. }
-        if (DeadlineNs <> 0) and (GetNanoseconds >= DeadlineNs) then
+        if DeadlinePassed(DeadlineNs) then
           raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         { A reused connection the server closed between two hops, before
           any response arrived, or with a 408: the hop (a GET or HEAD) is
@@ -2683,6 +2664,7 @@ begin
   Shared := nil;
   IsOpener := False;
   Retries := 0;
+  HasLost := False;
   try
     while True do
     begin
@@ -2742,7 +2724,7 @@ begin
           except
             CheckCancelled;
             { A handshake the deadline ended is the request timing out. }
-            if (DeadlineNs <> 0) and (GetNanoseconds >= DeadlineNs) then
+            if DeadlinePassed(DeadlineNs) then
               raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
             raise;
           end;
@@ -2841,6 +2823,7 @@ begin
           Inc(Redirects);
           Result.Redirected := True;
           Retries := 0;
+          HasLost := False;
 
           { Fetch removes Authorization once a redirect changes origin.
             Keep caller credentials off every later hop, even if it
