@@ -512,6 +512,25 @@ describe("toStrictEqual inside an asymmetric matcher", () => {
     expect(new P()).toStrictEqual(expect.toBeOneOf([{ x: 1 }]));
   });
 
+  test("a typed array below an iterable and an array keeps the strict key check", () => {
+    const tagged = (o) => Object.assign(new Uint8Array(1), { o });
+    expect(new Set([[{ t: tagged({ k: undefined }) }]])).not.toStrictEqual(
+      new Set([[expect.objectContaining({ t: tagged({}) })]]),
+    );
+  });
+
+  test("two matchers inside a matcher compare their samples loosely", () => {
+    expect({ v: expect.objectContaining({ a: undefined }) }).toStrictEqual(
+      expect.objectContaining({ v: expect.objectContaining({}) }),
+    );
+  });
+
+  test("toBeOneOf compares a Set met again inside it through a fresh comparison", () => {
+    const x = new Set();
+    x.add(x);
+    expect(x).toEqual(new Set([expect.toBeOneOf([x])]));
+  });
+
   test("outside a matcher a key holding undefined still counts", () => {
     expect({ o: { k: undefined } }).not.toStrictEqual({ o: {} });
   });

@@ -413,7 +413,8 @@
     // ---------------- asymmetric matchers ----------------
     // One class holds every matcher; its spec carries the kind, the sample, the inverse flag and the behaviour.
     // match(other, eq) runs with the equality deepEqual hands a matcher: the testers of the comparison that reached it
-    // with the loose key check, or a fresh .toEqual() comparison for a matcher whose spec sets ownEquality.
+    // with the loose key check (with the key check of that place when two matchers meet), or a fresh .toEqual()
+    // comparison for a matcher whose spec sets ownEquality.
     class AsymmetricMatcher {
       #spec;
       constructor(spec) { this.#spec = spec; }
@@ -846,7 +847,8 @@
         // equals(sample, other, customTesters): a key holding undefined counts as missing there, and an array still
         // compares strictly while sparseArrayEquality is among the testers. toBeOneOf takes none of the testers, as
         // Vitest's, an expect.extend matcher, reads only the custom testers registered globally. Two matchers compare
-        // their samples with the comparison's own key check, as Vitest compares them as objects.
+        // their samples with the key check of the place where they meet (strict outside a matcher or below an array,
+        // loose inside a matcher), as Vitest compares them there as objects.
         const keyStrict = am && bm ? strict : false;
         const own = !(am && bm) && AsymmetricMatcher.spec(am ? a : b).ownEquality;
         const loose = own || (!keyStrict && run.iters === null && !run.sparse && !run.types);
@@ -973,6 +975,10 @@
       // two objects with an iterator meet Vitest's iterableEquality, whose stack checks the actual side alone (a
       // String object never gets here: its class decided above)
       const iterable = !aArray && iterates(a, aKind) && iterates(b, aKind);
+      // iterableEquality compares an iterable's own entries as arrays, so with the strict key check while
+      // sparseArrayEquality is among its testers, which an iterable below another gets back from the outer one's (inside
+      // an asymmetric matcher under toStrictEqual that turns the key check on again; elsewhere it is on already)
+      if (iterable) strict = strict || iterSparse(run);
       const paired = iterable ? pairedIterable(run.iters, a, b) : pathPair(path, a, b);
       if (paired !== undefined) {
         equalTaint++;
@@ -996,13 +1002,9 @@
         return true;
       }
       // iterableEquality compares an iterable's own entries as arrays, through a fresh equals that
-      // sparseArrayEquality leaves, with the pair on its stack, and with the strict key check while it was among the
-      // testers (inside an asymmetric matcher under toStrictEqual, the first array or iterable met)
+      // sparseArrayEquality leaves, with the pair on its stack
       const below = iterable ? null : { a, b, next: path };
-      if (iterable) {
-        strict = strict || sparse;
-        run = { iters: { a, b, next: run.iters, sparse: iterSparse(run) }, sparse: false, types: run.types, sub: run.sub };
-      }
+      if (iterable) run = { iters: { a, b, next: run.iters, sparse: iterSparse(run) }, sparse: false, types: run.types, sub: run.sub };
       // an error is never equal to a plain object, whose visible keys would otherwise match any error's
       const aError = isError(a), bError = isError(b);
       if (aError !== bError) return false;
