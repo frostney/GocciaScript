@@ -431,8 +431,8 @@ const
   LETTER_IDENTIFIER = 'const ' + #$C3#$A9 + ' = 1;';
 begin
   Expect<string>(ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], False)).ToBe('');
-  Expect<Boolean>(ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], True) <> '')
-    .ToBe(True);
+  Expect<Boolean>(Pos('Unexpected character',
+    ParseErrorOf(EMOJI_IDENTIFIER, stScript, [], True)) > 0).ToBe(True);
   Expect<string>(ParseErrorOf(LETTER_IDENTIFIER, stScript, [], True))
     .ToBe('');
 end;

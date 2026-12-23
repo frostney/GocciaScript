@@ -27,10 +27,11 @@ function EagerCompileOn: Boolean; noinline;
 function LastParseWarningCount: Integer; noinline;
 { sets a TGocciaParser's options from the active language profile (Goccia.Core) }
 procedure ApplyProfileOptions(P: TObject; Module: Boolean);
-{ the front-end options (Goccia.SourcePipeline) for the active profile and the goal: a restricted profile's are the
-  CLIs', an unrestricted profile's read the whole language as ApplyProfileOptions does }
+{ the front-end options (Goccia.SourcePipeline) for the active profile and the goal (HostPipelineOptions): a
+  restricted profile's are the CLIs', an unrestricted profile's read the whole language with the standard's
+  identifiers }
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
-{ an entry file, parsed by the active profile's front end (ActivePipelineOptions; SourceType 0 detect, 1 Script, 2
+{ an entry file, parsed by the active profile's front end (HostPipelineOptions; SourceType 0 detect, 1 Script, 2
   Module): a Script compiled (goal 1) into T; a Module reported (IsModule), and when ActiveProfile.Restricted,
   ModuleKey is given, and the source has no leading BOM on a detected entry, its parsed program is kept for the
   next ParseAndCompileModule of that key and source so Goccia.Modules compiles it without parsing the text again }
@@ -230,20 +231,43 @@ begin
   Result := (LazyMode = 2) and not ActiveProfile.Restricted and not CompileCoverage;
 end;
 
-{ the active profile's parser options (Goccia.Core TLangProfile): an unrestricted profile turns every form on }
+{ the compatibility forms of profile Pr (Goccia.Core TLangProfile), the one place a switch is read for the parse:
+  each form under its switch in a restricted profile, every form in an unrestricted one (ADR 0306). AnnexB is no form
+  an unrestricted profile turns on: its HTML-like comments follow the switch alone (ADR 0222). }
+function ProfileCompatibility(const Pr: TLangProfile): TGocciaCompatibilityFlags;
+var Unrestricted: Boolean;
+begin
+  Unrestricted := not Pr.Restricted;
+  Result := [];
+  if Unrestricted or Pr.Asi then Include(Result, cfASI);
+  if Unrestricted or Pr.VarDecl then Include(Result, cfVar);
+  if Unrestricted or Pr.FuncDecl then Include(Result, cfFunction);
+  if Unrestricted or Pr.ForLoop then Include(Result, cfTraditionalFor);
+  if Unrestricted or Pr.WhileLoop then Include(Result, cfWhileLoops);
+  if Unrestricted or Pr.LooseEq then Include(Result, cfLooseEquality);
+  if Unrestricted or Pr.NonStrict then Include(Result, cfNonStrictMode);
+  if Unrestricted or Pr.ArgumentsObject then Include(Result, cfArgumentsObject);
+  if Unrestricted or Pr.Labels then Include(Result, cfLabel);
+  if Unrestricted or Pr.ForIn then Include(Result, cfForIn);
+  if Pr.AnnexB then Include(Result, cfAnnexB);
+end;
+
+{ the active profile's parser options for the raw parser: its forms (ProfileCompatibility), and a restricted
+  profile's warning recovery }
 procedure ProfileOptions(var Opts: TGocciaParserOptions; Module: Boolean);
-var Pr: TLangProfile;
+var Pr: TLangProfile; C: TGocciaCompatibilityFlags;
 begin
   Pr := ActiveProfile;
-  Opts.AutomaticSemicolonInsertion := not Pr.Restricted or Pr.Asi;
-  Opts.VarDeclarationsEnabled := not Pr.Restricted or Pr.VarDecl;
-  Opts.FunctionDeclarationsEnabled := not Pr.Restricted or Pr.FuncDecl;
-  Opts.TraditionalForLoopsEnabled := not Pr.Restricted or Pr.ForLoop;
-  Opts.WhileLoopsEnabled := not Pr.Restricted or Pr.WhileLoop;
-  Opts.LooseEqualityEnabled := not Pr.Restricted or Pr.LooseEq;
-  Opts.NonStrictModeEnabled := not Module and (not Pr.Restricted or Pr.NonStrict);
-  Opts.LabelStatementsEnabled := not Pr.Restricted or Pr.Labels;
-  Opts.ForInLoopsEnabled := not Pr.Restricted or Pr.ForIn;
+  C := ProfileCompatibility(Pr);
+  Opts.AutomaticSemicolonInsertion := cfASI in C;
+  Opts.VarDeclarationsEnabled := cfVar in C;
+  Opts.FunctionDeclarationsEnabled := cfFunction in C;
+  Opts.TraditionalForLoopsEnabled := cfTraditionalFor in C;
+  Opts.WhileLoopsEnabled := cfWhileLoops in C;
+  Opts.LooseEqualityEnabled := cfLooseEquality in C;
+  Opts.NonStrictModeEnabled := not Module and (cfNonStrictMode in C);
+  Opts.LabelStatementsEnabled := cfLabel in C;
+  Opts.ForInLoopsEnabled := cfForIn in C;
   Opts.WarningUnsupportedFeatures := Pr.Restricted and Pr.WarningUnsupported;
   if Module then
   begin
@@ -278,30 +302,17 @@ begin
   ApplyProfileOptions(P, True);
 end;
 
-{ the active profile's front end (Goccia.SourcePipeline) and the goal, which stDetect leaves to the source (ADR 0140).
-  Each form is on as ProfileOptions turns it on: under its switch in a restricted profile, always in an unrestricted
-  one. A restricted profile's front end is the CLIs': the JSX preprocessor and warning recovery. An unrestricted one
-  reads the standard's identifiers, as the raw parser of ParseAndCompile and ParseAndCompileModule does (ADR 0306).
-  HTML-like comments follow AnnexB alone in either (ADR 0222, ProfileHTMLComments). }
+{ the active profile's front end (Goccia.SourcePipeline) and the goal, which stDetect leaves to the source (ADR 0140):
+  the profile's forms (ProfileCompatibility), as the raw parser has them (ProfileOptions). A restricted profile's
+  front end is the CLIs': the JSX preprocessor and warning recovery. An unrestricted one reads the standard's
+  identifiers, as the lexer of ParseAndCompile and ParseAndCompileModule does (ADR 0306). }
 function HostPipelineOptions(SourceType: TGocciaSourceType): TGocciaSourcePipelineOptions;
-var Pr: TLangProfile; Unrestricted: Boolean;
+var Pr: TLangProfile;
 begin
   Pr := ActiveProfile;
-  Unrestricted := not Pr.Restricted;
   Result := TGocciaSourcePipeline.DefaultOptions;
-  Result.Compatibility := [];
-  if Unrestricted or Pr.Asi then Include(Result.Compatibility, cfASI);
-  if Unrestricted or Pr.VarDecl then Include(Result.Compatibility, cfVar);
-  if Unrestricted or Pr.FuncDecl then Include(Result.Compatibility, cfFunction);
-  if Unrestricted or Pr.ForLoop then Include(Result.Compatibility, cfTraditionalFor);
-  if Unrestricted or Pr.WhileLoop then Include(Result.Compatibility, cfWhileLoops);
-  if Unrestricted or Pr.LooseEq then Include(Result.Compatibility, cfLooseEquality);
-  if Unrestricted or Pr.NonStrict then Include(Result.Compatibility, cfNonStrictMode);
-  if Unrestricted or Pr.ArgumentsObject then Include(Result.Compatibility, cfArgumentsObject);
-  if Unrestricted or Pr.Labels then Include(Result.Compatibility, cfLabel);
-  if Unrestricted or Pr.ForIn then Include(Result.Compatibility, cfForIn);
-  if Pr.AnnexB then Include(Result.Compatibility, cfAnnexB);
-  if Unrestricted then
+  Result.Compatibility := ProfileCompatibility(Pr);
+  if not Pr.Restricted then
     Result.StandardIdentifiers := True
   else
   begin

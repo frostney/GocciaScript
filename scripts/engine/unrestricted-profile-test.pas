@@ -1,11 +1,12 @@
 program UnrestrictedProfileTest;
 
-{ An embedder's unrestricted profile (TLangProfile.Restricted False, docs/embedding.md) is the whole language on every
-  path an entry takes: TGocciaEngine.Run as a Script, a Module and a detected entry, and CompileArtifact as a Script
-  and a Module (each artifact then run with RunArtifact). Every compatibility switch reads as on without being set,
+{ An embedder's unrestricted profile (TLangProfile.Restricted False, docs/embedding.md, ADR 0306) is the whole
+  language on every path an entry takes: TGocciaEngine.Run and CompileArtifact (each artifact then run with
+  RunArtifact) as a Script, a Module and a detected entry. Every compatibility switch reads as on without being set,
   the switches it does not turn on (AnnexB's HTML-like comments, WarningUnsupported, StrictTypes) keep their own
   reading, identifiers are the standard's, and no JSX is read. A restricted profile is unchanged: each form is refused
-  until its own switch is set. }
+  until its own switch is set. The arguments, Function constructor, ShadowRealm and strict-types cases guard switches
+  read at run time (Goccia.Core's Profile helpers, InstallHostFor), which no entry path decided before this test. }
 
 {$mode delphiunicode}{$H+}
 
@@ -20,7 +21,7 @@ type
   TSwitch = (swNone, swAsi, swVarDecl, swFuncDecl, swForLoop, swWhileLoop, swLooseEq, swNonStrict, swArgumentsObject,
     swLabels, swForIn, swAnnexB, swWarningUnsupported, swFunctionCtor, swShadowRealm, swStrictTypes);
 
-  { Expected outcomes, each a completion value (String(value)) or '!' and a text the error message contains. U is an
+  { Expected outcomes, each a completion value (String(value)) or '!' and a text the error contains (Outcome). U is an
     unrestricted profile, R a restricted one; Off without the case's switch, On with it; each a Script's then a
     Module's }
   TCase = record
@@ -36,7 +37,7 @@ const
   PathNames: array[TPath] of UnicodeString = ('run script', 'run module', 'run detected', 'artifact script',
     'artifact module', 'artifact detected');
   { a Script's paths and a Module's, each source kind named; a detected entry's, the goal left to the source }
-  NamedPaths: TPaths = [pRunScript, pRunModule, pRunDetect, pArtifactScript, pArtifactModule];
+  NamedPaths: TPaths = [Low(TPath)..High(TPath)];
   DetectedPaths: TPaths = [pRunDetect, pArtifactDetect];
   Emoji: UnicodeString = #$D83D#$DE00;
 
@@ -65,10 +66,12 @@ begin
   end;
 end;
 
+{ a run's completion value, or '!', the error's name and message, and its position when the engine knows it }
 function Outcome(const R: TGocciaRunResult): UnicodeString;
 begin
-  if R.Ok then Result := R.ResultText
-  else Result := '!' + R.ErrorName + ' | ' + R.ErrorMessage;
+  if R.Ok then Exit(R.ResultText);
+  Result := '!' + R.ErrorName + ' | ' + R.ErrorMessage;
+  if R.ErrorLine > 0 then Result := Result + ' @' + IntToStr(R.ErrorLine) + ':' + IntToStr(R.ErrorColumn);
 end;
 
 { the case's source on one path under profile P: its completion value, or '!' and the error message }
@@ -266,10 +269,11 @@ begin
   Add('escape and unescape', 'case.js', 'typeof escape + " " + typeof unescape', swAnnexB,
     'function function', 'function function', 'function function', 'function function',
     'undefined undefined', 'undefined undefined', 'function function', 'function function');
-  { ADR 0222: HTML-like comments only under AnnexB, in Script code only, whatever the profile }
+  { ADR 0222: HTML-like comments only under AnnexB, in Script code only, whatever the profile; without them the
+    comment's '<' is refused (line 2, column 1) }
   Add('HTML-like comment', 'case.js', 'const h = 1;' + #10 + '<!-- a comment' + #10 + 'h', swAnnexB,
-    '!Expected expression', '!Expected expression', '1', '!Expected expression', '!Expected expression',
-    '!Expected expression', '1', '!Expected expression');
+    '!Expected expression @2:1', '!Expected expression @2:1', '1', '!Expected expression @2:1',
+    '!Expected expression @2:1', '!Expected expression @2:1', '1', '!Expected expression @2:1');
   { warning recovery is a restricted profile's: it skips a form that is off, and an unrestricted profile has every
     form on }
   Add('warning recovery', 'case.js', 'var x = 1; typeof x', swWarningUnsupported,
@@ -284,10 +288,10 @@ begin
   Add('non-ASCII identifier', 'case.js', 'const ' + Emoji + ' = 1; ' + Emoji, swNone,
     '!Unexpected character', '!Unexpected character', '!Unexpected character', '!Unexpected character', '1', '1',
     '1', '1');
-  { JSX is the recommended profile's front end }
+  { JSX is the recommended profile's front end; an unrestricted profile refuses its '<' (line 1, column 33) }
   Add('JSX', 'case.jsx', 'const createElement = (t) => t; <b/>', swNone,
-    '!Expected expression', '!Expected expression', '!Expected expression', '!Expected expression', 'b', 'b', 'b',
-    'b');
+    '!Expected expression @1:33', '!Expected expression @1:33', '!Expected expression @1:33',
+    '!Expected expression @1:33', 'b', 'b', 'b', 'b');
   { a detected entry with module syntax runs as a Module, which is strict code whatever the profile }
   AddDetected('detected Module', 'export const v = 1; var x = 2; x', swVarDecl,
     '2', '2', '!''var'' declarations are not supported', '2');
