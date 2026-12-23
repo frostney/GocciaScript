@@ -10,18 +10,22 @@ const rejectsWith = async (promise, ErrorType, message) => {
 };
 
 describe("fetch", () => {
-  test("is a function", () => {
-    expect(typeof fetch).toBe("function");
-  });
-
-  test("is a writable, configurable property of the global object, a function named fetch with length 1 and native source", () => {
+  test("is a writable, enumerable, configurable property of the global object before and after first use, a function named fetch with length 1 and native source", () => {
+    // Check before reading globalThis.fetch so the deferred placeholder's own enumerability is tested first
+    expect(Object.keys(globalThis).includes("fetch")).toBe(true);
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
     expect(descriptor.value).toBe(fetch);
     expect(descriptor.writable).toBe(true);
+    expect(descriptor.enumerable).toBe(true);
     expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(globalThis).includes("fetch")).toBe(true);
     expect(fetch.name).toBe("fetch");
     expect(fetch.length).toBe(1);
     expect(Function.prototype.toString.call(fetch)).toBe("function fetch() { [native code] }");
+  });
+
+  test("is a function", () => {
+    expect(typeof fetch).toBe("function");
   });
 
   test("rejects with TypeError when called with no arguments", async () => {

@@ -107,7 +107,7 @@ test("Error.prototype.toString preserves coerced name when message coercion crea
 
 // The default nursery is far larger than what this getter allocates, so a default run
 // collects nothing inside it. The GC stress run (scripts/engine/gcstress-tests.py, a 16 KiB
-// nursery with --gc-verify) collects there, and that run is what shows a converted name
+// nursery with heap verification) collects there, and that run is what shows a converted name
 // left unrooted while the message getter runs.
 test("Error.prototype.toString preserves coerced name when message getter creates many objects", () => {
   const errorLike = {

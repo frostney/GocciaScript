@@ -201,13 +201,13 @@ Engine.Profile := Profile;
 | `ForLoop`, `WhileLoop`, `ForIn`, `Labels` | `for(;;)`, `while` and `do...while`, `for...in`, labeled statements | `--compat-traditional-for-loop`, `--compat-while-loops`, `--compat-for-in-loop`, `--compat-label` |
 | `LooseEq` | `==` and `!=` | `--compat-loose-equality` |
 | `NonStrict`, `ArgumentsObject` | Sloppy-mode code, the `arguments` object | `--compat-non-strict-mode`, `--compat-arguments-object` |
-| `AnnexB` | The Annex B globals `escape` and `unescape` (read when the host is installed), and HTML-like comments in Script code, in an unrestricted profile too ([ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)) | `--compat-annex-b` |
+| `AnnexB` | The Annex B globals `escape` and `unescape` (read when the host is installed; an unrestricted profile has them without the switch), and HTML-like comments in Script code, in an unrestricted profile too ([ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)) | `--compat-annex-b` |
 | `StrictTypes` | Runtime checks of type annotations | `--strict-types` |
 | `WarningUnsupported` | Warn about unsupported or disabled syntax and recover, instead of a `SyntaxError` | `--warning-unsupported-features` |
 | `FunctionCtor` | The `Function` constructor | `--unsafe-function-constructor` |
 | `ShadowRealm` | The `ShadowRealm` global (read when the host is installed) | `--unsafe-shadowrealm` |
 
-With `Restricted` False every compatibility switch reads as on (`Goccia.Core` `ProfileNonStrict` and the rest); the CLI hosts keep it set. `JSModuleSources` turns on GocciaScript's experimental JavaScript module source objects (`--experimental-js-module-source`). JSX, TypeScript-style type annotations and the rest of the front end's preprocessing apply as the [Language](language.md) page describes; the engine uses the shared front end (`Goccia.SourcePipeline`) with these options.
+With `Restricted` False the profile is the whole language, as the conformance host runs it, on every path a source takes: `Run` and `CompileArtifact` as a Script, a Module or a detected entry, the modules it imports and `Function` code ([ADR 0306](adr/0306-unrestricted-profile-reads-an-entry-as-the-whole-language.md)). Every compatibility switch reads as on without being set (`Goccia.Core` `ProfileNonStrict` and the rest, `Goccia.Eval` `ProfileOptions` and `HostPipelineOptions`), and so do `FunctionCtor` and the globals `escape` and `unescape`; HTML-like comments still need `AnnexB`, `WarningUnsupported` and `StrictTypes` change nothing, identifiers are the standard's (ES2026 §12.7: no emoji identifiers), no JSX is read, and a Module is still strict code. `ShadowRealm` stays a switch of its own. The CLI hosts keep `Restricted` set. `JSModuleSources` turns on GocciaScript's experimental JavaScript module source objects (`--experimental-js-module-source`). TypeScript-style type annotations apply in either profile, and JSX and the front end's other preprocessing under a restricted one, as the [Language](language.md) page describes; the engine uses the shared front end (`Goccia.SourcePipeline`) with these options.
 
 ## Changing the Defaults
 
@@ -336,7 +336,7 @@ Engine.OnConsole := Host.Console;
 
 ## Parse Warnings
 
-The front end reports what it recovered from: unsupported or disabled syntax when `Profile.WarningUnsupported` is set, and JSX in a file whose extension is not a JSX one. `OnWarning` receives the entry's warnings before it runs; `OnModuleWarning` receives an imported module's as the module compiles, from the run and from the host's own loads (virtual modules, globals modules). Set `OnModuleWarning` on the engine's thread.
+Under a restricted profile the front end reports what it recovered from: unsupported or disabled syntax when `Profile.WarningUnsupported` is set, and JSX in a file whose extension is not a JSX one. An unrestricted profile recovers from nothing and reads no JSX, so it reports neither. `OnWarning` receives the entry's warnings before it runs; `OnModuleWarning` receives an imported module's as the module compiles, from the run and from the host's own loads (virtual modules, globals modules). Set `OnModuleWarning` on the engine's thread.
 
 ```pascal
 procedure TMyHost.Warning(const Message, Suggestion: UnicodeString; Line, Column: Integer);
@@ -806,7 +806,7 @@ Promise jobs, timers, `Atomics.waitAsync` waits and `fetch` completions are run 
 
 ## Garbage Collector
 
-Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by default (`EngineNurseryBytes`; `GOCCIA_NURSERY_KB` or `GOCCIA_NURSERY_MB` in the process environment replaces the default at start-up, and a host that assigns `EngineNurseryBytes` itself afterwards keeps its own), collected by `CollectMinor`, and an old generation collected by `CollectMajor`. Collection is automatic. Pascal code that holds a `TValue` across anything that allocates roots it with `PushRoot` and reads it back with `RootAt`, since a collection may move or free an unrooted value; `PopRoots` releases it. `AddRoot` (one slot) and `AddRootRange` (consecutive slots) root a variable for the life of the engine, so its storage must stay writable until the engine ends: the engine's end sets every slot still registered to `VUndefined`, which keeps the thread's next engine from scanning a value the freed heap held. Storage the host frees before the engine ends is unregistered first with `RemoveRoot`, one call per slot (each call removes every registration of that address).
+Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by default (`EngineNurseryBytes`; `GOCCIA_NURSERY_KB` or `GOCCIA_NURSERY_MB` in the process environment replaces the default at start-up, and a host that assigns `EngineNurseryBytes` itself afterwards keeps its own; `GOCCIA_GC_VERIFY` turns on [heap verification](garbage-collector.md#gc-stress-and-verification) the same way), collected by `CollectMinor`, and an old generation collected by `CollectMajor`. Collection is automatic. Pascal code that holds a `TValue` across anything that allocates roots it with `PushRoot` and reads it back with `RootAt`, since a collection may move or free an unrooted value; `PopRoots` releases it. `AddRoot` (one slot) and `AddRootRange` (consecutive slots) root a variable for the life of the engine, so its storage must stay writable until the engine ends: the engine's end sets every slot still registered to `VUndefined`, which keeps the thread's next engine from scanning a value the freed heap held. Storage the host frees before the engine ends is unregistered first with `RemoveRoot`, one call per slot (each call removes every registration of that address).
 
 ## Existing Embeddings
 

@@ -132,6 +132,15 @@ describe("onerror", () => {
     globalThis.onerror = null;
   });
 
+  test("is an enumerable, configurable own accessor of the global object", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "onerror");
+    expect(typeof descriptor.get).toBe("function");
+    expect(typeof descriptor.set).toBe("function");
+    expect(descriptor.enumerable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(globalThis).includes("onerror")).toBe(true);
+  });
+
   test("is null until set, and takes a function", () => {
     expect(globalThis.onerror).toBe(null);
     const handler = () => true;

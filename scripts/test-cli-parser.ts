@@ -11,6 +11,7 @@ import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
+import { expectGrowsLinearly, parseWork } from "./test-cli/growth";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -2802,42 +2803,39 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time. The bound is on the report's own `compile_ns`, the time
-      // spent lexing, parsing and compiling, and not on the whole process's
-      // wall-clock time, which also counts start-up and the report write: a
-      // busy CI runner once took more than 3 s over a run whose parse had
-      // already finished (#3106). The compile profiler has no counter for the
+      // linear time. With `IsReturnTypeStart` scanning back to the matching '('
+      // again, the quadratic parse fixed in #2774, each shape at 16,000 levels
+      // took 23 s or more to compile on x86_64 Linux. goccia:ast's `parse`
+      // reads the same types with the same parser (the type syntax check that
+      // calls IsReturnTypeStart), so the check times one read of 4,000 levels
+      // of each shape against eight of 500 in one process
+      // (scripts/test-cli/growth.ts). On the macOS Intel runner a linear read
+      // took at most 2.65 times as long in 700 checks of these shapes, 628 of
+      // them beside the CLI checks and 72 alone, and that regression at least
+      // 6.7 times as long (6.85 on an arm64 Mac), so the bound is 4. It fails
+      // on growth near the square of the size, not on a parse that is slower in
+      // proportion to its size or grows as n^1.6, and it times the parse, not
+      // the compile after it. The compile profiler has no counter for the
       // return-type scan, so no count can stand in for the time here, as
-      // verifyArrowProbeBound's does in test-cli-profiling.ts. On x86_64
-      // Linux each shape compiles in under 0.1 s; with `IsReturnTypeStart`
-      // scanning back to the matching '(' again, the quadratic parse fixed in
-      // #2774, each takes 23 s or more. The wall-clock timeout only guards
-      // against a hang, and on that machine it is long enough for such a
-      // quadratic parse to finish and report its compile time.
-      const NESTED_PREDICATE_COMPILE_LIMIT_MS = 2_000;
+      // verifyArrowProbeBound's does in test-cli-profiling.ts. A fixed bound on
+      // one run's `compile_ns` was not seen failing; #3168 asks for the same
+      // treatment as the goccia:ast check below, whose fixed bound did. Each
+      // shape then runs as a file at full depth, with its compile time printed;
+      // the wall-clock timeout only guards against a hang.
       const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
-      const nestedDepth = 16_000;
       const nestedPredicateShapes = [
-        {
-          name: "optional method predicate ending in abstract new",
-          source: `let x: ${"{ m?(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "method predicate ending in abstract new",
-          source: `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "keyof predicate ending in abstract new",
-          source: `let x: ${"{ m(keyof: ".repeat(nestedDepth)}number${"): keyof is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "method predicate ending in as",
-          source: `let x: ${"{ m(a: ".repeat(20_000)}number${"): a is as }".repeat(20_000)} = null as any;\nconsole.log(x);\n`,
-        },
+        { name: "optional method predicate ending in abstract new", open: "{ m?(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
+        { name: "method predicate ending in abstract new", open: "{ m(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
+        { name: "keyof predicate ending in abstract new", open: "{ m(keyof: ", close: "): keyof is abstract new () => 0 }", depth: 16_000 },
+        { name: "method predicate ending in as", open: "{ m(a: ", close: "): a is as }", depth: 20_000 },
       ];
-      for (const { name, source } of nestedPredicateShapes) {
+      for (const { name, open, close, depth } of nestedPredicateShapes) {
+        const shape = { before: "let x: ", open, inner: "number", close, after: " = null as any;\nconsole.log(x);\n" };
+        expectGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp,
+          parseWork(shape, { fileName: "t.ts" }), 500, { bound: 4, timeout: 180_000 });
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
-        writeFileSync(nestedPredicatesPath, source);
+        writeFileSync(nestedPredicatesPath,
+          shape.before + open.repeat(depth) + shape.inner + close.repeat(depth) + shape.after);
         const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: NESTED_PREDICATE_HANG_TIMEOUT_MS });
         if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
           throw new Error(`deeply nested return-type predicates (${name}) must parse, got ${JSON.stringify(nestedRes.json.error)}`);
@@ -2846,8 +2844,8 @@ console.log("Malformed type annotations...");
         const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
         if (!Number.isFinite(compileMs))
           throw new Error(`deeply nested return-type predicates (${name}): the report has no timing.compile_ns, got ${JSON.stringify(nestedRes.json.timing)}`);
-        if (compileMs > NESTED_PREDICATE_COMPILE_LIMIT_MS)
-          throw new Error(`deeply nested return-type predicates (${name}) must parse in linear time: compile took ${compileMs.toFixed(0)} ms, over the ${NESTED_PREDICATE_COMPILE_LIMIT_MS} ms bound`);
+        console.log(`  deeply nested return-type predicates (${name}), ${depth} levels as a file: ` +
+          `compile took ${compileMs.toFixed(0)} ms`);
       }
     } finally {
       clean(tmp);
@@ -7455,15 +7453,18 @@ console.log("A generic function type as the first type argument...");
     // A template in a head's default is stepped by the scanner that asked for
     // the head, not by the look for it. A look that read the template too
     // would read the templates inside a head without '=>' twice, once in the
-    // look and once after it, and the work would double at each of these 24
-    // levels: that took 40 s, so the timeout is what such a regression fails.
+    // look and once after it, and the work would double at each level: on an
+    // arm64 Mac 20 levels took 2.5 s, 22 took 10 s and 24 took 44 s, so 28
+    // would take more than ten minutes, where the current read takes a few
+    // milliseconds, and the timeout only guards against a hang. A head with
+    // '=>' in each template is not read twice by such a look.
     const templateNest = (depth: number, afterTypeParameters: string): string => {
       let type = "string";
       for (let i = 0; i < depth; i++) type = `\`\${A<<T = ${type}${afterTypeParameters}}\``;
       return type;
     };
-    assertSyntaxError("", "'<<' without a head in each of 24 nested templates",
-      typeScript(`let a: ${templateNest(24, ">(x: T) oops>")} = null;\n`),
+    assertSyntaxError("", "'<<' without a head in each of 28 nested templates",
+      typeScript(`let a: ${templateNest(28, ">(x: T) oops>")} = null;\n`),
       { messageIncludes: notTypeSyntax, line: 1, column: 12, timeout: 20000 });
     expectOutput("a head in each of 24 nested templates", "",
       typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
@@ -7472,29 +7473,44 @@ console.log("A generic function type as the first type argument...");
     // and decides each '<<' there once. Heads nested through their parameter
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
-    // for each of them grows with the square of the size. The parse runs in
-    // the script, so the bound is on the report's own `exec_ns`, not on the
-    // process's wall-clock time, which also counts start-up and the report
-    // write (#3106). At this depth, on x86_64 Linux, the run takes under
-    // 0.1 s; with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every
-    // group again, it takes about 12 s, so the bound sits about 11 times from
-    // each. The timeout only guards against a hang.
-    const AST_PARSE_LIMIT_MS = 1_000;
-    const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
-    const astPath = join(tmp, "nested-parameter-lists.js");
-    const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
-    writeFileSync(astPath,
-      `import { parse } from "goccia:ast";\n` +
-      `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
-      `console.log("parsed", tree.root.children.length);\n`);
+    // for each of them grows with the square of the size. The check times one
+    // read of 12,000 levels against eight of 1,500 in one process
+    // (scripts/test-cli/growth.ts). The type reader stops reading a type's
+    // structure past MAX_TYPE_DEPTH (Goccia.Parser.TypeRanges.pas), two type
+    // depths per level here, so the tree goccia:ast reports stops growing past
+    // 128 levels and every read walks the same tree for a time that does not
+    // grow with the size: by the two sizes' times, about 25 of the 33 ms a read
+    // of 1,500 levels takes on the macOS Intel runner. A linear read there took
+    // at most 0.44 times as long in 176 checks, 158 of them beside the CLI
+    // checks and 18 alone, and with ParametersEnd in
+    // Goccia.Parser.TypeRanges.pas scanning every group again at least 4.0
+    // times as long (5.75 on an arm64 Mac under load), so the bound is 1.5. It
+    // fails on growth near the square of the size, not on a read that is slower
+    // in proportion to its size. It replaces one run of 32,000 levels against a
+    // fixed 1,000 ms, which failed on that runner (#3168).
     {
+      const label = "heads nested through their parameter lists, read by goccia:ast";
+      expectGrowsLinearly(label, tmp,
+        parseWork({ before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
+          { fileName: "t.ts", expressions: true }),
+        1500, { bound: 1.5, timeout: 180_000 });
+    }
+    // 32,000 of them still read, with the time the run took printed beside
+    // the check; the timeout only guards against a hang.
+    {
+      const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
+      const astPath = join(tmp, "nested-parameter-lists.js");
+      const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
+      writeFileSync(astPath,
+        `import { parse } from "goccia:ast";\n` +
+        `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
+        `console.log("parsed", tree.root.children.length);\n`);
       const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
       const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
       const execMs = Number(res.json.timing?.exec_ns) / 1e6;
       if (!Number.isFinite(execMs))
         throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
-      if (execMs > AST_PARSE_LIMIT_MS)
-        throw new Error(`${label} must take time linear in its size: the run took ${execMs.toFixed(0)} ms, over the ${AST_PARSE_LIMIT_MS} ms bound`);
+      console.log(`  ${label}: the run took ${execMs.toFixed(0)} ms`);
     }
 
     // A function's signature skipped under --warning-unsupported-features
@@ -7787,6 +7803,54 @@ console.log("Private-name membership test beside relational operators...");
     ["--compat-traditional-for-loop"],
     { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
   );
+}
+
+// -- A private name right after an operand (#3213) -------------------------------
+
+console.log("A private name right after an operand...");
+{
+  // ES2026 §13.3: only `.` and `?.` lead to a private member, so a private
+  // name right after an operand is a SyntaxError
+  // (tests/language/classes/private-members-across-lines.js has the ones after
+  // a dot).
+  for (const operand of ["this", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
+    const source = `class C {\n  #a = 1;\n  m(o) { return ${operand} #a; }\n}\n`;
+    const at = { line: 3, column: 18 + operand.length };
+    for (const args of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `a private name after ${operand} (${mode(args)})`, args, at);
+  }
+  // Under --compat-asi a line break ends the statement before the private name,
+  // which alone is no expression.
+  const nextLine = "class C { #a = 1; m() { return this\n#a; } }\n";
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode([])})`, [], { line: 2, column: 1 });
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode(["--compat-asi"])})`, ["--compat-asi"],
+    { messageIncludes: 'Expected "in" after private field name', line: 2 });
+  // An erased type does not take the private name after it along.
+  for (const type of ["as C", "as C<T>", "satisfies C[]"])
+    assertSyntaxError(`class C { #a = 1; m() { return this ${type} #a; } }\n`, `a private name after this ${type}`, [],
+      { line: 1, column: 38 + type.length });
+}
+
+// -- Early errors of private names spelled like keywords (#2691) -----------------
+
+console.log("Early errors of private names spelled like keywords...");
+{
+  // The names that are accepted are in
+  // tests/language/classes/private-names-spelled-like-keywords.js.
+  const rejected: [string, string, string, number][] = [
+    ["an undeclared name", "class C { m() { return this.#in; } }", "Private field '#in' must be declared in an enclosing class", 30],
+    ["a name outside a class", "this.#in;", "Private field '#in' must be declared in an enclosing class", 7],
+    ["a name declared twice", "class C { #in; #in; }", "Duplicate private field '#in'", 17],
+    ["a field and a method of one name", "class C { #var; #var() {} }", "Duplicate private field '#var'", 25],
+    ["two getters", "class C { get #var() {} get #var() {} }", "Duplicate private field '#var'", 30],
+    ["delete of an optional chain", "class C { #in; m() { delete this?.#in; } }", "Private fields can not be deleted", 33],
+    ["an escaped spelling of the name constructor", "class C { #\\u{63}onstructor; }", "Classes may not have a private field named '#constructor'", 11],
+    ["a name alone", "class C { #in; m() { return #in; } }", 'Expected "in" after private field name', 32],
+    ["get as a private name before another name", "class C { #get x() {} }", 'Expected "(" for method', 16],
+    ["set as a private name before a private name", "class C { #set #x(v) {} }", 'Expected "(" for method', 16],
+  ];
+  for (const [desc, source, messageIncludes, column] of rejected)
+    assertSyntaxError(`${source}\n`, desc, [], { messageIncludes, line: 1, column });
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
@@ -12435,7 +12499,7 @@ console.log("Enum member names repeated...");
   // A repeated member that does not parse reports its own grammar error: the
   // name is compared once the member has parsed, as an import attribute's is.
   assertSyntaxError(enumOf("A = 1,\n  A"), "a repeated enum member without an initializer", [],
-    { messageIncludes: 'Expected "=" after enum member name', line: 5, column: 1 });
+    { messageIncludes: "Duplicate enum member 'A'", line: 4, column: 3 });
   assertSyntaxError(enumOf("A = 1,\n  A = )"), "a repeated enum member whose initializer does not parse", [],
     { messageIncludes: "Expected expression", line: 4, column: 7 });
 
@@ -12452,6 +12516,167 @@ console.log("Enum member names repeated...");
   if (normalizeLineEndings(res.json.output) !== "start\nSyntaxError|Duplicate enum member 'A'\n")
     throw new Error(`the Function constructor should throw the duplicate enum member error, got: ` +
       JSON.stringify(res.json.output));
+}
+
+// -- Enum members without an initializer (#1551) ------------------------------
+// A member without an initializer counts up from the previous member's value,
+// as in TypeScript: 0 when it is the first member, the previous value plus one
+// when that is a Number. After a member whose initializer is a literal of
+// another type (a string, a template, a BigInt, a boolean or null) there is no
+// number to count from, which the parser reports at the member, before any
+// code runs, as TypeScript reports "Enum member must have initializer". Any
+// other previous value is checked when the declaration runs
+// (tests/language/enums/enum-auto-initializers.js).
+
+console.log("Enum members without an initializer...");
+{
+  const message = (member: string, before: string) =>
+    `Enum member '${member}' has no initializer, and the member before it, '${before}', is not a number`;
+  const cases: [string, string, string, string, number, number, string[]][] = [
+    ["after a string", 'console.log("start");\nenum E {\n  A = "a",\n  B\n}\n', "B", "A", 4, 3, []],
+    ["after a single-quoted string", "console.log(\"start\");\nenum E { A = 'a', B }\n", "B", "A", 2, 19, []],
+    ["after a parenthesized string", 'console.log("start");\nenum E { A = ("a"), B }\n', "B", "A", 2, 21, []],
+    ["after a template", 'console.log("start");\nenum E { A = `a`, B }\n', "B", "A", 2, 19, []],
+    ["after a template with a substitution", 'console.log("start");\nenum E { A = `a${1}`, B }\n', "B", "A", 2, 23, []],
+    ["after a BigInt", 'console.log("start");\nenum E { A = 1n, B }\n', "B", "A", 2, 18, []],
+    ["after a boolean", 'console.log("start");\nenum E { A = true, B }\n', "B", "A", 2, 20, []],
+    ["after null", 'console.log("start");\nenum E { A = null, B }\n', "B", "A", 2, 20, []],
+    ["after numbered members and a string", 'console.log("start");\nenum E { A, B = "b", C, D }\n', "C", "B", 2, 22, []],
+    ["named by a string", 'console.log("start");\nenum E { A = "a", "b c" }\n', "b c", "A", 2, 19, []],
+    ["in a function that is never called", 'console.log("start");\nconst f = () => {\n  enum E { A = "a", B }\n};\n',
+      "B", "A", 3, 21, []],
+    ["in an exported enum", 'console.log("start");\nexport enum E { A = "a", B }\n', "B", "A", 2, 26,
+      ["--source-type=module"]],
+  ];
+  for (const [desc, source, member, before, line, column, args] of cases) {
+    assertSyntaxError(source, `an enum member without an initializer ${desc}`, args,
+      { messageIncludes: message(member, before), line, column });
+    const { json } = runLoaderJson(source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`an enum member without an initializer ${desc} should run no code, got output: ` +
+        JSON.stringify(json.output));
+  }
+  const text = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('enum E { A = "a", B }\n'), stdout: "pipe", stderr: "pipe" });
+  const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+  const hint = "Give the member a value of its own (MemberName = value): a member without one counts up from the " +
+    "number before it, or is 0 when it comes first";
+  if (!out.includes(`Suggestion: ${hint}`))
+    throw new Error(`an enum member without an initializer after a string should suggest "${hint}", got: ${out}`);
+  // A repeated name is the duplicate-member error, whatever the member before it is.
+  assertSyntaxError('console.log("start");\nenum E { A = "a", A }\n',
+    "a repeated enum member without an initializer after a string", [],
+    { messageIncludes: "Duplicate enum member 'A'", line: 2, column: 19 });
+  // The TypeError when the declaration runs is reported at the member without an initializer, not at the
+  // initializer before it.
+  const late = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('const s = "a";\nenum E { A = s, B }\n'), stdout: "pipe", stderr: "pipe" });
+  const lateOut = normalizeLineEndings(late.stdout.toString() + late.stderr.toString());
+  if (!lateOut.includes(message("B", "A")) || !/:2:17\b/.test(lateOut))
+    throw new Error(`an enum member without an initializer after a string variable should throw at 2:17, got: ${lateOut}`);
+}
+
+// -- A "/" after an unparenthesized new expression divides -----------------------
+
+console.log('A "/" after an unparenthesized new expression divides...');
+{
+  // Accepted divisions live in tests/language/expressions/new/. The first two
+  // sources here are ones the division goal makes a SyntaxError: reading the
+  // "/" as an operator leaves the rest of the line to be parsed as an
+  // expression, and there is no expression there. The third guards a
+  // diagnostic the same change touched.
+  const header = "class Ten { valueOf() { return 10; } }\n";
+
+  // `new Ten` + line break + `/1/.test("1")` is `new Ten / 1 / .test("1")`:
+  // no automatic semicolon is inserted, because "/" continues the expression,
+  // and "." has no operand before it. V8 refuses it at the same place.
+  refused(
+    "a regular expression literal on the line after a bare new",
+    `${header}new Ten\n/1/.test("1")\n`,
+    [],
+    { message: "Expected expression", line: 3, column: 4 },
+  );
+
+  // The same line break before "/=", which is one token: the declaration's
+  // initializer becomes `new Ten /= 2 / console.log(quotient)`, whose target
+  // is a new expression. V8 points at `new Ten` here too.
+  refused(
+    "a divide-assign on the line after a bare new",
+    `${header}let quotient = new Ten\n/=2/\nconsole.log(quotient);\n`,
+    [],
+    { message: "Invalid assignment target", line: 2, column: 16 },
+  );
+
+  // "?." lexes the same under either goal, so this case is refused on an engine
+  // without the change too. It is a guard, not a goal test: the look for "?."
+  // past the callee moved to the division goal with the rest, and this pins
+  // that its message and position came through that move unchanged.
+  refused(
+    "optional chaining in an unparenthesized new expression",
+    `${header}const box = { Ten };\nnew box?.Ten;\n`,
+    [],
+    {
+      message: "Optional chaining is not allowed in an unparenthesized new expression",
+      line: 3,
+      column: 8,
+    },
+  );
+}
+
+// -- An arrow function after await needs parentheses ----------------------------
+
+console.log("An arrow function after await needs parentheses...");
+{
+  // ES2026 §15.8 AwaitExpression : await UnaryExpression, and an arrow function
+  // is an AssignmentExpression. V8 and TypeScript refuse each of these too. The
+  // parenthesized ones run in tests/language/async-await/await-operand-start.js.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const [desc, operand] of [
+    ["a generic arrow function", "<T,>(x: T): T => x"],
+    ["a generic async arrow function", "async <T,>(x: T) => x"],
+    ["an arrow function", "(x) => x"],
+    ["an arrow function without parameters", "() => 1"],
+    ["an async arrow function", "async (x) => x"],
+    ["an async arrow function with a bare parameter", "async x => x"],
+  ] as const) {
+    refused(`${desc} after await in an async function`,
+      `const f = async () => await ${operand};\n`, [], { message, line: 1, column: 29 });
+    refused(`${desc} after await at a module's top level`,
+      `await ${operand};\n`, ["--source-type=module"], { message, line: 1, column: 7 });
+    refused(`${desc} after await in a file an import makes a module`,
+      `import "goccia:json";\nawait ${operand};\n`, [], { message, line: 2, column: 7 });
+    // Parentheses would not help here: ES2026 §15.7.1 refuses the await itself.
+    refused(`${desc} after await in a class static block`,
+      `class C { static { await ${operand}; } }\n`, [],
+      { message: "await is not allowed in a class static block", line: 1, column: 20 });
+  }
+
+  // `await x` is a whole operand here, so the "=>" after it is what does not
+  // fit, as in `void x => x`.
+  refused("an arrow function with a bare parameter after await",
+    "const f = async () => await x => x;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 31 });
+  // An async arrow function in a static block has an await of its own.
+  refused("an arrow function after await in an async arrow function in a class static block",
+    "class C { static { const f = async () => await (x) => x; } }\n", [], { message, line: 1, column: 48 });
+
+  // A file whose goal is still being detected: await with an operand makes it a
+  // module, except before "<", where await can also be a name that is compared.
+  refused("an arrow function after await in a file read by detection",
+    "await (x) => x;\n", [], { message, line: 1, column: 7 });
+  refused("a generic arrow function after await in a file read by detection",
+    "await <T,>(x: T): T => x;\n", [], { message: "Expected expression", line: 1, column: 10 });
+  refused("a generic arrow function after a name await in a script",
+    "const await = 1;\nawait <T,>(x) => x;\n", ["--source-type=script"],
+    { message: "Expected expression", line: 2, column: 10 });
+
+  // Any other "<" is no operand, and in a script "await" is a name it compares.
+  refused("a comparison sign after await in an async function",
+    "const f = async () => await < 3;\n", [], { message: 'Expected expression after "await"', line: 1, column: 23 });
+  const script = runLoaderJson("const await = 1, T = 2; console.log(await < 3, await < T > (0));\n",
+    ["--source-type=script"]);
+  if (script.exitCode !== 0 || normalizeLineEndings(script.json.output) !== "true true\n")
+    throw new Error(`await < 3 in a script should compare, got ${JSON.stringify(script.json)}`);
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------
@@ -12851,6 +13076,62 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       column: 16,
     },
     {
+      desc: "delete private field at the end of a parenthesized optional chain",
+      source: "class C {\n  #x = 1;\n  m() {\n    delete ((this?.a.#x));\n  }\n}\n",
+      messageIncludes: "Private fields can not be deleted",
+      line: 4,
+      column: 21,
+    },
+    {
+      desc: "assignment to a parenthesized optional chain",
+      source: "const o = {};\n(o?.a) = 1;\n",
+      messageIncludes: "Invalid assignment target",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "logical assignment to a parenthesized optional chain",
+      source: "const o = {};\n(o?.a) ??= 1;\n",
+      messageIncludes: "Invalid assignment target",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "increment of a parenthesized optional chain",
+      source: "const o = {};\n((o?.a))++;\n",
+      messageIncludes: "Invalid target for increment/decrement",
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "array destructuring into a parenthesized optional chain",
+      source: "const o = {};\n[(o?.a)] = [];\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "object destructuring into a parenthesized optional chain",
+      source: "const o = {};\n({ x: (o?.a) } = {});\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "for...of loop over a parenthesized optional chain",
+      source: "const o = {};\nfor ((o?.a) of []) {}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "unparenthesized optional chain as a template tag",
+      source: "const o = {};\no?.a.b`x`;\n",
+      messageIncludes: "Optional chains cannot be used as unparenthesized template tags",
+      line: 2,
+      column: 7,
+    },
+    {
       desc: "too many arguments in one call",
       source: `const f = () => {};\nf(${Array(65536).fill("0").join(",")});\n`,
       messageIncludes: "Too many arguments in one call: more than 65535",
@@ -12912,6 +13193,212 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       messageIncludes: "await is not allowed in a class static block",
       line: 4,
       column: 7,
+    },
+    // An async arrow in a static block has an await of its own (#3195), which reaches neither the block of a class
+    // inside that arrow, nor a plain arrow beside it, nor the arrow's own parameters.
+    {
+      desc: "await in the static block of a class inside an async arrow in a static block",
+      source: "class C {\n  static {\n    async () => { class D { static { await 1; } } };\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 38,
+    },
+    {
+      desc: "await in a plain arrow in a static block inside an async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      () => { await 1; };\n    }\n  }\n};\n",
+      messageIncludes: "Unexpected numeric literal after expression",
+      line: 4,
+      column: 21,
+    },
+    {
+      desc: "await in the parameters of an async arrow in a static block",
+      source: "class C {\n  static {\n    async (x = await 1) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 11,
+    },
+    // ES2026 §15.3 ArrowParameters[?Await]: a plain arrow's parameters directly in a static block are the block's
+    // code, so an await there is the block's error, at the await, and not a name with something unexpected after it.
+    {
+      desc: "await in a plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = await 1) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's object pattern default in a static block",
+      source: "class C {\n  static {\n    ({ a = await 1 }) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 12,
+    },
+    {
+      desc: "await in a plain arrow's array pattern default in a static block",
+      source: "class C {\n  static {\n    ([a = await 1]) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "await in a plain arrow's computed pattern key in a static block",
+      source: "class C {\n  static {\n    ({ [await 1]: a }) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "await in a nested plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = (y = await 1) => y) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "await in a computed class key in a plain arrow's parameters in a static block",
+      source: "class C {\n  static {\n    (x = class { [await 1]() {} }) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 19,
+    },
+    {
+      desc: "await before a parenthesis in a plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = await (1)) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's parameter default in a static block in module code",
+      source: "class C {\n  static {\n    (x = await 1) => x;\n  }\n}\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's parameters in a static block inside an async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      (x = await 1) => x;\n    }\n  }\n};\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 4,
+      column: 12,
+    },
+    // The arrow's body is not the block's code: await is a name in it. What the message says is not the point here.
+    {
+      desc: "await in a plain arrow's body beside its parameters in a static block",
+      source: "class C {\n  static {\n    (x = 1) => { await 1; };\n  }\n}\n",
+      messageIncludes: "Unexpected numeric literal after expression",
+      line: 3,
+      column: 24,
+    },
+    // A field initializer runs as a method of its own, where await is a name, in a static block and at the top level of
+    // a module too (#2839).
+    {
+      desc: "await in an instance field at the top level of a module",
+      source: "class O { x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "await in a static field at the top level of a module",
+      source: "class O { static x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "await in a private field at the top level of a module",
+      source: "class O { #p = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "await in an accessor field at the top level of a module",
+      source: "class O { accessor x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "await in a parenthesized field initializer at the top level of a module",
+      source: "class O { x = (await 1); }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "await in an array in a field initializer at the top level of a module",
+      source: "class O { static s = [await 2]; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "Module code must not use await as an identifier",
+      line: 1,
+      column: 23,
+    },
+    // In a Script the name is valid and the token after it is not. The rows pin that reading and a position, not the
+    // message's wording.
+    {
+      desc: "await in a field initializer, read as a Script",
+      source: "class O { x = await 1; }\n",
+      messageIncludes: "Expected \";\" after property",
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "await in a field initializer in a static block",
+      source: "class C { static { class D { y = await 1; } } }\n",
+      messageIncludes: "Expected \";\" after property",
+      line: 1,
+      column: 40,
+    },
+    // A class in the parameters evaluates its heritage, computed keys and decorators in them.
+    {
+      desc: "await in a class heritage in the parameters of an async arrow in a static block",
+      source: "class C {\n  static {\n    async (x = class extends (await 1) {}) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "await in a computed class key in the parameters of an async arrow under a plain one in a static block",
+      source: "class C {\n  static {\n    () => async (x = class { [await 1]() {} }) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 17,
+    },
+    {
+      desc: "await in a computed static field key in the parameters of an async arrow",
+      source: "async (x = class { static [await 1] = 2 }) => x;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "await in a class decorator in the parameters of an async arrow",
+      source: "async (x = @(await 1) class {}) => x;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "await in a member decorator in the parameters of an async arrow",
+      source: "async (x = class { @(await 1) m() {} }) => x;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "yield in a computed class key in a generator method's parameters",
+      source: "({ *g(x = class { [yield 1]() {} }) {} });\n",
+      messageIncludes: "yield is not allowed in function parameters",
+      line: 1,
+      column: 4,
     },
     {
       desc: "bare super expression",
@@ -13469,6 +13956,91 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     if (normalizeLineEndings(res.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
       throw new Error(`caught Function early error changed: ${JSON.stringify(res.json.output)}`);
   }
+}
+
+// -- goccia:ast per-call compat isolation (#1526) -------------------------------
+
+console.log("goccia:ast per-call compat isolation...");
+{
+  const toolSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const tree = parse("function f() { var x = 1; }\\n", { compat: ["function", "var"] });\n' +
+    'console.log(tree.root.children[0].kind);\n';
+  const toolRes = runLoaderJson(toolSource, ["--experimental-ast"]);
+  if (toolRes.exitCode !== 0)
+    throw new Error(`goccia:ast compat widen should succeed, got exit ${toolRes.exitCode}: ${JSON.stringify(toolRes.json.error)}`);
+  if (normalizeLineEndings(toolRes.json.output) !== "FunctionDeclaration\n")
+    throw new Error(`goccia:ast compat widen unexpected output: ${JSON.stringify(toolRes.json.output)}`);
+
+  const toolWithOwnFunction =
+    'import { parse } from "goccia:ast";\n' +
+    'parse("function f() {}\\n", { compat: ["function"] });\n' +
+    'function own() { return 1; }\n';
+  assertSyntaxError(toolWithOwnFunction,
+    "calling script still refuses function declarations in the recommended profile",
+    ["--experimental-ast"],
+    { messageIncludes: "'function' declarations are not supported" });
+
+  const fnIsolationSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const r = parse("function f() { var x = 1; while (false) {} return 1 == 1; }\\n", { compat: ["function", "var", "while-loops", "loose-equality"] });\n' +
+    'let varErr = "";\n' +
+    'try { new Function("var x = 1;"); } catch (e) { varErr = e.name; }\n' +
+    'let whileErr = "";\n' +
+    'try { new Function("while (false) {}"); } catch (e) { whileErr = e.name; }\n' +
+    'let eqErr = "";\n' +
+    'try { new Function("return 1 == 1;"); } catch (e) { eqErr = e.name; }\n' +
+    'let parseErr = "";\n' +
+    'try { parse("function f() {}\\n"); } catch (e) { parseErr = e.name; }\n' +
+    'console.log([r.root.children[0].kind, varErr, whileErr, eqErr, parseErr].join("|"));\n';
+  const fnRes = runLoaderJson(fnIsolationSource, ["--experimental-ast", "--unsafe-function-constructor"]);
+  if (fnRes.exitCode !== 0)
+    throw new Error(`goccia:ast compat isolation should succeed, got exit ${fnRes.exitCode}: ${JSON.stringify(fnRes.json.error)}`);
+  if (normalizeLineEndings(fnRes.json.output) !== "FunctionDeclaration|SyntaxError|SyntaxError|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast compat isolation unexpected output: ${JSON.stringify(fnRes.json.output)}`);
+
+  // Dynamic import after a widened parse still obeys the host's recommended profile.
+  const dynDir = mkdtemp("goccia-ast-compat-");
+  try {
+    const depPath = join(dynDir, "uses-fn.js");
+    const entryPath = join(dynDir, "entry.js");
+    writeFileSync(depPath, "export function f() { return 1; }\n");
+    writeFileSync(
+      entryPath,
+      'import { parse } from "goccia:ast";\n' +
+      'const tree = parse("function f() {}\\n", { compat: ["function"] });\n' +
+      'let importErr = "";\n' +
+      'try {\n' +
+      '  await import("./uses-fn.js");\n' +
+      '} catch (e) {\n' +
+      '  importErr = e.name;\n' +
+      '}\n' +
+      'console.log(tree.root.children[0].kind + "|" + importErr);\n',
+    );
+    const dynRes = runLoaderJson("", ["--experimental-ast", entryPath]);
+    if (dynRes.exitCode !== 0)
+      throw new Error(`goccia:ast dynamic import isolation should succeed, got exit ${dynRes.exitCode}: ${JSON.stringify(dynRes.json.error)}`);
+    if (normalizeLineEndings(dynRes.json.output) !== "FunctionDeclaration|SyntaxError\n")
+      throw new Error(`goccia:ast dynamic import isolation unexpected output: ${JSON.stringify(dynRes.json.output)}`);
+  } finally {
+    clean(dynDir);
+  }
+
+  // Script-only modes (non-strict-mode, annex-b) narrow to SyntaxError with compat: [] even when host enables them.
+  const narrowScriptSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const withKind = parse("with (o) { x = 1; }\\n", { module: false }).root.children[0].kind;\n' +
+    'const annexKind = parse("<!-- hi\\nconst a = 1;\\n", { module: false }).root.children[0].kind;\n' +
+    'let withErr = "";\n' +
+    'try { parse("with (o) { x = 1; }\\n", { module: false, compat: [] }); } catch (e) { withErr = e.name; }\n' +
+    'let annexErr = "";\n' +
+    'try { parse("<!-- hi\\nconst a = 1;\\n", { module: false, compat: [] }); } catch (e) { annexErr = e.name; }\n' +
+    'console.log([withKind, annexKind, withErr, annexErr].join("|"));\n';
+  const narrowRes = runLoaderJson(narrowScriptSource, ["--experimental-ast", "--compat-non-strict-mode", "--compat-annex-b"]);
+  if (narrowRes.exitCode !== 0)
+    throw new Error(`goccia:ast script-only narrowing should succeed, got exit ${narrowRes.exitCode}: ${JSON.stringify(narrowRes.json.error)}`);
+  if (normalizeLineEndings(narrowRes.json.output) !== "WithStatement|VariableDeclaration|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
 }
 
 console.log("\nAll test-cli-parser.ts tests passed.");

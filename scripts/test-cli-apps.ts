@@ -56,7 +56,7 @@ import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -892,6 +892,42 @@ await section("Bare Loader: no runtime globals...", async () => {
   const output = proc.stdout.toString().trim();
   if (output !== "function:function:undefined:undefined:object:true")
     throw new Error(`Bare runtime-global check mismatch, got: ${output}`);
+});
+
+await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
+  const source = [
+    "print(Object.keys(globalThis).sort().join(','));",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
+    "",
+  ].join("\n");
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([BARE], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const out = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
+      throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
+await section("Runner: only the 10 web platform global operations and attributes are enumerable on globalThis...", async () => {
+  const source = "console.log(Object.keys(globalThis).sort().join(','));\n";
+  const want = "atob,btoa,fetch,onerror,onrejectionhandled,onunhandledrejection,performance,queueMicrotask,reportError,structuredClone";
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([RUNNER], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const firstLine = normalizeLineEndings(proc.stdout.toString()).split("\n")[0]?.trim() ?? "";
+    if (proc.exitCode !== 0 || firstLine !== want)
+      throw new Error(`Runner global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${proc.stdout.toString()}\nstderr=${proc.stderr.toString()}`);
+  }
 });
 
 await section("Bare Loader: module source type...", async () => {
@@ -5013,7 +5049,7 @@ await section("Loader: --host-environment module controls time, zone, and random
         "let epoch = 1700000000000000000n;",
         "let monotonic = 0n;",
         "export const epochNanoseconds = () => { const value = epoch; epoch += 1000000n; return value; };",
-        "export const monotonicNanoseconds = () => { const value = monotonic; monotonic += 1000000n; return value; };",
+        "export const monotonicNanoseconds = () => { const value = monotonic; monotonic += 1250000n; return value; };",
         'export const timeZoneIdentifier = () => "Europe/London";',
         "export const random = (streamId) => streamId === 0n ? 0.25 : 0.75;",
         "",
@@ -5031,11 +5067,14 @@ await section("Loader: --host-environment module controls time, zone, and random
       "  child.evaluate(\"Math.random()\"),",
       "  performance.timeOrigin,",
       "  performance.now(),",
+      '  new Event("x").timeStamp,',
+      '  console.time("wait"),',
+      '  console.timeEnd("wait"),',
       '].join("|");',
       "",
     ].join("\n");
     const expected =
-      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.5";
+      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.875|3.125||";
 
     const result = runLoaderJson(source, [
       `--host-environment=${providerPath}`,
@@ -5044,6 +5083,10 @@ await section("Loader: --host-environment module controls time, zone, and random
     if (result.exitCode !== 0 || result.json.files?.[0]?.result !== expected)
       throw new Error(
         `Loader host environment expected ${expected}, got ${result.json.files?.[0]?.result}${result.stderr}`,
+      );
+    if (JSON.stringify(result.json.output) !== '["wait: 1.25ms"]')
+      throw new Error(
+        `console.time should measure on the host environment's clock, got ${JSON.stringify(result.json.output)}`,
       );
 
     const conflict = runLoaderJson("0;\n", [
@@ -5074,6 +5117,54 @@ await section("Loader: --host-environment module controls time, zone, and random
       throw new Error(
         `Loader should name --profile-deterministic when it conflicts with a host environment, got: ${profileConflictOutput}`,
       );
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Loader: what a --host-environment clock throws reaches what read it...", async () => {
+  const tmp = makeTmp();
+  try {
+    // Two reads set the time origin, the third starts the timer, the next three
+    // throw, and the seventh ends the timer.
+    const providerPath = join(tmp, "failing-clock.js");
+    writeFileSync(
+      providerPath,
+      [
+        "let reads = 0n;",
+        "export const epochNanoseconds = () => 0n;",
+        "export const monotonicNanoseconds = () => {",
+        "  reads++;",
+        '  if (reads > 3n && reads < 7n) throw new Error("clock down");',
+        "  return reads * 1000000n;",
+        "};",
+        'export const timeZoneIdentifier = () => "UTC";',
+        "export const random = () => 0.5;",
+        "",
+      ].join("\n"),
+    );
+    const source = [
+      'const attempt = (read) => { try { read(); return "ran"; } catch (error) { return error.message; } };',
+      "const controller = new AbortController();",
+      "let heard = 0;",
+      'controller.signal.addEventListener("abort", () => { heard++; });',
+      'console.time("wait");',
+      "const results = [",
+      '  attempt(() => console.timeEnd("wait")),',
+      '  attempt(() => new Event("x")),',
+      "  attempt(() => controller.abort()),",
+      "  controller.signal.aborted,",
+      "  heard,",
+      '  attempt(() => console.timeEnd("wait")),',
+      "];",
+      'results.join("|");',
+      "",
+    ].join("\n");
+    const result = runLoaderJson(source, [`--host-environment=${providerPath}`]);
+    const observed = `${result.json.files?.[0]?.result} ${JSON.stringify(result.json.output)}`;
+    const expected = 'clock down|clock down|clock down|true|0|ran ["wait: 4ms"]';
+    if (result.exitCode !== 0 || observed !== expected)
+      throw new Error(`Loader with a failing clock expected ${expected}, got ${observed}${result.stderr}`);
   } finally {
     clean(tmp);
   }
@@ -7573,6 +7664,63 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '    expect(mismatch).toThrow(Error);',
       '    expect(mismatch).toThrow("Snapshot properties mismatched");',
       '  });',
+      '  test("cyclic property shape rejects an extra key on the received object", () => {',
+      '    const received = { v: 1, extra: 2 };',
+      '    received.self = received;',
+      '    const shape = { v: 1 };',
+      '    shape.self = shape;',
+      '    const externalMismatch = () => expect(received).toMatchSnapshot(shape);',
+      '    expect(externalMismatch).toThrow("Snapshot properties mismatched");',
+      '    const inlineMismatch = () => expect(received).toMatchInlineSnapshot(shape, `ignored`);',
+      '    expect(inlineMismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("Set size and Map value mismatches under a property shape", () => {',
+      '    expect(() => expect({ s: new Set([1, 2]) }).toMatchSnapshot({ s: new Set([1]) })).toThrow("Snapshot properties mismatched");',
+      '    expect(() => expect({ m: new Map([["k", { a: 1 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 2 }]]) }, `ignored`)).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape finds a getter a class defines", () => {',
+      '    class Box { get size() { return 3; } }',
+      '    expect(new Box()).toMatchSnapshot({ size: 3 });',
+      '  });',
+      '  test("property shape finds an own key of a null-prototype object", () => {',
+      '    expect(Object.assign(Object.create(null), { x: 1 })).toMatchSnapshot({ x: 1 });',
+      '  });',
+      '  test("property shape does not find a key inherited from Object.prototype", () => {',
+      '    const mismatch = () => expect({}).toMatchSnapshot({ toString: Object.prototype.toString });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape does not find a key inherited from Object.prototype one level down", () => {',
+      '    const mismatch = () => expect({ a: {} }).toMatchSnapshot({ a: { hasOwnProperty: Object.prototype.hasOwnProperty } });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("inline property shape does not find a key inherited from Object.prototype", () => {',
+      '    const mismatch = () => expect({}).toMatchInlineSnapshot({ toString: Object.prototype.toString }, `ignored`);',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("inline property shape does not find a key inherited from Object.prototype one level down", () => {',
+      '    const mismatch = () => expect({ a: {} }).toMatchInlineSnapshot({ a: { hasOwnProperty: Object.prototype.hasOwnProperty } }, `ignored`);',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape without keys over values that are not objects", () => {',
+      '    expect({ n: 0, z: null, u: undefined, l: [1] }).toMatchSnapshot({ n: {}, z: {}, u: {}, l: [{}] });',
+      '  });',
+      '  test("property shape with a key does not describe a string", () => {',
+      '    const mismatch = () => expect({ s: "x" }).toMatchSnapshot({ s: { length: 1 } });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape over a received value that is not an object", () => {',
+      '    const mismatch = () => expect(0).toMatchSnapshot({});',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Received value must be an object");',
+      '  });',
+      '  test("property shape keeps a received array under an object shape", () => {',
+      '    expect({ a: [5] }).toMatchSnapshot({ a: { 0: expect.any(Number) } });',
+      '  });',
       '  test("special values", () => {',
       '    const date = new Date(0);',
       '    date.toISOString = () => "instance spoofed";',
@@ -7654,6 +7802,37 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '  "id": Any<Number>,',
       '  "name": "Ada",',
       '  Symbol(key): 1,',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape finds a getter a class defines 1`] = `',
+      '{',
+      '  "size": 3,',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape finds an own key of a null-prototype object 1`] = `',
+      '{',
+      '  "x": 1,',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape keeps a received array under an object shape 1`] = `',
+      '{',
+      '  "a": [',
+      '    5,',
+      '  ],',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape without keys over values that are not objects 1`] = `',
+      '{',
+      '  "l": [',
+      '    {},',
+      '  ],',
+      '  "n": 0,',
+      '  "u": undefined,',
+      '  "z": null,',
       '}',
       '`;',
       '',
@@ -7809,6 +7988,79 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     proc = run([inline]);
     if (proc.exitCode !== 0)
       throw new Error(`Inline snapshot comparison failed: ${proc.stdout}${proc.stderr}`);
+
+    const containerInline = join(tmp, "inline-containers.test.js");
+    const containerSource = [
+      'test("Set and Map subset property shapes", () => {',
+      '  expect({ s: new Set([{ a: 1, b: 2 }]) }).toMatchInlineSnapshot({ s: new Set([{ a: 1 }]) }, `',
+      '    {',
+      '      "s": {},',
+      '    }',
+      '  `);',
+      '  expect({ m: new Map([["k", { a: 1, b: 2 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 1 }]]) }, `',
+      '    {',
+      '      "m": {},',
+      '    }',
+      '  `);',
+      '});',
+      '',
+    ].join("\n");
+    writeFileSync(containerInline, containerSource);
+    proc = run([containerInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(containerInline, "utf-8") !== containerSource)
+      throw new Error(`Container property shape inline snapshot failed: ${proc.stdout}${proc.stderr}`);
+
+    // a property shape finds a key as toMatchObject does, never on Object.prototype, and a shape without keys matches
+    // a value that is not an object, which the stored value keeps under a key and replaces in an array, as Vitest's
+    // deepMergeSnapshot writes them
+    const keyRulesInline = join(tmp, "inline-key-rules.test.js");
+    const keyRulesSource = [
+      'class Box { get size() { return 3; } }',
+      'test("a getter a class defines", () => {',
+      '  expect(new Box()).toMatchInlineSnapshot({ size: 3 }, `',
+      '    {',
+      '      "size": 3,',
+      '    }',
+      '  `);',
+      '});',
+      'test("a key inherited from a null-prototype object", () => {',
+      '  expect({ o: Object.create(Object.assign(Object.create(null), { x: 1 })) }).toMatchInlineSnapshot({ o: { x: 1 } }, `',
+      '    {',
+      '      "o": {',
+      '        "x": 1,',
+      '      },',
+      '    }',
+      '  `);',
+      '});',
+      'test("an own toString", () => {',
+      '  expect({ toString: Object.prototype.toString }).toMatchInlineSnapshot({ toString: Object.prototype.toString }, `',
+      '    {',
+      '      "toString": [Function],',
+      '    }',
+      '  `);',
+      '});',
+      'test("values that are not objects under a shape without keys", () => {',
+      '  const f = () => {};',
+      '  expect({ n: 0, s: "x", z: null, u: undefined, f, l: [1, f] }).toMatchInlineSnapshot({ n: {}, s: {}, z: {}, u: {}, f: {}, l: [{}, {}] }, `',
+      '    {',
+      '      "f": [Function],',
+      '      "l": [',
+      '        {},',
+      '        {},',
+      '      ],',
+      '      "n": 0,',
+      '      "s": "x",',
+      '      "u": undefined,',
+      '      "z": null,',
+      '    }',
+      '  `);',
+      '});',
+      '',
+    ].join("\n");
+    writeFileSync(keyRulesInline, keyRulesSource);
+    proc = run([keyRulesInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(keyRulesInline, "utf-8") !== keyRulesSource)
+      throw new Error(`Property shape key rules inline snapshot failed: ${proc.stdout}${proc.stderr}`);
 
     const unicodeInline = join(tmp, "inline-unicode.test.js");
     writeFileSync(unicodeInline,
@@ -8785,6 +9037,42 @@ await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test fil
     const small = collections("16");
     if (small <= plain)
       throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: GOCCIA_GC_VERIFY verifies the heap in every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The stressed side of scripts/engine/gcstress-tests.py runs GocciaTestRunner with GOCCIA_GC_VERIFY=1, which must
+    // turn heap verification on there as --gc-verify does in goccia: Goccia.build.gcStress reads it (ADR 0241).
+    const file = join(tmp, "gc-verify.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("gcStress", () => {',
+        '  const kept = Array.from({ length: 2000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(2000);",
+        "  expect(Goccia.build.gcStress).toBe(globalThis.expectGCStress);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    for (const [value, expected] of [[undefined, false], ["", false], ["1", true]] as const) {
+      const env: Record<string, string | undefined> = { ...process.env, GOCCIA_NURSERY_KB: "16" };
+      delete env.GOCCIA_GC_VERIFY;
+      if (value !== undefined) env.GOCCIA_GC_VERIFY = value;
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", `--global=expectGCStress=${expected}`],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_GC_VERIFY=${value}) exited ${proc.exitCode}: ${proc.stdout.toString()}\n${proc.stderr.toString()}`);
+      const report = JSON.parse(proc.stdout.toString());
+      if (report.passed !== 1)
+        throw new Error(`GOCCIA_GC_VERIFY=${value}: Goccia.build.gcStress should be ${expected}: ${proc.stdout.toString()}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -11134,6 +11422,7 @@ await section("Compile profiling: every counter grows with its shape...", verify
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
+await section("Compile profiling: a module entry is lexed and parsed once (#3010)...", verifyModuleEntryParsedOnce);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);
@@ -13105,7 +13394,7 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
       "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
       "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'PromiseRejectionEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
       "const before = keys(globalThis);",
-      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
+      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).join(','));",
       "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",
       "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
       "console.log('delete Blob:', delete globalThis.Blob, typeof globalThis.Blob);",
@@ -13142,8 +13431,8 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
     const eager = run({ GOCCIA_LAZY_SETUP: "0" });
     const deferredOut = normalizeLineEndings(deferred.stdout.toString());
     const eagerOut = normalizeLineEndings(eager.stdout.toString());
-    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable)
-    const expected = ["in: true 0", "desc: function true false true false", "delete Blob: true undefined",
+    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable; fetch is enumerable)
+    const expected = ["in: true fetch", "desc: function true false true false", "delete Blob: true undefined",
       "throws: InvalidCharacterError 5 true", "url: 1 hé", "abort: true AbortError", "response: 200 n function",
       "onerror: Uncaught Error: r", "keys kept: true false"];
     if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
@@ -22044,9 +22333,7 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // a decimal fraction's exact conversion, whose time grows with the square of its digits
-  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
-  // a decimal BigInt literal's conversion, which grows the same way
+  // a decimal BigInt literal's conversion, whose time grows with the square of its digits
   { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
   // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
   { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },

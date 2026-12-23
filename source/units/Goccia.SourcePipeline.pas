@@ -56,6 +56,10 @@ type
     { Opt-in record of where erased type syntax was, which `goccia:ast`
       reports in its expression view. Off by default. }
     RecordTypeRanges: Boolean;
+    { ES2026 12.7 identifiers: a non-ASCII character in an identifier must be
+      ID_Start or ID_Continue (TGocciaLexer.StandardIdentifiers). Off by
+      default: GocciaScript accepts any non-ASCII character there. }
+    StandardIdentifiers: Boolean;
   end;
 
   { One token of TGocciaSourcePipelineResult.Tokens. Offsets index the text
@@ -188,6 +192,43 @@ type
       const AOptions: TGocciaSourcePipelineOptions): TGocciaSourcePipelineModuleResult; static;
   end;
 
+const
+  COMPATIBILITY_MODE_PREFIX = 'compat-';
+
+  COMPATIBILITY_MODE_ASI = 'asi';
+  COMPATIBILITY_MODE_VAR = 'var';
+  COMPATIBILITY_MODE_FUNCTION = 'function';
+  COMPATIBILITY_MODE_TRADITIONAL_FOR_LOOP = 'traditional-for-loop';
+  COMPATIBILITY_MODE_WHILE_LOOPS = 'while-loops';
+  COMPATIBILITY_MODE_LOOSE_EQUALITY = 'loose-equality';
+  COMPATIBILITY_MODE_NON_STRICT_MODE = 'non-strict-mode';
+  COMPATIBILITY_MODE_ARGUMENTS_OBJECT = 'arguments-object';
+  COMPATIBILITY_MODE_LABEL = 'label';
+  COMPATIBILITY_MODE_FOR_IN_LOOP = 'for-in-loop';
+  COMPATIBILITY_MODE_ANNEX_B = 'annex-b';
+
+  { User-facing names for the `--compat-*` language modes (each CLI flag /
+    `goccia.json` key without its `compat-` prefix). `cfExperimentalJSModuleSource`
+    is a runtime module-loading switch rather than a `--compat-*` mode, so its
+    entry is empty. }
+  COMPATIBILITY_MODE_NAMES: array[TGocciaCompatibility] of string = (
+    COMPATIBILITY_MODE_ASI,
+    COMPATIBILITY_MODE_VAR,
+    COMPATIBILITY_MODE_FUNCTION,
+    COMPATIBILITY_MODE_TRADITIONAL_FOR_LOOP,
+    COMPATIBILITY_MODE_WHILE_LOOPS,
+    COMPATIBILITY_MODE_LOOSE_EQUALITY,
+    COMPATIBILITY_MODE_NON_STRICT_MODE,
+    COMPATIBILITY_MODE_ARGUMENTS_OBJECT,
+    COMPATIBILITY_MODE_LABEL,
+    COMPATIBILITY_MODE_FOR_IN_LOOP,
+    COMPATIBILITY_MODE_ANNEX_B,
+    ''
+  );
+
+function TryParseCompatibilityModeName(const AName: string;
+  out AFlag: TGocciaCompatibility): Boolean;
+
 implementation
 
 uses
@@ -211,6 +252,22 @@ threadvar
   // (nil at rest), so it is not a thread-exit leak (object-reference threadvar
   // audit, #892).
   GActiveSourcePipelineOptionsScope: TGocciaSourcePipelineOptionsScope;
+
+function TryParseCompatibilityModeName(const AName: string;
+  out AFlag: TGocciaCompatibility): Boolean;
+var
+  Candidate: TGocciaCompatibility;
+begin
+  if AName = '' then
+    Exit(False);
+  for Candidate := Low(TGocciaCompatibility) to High(TGocciaCompatibility) do
+    if COMPATIBILITY_MODE_NAMES[Candidate] = AName then
+    begin
+      AFlag := Candidate;
+      Exit(True);
+    end;
+  Result := False;
+end;
 
 function SourceTextToLines(const ASource: string): TStringList;
 begin
@@ -595,6 +652,7 @@ begin
   Result.CollectComments := False;
   Result.CollectTokens := False;
   Result.RecordTypeRanges := False;
+  Result.StandardIdentifiers := False;
 end;
 
 class function TGocciaSourcePipeline.CurrentOptionsOrDefault: TGocciaSourcePipelineOptions;
@@ -688,6 +746,7 @@ begin
         TGocciaSourceCoordinates.Create(SourceText, @CheckCompileLimitsNow));
       Lexer.MeasureScanTime := True;
       Lexer.CollectComments := AOptions.CollectComments;
+      Lexer.StandardIdentifiers := AOptions.StandardIdentifiers;
       // ES2026 B.1.1: Script code only, and only under compat-annex-b. A
       // detected entry is read as a Script until its goal is known.
       Lexer.HTMLComments := (cfAnnexB in AOptions.Compatibility) and

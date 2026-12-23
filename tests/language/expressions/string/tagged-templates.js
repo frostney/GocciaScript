@@ -544,4 +544,71 @@ describe("tagged templates", () => {
     expect([...first]).toEqual(["a", "b"]);
     expect(Object.isFrozen(first)).toBe(true);
   });
+
+  test("a private method used as a tag gets its object as this", () => {
+    class C {
+      #prefix = "p:";
+      #tag(strings) { return this?.#prefix + strings[0]; }
+      run() { return this.#tag`text`; }
+    }
+    expect(new C().run()).toBe("p:text");
+  });
+
+  test("a private method at the end of a parenthesized optional chain gets its object as this", () => {
+    class C {
+      #prefix = "p:";
+      #tag(strings) { return this?.#prefix + strings[0]; }
+      run(o) { return (o?.#tag)`text`; }
+    }
+    const c = new C();
+    expect(c.run(c)).toBe("p:text");
+  });
+
+  test("a super method used as a tag gets the current object as this", () => {
+    class Base {
+      tag(strings) { return this?.prefix + strings[0]; }
+    }
+    class Derived extends Base {
+      prefix = "d:";
+      tag() { return "derived"; }
+      run() { return super.tag`text`; }
+    }
+    expect(new Derived().run()).toBe("d:text");
+  });
+
+  test("a computed super method used as a tag gets the current object as this", () => {
+    const base = { tag(strings) { return this?.prefix + strings[0]; } };
+    const o = {
+      __proto__: base,
+      prefix: "o:",
+      run(name) { return super[name]`text`; },
+    };
+    expect(o.run("tag")).toBe("o:text");
+  });
+
+  test("a super method used as a tag before super() throws a ReferenceError", () => {
+    class Base {
+      tag() {}
+    }
+    class Derived extends Base {
+      constructor() {
+        super.tag`text`;
+        super();
+      }
+    }
+    expect(() => new Derived()).toThrow(ReferenceError);
+  });
+
+  test("a computed super method used as a tag before super() throws before its key is evaluated", () => {
+    let evaluated = 0;
+    class Base {}
+    class Derived extends Base {
+      constructor() {
+        super[evaluated++]`text`;
+        super();
+      }
+    }
+    expect(() => new Derived()).toThrow(ReferenceError);
+    expect(evaluated).toBe(0);
+  });
 });

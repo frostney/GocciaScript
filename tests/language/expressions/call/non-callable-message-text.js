@@ -75,6 +75,30 @@ describe("non-callable callee messages", () => {
     expect(messageOf(() => (3)())).toBe("3 is not a function");
   });
 
+  test("names a member of a parenthesised object with the parentheses", () => {
+    const o = { a: {} };
+    expect(messageOf(() => ((o.a)).b())).toBe("((o.a)).b is not a function");
+    expect(messageOf(() => ((0, o.a)["b"])())).toBe(
+      '(0, o.a)["b"] is not a function',
+    );
+  });
+
+  test("names a member of a parenthesised optional chain with the parentheses", () => {
+    const o = { a: {} };
+    expect(messageOf(() => (o?.a).b())).toBe("(o?.a).b is not a function");
+    expect(messageOf(() => ((o?.a).b)())).toBe("(o?.a).b is not a function");
+    expect(messageOf(() => ((o?.a)).b())).toBe("((o?.a)).b is not a function");
+    expect(messageOf(() => (((o?.a)))["b"]())).toBe(
+      '(((o?.a)))["b"] is not a function',
+    );
+  });
+
+  test("names a parenthesised optional chain as the callee", () => {
+    const o = { a: 1 };
+    expect(messageOf(() => (o?.a)())).toBe("o?.a is not a function");
+    expect(messageOf(() => ((o?.["a"]))())).toBe('o?.["a"] is not a function');
+  });
+
   test("names a non-callable tag in a tagged template", () => {
     const t = 1;
     expect(messageOf(() => t`x`)).toBe("t is not a function");

@@ -84,3 +84,62 @@ describe("toMatchInlineSnapshot", () => {
     );
   });
 });
+
+// Vitest is the oracle: its snapshot client checks a property shape with
+// equals(received, shape, [iterableEquality, subsetEquality]), as toMatchObject
+// does, so a key is found on the received object or a prototype other than
+// Object.prototype, and a shape without keys matches any value under a key.
+describe("toMatchInlineSnapshot with a property shape", () => {
+  test("does not find a key inherited from Object.prototype", () => {
+    const mismatch = () => expect({}).toMatchInlineSnapshot({ toString: Object.prototype.toString }, `ignored`);
+    expect(mismatch).toThrow(Error);
+    expect(mismatch).toThrow("Snapshot properties mismatched");
+  });
+
+  test("does not find a key inherited from Object.prototype one level down", () => {
+    const shape = { a: { hasOwnProperty: Object.prototype.hasOwnProperty } };
+    const mismatch = () => expect({ a: {} }).toMatchInlineSnapshot(shape, `ignored`);
+    expect(mismatch).toThrow(Error);
+    expect(mismatch).toThrow("Snapshot properties mismatched");
+  });
+
+  test("finds a getter a class defines", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).toMatchInlineSnapshot({ size: 3 }, `
+      {
+        "size": 3,
+      }
+    `);
+  });
+
+  test("matches a value that is not an object under a shape without keys and stores the value", () => {
+    expect({ n: 0, z: null }).toMatchInlineSnapshot({ n: {}, z: {} }, `
+      {
+        "n": 0,
+        "z": null,
+      }
+    `);
+  });
+
+  test("stores a received array under an object shape as the array", () => {
+    expect({ a: [5] }).toMatchInlineSnapshot({ a: { 0: expect.any(Number) } }, `
+      {
+        "a": [
+          5,
+        ],
+      }
+    `);
+  });
+
+  test("stores a received array at the top under an object shape as the array", () => {
+    expect([5]).toMatchInlineSnapshot({ 0: expect.any(Number) }, `
+      [
+        5,
+      ]
+    `);
+  });
+});

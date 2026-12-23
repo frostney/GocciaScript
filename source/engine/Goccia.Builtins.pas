@@ -271,15 +271,11 @@ begin
   Result := True;
 end;
 
-{ the milliseconds since the time origin (TimeOriginInit); the mock's monotonic time (fake timers) as it is }
 function Perf_Now(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Ms: Double; Ns, Origin: Int64;
+var Ms: Double;
 begin
-  if MonoOverride(Ms) then begin Res := MkDouble(Ms); Exit(True); end;
-  if not HostMonoNs(Ns) then Exit(False);
-  Origin := TimeOriginMonoNs;
-  Res := MkDouble((Ns - Origin) / 1e6);
-  Result := True;
+  Result := PerformanceNowMs(Ms);
+  if Result then Res := MkDouble(Ms);
 end;
 
 function Date_Now(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -3977,7 +3973,8 @@ begin
   N(GlobalObj, '__gocciaInjectFault', G_InjectFault, 1);
   {$ENDIF}
   PerfObj := NewProtoObject(ObjectProto);
-  DefineHidden(GlobalObj, 'performance', PerfObj);
+  { High Resolution Time / Web IDL §3.8 & §3.7.6: WindowOrWorkerGlobalScope attribute is enumerable }
+  DefineOwn(GlobalObj, AtomOf('performance'), PerfObj, pfDefault);
   N(PerfObj, 'now', Perf_Now, 0);
   DateObj := NewProtoObject(ObjectProto);
   DefineHidden(GlobalObj, 'Date', DateObj);

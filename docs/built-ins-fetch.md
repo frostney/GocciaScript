@@ -224,7 +224,7 @@ An `AbortSignal.timeout()` signal's `abort` event fires from the timer task that
 | `target.removeEventListener(type, callback, options?)` | Removes the listener matching `(type, callback, capture)` |
 | `target.dispatchEvent(event)` | Invokes matching listeners in registration order; returns `false` when a cancelable event was canceled |
 | `new Event(type, eventInit?)` | Creates an event; `eventInit` accepts `bubbles`, `cancelable` and `composed` |
-| `event.type`, `event.target`, `event.currentTarget`, `event.eventPhase`, `event.timeStamp` | Event identity and dispatch state; `eventPhase` compares with `Event.NONE`, `Event.CAPTURING_PHASE`, `Event.AT_TARGET` and `Event.BUBBLING_PHASE` |
+| `event.type`, `event.target`, `event.currentTarget`, `event.eventPhase`, `event.timeStamp` | Event identity and dispatch state; `eventPhase` compares with `Event.NONE`, `Event.CAPTURING_PHASE`, `Event.AT_TARGET` and `Event.BUBBLING_PHASE`. `timeStamp` is what `performance.now()` answered when the event was created |
 | `event.bubbles`, `event.cancelable`, `event.defaultPrevented`, `event.preventDefault()` | Cancellation surface |
 | `event.stopPropagation()`, `event.stopImmediatePropagation()` | `stopPropagation()` keeps the event from reaching other targets, while the current target's other listeners still run; `stopImmediatePropagation()` also skips the current target's remaining listeners. Neither interrupts the listener that calls it |
 | `event.isTrusted` | `true` for an event the engine fires, such as `AbortSignal`'s `abort` event; `false` for one a script constructs or dispatches |

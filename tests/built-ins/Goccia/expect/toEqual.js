@@ -573,3 +573,414 @@ describe("toEqual with typed arrays", () => {
     expect(withExtra).not.toEqual(new Uint8Array([1]));
   });
 });
+
+describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes", () => {
+  class SubDate extends Date {}
+  class SubRegExp extends RegExp {}
+  class SubNumber extends Number {}
+  class SubBoolean extends Boolean {}
+  class SubURL extends URL {}
+
+  test("compares Dates by time value and treats two invalid Dates as equal", () => {
+    expect(new Date(5)).toEqual(new Date(5));
+    expect(new Date(0)).not.toEqual(new Date(1));
+    expect(new Date(NaN)).toEqual(new Date(NaN));
+    expect(new Date(NaN)).not.toEqual(new Date(0));
+    expect({ at: new Date(0) }).not.toEqual({ at: new Date(1) });
+    expect(new Date(0)).not.toEqual({});
+    expect(new Date(0)).not.toEqual(0);
+    expect(Object.assign(new Date(0), { extra: 1 })).toEqual(new Date(0));
+    expect(new SubDate(0)).toEqual(new Date(0));
+    expect(new SubDate(0)).not.toEqual(new Date(1));
+  });
+
+  test("honours an own valueOf override or a Date-tagged function", () => {
+    const overridden = new Date(0);
+    overridden.valueOf = () => 1;
+    expect(overridden).toEqual(new Date(1));
+    expect(overridden).not.toEqual(new Date(0));
+
+    const fakeDate = () => {};
+    fakeDate[Symbol.toStringTag] = "Date";
+    fakeDate.valueOf = () => 0;
+    expect(new Date(0)).toEqual(fakeDate);
+    expect(new Date(1)).not.toEqual(fakeDate);
+
+    const negZeroDate = { [Symbol.toStringTag]: "Date", valueOf: () => -0 };
+    expect(new Date(0)).toEqual(negZeroDate);
+  });
+
+  test("compares RegExps by source and flags and ignores lastIndex and own keys", () => {
+    expect(/a/gi).toEqual(/a/ig);
+    expect(/a/).not.toEqual(/b/);
+    expect(/a/g).not.toEqual(/a/i);
+    expect(/a/).not.toEqual({});
+
+    const moved = /a/g;
+    moved.lastIndex = 5;
+    expect(moved).toEqual(/a/g);
+    expect(Object.assign(/a/, { extra: 1 })).toEqual(/a/);
+    expect(new SubRegExp("a", "g")).toEqual(/a/g);
+
+    const fakeRegExp = () => {};
+    fakeRegExp[Symbol.toStringTag] = "RegExp";
+    fakeRegExp.source = "a";
+    fakeRegExp.flags = "g";
+    expect(/a/g).toEqual(fakeRegExp);
+    expect(/a/i).not.toEqual(fakeRegExp);
+  });
+
+  test("compares Number objects by primitive value and ignores their own keys", () => {
+    expect(new Number(1)).toEqual(new Number(1));
+    expect(new Number(1)).not.toEqual(new Number(2));
+    expect(new Number(NaN)).toEqual(new Number(NaN));
+    expect(new Number(-0)).not.toEqual(new Number(0));
+    expect(new Number(1)).not.toEqual(1);
+    expect(new Number(1)).not.toEqual({});
+    expect(Object.assign(new Number(1), { extra: 1 })).toEqual(new Number(1));
+    expect(new SubNumber(1)).toEqual(new Number(1));
+
+    const overriddenNum = new Number(1);
+    overriddenNum.valueOf = () => 2;
+    expect(overriddenNum).toEqual(new Number(2));
+    expect(overriddenNum).not.toEqual(new Number(1));
+
+    const fakeNumFn = () => {};
+    fakeNumFn[Symbol.toStringTag] = "Number";
+    fakeNumFn.valueOf = () => 1;
+    expect(new Number(1)).not.toEqual(fakeNumFn);
+  });
+
+  test("compares Boolean objects by primitive value", () => {
+    expect(new Boolean(true)).toEqual(new Boolean(true));
+    expect(new Boolean(true)).not.toEqual(new Boolean(false));
+    expect(new Boolean(true)).not.toEqual(true);
+    expect(new Boolean(true)).not.toEqual({});
+    expect(new SubBoolean(true)).toEqual(new Boolean(true));
+  });
+
+  test("compares String objects by primitive value and their own keys", () => {
+    expect(new String("a")).toEqual(new String("a"));
+    expect(new String("a")).not.toEqual(new String("b"));
+    expect(new String("")).toEqual(new String(""));
+    expect(new String("")).not.toEqual({});
+    expect(new String("a")).not.toEqual("a");
+    expect(new String("a")).not.toEqual({ 0: "a" });
+    expect(new String("a")).not.toEqual(["a"]);
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toEqual(new String("a"));
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toEqual(
+      Object.assign(new String("a"), { extra: 2 }),
+    );
+    expect(Object.assign(new String("a"), { extra: 1 })).toEqual(
+      Object.assign(new String("a"), { extra: 1 }),
+    );
+  });
+
+  test("compares a String object's own entries in order and count, one holding undefined included", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
+    expect(str("a", { x: undefined })).not.toEqual(new String("a"));
+    expect(str("a", { x: 1, y: 2 })).not.toEqual(str("a", { y: 2, x: 1 }));
+    expect(str("a", { x: { p: 1 } })).toEqual(str("a", { x: { p: 1 } }));
+
+    const a = new String("a");
+    a.self = a;
+    const b = new String("a");
+    b.self = b;
+    expect(a).toEqual(b);
+  });
+
+  test("does not match a String object's own key holding undefined with a matcher that accepts undefined", () => {
+    const str = (v) => Object.assign(new String("a"), { x: v });
+    expect(str(undefined)).not.toEqual(str(expect.toBeOneOf([undefined, 1])));
+  });
+
+  test("compares two String objects as iterables: no valueOf call, the same constructor", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    class SubString extends String {}
+    expect(hide(new String("a"), "valueOf", thrower)).toEqual(new String("a"));
+    expect(new String("a")).toEqual(hide(new String("a"), "valueOf", thrower));
+    expect(hide(new String("a"), "valueOf", thrower)).not.toEqual(new String("b"));
+    expect(hide(new String("a"), "valueOf", () => "b")).toEqual(new String("a"));
+    expect(new SubString("a")).not.toEqual(new String("a"));
+    expect(new String("a")).not.toEqual(new SubString("a"));
+    expect([new SubString("a")]).not.toEqual([new String("a")]);
+    expect(new SubString("a")).toEqual(new SubString("a"));
+    expect(new String("a\u{1F600}")).toEqual(new String("a\u{1F600}"));
+  });
+
+  test("iterates a String object with an iterator, toString, Symbol.toPrimitive or size of its own", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    expect(hide(new String("a"), "toString", () => "b")).not.toEqual(new String("a"));
+    expect(hide(new String("a"), Symbol.toPrimitive, () => "b")).not.toEqual(new String("a"));
+    expect(() => expect(hide(new String("a"), "toString", thrower)).toEqual(new String("a")))
+      .toThrow("called");
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "b"))).toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "c"))).not.toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a"))).not.toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "b", "c"))).not.toEqual(new String("ab"));
+    expect(hide(new String("a"), "size", 1)).not.toEqual(new String("a"));
+    expect(hide(new String("a"), "size", 1)).toEqual(hide(new String("a"), "size", 1));
+    class Shout extends String {
+      toString() { return "x"; }
+    }
+    expect(new Shout("a")).toEqual(new Shout("a"));
+    expect(new Shout("a")).not.toEqual(new Shout("b"));
+
+    let closed = 0;
+    const endless = () => ({ next: () => ({ done: false, value: "z" }), return() { closed++; return {}; } });
+    expect(hide(new String("ab"), Symbol.iterator, endless)).not.toEqual(new String("ab"));
+    expect(closed).toBe(1);
+
+    const selfish = () => { const s = new String("a"); return hide(s, Symbol.iterator, ({ *g() { yield s; } }).g); };
+    expect(selfish()).toEqual(selfish());
+  });
+
+  test("reads an unmodified String object from the captured intrinsics beside a modified one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    // every member the comparison reads of the modified object is its own, so only the unmodified one could reach
+    // String.prototype
+    const modified = (text, ...values) => {
+      const s = hide(new String(text), Symbol.iterator, gen(...values));
+      return hide(hide(s, "constructor", String), "size", undefined);
+    };
+    const replacing = (keys, descriptor, run) => {
+      const saved = keys.map((k) => Object.getOwnPropertyDescriptor(String.prototype, k));
+      keys.forEach((k) => Object.defineProperty(String.prototype, k, { ...descriptor, configurable: true }));
+      try {
+        run();
+      } finally {
+        keys.forEach((k, i) => {
+          if (saved[i] === undefined) delete String.prototype[k];
+          else Object.defineProperty(String.prototype, k, saved[i]);
+        });
+      }
+    };
+    const throwing = { get() { throw new Error("String.prototype was read"); } };
+    replacing([Symbol.iterator, "constructor", "size", "toString", Symbol.toPrimitive], throwing, () => {
+      expect(modified("ab", "a", "b")).toEqual(new String("ab"));
+      expect(new String("ab")).toEqual(modified("ab", "a", "b"));
+      expect(modified("ab", "a", "c")).not.toEqual(new String("ab"));
+      expect(new String("ab")).not.toEqual(modified("ab", "a"));
+      expect(new String("a\u{1F600}")).toEqual(modified("a\u{1F600}", "a", "\u{1F600}"));
+      expect([modified("ab", "a", "b")]).toEqual([new String("ab")]);
+    });
+    replacing([Symbol.iterator], { value: gen("z", "z"), writable: true }, () => {
+      expect(modified("ab", "a", "b")).toEqual(new String("ab"));
+      expect(new String("ab")).toEqual(modified("ab", "a", "b"));
+      expect(modified("ab", "z", "z")).not.toEqual(new String("ab"));
+      expect(new String("ab")).toStrictEqual(modified("ab", "a", "b"));
+    });
+    replacing([Symbol.iterator], throwing, () => {
+      expect(modified("ab", "a", "b")).toStrictEqual(new String("ab"));
+    });
+  });
+
+  test("compares a String-tagged object by valueOf alone without an iterator, and by what it yields with one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    const tagged = (text, extra) => ({ [Symbol.toStringTag]: "String", valueOf: () => text, ...extra });
+    expect(new String("a")).toEqual(tagged("a"));
+    expect(tagged("a", { x: 1 })).toEqual(tagged("a", { y: 2 }));
+    expect(tagged("a")).not.toEqual(tagged("b"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).toEqual(new String("a"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).not.toEqual(new String("b"));
+    const bare = () => Object.setPrototypeOf(new String("a"), null);
+    expect(() => expect(bare()).toEqual(bare())).toThrow(TypeError);
+    const one = gen(1);
+    const iterable = (iterator) => ({ [Symbol.toStringTag]: "String", [Symbol.iterator]: iterator, valueOf: thrower });
+    expect(iterable(one)).toEqual(iterable(one));
+    expect(iterable(gen(1))).not.toEqual(iterable(gen(2)));
+    const taggedArray = () => hide(["a"], Symbol.toStringTag, "String");
+    expect(taggedArray()).not.toEqual(taggedArray());
+  });
+
+  test("reads a subclass's or an own valueOf, Symbol.toPrimitive, source, flags and flag property live", () => {
+    class TwoNumber extends Number {
+      valueOf() { return 2; }
+    }
+    expect(new TwoNumber(1)).toEqual(new Number(2));
+    expect(Object.defineProperty(new Date(0), Symbol.toPrimitive, { value: () => 5 })).toEqual(new Date(5));
+    expect(Object.defineProperty(/a/g, "source", { value: "b" })).toEqual(/b/g);
+    expect(Object.defineProperty(/a/g, "flags", { value: "i" })).toEqual(/a/i);
+    expect(Object.defineProperty(/a/, "global", { value: true })).toEqual(/a/g);
+    class MultilineRegExp extends RegExp {
+      get flags() { return "m"; }
+    }
+    expect(new MultilineRegExp("a", "g")).toEqual(/a/m);
+
+    const bool = new Boolean(true);
+    bool.valueOf = () => false;
+    expect(bool).toEqual(new Boolean(false));
+
+    const f = () => {};
+    f[Symbol.toStringTag] = "Number";
+    const g = () => {};
+    g[Symbol.toStringTag] = "Number";
+    expect(f).not.toEqual(g);
+  });
+
+  test("distinguishes boxed Symbol and BigInt objects from primitives and plain objects", () => {
+    const sym = Symbol("a");
+    expect(Object(sym)).not.toEqual(sym);
+    expect(Object(sym)).not.toEqual({});
+    expect(Object(Symbol("a"))).toEqual(Object(Symbol("b")));
+
+    expect(Object(1n)).not.toEqual(1n);
+    expect(Object(1n)).not.toEqual({});
+    expect(Object(1n)).toEqual(Object(2n));
+  });
+
+  test("compares Temporal objects by value and never equates them with plain objects", () => {
+    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).toEqual(
+      Temporal.Instant.from("2025-01-01T00:00:00Z"),
+    );
+    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).not.toEqual(
+      Temporal.Instant.from("2025-01-02T00:00:00Z"),
+    );
+    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).toEqual(
+      Temporal.ZonedDateTime.from("2025-01-01T00:00:00[Etc/UTC]"),
+    );
+    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).not.toEqual(
+      Temporal.ZonedDateTime.from("2025-01-02T00:00:00[UTC]"),
+    );
+    expect(Temporal.PlainDateTime.from("2025-01-01T10:00:00")).not.toEqual(
+      Temporal.PlainDateTime.from("2025-01-01T11:00:00"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).toEqual(
+      Temporal.PlainDate.from("2025-01-01"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual(
+      Temporal.PlainDate.from("2025-01-02"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual({});
+    // an equals of its own decides by whether its answer is truthy, under not as well
+    const answering = (answer) =>
+      Object.defineProperty(Temporal.PlainDate.from("2025-01-01"), "equals", { value: () => answer });
+    expect(answering(1)).toEqual(Temporal.PlainDate.from("2025-01-02"));
+    expect(answering(0)).not.toEqual(Temporal.PlainDate.from("2025-01-01"));
+    expect({ d: answering("") }).not.toEqual({ d: Temporal.PlainDate.from("2025-01-01") });
+    expect(() => expect(answering(0)).toEqual(Temporal.PlainDate.from("2025-01-01"))).toThrow();
+    expect(() => expect(answering(1)).not.toEqual(Temporal.PlainDate.from("2025-01-02"))).toThrow();
+    expect(Temporal.PlainTime.from("10:00:00")).not.toEqual(
+      Temporal.PlainTime.from("11:00:00"),
+    );
+    expect(Temporal.PlainYearMonth.from("2025-01")).not.toEqual(
+      Temporal.PlainYearMonth.from("2025-02"),
+    );
+    expect(Temporal.PlainMonthDay.from("01-01")).not.toEqual(
+      Temporal.PlainMonthDay.from("01-02"),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).toEqual(
+      Temporal.Duration.from({ hours: 1 }),
+    );
+    expect(Temporal.Duration.from({ days: 0 })).toEqual(
+      Temporal.Duration.from({ seconds: 0 }),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
+      Temporal.Duration.from({ minutes: 60 }),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
+      Temporal.Duration.from({ hours: 2 }),
+    );
+  });
+
+  test("compares URLs by href and never equates them with plain or fake objects", () => {
+    expect(new URL("https://a.example")).toEqual(new URL("https://a.example/"));
+    expect(new URL("https://a.example")).not.toEqual(new URL("https://b.example"));
+    expect(new URL("https://a.example")).not.toEqual({});
+    expect(new URL("https://a.example")).not.toEqual({
+      [Symbol.toStringTag]: "URL",
+      href: "https://a.example/",
+    });
+    expect(new SubURL("https://a.example")).toEqual(new URL("https://a.example"));
+
+    const taggedUrl = new URL("https://a.example");
+    Object.defineProperty(taggedUrl, Symbol.toStringTag, { value: "Other" });
+    expect(taggedUrl).toEqual(new URL("https://a.example"));
+  });
+
+  test("distinguishes values by Object.prototype.toString class", () => {
+    expect({ [Symbol.toStringTag]: "A" }).not.toEqual({ [Symbol.toStringTag]: "B" });
+    expect({ [Symbol.toStringTag]: "A" }).not.toEqual({});
+    expect({ [Symbol.toStringTag]: "A", x: 1 }).toEqual({
+      [Symbol.toStringTag]: "A",
+      x: 1,
+    });
+    expect(new ArrayBuffer(1)).not.toEqual({});
+    expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
+    expect(new SharedArrayBuffer(1)).not.toEqual({});
+    expect(new DataView(new ArrayBuffer(1))).not.toEqual({});
+    expect(new WeakMap()).not.toEqual({});
+    expect(Promise.resolve(1)).not.toEqual({});
+
+    const taggedArray = [1];
+    Object.defineProperty(taggedArray, Symbol.toStringTag, { value: "Other" });
+    expect(taggedArray).not.toEqual([1]);
+
+    const taggedSet = new Set([1]);
+    Object.defineProperty(taggedSet, Symbol.toStringTag, { value: "Other" });
+    expect(taggedSet).toEqual(new Set([1]));
+
+    const taggedMap = new Map([["a", 1]]);
+    Object.defineProperty(taggedMap, Symbol.toStringTag, { value: "Other" });
+    expect(taggedMap).toEqual(new Map([["a", 1]]));
+
+    const taggedTyped = new Uint8Array([1]);
+    Object.defineProperty(taggedTyped, Symbol.toStringTag, { value: "Other" });
+    expect(taggedTyped).toEqual(new Uint8Array([1]));
+  });
+
+  test("ignores ArrayBuffer and DataView bytes", () => {
+    expect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer);
+    expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
+      new DataView(new Uint8Array([2]).buffer),
+    );
+  });
+
+  test("applies value equality inside Sets, Maps, toContainEqual, objectContaining and mocks", () => {
+    expect(new Set([new Date(0)])).toEqual(new Set([new Date(0)]));
+    expect(new Set([new Date(0)])).not.toEqual(new Set([new Date(1)]));
+    expect(new Set([new Number(1)])).toEqual(new Set([new Number(1)]));
+    expect(new Set([new Number(1)])).not.toEqual(new Set([new Number(2)]));
+    expect(new Set([new Number(1)])).not.toEqual(new Set([1]));
+    expect(new Set([new String("a")])).not.toEqual(new Set([new String("b")]));
+    expect(new Set([new Boolean(true)])).not.toEqual(new Set([new Boolean(false)]));
+    expect(new Set([/a/])).not.toEqual(new Set([/b/]));
+    expect(new Set([Temporal.PlainDate.from("2025-01-01")])).not.toEqual(
+      new Set([Temporal.PlainDate.from("2025-01-02")]),
+    );
+    expect(new Set([new URL("https://a.example")])).not.toEqual(
+      new Set([new URL("https://b.example")]),
+    );
+
+    expect(new Map([[new Number(1), "a"]])).not.toEqual(
+      new Map([[new Number(2), "a"]]),
+    );
+    expect(new Map([["k", new Date(0)]])).not.toEqual(
+      new Map([["k", new Date(1)]]),
+    );
+
+    expect([new Date(0)]).not.toContainEqual(new Date(1));
+    expect([new Date(0)]).toContainEqual(new Date(0));
+    expect({ at: new Date(0) }).not.toEqual(
+      expect.objectContaining({ at: new Date(1) }),
+    );
+    expect({ at: new Date(0) }).toEqual(
+      expect.objectContaining({ at: new Date(0) }),
+    );
+    expect([new Date(0)]).not.toEqual(expect.arrayContaining([new Date(1)]));
+    expect({ at: new Date(0) }).not.toHaveProperty("at", new Date(1));
+
+    const fn = mock(() => new Date(0));
+    fn(new Date(0));
+    expect(fn).toHaveBeenCalledWith(new Date(0));
+    expect(fn).not.toHaveBeenCalledWith(new Date(1));
+    expect(fn).toHaveReturnedWith(new Date(0));
+    expect(fn).not.toHaveReturnedWith(new Date(1));
+  });
+});

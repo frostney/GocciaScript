@@ -32,7 +32,7 @@ The epoch and monotonic callbacks must return either an `Int64`-range `BigInt` o
 
 `streamId` is an opaque `BigInt`. The initial engine receives `0n`; child engines receive derived identifiers. Providers that maintain random state should key it by this value, as shown in [the complete example](../examples/custom-host-environment.js).
 
-The provider module is evaluated after file loading is available but before the loader runtime profile extensions attach. Its exported callbacks remain rooted for the engine lifetime. A provider callback must not recursively read the source it supplies—for example, `random` must not call `Math.random()`, and a clock callback must not call `Date.now()`.
+The provider module is evaluated after file loading is available but before the loader runtime profile extensions attach. Its exported callbacks remain rooted for the engine lifetime. A provider callback must not recursively read the source it supplies—for example, `random` must not call `Math.random()`, and a clock callback must not call `Date.now()`. What a clock callback throws is thrown by what read the clock: `Date.now()`, `performance.now()`, `console.time()`, `timeLog()` and `timeEnd()`, and whatever creates an event. So `controller.abort()` throws it without calling the signal's listeners, and an uncaught error is reported as the clock's instead.
 
 `--host-environment` and `--deterministic` are mutually exclusive. The equivalent configuration-file key is `"host-environment"`; a module a config names resolves from that config file and loads as a guest module under the script's capabilities rather than as a host module (see [Permissions](permissions.md#config-files)).
 
@@ -46,7 +46,7 @@ Engine.HostEnvironment := 'provider.js';   { evaluated before the entry, as --ho
 Result := Engine.Run('app.js', Source);
 ```
 
-`HostEnvironment` names the provider module above; its time zone is read once, before the first run's entry. `Deterministic := True` selects the [deterministic profile](#deterministic-profile) instead; the two are exclusive. `RandomRoot` gives a deterministic engine realm 0's `Math.random` stream, an `IGocciaHostRandom` such as another engine's `ForkRandom`, which is how a sandbox's nested run keeps a stream of its own. The engine takes no clock object: wall and monotonic time come from the system clocks, the provider module, or the profile.
+`HostEnvironment` names the provider module above; its time zone is read once, before the first run's entry. `Deterministic := True` selects the [deterministic profile](#deterministic-profile) instead; the two are exclusive, and a run with both fails with a `TypeError`. `RandomRoot` gives a deterministic engine realm 0's `Math.random` stream, an `IGocciaHostRandom` such as another engine's `ForkRandom`, which is how a sandbox's nested run keeps a stream of its own. The engine takes no clock object: wall and monotonic time come from the system clocks, the provider module, or the profile.
 
 ## Deterministic Profile
 
@@ -56,9 +56,11 @@ The sandbox virtual filesystem is such state. In `GocciaRunner`'s sandbox mode, 
 
 ## Mocked Clocks
 
-The test runner's fake timers (`prelude/timers.js`) layer a mocked clock over the configured providers rather than replacing them: a mocked epoch time, a mocked monotonic time, or both. This is the layer the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) installs, so `Date`, `Temporal.Now`, and `performance` all report the same simulated instant.
+The test runner's fake timers (`prelude/timers.js`) layer a mocked clock over the configured providers rather than replacing them: a mocked epoch time, a mocked monotonic time, or both. This is the layer the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) installs, so `Date`, `Temporal.Now`, and `performance` all report the same simulated instant. An event's `timeStamp` and `console.time` read the clock as `performance.now()` does.
 
-The two halves are independent. Freezing the date alone — `vi.setSystemTime()` outside `vi.useFakeTimers()` — leaves monotonic time real, so `performance.now()` keeps measuring elapsed wall time. Under fake timers both are mocked, and `performance.now()` reports elapsed **virtual** time from the moment the clock was installed, which a `setSystemTime` jump does not move.
+The two halves are independent. Freezing the date alone — `vi.setSystemTime()` outside `vi.useFakeTimers()` — leaves the engine's own monotonic time, so `performance.now()` keeps measuring what it measured before: elapsed wall time on the system's clock. Under fake timers both are mocked, and `performance.now()` reports elapsed **virtual** time from the moment the clock was installed, which a `setSystemTime` jump does not move.
+
+The clock under the mock is the engine's own: the provider module's, the deterministic profile's fixed one, or the system's. `vi.useRealTimers()` gives it back, fake timers installed without a start time begin at it, and `vi.getRealSystemTime()` reads it. A mock ends with its engine.
 
 ## Default Compatibility
 
