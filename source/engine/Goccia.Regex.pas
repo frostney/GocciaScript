@@ -1767,8 +1767,8 @@ begin
   FLen := Len;
   if Start > Len then Exit(False);
   P := Start;
-  { a start inside a surrogate pair moves to the pair (Unicode mode), the empty pattern's included: no match begins
-    inside a pair (ECMA-262 es2026 22.2.7.2 RegExpBuiltinExec, sec-regexpbuiltinexec, step 13.b's inputIndex) }
+  { ES2026 §22.2.7.2 RegExpBuiltinExec step 13.b: with u or v, a start inside a surrogate pair moves back to the
+    pair, on every path below, the empty pattern's included }
   if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);
   if FEmpty then
   begin
@@ -1781,7 +1781,7 @@ begin
   begin
     { ^(?:lit|...)$: the whole subject one of the literals (^ holds only at the start) }
     Result := False;
-    if (Start <> 0) or (Len >= High(FLitFrom)) then Exit;
+    if (P <> 0) or (Len >= High(FLitFrom)) then Exit;
     for I := FLitFrom[Len] to FLitFrom[Len + 1] - 1 do
       if (Len = 0) or CompareMem(Chars, PWideChar(FLits[I]), Len * SizeOf(WideChar)) then
       begin

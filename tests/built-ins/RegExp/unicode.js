@@ -408,9 +408,24 @@ describe("the empty pattern with u or v does not match inside a surrogate pair",
     expect([...(PAIR + "a").matchAll(re)].map((m) => m.index)).toEqual([0, 2, 3]);
   });
 
-  test("from the start, replace and split step over the pair", () => {
+  test("from the start, replace steps over the pair", () => {
     expect((PAIR + "a").replace(/(?:)/gu, "-")).toBe("-" + PAIR + "-a-");
+  });
+
+  test("from the start, split steps over the pair", () => {
     expect((PAIR + "a").split(/(?:)/u)).toEqual([PAIR, "a"]);
+  });
+
+  test("from the start, match steps over the pair", () => {
+    expect((PAIR + "a").match(/(?:)/gu)).toEqual(["", "", ""]);
+  });
+
+  test("an empty source from the RegExp constructor starts at the pair", () => {
+    expect(execFrom(new RegExp("", "gu"), PAIR, 1)).toEqual([0, 0]);
+  });
+
+  test("an empty capture group starts at the pair", () => {
+    expect(execFrom(/()/gu, PAIR, 1)).toEqual([0, 0]);
   });
 
   test("a lone second half is a character of its own", () => {
