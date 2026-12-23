@@ -5,7 +5,8 @@ description: >-
   calling step runs, so an always() step in a job that was already cancelled or
   timed out still uploads; a cancel that arrives during a try stops it. A
   cancelled job starts neither the pause nor the second try, and a cancel
-  during the pause ends it.
+  during the pause ends it on Linux and macOS (on Windows the pause runs its
+  10 s).
   A first try that failed is followed by a warning that names the artifact when
   the second try uploaded it; when both fail, or the one try of a job cancelled
   before the step fails, the step fails with an error that names it.

@@ -5,12 +5,12 @@ description: >-
   the calling step runs, so an always() step in a job that was already
   cancelled or timed out still downloads; a cancel that arrives during a try
   stops it. A cancelled job starts neither the pause nor the second try, and a
-  cancel during the pause ends it.
+  cancel during the pause ends it on Linux and macOS (on Windows the pause runs
+  its 10 s).
   A first try that failed is followed by a warning that names what was
-  downloaded when the second try downloaded it; when both fail, or the one try
-  of a job cancelled before the step fails, the step fails with an error that
+  downloaded when the second try downloaded it; when both fail, or a cancel
+  came before a second try downloaded it, the step fails with an error that
   names it.
-
 inputs:
   name:
     description: Name of the artifact to download. If unspecified, all artifacts of the run are downloaded, or those that pattern matches.
@@ -165,17 +165,19 @@ runs:
 
     # The second try's result, as an annotation that names what was downloaded,
     # so a recovered download can be counted later and a job that failed after
-    # both tries says so. In a job cancelled before the step, a failed first
-    # try fails the step, as a direct download did.
+    # both tries says so. It runs in a cancelled job too, so a failed first try
+    # fails the step whenever the cancel came: before the step, during the
+    # pause or during the second try. GitHub reads %, CR and LF in a workflow
+    # command, so they are escaped as core.warning escapes them.
     - name: Report a retried download
-      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}
+      if: ${{ always() && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}
       shell: bash
       env:
         ARTIFACT_NAME: ${{ inputs.name }}
         ARTIFACT_IDS: ${{ inputs.artifact-ids }}
         ARTIFACT_PATTERN: ${{ inputs.pattern }}
         RECOVERED: ${{ steps.retry-v8.outcome == 'success' || steps.retry-v7.outcome == 'success' }}
-        ONE_TRY: ${{ steps.cancelled-at-start.outcome == 'success' }}
+        RETRIED: ${{ steps.retry-v8.outcome == 'failure' || steps.retry-v7.outcome == 'failure' }}
       run: |
         it=them
         if [ -n "$ARTIFACT_NAME" ]; then
@@ -188,12 +190,15 @@ runs:
         else
           what="every artifact of the run"
         fi
+        what=${what//'%'/'%25'}
+        what=${what//$'\r'/'%0D'}
+        what=${what//$'\n'/'%0A'}
         if [ "$RECOVERED" = true ]; then
           echo "::warning title=Artifact download retried::The first try to download $what failed; the second try downloaded $it."
-        elif [ "$ONE_TRY" = true ]; then
-          echo "::error title=Artifact download failed::The try to download $what failed; the job was cancelled, so there was no second try."
+        elif [ "$RETRIED" = true ]; then
+          echo "::error title=Artifact download failed::Both tries to download $what failed; see the errors above."
           exit 1
         else
-          echo "::error title=Artifact download failed::Both tries to download $what failed; see the errors above."
+          echo "::error title=Artifact download failed::The first try to download $what failed; the job was cancelled before a second try downloaded $it."
           exit 1
         fi

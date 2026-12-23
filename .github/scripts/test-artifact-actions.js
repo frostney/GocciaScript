@@ -77,8 +77,9 @@ function parseSteps(lines, startIndex, endIndex, itemIndent) {
   const propPrefix = ' '.repeat(itemIndent + 2);
   const withPrefix = ' '.repeat(itemIndent + 4);
   const stepStartRe = new RegExp(`^${prefix}- (.*)$`);
-  const propRe = new RegExp(`^${propPrefix}([\\w-]+):(.*)$`);
-  const withRe = new RegExp(`^${withPrefix}([\\w-]+):(.*)$`);
+  // GitHub reads a quoted key (`'uses':`, `"uses":`) as the bare one.
+  const propRe = new RegExp(`^${propPrefix}['"]?([\\w-]+)['"]?\\s*:(.*)$`);
+  const withRe = new RegExp(`^${withPrefix}['"]?([\\w-]+)['"]?\\s*:(.*)$`);
 
   let current = null;
   // The step's mapping that nested lines belong to (`with:` or `env:`).
@@ -111,7 +112,7 @@ function parseSteps(lines, startIndex, endIndex, itemIndent) {
       nested = null;
       steps.push(current);
       const rest = startMatch[1];
-      const kv = /^([\w-]+):(.*)$/.exec(rest);
+      const kv = /^['"]?([\w-]+)['"]?\s*:(.*)$/.exec(rest);
       if (kv) {
         current[kv[1]] = unquote(kv[2]);
       }
@@ -248,7 +249,7 @@ test('every workflow artifact upload uses the shared composite action with requi
   let rawCount = 0;
   for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/i.test(name))) {
     const text = readFileSync(join(WORKFLOWS_DIR, file), 'utf8');
-    rawCount += (text.match(/uses:\s*['"]?\.\/\.github\/actions\/upload-artifact\b/g) || []).length;
+    rawCount += (text.match(/['"]?uses['"]?\s*:\s*['"]?\.\/\.github\/actions\/upload-artifact\b/g) || []).length;
   }
   assert.equal(sharedCount, rawCount, 'every use of the shared action must be a step this test reads');
 });
@@ -478,6 +479,16 @@ test('every job checks the repository out at the workspace root before its first
         checkout !== -1 && checkout < first,
         `${file} job ${jobId} runs an artifact action before it checks the repository out at the workspace root`,
       );
+      const sparse = steps[checkout].with['sparse-checkout'];
+      if (sparse !== undefined) {
+        const paths = sparse.split('\n').map(line => line.trim()).filter(Boolean);
+        for (const uses of new Set(steps.map(s => s.uses).filter(u => u === SHARED_USES || u === SHARED_DOWNLOAD_USES))) {
+          assert.ok(
+            paths.some(path => `${uses.slice(2)}/`.startsWith(path.replace(/\/?$/, '/'))),
+            `${file} job ${jobId} checks out sparsely without ${uses.slice(2)}`,
+          );
+        }
+      }
       for (let i = checkout + 1; i < first; i += 1) {
         const s = steps[i];
         assert.ok(
@@ -569,7 +580,7 @@ test('every workflow artifact download uses the shared composite action', () => 
   let rawCount = 0;
   for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/i.test(name))) {
     const text = readFileSync(join(WORKFLOWS_DIR, file), 'utf8');
-    rawCount += (text.match(/uses:\s*['"]?\.\/\.github\/actions\/download-artifact\b/g) || []).length;
+    rawCount += (text.match(/['"]?uses['"]?\s*:\s*['"]?\.\/\.github\/actions\/download-artifact\b/g) || []).length;
   }
   assert.equal(sharedCount, rawCount, 'every use of the shared download action must be a step this test reads');
 });
@@ -722,30 +733,30 @@ test('the download report warns on a recovered download and fails the step after
   const report = steps.find(s => /Report a retried download/.test(s.name || ''));
   assert.ok(report, 'action.yml must report the second try');
   assert.equal(report.shell, 'bash');
-  assert.equal(report.if, "${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}");
+  assert.equal(report.if, "${{ always() && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}", 'a failed first try must fail the step whenever the cancel came');
   assert.equal(report['continue-on-error'], undefined, 'the report step must fail the download step');
   assert.equal(report.env?.ARTIFACT_NAME, '${{ inputs.name }}');
   assert.equal(report.env?.ARTIFACT_IDS, '${{ inputs.artifact-ids }}');
   assert.equal(report.env?.ARTIFACT_PATTERN, '${{ inputs.pattern }}');
   assert.equal(report.env?.RECOVERED, "${{ steps.retry-v8.outcome == 'success' || steps.retry-v7.outcome == 'success' }}");
-  assert.equal(report.env?.ONE_TRY, "${{ steps.cancelled-at-start.outcome == 'success' }}");
+  assert.equal(report.env?.RETRIED, "${{ steps.retry-v8.outcome == 'failure' || steps.retry-v7.outcome == 'failure' }}");
   const lines = (report.run || '').split('\n').map(line => line.trim()).filter(Boolean);
   const ifAt = lines.indexOf('if [ "$RECOVERED" = true ]; then');
   assert.ok(ifAt > 0, 'the report must name what it downloaded before it decides');
   assert.match(lines.slice(0, ifAt).join('\n'), /what="artifact \$ARTIFACT_NAME"[\s\S]*\$ARTIFACT_IDS[\s\S]*\$ARTIFACT_PATTERN[\s\S]*every artifact of the run/);
   const tail = lines.slice(ifAt);
   assert.match(tail[1], /^echo "::warning title=Artifact download retried::.*\$what.*downloaded \$it\."$/);
-  assert.equal(tail[2], 'elif [ "$ONE_TRY" = true ]; then', 'a job cancelled before the step gets one try');
-  assert.match(tail[3], /^echo "::error title=Artifact download failed::.*\$what.*no second try/);
-  assert.equal(tail[4], 'exit 1', 'a failed single try must fail the step');
-  assert.equal(tail[5], 'else');
-  assert.match(tail[6], /^echo "::error title=Artifact download failed::Both tries to download \$what failed/);
-  assert.equal(tail[7], 'exit 1', 'two failed tries must fail the step');
+  assert.equal(tail[2], 'elif [ "$RETRIED" = true ]; then');
+  assert.match(tail[3], /^echo "::error title=Artifact download failed::Both tries to download \$what failed/);
+  assert.equal(tail[4], 'exit 1', 'two failed tries must fail the step');
+  assert.equal(tail[5], 'else', 'a cancel before the second try finished');
+  assert.match(tail[6], /^echo "::error title=Artifact download failed::.*\$what.*cancelled before a second try/);
+  assert.equal(tail[7], 'exit 1', 'a first try with no second try must fail the step');
   assert.equal(tail[8], 'fi');
   assert.equal(tail.length, 9);
   const say = env => {
     const r = spawnSync('bash', ['-c', report.run], {
-      env: { PATH: process.env.PATH, ARTIFACT_NAME: '', ARTIFACT_IDS: '', ARTIFACT_PATTERN: '', RECOVERED: 'false', ONE_TRY: 'false', ...env },
+      env: { PATH: process.env.PATH, ARTIFACT_NAME: '', ARTIFACT_IDS: '', ARTIFACT_PATTERN: '', RECOVERED: 'false', RETRIED: 'false', ...env },
       encoding: 'utf8',
     });
     return [r.status, r.stdout.trim()];
@@ -756,10 +767,13 @@ test('the download report warns on a recovered download and fails the step after
     [0, '::warning title=Artifact download retried::The first try to download the artifacts matching fixture-* failed; the second try downloaded them.']);
   assert.deepEqual(say({ ARTIFACT_IDS: '1,2', RECOVERED: 'true' }),
     [0, '::warning title=Artifact download retried::The first try to download the artifacts with IDs 1,2 failed; the second try downloaded them.']);
-  assert.deepEqual(say({}),
+  assert.deepEqual(say({ RETRIED: 'true' }),
     [1, '::error title=Artifact download failed::Both tries to download every artifact of the run failed; see the errors above.']);
-  assert.deepEqual(say({ ARTIFACT_NAME: 'build-pr', ONE_TRY: 'true' }),
-    [1, '::error title=Artifact download failed::The try to download artifact build-pr failed; the job was cancelled, so there was no second try.']);
+  assert.deepEqual(say({ ARTIFACT_NAME: 'build-pr' }),
+    [1, '::error title=Artifact download failed::The first try to download artifact build-pr failed; the job was cancelled before a second try downloaded it.']);
+  assert.deepEqual(say({ ARTIFACT_PATTERN: 'a%b\r\n::add-mask::x', RETRIED: 'true' }),
+    [1, '::error title=Artifact download failed::Both tries to download the artifacts matching a%25b%0D%0A::add-mask::x failed; see the errors above.'],
+    'a value must not end the workflow command or start another');
   for (const step of steps) {
     if (/^(first-v[78]|cancelled-at-start)$/.test(step.id || '') || step === report || /Validate action version/.test(step.name || '')) continue;
     assert.doesNotMatch(step.if || '', /always\(\)/, `step "${step.name}" must not run in a cancelled job`);
