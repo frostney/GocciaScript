@@ -8,12 +8,13 @@ import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
 import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo-mark";
 import { GITHUB_REPO_URL } from "@/lib/github";
-
-type Theme = "cream" | "espresso";
+import { test262FigureText } from "@/lib/test262-counts";
+import { chooseTheme, followThemeChanges } from "@/lib/theme";
+import { useTheme } from "@/lib/use-theme";
 
 const TABS = [
   { label: "Home", href: "/" },
@@ -30,11 +31,8 @@ function isActive(pathname: string, href: string): boolean {
 }
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
-  const [conformancePercent, setConformancePercent] = useState<string | null>(
-    null,
-  );
-  const [theme, setTheme] = useState<Theme>("cream");
-  const userOverrideRef = useRef(false);
+  const [conformance, setConformance] = useState<string | null>(null);
+  const theme = useTheme();
   const pathname = usePathname() ?? "/";
 
   useEffect(() => {
@@ -46,8 +44,13 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
         });
         if (!response.ok) return;
         const data = await response.json();
-        if (!controller.signal.aborted && typeof data.percent === "string") {
-          setConformancePercent(data.percent);
+        if (
+          !controller.signal.aborted &&
+          typeof data.passed === "number" &&
+          typeof data.total === "number" &&
+          typeof data.unit === "string"
+        ) {
+          setConformance(test262FigureText(data));
         }
       } catch {
         // The live figure is optional; leave navigation unchanged on failure.
@@ -57,27 +60,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    const fromDom = document.documentElement.dataset.theme;
-    if (fromDom === "espresso" || fromDom === "cream") setTheme(fromDom);
-
-    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    if (!media) return;
-    if (fromDom !== "espresso" && fromDom !== "cream") {
-      setTheme(media.matches ? "espresso" : "cream");
-    }
-    const onChange = (event: MediaQueryListEvent) => {
-      if (!userOverrideRef.current) {
-        setTheme(event.matches ? "espresso" : "cream");
-      }
-    };
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+  useEffect(followThemeChanges, []);
 
   const navigation = (
     <div className="astryx-desktop-nav">
@@ -102,8 +85,8 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             as={Link}
             href={tab.href}
             label={
-              tab.href === "/compatibility" && conformancePercent
-                ? `Compatibility · test262 ${conformancePercent}`
+              tab.href === "/compatibility" && conformance
+                ? `Compatibility · ${conformance}`
                 : tab.label
             }
             isSelected={isActive(pathname, tab.href)}
@@ -150,12 +133,12 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 <div className="astryx-nav-actions">
                   <IconButton
                     label={
-                      theme === "espresso"
+                      theme === "dark"
                         ? "Switch to light mode"
                         : "Switch to dark mode"
                     }
                     icon={
-                      theme === "espresso" ? (
+                      theme === "dark" ? (
                         <SunIcon size={14} />
                       ) : (
                         <MoonIcon size={14} />
@@ -163,20 +146,19 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                     }
                     variant="ghost"
                     size="sm"
-                    aria-pressed={theme === "espresso"}
-                    onClick={() => {
-                      userOverrideRef.current = true;
-                      setTheme(theme === "espresso" ? "cream" : "espresso");
-                    }}
+                    aria-pressed={theme === "dark"}
+                    onClick={() =>
+                      chooseTheme(theme === "dark" ? "light" : "dark")
+                    }
                   />
                   <div className="astryx-desktop-actions">
-                    {conformancePercent && (
+                    {conformance && (
                       <Link
                         className="nav-conformance"
                         href="/compatibility"
-                        aria-label={`test262 ${conformancePercent}: live pass rate on main, runs in both modes combined. Open the compatibility dashboard`}
+                        aria-label={`test262 ${conformance} passing on main. Open the compatibility dashboard`}
                       >
-                        test262 {conformancePercent}
+                        test262 {conformance}
                       </Link>
                     )}
                     <a

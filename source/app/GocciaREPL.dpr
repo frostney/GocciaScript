@@ -14,6 +14,7 @@ uses
 
   CLI.ConfigFile,
   CLI.Options,
+  FileUtils,
   ThreadLaunch,
   TimingUtils,
 
@@ -167,7 +168,7 @@ begin
   Verdict := FileConfigVerdict(FileConfigPath, REPL_FILE_NAME);
   Capabilities := ResolveEngineCapabilities(FileConfigPath, REPL_FILE_NAME);
   Grant := TGocciaImportGrant.Create(Capabilities);
-  Resolver := TGocciaModuleResolver.Create(IncludeTrailingPathDelimiter(GetCurrentDir));
+  Resolver := TGocciaModuleResolver.Create(IncludeTrailingPathDelimiter(HostCurrentDirectory));
   Grant.Resolver := Resolver;
   Resolver.SetExtensions(ModuleImportExtensions);
   Resolver.NodeModulesGrant := Grant.Grant;
@@ -175,7 +176,7 @@ begin
   Resolver.ProviderAudit := Grant.AuditProvider;
   Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
   if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-    AliasBaseDirectory := GetCurrentDir
+    AliasBaseDirectory := HostCurrentDirectory
   else
     AliasBaseDirectory := ExtractFilePath(RootConfigPath);
   ConfigureModuleResolver(Resolver, REPL_FILE_NAME, EngineOptions.ImportMap.ValueOr(''),
@@ -185,7 +186,7 @@ begin
   Engine := TGocciaEngine.Create;
   try
     Engine.Capabilities := Capabilities;
-    Engine.ProjectRoot := GetCurrentDir;
+    Engine.ProjectRoot := HostCurrentDirectory;
     Engine.ConfigJson := HostConfigJson(EngineOptions, FileConfig);
     Engine.Resolver := Resolver;
     Engine.ModuleContentCheck := Grant.CheckContent;

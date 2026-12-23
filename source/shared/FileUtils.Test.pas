@@ -36,6 +36,7 @@ type
     procedure TestIsAbsoluteHostPathRootedForms;
     procedure TestIsAbsoluteHostPathRelativeForms;
     procedure TestARootKeepsItsTrailingSeparator;
+    procedure TestHostCurrentDirectoryLeavesAPendingErrorAsItWas;
     procedure TestCanonicalHostPathIsUnknownForAMissingPath;
     procedure TestCanonicalHostPathIsStableForARealFile;
     procedure TestCanonicalHostPathFollowsASymlink;
@@ -102,6 +103,8 @@ begin
     TestIsAbsoluteHostPathRelativeForms);
   Test('A filesystem root keeps its separator; other paths lose theirs',
     TestARootKeepsItsTrailingSeparator);
+  Test('HostCurrentDirectory leaves a pending I/O error as it was',
+    TestHostCurrentDirectoryLeavesAPendingErrorAsItWas);
   Test('CanonicalHostPath reports unknown for a path that does not exist',
     TestCanonicalHostPathIsUnknownForAMissingPath);
   Test('CanonicalHostPath is stable for a file that does exist',
@@ -541,6 +544,21 @@ begin
   Expect<Boolean>(IsAbsoluteHostPath('\packages')).ToBe(False);
   Expect<Boolean>(IsAbsoluteHostPath('C:\packages')).ToBe(False);
   {$ENDIF}
+end;
+
+procedure TFileUtilsTests.TestHostCurrentDirectoryLeavesAPendingErrorAsItWas;
+const
+  PENDING_ERROR = 5;
+var
+  Directory: string;
+  Pending: Word;
+begin
+  InOutRes := PENDING_ERROR;
+  Directory := HostCurrentDirectory;
+  Pending := InOutRes;
+  InOutRes := 0;
+  Expect<Integer>(Pending).ToBe(PENDING_ERROR);
+  Expect<string>(Directory).ToBe(GetCurrentDir);
 end;
 
 procedure TFileUtilsTests.TestARootKeepsItsTrailingSeparator;

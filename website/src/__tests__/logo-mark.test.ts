@@ -17,7 +17,7 @@ function themeColors(selector: string) {
   return { cup: token("forest"), drop: token("amber") };
 }
 const light = themeColors(":root");
-const dark = themeColors('[data-theme="espresso"]');
+const dark = themeColors('[data-theme="dark"]');
 
 function attributes(svg: string, name: string) {
   return [...svg.matchAll(new RegExp(` ${name}="([^"]+)"`, "g"))].map(

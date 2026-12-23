@@ -792,7 +792,7 @@ begin
   if AStartDirectory <> '' then
     CurrentDirectory := ExpandFileName(AStartDirectory)
   else
-    CurrentDirectory := GetCurrentDir;
+    CurrentDirectory := HostCurrentDirectory;
 
   if not DirectoryExists(CurrentDirectory) then
     CurrentDirectory := ExtractFilePath(CurrentDirectory);

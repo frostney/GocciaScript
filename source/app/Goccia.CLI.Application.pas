@@ -977,7 +977,7 @@ begin
   EnsureConfigParsersRegistered;
   StartDir := ExtractFilePath(ExpandFileName(AFileName));
   if StartDir = '' then
-    StartDir := GetCurrentDir;
+    StartDir := HostCurrentDirectory;
   Result := DiscoverConfigFile(StartDir,
     [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
 end;
@@ -1128,7 +1128,7 @@ begin
   { A config's denies apply in every verdict; its allows only once trusted
     or accepted for the run. }
   Result := ResolveCapabilities(CapabilityOptions, AVerdict.Request,
-    AVerdict.GrantsAccepted, AHonored, GetCurrentDir);
+    AVerdict.GrantsAccepted, AHonored, HostCurrentDirectory);
 end;
 
 function TGocciaCLIApplication.VerdictCapabilities(
@@ -1666,7 +1666,7 @@ begin
     if FileExists(FirstPath) or (ExtractFilePath(FirstPath) <> '') then
       Exit(ExtractFilePath(FirstPath));
   end;
-  Result := GetCurrentDir;
+  Result := HostCurrentDirectory;
 end;
 
 function TGocciaCLIApplication.MultifileEnabled: Boolean;
@@ -1990,7 +1990,7 @@ begin
     begin
       FEngineOptions.Capabilities.ValidateHonored(Name, HonoredCapabilities);
       ValidateHonoredSettings(FEngineOptions, Name, HonoredSettings);
-      FEngineOptions.Capabilities.ValidateScopes(GetCurrentDir);
+      FEngineOptions.Capabilities.ValidateScopes(HostCurrentDirectory);
     end;
 
     { Snapshot CLI origin: any option Present at this point was set
@@ -2047,7 +2047,7 @@ begin
         FEngineOptions.DiagnosticPathRoot :=
           DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
       else
-        FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(GetCurrentDir);
+        FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(HostCurrentDirectory);
       if FEngineOptions.HidePaths.Present then
         SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot))
       else
