@@ -12474,7 +12474,12 @@ begin
       IsComputed := False;
       ComputedKeyExpression := nil;
 
-      if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
+      // ES2026 §12.7: the `#` and its name are one token, so the name is the
+      // member's, `get` and `set` included.
+      if IsPrivate then
+        MemberName := Consume(gttIdentifier, 'Expected property name after "#"',
+          SSuggestPrivateFieldMustFollow).Lexeme
+      else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
         CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -12545,11 +12550,6 @@ begin
       end
       else if Check(gttLeftBracket) then
       begin
-        if IsPrivate then
-          raise TGocciaSyntaxError.Create(
-            'Computed private fields are not allowed',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
-            SSuggestPrivateFieldMustFollow);
         Advance;
         ComputedKeyExpression := AssignmentAllowIn;
         Consume(gttRightBracket, 'Expected "]" after computed property name',
