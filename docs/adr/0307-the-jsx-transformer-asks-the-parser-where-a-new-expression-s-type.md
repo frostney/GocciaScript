@@ -46,13 +46,14 @@ for whole types, which has to change whenever the parser's does.
 
 - The two agree by construction. When the parser reads a list more precisely, as #2680 asks, the transformer follows.
 - `Goccia.JSX.Transformer` depends on `Goccia.Parser`. The parser does not depend on the transformer.
-- A TypeScript file with JSX that has a `<` after `new` and its callee has what follows lexed twice, and its line
-  starts indexed once more. Other files pay nothing.
+- A `.tsx` file that has a `<` after `new` and its callee, with an element in it or not, has what follows lexed twice,
+  and its line starts indexed once more. Other files pay nothing.
 - The parser reads the text of an element in a comparison as code, up to the first `/` in it. The lexer it uses here
   puts no source in its errors, because a copy of the source for each quote in such text would make the pass
   quadratic. Text with `//` or `/*` in it still reads as a comment, so the parser goes on past it: many comparisons
   such as `new a < (<i>http://x</i>)`, more than one to a line, take time that grows with the square of their number.
 - The type after `as` or `satisfies` is still found by the transformer's own walk. It has no comparison to be confused
-  with: a `<` after a type name on the same line there always opens a list.
+  with: a `<` after a type name on the same line there always opens a list. It takes no brackets that hold a bare `/`
+  for a type, so an element in the parameters of a method named `as` stays one.
 - A class expression is followed as a callee only in parentheses: after `new class {}<T>` a `/` still starts a regular
   expression.

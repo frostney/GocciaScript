@@ -2111,6 +2111,9 @@ console.log("JSX preprocessor termination...");
     writeFileSync(newElementFile, "class K {}\nconst createElement = (tag) => tag;\nnew <K />();\n");
     assertSyntaxError("", "an element after new in a .tsx file", [newElementFile], {
       timeout: JSX_SCAN_TIMEOUT_MS,
+      message: "Expected expression",
+      line: 3,
+      column: 5,
     });
 
     // The JSX transformer asks a parser of its own whether a `<` after `new`
@@ -2118,7 +2121,8 @@ console.log("JSX preprocessor termination...");
     // as the lone quote of an element's text, must not cost a copy of the
     // source's lines each time, which grows with the square of the size. On
     // x86_64 Linux one read of 8,000 comparisons took at most 1.2 times as
-    // long as eight of 1,000, and with that copy at least 5.7 times.
+    // long as eight of 1,000, and with that copy at least 5.7 times; neither
+    // was measured on the macOS Intel runner.
     expectGrowsLinearly("comparisons after new with a quote in an element's text", tmp, {
       ...parseWork({ before: "", open: "new a < (<i>it's</i>);\n", inner: "", close: "", after: "" }, { jsx: true, fileName: "t.tsx" }),
       unit: "comparisons",

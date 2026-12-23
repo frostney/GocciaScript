@@ -972,11 +972,9 @@ end;
 function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
   const AStart: Integer): TLastTokenKind;
 begin
-  // A word right after `.` or `#` is a property or private name, whatever it
-  // spells: `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens
-  // no for header.
-  if (AStart > 1) and
-     ((FSource[AStart - 1] = '.') or (FSource[AStart - 1] = '#')) then
+  // `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens no for
+  // header.
+  if IsMemberName(AStart) then
   begin
     FForPending := False;
     FHeaderPending := False;
@@ -1777,7 +1775,9 @@ end;
 
 { The index after the bracket that closes the one at AStart, or 0 when it does
   not close, with AStoppedAt where the search stopped. A bracket in a string, a
-  template or a comment does not count. }
+  template or a comment does not count. A `/` that opens no comment ends the
+  search, since no type holds one: in `static as(x = <p/>)` the brackets after
+  the word `as` hold no type but an element. }
 function TGocciaJSXTransformer.BracketsEndAt(const AStart: Integer;
   out AStoppedAt: Integer): Integer;
 var
@@ -1807,6 +1807,8 @@ begin
             if Depth = 0 then
               Exit(Index + 1);
           end;
+        '/':
+          Exit;
       end;
       Inc(Index);
     end;
