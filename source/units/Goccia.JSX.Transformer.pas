@@ -1162,7 +1162,8 @@ begin
   begin
     while not IsAtEnd and CharInSet(CurrentChar, ['0'..'9', '_']) do
       CopyChar;
-    if not IsAtEnd and (CurrentChar = '.') and CharInSet(PeekAt(1), ['0'..'9']) then
+    // The dot is the number's with no digit after it too: `1. / 2` divides.
+    if not IsAtEnd and (CurrentChar = '.') then
     begin
       CopyChar;
       while not IsAtEnd and CharInSet(CurrentChar, ['0'..'9', '_']) do

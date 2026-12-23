@@ -70,6 +70,13 @@ describe("a / in a JSX source", () => {
     expect(el.children).toEqual(["2"]);
   });
 
+  test("divides after a number that ends in a dot", () => {
+    // prettier-ignore
+    const el = <p a={1. / 2}>{1. / 2}{1_0./5/1}{1.e1 / 2}{1..toFixed(1)}{1./* c *// 2}</p>;
+    expect(el.props).toEqual({ a: 0.5 });
+    expect(el.children).toEqual([0.5, 2, 5, "1.0", 0.5]);
+  });
+
   test("divides after a parenthesized operand", () => {
     const el = <p>{(4) / 2}</p>;
     expect(el.children).toEqual([2]);
