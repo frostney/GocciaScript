@@ -99,8 +99,8 @@ describe("a new expression with type arguments and no argument list", () => {
     expect(new Box<number> instanceof Box).toBe(true);
   });
 
-  test("in looks a property up in it", () => {
-    expect("label" in new Box<number>).toBe(true);
+  test("in looks its name up in an object", () => {
+    expect(new Box<number> in { "[object Object]": 1 }).toBe(true);
   });
 
   test("? tests it", () => {
@@ -149,5 +149,42 @@ describe("a new expression with type arguments and no argument list", () => {
     const high = 10;
 
     expect(new Box < high > high).toBe(false);
+  });
+
+  test("an operand after the > leaves two comparisons", () => {
+    const high = 10;
+
+    expect(new Box < high > !high).toBe(false);
+  });
+
+  test("a minus sign on the next line leaves two comparisons", () => {
+    const high = 10;
+
+    // prettier-ignore
+    const result = new Box < high >
+      -1;
+
+    expect(result).toBe(true);
+  });
+
+  test("a division in parentheses leaves two comparisons", () => {
+    const low = -1;
+
+    expect(new Box < (new Box<number> / 2) > (low)).toBe(true);
+  });
+
+  test("two divisions in parentheses leave two comparisons", () => {
+    const high = 40;
+    const low = -1;
+
+    // Not a list that holds the regular expression / 2 /
+    expect(new Box < (high / 2 / 1) > (low)).toBe(true);
+  });
+
+  test("a regular expression after a call's comparison stays one", () => {
+    const high = 10;
+
+    expect(5 < high > /x/.test("y")).toBe(true);
+    expect(high < high > /x/.test("y")).toBe(false);
   });
 });

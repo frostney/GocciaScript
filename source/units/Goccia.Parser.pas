@@ -18326,9 +18326,14 @@ end;
 // (parser.ts, canFollowTypeArgumentsInExpression): any token after a line
 // break, a binary operator, and a token that cannot start an expression, but
 // never '<', '+', '-' or a token that starts with '>'. Of the binary operators
-// only '/' starts an expression too. TypeScript also stops at '.', '?.' and
-// '[', where it then reports the member access or goes on with the callee, and
-// at a template, a typed tag; this parser reads none of those.
+// only '/' starts an expression too. TypeScript also closes the list before
+// '.' and '?.', where it then reports the member access, before '[' on the next
+// line, and before a template, a typed tag; this parser reads none of those.
+//
+// STARTS_EXPRESSION is TypeScript's isStartOfExpression without the tokens the
+// other two sets hold. IsAwaitOperandStart lists what starts an operand too; it
+// takes `as`, an operator here, and not '/=', which TypeScript counts as the
+// start of a regular expression.
 function TGocciaParser.CanFollowConstructorTypeArguments(const AGreater,
   AFollower: TGocciaToken): Boolean;
 const
@@ -18411,6 +18416,8 @@ end;
     `typeof o.in`. A constructor's list may hold a negative number there,
     `new Box<-1>()`, which no other reader accepts in a JavaScript file: a
     '-' where a type may start, so `new Foo < out - 1 > (c)` subtracts;
+  - a '/', '/=' or regular expression at any depth, as in
+    `new Foo < (new Box<number> / 2) > (c)`;
   - a call or a tagged template: an operand followed by '(' or a template,
     bar a method signature inside an object type's braces;
   - a '?' at the top level with no `extends` before it. A conditional type
@@ -18428,9 +18435,9 @@ end;
   AElementTypeArguments: a JSX element's type arguments, which the transformer
   has matched already, so none of this applies to them
   (TryCollectCallExpressionTypeArguments). AEndsAtRejection: the scan stopped
-  at a call, a tagged template, a template with substitutions, an assertion
-  or `void` with an operand, where every probe that reaches that token stops
-  too (RememberNotTypeArguments). The other rejections depend on the depth a
+  at a call, a tagged template, a template with substitutions, an assertion,
+  `void` with an operand, a division or a regular expression, where every
+  probe that reaches that token stops too (RememberNotTypeArguments). The other rejections depend on the depth a
   probe is at, and RememberNotTypeArguments works them out for each probe. }
 function TGocciaParser.ScanTypeArgumentList(const AConstructor,
   AElementTypeArguments: Boolean; out AEndsAtRejection: Boolean): Boolean;
@@ -18481,6 +18488,13 @@ begin
       if NumberOwed and not (TokenType in [gttNumber, gttBigInt]) then
         Exit;
       NumberOwed := False;
+      // No type holds a division or a regular expression, at any depth, so
+      // `new a < (new b<c> / 2) > (d)` compares.
+      if TokenType in [gttSlash, gttSlashAssign, gttRegex] then
+      begin
+        AEndsAtRejection := True;
+        Exit;
+      end;
       if (Depth = 1) and (BracketDepth = 0) then
       begin
         if (TokenType in EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS) and
