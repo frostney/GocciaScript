@@ -11210,6 +11210,31 @@ await section("Loader: source maps...", async () => {
     if (!existsSync(customMapPath)) throw new Error("Custom source map should exist");
     assertValidSourceMap(customMapPath);
 
+    console.log("Loader: --source-map counts lines at every line end...");
+    const lineEndLines = [
+      "const createElement = (tag) => tag;",
+      "const a = <b",
+      "  c=\"1\" />;",
+      "const C = 1;",
+      "const d = <C<",
+      "  string, /* e",
+      "  */ number",
+      "> f=\"1\" />;",
+      "",
+    ];
+    const lineEndPath = join(tmp, "line-ends.tsx");
+    const mappingsWith = async (lineEnd: string) => {
+      writeFileSync(lineEndPath, lineEndLines.join(lineEnd));
+      await $`${RUNNER} --source-map ${lineEndPath}`.quiet();
+      return JSON.parse(readFileSync(`${lineEndPath}.map`, "utf8")).mappings;
+    };
+    const lineFeedMappings = await mappingsWith("\n");
+    for (const lineEnd of ["\r\n", "\r", "\u2028", "\u2029"]) {
+      const mappings = await mappingsWith(lineEnd);
+      if (mappings !== lineFeedMappings)
+        throw new Error(`--source-map with lines ended by ${JSON.stringify(lineEnd)}: expected ${lineFeedMappings}, got ${mappings}`);
+    }
+
     console.log("Loader: no --source-map -> no .map...");
     const noMapJsxPath = join(tmp, "nomap.jsx");
     writeFileSync(noMapJsxPath, jsxSource);
