@@ -276,8 +276,9 @@ Native TLS has had code-generation bugs, and these rules keep the engine clear o
 - A threadvar that another unit reads goes through a `noinline` routine of the unit that declares it (`ActiveProfile`, `FirstInEngine`, `GCEpochNow`, `GCIsYoung`): an inline threadvar access in another unit can get an absolute relocation instead of a TLS offset.
 - Each threadvar read in a statement of its own, where an expression would read two.
 - For a threadvar array, pass the address of element 0 (`AddRootRange(@A[0], N)`), never `@A[K]` with a constant `K <> 0`.
+- Call a procedural threadvar through a local copy (`H := Hook; H(…)`), never directly: the AFL fuzz build's assembler output gets a direct call wrong.
 
-On Linux x86-64 the `goccia` build fails when `scripts/engine/tlsscan.py` finds a threadvar address with an absolute relocation ([Engine § Build](engine/README.md#build)).
+On Linux x86-64 the `goccia` build fails when `scripts/engine/tlsscan.py` finds a threadvar address with an absolute relocation or a call made directly through a threadvar ([Engine § Build](engine/README.md#build)).
 
 Other threads reach an engine only through what it hands them. The limit timer (`TLimitTimer` in `Goccia.VM`) holds pointers to its engine thread's `Interrupt` and `FrameLimit`: when the deadline passes it sets `Interrupt` and drops the frame bound to 0, so the frame check every call already makes, and the `Interrupt` poll at every back edge, end the run with no extra cost per call; on a host without threads the run looks at the deadline itself ([WebAssembly](webassembly.md#what-the-host-lacks)). State that every thread reads cheaply and few write is a process-wide `var`: `MultiRealmAny` tells `FastLoop` that some thread has a second realm, where the threadvar `MultiRealm` would cost a lookup.
 
