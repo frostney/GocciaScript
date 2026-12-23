@@ -78,7 +78,8 @@ type
     hesReceive);
 
   { One hop of a request: what was sent, what came back and how long each
-    step took. Times are GetNanoseconds readings (TimingUtils). }
+    step took. Times are GetNanoseconds readings (TimingUtils), except the
+    start's time of day. }
   THTTPExchange = record
     Method: string;
     { The hop's URL, without its fragment. }
@@ -98,12 +99,16 @@ type
     ResponseProtocol: string;
     StatusCode: Integer;
     StatusText: string;
+    { In the order they arrived, their names in lower case and their values
+      without the white space around them, as THTTPResponse.Headers. }
     ResponseHeaders: THTTPHeaders;
     { The status line and the header fields as received; the body without its
       chunked framing and before its content codings are undone (0 for one
-      that did not arrive whole). }
+      that was not read whole). }
     ResponseHeaderBytes: Integer;
     ResponseBodyBytes: Integer;
+    { The start on the wall clock, since the Unix epoch. }
+    StartedEpochNanoseconds: Int64;
     StartedNanoseconds: Int64;
     FinishedNanoseconds: Int64;
     { Each step's time, up to the failure for the one that failed, and
@@ -111,14 +116,18 @@ type
       the hop's whole time was spent on none of them, such as an attempt on
       an open connection the server had closed. }
     StepNanoseconds: array[THTTPExchangeStep] of Int64;
-    { Why the hop has no whole response, empty for one that has; and the
-      destination, when its check refused it (EHTTPDestinationDenied.Scope). }
+    { Why the request ended here without a response: the hop failed, or its
+      redirect could not be followed or its body not decoded. Empty
+      otherwise. And the destination, when its check refused it
+      (EHTTPDestinationDenied.Scope). }
     Error: string;
     DeniedScope: string;
   end;
 
-  { Called once for each hop, when its response has been read or it failed, on
-    the thread that performs the request. It must not raise. }
+  { Called once for each hop, in order, on the thread that performs the
+    request: for a redirect before the next hop begins, for the last hop once
+    the request has succeeded or failed. An event that raises fails the
+    request. }
   THTTPExchangeEvent = procedure(const AExchange: THTTPExchange) of object;
 
   { Connections that stay open between requests. A request whose policy names

@@ -27,7 +27,9 @@ codings.
   `Content-Length` included, so `Content-Length` is the compressed length.
 - **The decoders are Pascal units of our own** (`Inflate`, `BrotliDecoder`) in
   the engine's binary, not the system's zlib and libbrotli: not every platform
-  the engine ships for has them, and a script reads the same body on each.
+  the engine ships for has them, and a script reads the same body on each. The
+  compiler's own Pascal zlib (`paszlib`) has no Brotli, and neither an output
+  limit nor a point at which to stop it.
 - **Hostile input is bounded.** The response ceiling holds for the bytes
   received and again for the result of each coding, at most five codings are
   undone, and the decoder looks at the request's deadline and at a cancel while

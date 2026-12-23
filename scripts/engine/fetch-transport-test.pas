@@ -668,7 +668,7 @@ begin
     '[200,"hello world"]', 'a forwarded request');
   Expect(RunWith(Ref, 'const r = await fetch(base + "/redirect"); return [r.redirected, r.url.endsWith("/json")];'),
     '[true,true]', 'a forwarded redirect');
-  Expect(T.Hops, '/text 200;/redirect 302;/json 200;', 'every hop is reported before its request is answered');
+  Expect(T.Hops, '/text 200;/redirect 302;/json 200;', 'every hop is reported once, in order');
   Expect(RunWith(Ref, 'const r = await fetch(base + "/redirect", { redirect: "manual" }); return r.status;'),
     '302', 'a forwarded manual redirect');
   Check(Pos('threw PermissionDenied', RunWith(Ref, 'await fetch(base + "/redirect-external");')) = 1,

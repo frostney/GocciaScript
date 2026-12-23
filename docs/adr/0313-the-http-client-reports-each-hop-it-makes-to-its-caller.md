@@ -16,19 +16,26 @@ for all of it.
 ## Decision
 
 - **A request policy carries an optional event, `OnExchange`,** which the
-  client calls once for each hop when the hop's response was read or it
-  failed. `FetchOverNetwork` takes the same event.
+  client calls once for each hop: for a redirect before the next hop begins,
+  for the last one once the request has succeeded or failed.
+  `FetchOverNetwork` takes the same event.
 - **The record (`THTTPExchange`) holds what was sent and what arrived:** the
-  header fields as they went over the wire, the response's as they came, the
-  sizes before any decoding, the address, whether the connection was reused,
-  and the error or the refused destination.
+  request's header fields as they went over the wire, the response's in their
+  order with lower-case names, the sizes before any decoding, the address,
+  whether the connection was reused, and the error or the refused
+  destination.
+- **The last hop carries the error the request ended with,** also when its
+  response arrived whole and could not be used: a redirect the redirect mode,
+  the limit or its `Location` ended, or a body that does not decode.
 - **Time is measured for each step,** in nanoseconds of the monotonic clock:
   the lookup, the connection, the TLS handshake, the send, the wait for the
   first byte and the receive. A step the hop did not make is marked, not zero.
-  A step that failed keeps its time up to the failure.
+  A step that failed keeps its time up to the failure. The hop's start is also
+  given on the wall clock.
 - **A hop the client makes again because its reused connection was dead is
   reported once,** with the steps of the attempt that counted; its whole time
-  includes the first attempt.
+  includes the first attempt. What the steps leave of a hop's time, this
+  included, belongs to none of them.
 - **Only a host sees it.** `fetch()` in a script does not change, and there is
   no command-line switch.
 
@@ -37,6 +44,10 @@ for all of it.
 - The record holds credentials and cookies as they were sent. A host that
   stores or shows it removes them itself.
 - The body is not in it: the caller has the decoded one from the response.
-- A body that arrives whole and does not decode is a hop without an error
-  followed by a failed request.
+- The steps are those of a HAR entry's `timings`, with two differences a host
+  accounts for: HAR counts the TLS handshake in `connect` as well, and has no
+  place for time that belongs to no step.
+- A request that ends before its first hop, such as one for a URL that does
+  not parse, reports none; nor does a build without sockets.
+- An event that raises fails its request.
 - Without an event the client records nothing.
