@@ -70,7 +70,12 @@ uses
 
 const
   INFINITY_TEXT = 'Infinity';
-  DECIMAL_EXPONENT_CLAMP = 1000000;
+  { Clamp parsed explicit exponents far above High(Integer) plus the binary64
+    decimal order range so leading fractional zeros or trailing/dropped integer
+    digits of any valid string length can cancel an explicit exponent exactly,
+    while keeping ExponentValue * 10 + 9 and every subsequent Int64 sum or
+    difference far inside Int64 bounds. }
+  DECIMAL_EXPONENT_CLAMP = Int64(1000000000000000);
   { the digits TryNonDecimalIntegerToNumber checks between two calls of its
     step (a mask: a power of two less one) }
   NON_DECIMAL_STEP_MASK = (1 shl 20) - 1;
