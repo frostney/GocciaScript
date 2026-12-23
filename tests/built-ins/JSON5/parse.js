@@ -195,6 +195,18 @@ No \\\\n's!",
     expectParseError('"\u{1F600}" }', "JSON5: invalid character '}' at 1:6", 1, 6);
   });
 
+  test("names a refused character whole, whatever its length in UTF-16 code units", () => {
+    expectParseError("[\u00A9]", "JSON5: invalid character '\u00A9' at 1:2", 1, 2);
+    expectParseError("[\u2603]", "JSON5: invalid character '\u2603' at 1:2", 1, 2);
+    expectParseError("[\u{1F600}]", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
+    expectParseError('"\u{1F600}" \u{1F600}', "JSON5: invalid character '\u{1F600}' at 1:6", 1, 6);
+  });
+
+  test("names an unpaired surrogate by its code point", () => {
+    expectParseError("[\uD83D]", "JSON5: invalid character 'U+D83D' at 1:2", 1, 2);
+    expectParseError("[\uDE00]", "JSON5: invalid character 'U+DE00' at 1:2", 1, 2);
+  });
+
   test("reviver receives context with source for primitives", () => {
     const sources = {};
     JSON5.parse(

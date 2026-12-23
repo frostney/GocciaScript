@@ -250,8 +250,8 @@ const
 
   // Rendering for an offending non-ASCII character: its code point in hex, at
   // least two digits (DescribeOffenderChar).
-  JSX_BYTE_ESCAPE_PREFIX = '\x';
-  JSX_BYTE_ESCAPE_DIGITS = 2;
+  JSX_CODE_POINT_ESCAPE_PREFIX = '\x';
+  JSX_CODE_POINT_ESCAPE_DIGITS = 2;
 
   // The decoded characters EscapeJSXString writes as a \u escape: NUL, the
   // two line terminators a string literal may hold raw, and a surrogate
@@ -452,10 +452,9 @@ begin
     Exit(#0);
   if Ord(FSource[AIndex]) < 128 then
     Exit(FSource[AIndex]);
-  if not TryReadCodePointAt(FSource, AIndex, CodePoint, CodeUnits) then
-    CodePoint := Ord(FSource[AIndex]);
-  Result := JSX_BYTE_ESCAPE_PREFIX +
-    LowerCase(IntToHex(CodePoint, JSX_BYTE_ESCAPE_DIGITS));
+  TryReadCodePointAtAllowSurrogates(FSource, AIndex, CodePoint, CodeUnits);
+  Result := JSX_CODE_POINT_ESCAPE_PREFIX +
+    LowerCase(IntToHex(CodePoint, JSX_CODE_POINT_ESCAPE_DIGITS));
 end;
 
 // Progress guard for the scanning loops. Each loop that can reach a character

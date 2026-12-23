@@ -16,15 +16,15 @@ const messageOf = (body) => {
 };
 
 describe("Function constructor names the character its lexer refuses", () => {
-  test("names U+00A9, two bytes in UTF-8", () => {
+  test("names U+00A9, a Latin-1 character", () => {
     expect(messageOf("const a = 1 \u00A9")).toBe("Unexpected character: \u00A9");
   });
 
-  test("names U+2603, three bytes in UTF-8", () => {
+  test("names U+2603, a character of the Basic Multilingual Plane above Latin-1", () => {
     expect(messageOf("const a = 1 \u2603")).toBe("Unexpected character: \u2603");
   });
 
-  test("names U+1F600, four bytes in UTF-8, outside the Basic Multilingual Plane", () => {
+  test("names U+1F600, a surrogate pair outside the Basic Multilingual Plane", () => {
     expect(messageOf("const a = 1 \u{1F600}")).toBe("Unexpected character: \u{1F600}");
   });
 
