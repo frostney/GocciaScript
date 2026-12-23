@@ -5049,7 +5049,7 @@ await section("Loader: --host-environment module controls time, zone, and random
         "let epoch = 1700000000000000000n;",
         "let monotonic = 0n;",
         "export const epochNanoseconds = () => { const value = epoch; epoch += 1000000n; return value; };",
-        "export const monotonicNanoseconds = () => { const value = monotonic; monotonic += 1000000n; return value; };",
+        "export const monotonicNanoseconds = () => { const value = monotonic; monotonic += 1250000n; return value; };",
         'export const timeZoneIdentifier = () => "Europe/London";',
         "export const random = (streamId) => streamId === 0n ? 0.25 : 0.75;",
         "",
@@ -5067,11 +5067,14 @@ await section("Loader: --host-environment module controls time, zone, and random
       "  child.evaluate(\"Math.random()\"),",
       "  performance.timeOrigin,",
       "  performance.now(),",
+      '  new Event("x").timeStamp,',
+      '  console.time("wait"),',
+      '  console.timeEnd("wait"),',
       '].join("|");',
       "",
     ].join("\n");
     const expected =
-      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.5";
+      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.875|3.125||";
 
     const result = runLoaderJson(source, [
       `--host-environment=${providerPath}`,
@@ -5080,6 +5083,10 @@ await section("Loader: --host-environment module controls time, zone, and random
     if (result.exitCode !== 0 || result.json.files?.[0]?.result !== expected)
       throw new Error(
         `Loader host environment expected ${expected}, got ${result.json.files?.[0]?.result}${result.stderr}`,
+      );
+    if (JSON.stringify(result.json.output) !== '["wait: 1.25ms"]')
+      throw new Error(
+        `console.time should measure on the host environment's clock, got ${JSON.stringify(result.json.output)}`,
       );
 
     const conflict = runLoaderJson("0;\n", [
@@ -5110,6 +5117,54 @@ await section("Loader: --host-environment module controls time, zone, and random
       throw new Error(
         `Loader should name --profile-deterministic when it conflicts with a host environment, got: ${profileConflictOutput}`,
       );
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Loader: what a --host-environment clock throws reaches what read it...", async () => {
+  const tmp = makeTmp();
+  try {
+    // Two reads set the time origin, the third starts the timer, the next three
+    // throw, and the seventh ends the timer.
+    const providerPath = join(tmp, "failing-clock.js");
+    writeFileSync(
+      providerPath,
+      [
+        "let reads = 0n;",
+        "export const epochNanoseconds = () => 0n;",
+        "export const monotonicNanoseconds = () => {",
+        "  reads++;",
+        '  if (reads > 3n && reads < 7n) throw new Error("clock down");',
+        "  return reads * 1000000n;",
+        "};",
+        'export const timeZoneIdentifier = () => "UTC";',
+        "export const random = () => 0.5;",
+        "",
+      ].join("\n"),
+    );
+    const source = [
+      'const attempt = (read) => { try { read(); return "ran"; } catch (error) { return error.message; } };',
+      "const controller = new AbortController();",
+      "let heard = 0;",
+      'controller.signal.addEventListener("abort", () => { heard++; });',
+      'console.time("wait");',
+      "const results = [",
+      '  attempt(() => console.timeEnd("wait")),',
+      '  attempt(() => new Event("x")),',
+      "  attempt(() => controller.abort()),",
+      "  controller.signal.aborted,",
+      "  heard,",
+      '  attempt(() => console.timeEnd("wait")),',
+      "];",
+      'results.join("|");',
+      "",
+    ].join("\n");
+    const result = runLoaderJson(source, [`--host-environment=${providerPath}`]);
+    const observed = `${result.json.files?.[0]?.result} ${JSON.stringify(result.json.output)}`;
+    const expected = 'clock down|clock down|clock down|true|0|ran ["wait: 4ms"]';
+    if (result.exitCode !== 0 || observed !== expected)
+      throw new Error(`Loader with a failing clock expected ${expected}, got ${observed}${result.stderr}`);
   } finally {
     clean(tmp);
   }

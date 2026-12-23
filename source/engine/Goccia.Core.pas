@@ -756,6 +756,9 @@ function HostEpochNs(out Ns: Int64): Boolean; noinline;
 function HostMonoNs(out Ns: Int64): Boolean; noinline;
 { HostEpochNs in whole milliseconds, the ones before the instant (floor, for an instant before the epoch) }
 function HostEpochMs(out Ms: Double): Boolean;
+{ performance.now(): the milliseconds since the time origin, or the mock's monotonic time as it is; False with the
+  host clock's exception pending }
+function PerformanceNowMs(out Ms: Double): Boolean;
 { performance's time origin, taken as GocciaScript takes it: the monotonic time, the epoch time (the origin), the
   monotonic time again (performance.now() counts from the middle of the two); each read through the mock when
   there is one; False with the host clock's exception pending }
@@ -995,6 +998,14 @@ begin
   if not Result then Ms := 0
   else if Ns >= 0 then Ms := Ns div 1000000
   else Ms := -((-(Ns + 1)) div 1000000) - 1;
+end;
+
+function PerformanceNowMs(out Ms: Double): Boolean;
+var Ns: Int64;
+begin
+  if MonoOverride(Ms) then Exit(True);
+  Result := HostMonoNs(Ns);
+  if Result then Ms := (Ns - TimeOriginMonoNs) / 1e6 else Ms := 0;
 end;
 
 function TimeOriginInit: Boolean;

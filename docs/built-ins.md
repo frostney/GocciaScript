@@ -79,8 +79,8 @@ Implements the [WHATWG Console Standard](https://developer.mozilla.org/en-US/doc
 | `console.assert(condition, ...args)` | Print if assertion fails ([stderr](#console-streams)) |
 | `console.count(label?)` | Increment and print named counter |
 | `console.countReset(label?)` | Reset named counter |
-| `console.time(label?)` | Start a named timer |
-| `console.timeEnd(label?)` | Stop timer and print elapsed time |
+| `console.time(label?)` | Start a named timer on `performance.now()`'s clock, which stands still in a [deterministic run](host-environment.md#deterministic-profile) |
+| `console.timeEnd(label?)` | Stop timer and print elapsed time, to a thousandth of a millisecond |
 | `console.timeLog(label?)` | Print elapsed time without stopping timer |
 | `console.clear()` | No-op (placeholder for terminal clearing) |
 | `console.group(label?)` | Increase indentation level |
