@@ -41,4 +41,8 @@ codings.
   it that decodes to more is refused.
 - An embedder's transport answers with a body that is already decoded; the
   engine undoes no coding in it. `FetchOverNetwork` answers so too.
+- Every user of the client gets decoded bodies: provider packages
+  ([ADR 0211](0211-a-provider-download-runs-on-a-worker-the-run-stops-waiting-for.md))
+  are fetched compressed where the host offers it, and their pinned hashes
+  are, as before, those of the decoded file.
 - The binary carries Brotli's static dictionary, about 120 KB.

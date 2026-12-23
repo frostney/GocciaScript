@@ -34,6 +34,8 @@ const
   { A length code, a distance code and their extra bits (RFC 1951 section
     3.2.5): 15 + 5 + 15 + 13. FillBits makes more than that ready. }
   LITERAL_CODE_COUNT = 288;
+  { Codes 30 and 31 never occur in valid data (ReadCodedBlock refuses them). }
+  FIXED_DISTANCE_CODE_COUNT = 32;
   LITERAL_CODE_MAXIMUM = 286;
   DISTANCE_CODE_COUNT = 30;
   CODE_LENGTH_CODE_COUNT = 19;
@@ -45,6 +47,12 @@ const
   BLOCK_DYNAMIC = 2;
   REPEAT_PREVIOUS = 16;
   REPEAT_ZERO_SHORT = 17;
+  { The counts and lengths that open a dynamic block (section 3.2.7). }
+  LITERAL_COUNT_BITS = 5;
+  DISTANCE_COUNT_BITS = 5;
+  ORDER_COUNT_BITS = 4;
+  ORDER_COUNT_MINIMUM = 4;
+  CODE_LENGTH_BITS = 3;
 
   LENGTH_BASE: array[FIRST_LENGTH_CODE..LAST_LENGTH_CODE] of Word = (
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
@@ -89,12 +97,13 @@ const
 type
   TInflateDecoder = class(TCompressedDataDecoder)
   private
+    { A dynamic block's codes, and the fixed ones once a block uses them. }
     FLiterals, FDistances: TPrefixTables;
-    procedure Reset(var ATables: TPrefixTables);
+    FFixedLiterals, FFixedDistances: TPrefixTables;
     procedure ReadStoredBlock;
-    procedure ReadFixedCodes;
+    procedure PrepareFixedCodes;
     procedure ReadDynamicCodes;
-    procedure ReadCodedBlock;
+    procedure ReadCodedBlock(const ALiterals, ADistances: TPrefixTables);
     procedure ReadBlocks;
     procedure ReadGzipMember;
   public
@@ -184,11 +193,6 @@ begin
   Result := (Second shl 16) or First;
 end;
 
-procedure TInflateDecoder.Reset(var ATables: TPrefixTables);
-begin
-  ATables.Used := 0;
-end;
-
 // RFC 1951 section 3.2.4
 procedure TInflateDecoder.ReadStoredBlock;
 var
@@ -206,22 +210,23 @@ begin
   SeekByte(Position + Size);
 end;
 
-// RFC 1951 section 3.2.6
-procedure TInflateDecoder.ReadFixedCodes;
+{ RFC 1951 section 3.2.6. Built once: a fixed block may be ten bits long, so
+  building them for each would be far more work than the data is worth. }
+procedure TInflateDecoder.PrepareFixedCodes;
 var
   Lengths: array[0..LITERAL_CODE_COUNT - 1] of Byte;
 begin
+  if FFixedLiterals.Used > 0 then
+    Exit;
   FillChar(Lengths[0], 144, 8);
   FillChar(Lengths[144], 112, 9);
   FillChar(Lengths[256], 24, 7);
   FillChar(Lengths[280], 8, 8);
-  Reset(FLiterals);
-  AddPrefixTable(FLiterals, Lengths, LITERAL_CODE_COUNT, LITERAL_ROOT_BITS,
-    False);
-  { Codes 30 and 31 never occur in valid data (ReadCodedBlock refuses them). }
-  FillChar(Lengths[0], 32, 5);
-  Reset(FDistances);
-  AddPrefixTable(FDistances, Lengths, 32, DISTANCE_ROOT_BITS, False);
+  AddPrefixTable(FFixedLiterals, Lengths, LITERAL_CODE_COUNT,
+    LITERAL_ROOT_BITS, False);
+  FillChar(Lengths[0], FIXED_DISTANCE_CODE_COUNT, 5);
+  AddPrefixTable(FFixedDistances, Lengths, FIXED_DISTANCE_CODE_COUNT,
+    DISTANCE_ROOT_BITS, False);
 end;
 
 // RFC 1951 section 3.2.7
@@ -252,15 +257,15 @@ var
   end;
 
 begin
-  LiteralCount := ReadBits(5) + 257;
-  DistanceCount := ReadBits(5) + 1;
-  OrderCount := ReadBits(4) + 4;
+  LiteralCount := ReadBits(LITERAL_COUNT_BITS) + FIRST_LENGTH_CODE;
+  DistanceCount := ReadBits(DISTANCE_COUNT_BITS) + 1;
+  OrderCount := ReadBits(ORDER_COUNT_BITS) + ORDER_COUNT_MINIMUM;
   if (LiteralCount > LITERAL_CODE_MAXIMUM) or
      (DistanceCount > DISTANCE_CODE_COUNT) then
     Fail('a block has too many codes');
   FillChar(Lengths, SizeOf(Lengths), 0);
   for Index := 0 to OrderCount - 1 do
-    Lengths[CODE_LENGTH_ORDER[Index]] := ReadBits(3);
+    Lengths[CODE_LENGTH_ORDER[Index]] := ReadBits(CODE_LENGTH_BITS);
   CodeLengths.Entries := nil;
   CodeLengths.Used := 0;
   AddPrefixTable(CodeLengths, Lengths, CODE_LENGTH_CODE_COUNT,
@@ -299,28 +304,29 @@ begin
   if Lengths[END_OF_BLOCK] = 0 then
     Fail('a block''s code has no end');
 
-  Reset(FLiterals);
+  FLiterals.Used := 0;
   AddPrefixTable(FLiterals, Lengths, LiteralCount, LITERAL_ROOT_BITS,
     MayBeIncomplete(LiteralCount, False));
   Move(Lengths[LiteralCount], Lengths[0], DistanceCount);
-  Reset(FDistances);
+  FDistances.Used := 0;
   AddPrefixTable(FDistances, Lengths, DistanceCount, DISTANCE_ROOT_BITS,
     MayBeIncomplete(DistanceCount, True));
 end;
 
 // RFC 1951 section 3.2.3
-procedure TInflateDecoder.ReadCodedBlock;
+procedure TInflateDecoder.ReadCodedBlock(const ALiterals,
+  ADistances: TPrefixTables);
 var
   Count, Distance, Symbol: Integer;
 begin
   repeat
     FillBits;
-    Symbol := DecodeSymbol(FLiterals, 0, LITERAL_ROOT_BITS);
+    Symbol := DecodeSymbol(ALiterals, 0, LITERAL_ROOT_BITS);
     { Two more literals fit in the bits one FillBits made ready. }
     if Symbol < END_OF_BLOCK then
     begin
       WriteByte(Symbol);
-      Symbol := DecodeSymbol(FLiterals, 0, LITERAL_ROOT_BITS);
+      Symbol := DecodeSymbol(ALiterals, 0, LITERAL_ROOT_BITS);
       if Symbol < END_OF_BLOCK then
       begin
         WriteByte(Symbol);
@@ -334,7 +340,7 @@ begin
     if Symbol > LAST_LENGTH_CODE then
       Fail('a length code is out of range');
     Count := LENGTH_BASE[Symbol] + ReadBits(LENGTH_EXTRA[Symbol]);
-    Symbol := DecodeSymbol(FDistances, 0, DISTANCE_ROOT_BITS);
+    Symbol := DecodeSymbol(ADistances, 0, DISTANCE_ROOT_BITS);
     if Symbol >= DISTANCE_CODE_COUNT then
       Fail('a distance code is out of range');
     Distance := DISTANCE_BASE[Symbol] + ReadBits(DISTANCE_EXTRA[Symbol]);
@@ -347,19 +353,20 @@ var
   Last: Boolean;
 begin
   repeat
+    Work(1);
     Last := ReadBits(1) = 1;
     case ReadBits(2) of
       BLOCK_STORED:
         ReadStoredBlock;
       BLOCK_FIXED:
         begin
-          ReadFixedCodes;
-          ReadCodedBlock;
+          PrepareFixedCodes;
+          ReadCodedBlock(FFixedLiterals, FFixedDistances);
         end;
       BLOCK_DYNAMIC:
         begin
           ReadDynamicCodes;
-          ReadCodedBlock;
+          ReadCodedBlock(FLiterals, FDistances);
         end;
     else
       Fail('a block''s type is unknown');

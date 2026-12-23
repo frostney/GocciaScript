@@ -391,11 +391,30 @@ describe("the XMLHttpRequest device", () => {
   });
   const HTTP_URL = "http://93.184.216.34/";
 
+  function withGzipNameAndComment(member: Uint8Array) {
+    const named = Uint8Array.from(member.subarray(0, 10));
+    named[3] = 8 | 16;
+    return Buffer.concat([
+      named,
+      encoder.encode("name\0comment\0"),
+      member.subarray(10),
+    ]);
+  }
+
   test("Node WASI host undoes the content codings the built-in client does", async () => {
     const text = encoder.encode("decoded");
     for (const [coding, payload] of [
       ["gzip", gzipSync(text)],
       ["X-GZIP", gzipSync(text)],
+      // two members, the second with a name and a comment, then a line break
+      [
+        "gzip",
+        Buffer.concat([
+          gzipSync("dec"),
+          withGzipNameAndComment(gzipSync("oded")),
+          encoder.encode("\n"),
+        ]),
+      ],
       ["deflate", deflateSync(text)],
       ["deflate", deflateRawSync(text)],
       ["br", brotliCompressSync(text)],

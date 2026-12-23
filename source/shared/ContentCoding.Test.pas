@@ -70,8 +70,11 @@ type
     procedure TestGzipChecks;
     procedure TestDeflate;
     procedure TestDynamicCodes;
+    procedure TestFixedCodesAreBuiltOnce;
+    procedure TestWrongDeflateData;
     procedure TestBrotli;
     procedure TestBrotliDictionary;
+    procedure TestWrongBrotliData;
     procedure TestTruncation;
     procedure TestDamage;
     procedure TestOutputLimit;
@@ -120,6 +123,21 @@ begin
   end;
 end;
 
+{ Expects ADecoder to refuse the bytes AHex writes, and to say why. }
+procedure RefusedFor(const ADecoder: TDecoder; const AHex, AReason: string);
+var
+  Reason: string;
+begin
+  Reason := 'decoded';
+  try
+    ADecoder(FromHex(AHex), MAXIMUM);
+  except
+    on E: ECompressedData do
+      Reason := E.Message;
+  end;
+  Expect<string>(Reason).ToBe(AReason);
+end;
+
 procedure TStopper.Stop;
 begin
   Inc(Calls);
@@ -135,8 +153,14 @@ begin
   Test('gzip and zlib refuse a wrong checksum or length', TestGzipChecks);
   Test('deflate decodes a zlib stream and bare DEFLATE data', TestDeflate);
   Test('DEFLATE decodes stored data and dynamic codes', TestDynamicCodes);
+  Test('many short blocks of fixed codes are little work',
+    TestFixedCodesAreBuiltOnce);
+  Test('DEFLATE and gzip data that breaks a rule is refused for it',
+    TestWrongDeflateData);
   Test('Brotli decodes', TestBrotli);
   Test('Brotli decodes words of its dictionary', TestBrotliDictionary);
+  Test('Brotli data that breaks a rule is refused for it',
+    TestWrongBrotliData);
   Test('data that ends early is refused, wherever it ends', TestTruncation);
   Test('data with any one bit changed decodes or is refused', TestDamage);
   Test('output past the limit is refused', TestOutputLimit);
@@ -207,6 +231,110 @@ begin
     .ToBe(DYNAMIC_TEXT_SHA256);
 end;
 
+{ The check of a decoder at work is never due: a table built for every block
+  would take a hundred times the work after which it is. }
+procedure TDecoderTests.TestFixedCodesAreBuiltOnce;
+const
+  { four empty blocks of ten bits, then an empty last one }
+  EMPTY_BLOCKS = '0208208000';
+  EMPTY_LAST_BLOCK = '0300';
+  REPEATS = 50000;
+  { blocks of fixed, dynamic, fixed and again fixed codes }
+  FIXED_AND_DYNAMIC =
+    '4acbac484d51c8cf4bd55300000000ffff2cd1390ac4501043c12bf5bedcc7b9' +
+    'c1c95c7fa0a5c40207c5e7f5effd1eb9efeade8ecf6d67df56d76d6e62356ec3' +
+    'fdd6d36eadf556179e0a3c03b7016e0a5c0fb8167065e032c04581f301674b4e' +
+    'e1a9c34b70dbe066c18d826b0757092e1b5c0cb810706ee02ce069d103076ccd' +
+    'f813589730d132d1305133513151325130113c55780e6e539868998897105ec2' +
+    '78894826e2e38697105ec2f40f0000ffff52480347714979be1e000000ffff1a' +
+    '8de16119c38a00000000ffff0300';
+  FIXED_AND_DYNAMIC_SHA256 =
+    '27873f8c185904b4c62c13940fc4c26cc64dc1d526ad1e00f9407d9f09758210';
+var
+  Blocks, Data: TBytes;
+  Index: Integer;
+  Stopper: TStopper;
+begin
+  Blocks := FromHex(EMPTY_BLOCKS);
+  Data := nil;
+  SetLength(Data, REPEATS * Length(Blocks));
+  for Index := 0 to High(Data) do
+    Data[Index] := Blocks[Index mod Length(Blocks)];
+  Data := Concat(Data, FromHex(EMPTY_LAST_BLOCK));
+  Stopper := TStopper.Create;
+  try
+    Expect<Integer>(Length(DecodeDeflate(Data, MAXIMUM, Stopper.Stop)))
+      .ToBe(0);
+  finally
+    Stopper.Free;
+  end;
+  Expect<string>(SHA256Hex(DecodeDeflate(FromHex(FIXED_AND_DYNAMIC),
+    MAXIMUM))).ToBe(FIXED_AND_DYNAMIC_SHA256);
+end;
+
+{ Node.js's zlib refuses each for the same reason. }
+procedure TDecoderTests.TestWrongDeflateData;
+begin
+  { 287 literal codes }
+  RefusedFor(DecodeDeflate, 'f5e00509000000002000',
+    'a block has too many codes');
+  { 31 distance codes }
+  RefusedFor(DecodeDeflate, '05fe0509000000002000',
+    'a block has too many codes');
+  { three codes of one bit }
+  RefusedFor(DecodeDeflate, '05e00104000000401000',
+    'a prefix code is malformed');
+  { a code length code that is not whole }
+  RefusedFor(DecodeDeflate, '05e00108000000002000',
+    'a prefix code is malformed');
+  { a repeat before any length }
+  RefusedFor(DecodeDeflate, '05e00509000000002004',
+    'a repeated code length has nothing to repeat');
+  { 276 lengths of 258 }
+  RefusedFor(DecodeDeflate, '05e005090000000020fcff0f',
+    'a block has too many code lengths');
+  { a code without its end }
+  RefusedFor(DecodeDeflate, '05e005090000000020e8ffd500',
+    'a block''s code has no end');
+  { three literals of one bit }
+  RefusedFor(DecodeDeflate, '05e005090000000020e8ffd302',
+    'a prefix code is malformed');
+  { literals that leave codes over }
+  RefusedFor(DecodeDeflate, '05e001090000008020f47fb500',
+    'a prefix code is malformed');
+  { a distance without a code }
+  RefusedFor(DecodeDeflate, '0de001090000008020f47fb5d901',
+    'a code has no symbol');
+  { length code 286 }
+  RefusedFor(DecodeDeflate, '4b1c03',
+    'a length code is out of range');
+  { distance code 30 }
+  RefusedFor(DecodeDeflate, '4b043e',
+    'a distance code is out of range');
+  { a distance of 2 after one byte }
+  RefusedFor(DecodeDeflate, '4b044200',
+    'a distance reaches back past the start');
+  { a stored length and its complement differ }
+  RefusedFor(DecodeDeflate, '010100ffff61',
+    'a stored block''s length is malformed');
+  { block type 3 }
+  RefusedFor(DecodeDeflate, '07',
+    'a block''s type is unknown');
+  { a preset dictionary }
+  RefusedFor(DecodeDeflate, '78200000000000000000',
+    'the data needs a preset dictionary');
+  { a reserved flag }
+  RefusedFor(DecodeGzip, '1f8b08200000000000004b040043beb7e801000000',
+    'the gzip header is malformed');
+  { an extra field past the end }
+  RefusedFor(DecodeGzip, '1f8b0804000000000000ffff4b040043beb7e801000000',
+    'the data ends too early');
+  { a distance into the member before }
+  RefusedFor(DecodeGzip, '1f8b08000000000000004b040043beb7e8010000001f8b0800000000000000' +
+    '0302002d7307f003000000',
+    'a distance reaches back past the start');
+end;
+
 procedure TDecoderTests.TestBrotli;
 const
   EMPTY = '3b';
@@ -241,6 +369,65 @@ begin
       'government');
 end;
 
+{ Node.js's Brotli refuses each for the same reason. }
+procedure TDecoderTests.TestWrongBrotliData;
+begin
+  { a window of the large format }
+  RefusedFor(DecodeBrotli, '9101',
+    'the window size is not one the format has');
+  { bits set after the end }
+  RefusedFor(DecodeBrotli, 'fe',
+    'a reserved bit is set');
+  { metadata with its reserved bit }
+  RefusedFor(DecodeBrotli, '1c',
+    'a reserved bit is set');
+  { metadata with a needless length byte }
+  RefusedFor(DecodeBrotli, '4c0000',
+    'a length has a needless byte');
+  { metadata with bits set before it }
+  RefusedFor(DecodeBrotli, '8c03',
+    'a reserved bit is set');
+  { a needless digit }
+  RefusedFor(DecodeBrotli, '140000',
+    'a length has a needless digit');
+  { uncompressed data with bits set before it }
+  RefusedFor(DecodeBrotli, '0000f061',
+    'a reserved bit is set');
+  { command 704 in a simple code }
+  RefusedFor(DecodeBrotli, '020000004458000b',
+    'a simple code names a wrong symbol');
+  { a symbol twice in a simple code }
+  RefusedFor(DecodeBrotli, '02000000545818',
+    'a simple code names a wrong symbol');
+  { zeros past the alphabet }
+  RefusedFor(DecodeBrotli, '020000000000070000fcffff03',
+    'a code has too many code lengths');
+  { a code that leaves codes over }
+  RefusedFor(DecodeBrotli, '0200000070009cea04',
+    'a prefix code is malformed');
+  { a context map of 65 entries }
+  RefusedFor(DecodeBrotli, '02000000b1c201',
+    'a context map is too long');
+  { a distance of 0 }
+  RefusedFor(DecodeBrotli, '02010000445820520412',
+    'a distance is not positive');
+  { a dictionary word of 2 bytes }
+  RefusedFor(DecodeBrotli, '020100004458201224000000',
+    'the dictionary has no words of that length');
+  { a dictionary transform that is none }
+  RefusedFor(DecodeBrotli, '0201000044582812ffffff3f',
+    'a dictionary word is out of range');
+  { two literals in a meta-block of one byte }
+  RefusedFor(DecodeBrotli, '020000004458401000',
+    'a meta-block is longer than it says');
+  { a copy past its meta-block }
+  RefusedFor(DecodeBrotli, '220000004458201208',
+    'a meta-block is longer than it says');
+  { a dictionary word past its meta-block }
+  RefusedFor(DecodeBrotli, '420000004458281250',
+    'a meta-block is longer than it says');
+end;
+
 procedure TDecoderTests.TestTruncation;
 
   procedure RefusedWhereverItEnds(const ADecoder: TDecoder;
@@ -261,7 +448,8 @@ begin
   RefusedWhereverItEnds(DecodeBrotli, TEXT_BROTLI);
 end;
 
-{ Any other exception, such as a range error in this build, fails the test. }
+{ Any other exception fails the test, such as the range error a wrong index
+  raises in a development build. }
 procedure TDecoderTests.TestDamage;
 
   procedure DecodesOrIsRefused(const ADecoder: TDecoder; const AHex: string);
