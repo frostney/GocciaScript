@@ -9011,9 +9011,10 @@ begin
   Result := False;
 end;
 
-{ ---- the closures inlined calls' guards compare with: weak cells outside the heap, never moved or freed (machine
-  code holds their addresses), the thread's own. A collection updates a closure that moved out of the nursery and
-  puts OPT_CELL_DEAD in place of one that died, which no register ever holds (a guard on it always fails) ---- }
+{ ---- the closures inlined calls' guards compare with: weak cells outside the heap, never moved (machine code
+  holds their addresses) and freed with the engine once that code is unmapped (OptReleaseCells). A collection updates
+  a closure that moved out of the nursery and puts OPT_CELL_DEAD in place of one that died, which no register ever
+  holds (a guard on it always fails) ---- }
 
 const
   OPT_CELL_CHUNK = 256;

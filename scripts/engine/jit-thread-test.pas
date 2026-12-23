@@ -16,6 +16,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.Instructions,
+  Goccia.ThreadCleanupRegistry,
   Goccia.VM;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -114,6 +115,8 @@ begin
   except
     on E: Exception do Failure := UnicodeString(E.Message);
   end;
+  { as a host does at the end of an engine thread }
+  RunThreadvarCleanups;
 end;
 
 function RunThread(ATake: Boolean): TFixtureThread;
