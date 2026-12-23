@@ -60,11 +60,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        # The planner's own tests run first, and the plan mode checks this plan
-        # against the workflows, so neither is ever left out.
-        run: |
-          bun .github/scripts/job-plan.ts --self-test
-          bun .github/scripts/job-plan.ts plan --workflow pr.yml
+        # The plan mode runs the planner's own tests and checks this plan against
+        # the workflows first, so neither is ever left out. On a pull request a
+        # failure fails this job and the run; on any other event it warns and
+        # every job runs.
+        run: bun .github/scripts/job-plan.ts plan --workflow pr.yml
 
   build:
     needs: plan
@@ -265,11 +265,11 @@ jobs:
   # compiler driver for the target, which applies and checks SafeSEH on each
   # program it builds. It runs when the pull request changes a path that can
   # change what a Win32 program links (its entry in .github/job-plan.yml), and
-  # is skipped otherwise. It builds beside `build`, and no job waits on it. Left out: ci.yml's
-  # fault-build (fault injection adds only project units) and its debug build
-  # of Win32Exceptions.Test. It uses this workflow's toolchain step and flags,
-  # so a change to ci.yml's own build settings still needs a dispatched ci.yml
-  # run (docs/contributing/workflow.md, Full CI).
+  # is skipped otherwise. It builds beside `build`, and no job waits on it.
+  # Left out: ci.yml's fault-build (fault injection adds only project units)
+  # and its debug build of Win32Exceptions.Test. It uses this workflow's
+  # toolchain step and flags, so a change to ci.yml's own build settings still
+  # needs a dispatched ci.yml run (docs/contributing/workflow.md, Full CI).
   win32-link:
     needs: plan
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'win32-link') }}
