@@ -96,9 +96,13 @@ errors and exit code as elsewhere. What names a file (a path argument, an import
 directory preopened, and fails with an error naming the file without it.
 
 ```bash
-wasmtime run GocciaRunner.wasm < app.js            # no files
-wasmtime run --dir . GocciaRunner.wasm app.js      # the current directory's files
+wasmtime run GocciaRunner.wasm < app.js                      # no files
+wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the current directory's files, at /app
 ```
+
+Give the directory an absolute name inside the module, as `/app` here: under a relative one, such as `--dir .`, a data
+file (JSON, TOML, YAML) that a script imports is read as JavaScript
+([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
 
 FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
 host preopens none, there is no current directory, and relative paths start from `/`. `SysUtils.GetCurrentDir` then
