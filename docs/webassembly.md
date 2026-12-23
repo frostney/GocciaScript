@@ -69,10 +69,11 @@ to compile an unsupported module.
 The module runs without threads, sockets or FFI:
 
 - Files run one at a time on the main thread.
-- `--timeout` is checked from the instruction counter, which then counts every instruction, and from the native
-  loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic: a run with a
-  timeout takes the slow dispatch path, about 2.2 times as long across AWFY (up to 3.5 times on a tight loop). A run
-  with `--max-instructions` counts them anyway.
+- `--timeout` is checked from the instruction counter, which then counts every instruction, after each collection, and
+  from the native loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic. A
+  run with a timeout or `--max-instructions` takes a copy of the interpreter's fast loop that counts
+  ([ADR 0309](adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md)): 1.07 times as long across AWFY
+  as a run without a limit, and 1.29 times on a loop that does nothing.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
   asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
@@ -236,8 +237,8 @@ On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod`
   `--output=json` `timing.total_ns`, 5.8 ms warm precompiled instantiate + `_start`.
 - **Execution (14 AWFY workloads, geomean):** 0.95x of the native `darwin/arm64` interpreter (`GOCCIA_JIT=0`), and
   0.62x of QuickJS-ng v0.18.0 `qjs-wasi.wasm` under the manifest warm protocol (0.68x when every workload is warmed
-  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout` enabled (the playground's slow dispatch
-  path), execution is 1.35x of untimed `qjs-wasi.wasm`.
+  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout`, execution is 0.65x of
+  `qjs-wasi.wasm` without a limit (0.60x without `--timeout` in the same runs).
 
 Full per-workload figures and methodology live in
 [ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md).
@@ -275,10 +276,10 @@ WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
-arithmetic, that a directory run in one instance fails a file that times out alone, and that programs from stdin run,
-and fail, as elsewhere when the host preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With
-`--icu-data` it checks that `GocciaRunner` formats with ICU's data when its host offers the file and without locale
-data when it does not.
+arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
+instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
+preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With `--icu-data` it checks that `GocciaRunner`
+formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
 only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds

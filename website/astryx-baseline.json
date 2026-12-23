@@ -1,4 +1,8 @@
 {
+  "src/app/apple-icon.tsx": {
+    "an inline `style`: use a component prop or token first": 1,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
+  },
   "src/app/docs/[[...slug]]/page.tsx": {
     "a `className`: use a component prop or token first": 6,
     "raw `<aside>`: use `LayoutPanel`": 2,
@@ -16,7 +20,7 @@
     "raw `<p>`: use `Text`": 2
   },
   "src/app/opengraph-image.tsx": {
-    "an inline `style`: use a component prop or token first": 17,
+    "an inline `style`: use a component prop or token first": 16,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 7,
     "raw `<span>`: use `Text`": 9
   },
@@ -45,8 +49,9 @@
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
   },
   "src/components/docs-mdx.tsx": {
-    "a `className`: use a component prop or token first": 2,
-    "raw `<a>`: use `Link`": 1
+    "a `className`: use a component prop or token first": 3,
+    "raw `<a>`: use `Link`": 1,
+    "raw `<span>`: use `Text`": 1
   },
   "src/components/highlighted-code.tsx": {
     "a `className`: use a component prop or token first": 4,
@@ -91,6 +96,9 @@
     "a `className`: use a component prop or token first": 2,
     "raw `<a>`: use `Link`": 1,
     "raw `<p>`: use `Text`": 2
+  },
+  "src/components/logo-mark.tsx": {
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1
   },
   "src/components/mermaid-block.tsx": {
     "a `className`: use a component prop or token first": 6,

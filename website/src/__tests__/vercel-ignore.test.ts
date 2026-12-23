@@ -166,7 +166,7 @@ beforeAll(() => {
     "export {};\n",
   );
   // README.md shows it, and the docs build bundles it.
-  logoSha = commit("logo.png", "png\n");
+  logoSha = commit("logo.svg", "<svg />\n");
   // Tailwind's source scan reads it.
   gitignoreSha = commit(".gitignore", "build/\n");
   // A file under scripts/lib/ that the site never reads.

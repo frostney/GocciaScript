@@ -159,6 +159,7 @@ uses
 
   Goccia.EngineFault,
   Goccia.Temporal.Utils,
+  Goccia.Temporal.TimeZoneAliases,
   Goccia.Temporal.TimeZoneData,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
@@ -171,14 +172,6 @@ uses
   ICU,
   {$ENDIF}
   Classes;
-
-type
-  TTimeZoneIdentifierName = string[64];
-
-  TTimeZonePrimaryIdentifierMapEntry = record
-    Identifier: TTimeZoneIdentifierName;
-    PrimaryIdentifier: TTimeZoneIdentifierName;
-  end;
 
 const
   UTC_TIMEZONE_ID = 'UTC';
@@ -206,7 +199,6 @@ const
   { A wall-clock time lies within a day of the instants that can produce it,
     so gaps are searched for within two days either side of it. }
   GAP_SEARCH_WINDOW_SECONDS = 2 * 24 * 60 * 60;
-  KNOWN_TIMEZONE_PRIMARY_IDENTIFIER_COUNT = 152;
   {$IFDEF MSWINDOWS}
   ICU_LIBRARY = 'icu.dll';
   ICU_I18N_LIBRARY = 'icuin.dll';
@@ -220,160 +212,6 @@ const
   ICU_TRANSITION_WINDOW_END_SECONDS = 7258118400; // 2200-01-01T00:00:00Z
   ICU_MAX_TRANSITION_COUNT = 4096;
   {$ENDIF}
-  KNOWN_TIMEZONE_PRIMARY_IDENTIFIERS: array[0..KNOWN_TIMEZONE_PRIMARY_IDENTIFIER_COUNT - 1] of TTimeZonePrimaryIdentifierMapEntry = (
-    (Identifier: 'Europe/Nicosia'; PrimaryIdentifier: 'Asia/Nicosia'),
-    (Identifier: 'Asia/Ashkhabad'; PrimaryIdentifier: 'Asia/Ashgabat'),
-    (Identifier: 'Asia/Calcutta'; PrimaryIdentifier: 'Asia/Kolkata'),
-    (Identifier: 'Asia/Choibalsan'; PrimaryIdentifier: 'Asia/Ulaanbaatar'),
-    (Identifier: 'Asia/Chongqing'; PrimaryIdentifier: 'Asia/Shanghai'),
-    (Identifier: 'Asia/Chungking'; PrimaryIdentifier: 'Asia/Shanghai'),
-    (Identifier: 'Asia/Dacca'; PrimaryIdentifier: 'Asia/Dhaka'),
-    (Identifier: 'Asia/Harbin'; PrimaryIdentifier: 'Asia/Shanghai'),
-    (Identifier: 'Asia/Istanbul'; PrimaryIdentifier: 'Europe/Istanbul'),
-    (Identifier: 'Asia/Kashgar'; PrimaryIdentifier: 'Asia/Urumqi'),
-    (Identifier: 'Asia/Katmandu'; PrimaryIdentifier: 'Asia/Kathmandu'),
-    (Identifier: 'Asia/Macao'; PrimaryIdentifier: 'Asia/Macau'),
-    (Identifier: 'Asia/Rangoon'; PrimaryIdentifier: 'Asia/Yangon'),
-    (Identifier: 'Asia/Saigon'; PrimaryIdentifier: 'Asia/Ho_Chi_Minh'),
-    (Identifier: 'Asia/Tel_Aviv'; PrimaryIdentifier: 'Asia/Jerusalem'),
-    (Identifier: 'Asia/Thimbu'; PrimaryIdentifier: 'Asia/Thimphu'),
-    (Identifier: 'Asia/Ujung_Pandang'; PrimaryIdentifier: 'Asia/Makassar'),
-    (Identifier: 'Asia/Ulan_Bator'; PrimaryIdentifier: 'Asia/Ulaanbaatar'),
-    (Identifier: 'Africa/Asmera'; PrimaryIdentifier: 'Africa/Asmara'),
-    (Identifier: 'Africa/Timbuktu'; PrimaryIdentifier: 'Africa/Bamako'),
-    (Identifier: 'Antarctica/South_Pole'; PrimaryIdentifier: 'Antarctica/McMurdo'),
-    (Identifier: 'Australia/ACT'; PrimaryIdentifier: 'Australia/Sydney'),
-    (Identifier: 'Australia/Canberra'; PrimaryIdentifier: 'Australia/Sydney'),
-    (Identifier: 'Australia/Currie'; PrimaryIdentifier: 'Australia/Hobart'),
-    (Identifier: 'Australia/LHI'; PrimaryIdentifier: 'Australia/Lord_Howe'),
-    (Identifier: 'Australia/NSW'; PrimaryIdentifier: 'Australia/Sydney'),
-    (Identifier: 'Australia/North'; PrimaryIdentifier: 'Australia/Darwin'),
-    (Identifier: 'Australia/Queensland'; PrimaryIdentifier: 'Australia/Brisbane'),
-    (Identifier: 'Australia/South'; PrimaryIdentifier: 'Australia/Adelaide'),
-    (Identifier: 'Australia/Tasmania'; PrimaryIdentifier: 'Australia/Hobart'),
-    (Identifier: 'Australia/Victoria'; PrimaryIdentifier: 'Australia/Melbourne'),
-    (Identifier: 'Australia/West'; PrimaryIdentifier: 'Australia/Perth'),
-    (Identifier: 'Australia/Yancowinna'; PrimaryIdentifier: 'Australia/Broken_Hill'),
-    (Identifier: 'Pacific/Enderbury'; PrimaryIdentifier: 'Pacific/Kanton'),
-    (Identifier: 'Pacific/Johnston'; PrimaryIdentifier: 'Pacific/Honolulu'),
-    (Identifier: 'Pacific/Ponape'; PrimaryIdentifier: 'Pacific/Pohnpei'),
-    (Identifier: 'Pacific/Samoa'; PrimaryIdentifier: 'Pacific/Pago_Pago'),
-    (Identifier: 'Pacific/Truk'; PrimaryIdentifier: 'Pacific/Chuuk'),
-    (Identifier: 'Pacific/Yap'; PrimaryIdentifier: 'Pacific/Chuuk'),
-    (Identifier: 'Europe/Belfast'; PrimaryIdentifier: 'Europe/London'),
-    (Identifier: 'Europe/Kiev'; PrimaryIdentifier: 'Europe/Kyiv'),
-    (Identifier: 'Europe/Tiraspol'; PrimaryIdentifier: 'Europe/Chisinau'),
-    (Identifier: 'Europe/Uzhgorod'; PrimaryIdentifier: 'Europe/Kyiv'),
-    (Identifier: 'Europe/Zaporozhye'; PrimaryIdentifier: 'Europe/Kyiv'),
-    (Identifier: 'America/Argentina/ComodRivadavia'; PrimaryIdentifier: 'America/Argentina/Catamarca'),
-    (Identifier: 'America/Atka'; PrimaryIdentifier: 'America/Adak'),
-    (Identifier: 'America/Buenos_Aires'; PrimaryIdentifier: 'America/Argentina/Buenos_Aires'),
-    (Identifier: 'America/Catamarca'; PrimaryIdentifier: 'America/Argentina/Catamarca'),
-    (Identifier: 'America/Coral_Harbour'; PrimaryIdentifier: 'America/Atikokan'),
-    (Identifier: 'America/Cordoba'; PrimaryIdentifier: 'America/Argentina/Cordoba'),
-    (Identifier: 'America/Ensenada'; PrimaryIdentifier: 'America/Tijuana'),
-    (Identifier: 'America/Fort_Wayne'; PrimaryIdentifier: 'America/Indiana/Indianapolis'),
-    (Identifier: 'America/Godthab'; PrimaryIdentifier: 'America/Nuuk'),
-    (Identifier: 'America/Indianapolis'; PrimaryIdentifier: 'America/Indiana/Indianapolis'),
-    (Identifier: 'America/Jujuy'; PrimaryIdentifier: 'America/Argentina/Jujuy'),
-    (Identifier: 'America/Knox_IN'; PrimaryIdentifier: 'America/Indiana/Knox'),
-    (Identifier: 'America/Louisville'; PrimaryIdentifier: 'America/Kentucky/Louisville'),
-    (Identifier: 'America/Mendoza'; PrimaryIdentifier: 'America/Argentina/Mendoza'),
-    (Identifier: 'America/Montreal'; PrimaryIdentifier: 'America/Toronto'),
-    (Identifier: 'America/Nipigon'; PrimaryIdentifier: 'America/Toronto'),
-    (Identifier: 'America/Pangnirtung'; PrimaryIdentifier: 'America/Iqaluit'),
-    (Identifier: 'America/Porto_Acre'; PrimaryIdentifier: 'America/Rio_Branco'),
-    (Identifier: 'America/Rainy_River'; PrimaryIdentifier: 'America/Winnipeg'),
-    (Identifier: 'America/Rosario'; PrimaryIdentifier: 'America/Argentina/Cordoba'),
-    (Identifier: 'America/Santa_Isabel'; PrimaryIdentifier: 'America/Tijuana'),
-    (Identifier: 'America/Shiprock'; PrimaryIdentifier: 'America/Denver'),
-    (Identifier: 'America/Thunder_Bay'; PrimaryIdentifier: 'America/Toronto'),
-    (Identifier: 'America/Virgin'; PrimaryIdentifier: 'America/St_Thomas'),
-    (Identifier: 'America/Yellowknife'; PrimaryIdentifier: 'America/Edmonton'),
-    (Identifier: 'US/Alaska'; PrimaryIdentifier: 'America/Anchorage'),
-    (Identifier: 'US/Aleutian'; PrimaryIdentifier: 'America/Adak'),
-    (Identifier: 'US/Arizona'; PrimaryIdentifier: 'America/Phoenix'),
-    (Identifier: 'US/Central'; PrimaryIdentifier: 'America/Chicago'),
-    (Identifier: 'US/East-Indiana'; PrimaryIdentifier: 'America/Indiana/Indianapolis'),
-    (Identifier: 'US/Eastern'; PrimaryIdentifier: 'America/New_York'),
-    (Identifier: 'US/Hawaii'; PrimaryIdentifier: 'Pacific/Honolulu'),
-    (Identifier: 'US/Indiana-Starke'; PrimaryIdentifier: 'America/Indiana/Knox'),
-    (Identifier: 'US/Michigan'; PrimaryIdentifier: 'America/Detroit'),
-    (Identifier: 'US/Mountain'; PrimaryIdentifier: 'America/Denver'),
-    (Identifier: 'US/Pacific'; PrimaryIdentifier: 'America/Los_Angeles'),
-    (Identifier: 'US/Samoa'; PrimaryIdentifier: 'Pacific/Pago_Pago'),
-    (Identifier: 'Atlantic/Faeroe'; PrimaryIdentifier: 'Atlantic/Faroe'),
-    (Identifier: 'Atlantic/Jan_Mayen'; PrimaryIdentifier: 'Arctic/Longyearbyen'),
-    (Identifier: 'Brazil/Acre'; PrimaryIdentifier: 'America/Rio_Branco'),
-    (Identifier: 'Brazil/DeNoronha'; PrimaryIdentifier: 'America/Noronha'),
-    (Identifier: 'Brazil/East'; PrimaryIdentifier: 'America/Sao_Paulo'),
-    (Identifier: 'Brazil/West'; PrimaryIdentifier: 'America/Manaus'),
-    (Identifier: 'CET'; PrimaryIdentifier: 'Europe/Brussels'),
-    (Identifier: 'CST6CDT'; PrimaryIdentifier: 'America/Chicago'),
-    (Identifier: 'Canada/Atlantic'; PrimaryIdentifier: 'America/Halifax'),
-    (Identifier: 'Canada/Central'; PrimaryIdentifier: 'America/Winnipeg'),
-    (Identifier: 'Canada/Eastern'; PrimaryIdentifier: 'America/Toronto'),
-    (Identifier: 'Canada/Mountain'; PrimaryIdentifier: 'America/Edmonton'),
-    (Identifier: 'Canada/Newfoundland'; PrimaryIdentifier: 'America/St_Johns'),
-    (Identifier: 'Canada/Pacific'; PrimaryIdentifier: 'America/Vancouver'),
-    (Identifier: 'Canada/Saskatchewan'; PrimaryIdentifier: 'America/Regina'),
-    (Identifier: 'Canada/Yukon'; PrimaryIdentifier: 'America/Whitehorse'),
-    (Identifier: 'Chile/Continental'; PrimaryIdentifier: 'America/Santiago'),
-    (Identifier: 'Chile/EasterIsland'; PrimaryIdentifier: 'Pacific/Easter'),
-    (Identifier: 'Cuba'; PrimaryIdentifier: 'America/Havana'),
-    (Identifier: 'EET'; PrimaryIdentifier: 'Europe/Athens'),
-    (Identifier: 'EST'; PrimaryIdentifier: 'America/Panama'),
-    (Identifier: 'EST5EDT'; PrimaryIdentifier: 'America/New_York'),
-    (Identifier: 'Egypt'; PrimaryIdentifier: 'Africa/Cairo'),
-    (Identifier: 'Eire'; PrimaryIdentifier: 'Europe/Dublin'),
-    (Identifier: 'Etc/GMT'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/GMT+0'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/GMT-0'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/GMT0'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/Greenwich'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/UCT'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/UTC'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/Universal'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Etc/Zulu'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'GB'; PrimaryIdentifier: 'Europe/London'),
-    (Identifier: 'GB-Eire'; PrimaryIdentifier: 'Europe/London'),
-    (Identifier: 'GMT'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'GMT+0'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'GMT-0'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'GMT0'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Greenwich'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'HST'; PrimaryIdentifier: 'Pacific/Honolulu'),
-    (Identifier: 'Hongkong'; PrimaryIdentifier: 'Asia/Hong_Kong'),
-    (Identifier: 'Iceland'; PrimaryIdentifier: 'Atlantic/Reykjavik'),
-    (Identifier: 'Iran'; PrimaryIdentifier: 'Asia/Tehran'),
-    (Identifier: 'Israel'; PrimaryIdentifier: 'Asia/Jerusalem'),
-    (Identifier: 'Jamaica'; PrimaryIdentifier: 'America/Jamaica'),
-    (Identifier: 'Japan'; PrimaryIdentifier: 'Asia/Tokyo'),
-    (Identifier: 'Kwajalein'; PrimaryIdentifier: 'Pacific/Kwajalein'),
-    (Identifier: 'Libya'; PrimaryIdentifier: 'Africa/Tripoli'),
-    (Identifier: 'MET'; PrimaryIdentifier: 'Europe/Brussels'),
-    (Identifier: 'MST'; PrimaryIdentifier: 'America/Phoenix'),
-    (Identifier: 'MST7MDT'; PrimaryIdentifier: 'America/Denver'),
-    (Identifier: 'Mexico/BajaNorte'; PrimaryIdentifier: 'America/Tijuana'),
-    (Identifier: 'Mexico/BajaSur'; PrimaryIdentifier: 'America/Mazatlan'),
-    (Identifier: 'Mexico/General'; PrimaryIdentifier: 'America/Mexico_City'),
-    (Identifier: 'NZ'; PrimaryIdentifier: 'Pacific/Auckland'),
-    (Identifier: 'NZ-CHAT'; PrimaryIdentifier: 'Pacific/Chatham'),
-    (Identifier: 'Navajo'; PrimaryIdentifier: 'America/Denver'),
-    (Identifier: 'PRC'; PrimaryIdentifier: 'Asia/Shanghai'),
-    (Identifier: 'PST8PDT'; PrimaryIdentifier: 'America/Los_Angeles'),
-    (Identifier: 'Poland'; PrimaryIdentifier: 'Europe/Warsaw'),
-    (Identifier: 'Portugal'; PrimaryIdentifier: 'Europe/Lisbon'),
-    (Identifier: 'ROC'; PrimaryIdentifier: 'Asia/Taipei'),
-    (Identifier: 'ROK'; PrimaryIdentifier: 'Asia/Seoul'),
-    (Identifier: 'Singapore'; PrimaryIdentifier: 'Asia/Singapore'),
-    (Identifier: 'Turkey'; PrimaryIdentifier: 'Europe/Istanbul'),
-    (Identifier: 'UCT'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'Universal'; PrimaryIdentifier: 'UTC'),
-    (Identifier: 'W-SU'; PrimaryIdentifier: 'Europe/Moscow'),
-    (Identifier: 'WET'; PrimaryIdentifier: 'Europe/Lisbon'),
-    (Identifier: 'Zulu'; PrimaryIdentifier: 'UTC')
-  );
 
 {$IFDEF MSWINDOWS}
 type
@@ -442,54 +280,27 @@ end;
 function TryKnownTimeZoneIdentifierCase(const ATimeZone: string;
   out ACanonicalTimeZone: string): Boolean;
 var
-  Entry: TTimeZonePrimaryIdentifierMapEntry;
+  Index: Integer;
 begin
-  Result := False;
-  ACanonicalTimeZone := '';
-
-  for Entry in KNOWN_TIMEZONE_PRIMARY_IDENTIFIERS do
-  begin
-    if ASCIIEqualsIgnoreCase(ATimeZone, Entry.Identifier) then
-    begin
-      ACanonicalTimeZone := Entry.Identifier;
-      Result := True;
-      Exit;
-    end;
-
-    if ASCIIEqualsIgnoreCase(ATimeZone, Entry.PrimaryIdentifier) then
-    begin
-      ACanonicalTimeZone := Entry.PrimaryIdentifier;
-      Result := True;
-      Exit;
-    end;
-  end;
+  Index := FindTimeZoneAlias(ATimeZone);
+  Result := Index >= 0;
+  if Result then
+    ACanonicalTimeZone := TIME_ZONE_ALIASES[Index].Identifier
+  else
+    ACanonicalTimeZone := '';
 end;
 
 function TryKnownPrimaryTimeZoneIdentifier(const ATimeZone: string;
   out APrimaryTimeZone: string): Boolean;
 var
-  Entry: TTimeZonePrimaryIdentifierMapEntry;
+  Index: Integer;
 begin
-  Result := False;
-  APrimaryTimeZone := '';
-
-  if ASCIIEqualsIgnoreCase(ATimeZone, UTC_TIMEZONE_ID) then
-  begin
-    APrimaryTimeZone := UTC_TIMEZONE_ID;
-    Result := True;
-    Exit;
-  end;
-
-  for Entry in KNOWN_TIMEZONE_PRIMARY_IDENTIFIERS do
-  begin
-    if ASCIIEqualsIgnoreCase(ATimeZone, Entry.Identifier) or
-       ASCIIEqualsIgnoreCase(ATimeZone, Entry.PrimaryIdentifier) then
-    begin
-      APrimaryTimeZone := Entry.PrimaryIdentifier;
-      Result := True;
-      Exit;
-    end;
-  end;
+  Index := FindTimeZoneAlias(ATimeZone);
+  Result := Index >= 0;
+  if Result then
+    APrimaryTimeZone := TIME_ZONE_ALIASES[Index].PrimaryIdentifier
+  else
+    APrimaryTimeZone := '';
 end;
 
 procedure AddUniqueTimeZoneIdentifier(var AIdentifiers: TTemporalTimeZoneIdentifierArray;
@@ -1205,28 +1016,6 @@ begin
   CacheTimeZonePath(ATimeZone, APath, Result);
 end;
 
-function IsUTCPrimaryEquivalent(const ATimeZone: string): Boolean;
-begin
-  Result := ASCIIEqualsIgnoreCase(ATimeZone, 'UTC') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/UTC') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/GMT') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'GMT') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/GMT+0') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/GMT-0') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/GMT0') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'GMT+0') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'GMT-0') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'GMT0') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/Greenwich') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Greenwich') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/UCT') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'UCT') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/Universal') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Universal') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Etc/Zulu') or
-    ASCIIEqualsIgnoreCase(ATimeZone, 'Zulu');
-end;
-
 function IsSupportedCanonicalTimeZoneIdentifier(const ATimeZone: string): Boolean;
 var
   AvailableTimeZones: TTemporalTimeZoneIdentifierArray;
@@ -1294,9 +1083,6 @@ begin
   RightIsOffset := ParseOffsetString(ARight, RightOffset);
   if LeftIsOffset or RightIsOffset then
     Exit(LeftIsOffset and RightIsOffset and (LeftOffset = RightOffset));
-
-  if IsUTCPrimaryEquivalent(ALeft) and IsUTCPrimaryEquivalent(ARight) then
-    Exit(True);
 
   LeftHasPrimary := TryKnownPrimaryTimeZoneIdentifier(ALeft, LeftPrimary);
   RightHasPrimary := TryKnownPrimaryTimeZoneIdentifier(ARight, RightPrimary);
