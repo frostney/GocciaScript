@@ -9597,11 +9597,6 @@ begin
   end
   else if E is TGocciaAwaitExpression then
   begin
-    { 15.7.1: a class static block's body is not async code, whatever encloses the class; an async arrow in it has
-      an await of its own (15.9 AsyncConciseBody), and the parser refuses one in the arrow's parameters }
-    F := FS;
-    while (F <> nil) and F.IsArrow and not F.Tpl^.IsAsync do F := F.Parent;
-    if (F <> nil) and F.IsStaticBlock then RaiseEarlyError('await is not allowed in a class static block', E);
     Save := FS.FreeReg;
     R := AllocReg;
     ExprTo(TGocciaAwaitExpression(E).Operand, R);

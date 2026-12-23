@@ -363,6 +363,20 @@ describe("class implements clauses", () => {
     expect(await g()).toBe(true);
   });
 
+  test("await as an implemented interface name in a plain arrow parameter default in a class static block", () => {
+    class Outer {
+      static ready;
+      static {
+        Outer.ready = ((
+          a = class C implements await {
+            ready = true;
+          }
+        ) => new a().ready)();
+      }
+    }
+    expect(Outer.ready).toBe(true);
+  });
+
   test("await as an implemented interface name in a generic plain arrow parameter default inside an async arrow", async () => {
     const g = async () => {
       const f = <T,>(

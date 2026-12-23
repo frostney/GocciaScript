@@ -269,6 +269,11 @@ begin
   Expect<string>(ParseErrorOf('const f = async () => { class C { static { ' +
     'for (await using x of []) {} } } };', stScript, []))
     .ToBe('await is not allowed in a class static block');
+  // ... and an await expression, in a plain arrow's parameters there too
+  Expect<string>(ParseErrorOf('class C { static { await 1; } }',
+    stDetect, [])).ToBe('await is not allowed in a class static block');
+  Expect<string>(ParseErrorOf('class C { static { (x = await 1) => x; } }',
+    stModule, [])).ToBe('await is not allowed in a class static block');
   // A for await in a static block's nested async function is that function's
   ExpectParsePasses('class C { static { const f = async () => { ' +
     'for await (const x of []) {} }; } }', stDetect, stScript, [], 1);
@@ -286,6 +291,10 @@ begin
   ExpectParsePasses('export {};', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0];', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0]; export {};', stDetect, stModule, [], 1);
+  // await in a class field initializer is a name, which does not select Module
+  ExpectParsePasses('class C { x = await (1); }', stDetect, stScript, [], 1);
+  Expect<string>(ParseErrorOf('class C { x = await (1); } export {};',
+    stDetect, [])).ToBe('Module code must not use await as an identifier');
   // Failure of the Module reading must return the second parse, never a third.
   ExpectParsePasses('const await = {0: 1}; await[0];',
     stDetect, stScript, [], 2);
