@@ -933,6 +933,8 @@ const NAMES: array[0..3] of UnicodeString = ('epochNanoseconds', 'monotonicNanos
 var NS, V, R: TValue; I: Integer; Z, C: string; PrevClock: THostClockFn; PrevRandom: THostRandomFn;
   Committed: Boolean; PrevOriginMs: Double; PrevOriginMonoNs: Int64;
 begin
+  if FDeterministic then
+    Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
   if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS) then Exit;
   PushRoot(NS);
@@ -1192,16 +1194,6 @@ begin
   Result := FRandoms[0].Fork(FRandomForks);
 end;
 
-{ the deterministic profile's clocks and time zone, before the host's globals: performance.timeOrigin is the clock
-  when they install }
-procedure DeterministicClocks;
-begin
-  HostClock := TGocciaHostEnvironment.DeterministicTime;
-  TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
-  { the time origin under the profile's clocks (0) }
-  TimeOriginInit;
-end;
-
 { the host's globals for these settings (InstallHost's, and an engine image's capture) }
 function InstallHostFor(const S: TGocciaHostSettings; var Err: UnicodeString): Boolean;
 begin
@@ -1233,7 +1225,8 @@ procedure TGocciaEngine.ApplyEngineSettings(Clocks: Boolean);
 begin
   if FDeterministic then
   begin
-    if Clocks then DeterministicClocks;
+    { before the host's globals: performance.timeOrigin is the clock when they install }
+    if Clocks then UseDeterministicClocks;
     SetLength(FRandoms, 1);
     if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
     else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
@@ -2390,7 +2383,7 @@ begin
     SetSandbox(TGocciaSandboxContext(T.FCaptureBoxes[K]));
   end;
   EngineInit;
-  if S.Deterministic then DeterministicClocks
+  if S.Deterministic then UseDeterministicClocks
   else SeedMathRandom(1);   { each clone takes a fresh seed (ApplyEngineSettings) }
   SetFetchPolicy(TGocciaCapabilities.None, 0, nil);
   SetInspectDepth(0);

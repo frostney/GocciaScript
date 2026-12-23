@@ -1,9 +1,10 @@
+program HostClockTest;
+
 { The engine's own clock under a mocked one (goccia:timers): a provider module's time is what fake timers start at and
   what comes back after them, and a clock a script left mocked ends with its engine.
 
   Run it: fpc -Fubuild/compiled/targets/engine -obuild/host-clock-test scripts/engine/host-clock-test.pas &&
     build/host-clock-test }
-program HostClockTest;
 
 {$mode delphiunicode}{$H+}
 
@@ -30,6 +31,25 @@ begin
   end;
 end;
 
+{ the profile and a provider module are exclusive }
+procedure CheckBothRefused(const APath: string);
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.Deterministic := True;
+    Engine.HostEnvironment := UnicodeString(APath);
+    RunResult := Engine.Run('main.js', '1;');
+    if RunResult.Ok or (RunResult.ErrorName <> 'TypeError') or
+       (Pos('cannot be combined with the deterministic profile', string(RunResult.ErrorMessage)) = 0) then
+      raise Exception.Create('a provider module in a deterministic engine: ' + string(RunResult.ErrorMessage));
+  finally
+    Engine.Free;
+  end;
+end;
+
 procedure CheckProviderUnderMock;
 var
   Path: string;
@@ -51,6 +71,7 @@ begin
       'const moved = `${read()} ${getRealSystemTime()}`; useRealTimers();' +
       '[before, start, moved, read()].join("|");',
       '-1 -500000 0|-1 -1000000 0|4 4000000 5 -1|-1 -500000 0');
+    CheckBothRefused(Path);
   finally
     Provider.Free;
     DeleteFile(Path);
@@ -71,7 +92,7 @@ begin
   try
     CheckProviderUnderMock;
     CheckMockEndsWithEngine;
-    WriteLn('host clock test passed');
+    WriteLn('Host clock: passed');
   except
     on E: Exception do
     begin

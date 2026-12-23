@@ -88,9 +88,7 @@ end;
 procedure SetTest262Deterministic;
 var Rs: TT262Randoms;
 begin
-  HostClock := TGocciaHostEnvironment.DeterministicTime;
-  TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
-  TimeOriginInit;
+  UseDeterministicClocks;
   T262Randoms.Free;
   T262Randoms := nil;
   T262Randoms := TT262Randoms.Create;
