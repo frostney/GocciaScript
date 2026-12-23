@@ -97,17 +97,21 @@ directory preopened, and fails with an error naming the file without it.
 
 ```bash
 wasmtime run GocciaRunner.wasm < app.js                      # no files
-wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the current directory's files, at /app
+wasmtime run --dir . GocciaRunner.wasm app.js                # the current directory's files
+wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the same, at /app
 ```
 
-Give the directory an absolute name inside the module, as `/app` here: under a relative one, such as `--dir .`, a data
-file (JSON, TOML, YAML) that a script imports is read as JavaScript
-([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
-
 FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
-host preopens none, there is no current directory, and relative paths start from `/`. `SysUtils.GetCurrentDir` then
-leaves an I/O error pending in the runtime, which silently drops the output written after it until a checked write
-raises it as `EInOutError: Invalid drive specified`
+host preopens none, there is no current directory, and relative paths start from `/`.
+
+A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
+`/host/cwd` in error messages and `import.meta.url`, `app` is `/host/cwd/app` and `../lib` is `/host/lib`. The runtime
+itself keeps the relative name, under which no expanded path is absolute; the module loader then read an imported data
+file as JavaScript ([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `WASIPreopens` writes the runtime's
+own tables, as it offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
+
+With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
+the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
 `HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`.
 
@@ -263,7 +267,7 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
-default, none with `--no-dir`) at the same path inside it:
+default, none with `--no-dir`) at the same path inside it, or under the name in `--dir <path>::<name>`:
 
 ```bash
 node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
@@ -276,7 +280,8 @@ It fails on a file the list does not name, and on a listed file that passes, who
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, that a directory run in one instance fails a file that times out alone, and that programs from stdin run,
-and fail, as elsewhere when the host preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With
+and fail, as elsewhere when the host preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks
+that a script's imports, data files included, load from a directory preopened under a relative name. With
 `--icu-data` it checks that `GocciaRunner` formats with ICU's data when its host offers the file and without locale
 data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,

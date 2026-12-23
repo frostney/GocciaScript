@@ -10,6 +10,8 @@
 // - a program from stdin runs, with its output, errors and exit code, when the
 //   host preopens no directory, or none but /.goccia, and a run that names a
 //   file then fails with an error naming it;
+// - a script's imports, data files included, load when the host preopens its
+//   directory under a relative name;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
 //   offers one, and fails without connecting when it does not
 //   (check-wasm-fetch.js);
@@ -139,6 +141,62 @@ function checkNoDirectory(runner, testRunner) {
   }
 }
 
+// FreePascal's runtime keeps a preopened directory's name as the host spells it, so under a relative one an expanded
+// path was not absolute, and the module loader took an imported data file for JavaScript
+// (source/shared/WASIPreopens.pas)
+function checkRelativeDirectory(runner, testRunner) {
+  const names = ['data.json', 'data.toml', 'data.yaml', 'table.csv', 'module.js'];
+  const imports = (prefix) => ['{ json }', '{ toml }', '{ yaml }', '{ "0" as row }', '{ js }']
+    .map((bindings, i) => `import ${bindings} from "${prefix}${names[i]}";\n`).join('');
+  const prints = 'console.log("read", json, toml, yaml, row.csv, js);\n';
+  const output = 'read 1 2 3 4 5';
+  withScratch({
+    'project/data.json': '{"json":1}\n',
+    'project/data.toml': 'toml = 2\n',
+    'project/data.yaml': 'yaml: 3\n',
+    'project/table.csv': 'csv\n4\n',
+    'project/module.js': 'export const js = 5;\n',
+    'project/main.js': imports('./') + prints,
+    'project/sub/main.js': imports('../') + prints,
+    'project/throws.js': '\nthrow new TypeError("boom");\n',
+    'project/missing.js': 'import { a } from "./nowhere.json";\nconsole.log(a);\n',
+    'project/main.test.js': imports('./') +
+      'test("reads", () => { expect([json, toml, yaml, js]).toEqual([1, 2, 3, 5]); });\n',
+    'beside/data.json': '{"json":6}\n',
+    'project/outside.js': 'import { json } from "../beside/data.json";\nconsole.log("beside", json);\n',
+  }, (dir) => {
+    const project = path.join(dir, 'project');
+    // [module, arguments, exit code, what the output holds]
+    const cases = [
+      [runner, ['main.js'], 0, [output]],
+      [runner, ['./main.js'], 0, [output]],
+      [runner, ['--allow-read', 'sub/main.js'], 0, [output]],
+      [runner, ['throws.js'], 1, ['TypeError: boom', 'throws.js:2']],
+      [runner, ['missing.js'], 1, ['Module not found: "./nowhere.json"', 'missing.js:1']],
+      [testRunner, ['-P', '--no-progress', 'main.test.js'], 0, ['Passed: 1', 'Failed: 0']],
+    ];
+    const hosts = [
+      ['.', [], cases],
+      ['app', [], cases],
+      ['/app', [], [...cases, [runner, ['/app/main.js'], 0, [output]]]],
+      ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
+        [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
+    ];
+    for (const [name, hostOptions, runs] of hosts) {
+      for (const [module, args, status, expected] of runs) {
+        const r = runModule(module, `${project}::${name}`, args, hostOptions);
+        const missing = expected.filter((text) => !r.output.includes(text));
+        if (r.status !== status || missing.length > 0) {
+          throw new Error(`${[module, ...args].join(' ')} with its directory preopened as ${name} exited ${r.status}, ` +
+            `not ${status}, or lacks ${JSON.stringify(missing)}:\n${r.output}`);
+        }
+      }
+    }
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app or /app, ` +
+      'and from one preopened as ../beside');
+  });
+}
+
 // The data's file is read on the first use of Intl, so the script's output tells the two runs apart
 function checkIntl(runner, icuData) {
   const script = [
@@ -188,6 +246,7 @@ async function main() {
   checkTimeout(runner, 'a BigInt operation', 'const x = (1n << 4000000n) - 1n;\nconsole.log(String(x * x).length);\n');
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
+  checkRelativeDirectory(runner, testRunner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
 }
