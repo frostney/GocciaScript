@@ -22322,11 +22322,11 @@ const unlimitedMs = (bin: string, args: string[], cwd: string): number => median
 // conditions it missed; the case fails with all three. A build that breaks an exit code, an error or an output misses
 // in every attempt. One that breaks a time bound taken from the runs before can still pass an attempt whose limited
 // run happened to be that much faster than they were, and three attempts give it three such chances: a bound taken
-// from the limited run itself, as the loop case's is, gives it none.
-function expectInOneOfThreeAttempts(label: string, attempt: () => string | undefined): void {
+// from the limited run itself, as the loop case's is, gives it none. `attempt` gets its number, 1 to 3.
+function expectInOneOfThreeAttempts(label: string, attempt: (n: number) => string | undefined): void {
   const failures: string[] = [];
   for (let n = 1; n <= 3; n++) {
-    const failure = attempt();
+    const failure = attempt(n);
     if (failure === undefined) return;
     failures.push(`attempt ${n}: ${failure}`);
   }
@@ -22508,7 +22508,7 @@ await section("Runner: a file that compiles within --timeout and then loops ends
     // the run's own time to its first statement, mostly its compile; then it loops
     writeFileSync(join(tmp, "ends.js"), compileHeavySource("", 'console.log("RAN");'));
     writeFileSync(join(tmp, "loops.js"), compileHeavySource("", 'console.log("LOOPING " + performance.now());\nwhile (true) {}'));
-    expectInOneOfThreeAttempts("a file that compiles within --timeout and then loops should reach its loop and end near its limit", () => {
+    expectInOneOfThreeAttempts("a file that compiles within --timeout and then loops should reach its loop and end near its limit", (n) => {
       // how long this machine takes to run it, from the run's own report
       const times = unlimitedTimes(RUNNER, ["ends.js"], tmp);
       const wholeMs = medianOf(times);
@@ -22517,8 +22517,9 @@ await section("Runner: a file that compiles within --timeout and then loops ends
       // compile. Half the run's own compile lies between, on any machine, so the check holds no fixed time, and a
       // compile faster or slower than the runs before it moves the bound with it. A run stopped before LOOPING was
       // still compiling at the limit, its compile slowed to twice the median of the runs before it: the attempt
-      // names that apart from a late stop.
-      const limitMs = Math.max(200, Math.ceil(wholeMs * 2));
+      // names that apart from a late stop, and the next one gives it twice the room. The bound is the run's own, so a
+      // longer limit lets no more pass.
+      const limitMs = Math.max(200, Math.ceil(wholeMs * 2 ** n));
       const loops = timedRun(RUNNER, ["loops.js", "--compat-while-loops", `--timeout=${limitMs}ms`], tmp);
       const reached = /LOOPING (\d+(?:\.\d+)?)/.exec(String(loops.json.stdout ?? ""));
       const compileMs = reached ? Number(reached[1]) : Number.NaN;
