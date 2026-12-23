@@ -17965,6 +17965,50 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
         !Array.isArray(JSON.parse(explicitJson.stdout.slice("guest\n".length)).metadataChanges))
       throw new Error(`Sandbox mode --diff=json should print a JSON diff, got (exit ${explicitJson.exitCode}):\n${explicitJson.stdout}${explicitJson.stderr}`);
 
+    // A run that fails still leaves the diff, so a host can keep what it wrote.
+    const contentsTree = writeSandboxTree(tmp, [
+      { path: "/keep.txt", text: "same" },
+      { path: "/edit.txt", text: "old" },
+      { path: "/gone.txt", text: "gone" },
+      { path: "/turned", text: "file" },
+      { path: "/dir/inner.txt", text: "inner" },
+    ]);
+    writeFileSync(join(tmp, "contents.js"), [
+      'import fs from "fs";',
+      'fs.writeFileSync("/t/edit.txt", "né\\u0000w");',
+      'fs.rmSync("/t/gone.txt");',
+      'fs.rmSync("/t/turned"); fs.mkdirSync("/t/turned");',
+      'fs.rmSync("/t/dir", { recursive: true }); fs.writeFileSync("/t/dir", "now a file");',
+      'fs.writeFileSync("/t/empty.txt", "");',
+      'fs.writeFileSync("/t/bytes.bin", new Uint8Array([0, 255, 128, 10]));',
+      'throw new Error("late");',
+    ].join("\n"));
+    const contents = runSandboxCli(
+      ["contents.js", "--copy", `${contentsTree}=/t`, "--source-type=module", "--diff-file=contents.json", "--diff=json-contents"],
+      { cwd: tmp },
+    );
+    if (contents.exitCode !== 1 || !contents.stderr.includes("late"))
+      throw new Error(`The run should fail with its own error, got (exit ${contents.exitCode}):\n${contents.stdout}${contents.stderr}`);
+    const contentsDiff = JSON.parse(readFileSync(join(tmp, "contents.json"), "utf-8"));
+    if (!Array.isArray(contentsDiff.metadataChanges))
+      throw new Error("--diff=json-contents should keep metadataChanges");
+    const described = contentsDiff.changes.map((change: any) =>
+      [change.kind, change.path, "contents" in change ? Buffer.from(change.contents, "base64").toString("hex") : "none"].join(" "));
+    const hex = (text: string) => Buffer.from(text).toString("hex");
+    const expectedContents = [
+      "create /t/bytes.bin 00ff800a",
+      `replace /t/dir ${hex("now a file")}`,
+      `modify /t/edit.txt ${hex("né\u0000w")}`,
+      "create /t/empty.txt ",
+      "replace /t/turned none",
+      "delete /t/dir/inner.txt none",
+      "delete /t/gone.txt none",
+    ];
+    if (JSON.stringify(described) !== JSON.stringify(expectedContents))
+      throw new Error(`--diff=json-contents should carry each file's bytes, expected ${JSON.stringify(expectedContents)}, got ${JSON.stringify(described)}`);
+    if (explicitJson.stdout.includes('"contents"'))
+      throw new Error("--diff=json should not carry contents");
+
     const unified = runSandboxCli([...base, "--diff=unified"], { cwd: tmp });
     if (unified.exitCode !== 0 ||
         !unified.stdout.startsWith("guest\n--- /new.txt\n+++ /new.txt\n") ||
@@ -18007,8 +18051,8 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
     }
 
     for (const [flag, needle] of [
-      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json or --diff=unified)"],
-      ["--diff=", "--diff= needs a format: use --diff=json or --diff=unified, or --diff alone for json"],
+      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json, --diff=json-contents or --diff=unified)"],
+      ["--diff=", "--diff= needs a format: use --diff=json, --diff=json-contents or --diff=unified, or --diff alone for json"],
     ]) {
       const run = runSandboxCli([...base, flag], { cwd: tmp });
       if (run.exitCode === 0 || !(run.stdout + run.stderr).includes(needle))
@@ -18379,7 +18423,7 @@ await section("Runner sandbox mode: sandbox section keys are validated...", asyn
       ["an unknown key", { seeds: ["src"] },
         `${configPath}: unknown sandbox key "seeds" (valid: copy, copy-rw, entry, diff, diff-file)`],
       ["an invalid diff", { diff: "xml" },
-        `${configPath}: "sandbox.diff" must be true, false, "json", or "unified"`],
+        `${configPath}: "sandbox.diff" must be true, false, "json", "json-contents", or "unified"`],
       ["a string for the section", "on",
         `${configPath}: "sandbox" must be an object with copy, copy-rw, entry, diff, diff-file keys`],
     ] as const) {

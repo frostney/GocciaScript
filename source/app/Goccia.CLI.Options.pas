@@ -1080,7 +1080,7 @@ type
     function FormatForHelp: string; override;
   end;
 
-  { `--diff` or `--diff=json|unified`. }
+  { `--diff` or `--diff=json|json-contents|unified`. }
   TSandboxDiffOption = class(TOptionalStringOption)
   public
     procedure ApplyExplicit(const AValue: string;
@@ -1103,14 +1103,14 @@ procedure TSandboxDiffOption.ApplyExplicit(const AValue: string;
 begin
   if AHasEquals and (AValue = '') then
     raise TParseError.Create(
-      '--diff= needs a format: use --diff=json or --diff=unified, or ' +
-      '--diff alone for json');
+      '--diff= needs a format: use --diff=json, --diff=json-contents or ' +
+      '--diff=unified, or --diff alone for json');
   Apply(AValue);
 end;
 
 function TSandboxDiffOption.FormatForHelp: string;
 begin
-  Result := '--' + LongName + '[=json|unified]';
+  Result := '--' + LongName + '[=json|json-contents|unified]';
 end;
 
 constructor TGocciaSandboxOptions.Create;
@@ -1149,7 +1149,8 @@ begin
   FEntry := CreateString('entry', '<sandbox-path>',
     'Run a path inside the sandbox instead of a host file');
   FDiff := TSandboxDiffOption.Create('diff',
-    'Print sandbox filesystem changes after the run (default: json)',
+    'Print sandbox filesystem changes after the run (default: json); ' +
+    'json-contents adds each changed file''s bytes, in base64',
     SANDBOX_GROUP);
   FDiff.CommandLineOnly := True;
   FDiff.ConfigHint := SANDBOX_CONFIG_HINT;

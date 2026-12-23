@@ -355,6 +355,8 @@ var
 begin
   Expect<Boolean>(TryParseDiffFormat('json', Format)).ToBe(True);
   Expect<Boolean>(Format = sdfJson).ToBe(True);
+  Expect<Boolean>(TryParseDiffFormat('json-contents', Format)).ToBe(True);
+  Expect<Boolean>(Format = sdfJsonContents).ToBe(True);
   Expect<Boolean>(TryParseDiffFormat('unified', Format)).ToBe(True);
   Expect<Boolean>(Format = sdfUnified).ToBe(True);
   Expect<Boolean>(TryParseDiffFormat('patch', Format)).ToBe(False);

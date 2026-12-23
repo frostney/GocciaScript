@@ -29,6 +29,7 @@ uses
   UnicodeStringList,
 
   Goccia.Capabilities,
+  Goccia.CLI.SandboxMode,
   Goccia.Embed,
   Goccia.Packages.Address,
   Goccia.Sandbox.Context;
@@ -124,7 +125,7 @@ type
       returned, classified; only a capability audit the sink could not take
       is raised (EGocciaCapabilityAuditDeliveryError). }
     function Run(const AEntryPath: string): TGocciaSandboxRunResult;
-    function DiffText(const AUnified: Boolean): string;
+    function DiffText(const AFormat: TGocciaSandboxDiffFormat): string;
     { the resolver's import map and aliases, for a run's module resolver }
     procedure ConfigureResolver(const AResolver: TObject);
     { sandbox mode never grants a provider package: the refusal is the PermissionDenied a missing import
@@ -581,12 +582,13 @@ begin
   FContext.CaptureBaseline;
 end;
 
-function TGocciaSandboxHost.DiffText(const AUnified: Boolean): string;
+function TGocciaSandboxHost.DiffText(
+  const AFormat: TGocciaSandboxDiffFormat): string;
 begin
-  if AUnified then
+  if AFormat = sdfUnified then
     Result := FContext.DiffUnified(False)
   else
-    Result := FContext.DiffJson(True);
+    Result := FContext.DiffJson(True, AFormat = sdfJsonContents);
 end;
 
 procedure TGocciaSandboxHost.RefuseProvider(const ASpecifier: string; const AAddress: TGocciaProviderAddress);

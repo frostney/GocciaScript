@@ -27,7 +27,8 @@ uses
   Goccia.CLI.Permissions;
 
 type
-  TGocciaSandboxDiffFormat = (sdfJson, sdfUnified);
+  { sdfJsonContents is sdfJson with each created or changed file's bytes. }
+  TGocciaSandboxDiffFormat = (sdfJson, sdfJsonContents, sdfUnified);
 
   { One host input: a --copy or --copy-rw argument, or a `copy` / `copy-rw`
     entry of the config's sandbox section. }
@@ -325,6 +326,8 @@ begin
   AFormat := sdfJson;
   if AValue = 'json' then
     AFormat := sdfJson
+  else if AValue = 'json-contents' then
+    AFormat := sdfJsonContents
   else if AValue = 'unified' then
     AFormat := sdfUnified
   else
@@ -643,7 +646,8 @@ begin
   begin
     if not TryParseDiffFormat(Explicit, ARequest.DiffFormat) then
       raise TParseError.CreateFmt(
-        'Invalid value for --diff: %s (use --diff=json or --diff=unified)',
+        'Invalid value for --diff: %s (use --diff=json, ' +
+        '--diff=json-contents or --diff=unified)',
         [Explicit]);
   end
   else if (ARequest.DiffFile <> '') and
