@@ -728,6 +728,15 @@
     }
     // Vitest's hasIterator, which decides whether two objects meet its iterableEquality
     const hasIterator = (v) => isPlainString(v) || !!v[SymbolIterator];
+    // an unmodified typed array (a built-in kind's prototype, no iterator of its own or on that prototype) iterates
+    // with the iterator %TypedArray%.prototype had at load, whatever a script did to it: it is asked nothing
+    function isPlainTyped(v) {
+      const proto = ObjectGetPrototypeOf(v);
+      return proto !== null && ObjectGetPrototypeOf(proto) === TAP && !ObjectPrototypeHasOwnProperty(v, SymbolIterator) &&
+        !ObjectPrototypeHasOwnProperty(proto, SymbolIterator);
+    }
+    // hasIterator for a value that is no String object; kind is its typed array kind
+    const iterates = (v, kind) => (kind !== undefined && isPlainTyped(v)) || !!v[SymbolIterator];
     // an unmodified String object's characters, from the iterator String.prototype had at load run on its primitive:
     // an iterable that asks String.prototype nothing
     const plainCharacters = (v) => ({ __proto__: null, [SymbolIterator]: () => {
@@ -914,7 +923,7 @@
       }
       // two objects with an iterator meet Vitest's iterableEquality, whose stack checks the actual side alone (a
       // String object never gets here: its class decided above)
-      const iterable = !aArray && !!a[SymbolIterator] && !!b[SymbolIterator];
+      const iterable = !aArray && iterates(a, aKind) && iterates(b, aKind);
       const paired = iterable ? pairedIterable(run.iters, a, b) : pathPair(path, a, b);
       if (paired !== undefined) {
         equalTaint++;
@@ -973,7 +982,8 @@
       return true;
     }
     // what Vitest's iterableEquality compares: an object with an iterator that is not an array
-    const isIterableKind = (v) => isSet(v) || isMap(v) || (typeof v === 'object' && !isArray(v) && hasIterator(v));
+    const isIterableKind = (v) => isSet(v) || isMap(v) ||
+      (typeof v === 'object' && !isArray(v) && (isPlainString(v) || iterates(v, typedKind(v))));
     // every actual member must be held by the expected Set or equal some expected member, which may match several, as
     // in Vitest's iterableEquality
     function setsEqual(a, b, same) {
