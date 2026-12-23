@@ -2062,7 +2062,7 @@ var
 begin
   if FOptions.OutputPath = '' then
     Exit;
-  ForceDirectories(ExtractFileDir(FOptions.OutputPath));
+  ForceHostDirectories(ExtractFileDir(FOptions.OutputPath));
   Categories := TStringList.Create;
   Lines := TList<string>.Create;
   ReportedCategories := TStringList.Create;

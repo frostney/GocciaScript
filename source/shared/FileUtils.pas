@@ -89,7 +89,9 @@ function HostFileExists(const APath: string): Boolean;
   creating at the same time. SysUtils.ForceDirectories stops at the first
   level whose CreateDir fails, so a caller that loses the race for a parent
   gets False and its own leaf is never created. True when ADirectory exists
-  as a directory on return. }
+  as a directory on return. An empty ADirectory, the ExtractFileDir of a
+  bare file name, is the working directory, which SysUtils.ForceDirectories
+  refuses with "Cannot create empty directory". }
 function ForceHostDirectories(const ADirectory: string): Boolean;
 
 { True when APath itself is a symbolic link (UNIX) or a reparse
@@ -712,6 +714,8 @@ var
 begin
   if HostPathHasNul(ADirectory) then
     Exit(False);
+  if ADirectory = '' then
+    Exit(DirectoryExists(GetCurrentDir));
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
     attempt per level is therefore enough, and a real failure such as a

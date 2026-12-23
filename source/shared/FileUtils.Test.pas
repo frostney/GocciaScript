@@ -54,6 +54,7 @@ type
     procedure TestReplaceWhileASharedReaderHoldsTheFile;
     procedure TestForceHostDirectoriesCreatesEveryLevel;
     procedure TestForceHostDirectoriesRefusesAFileInThePath;
+    procedure TestForceHostDirectoriesTakesAnEmptyNameAsTheWorkingDirectory;
     procedure TestForceHostDirectoriesSurvivesConcurrentCreators;
     procedure TestHostPathIsWellFormed;
     procedure TestHostPathSurvivesEncoding;
@@ -163,6 +164,9 @@ begin
     TestForceHostDirectoriesCreatesEveryLevel);
   Test('ForceHostDirectories is false when a file is in the path',
     TestForceHostDirectoriesRefusesAFileInThePath);
+  Test('ForceHostDirectories takes an empty name, a bare file name''s ' +
+    'directory, as the working directory',
+    TestForceHostDirectoriesTakesAnEmptyNameAsTheWorkingDirectory);
   {$IFDEF UNIX}
   Test('ForceHostDirectories creates its leaf while other processes create ' +
     'sibling directories', TestForceHostDirectoriesSurvivesConcurrentCreators);
@@ -1024,6 +1028,14 @@ begin
   Expect<Boolean>(ForceHostDirectories(Leaf)).ToBe(True);
   Expect<Boolean>(DirectoryExists(Leaf)).ToBe(True);
   Expect<Boolean>(ForceHostDirectories(Leaf)).ToBe(True);
+end;
+
+{ ExtractFileDir('a.test.js') is '', where SysUtils.ForceDirectories raises
+  "Cannot create empty directory"; the runner's write beside a test file
+  given by a bare name goes through this call. }
+procedure TFileUtilsTests.TestForceHostDirectoriesTakesAnEmptyNameAsTheWorkingDirectory;
+begin
+  Expect<Boolean>(ForceHostDirectories(ExtractFileDir('a.test.js'))).ToBe(True);
 end;
 
 procedure TFileUtilsTests.TestForceHostDirectoriesRefusesAFileInThePath;

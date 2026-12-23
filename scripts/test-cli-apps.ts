@@ -8238,6 +8238,41 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     if (proc.exitCode !== 0)
       throw new Error(`A top-level multiline bracketed snapshot should compare on rerun: ${proc.stdout}${proc.stderr}`);
 
+    // A test file given by a bare name, run from its own directory, writes its snapshots there and nowhere else, with
+    // and without -u, and a second run compares them without rewriting (#3222). Its directory part is empty, which
+    // once failed the inline write-back with "Snapshot finalization failed: Cannot create empty directory".
+    const filesUnder = (dir: string) =>
+      (readdirSync(dir, { recursive: true }) as string[]).map((entry) => String(entry).split(sep).join("/")).sort();
+    for (const flags of [[], ["-u"], ["--hide-paths"]]) {
+      const label = flags.length === 0 ? "no flag" : flags.join(" ");
+      const inlineDir = join(tmp, `bare-inline${flags.join("")}`);
+      mkdirSync(inlineDir);
+      writeFileSync(join(inlineDir, "bare.test.js"), 'test("bare", () => { expect(1).toMatchInlineSnapshot(); });\n');
+      proc = run(["bare.test.js", ...flags], localEnv, inlineDir);
+      const inlineWritten = readFileSync(join(inlineDir, "bare.test.js"), "utf-8");
+      if (proc.exitCode !== 0 || !inlineWritten.includes("toMatchInlineSnapshot(`1`)"))
+        throw new Error(`An inline snapshot of a file given by a bare name (${label}) should be written: ${proc.stdout}${proc.stderr}\n${inlineWritten}`);
+      if (filesUnder(inlineDir).join(",") !== "bare.test.js")
+        throw new Error(`An inline snapshot of a bare name (${label}) should write only its file: ${filesUnder(inlineDir)}`);
+      proc = run(["bare.test.js", ...flags], localEnv, inlineDir);
+      if (proc.exitCode !== 0 || readFileSync(join(inlineDir, "bare.test.js"), "utf-8") !== inlineWritten)
+        throw new Error(`A written inline snapshot of a bare name (${label}) should compare unchanged: ${proc.stdout}${proc.stderr}`);
+
+      const externalDir = join(tmp, `bare-external${flags.join("")}`);
+      mkdirSync(externalDir);
+      writeFileSync(join(externalDir, "bare.test.js"), 'test("bare", () => { expect({ a: 1 }).toMatchSnapshot(); });\n');
+      proc = run(["bare.test.js", ...flags], localEnv, externalDir);
+      const externalSnapshot = join(externalDir, "__snapshots__", "bare.test.js.snap");
+      if (proc.exitCode !== 0 || !existsSync(externalSnapshot) || !readFileSync(externalSnapshot, "utf-8").includes("exports[`bare 1`]"))
+        throw new Error(`An external snapshot of a file given by a bare name (${label}) should be written: ${proc.stdout}${proc.stderr}`);
+      if (filesUnder(externalDir).join(",") !== "__snapshots__,__snapshots__/bare.test.js.snap,bare.test.js")
+        throw new Error(`An external snapshot of a bare name (${label}) should write only beside its file: ${filesUnder(externalDir)}`);
+      const externalWritten = readFileSync(externalSnapshot, "utf-8");
+      proc = run(["bare.test.js", ...flags], localEnv, externalDir);
+      if (proc.exitCode !== 0 || readFileSync(externalSnapshot, "utf-8") !== externalWritten)
+        throw new Error(`A written external snapshot of a bare name (${label}) should compare unchanged: ${proc.stdout}${proc.stderr}`);
+    }
+
     const stdinExternal = spawnSync(
       [resolve(TESTRUNNER), "--no-progress", "--no-results", "--silent"],
       { stdin: new Blob(['test("stdin", () => expect(1).toMatchSnapshot());\n']), stdout: "pipe", stderr: "pipe", env: localEnv },
