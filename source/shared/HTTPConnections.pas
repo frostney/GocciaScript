@@ -22,8 +22,8 @@ uses
   TransportSecurity;
 
 const
-  { An idle connection is closed after this long: the client's limit is lower
-    than most servers', so it seldom finds one the server closed. }
+  { An idle connection is not used after this long. Many servers close theirs
+    sooner, which a request finds out before it takes one. }
   IDLE_CONNECTION_LIMIT_SECONDS = 60;
   { The idle connections a pool keeps at most, the most recent ones. }
   IDLE_CONNECTIONS_MAXIMUM = 16;
@@ -62,6 +62,7 @@ type
     FIdle: array of THTTPConnection;
     FIsClosed: Boolean;
     function RemoveAt(const AIndex: Integer): THTTPConnection;
+    procedure CloseExpired;
   public
     constructor Create;
     destructor Destroy; override;
@@ -167,46 +168,56 @@ begin
   Delete(FIdle, AIndex, 1);
 end;
 
-function THTTPConnectionPool.Take(const AOrigin: string): THTTPConnection;
+{ Closes the connections that were idle for too long. }
+procedure THTTPConnectionPool.CloseExpired;
 var
-  Candidate, Unusable: THTTPConnection;
-  Index: Integer;
+  Expired: THTTPConnection;
 begin
-  Result := nil;
   repeat
-    Candidate := nil;
-    Unusable := nil;
+    Expired := nil;
     CriticalSectionEnter(FLock);
     try
       if (Length(FIdle) > 0) and (GetNanoseconds -
          FIdle[0].IdleSinceNanoseconds >
          IDLE_CONNECTION_LIMIT_SECONDS * NANOSECONDS_PER_SECOND) then
-        Unusable := RemoveAt(0)
-      else
-        for Index := High(FIdle) downto 0 do
-          if FIdle[Index].Origin = AOrigin then
-          begin
-            Candidate := RemoveAt(Index);
-            Break;
-          end;
+        Expired := RemoveAt(0);
     finally
       CriticalSectionLeave(FLock);
     end;
-    if Assigned(Candidate) then
-    begin
-      if Candidate.IsQuiet then
-        Exit(Candidate);
-      Unusable := Candidate;
+    if Assigned(Expired) then
+      CloseIdleConnection(Expired);
+  until not Assigned(Expired);
+end;
+
+function THTTPConnectionPool.Take(const AOrigin: string): THTTPConnection;
+var
+  Index: Integer;
+begin
+  CloseExpired;
+  repeat
+    Result := nil;
+    CriticalSectionEnter(FLock);
+    try
+      for Index := High(FIdle) downto 0 do
+        if FIdle[Index].Origin = AOrigin then
+        begin
+          Result := RemoveAt(Index);
+          Break;
+        end;
+    finally
+      CriticalSectionLeave(FLock);
     end;
-    if Assigned(Unusable) then
-      CloseIdleConnection(Unusable);
-  until not Assigned(Unusable);
+    if not Assigned(Result) or Result.IsQuiet then
+      Exit;
+    CloseIdleConnection(Result);
+  until False;
 end;
 
 procedure THTTPConnectionPool.Give(const AConnection: THTTPConnection);
 var
   Unusable: THTTPConnection;
 begin
+  CloseExpired;
   AConnection.Bind(0, nil);
   AConnection.IdleSinceNanoseconds := GetNanoseconds;
   Unusable := nil;

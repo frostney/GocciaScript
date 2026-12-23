@@ -4484,6 +4484,16 @@ begin
   finally
     Shared.Free;
   end;
+  { The same for one a 408 answers: the server had ended the connection. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE,
+    '{close}HTTP/1.1 408 Request Timeout'#13#10'Connection: close'#13#10 +
+    'Content-Length: 0'#13#10#13#10, KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+  finally
+    Shared.Free;
+  end;
   { Once: the second loss is the request's error. }
   Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, '{close}', '{close}',
     KEEP_ALIVE_DONE]);
@@ -4583,9 +4593,10 @@ var
   URL: string;
 begin
   { The second request has no timeout, and its answer comes later than the
-    first one's timeout allowed. }
+    first one's timeout allowed. The third answer is for a request sent
+    again, which would show as a second connection. }
   Shared := TSharedConnections.Create([KEEP_ALIVE_DONE,
-    '{late}' + KEEP_ALIVE_DONE]);
+    '{late}' + KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
   try
     Shared.Server.LateMilliseconds := 1500;
     URL := Format('http://127.0.0.1:%d/', [Shared.Server.Port]);
@@ -4659,7 +4670,13 @@ begin
       (IDLE_CONNECTION_LIMIT_SECONDS - 5) * A_SECOND;
     Expect<Boolean>(Pool.Take('http://3') = Pairs[3].Connection).ToBe(True);
     Expect<Boolean>(Pool.Take('http://3') = nil).ToBe(True);
-    Pairs[3].Connection.Free;
+
+    { A request that leaves its connection closes them too. }
+    Pairs[4].Connection.IdleSinceNanoseconds := GetNanoseconds -
+      (IDLE_CONNECTION_LIMIT_SECONDS + 1) * A_SECOND;
+    Pool.Give(Pairs[3].Connection);
+    Expect<Boolean>(Pairs[4].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[3].IsClosed).ToBe(False);
   finally
     Pool.Free;
     for I := 0 to High(Pairs) do

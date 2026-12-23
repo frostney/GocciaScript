@@ -156,6 +156,7 @@ const
   HTTP_STATUS_FOUND = 302;
   HTTP_STATUS_SEE_OTHER = 303;
   HTTP_STATUS_RESET_CONTENT = 205;
+  HTTP_STATUS_REQUEST_TIMEOUT = 408;
   HTTP_STATUS_TEMPORARY_REDIRECT = 307;
   HTTP_STATUS_PERMANENT_REDIRECT = 308;
   REDIRECT_MODE_ERROR_MESSAGE =
@@ -1761,6 +1762,10 @@ begin
     else
       Result.StatusCode := StrToIntDef(Line, 0);
   end;
+  { RFC 9110 section 15.5.9: a server says 408 as it closes an idle
+    connection, and the request may be sent again on another one. }
+  if AReused and (Result.StatusCode = HTTP_STATUS_REQUEST_TIMEOUT) then
+    raise EHTTPNoResponse.Create('HTTP connection closed while it was idle');
 
   // Parse header lines
   HeaderBlock := Copy(HeaderBlock, Pos(CRLF, HeaderBlock) + 2, Length(HeaderBlock));
@@ -2492,7 +2497,9 @@ begin
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
-      ValidateName(Parsed);
+      { A hop made again asks for the same name. }
+      if not Retried then
+        ValidateName(Parsed);
       { Only GET and HEAD use a connection again: it may turn out dead, and a
         request that changes something is never sent twice. }
       if Assigned(Pool) and not Assigned(Connection) and not Retried and

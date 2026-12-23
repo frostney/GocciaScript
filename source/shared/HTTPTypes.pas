@@ -135,7 +135,8 @@ type
     GET or HEAD request to the same origin takes it, after the checks of the
     policy it carries. Requests on any thread may share one. The caller keeps
     it until every request that uses it has ended; freeing it closes what is
-    idle. HTTPClient.CreateHTTPConnections makes one. }
+    idle. Only HTTPClient.CreateHTTPConnections makes one the client can
+    use. }
   THTTPConnections = class
   public
     { Closes every idle connection, and from then on each one a request still

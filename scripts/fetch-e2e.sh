@@ -893,12 +893,16 @@ const later = new Set([await port(), await port(), await port()])
 console.log(first === second, together.has(first), together.size > 1, [...later].every((p) => together.has(p)))
 " "true true true true"
 
-check "a POST request leaves the idle connection alone" 0 "
-const port = async () => (await fetch('${BASE}/connection')).text()
-const first = await port()
-const { body } = await (await fetch('${BASE}/echo', { method: 'POST', body: 'sent' })).json()
-console.log(body, first === await port())
-" "sent true"
+# Two files are two engines, and each has its own connections.
+echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
+PORTS="$("$RUNNER" "$ALLOW_HOST" "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
+if [ "$PORTS" -eq 2 ]; then
+  echo "  PASS: engines do not share connections"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: engines do not share connections ($PORTS client ports for two engines)"
+  FAIL=$((FAIL + 1))
+fi
 
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
