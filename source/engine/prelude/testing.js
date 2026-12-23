@@ -698,7 +698,7 @@
     // value, so a valueOf of their own is never called. An unmodified pair is asked nothing: its entries decide. A
     // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it,
     // and an unmodified object beside one is still read from the captured intrinsics, each operand by its own state
-    function iterableStringsEqual(a, b, pairs, compare) {
+    function iterableStringsEqual(a, b, pairs, compare, strict) {
       const aPlain = isPlainString(a), bPlain = isPlainString(b);
       if ((aPlain ? StringCtor : a.constructor) !== (bPlain ? StringCtor : b.constructor)) return false;
       if (seen(pairs, a, b)) return true;
@@ -715,8 +715,13 @@
       }
       const aKeys = keysOf(a), bKeys = keysOf(b);
       if (aKeys.length !== bKeys.length) return false;
-      for (let i = 0; i < aKeys.length; i++)
-        if (aKeys[i] !== bKeys[i] || !compare(a[aKeys[i]], b[bKeys[i]], pairs)) return false;
+      // Vitest compares the entries as [key, value] arrays, which a loose comparison counts an undefined value of as a
+      // missing element, so there an undefined value matches only an undefined one
+      for (let i = 0; i < aKeys.length; i++) {
+        if (aKeys[i] !== bKeys[i]) return false;
+        const x = a[aKeys[i]], y = b[bKeys[i]];
+        if ((!strict && (x === undefined) !== (y === undefined)) || !compare(x, y, pairs)) return false;
+      }
       return true;
     }
     // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
@@ -754,7 +759,7 @@
       return true;
     }
 
-    // sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member ({ pairs, inherited }):
+    // sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member ({ pairs }):
     // Vitest's full comparison there still hands the members of a Set or Map, and a String object's entries, to
     // subsetEquality, so those go back to partialEqual
     function deepEqual(a, b, strict, pairs, sub) {
@@ -775,7 +780,7 @@
       // different kinds of container never compare equal, nor typed arrays of different kinds
       const aArray = isArray(a), aSet = isSet(a), aMap = isMap(a), aKind = typedKind(a);
       if (aArray !== isArray(b) || aSet !== isSet(b) || aMap !== isMap(b) || aKind !== typedKind(b)) return false;
-      if (sub && (aSet || aMap)) return partialEqual(a, b, sub.pairs, null, sub.inherited, null, false);
+      if (sub && (aSet || aMap)) return partialEqual(a, b, sub.pairs, null, null, false);
       // Sets and Maps ignore order; every actual member must equal some expected member, which may match several
       if (aSet) {
         if (setSize(a) !== setSize(b)) return false;
@@ -811,8 +816,8 @@
             // array, compares by its valueOf alone
             if (!aArray && hasIterator(a) && hasIterator(b)) {
               if (sub && isStringProto(a) && isStringObj(a) && isStringProto(b) && isStringObj(b))
-                return partialEqual(a, b, sub.pairs, null, sub.inherited, null, false);
-              return iterableStringsEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p));
+                return partialEqual(a, b, sub.pairs, null, null, false);
+              return iterableStringsEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p), strict);
             }
             return ObjectIs(boxValue(a, className), boxValue(b, className));
           case '[object Date]': {
@@ -884,7 +889,8 @@
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
     // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
-    // only: a function in the prototype chain ends it, and a received function never gets here (partialEqual)
+    // only: a function in the prototype chain ends it, and a received function, primitive, null or undefined never
+    // gets here (partialWalk's checks)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
       if (ObjectPrototypeHasOwnProperty(o, k)) return true;
@@ -910,17 +916,17 @@
     // the same iterables under comparison, such a pair's answer does not depend on the path, so a shape that shares
     // one sub-object under many keys is matched once per pair, not once per path, inside a member's walk too
     let shapeMemo = null, shapeHits = 0;
-    function partialMatch(a, b, inherited) {
+    // toMatchObject and a snapshot's property shape both compare as Vitest's equals(a, b, [iterableEquality,
+    // subsetEquality]) does, so a snapshot's shape finds a key as toMatchObject does, never on Object.prototype
+    function partialMatch(a, b) {
       const saved = shapeMemo;
       shapeMemo = new WeakMapCtor();
       try {
-        return partialEqual(a, b, null, null, inherited, null, false);
+        return partialEqual(a, b, null, null, null, false);
       } finally {
         shapeMemo = saved;
       }
     }
-    // a snapshot's property shape: every inherited key counts
-    const snapshotPartialEqual = (a, b) => partialMatch(a, b, true);
     // The walk follows Vitest's equals(a, b, [iterableEquality, subsetEquality]). iterablePairs lists the Sets, Maps
     // and String objects under comparison, arrayPairs the arrays since the last key or member, and activeShapes the
     // shape objects that expected keys reached on the current path, each node also keeping the iterablePairs the walk
@@ -931,22 +937,22 @@
     // included, is matched as a shape of its keys rather than as an iterable. A shape walk that began at such a member
     // has a root: below its keys a Set's, Map's or String object's members start shape walks of their own, and its
     // full comparison once a cycle closes still matches those members as shapes, as Vitest's does
-    function partialEqual(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member) {
+    function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {
       // what a shape cannot describe a subset of compares in full: matchers, errors, Dates, and, outside a member,
       // typed arrays against typed arrays
       if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
           (!member && typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs());
       if (member || shapeMemo === null || !isObject(a) || !isObject(b))
-        return partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member);
+        return partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member);
       const known = WeakMapPrototypeGet(shapeMemo, a);
       if (known !== undefined && known.b === b && known.pairs === iterablePairs) return true;
       const hits = shapeHits;
       const memo = shapeMemo;
-      const matched = partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member);
+      const matched = partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member);
       if (matched && hits === shapeHits) WeakMapPrototypeSet(memo, a, { b, pairs: iterablePairs });
       return matched;
     }
-    function partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member) {
+    function partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member) {
       // a member's shape walk is its own once the walk it is in began at a member (see above)
       const memberShapes = activeShapes !== null && activeShapes.root !== null ? null : activeShapes;
       if (isSet(b)) {
@@ -968,7 +974,7 @@
           }
           let found = false;
           for (let j = 0; j < ys.length; j++)
-            if (partialEqual(x, ys[j], next, null, inherited, memberShapes, true)) found = true;
+            if (partialEqual(x, ys[j], next, null, memberShapes, true)) found = true;
           if (!found) return false;
         }
         return true;
@@ -989,11 +995,11 @@
           const xk = xs[i][0], xv = xs[i][1];
           const held = apply(mapHas, b, [xk]);
           if (held && isObject(xk)) shapeHits++;
-          if (held && partialEqual(xv, apply(mapGet, b, [xk]), next, null, inherited, memberShapes, true)) continue;
+          if (held && partialEqual(xv, apply(mapGet, b, [xk]), next, null, memberShapes, true)) continue;
           let found = false;
           for (let j = 0; j < ys.length; j++)
-            if (partialEqual(xk, ys[j][0], next, null, inherited, memberShapes, true) &&
-                partialEqual(xv, ys[j][1], next, null, inherited, memberShapes, true)) found = true;
+            if (partialEqual(xk, ys[j][0], next, null, memberShapes, true) &&
+                partialEqual(xv, ys[j][1], next, null, memberShapes, true)) found = true;
           if (!found) return false;
         }
         return true;
@@ -1010,7 +1016,7 @@
         }
         const next = { a, b, next: iterablePairs };
         return iterableStringsEqual(a, b, newPairs(),
-          (x, y) => partialEqual(x, y, next, null, inherited, memberShapes, true));
+          (x, y) => partialEqual(x, y, next, null, memberShapes, true), false);
       }
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially. No tester of Vitest's takes two arrays,
@@ -1026,38 +1032,49 @@
             return c.a === a && c.b === b;
           }
         }
+        // Vitest counts a hole or an undefined element as a missing key on both sides, so an undefined element matches
+        // only an undefined one, even where a shape without keys or an asymmetric matcher would match undefined
         const next = { a, b, next: arrayPairs };
-        for (let i = 0; i < a.length; i++)
-          if (!partialEqual(isUndefinedHole(a, i) ? undefined : a[i], isUndefinedHole(b, i) ? undefined : b[i],
-            iterablePairs, next, inherited, activeShapes, member))
-            return false;
+        for (let i = 0; i < a.length; i++) {
+          const x = isUndefinedHole(a, i) ? undefined : a[i], y = isUndefinedHole(b, i) ? undefined : b[i];
+          if ((x === undefined) !== (y === undefined)) return false;
+          if (!partialEqual(x, y, iterablePairs, next, activeShapes, member)) return false;
+        }
         return true;
       }
       // an object shape may describe an array, an array shape only an array
       if (isArray(b)) return false;
       // a function is not a shape, and a shape names no key of one, as in Vitest (its subsetEquality takes an object
       // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
-      // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
-      if (isObject(a) && isObject(b) && typeof b !== 'function') {
-        const keys = keysOf(b), callable = typeof a === 'function';
+      // full comparison below, which matches it only with itself. Nor does a shape name a key of a primitive, null or
+      // undefined, whatever the primitive's wrapper holds: like a received function, any of these matches a shape
+      // without keys only, as subsetEquality's every() over no keys is true for any received value. The one exception
+      // is a received function's key below a shape object already under comparison, which subsetEquality compares in
+      // full without asking hasPropertyInObject
+      if (isObject(b) && typeof b !== 'function') {
+        const keys = keysOf(b), holder = a !== null && (typeof a === 'object' || typeof a === 'function');
         const root = activeShapes !== null ? activeShapes.root : iterablePairs;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
           // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
           const expected = b[k];
+          // a primitive, null or undefined holds no key. Below a shape object already under comparison Vitest reads
+          // the key off a received null or undefined and throws a TypeError; that gives no verdict, so the miss is
+          // reported as anywhere else, which is the verdict Vitest's walk gives a primitive there
+          if (!holder) return false;
           const track = expected !== null && typeof expected === 'object';
           // once an expected key reaches a shape object already under comparison on this path, compare the pair in full
           // as Vitest's subsetEquality does with seenReferences; sibling keys get the parent path back, and every key
           // the iterables under comparison where the keys began
           if (track && hasShape(activeShapes, expected)) {
             shapeHits++;
-            if (!deepEqual(a[k], expected, false, newPairs(), root !== null ? { pairs: root, inherited } : undefined))
+            if (!deepEqual(a[k], expected, false, newPairs(), root !== null ? { pairs: root } : undefined))
               return false;
             continue;
           }
-          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) ||
-              !partialEqual(a[k], expected, root, null, inherited,
+          if (typeof a === 'function' || !hasPropertyInObject(a, k) ||
+              !partialEqual(a[k], expected, root, null,
                 track ? { value: expected, next: activeShapes, root } : activeShapes, false))
             return false;
         }
@@ -1407,22 +1424,28 @@
     // a snapshot's text: one line break before and after a multi-line value (AddSnapshotLineBreaks)
     const addSnapshotLineBreaks = (t) => (StringPrototypeIncludes(t, '\n') ? '\n' + t + '\n' : t);
     const isPropertyShape = (v) => v !== null && typeof v === 'object';
-    // the received value with the matcher's property shape put over it, for printing
-    function mergePropertyShape(actual, shape) {
+    const isMergeObject = (v) => isPropertyShape(v) && !isArray(v);
+    // the received value with the matcher's property shape put over it, for printing, as Vitest's deepMergeSnapshot
+    // puts it: at the top or under a key, a received value that is not an object other than an array keeps its place
+    // below such an object shape (a shape without keys matches a primitive, a shape with index keys an array; its
+    // isObject excludes arrays), while an array element takes the shape's place (its deepMergeArray; an element that is
+    // itself an array below an object shape makes Vitest throw, and the shape is stored)
+    function mergePropertyShape(actual, shape, element) {
       if (isAsym(shape)) return shape;
       if (isArray(actual) && isArray(shape)) {
         const merged = copyList(actual);
-        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i]));
+        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i], true));
         return merged;
       }
-      if (isPropertyShape(actual) && isPropertyShape(shape)) {
+      if (isMergeObject(actual) && isMergeObject(shape)) {
         const merged = {};
         const ak = keysOf(actual), as = getOwnPropertySymbols(actual), sk = keysOf(shape);
         for (let i = 0; i < ak.length; i++) put(merged, ak[i], actual[ak[i]]);
         for (let i = 0; i < as.length; i++) if (apply(propertyIsEnumerable, actual, [as[i]])) put(merged, as[i], actual[as[i]]);
-        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]]));
+        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]], false));
         return merged;
       }
+      if (!element && isMergeObject(shape)) return actual;
       return shape;
     }
     // an inline snapshot's common indentation removed, as Vitest's dedent does
@@ -1488,7 +1511,7 @@
         const actual = this.#actual;
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
-        const matched = !hasProperties || snapshotPartialEqual(actual, properties);
+        const matched = !hasProperties || partialMatch(actual, properties);
         const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?
           mergePropertyShape(actual, properties) : actual));
         const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received, matched), ok = outcome[0], message = outcome[1];
@@ -1514,7 +1537,7 @@
         const actual = this.#actual;
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
-        const matched = !hasProperties || snapshotPartialEqual(actual, properties);
+        const matched = !hasProperties || partialMatch(actual, properties);
         const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?
           mergePropertyShape(actual, properties) : actual));
         const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, matched,
@@ -1537,9 +1560,8 @@
       toMatchObject(...args) {
         requireExactly(args, 1, 'toMatchObject');
         const a = this.#actual, e = arg(args, 0);
-        if (!isObject(a)) return this.#not ? passed() : failed('Expected an object but received ' + show(a));
         if (!isObject(e)) return this.#not ? passed() : failed('Expected a match object but received ' + show(e));
-        this.#check(partialMatch(a, e, false), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
+        this.#check(partialMatch(a, e), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
       }
       toMatch(...args) {
         requireExactly(args, 1, 'toMatch');

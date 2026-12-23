@@ -689,6 +689,11 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(a).toEqual(b);
   });
 
+  test("does not match a String object's own key holding undefined with a matcher that accepts undefined", () => {
+    const str = (v) => Object.assign(new String("a"), { x: v });
+    expect(str(undefined)).not.toEqual(str(expect.toBeOneOf([undefined, 1])));
+  });
+
   test("compares two String objects as iterables: no valueOf call, the same constructor", () => {
     const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
     const thrower = () => { throw new Error("called"); };
