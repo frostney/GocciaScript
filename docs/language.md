@@ -107,7 +107,7 @@ class C {
 }
 ```
 
-**`await` expressions:** Valid inside `async` functions and at the top level (ES2022+ top-level `await`). Suspends execution until the Promise settles; returns the fulfilled value or throws the rejection reason. A top-level `await` in module source, an entry file or an imported module, suspends the module and resumes in the job an `await` in an async function would (ES2026 §16.2.1.7.3.2 ExecuteModule). Script source has no top-level `await` in ECMAScript; there it waits by running queued jobs until the promise settles, and continues in the job that settled it.
+**`await` expressions:** Valid inside `async` functions and at the top level (ES2022+ top-level `await`). Suspends execution until the Promise settles; returns the fulfilled value or throws the rejection reason. A top-level `await` in module source, an entry file or an imported module, suspends the module and resumes in the job an `await` in an async function would (ES2026 §16.2.1.7.3.2 ExecuteModule). Script source has no top-level `await` in ECMAScript; there it waits by running queued jobs until the promise settles, and continues in the job that settled it. Anywhere else, in a function that is not `async`, a parameter default, a class field initializer or the top level of an explicit Script, an `await` that can only be the operator, as in `() => { await load(); }`, is a `SyntaxError` at that `await`. Where the source is not a module, `await` can also be a variable's name there, so `await (x)` calls it.
 
 **Return semantics:** Async functions always return a Promise. If the body returns a value, the Promise resolves to that value. If the body throws, the Promise rejects.
 
@@ -396,7 +396,7 @@ for (const [a, b] of [[1, 2], [3, 4]]) { console.log(a + b); }
 
 #### `for await...of`
 
-Iterates over async iterables using `[Symbol.asyncIterator]`. Works inside `async` functions and at the top level of a module (with top-level `await`); outside functions, a `for await` or `for (await using ...)` makes a detected entry a module ([Entry source type](#modules)). At the top level of Script source, such as an entry run with `--source-type=script` or the REPL, `for await` and `for (await using ...)` are a `SyntaxError` (ES2026 §14.7.5; the ES2027 draft for `await using`), since a Script has no top-level `await`:
+Iterates over async iterables using `[Symbol.asyncIterator]`. Works inside `async` functions and at the top level of a module (with top-level `await`); outside functions, a `for await` or `for (await using ...)` makes a detected entry a module ([Entry source type](#modules)). At the top level of Script source, such as an entry run with `--source-type=script` or the REPL, `for await` and `for (await using ...)` are a `SyntaxError` (ES2026 §14.7.5; the ES2027 draft for `await using`), since a Script has no top-level `await`, and so are both, in any source, in a function that is not `async`:
 
 ```javascript
 // Inside an async function

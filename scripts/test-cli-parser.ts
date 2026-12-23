@@ -1439,19 +1439,76 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     throw new Error(`Expected SyntaxError without ASI, got: ${compatVarNoAsiRes.json.error?.type}`);
 }
 
-// -- await using outside [+Await] code (ADR 0230) ------------------------------
+// -- await outside [+Await] code (ADR 0230 for await using) --------------------
 
 // ES2027 §14.3.1 / §14.7.5: an await using declaration and a
 // for (await using ...) head are [+Await] grammar only. Script code refuses
 // them outside async functions, in a block too, and a class static block
 // refuses them in every goal (§15.7.1); a synchronous function has no await.
+// ES2026 §15.8 / §14.7.5: an await expression and a for await head are the
+// same. Script code can name a variable `await`, so there an await expression
+// is refused where the token after `await` cannot go on after a name; module
+// code cannot, so there any operand shows that the operator was meant.
 // Each is the parser's SyntaxError at the `await`, with its caret and
-// suggestion, not the compiler's internal error.
-console.log("await using outside [+Await] code...");
+// suggestion, not the compiler's internal error nor a missing `;` or `)`.
+console.log("await outside [+Await] code...");
 {
   const SCRIPT_HINT = "Wrap it in an async function, or run the file as a module";
   const SYNC_HINT = "Wrap in an async function or use 'using' for synchronous disposal";
+  const ASYNC_HINT =
+    "Make the enclosing function async; parameter defaults and class field initializers cannot use await";
+  const AWAIT_SYNC = "'await' is only valid in async functions and at the top level of modules";
+  const FOR_AWAIT_SYNC = "'for await' is only valid in async functions and at the top level of modules";
+  const SCRIPT = ["--source-type=script"];
+  const MODULE = ["--source-type=module"];
+  // In a synchronous function, every operand that cannot follow a name
+  const operands = [
+    "1", "1n", "'s'", "true", "false", "null", "this", "new Map()", "class {}", "import('./x.js')", "{}",
+    "typeof 1", "void 0", "~1", "delete box.x", "#x in box", "load()", "from()", "async () => {}", "x => x",
+    "await load()",
+  ].flatMap((operand) =>
+    [[], MODULE].map((args) =>
+      [`await ${operand} in a synchronous function (${mode(args)})`, `const f = () => {\n  await ${operand};\n};\n`,
+        args, AWAIT_SYNC, 2, 3, ASYNC_HINT] as const));
+  // Wherever the expression stands, the `await` is reported and not what the
+  // code around it misses
+  const positions = ([
+    ["an initializer", "const f = () => { const r = await load(); };\n", 29],
+    ["a return value", "const f = () => { return await load(); };\n", 26],
+    ["a concise body", "const f = () => await load();\n", 17],
+    ["an argument", "const f = () => { use(await load()); };\n", 23],
+    ["a condition", "const f = () => { if (await load()) {} };\n", 23],
+    ["a template", "const f = () => `${await load()}`;\n", 20],
+    ["a for-of iterable", "const f = () => { for (const x of await load()) {} };\n", 35],
+    ["a binary operand", "const f = () => 1 + await load();\n", 21],
+    ["a method", "class C { m() { await load(); } }\n", 17],
+    ["a callback in an async function", "const f = async () => { xs.forEach((x) => { await load(x); }); };\n", 45],
+    ["a parameter default", "const f = (a = await load()) => a;\n", 16],
+    ["a class field initializer", "class C { x = await load(); }\n", 15],
+  ] as const).map(([where, source, column]) =>
+    [`an await expression as ${where}`, source, [], AWAIT_SYNC, 1, column, ASYNC_HINT] as const);
   for (const [desc, source, args, message, line, column, hint] of [
+    ...operands,
+    ...positions,
+    ["a for await in a synchronous function", "const f = () => {\n  for await (const x of xs) {}\n};\n", [],
+      FOR_AWAIT_SYNC, 2, 7, ASYNC_HINT],
+    ["a for await in a static block in a synchronous function",
+      "const f = () => { class C { static { for await (const x of xs) {} } } };\n", [],
+      "await is not allowed in a class static block", 1, 42, ""],
+    ["a top-level await in a Script", "await load();\n", SCRIPT,
+      "'await' is only valid in async functions and modules", 1, 1, SCRIPT_HINT],
+    ["a class field initializer in a Script", "class C { x = await load(); }\n", SCRIPT,
+      AWAIT_SYNC, 1, 15, ASYNC_HINT],
+    // valid in a Script, which can name a variable `await`
+    ["await (x) in a Module's synchronous function", "const f = () => { await (load()); };\n", MODULE,
+      AWAIT_SYNC, 1, 19, ASYNC_HINT],
+    ["await [x] after an import", "import 'goccia';\nconst f = () => { await [load()]; };\n", [],
+      AWAIT_SYNC, 2, 19, ASYNC_HINT],
+    ["await and an operand on the next line in a Module", "const f = () => { await\nload(); };\n", MODULE,
+      AWAIT_SYNC, 1, 19, ASYNC_HINT],
+    // no operand: a Module is told that `await` cannot be a name
+    ["await as a name in a Module", "const f = () => { use(await); };\n", MODULE,
+      "Module code must not use await as an identifier", 1, 23, ""],
     ["a top-level await using in a Script", "await using r = null;\n", ["--source-type=script"],
       "'await using' is only valid in async functions and modules", 1, 1, SCRIPT_HINT],
     ["an await using in a Script's block", "{ await using r = null; }\n", ["--source-type=script"],
@@ -13220,9 +13277,9 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "await in a plain arrow in a static block inside an async function",
       source: "const f = async () => {\n  class C {\n    static {\n      () => { await 1; };\n    }\n  }\n};\n",
-      messageIncludes: "Unexpected numeric literal after expression",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 4,
-      column: 21,
+      column: 15,
     },
     {
       desc: "await in the parameters of an async arrow in a static block",
@@ -13297,13 +13354,13 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 4,
       column: 12,
     },
-    // The arrow's body is not the block's code: await is a name in it. What the message says is not the point here.
+    // The arrow's body is not the block's code: it has no await, and the message is the one for that.
     {
       desc: "await in a plain arrow's body beside its parameters in a static block",
       source: "class C {\n  static {\n    (x = 1) => { await 1; };\n  }\n}\n",
-      messageIncludes: "Unexpected numeric literal after expression",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 3,
-      column: 24,
+      column: 18,
     },
     // A field initializer runs as a method of its own, where await is a name, in a static block and at the top level of
     // a module too (#2839).
@@ -13311,7 +13368,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       desc: "await in an instance field at the top level of a module",
       source: "class O { x = await 1; }\n",
       args: ["--source-type=module"],
-      messageIncludes: "Module code must not use await as an identifier",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
       column: 15,
     },
@@ -13319,7 +13376,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       desc: "await in a static field at the top level of a module",
       source: "class O { static x = await 1; }\n",
       args: ["--source-type=module"],
-      messageIncludes: "Module code must not use await as an identifier",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
       column: 22,
     },
@@ -13327,7 +13384,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       desc: "await in a private field at the top level of a module",
       source: "class O { #p = await 1; }\n",
       args: ["--source-type=module"],
-      messageIncludes: "Module code must not use await as an identifier",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
       column: 16,
     },
@@ -13335,7 +13392,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       desc: "await in an accessor field at the top level of a module",
       source: "class O { accessor x = await 1; }\n",
       args: ["--source-type=module"],
-      messageIncludes: "Module code must not use await as an identifier",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
       column: 24,
     },
@@ -13343,7 +13400,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       desc: "await in a parenthesized field initializer at the top level of a module",
       source: "class O { x = (await 1); }\n",
       args: ["--source-type=module"],
-      messageIncludes: "Module code must not use await as an identifier",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
       column: 16,
     },
@@ -13351,7 +13408,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       desc: "await in an array in a field initializer at the top level of a module",
       source: "class O { static s = [await 2]; }\n",
       args: ["--source-type=module"],
-      messageIncludes: "Module code must not use await as an identifier",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
       column: 23,
     },
@@ -13360,16 +13417,16 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "await in a field initializer, read as a Script",
       source: "class O { x = await 1; }\n",
-      messageIncludes: "Expected \";\" after property",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
-      column: 21,
+      column: 15,
     },
     {
       desc: "await in a field initializer in a static block",
       source: "class C { static { class D { y = await 1; } } }\n",
-      messageIncludes: "Expected \";\" after property",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
       line: 1,
-      column: 40,
+      column: 34,
     },
     // A class in the parameters evaluates its heritage, computed keys and decorators in them.
     {

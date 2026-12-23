@@ -512,6 +512,7 @@ type
     function CheckNextIdentifierBindingWithLexicalGoal(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsAwaitOperandStart: Boolean;
+    function IsAwaitOperandWithoutAwaitContext: Boolean;
     procedure CountTakenToken; {$IFDEF FPC}inline;{$ENDIF}
     function Match(const ATokenTypes: array of TGocciaTokenType): Boolean; overload;
     function Match(const ATokenType: TGocciaTokenType): Boolean; overload; {$IFDEF FPC}inline;{$ENDIF}
@@ -569,8 +570,10 @@ type
     procedure RaiseModuleWithStatementError(const ALine, AColumn: Integer);
     function ScriptRefusesTopLevelAwait: Boolean;
     procedure CheckAwaitStatement(const AConstruct: string);
+    procedure RefuseAwaitExpressionWithoutAwaitContext;
     procedure RefuseAwaitUsingInSyncFunction;
     procedure RefuseAwaitInClassStaticBlock;
+    procedure RaiseAwaitOutsideAsync(const AConstruct, ASuggestion: string);
     procedure RaiseScriptTopLevelAwait(const AConstruct: string;
       const ALine, AColumn: Integer);
     procedure SettleDetectedModuleGoal;
@@ -2518,6 +2521,46 @@ begin
   end;
 end;
 
+// With `await` at FCurrent where it is not the operator (IsAwaitOperatorContext
+// is false): whether the token after it can only be the operand of one, as in
+// `() => { await load(); }`. In module code await is never a name, so any
+// operand counts. In a Script it is one, and `await (x)`, `await [0]`,
+// `await + 1`, a tagged template, `await!` and an `await` that ends its line
+// are valid there. The words that continue an expression or a for head after
+// the name (`await as T`, `await of xs`) count in neither. A `{` counts though
+// `class C extends await {}` is valid: a heritage does not come through Unary.
+function TGocciaParser.IsAwaitOperandWithoutAwaitContext: Boolean;
+var
+  Next: TGocciaToken;
+  AwaitIsReserved: Boolean;
+begin
+  // after the name `await`, a `/` divides
+  EnsureToken(FCurrent + 1, glgInputElementDiv);
+  if FCurrent + 1 >= FTokens.Count then
+    Exit(False);
+  Next := FTokens[FCurrent + 1];
+  AwaitIsReserved := FModuleSource or FModuleSyntaxDetected;
+  if not AwaitIsReserved and
+     HasLineTerminatorBetween(FTokens[FCurrent], Next) then
+    Exit(False);
+
+  case Next.TokenType of
+    gttNumber, gttBigInt, gttString, gttTrue, gttFalse, gttNull, gttThis,
+    gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftBrace,
+    gttTypeof, gttVoid, gttBitwiseNot, gttDelete, gttHash, gttAt,
+    gttFrom, gttStatic:
+      Result := True;
+    gttIdentifier:
+      Result := (Next.Lexeme <> KEYWORD_AS) and (Next.Lexeme <> KEYWORD_IS) and
+        (Next.Lexeme <> KEYWORD_OF) and (Next.Lexeme <> KEYWORD_SATISFIES);
+    gttLeftParen, gttLeftBracket, gttTemplate, gttTemplateHead, gttPlus,
+    gttMinus, gttIncrement, gttDecrement, gttNot:
+      Result := AwaitIsReserved;
+  else
+    Result := False;
+  end;
+end;
+
 // A token taken other than through Advance counts as Advance's do: a list of
 // holes (`[,,,]`) moves only through Match.
 procedure TGocciaParser.CountTakenToken;
@@ -4352,6 +4395,7 @@ begin
     raise TGocciaSyntaxError.Create('Expected expression after "await"',
       Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
+  RefuseAwaitExpressionWithoutAwaitContext;
 
   // ES2026 §13.5 - §13.13: YieldExpression is an AssignmentExpression and
   // cannot appear unparenthesized as a unary or binary operand.
@@ -9151,6 +9195,12 @@ begin
     CheckAwaitStatement('for await');
     IsAwait := True;
     Advance; // consume 'await'
+  end
+  // a synchronous function has no for await (ES2026 §14.7.5 [+Await])
+  else if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
+  begin
+    RefuseAwaitInClassStaticBlock;
+    RaiseAwaitOutsideAsync('for await', SSuggestMakeFunctionAsync);
   end;
 
   if Check(gttLeftParen) then
@@ -13005,15 +13055,36 @@ begin
   end;
 end;
 
+{ ES2026 §15.8: an AwaitExpression needs [+Await]. Where the code around it has
+  none, the parse would read `await` as a name and refuse the operand after it
+  for whatever is missing between the two, such as a `;` or a `)`. Report the
+  `await` instead when it can only have been meant as the operator. }
+procedure TGocciaParser.RefuseAwaitExpressionWithoutAwaitContext;
+begin
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) or
+     IsAwaitOperatorContext or not IsAwaitOperandWithoutAwaitContext then
+    Exit;
+  // a class field initializer has no await in a module either
+  if ScriptRefusesTopLevelAwait and not FInClassFieldInitializer then
+    RaiseScriptTopLevelAwait(KEYWORD_AWAIT, Peek.StartLine, Peek.Column);
+  RaiseAwaitOutsideAsync(KEYWORD_AWAIT, SSuggestMakeFunctionAsync);
+end;
+
 { At an await using declaration or for head: a synchronous function body has
   no await (ES2027 §14.3.1 [+Await]) }
 procedure TGocciaParser.RefuseAwaitUsingInSyncFunction;
 begin
   if (FInAsyncFunction = 0) and (FFunctionDepth > 0) then
-    raise TGocciaSyntaxError.Create(
-      '''await using'' is only valid in async functions and at the top level of modules',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    RaiseAwaitOutsideAsync('await using',
       'Wrap in an async function or use ''using'' for synchronous disposal');
+end;
+
+procedure TGocciaParser.RaiseAwaitOutsideAsync(const AConstruct,
+  ASuggestion: string);
+begin
+  raise TGocciaSyntaxError.Create(
+    '''' + AConstruct + ''' is only valid in async functions and at the top level of modules',
+    Peek.StartLine, Peek.Column, FFileName, FSourceLines, ASuggestion);
 end;
 
 { ES2026 §15.7.1: it is a SyntaxError if a ClassStaticBlockStatementList
