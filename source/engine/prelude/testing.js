@@ -476,7 +476,8 @@
         for (let i = 0; i < sample.length; i++) {
           if (!(i in sample)) continue;
           let found = false;
-          for (let j = 0; j < v.length && !found; j++) found = eq(v[j], sample[i]);
+          // the sample first, as Vitest compares them: iterableEquality's stack is looked up on that side
+          for (let j = 0; j < v.length && !found; j++) found = eq(sample[i], v[j]);
           if (!found) return not(spec, false);
         }
         return not(spec, true);
@@ -496,7 +497,7 @@
         if (!v) return not(spec, false);
         // the actual value is boxed, so a string matches { length: 3 }; inherited members count
         const o = ObjectCtor(v);
-        for (let i = 0; i < keys.length; i++) if (!(keys[i] in o) || !eq(o[keys[i]], sample[keys[i]])) return not(spec, false);
+        for (let i = 0; i < keys.length; i++) if (!(keys[i] in o) || !eq(sample[keys[i]], o[keys[i]])) return not(spec, false);
         return not(spec, true);
       });
     }
@@ -612,6 +613,9 @@
     }
     const toBeFasterThan = benchmark(true), toBeSlowerThan = benchmark(false);
     // spec.match is called as a method so the matchers above can read their own name and polarity
+    // matchers whose answer reads the value alone and compares nothing (any may still run a class's Symbol.hasInstance)
+    const PURE_MATCHERS = ['anything', 'any', 'stringContaining', 'stringMatching', 'closeTo'];
+    const pureMatcher = (m) => ArrayPrototypeIncludes(PURE_MATCHERS, AsymmetricMatcher.spec(m).kind);
     function asymMatch(m, other, eq) {
       const spec = AsymmetricMatcher.spec(m);
       return apply(spec.match, spec, [other, eq]);
@@ -814,18 +818,26 @@
     function deepEqual(a, b, strict, path, run) {
       const am = isAsym(a), bm = isAsym(b);
       if (am || bm) {
-        equalTaint++;
         // the matcher compares with the testers the comparison has here, iterableEquality's stack among them
-        const eq = run.iters === null && run.sparse === strict ? (strict ? strictEquals : looseEquals) :
-          (x, y) => equalsFresh(x, y, strict, { iters: run.iters, sparse: run.sparse, sub: undefined });
-        if (am && bm) return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq);
-        return am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
+        const base = run.iters === null && run.sparse === strict ? (strict ? strictEquals : looseEquals) : null;
+        let compared = false;
+        const eq = (x, y) => {
+          compared = true;
+          return base !== null ? base(x, y) : equalsFresh(x, y, strict, { iters: run.iters, sparse: run.sparse, sub: undefined });
+        };
+        const result = am && bm ? AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq) :
+          am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
+        // the memo keeps the pair only for a matcher that compared nothing, runs no script's code and took a
+        // primitive: an object it took is not walked, so a cycle through that object would go unseen
+        if (compared || am === bm || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
+        return result;
       }
       // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
       // so inside an iterable one compared with itself is still compared, and is unequal where it, or one it holds, is
       // met again beside another partner
       if (ObjectIs(a, b)) {
-        if (!isObject(a)) return true;
+        // a function is never walked, so one both sides hold hides nothing from the memo
+        if (!isObject(a) || typeof a === 'function') return true;
         equalTaint++;
         if (run.iters === null || !isIterableKind(a)) return true;
       }

@@ -1143,37 +1143,41 @@ describe("toEqual through a cycle", () => {
     expect(ring()).toEqual(self());
   });
 
-  test("a cycle through a typed array or another iterable is looked up on the received side only", () => {
-    const byte = () => new Uint8Array(1);
-    const iterable = () => ({ t: 1, *[Symbol.iterator]() {} });
-    for (const make of [byte, iterable]) {
-      const leadIn = () => {
-        const x = make();
-        x.self = x;
-        const a = make();
-        a.self = x;
-        return a;
-      };
-      const self = () => {
-        const b = make();
-        b.self = b;
-        return b;
-      };
-      const two = () => {
-        const b1 = make();
-        const b2 = make();
-        b1.self = b2;
-        b2.self = b1;
-        return b1;
-      };
-      expect(leadIn()).toEqual(self());
-      expect(self()).not.toEqual(leadIn());
-      expect(self()).not.toEqual(two());
-      expect(self()).toEqual(self());
-    }
+  const receivedSideOnly = (make) => {
+    const leadIn = () => {
+      const x = make();
+      x.self = x;
+      const a = make();
+      a.self = x;
+      return a;
+    };
+    const self = () => {
+      const b = make();
+      b.self = b;
+      return b;
+    };
+    const two = () => {
+      const b1 = make();
+      const b2 = make();
+      b1.self = b2;
+      b2.self = b1;
+      return b1;
+    };
+    expect(leadIn()).toEqual(self());
+    expect(self()).not.toEqual(leadIn());
+    expect(self()).not.toEqual(two());
+    expect(self()).toEqual(self());
+  };
+
+  test("a cycle through a typed array is looked up on the received side only", () => {
+    receivedSideOnly(() => new Uint8Array(1));
   });
 
-  test("an iterable met again inside its own entries is unequal even to itself when paired with another", () => {
+  test("a cycle through another iterable is looked up on the received side only", () => {
+    receivedSideOnly(() => ({ t: 1, *[Symbol.iterator]() {} }));
+  });
+
+  test("a typed array met again inside a Set's member is unequal even to itself when paired with another", () => {
     const t = new Uint8Array(1);
     const set = new Set();
     t.up = set;
@@ -1181,6 +1185,9 @@ describe("toEqual through a cycle", () => {
     const other = new Set();
     other.add({ s: other, t });
     expect({ s: set, t }).not.toEqual({ s: other, t });
+  });
+
+  test("a String object met again inside its own entries is unequal even to itself when paired with another", () => {
     const h = new String("a");
     h.o = { x: h };
     expect(h).not.toEqual(Object.assign(new String("a"), { o: { x: h } }));
@@ -1192,10 +1199,34 @@ describe("toEqual through a cycle", () => {
     expect(set).not.toEqual(new Set([expect.objectContaining({ k: set })]));
   });
 
+  test("arrayContaining and objectContaining take the sample first, so a Set's cycle stack looks on the received side", () => {
+    const ring = () => {
+      const s = new Set();
+      s.add([s]);
+      return s;
+    };
+    const keyed = () => {
+      const s = new Set();
+      s.add({ s });
+      return s;
+    };
+    const mapped = () => {
+      const m = new Map();
+      m.set("k", [m]);
+      return m;
+    };
+    expect(ring()).toEqual(new Set([expect.arrayContaining([ring()])]));
+    expect(keyed()).toEqual(new Set([expect.objectContaining({ s: keyed() })]));
+    expect(mapped()).toEqual(new Map([["k", expect.arrayContaining([mapped()])]]));
+  });
+
   test("a Set met again inside its own member is unequal even to itself when paired with another", () => {
     const held = new Set();
     held.add({ x: held });
     expect(held).not.toEqual(new Set([{ x: held }]));
+  });
+
+  test("a Set met again through a Map inside its own member is unequal even to itself when paired with another", () => {
     const set = new Set();
     const map = new Map([["k", set]]);
     set.add({ m: map });
@@ -1314,26 +1345,72 @@ describe("toEqual on shared objects", () => {
     expect(calls).toBe(2);
   });
 
+  test("a getter on a shared object runs on every path while the comparison is small", () => {
+    let reads = 0;
+    const s = {
+      get v() {
+        reads++;
+        return 1;
+      },
+      o: {},
+    };
+    const t = { v: 1, o: {} };
+    expect({ x: s, y: s }).toEqual({ x: t, y: t });
+    expect(reads).toBe(2);
+    reads = 0;
+    expect({ pad: pad(), x: s, y: s }).toEqual({ pad: pad(), x: t, y: t });
+    expect(reads).toBe(1);
+  });
+
+  // 2^30 paths through 31 objects: comparing every path would outlast the file's time limit
+  const shared = (leaf) => Array.from({ length: 30 }).reduce((e) => ({ x: e, y: e }), leaf);
+  const levels = (node) => Array.from({ length: 30 }).reduce(node, { v: 1 });
+
   test("an object shared down many levels is compared once per pair", () => {
-    // 2^30 paths through 31 objects: comparing every path would outlast the file's time limit
-    const shared = (leaf) => Array.from({ length: 30 }).reduce((e) => ({ x: e, y: e }), leaf());
-    expect(shared(() => ({ v: 1 }))).toEqual(shared(() => ({ v: 1 })));
-    expect(shared(() => ({ v: 1 }))).not.toEqual(shared(() => ({ v: 2 })));
-    expect(shared(() => [{ v: 1 }])).toEqual(shared(() => [{ v: 1 }]));
-    expect(shared(() => new Set([{ a: 1 }]))).toEqual(shared(() => new Set([{ a: 1 }])));
-    expect(shared(() => new Map([["k", { a: 1 }]]))).toEqual(shared(() => new Map([["k", { a: 1 }]])));
-    expect(shared(() => Object.assign(new String("ab"), { o: { a: 1 } }))).toEqual(
-      shared(() => Object.assign(new String("ab"), { o: { a: 1 } })),
+    expect(shared({ v: 1 })).toEqual(shared({ v: 1 }));
+    expect(shared({ v: 1 })).not.toEqual(shared({ v: 2 }));
+  });
+
+  test("an object shared down many levels above an array is compared once per pair", () => {
+    expect(shared([{ v: 1 }])).toEqual(shared([{ v: 1 }]));
+  });
+
+  test("an object shared down many levels above a Set is compared once per pair", () => {
+    expect(shared(new Set([{ a: 1 }]))).toEqual(shared(new Set([{ a: 1 }])));
+  });
+
+  test("an object shared down many levels above a Map is compared once per pair", () => {
+    expect(shared(new Map([["k", { a: 1 }]]))).toEqual(shared(new Map([["k", { a: 1 }]])));
+  });
+
+  test("an object shared down many levels above a String object is compared once per pair", () => {
+    expect(shared(Object.assign(new String("ab"), { o: { a: 1 } }))).toEqual(
+      shared(Object.assign(new String("ab"), { o: { a: 1 } })),
     );
   });
 
-  test("a Map, a Set or a String object shared down many levels is compared once per pair", () => {
-    const levels = (node) => Array.from({ length: 30 }).reduce(node, { v: 1 });
+  test("a Map shared down many levels is compared once per pair", () => {
     const maps = () => levels((e) => new Map([["x", e], ["y", e]]));
-    const sets = () => levels((e) => new Set([{ x: e }, { y: e }]));
-    const strings = () => levels((e) => Object.assign(new String("a"), { x: e, y: e }));
     expect(maps()).toEqual(maps());
+  });
+
+  test("a Set shared down many levels is compared once per pair", () => {
+    const sets = () => levels((e) => new Set([{ x: e }, { y: e }]));
     expect(sets()).toEqual(sets());
+  });
+
+  test("a String object shared down many levels is compared once per pair", () => {
+    const strings = () => levels((e) => Object.assign(new String("a"), { x: e, y: e }));
     expect(strings()).toEqual(strings());
+  });
+
+  test("an object holding a built-in matcher on a value, shared down many levels, is compared once per pair", () => {
+    expect(shared({ v: 1, s: "ab" })).toEqual(shared({ v: expect.any(Number), s: expect.stringContaining("a") }));
+    expect(shared({ v: 1 })).not.toEqual(shared({ v: expect.any(String) }));
+  });
+
+  test("an object holding a function both sides hold, shared down many levels, is compared once per pair", () => {
+    const f = () => 1;
+    expect(shared({ f })).toEqual(shared({ f }));
   });
 });

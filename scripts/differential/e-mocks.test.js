@@ -31,6 +31,24 @@ describe("mock semantics (vitest-documented behavior)", () => {
     m({ id: "abc", n: 7 });
     expect(m).toHaveBeenCalledWith(expect.objectContaining({ id: expect.any(String) }));
   });
+  test("call and return-value matchers read a cycle as toEqual does", () => {
+    const one = () => {
+      const a = { v: 1 };
+      a.self = a;
+      return a;
+    };
+    const two = () => {
+      const b = { v: 1 };
+      b.self = { v: 1, self: b };
+      return b;
+    };
+    const m = vi.fn(one);
+    m(one());
+    expect(m).toHaveBeenCalledWith(one());
+    expect(m).not.toHaveBeenCalledWith(two());
+    expect(m).toHaveReturnedWith(one());
+    expect(m).not.toHaveReturnedWith(two());
+  });
   test("toMatchObject does not match a mock function by its own key", () => {
     const m = vi.fn();
     m.x = 1;
