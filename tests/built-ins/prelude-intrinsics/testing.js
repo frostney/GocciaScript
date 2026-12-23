@@ -275,8 +275,11 @@ test("a failure message prints a matcher inside a value alike with fields on the
 test("a script's changes to a matcher's class leave how a matcher inside a value prints alone", () => {
   // the class is a matcher's constructor, so a script can replace its static members
   const MatcherClass = expect.any(NumberCtor).constructor;
-  const is = MatcherClass.is;
+  const is = MatcherClass.is, spec = MatcherClass.spec;
   MatcherClass.is = () => false;
+  // the comparison reads the spec too, so only its text is replaced
+  const ObjectCreate = Object.create;
+  MatcherClass.spec = (m) => ObjectCreate(spec(m), { display: { value: () => "Replaced" } });
   let message = "";
   try {
     expect({ n: "a" }).toEqual({ n: expect.any(NumberCtor) });
@@ -284,6 +287,7 @@ test("a script's changes to a matcher's class leave how a matcher inside a value
     message = e.message;
   } finally {
     MatcherClass.is = is;
+    MatcherClass.spec = spec;
   }
   expect(message).toBe("Expected { n: 'a' } to equal { n: Any<Number> }");
 });

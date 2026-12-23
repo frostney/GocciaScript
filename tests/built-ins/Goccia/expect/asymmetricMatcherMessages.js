@@ -200,6 +200,22 @@ describe("a matcher's sample", () => {
     );
   });
 
+  test("an expect.extend matcher prints in full again after a getter in its sample threw", () => {
+    let reads = 0;
+    const sample = {
+      get g() {
+        reads++;
+        if (reads === 1) throw new RangeError("first read");
+        return 1;
+      },
+    };
+    const m = expect.toBeDivisibleBy(sample);
+    expect(() => expect({ n: 1 }).toEqual({ n: m })).toThrow(RangeError);
+    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe(
+      'Expected { n: 1 } to equal { n: toBeDivisibleBy<Object {\n  "g": 1,\n}> }',
+    );
+  });
+
   test("a matcher whose sample holds it prints by name", () => {
     const sample = [];
     const m = expect.arrayContaining(sample);
