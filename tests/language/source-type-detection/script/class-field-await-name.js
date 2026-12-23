@@ -2,8 +2,8 @@
 description: >
   In a detected Script, await in a class field initializer is a name, never the
   await operator, in a class static block and an arrow's parameters there too.
-  The initializer runs as a method of its own, not as async code, and engines
-  read it so.
+  The initializer runs as a method of its own, not as async code; V8 reads
+  these programs the same way.
 features: [class-fields-public, class-static-block]
 ---*/
 

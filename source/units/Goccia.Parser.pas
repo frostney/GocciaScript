@@ -3387,9 +3387,10 @@ end;
 // arrow directly in the block too (§15.3 ArrowParameters[?Yield, ?Await]).
 // While the source type is still being detected, the top level counts as a
 // Module's until the file is retried as a Script. The grammar passes [Await]
-// on to a class field's Initializer as well, but await is a name there, as
-// engines read it (ParseClassFieldInitializer), except in an async function
-// in it, which FInAsyncFunction counts.
+// on to a class field's Initializer as well, but this parser reads await as a
+// name in every one (ParseClassFieldInitializer), as V8 does for an instance
+// field; JavaScriptCore refuses it inside a static block. An async function in
+// the initializer has its await again, which FInAsyncFunction counts.
 function TGocciaParser.IsAwaitOperatorContext: Boolean;
 begin
   Result := (FInAsyncFunction > 0) or

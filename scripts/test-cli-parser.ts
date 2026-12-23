@@ -13119,6 +13119,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 4,
       column: 12,
     },
+    // The arrow's body is not the block's code: await is a name in it. What the message says is not the point here.
     {
       desc: "await in a plain arrow's body beside its parameters in a static block",
       source: "class C {\n  static {\n    (x = 1) => { await 1; };\n  }\n}\n",
@@ -13176,6 +13177,8 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 1,
       column: 23,
     },
+    // In a Script the name is valid and the token after it is not. The rows pin that reading and a position, not the
+    // message's wording.
     {
       desc: "await in a field initializer, read as a Script",
       source: "class O { x = await 1; }\n",

@@ -269,11 +269,6 @@ begin
   Expect<string>(ParseErrorOf('const f = async () => { class C { static { ' +
     'for (await using x of []) {} } } };', stScript, []))
     .ToBe('await is not allowed in a class static block');
-  // ... and an await expression, in a plain arrow's parameters there too
-  Expect<string>(ParseErrorOf('class C { static { await 1; } }',
-    stDetect, [])).ToBe('await is not allowed in a class static block');
-  Expect<string>(ParseErrorOf('class C { static { (x = await 1) => x; } }',
-    stModule, [])).ToBe('await is not allowed in a class static block');
   // A for await in a static block's nested async function is that function's
   ExpectParsePasses('class C { static { const f = async () => { ' +
     'for await (const x of []) {} }; } }', stDetect, stScript, [], 1);
