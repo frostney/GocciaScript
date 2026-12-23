@@ -14,13 +14,14 @@
 //
 // Each answers 'allowed', 'denied', 'notAllowed' or 'privateNotNamed'.
 
+import { FETCH_DEVICE_METHODS } from './fetch-device-codec.mjs';
+
 /** @typedef {{ family: 4 | 6, bytes: number[] }} Address */
 /** @typedef {import('./fetch-device-codec.mjs').NetLayer} NetLayer */
 
 const PRIVATE_SCOPE = 'private';
 const MAX_PORT = 65535;
-const ALL_NET_METHODS = ['GET', 'HEAD', 'POST'];
-const NET_METHOD_SET = new Set(ALL_NET_METHODS);
+const NET_METHOD_SET = new Set(FETCH_DEVICE_METHODS);
 
 /** @param {string} text @returns {Set<string> | null} */
 function parseNetMethods(text) {
@@ -291,7 +292,7 @@ function allowMethodMatches(scope, method) {
 /** @param {NetScope} scope @param {string} method */
 function denyMethodMatches(scope, method) {
   if (!scope.methods) return true;
-  if (method === '') return scope.methods.size === ALL_NET_METHODS.length;
+  if (method === '') return scope.methods.size === NET_METHOD_SET.size;
   return scope.methods.has(method);
 }
 

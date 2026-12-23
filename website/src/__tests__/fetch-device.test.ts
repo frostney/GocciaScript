@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  brotliCompressSync,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+} from "node:zlib";
 import { KILL_GRACE_MS } from "@/lib/engine-args";
 import {
   createFetchDeviceExchange,
@@ -15,7 +21,13 @@ import {
   parseFetchDeviceRequest,
 } from "@/lib/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
-import { perform as performNodeFetch } from "../../../scripts/lib/wasi-fetch-device-request.mjs";
+import {
+  ACCEPTED_CONTENT_CODINGS_HTTP,
+  ACCEPTED_CONTENT_CODINGS_HTTPS,
+  CONTENT_CODINGS,
+  MAXIMUM_CONTENT_CODINGS,
+  perform as performNodeFetch,
+} from "../../../scripts/lib/wasi-fetch-device-request.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();
@@ -99,7 +111,17 @@ describe("the answer's encoding", () => {
       parseFetchDeviceRequest(request({ redirect: "sideways" as "follow" })),
     ).toThrow();
     expect(() => parseFetchDeviceRequest(request({ version: 2 }))).toThrow();
-    expect(() => parseFetchDeviceRequest(request({ method: "PUT" }))).toThrow();
+    expect(() =>
+      parseFetchDeviceRequest(request({ method: "OPTIONS" })),
+    ).toThrow();
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const parsed = parseFetchDeviceRequest(
+        request({ method, body: encoder.encode("b") }),
+      );
+      expect(parsed.method).toBe(method);
+      expect(decoder.decode(parsed.body)).toBe("b");
+      expect(parseFetchDeviceRequest(request({ method })).body).toHaveLength(0);
+    }
     expect(() =>
       parseFetchDeviceRequest(
         request({ method: "GET", body: encoder.encode("nope") }),
@@ -270,11 +292,15 @@ describe("the XMLHttpRequest device", () => {
   });
 
   const makeNodeRedirectTransport = (statusCode: number) => ({
-    request(opts: { host: string; method: string }) {
+    request(opts: {
+      host: string;
+      method: string;
+      headers: Record<string, string>;
+    }) {
       const req = new EventEmitter() as EventEmitter & {
         end: (b?: Uint8Array) => void;
       };
-      req.end = () => {
+      req.end = (body) => {
         queueMicrotask(() => {
           const res = new EventEmitter() as EventEmitter & {
             statusCode: number;
@@ -298,7 +324,14 @@ describe("the XMLHttpRequest device", () => {
             res.statusMessage = "OK";
             res.headers = { "content-type": "text/plain" };
             res.rawHeaders = ["Content-Type", "text/plain"];
-            const payload = Buffer.from(opts.method);
+            const payload = Buffer.from(
+              [
+                opts.method,
+                ...(body
+                  ? [opts.headers["content-type"], decoder.decode(body)]
+                  : []),
+              ].join(" "),
+            );
             res[Symbol.asyncIterator] = async function* () {
               yield payload;
             };
@@ -329,6 +362,152 @@ describe("the XMLHttpRequest device", () => {
     body: encoder.encode("hi"),
   });
 
+  /** A server that answers every request with one coded body, and the Accept-Encoding it saw. */
+  const codedServer = (coding: string, payload: Uint8Array, status = 200) => {
+    const accepted: (string | undefined)[] = [];
+    const request = (opts: { headers: Record<string, string> }) => {
+      accepted.push(opts.headers["accept-encoding"]);
+      const req = new EventEmitter() as EventEmitter & { end: () => void };
+      req.end = () => {
+        queueMicrotask(() =>
+          req.emit("response", {
+            statusCode: status,
+            statusMessage: "OK",
+            headers: { "content-encoding": coding },
+            rawHeaders: ["Content-Encoding", coding],
+            destroy: () => {},
+            resume: () => {},
+            [Symbol.asyncIterator]: async function* () {
+              yield Buffer.from(payload);
+            },
+          }),
+        );
+      };
+      return req;
+    };
+    return { accepted, transports: { http: { request }, https: { request } } };
+  };
+  const codedRequest = (url: string, headers: [string, string][] = []) => ({
+    ...nodeRedirectBaseRequest(),
+    method: "GET",
+    url,
+    headers,
+    net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+    body: new Uint8Array(0),
+  });
+  const HTTP_URL = "http://93.184.216.34/";
+
+  function withGzipNameAndComment(member: Uint8Array) {
+    const named = Uint8Array.from(member.subarray(0, 10));
+    named[3] = 8 | 16;
+    return Buffer.concat([
+      named,
+      encoder.encode("name\0comment\0"),
+      member.subarray(10),
+    ]);
+  }
+
+  test("Node WASI host undoes the content codings the built-in client does", async () => {
+    const text = encoder.encode("decoded");
+    for (const [coding, payload] of [
+      ["gzip", gzipSync(text)],
+      ["X-GZIP", gzipSync(text)],
+      // two members, the second with a name and a comment, then a line break
+      [
+        "gzip",
+        Buffer.concat([
+          gzipSync("dec"),
+          withGzipNameAndComment(gzipSync("oded")),
+          encoder.encode("\n"),
+        ]),
+      ],
+      ["deflate", deflateSync(text)],
+      ["deflate", deflateRawSync(text)],
+      ["br", brotliCompressSync(text)],
+      ["gzip, br", brotliCompressSync(gzipSync(text))],
+      ["zstd", text],
+    ] as const) {
+      const { transports } = codedServer(coding, payload);
+      const answer = await performNodeFetch(codedRequest(HTTP_URL), {
+        transports,
+      });
+      expect(decoder.decode(answer.body)).toBe("decoded");
+      expect(answer.headers).toEqual([["content-encoding", coding]]);
+    }
+  });
+
+  test("Node WASI host leaves the body of a 205 as it came, as the built-in client does", async () => {
+    const payload = gzipSync("text");
+    const answer = await performNodeFetch(codedRequest(HTTP_URL), {
+      transports: codedServer("gzip", payload, 205).transports,
+    });
+    expect(Buffer.from(answer.body)).toEqual(payload);
+  });
+
+  test("Node WASI host's members share the ceiling, before the last one is found", async () => {
+    // 1,024 bytes in all: at the ceiling, and past it by one byte
+    const members = Array<Uint8Array>(16).fill(gzipSync(new Uint8Array(64)));
+    const fetchMembers = (payload: Uint8Array) =>
+      performNodeFetch(codedRequest(HTTP_URL), {
+        transports: codedServer("gzip", payload).transports,
+      });
+    const answer = await fetchMembers(
+      Buffer.concat([...members, gzipSync("")]),
+    );
+    expect(answer.body.length).toBe(1024);
+    await expect(
+      // the last member would fail to decode, were it read
+      fetchMembers(
+        Buffer.concat([
+          ...members,
+          gzipSync("a"),
+          Uint8Array.of(0x1f, 0x8b, 8, 0),
+        ]),
+      ),
+    ).rejects.toThrow("HTTP response body exceeds 1024 byte limit");
+  });
+
+  test("Node WASI host refuses a body that does not decode, or decodes past the ceiling", async () => {
+    const fetchCoded = (coding: string, payload: Uint8Array) =>
+      performNodeFetch(codedRequest(HTTP_URL), {
+        transports: codedServer(coding, payload).transports,
+      });
+    await expect(fetchCoded("gzip", encoder.encode("plain"))).rejects.toThrow(
+      "HTTP response body could not be decoded",
+    );
+    await expect(
+      fetchCoded(
+        "gzip,identity,identity,identity,identity,identity",
+        gzipSync("a"),
+      ),
+    ).rejects.toThrow("it has more than 5 content codings");
+    await expect(
+      fetchCoded("gzip", gzipSync(new Uint8Array(2000))),
+    ).rejects.toThrow("HTTP response body exceeds 1024 byte limit");
+  });
+
+  test("Node WASI host asks for the codings the built-in client asks for", async () => {
+    const accepted: (string | undefined)[] = [];
+    for (const [url, headers] of [
+      [HTTP_URL, []],
+      ["https://93.184.216.34/", []],
+      [HTTP_URL, [["accept-encoding", "br"]]],
+      [HTTP_URL, [["range", "bytes=0-1"]]],
+    ] as [string, [string, string][]][]) {
+      const server = codedServer("identity", encoder.encode("ab"));
+      await performNodeFetch(codedRequest(url, headers), {
+        transports: server.transports,
+      });
+      accepted.push(...server.accepted);
+    }
+    expect(accepted).toEqual([
+      "gzip, deflate",
+      "gzip, deflate, br",
+      "br",
+      "identity",
+    ]);
+  });
+
   test("Node WASI host refuses a 307 redirect when target disallows POST", async () => {
     let refused: (Error & { deniedScope?: string }) | null = null;
     try {
@@ -350,6 +529,72 @@ describe("the XMLHttpRequest device", () => {
     expect(ok.status).toBe(200);
     expect(ok.finalMethod).toBe("GET");
     expect(decoder.decode(ok.body)).toBe("GET");
+  });
+
+  test("Node WASI host keeps PUT and its body across a 301, sends GET without one after a 303", async () => {
+    const seen: Record<number, string> = {};
+    for (const status of [301, 303]) {
+      const transport = makeNodeRedirectTransport(status);
+      const answer = await performNodeFetch(
+        {
+          ...nodeRedirectBaseRequest(),
+          method: "PUT",
+          net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+        },
+        { transports: { http: transport, https: transport } },
+      );
+      seen[status] = decoder.decode(answer.body);
+    }
+    expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
+  });
+
+  test("Node WASI host states the length of an empty body on PUT and PATCH, and none on DELETE", async () => {
+    const lengths: Record<string, string | undefined> = {};
+    const answering = makeNodeRedirectTransport(200);
+    const transport = {
+      request(opts: Parameters<typeof answering.request>[0]) {
+        lengths[opts.method] = opts.headers["content-length"];
+        return answering.request(opts);
+      },
+    };
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      await performNodeFetch(
+        {
+          ...nodeRedirectBaseRequest(),
+          method,
+          url: "http://93.184.216.35/target",
+          headers: [],
+          net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+          body: new Uint8Array(0),
+        },
+        { transports: { http: transport, https: transport } },
+      );
+    }
+    expect(lengths).toEqual({ PUT: "0", PATCH: "0", DELETE: undefined });
+  });
+
+  test("browser XHR device refuses a same-URL DELETE response when GET is disallowed", () => {
+    const d = device({
+      "https://jokes.example/1": { status: 200, statusText: "OK", body: "" },
+    });
+    const net = (allow: string[]) => [
+      { allowAll: false, allow, denyAll: false, deny: [] },
+    ];
+    const answer = (allow: string[]) =>
+      decode(
+        d.handle(
+          request({
+            method: "DELETE",
+            url: "https://jokes.example/1",
+            net: net(allow),
+          }),
+        ),
+      ).head;
+    expect(answer(["DELETE jokes.example"])).toMatchObject({
+      ok: false,
+      deniedScope: "GET jokes.example",
+    });
+    expect(answer(["GET+DELETE jokes.example"])).toMatchObject({ ok: true });
   });
 
   test("browser XHR device refuses a redirected GET whose target only allows POST", () => {
@@ -642,6 +887,30 @@ describe("the constants the hosts share with the engine", () => {
     expect(
       KILL_GRACE_MS - FETCH_DEVICE_DEADLINE_SLACK_MS,
     ).toBeGreaterThanOrEqual(500);
+  });
+  test("the Node host asks for and undoes the content codings the built-in client does", () => {
+    const source = readFileSync(
+      path.join(import.meta.dir, "../../../source/shared/ContentCoding.pas"),
+      "utf8",
+    );
+    const text = (name: string) =>
+      source.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)';`))?.[1];
+    expect(text("ACCEPTED_CONTENT_CODINGS_HTTPS")).toBe(
+      ACCEPTED_CONTENT_CODINGS_HTTPS,
+    );
+    expect(text("ACCEPTED_CONTENT_CODINGS_HTTP")).toBe(
+      ACCEPTED_CONTENT_CODINGS_HTTP,
+    );
+    expect(
+      pascalConstant(
+        "source/shared/ContentCoding.pas",
+        "MAXIMUM_CONTENT_CODINGS",
+      ),
+    ).toBe(MAXIMUM_CONTENT_CODINGS);
+    const names = [...source.matchAll(/AName = '([^']+)'/g)].map(
+      ([, name]) => name,
+    );
+    expect(names.toSorted()).toEqual(CONTENT_CODINGS.toSorted());
   });
   test("the Node host follows as many redirects as the built-in client", () => {
     expect(

@@ -1551,8 +1551,12 @@ begin
   begin
     CB[0] := X; CB[1] := Y;
     if not CallValue(SortFn, VUndefined, @CB[0], 2, R) then Exit(False);
-    if not ToNumberV(R, D) then Exit(False);
-    Less := D < 0;
+    if IsInt(R) then Less := IntOf(R) < 0
+    else
+    begin
+      if not ToNumberV(R, D) then Exit(False);
+      Less := D < 0;
+    end;
     Exit(True);
   end;
   if IsInt(X) and IsInt(Y) and (IntOf(X) >= 0) and (IntOf(Y) >= 0) and
@@ -1574,7 +1578,7 @@ end;
 { 23.1.3.30.1 SortIndexedProperties: the values (holes skipped when SkipHoles) into a new array at root Base,
   sorted by a stable bottom-up merge sort through a scratch array }
 function SortIndexed(O: TValue; Len: Int64; SkipHoles: Boolean; Base: Integer): Boolean;
-var K, N, W, I, L, M, R_, J: Int64; Has, Less: Boolean; V: TValue; Src, Dst: PValueArray; T: TValue;
+var K: Int64; N, W, I, L, M, LEnd, MEnd, J: Integer; Has, Less: Boolean; V: TValue; Src, Dst: PValueArray; T: TValue;
 begin
   PushRoot(O);
   TempRoots[Base] := MkPtr(NewArray(0, Min(Len, 1024)));
@@ -1601,27 +1605,30 @@ begin
     I := 0;
     while I < N do
     begin
-      L := I; M := Min(I + W, N); R_ := Min(I + 2 * W, N);
+      { the runs [L, LEnd) and [M, MEnd) into Dst from J }
+      L := I;
+      LEnd := Min(Int64(I) + W, N);
+      M := LEnd;
+      MEnd := Min(Int64(M) + W, N);
       J := I;
-      while (L < Min(I + W, N)) or (M < R_) do
+      while (L < LEnd) and (M < MEnd) do
       begin
         Src := ObjOf(RootAt(Base))^.Elements;
-        if L >= Min(I + W, N) then begin V := Src^.Data[M]; Inc(M); end
-        else if M >= R_ then begin V := Src^.Data[L]; Inc(L); end
-        else
-        begin
-          if not SortLessThan(Src^.Data[M], Src^.Data[L], Less) then Exit(False);
-          Src := ObjOf(RootAt(Base))^.Elements;
-          if Less then begin V := Src^.Data[M]; Inc(M); end
-          else begin V := Src^.Data[L]; Inc(L); end;
-        end;
-        Dst := ObjOf(RootAt(Base + 1))^.Elements;
-        ValueArrayStore(Dst, J, V);
+        if not SortLessThan(Src^.Data[M], Src^.Data[L], Less) then Exit(False);
+        Src := ObjOf(RootAt(Base))^.Elements;   { the comparison may have collected }
+        if Less then begin V := Src^.Data[M]; Inc(M); end
+        else begin V := Src^.Data[L]; Inc(L); end;
+        ValueArrayStore(ObjOf(RootAt(Base + 1))^.Elements, J, V);
         Inc(J);
       end;
-      Inc(I, 2 * W);
+      Src := ObjOf(RootAt(Base))^.Elements;
+      Dst := ObjOf(RootAt(Base + 1))^.Elements;
+      while L < LEnd do begin ValueArrayStore(Dst, J, Src^.Data[L]); Inc(L); Inc(J); end;
+      while M < MEnd do begin ValueArrayStore(Dst, J, Src^.Data[M]); Inc(M); Inc(J); end;
+      I := MEnd;
     end;
     T := TempRoots[Base]; TempRoots[Base] := TempRoots[Base + 1]; TempRoots[Base + 1] := T;
+    if W >= N - W then Break;
     W := W * 2;
   end;
   Result := True;

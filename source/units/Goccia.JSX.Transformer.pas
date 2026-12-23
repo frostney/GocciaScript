@@ -1169,7 +1169,9 @@ begin
   begin
     while not IsAtEnd and CharInSet(CurrentChar, ['0'..'9', '_']) do
       CopyChar;
-    if not IsAtEnd and (CurrentChar = '.') and CharInSet(PeekAt(1), ['0'..'9']) then
+    // The first dot is the number's, whether digits stand on both sides of it
+    // or on one (`.5`, `1. / 2`).
+    if not IsAtEnd and (CurrentChar = '.') then
     begin
       CopyChar;
       while not IsAtEnd and CharInSet(CurrentChar, ['0'..'9', '_']) do
@@ -1228,6 +1230,16 @@ begin
     CopyChar;
     if not IsAtEnd and (CurrentChar = '=') then
       CopyChar;
+    FLastTokenKind := ltkOperator;
+    Exit;
+  end;
+
+  // A spread's last dot is no number's: `...1. / 2` divides.
+  if (C = '.') and (Next = '.') and (PeekAt(2) = '.') then
+  begin
+    CopyChar;
+    CopyChar;
+    CopyChar;
     FLastTokenKind := ltkOperator;
     Exit;
   end;
@@ -2032,12 +2044,10 @@ begin
             CountStep(Steps);
             Inc(WordEnd);
           end;
-          if WordEnd = Next then
-            Exit(OperandEnd);
-          Word := Copy(FSource, Next, WordEnd - Next);
-          if CharInSet(C, ['0'..'9']) and (WordEnd < Length(FSource)) and
-             (FSource[WordEnd] = '.') and
-             CharInSet(FSource[WordEnd + 1], ['0'..'9']) then
+          // A number with a dot in it or at either end.
+          if (WordEnd < Length(FSource)) and (FSource[WordEnd] = '.') and
+             (CharInSet(C, ['0'..'9']) or
+              ((C = '.') and CharInSet(FSource[WordEnd + 1], ['0'..'9']))) then
           begin
             Index := IdentifierEndAt(WordEnd + 1);
             AfterOperand := True;
@@ -2045,6 +2055,9 @@ begin
             OperandEnd := Index;
             Continue;
           end;
+          if WordEnd = Next then
+            Exit(OperandEnd);
+          Word := Copy(FSource, Next, WordEnd - Next);
           // A constructor type, not a `new` expression.
           if (Word = KEYWORD_NEW) and not AfterDot then
           begin
@@ -3383,7 +3396,8 @@ begin
         Continue;
       end;
 
-      if CharInSet(C, ['0'..'9']) then
+      if CharInSet(C, ['0'..'9']) or
+         ((C = '.') and CharInSet(PeekAt(1), ['0'..'9'])) then
       begin
         CopyNumber;
         Continue;

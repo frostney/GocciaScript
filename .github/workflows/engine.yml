@@ -719,6 +719,12 @@ jobs:
             -obuild/proxy-get-own-property-collection-test scripts/engine/proxy-get-own-property-collection-test.pas
           timeout 120 build/proxy-get-own-property-collection-test
 
+      - name: A run that creeps up to its memory limit keeps the young values it stores
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
+          timeout 120 build/charge-cut-nursery-test
+
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \

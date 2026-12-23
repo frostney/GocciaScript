@@ -7031,6 +7031,7 @@ begin
 end;
 
 function ReentryTooDeep: Boolean; forward;
+function RunPushedFrame(Tpl: PFuncTemplate; var Res: TValue): Boolean; forward;
 
 threadvar
   { set by Execute's `new` of a built-in, taken by the CallValue it reaches: that call skips the native stack guard,
@@ -7054,8 +7055,7 @@ function CallValueNested(F, This: TValue; Args: PValue; Argc: Integer; var Res: 
 {$ELSE}
 function CallValue(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 {$ENDIF}
-var O: PObj; Base, I, ArgBase: Integer; BArgs: PValueArray; N: Integer; Tmp: array[0..15] of TValue;
-  P: PValue; SavedTop: Integer;
+var O: PObj; Base, I, ArgBase, N, SavedTop: Integer; P: PValue; T: PFuncTemplate;
 begin
   if not IsCallable(F) then Exit(ThrowTypeError('value is not a function'));
   O := ObjOf(F);
@@ -7134,15 +7134,19 @@ begin
       SavedTop := StackTop;
       ArgBase := StackTop;
       if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
-      VStack[ArgBase] := This;
-      if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
+      P := @VStack[ArgBase];
+      P[0] := This;
+      { a loop: a callback has an argument or a few, which Move's call costs more than copying }
+      if Args <> nil then
+        for I := 0 to Argc - 1 do P[I + 1] := Args[I];
       StackTop := ArgBase + Argc + 1;
-      if not PushBytecodeFrame(O, VStack[ArgBase], @VStack[ArgBase + 1], Argc, ArgBase, 0, VUndefined) then
+      T := PFuncTemplate(O^.Native);   { no cell, so a collection in the call leaves it }
+      if not PushBytecodeFrame(O, This, @P[1], Argc, ArgBase, 0, VUndefined) then
       begin
         StackTop := SavedTop;
         Exit(False);
       end;
-      if FrameAt(FrameTop - 1)^.Tpl^.IsAsync and not FrameAt(FrameTop - 1)^.Tpl^.IsGenerator then
+      if T^.IsAsync and not T^.IsGenerator then
       begin
         Res := SuspendNewGenerator;
         StackTop := SavedTop;
@@ -7154,7 +7158,7 @@ begin
       { the callee's compiled code, run natively when it has some (a callback from a native) }
       if not JitRunPushed(Res, Result) then
       {$ENDIF}
-        Result := Execute(FrameTop - 1, Res);
+        Result := RunPushedFrame(T, Res);
       StackTop := SavedTop;
     end;
   end;
@@ -10654,6 +10658,31 @@ begin
   else ThrowError('ReferenceError', 'Cannot access an imported binding before its initialization');
 end;
 
+{ The errors of Execute whose message is put together: a string temporary in Execute itself would give each call of
+  it an exception frame and a release, and a built-in enters Execute once per callback }
+
+{ #key in V, where V is no object }
+procedure XThrowPrivInPrimitive(Key: PStr; V: TValue); noinline;
+begin
+  ThrowTypeError('Cannot use ''in'' operator to search for ''' + StrToUnicode(Key) + ''' in ' + ValueDisplayText(V));
+end;
+
+{ yield* into an iterator whose throw is no function }
+procedure XThrowThrowNotCallable; noinline;
+begin
+  ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+end;
+
+{ opThrowConst's (Kind is its B) }
+procedure XThrowConstMessage(Kind: Integer; Text: PStr); noinline;
+begin
+  case Kind of
+    3: ThrowError('ReferenceError', StrToUnicode(Text));
+    4: ThrowTypeError(StrToUnicode(Text));
+  else ThrowTypeError('Assignment to constant variable ''' + StrToUnicode(Text) + '''');
+  end;
+end;
+
 function Execute(StopFrame: Integer; var Res: TValue): Boolean;
 label LThrow, LReload, LNext, LDone, LBackEdge;
 var
@@ -10959,8 +10988,7 @@ LReload:
           if not IsObject(VB) then
           begin
             Fr^.PC := PC;
-            ThrowTypeError('Cannot use ''in'' operator to search for ''' + StrToUnicode(PStr(PtrOf(R[I shr 40]))) +
-              ''' in ' + ValueDisplayText(VB));
+            XThrowPrivInPrimitive(PStr(PtrOf(R[I shr 40])), VB);
             goto LThrow;
           end;
           if ShapeLookup(ObjOf(VB)^.Shape, PStr(PtrOf(R[I shr 40]))) >= 0 then R[A] := VTrue else R[A] := VFalse;
@@ -11887,6 +11915,7 @@ LReload:
 
       opRet, opRetUndef:
         begin
+          { RunPushedFrame repeats this for the frame it pushed: a change here goes there too }
           if Fr^.Kind = 4 then
           begin
             XGenInlineReturn(Fr);
@@ -12448,7 +12477,7 @@ LReload:
                  end;
                  if not IsCallable(VB) then
                  begin
-                   ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+                   XThrowThrowNotCallable;
                    goto LThrow;
                  end;
                  { the received value from its register: the throw getter may have collected }
@@ -12655,7 +12684,7 @@ LReload:
                        begin
                          if not IsCallable(VB) then
                          begin
-                           ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+                           XThrowThrowNotCallable;
                            goto LThrow;
                          end;
                          { the received value from its register: a getter on the way may have collected }
@@ -12772,9 +12801,7 @@ LReload:
           case (I shr 24) and $FFFF of
             1: ThrowError('ReferenceError', 'Unsupported reference to ''super''');
             2: XThrowNotDefined(PStr(PtrOf(K[I shr 40])));
-            3: ThrowError('ReferenceError', StrToUnicode(PStr(PtrOf(K[I shr 40]))));
-            4: ThrowTypeError(StrToUnicode(PStr(PtrOf(K[I shr 40]))));
-          else ThrowTypeError('Assignment to constant variable ''' + StrToUnicode(PStr(PtrOf(K[I shr 40]))) + '''');
+          else XThrowConstMessage((I shr 24) and $FFFF, PStr(PtrOf(K[I shr 40])));
           end;
           goto LThrow;
         end;
@@ -13055,6 +13082,49 @@ LThrow:
   end;
 LDone:
   if CurRealm <> R0 then SwitchRealm(R0);
+end;
+
+{ Runs the frame native code just pushed (Kind 0, template Tpl) to its return. A built-in's callback is often a few
+  instructions that FastLoop runs to the return itself; such a call is over without Execute, whose entry would cost
+  more than the callback. Everything else goes on in Execute from where FastLoop left it }
+function RunPushedFrame(Tpl: PFuncTemplate; var Res: TValue): Boolean;
+var Fr: PFrame; Code: PQWord; PC, StopFrame: Integer; R: PValue; Op: TOp;
+begin
+  StopFrame := FrameTop - 1;
+  {$IFNDEF GOCCIA_OPSTATS}
+  Fr := FrameAt(StopFrame);
+  Code := @Tpl^.Code[0];
+  PC := Fr^.PC;
+  if FastOp[Code[PC] and $FF] and
+     not ({$IFNDEF GOCCIA_NO_THREADS}InstrCounted or {$ENDIF}CoverageOn or ProfileOn or MultiRealmAny) then
+  begin
+    StackTop := Fr^.Base + Tpl^.MaxRegs;
+    R := @VStack[Fr^.Base];
+    {$IFDEF GOCCIA_NO_THREADS}
+    if InstrCounted then PC := FastLoopCounted(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame)
+    else
+    {$ENDIF}
+      PC := FastLoop(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame);
+    { below zero: another frame runs now, or an error is thrown (InjectThrow) }
+    if PC >= 0 then
+    begin
+      Op := TOp(Code[PC] and $FF);
+      if ((Op = opRet) or (Op = opRetUndef))
+         {$IFDEF GOCCIA_NO_THREADS}and (not InstrCounted or (InstrLeft > 0)){$ENDIF} then
+      begin
+        { Execute's opRet for a frame of Kind 0 that ends at StopFrame, charged as there }
+        {$IFDEF GOCCIA_NO_THREADS}if InstrCounted then Dec(InstrLeft);{$ENDIF}
+        if Op = opRet then Res := R[InsA(Code[PC])] else Res := VUndefined;
+        CloseUpvals(Fr^.Base);
+        while (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= StopFrame) do Dec(HandlerTop);
+        Dec(FrameTop);
+        Exit(True);
+      end;
+      Fr^.PC := PC;
+    end;
+  end;
+  {$ENDIF}
+  Result := Execute(StopFrame, Res);
 end;
 
 { ---------------- entry ---------------- }

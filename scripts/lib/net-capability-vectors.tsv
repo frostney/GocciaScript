@@ -4,46 +4,82 @@
 # addresses with), so the two cannot drift apart.
 #
 # Tab-separated: allow, deny, narrow (a second layer's allows), host, port,
-# address, verdict. A list is comma-separated and - means none. Scopes are
-# lower case with ports and prefixes in decimal, as NetRulesJSON sends them
+# address, method, verdict. A list is comma-separated and - means none. Scopes
+# are lower case with ports and prefixes in decimal, as NetRulesJSON sends them
 # (which writes an IPv6 address in full where a row may compress it), and
-# (all) is an unscoped allow (allowAll). Without an address the verdict is the name check's: allowed,
-# denied, notAllowed or privateNotNamed; with one, whether that resolved
-# address is allowed: allowed or refused.
-api.example.com	-	-	api.example.com	443	-	allowed
-api.example.com	-	-	api.example.com	443	93.184.216.34	allowed
-api.example.com	-	-	api.example.com	443	10.1.2.3	refused
-api.example.com,10.0.0.0/8	-	-	api.example.com	443	10.1.2.3	allowed
-api.example.com,private	-	-	api.example.com	443	10.1.2.3	allowed
-api.example.com	-	-	other.example.com	443	-	notAllowed
-127.0.0.1:8080	-	-	127.0.0.1	8080	-	allowed
-127.0.0.1:8080	-	-	127.0.0.1	8081	-	notAllowed
-127.0.0.1:8080	-	-	localhost	8080	-	notAllowed
-127.0.0.1:8080	-	-	::ffff:127.0.0.1	8080	-	allowed
-localhost:8080	-	-	localhost	8080	-	allowed
-localhost:8080	-	-	localhost	8080	127.0.0.1	refused
-localhost:8080,127.0.0.1	-	-	localhost	8080	127.0.0.1	allowed
-localhost	-	-	127.0.0.1	80	-	notAllowed
-(all)	-	-	127.0.0.1	80	-	privateNotNamed
-(all)	-	-	api.example.com	443	-	allowed
-private	-	-	localhost	80	-	allowed
-private	-	-	localhost	80	127.0.0.1	allowed
-private	-	-	example.com	80	93.184.216.34	refused
-private	-	-	localhost	80	nonsense	refused
-*.example.com	-	-	a.example.com	443	-	allowed
-*.example.com	-	-	example.com	443	-	notAllowed
-files.example.com:8443	-	-	files.example.com	443	-	notAllowed
-[::1]:8080	-	-	[::1]	8080	-	allowed
-[::1]:8080	-	-	::1	8081	-	notAllowed
-fe80::/10	-	-	fe80::1%eth0	80	-	allowed
-*.example.com	bad.example.com	-	bad.example.com	443	-	denied
-127.0.0.1,localhost	localhost:44717	-	localhost	44717	-	denied
-127.0.0.1,localhost	localhost:44717	-	localhost	44718	-	allowed
-api.example.com,private	10.0.0.0/8	-	api.example.com	443	10.9.9.9	refused
-api.example.com,private	10.0.0.0/8	-	api.example.com	443	64:ff9b::a09:909	refused
-api.example.com,private	10.0.0.0/8	-	api.example.com	443	2002:a09:909::1	refused
-api.example.com	private	-	api.example.com	443	127.0.0.1	refused
-api.example.com,93.184.216.0/24	-	-	api.example.com	443	64:ff9b::5db8:d822	allowed
-*.example.com	-	api.example.com	api.example.com	443	-	allowed
-*.example.com	-	api.example.com	www.example.com	443	-	notAllowed
--	-	-	api.example.com	443	-	notAllowed
+# (all) is an unscoped allow (allowAll). Without an address the verdict is the
+# name check's: allowed, denied, notAllowed or privateNotNamed; with one,
+# whether that resolved address is allowed: allowed or refused. Without a
+# method it answers whether any method reaches the host.
+api.example.com	-	-	api.example.com	443	-	-	allowed
+api.example.com	-	-	api.example.com	443	93.184.216.34	-	allowed
+api.example.com	-	-	api.example.com	443	10.1.2.3	-	refused
+api.example.com,10.0.0.0/8	-	-	api.example.com	443	10.1.2.3	-	allowed
+api.example.com,private	-	-	api.example.com	443	10.1.2.3	-	allowed
+api.example.com	-	-	other.example.com	443	-	-	notAllowed
+127.0.0.1:8080	-	-	127.0.0.1	8080	-	-	allowed
+127.0.0.1:8080	-	-	127.0.0.1	8081	-	-	notAllowed
+127.0.0.1:8080	-	-	localhost	8080	-	-	notAllowed
+127.0.0.1:8080	-	-	::ffff:127.0.0.1	8080	-	-	allowed
+localhost:8080	-	-	localhost	8080	-	-	allowed
+localhost:8080	-	-	localhost	8080	127.0.0.1	-	refused
+localhost:8080,127.0.0.1	-	-	localhost	8080	127.0.0.1	-	allowed
+localhost	-	-	127.0.0.1	80	-	-	notAllowed
+(all)	-	-	127.0.0.1	80	-	-	privateNotNamed
+(all)	-	-	api.example.com	443	-	-	allowed
+private	-	-	localhost	80	-	-	allowed
+private	-	-	localhost	80	127.0.0.1	-	allowed
+private	-	-	example.com	80	93.184.216.34	-	refused
+private	-	-	localhost	80	nonsense	-	refused
+*.example.com	-	-	a.example.com	443	-	-	allowed
+*.example.com	-	-	example.com	443	-	-	notAllowed
+files.example.com:8443	-	-	files.example.com	443	-	-	notAllowed
+[::1]:8080	-	-	[::1]	8080	-	-	allowed
+[::1]:8080	-	-	::1	8081	-	-	notAllowed
+fe80::/10	-	-	fe80::1%eth0	80	-	-	allowed
+*.example.com	bad.example.com	-	bad.example.com	443	-	-	denied
+127.0.0.1,localhost	localhost:44717	-	localhost	44717	-	-	denied
+127.0.0.1,localhost	localhost:44717	-	localhost	44718	-	-	allowed
+api.example.com,private	10.0.0.0/8	-	api.example.com	443	10.9.9.9	-	refused
+api.example.com,private	10.0.0.0/8	-	api.example.com	443	64:ff9b::a09:909	-	refused
+api.example.com,private	10.0.0.0/8	-	api.example.com	443	2002:a09:909::1	-	refused
+api.example.com	private	-	api.example.com	443	127.0.0.1	-	refused
+api.example.com,93.184.216.0/24	-	-	api.example.com	443	64:ff9b::5db8:d822	-	allowed
+*.example.com	-	api.example.com	api.example.com	443	-	-	allowed
+*.example.com	-	api.example.com	www.example.com	443	-	-	notAllowed
+-	-	-	api.example.com	443	-	-	notAllowed
+api.example.com	-	-	api.example.com	443	-	PUT	allowed
+api.example.com	-	-	api.example.com	443	-	PATCH	allowed
+api.example.com	-	-	api.example.com	443	-	DELETE	allowed
+GET+HEAD api.example.com	-	-	api.example.com	443	-	GET	allowed
+GET+HEAD api.example.com	-	-	api.example.com	443	-	HEAD	allowed
+GET+HEAD api.example.com	-	-	api.example.com	443	-	POST	notAllowed
+GET+HEAD api.example.com	-	-	api.example.com	443	-	PUT	notAllowed
+GET+HEAD api.example.com	-	-	api.example.com	443	-	PATCH	notAllowed
+GET+HEAD api.example.com	-	-	api.example.com	443	-	DELETE	notAllowed
+PUT+DELETE api.example.com	-	-	api.example.com	443	-	PUT	allowed
+PUT+DELETE api.example.com	-	-	api.example.com	443	-	PATCH	notAllowed
+PUT+DELETE api.example.com	-	-	api.example.com	443	-	DELETE	allowed
+PUT+DELETE api.example.com	-	-	api.example.com	443	-	-	allowed
+PATCH api.example.com:8443	-	-	api.example.com	8443	-	PATCH	allowed
+PATCH api.example.com:8443	-	-	api.example.com	443	-	PATCH	notAllowed
+api.example.com	-	GET+HEAD api.example.com	api.example.com	443	-	PUT	notAllowed
+api.example.com	-	GET+HEAD api.example.com	api.example.com	443	-	GET	allowed
+api.example.com	DELETE api.example.com	-	api.example.com	443	-	DELETE	denied
+api.example.com	DELETE api.example.com	-	api.example.com	443	-	PUT	allowed
+api.example.com	DELETE api.example.com	-	api.example.com	443	-	-	allowed
+api.example.com	GET+HEAD+POST api.example.com	-	api.example.com	443	-	POST	denied
+api.example.com	GET+HEAD+POST api.example.com	-	api.example.com	443	-	PUT	allowed
+api.example.com	GET+HEAD+POST api.example.com	-	api.example.com	443	-	PATCH	allowed
+api.example.com	GET+HEAD+POST api.example.com	-	api.example.com	443	-	DELETE	allowed
+api.example.com	GET+HEAD+POST api.example.com	-	api.example.com	443	-	-	allowed
+api.example.com	GET+HEAD+POST+PUT+PATCH+DELETE api.example.com	-	api.example.com	443	-	GET	denied
+api.example.com	GET+HEAD+POST+PUT+PATCH+DELETE api.example.com	-	api.example.com	443	-	PUT	denied
+api.example.com	GET+HEAD+POST+PUT+PATCH+DELETE api.example.com	-	api.example.com	443	-	PATCH	denied
+api.example.com	GET+HEAD+POST+PUT+PATCH+DELETE api.example.com	-	api.example.com	443	-	DELETE	denied
+api.example.com	GET+HEAD+POST+PUT+PATCH+DELETE api.example.com	-	api.example.com	443	-	-	denied
+api.example.com	api.example.com	-	api.example.com	443	-	PATCH	denied
+PUT api.example.com,10.0.0.0/8	-	-	api.example.com	443	10.1.2.3	PUT	allowed
+PUT api.example.com,PUT 10.0.0.0/8	-	-	api.example.com	443	10.1.2.3	PATCH	refused
+api.example.com,private	DELETE 10.0.0.0/8	-	api.example.com	443	10.1.2.3	DELETE	refused
+api.example.com,private	DELETE 10.0.0.0/8	-	api.example.com	443	10.1.2.3	PUT	allowed

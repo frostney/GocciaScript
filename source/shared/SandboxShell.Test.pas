@@ -94,6 +94,13 @@ type
     procedure TestWcCountsWholeCharacters;
     procedure TestGlobsMatchWholeCharacters;
     procedure TestTwoCharacterDelimitersStillRefused;
+    procedure TestSedNumberAndGlobalFlag;
+    procedure TestSedEmptyMatchStepsWholeCharacter;
+    procedure TestCutCharactersAreWhole;
+    procedure TestTrTranslatesWholeCharacters;
+    procedure TestTrSetsHoldWholeCharacters;
+    procedure TestTrBalancesMemoryWhenRefused;
+    procedure TestTrRangeLimitCountsWholeCharacters;
   end;
 
 // U+1F600 takes two UTF-16 code units; a message names it whole, names an
@@ -237,6 +244,20 @@ begin
     TestGlobsMatchWholeCharacters);
   Test('A two-character sort -t or cut -d delimiter is still refused',
     TestTwoCharacterDelimitersStillRefused);
+  Test('sed s with a number and g replaces from that match on',
+    TestSedNumberAndGlobalFlag);
+  Test('sed s steps past an empty match by a whole character',
+    TestSedEmptyMatchStepsWholeCharacter);
+  Test('cut -c counts a character outside the BMP once',
+    TestCutCharactersAreWhole);
+  Test('tr translates, deletes and squeezes whole characters',
+    TestTrTranslatesWholeCharacters);
+  Test('tr sets, ranges and complements hold whole characters',
+    TestTrSetsHoldWholeCharacters);
+  Test('tr gives back exactly what it reserved when a reserve is refused',
+    TestTrBalancesMemoryWhenRefused);
+  Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
+    TestTrRangeLimitCountsWholeCharacters);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1401,6 +1422,166 @@ begin
     'cut: -d requires a single character delimiter');
   ExpectUsageError('echo a | cut -dab -f1',
     'cut: -d requires a single character delimiter');
+end;
+
+// GNU sed's answers: the matches before the number stay, that one and every
+// one after it are replaced; a line with fewer matches stays as it is.
+procedure TTestSandboxShell.TestSedNumberAndGlobalFlag;
+begin
+  ExpectOutput('echo aaaa | sed s/a/b/2g', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/g2', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/4g', 'aaab'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/1g', 'bbbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/5g', 'aaaa'#10);
+  ExpectOutput('echo aaaa | sed -n s/a/b/3gp', 'aabb'#10);
+  ExpectOutput('echo aaaa | sed -n s/a/b/5gp', '');
+  ExpectOutput('echo aaaa | sed -n s/a/b/2pg', 'abbb'#10);
+  ExpectOutput('echo abc | sed s/x*/-/2g', 'a-b-c-'#10);
+  ExpectOutput('echo abc | sed s/x*/-/3g', 'ab-c-'#10);
+  ExpectOutput('echo abc | sed s/b*/-/2g', 'a-c-'#10);
+  ExpectUsageError('echo aaaa | sed s/a/b/0g',
+    'sed: invalid s occurrence count: 0');
+  // Guards: a number alone, g alone and neither keep their results.
+  ExpectOutput('echo aaaa | sed s/a/b/2', 'abaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/g', 'bbbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/', 'baaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/5', 'aaaa'#10);
+end;
+
+procedure TTestSandboxShell.TestSedEmptyMatchStepsWholeCharacter;
+begin
+  ExpectOutput('echo ' + EMOJI + ' | sed s/x*/-/g', '-' + EMOJI + '-'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | sed s/x*/-/2g',
+    'a-' + EMOJI + '-b-'#10);
+  ExpectOutput('echo ' + EMOJI + EMOJI + ' | sed s/x*/-/3',
+    EMOJI + EMOJI + '-'#10);
+  ExpectOutput('echo ' + SNOWMAN + ' | sed s/x*/-/g', '-' + SNOWMAN + '-'#10);
+  ExpectOutput('echo ' + LONE_HIGH + EMOJI + ' | sed s/x*/-/g',
+    '-' + LONE_HIGH + '-' + EMOJI + '-'#10);
+  // The empty match right after the b steps over the whole pair.
+  ExpectOutput('echo b' + EMOJI + ' | sed s/b*/-/g', '-' + EMOJI + '-'#10);
+end;
+
+procedure TTestSandboxShell.TestCutCharactersAreWhole;
+begin
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c 2', EMOJI + #10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c 1,3', 'ab'#10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c 2-', EMOJI + 'b'#10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c -2', 'a' + EMOJI + #10);
+  ExpectOutput('printf ''' + EMOJI + GRINNING + EMOJI + '\n'' | cut -c 2-3',
+    GRINNING + EMOJI + #10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c3', 'b'#10);
+  ExpectOutput('printf ''a' + LONE_HIGH + 'b\n'' | cut -c 2',
+    LONE_HIGH + #10);
+  ExpectOutput('printf ''' + LONE_LOW + EMOJI + '\n'' | cut -c 2',
+    EMOJI + #10);
+  ExpectOutput('printf ''a' + SNOWMAN + 'b\n'' | cut -c 2', SNOWMAN + #10);
+end;
+
+procedure TTestSandboxShell.TestTrTranslatesWholeCharacters;
+begin
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr ' + EMOJI + ' x', 'axb');
+  ExpectOutput('printf ab | tr b ' + EMOJI, 'a' + EMOJI);
+  ExpectOutput('printf ''a' + EMOJI + EMOJI + 'b'' | tr -s ' + EMOJI,
+    'a' + EMOJI + 'b');
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr -d ' + EMOJI, 'ab');
+  ExpectOutput('printf ''a' + EMOJI + GRINNING + 'b'' | tr -d ' + EMOJI,
+    'a' + GRINNING + 'b');
+  ExpectOutput('printf ''' + EMOJI + 'a'' | tr ' + EMOJI + 'a ' + GRINNING +
+    'b', GRINNING + 'b');
+  ExpectOutput('printf ''aa' + EMOJI + EMOJI + ''' | tr -s a',
+    'a' + EMOJI + EMOJI);
+  ExpectOutput('printf ''a' + SNOWMAN + 'b'' | tr ' + SNOWMAN + ' x', 'axb');
+  ExpectOutput('printf ''' + EMOJI + ''' | tr ' + LONE_HIGH + ' x', EMOJI);
+  ExpectOutput('printf ''' + EMOJI + ''' | tr -d ' + LONE_LOW, EMOJI);
+  ExpectOutput('printf ''' + LONE_HIGH + 'a' + EMOJI + ''' | tr ' +
+    LONE_HIGH + ' x', 'xa' + EMOJI);
+end;
+
+procedure TTestSandboxShell.TestTrRangeLimitCountsWholeCharacters;
+const
+  // U+20600 is 4,096 code points above U+1F600, and U+20601 one more.
+  LIMIT_END = #$D841#$DE00;
+  PAST_LIMIT_END = #$D841#$DE01;
+
+  function RangeRefusal(const ACommand: string): string;
+  begin
+    Result := '';
+    try
+      FShell.Exec(ACommand);
+    except
+      on E: ESandboxShellLimitError do
+        Result := E.Message;
+    end;
+  end;
+
+begin
+  ExpectOutput('printf ''x' + EMOJI + ''' | tr ''' + EMOJI + '-' +
+    LIMIT_END + ''' y', 'xy');
+  Expect<string>(RangeRefusal('printf x | tr ''' + EMOJI + '-' +
+    PAST_LIMIT_END + ''' y')).ToBe('tr range too large');
+  Expect<string>(RangeRefusal('printf a | tr ''a-' + EMOJI + ''' x'))
+    .ToBe('tr range too large');
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+end;
+
+procedure TTestSandboxShell.TestTrBalancesMemoryWhenRefused;
+const
+  COMMANDS: array[0..1] of string = ('tr -s ' + EMOJI, 'tr a ' + EMOJI);
+var
+  Opt: TSandboxShellExecOptions;
+  Res: TExecResult;
+  CommandIdx, Idx, Reserves: Integer;
+  Raised: Boolean;
+begin
+  // Each reserve the code-point path makes, the copy of the squeeze set
+  // included, is refused in turn; every refusal leaves the count where it was.
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasStdin := True;
+  Opt.Stdin := 'a' + EMOJI + EMOJI + 'b';
+  for CommandIdx := Low(COMMANDS) to High(COMMANDS) do
+  begin
+    FMemoryReserveCount := 0;
+    FMemoryFailAfterReserves := 0;
+    Res := FShell.Exec(COMMANDS[CommandIdx], Opt);
+    Expect<Integer>(Res.ExitCode).ToBe(0);
+    Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+    Reserves := FMemoryReserveCount;
+    Expect<Boolean>(Reserves >= 2).ToBe(True);
+    for Idx := 1 to Reserves do
+    begin
+      FMemoryReserveCount := 0;
+      FMemoryFailAfterReserves := Idx;
+      Raised := False;
+      try
+        FShell.Exec(COMMANDS[CommandIdx], Opt);
+      except
+        on E: EShellTestMemoryAbort do
+          Raised := True;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+    end;
+  end;
+  FMemoryFailAfterReserves := 0;
+end;
+
+procedure TTestSandboxShell.TestTrSetsHoldWholeCharacters;
+begin
+  ExpectOutput('printf ''' + EMOJI + GRINNING + ''' | tr ''' + EMOJI + '-' +
+    GRINNING + ''' xy', 'xy');
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr -c a x', 'axx');
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr -cd a', 'a');
+  ExpectOutput('printf ''a' + EMOJI + EMOJI + 'b'' | tr -cs a x', 'ax');
+  ExpectOutput('printf ''a' + EMOJI + ''' | tr -d ''[:alpha:]''', EMOJI);
+  ExpectOutput('printf ''a' + EMOJI + ''' | tr -c ''[:alpha:]'' x', 'ax');
+  ExpectOutput('printf abc | tr abc ' + EMOJI, EMOJI + EMOJI + EMOJI);
+  ExpectOutput('printf ''ab' + EMOJI + ''' | tr ''a' + EMOJI + ''' x',
+    'xbx');
+  ExpectOutput('printf ''ab' + EMOJI + ''' | tr -c b ' + GRINNING,
+    GRINNING + 'b' + GRINNING);
+  ExpectOutput('printf ''' + LONE_HIGH + EMOJI + ''' | tr -c ' + LONE_HIGH +
+    ' x', LONE_HIGH + 'x');
 end;
 
 begin

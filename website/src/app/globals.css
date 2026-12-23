@@ -8,6 +8,7 @@
 @import "tailwindcss";
 @import "@astryxdesign/core/reset.css";
 @import "@astryxdesign/core/astryx.css";
+@import "../themes/goccia/goccia.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -41,135 +42,94 @@
   --radius-card: 14px;
 }
 
+/* The colours, fonts and radii are the theme's: src/themes/goccia/gocciaTheme.ts.
+   These are the names this stylesheet uses for them. */
 :root {
-  color-scheme: light;
+  --accent: var(--amber);
+  --accent-2: var(--amber-2);
+  --accent-ink: var(--paper);
 
-  /* Cream paper theme (default) */
-  --paper: #f4ecd8;
-  --paper-2: #ede3c8;
-  --paper-3: #e5d8b4;
-  --ink: #2a2419;
-  --ink-2: #4d4330;
-  --ink-3: #7a6b4f;
-  --rule: #c9b98e;
-  --rule-soft: #ddc9a0;
-
-  --forest: #2d4a2b;
-  --forest-2: #1f3620;
-  --forest-light: #4a6b47;
-
-  --amber: #b8651b;
-  --amber-2: #8f4a13;
-  --espresso: #3a2515;
-
-  --accent: var(--forest);
-  --accent-2: var(--forest-2);
-  --accent-ink: #f4ecd8;
-
-  --mono:
-    var(--font-jetbrains-mono), "JetBrains Mono", ui-monospace, SFMono-Regular,
-    Menlo, monospace;
-  --display: var(--font-instrument-serif), "Instrument Serif", Georgia, serif;
-  --body: var(--font-ibm-plex-sans), "IBM Plex Sans", system-ui, sans-serif;
-
-  --console-bg: #d5c89c;
+  --mono: var(--font-family-code);
+  --display: var(--font-family-heading);
+  --body: var(--font-family-body);
 
   --shadow-sm: 0 1px 0 rgba(42, 36, 25, 0.06), 0 1px 2px rgba(42, 36, 25, 0.08);
   --shadow:
     0 2px 0 rgba(42, 36, 25, 0.05), 0 6px 20px -6px rgba(42, 36, 25, 0.18);
   --shadow-lg:
     0 4px 0 rgba(42, 36, 25, 0.04), 0 24px 48px -20px rgba(42, 36, 25, 0.3);
-
-  /* Astryx semantic tokens mapped onto the GocciaScript identity. */
-  --color-accent: var(--accent);
-  --color-accent-muted: color-mix(in oklab, var(--accent) 16%, transparent);
-  --color-on-accent: var(--accent-ink);
-  --color-background-body: var(--paper);
-  --color-background-surface: var(--paper);
-  --color-background-card: var(--paper-2);
-  --color-background-popover: var(--paper);
-  --color-background-muted: var(--paper-2);
-  --color-overlay-hover: color-mix(in oklab, var(--ink) 7%, transparent);
-  --color-overlay-pressed: color-mix(in oklab, var(--ink) 12%, transparent);
-  --color-text-primary: var(--ink);
-  --color-text-secondary: var(--ink-2);
-  --color-text-disabled: var(--ink-3);
-  --color-text-accent: var(--accent);
-  --color-icon-primary: var(--ink);
-  --color-icon-secondary: var(--ink-2);
-  --color-icon-accent: var(--accent);
-  --color-border: var(--rule-soft);
-  --color-border-emphasized: var(--rule);
-  --color-shadow: color-mix(in oklab, var(--ink) 18%, transparent);
-  --font-family-body: var(--body);
-  --font-family-heading: var(--display);
-  --font-family-code: var(--mono);
-  --radius-element: 6px;
-  --radius-container: 12px;
 }
-
-/* Dark theme — "late night espresso" */
 [data-theme="dark"] {
-  color-scheme: dark;
-
-  --paper: #1a1510;
-  --paper-2: #221b14;
-  --paper-3: #2c241b;
-  --ink: #ede3c8;
-  --ink-2: #c7b896;
-  --ink-3: #8f8160;
-  --rule: #3a2f22;
-  --rule-soft: #2c241b;
-
-  --forest: #7ea77a;
-  --forest-2: #a5c9a1;
-  --forest-light: #9bc196;
-
-  --amber: #e6a25c;
-  --amber-2: #f0b57a;
-  --espresso: #d4a074;
-
-  --console-bg: #13100b;
-
   --shadow-sm: 0 1px 0 rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.5);
   --shadow: 0 2px 0 rgba(0, 0, 0, 0.3), 0 10px 24px -6px rgba(0, 0, 0, 0.6);
   --shadow-lg: 0 4px 0 rgba(0, 0, 0, 0.3), 0 28px 56px -20px rgba(0, 0, 0, 0.7);
 }
 
-/* Accent variants */
-[data-accent="forest"] {
-  --accent: var(--forest);
-  --accent-2: var(--forest-2);
-  --accent-ink: var(--paper);
-}
-[data-accent="amber"] {
-  --accent: var(--amber);
-  --accent-2: var(--amber-2);
-  --accent-ink: var(--paper);
-}
-[data-accent="espresso"] {
-  --accent: var(--espresso);
-  --accent-2: var(--forest-2);
-  --accent-ink: var(--paper);
-}
-[data-accent="ink"] {
-  --accent: var(--ink);
-  --accent-2: var(--ink-2);
-  --accent-ink: var(--paper);
+/* Without scripts nothing sets a theme, and Astryx's reset would then follow
+   the system behind the server's light page. */
+html:not([data-theme]) {
+  color-scheme: light;
 }
 
-[data-theme="dark"][data-accent="forest"] {
-  --accent-ink: var(--paper);
+/* Until the page's scripts run, Astryx's wrapper has the server's light theme
+   while `<html>` already has the visitor's. `color-scheme: inherit` would say
+   it for both, but Turbopack builds that as `normal`. */
+[data-theme="dark"] > body > [data-astryx-theme] {
+  color-scheme: dark;
 }
-[data-theme="dark"][data-accent="amber"] {
-  --accent-ink: #1a1510;
-}
-[data-theme="dark"][data-accent="ink"] {
-  --accent: var(--paper);
-  --accent-ink: #1a1510;
+
+/* Code is on a dark panel in both themes. Every palette colour is a
+   `light-dark()` pair, so the panel's own scheme picks the dark one of each.
+   Astryx's CodeBlock gets the same from the theme. */
+.cmd-tabs,
+.code-card,
+.console-panel,
+.pg-panes,
+.pg-example-minimap,
+.sb-demo-body,
+.arch-artifact-box,
+.tcc-call {
+  color-scheme: dark;
+  color: var(--ink);
 }
 
 /* ---------- base ---------- */
+/* Astryx's wrapper and the theme give plain text the sizes of Astryx's `Text`
+   and `Heading`. The site's own elements take theirs from what is around them,
+   from `body` down. */
+body > [data-astryx-theme] {
+  font-size: inherit;
+  line-height: inherit;
+}
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  p,
+  small,
+  code,
+  pre {
+    font-weight: inherit;
+    line-height: inherit;
+    color: inherit;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  p {
+    font-family: inherit;
+  }
+  p {
+    font-size: inherit;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -340,7 +300,7 @@ p {
   background: color-mix(in oklab, var(--paper) 90%, transparent);
   backdrop-filter: blur(10px) saturate(1.15);
 }
-.astryx-brand {
+.site-brand {
   display: inline-flex;
   align-items: center;
   gap: 0.65rem;
@@ -350,21 +310,21 @@ p {
   letter-spacing: -0.015em;
   white-space: nowrap;
 }
-.astryx-brand em {
+.site-brand em {
   color: var(--accent);
   font-style: italic;
 }
-.astryx-desktop-nav,
-.astryx-desktop-actions,
-.astryx-nav-actions {
+.site-desktop-nav,
+.site-desktop-actions,
+.site-nav-actions {
   display: inline-flex;
   align-items: center;
 }
-.astryx-desktop-nav {
+.site-desktop-nav {
   gap: 0.5rem;
 }
-.astryx-desktop-actions,
-.astryx-nav-actions {
+.site-desktop-actions,
+.site-nav-actions {
   gap: 0.35rem;
 }
 .nav-cta {
@@ -409,30 +369,32 @@ p {
     display: none;
   }
 }
-@media (min-width: 1025px) and (max-width: 1150px) {
+/* 1024px, here and in the two blocks below, is where AppShell swaps its menu
+   button for the links (`breakpoint: "lg"` in site-shell.tsx). */
+@media (min-width: 1024px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
   }
 }
-@media (min-width: 1025px) and (max-width: 1319px) {
-  .astryx-desktop-nav {
+@media (min-width: 1024px) and (max-width: 1319px) {
+  .site-desktop-nav {
     gap: 0.35rem;
   }
 }
-@media (max-width: 1024px) {
+@media (width < 1024px) {
   .site-top-nav {
     padding-inline: 0.75rem;
   }
-  .astryx-desktop-nav,
-  .astryx-desktop-actions {
+  .site-desktop-nav,
+  .site-desktop-actions {
     display: none;
   }
 }
 @media (max-width: 767px) {
-  .astryx-brand {
+  .site-brand {
     font-size: 1.3rem;
   }
-  .astryx-brand svg {
+  .site-brand svg {
     width: 30px;
     height: 30px;
   }
@@ -698,7 +660,7 @@ p {
   gap: 0.85rem;
 }
 /* Astryx owns the control behavior. This project-owned frame makes the
-   selector and its code result read as one warm-paper installation surface. */
+   selector and its code result read as one dark panel. */
 .cmd-tabs-wrap {
   display: flex;
   flex-direction: column;
@@ -726,7 +688,7 @@ p {
 .cmd-tabs-wrap[data-command-set="os"] .cmd-tabs [role="radio"] {
   min-width: 6rem;
 }
-.cmd-tabs-wrap [role="tabpanel"] .astryx-codeblock {
+.cmd-tabs-wrap [role="tabpanel"] pre {
   border-start-start-radius: 0;
 }
 
@@ -948,7 +910,7 @@ p {
   color: var(--amber-2);
 }
 .tk-n {
-  color: #8a4a9c;
+  color: var(--violet);
 }
 .tk-c {
   color: var(--ink-3);
@@ -965,17 +927,12 @@ p {
   color: var(--ink-2);
 }
 .tk-pr {
-  color: #8a4a9c;
+  color: var(--violet);
   font-style: italic;
 }
 .tk-pp {
-  color: #8a4a9c;
+  color: var(--violet);
   font-weight: 600;
-}
-
-[data-theme="dark"] .tk-n,
-[data-theme="dark"] .tk-pr {
-  color: #c79ad6;
 }
 
 /* ---------- sections / cards ---------- */
@@ -1171,7 +1128,7 @@ p {
   color: var(--ink);
   background: color-mix(in oklab, var(--rule-soft) 45%, transparent);
 }
-.compat-range-buttons button[aria-pressed="true"] {
+.compat-range-buttons button[aria-checked="true"] {
   color: var(--accent-ink);
   background: var(--accent);
 }
@@ -1371,7 +1328,7 @@ p {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--coverage-rate);
-  background: linear-gradient(90deg, var(--accent), var(--amber));
+  background: var(--forest);
 }
 .compat-groups-grid {
   display: grid;
@@ -1454,18 +1411,11 @@ p {
 /* ---------- performance barometer ---------- */
 .perf-page {
   --perf-goccia: var(--amber);
-  --perf-goccia-jit: #a8324f;
-  --perf-node: #4d7fb8;
-  --perf-node-jitless: #3f8a6e;
-  --perf-jsc: #8a5aa8;
-  --perf-jsc-jit: #3d5a00;
-}
-[data-theme="dark"] .perf-page {
-  --perf-goccia-jit: #d9506f;
-  --perf-node: #86b5e5;
-  --perf-node-jitless: #7fcfae;
-  --perf-jsc: #c39be0;
-  --perf-jsc-jit: #5a8a10;
+  --perf-goccia-jit: light-dark(#a8324f, #d9506f);
+  --perf-node: light-dark(#4d7fb8, #86b5e5);
+  --perf-node-jitless: light-dark(#3f8a6e, #7fcfae);
+  --perf-jsc: light-dark(#8a5aa8, #c39be0);
+  --perf-jsc-jit: light-dark(#3d5a00, #5a8a10);
 }
 .perf-hero h1 {
   max-width: 9ch;
@@ -1781,12 +1731,6 @@ a.info-term {
   gap: 1rem;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
 }
-.paper-card {
-  --color-border-emphasized: var(--rule-soft);
-}
-.feature-card {
-  --radius-container: 14px;
-}
 .feature-card .ficon {
   width: 38px;
   height: 38px;
@@ -1796,20 +1740,6 @@ a.info-term {
   background: var(--paper-3);
   border: 1px solid var(--rule-soft);
   color: var(--accent);
-}
-
-.faq-list {
-  --radius-container: 8px;
-}
-.faq-list .astryx-collapsible + .astryx-collapsible {
-  border-top: 1px solid var(--rule-soft);
-}
-.faq-list .astryx-collapsible > button {
-  min-height: 3.25rem;
-  padding: 0.85rem 1rem;
-}
-.faq-list .astryx-collapsible > button + div {
-  padding: 0 1rem 1rem;
 }
 
 /* decorative drop */
@@ -2159,10 +2089,7 @@ a.info-term {
   border: 1px solid var(--rule-soft);
   padding: 0.08em 0.35em;
   font-size: 0.85em;
-  color: var(--espresso);
-}
-[data-theme="dark"] .docs-main code:not(pre code) {
-  color: var(--amber);
+  color: light-dark(var(--espresso), var(--amber));
 }
 .docs-main pre {
   background: var(--paper-2);
@@ -2337,7 +2264,8 @@ a.info-term {
     color 0.14s ease,
     background 0.14s ease;
 }
-.pg-segmented button[aria-pressed="true"] {
+.pg-segmented button[aria-checked="true"] {
+  background: var(--accent);
   color: var(--accent-ink);
 }
 .pg-flags {
@@ -2506,6 +2434,7 @@ a.info-term {
   min-height: 0;
 }
 .pg-example-button {
+  height: auto;
   width: 100%;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -2513,7 +2442,7 @@ a.info-term {
   color: var(--ink-2);
   cursor: pointer;
   display: grid;
-  gap: 0.25rem;
+  grid-template-columns: minmax(0, 1fr);
   padding: 0.65rem 0.7rem;
   text-align: left;
 }
@@ -2528,6 +2457,10 @@ a.info-term {
   border-color: var(--accent-2);
   color: var(--ink);
 }
+/* The wrapper Astryx's Button puts around its content, which it centres. */
+.pg-example-button > span {
+  justify-content: start;
+}
 .pg-example-button span {
   font-size: 0.88rem;
   font-weight: 600;
@@ -2537,6 +2470,8 @@ a.info-term {
   white-space: nowrap;
 }
 .pg-example-button small {
+  display: block;
+  margin-top: 0.25rem;
   color: var(--ink-3);
   font-size: 0.74rem;
   line-height: 1.35;
@@ -2771,9 +2706,6 @@ a.info-term {
   animation: arch-caret-blink 0.85s steps(2, end) infinite;
 }
 .anim-output-line.log-result {
-  color: var(--forest);
-}
-[data-theme="dark"] .anim-output-line.log-result {
   color: var(--forest-light);
 }
 .anim-output-text {
@@ -2829,9 +2761,6 @@ a.info-term {
   font-style: italic;
 }
 .pg-log-line.log-result {
-  color: var(--forest);
-}
-[data-theme="dark"] .pg-log-line.log-result {
   color: var(--forest-light);
 }
 .pg-log-gutter {
@@ -2991,6 +2920,7 @@ a.info-term {
 }
 .sb-demo-body {
   display: grid;
+  background: var(--paper-2);
   grid-template-columns: 1fr;
   min-height: 260px;
 }
@@ -3143,10 +3073,9 @@ a.info-term {
 }
 
 /* decorative wiggly underline for display highlights — clones across line
-   wraps via background-image + box-decoration-break. SVG color is themed
-   per accent in [data-accent] blocks below. */
+   wraps via background-image + box-decoration-break. An image cannot use the palette, so each theme has its own. */
 .wave-under {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%232d4a2b' stroke-width='1.5' stroke-linecap='round'/></svg>");
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23b86b1c' stroke-width='1.5' stroke-linecap='round'/></svg>");
   background-repeat: repeat-x;
   background-position: 0 calc(100% - 2px);
   background-size: 60px 6px;
@@ -3155,17 +3084,7 @@ a.info-term {
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
-[data-accent="amber"] .wave-under {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23b86b1c' stroke-width='1.5' stroke-linecap='round'/></svg>");
-}
-[data-accent="espresso"] .wave-under {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%234a2c1a' stroke-width='1.5' stroke-linecap='round'/></svg>");
-}
 [data-theme="dark"] .wave-under {
-  /* dark mode — lighter accent strokes for visibility */
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%237fbf7d' stroke-width='1.5' stroke-linecap='round'/></svg>");
-}
-[data-theme="dark"][data-accent="amber"] .wave-under {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23e8a05c' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
 

@@ -110,7 +110,10 @@ host preopens none, there is no current directory, and relative paths start from
 leaves an I/O error pending in the runtime, which silently drops the output written after it until a checked write
 raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
-`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`.
+`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
+a preopened directory's own name, only below it. Code that may be handed that directory therefore calls
+`HostDirectoryExists` and `ForceHostDirectories` (`FileUtils`), not `DirectoryExists` and `ForceDirectories`
+([#3289](https://github.com/frostney/GocciaScript/issues/3289)).
 
 ## Fetch through the host
 
@@ -122,7 +125,7 @@ the transport (`Goccia.CLI.FetchDevice`) opens that file, writes the request, re
 it; the host performs the request at the first read. Without the file, no transport is installed and `fetch` fails
 without connecting.
 
-The request is one UTF-8 JSON object (followed, when a `POST` request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
+The request is one UTF-8 JSON object (followed, when the request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
 
 ```json
 {"version":1,"method":"GET","url":"https://icanhazdadjoke.com/","headers":[["accept","application/json"]],
@@ -130,11 +133,13 @@ The request is one UTF-8 JSON object (followed, when a `POST` request has a non-
  "net":[{"allowAll":false,"allow":["icanhazdadjoke.com"],"denyAll":false,"deny":[]}]}
 ```
 
-`headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs` is the time left before the run's
-deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms, so that the engine's deadline
-ends the run or aborts the signal first (0: neither applies). `net` is the run's net rules, one object per capability
-layer. The answer is one line of UTF-8 JSON ended by a line feed,
-then the body's bytes:
+`method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`; only the last four can come with a body, and a host
+refuses a method it does not know. `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs`
+is the time left before the run's deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms,
+so that the engine's deadline ends the run or aborts the signal first (0: neither applies). `net` is the run's net
+rules, one object per capability layer. A deny the host cannot read, such as one that lists a method it does not know,
+denies every request, so a host is updated before its module's rules name a new method. The answer is one line of
+UTF-8 JSON ended by a line feed, then the body's bytes:
 
 ```text
 {"ok":true,"status":200,"statusText":"OK","url":"https://icanhazdadjoke.com/","redirected":false,"headers":[["content-type","application/json"]],"bodyLength":106}
@@ -144,6 +149,10 @@ then the body's bytes:
 A network error is `{"ok":false,"error":"<the TypeError's message>"}`, with `"deniedScope":"<host[:port]>"` when the
 host refused the destination, which rejects the fetch with `PermissionDenied` for that scope. Fields the transport does
 not know are skipped (`Goccia.FetchDevice.Protocol`).
+
+The body is what the script reads: a host that asks for a compressed response undoes the response's content codings, as
+the server's client does ([Compressed responses](built-ins-fetch.md#compressed-responses)) and a browser does by
+itself.
 
 Everything `fetch` decides before network work stays in the engine: the device never sees a host `--allow-net`
 refuses. A host that follows redirects and resolves names itself checks each hop and each resolved address against
@@ -158,21 +167,24 @@ the host performs the request.
 The playground's browser runner performs each request with a synchronous `XMLHttpRequest` in its worker, for the
 page's own allowed hosts only. A browser cannot do all that the server's client does:
 
-- It follows redirects itself and reports only the final URL, without disclosing whether a `POST` stayed `POST` or was
-  downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
+- It follows redirects itself and reports only the final URL, without disclosing whether a `POST`, `PUT`, `PATCH` or `DELETE`
+  kept its method or was downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
   request (by the engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has
-  already requested. Because the final method of an XHR `POST` is unknown (the browser host omits `finalMethod`), both
-  the browser host and the engine's transport conservatively require both `POST` and `GET` on the final destination
-  before returning a `POST` response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
+  already requested. Because the final method of such a request is unknown (the browser host omits `finalMethod`), both
+  the browser host and the engine's transport conservatively require both its method and `GET` on the final destination
+  before returning its response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
   fail only once a redirect was followed, and `"manual"` cannot answer with the redirect itself.
 - It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
 - CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
   it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and
-  exposes none beyond the CORS-safelisted ones.
+  exposes none beyond the CORS-safelisted ones. A `PUT`, `PATCH` or `DELETE` to another origin is always preflighted: the
+  server must allow the method in `Access-Control-Allow-Methods`.
 - It drops request headers it forbids, such as `Host` and `Connection`.
 - A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
   speaks HTTP/1.1, reports one such as `OK`.
-- It checks the body against the ceiling once all of it has arrived.
+- It sends an `Accept-Encoding` of its own, whatever the script asks for, and may undo a coding the server's client
+  leaves, such as `zstd`.
+- It checks the body against the ceiling once all of it has arrived and is decoded.
 
 ### Testing the device
 
@@ -278,11 +290,12 @@ that traps or faults counts as listed only when its reason names the host stack.
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
 instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
-preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With `--icu-data` it checks that `GocciaRunner`
-formats with ICU's data when its host offers the file and without locale data when it does not.
+preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that `--copy`, `--copy-rw`,
+`--config`, a config's `log` file and a snapshot work with the preopened directory itself. With `--icu-data` it checks
+that `GocciaRunner` formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
-only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
