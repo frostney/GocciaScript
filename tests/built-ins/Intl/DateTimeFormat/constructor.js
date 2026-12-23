@@ -95,4 +95,12 @@ describe.runIf(isIntl)("Intl.DateTimeFormat constructor and new.target", () => {
     expect(sub.extra).toBe(1);
     expect(Object.prototype.toString.call(sub)).toBe("[object Intl.DateTimeFormat]");
   });
+
+  test("a time zone name with a letter outside ASCII is a RangeError", () => {
+    // a file system that ignores case can find Europe/Brussels under the first two
+    for (const timeZone of ["europe/brußels", "europe/bruſsels", "asıa/baku", "Europe/İstanbul"]) {
+      expect(() => new Intl.DateTimeFormat("en", { timeZone })).toThrow(RangeError);
+    }
+    expect(new Intl.DateTimeFormat("en", { timeZone: "europe/brussels" }).resolvedOptions().timeZone).toBe("Europe/Brussels");
+  });
 });

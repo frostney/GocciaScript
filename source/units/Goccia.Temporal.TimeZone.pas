@@ -1012,9 +1012,13 @@ begin
   if Length(AName) = 0 then Exit;
   // Reject absolute paths
   if AName[1] = '/' then Exit;
-  // Reject Windows path separators, drive paths, and alternate data streams.
-  if Pos('\', AName) > 0 then Exit;
-  if Pos(':', AName) > 0 then Exit;
+  // The characters Goccia.Temporal allows. No Windows path separator, drive or
+  // alternate data stream, and no letter outside ASCII: the macOS file system
+  // finds Europe/Brussels with U+00DF in place of its ss.
+  for I := 1 to Length(AName) do
+    if not CharInSet(AName[I], ['A'..'Z', 'a'..'z', '0'..'9', '/', '_', '-', '+',
+      '.']) then
+      Exit;
   // Check each path segment for . and ..
   SegStart := 1;
   for I := 1 to Length(AName) + 1 do
