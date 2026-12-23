@@ -1,4 +1,4 @@
-import { arrayHolding, objectHolding, lengthTwo, holdingThrough, holdingWith } from "./helpers/self-holding.js";
+import { arrayHolding, objectHolding, lengthTwo, holdingThrough, holdingWith, extendHolding } from "./helpers/self-holding.js";
 
 class Point {
   constructor(x) {
@@ -1357,12 +1357,6 @@ describe("toEqual with matchers whose samples hold themselves", () => {
     sample.self = m;
     return m;
   };
-  const extendHolding = () => {
-    const sample = [];
-    const m = expect.toHoldAnything(sample);
-    sample.push(m);
-    return m;
-  };
 
   test("two arrayContaining matchers are equal", () => {
     expect(arrayHolding()).toEqual(arrayHolding());
@@ -1381,7 +1375,7 @@ describe("toEqual with matchers whose samples hold themselves", () => {
   });
 
   test("two expect.extend matchers are equal", () => {
-    expect(extendHolding()).toEqual(extendHolding());
+    expect(extendHolding("toHoldAnything")).toEqual(extendHolding("toHoldAnything"));
   });
 
   test("two expect.not matchers are equal", () => {

@@ -953,7 +953,8 @@
         // loose inside a matcher), as Vitest compares them there as objects: on this comparison's path, so a pair of
         // matchers met again in their own samples is a cycle (#3276), and the memo keeps no pair above them. Under
         // toMatchObject, Vitest compares two matchers as a subset, each key in a fresh equals; here they compare in
-        // full, as on main, so a cycle through their samples is decided on this path there as well.
+        // full, so a cycle through their samples is decided on this path there as well. The samples compare without
+        // the shape walk's run.sub, as two matchers that partialEqual meets compare through equalsFresh.
         if (am && bm) {
           equalTaint++;
           // Vitest's Object.is comes before its cycle check
@@ -2393,31 +2394,49 @@
       // custom matchers (expect.extend) run with the actual value and the polarity. A result that is an object with
       // a then method, such as an async matcher's Promise, is settled as Vitest's JestExtendPlugin settles it: the
       // assertion returns what result.then(settle) returns, and settle reads pass and message from the value it is
-      // given, throwing the matcher's message when that fails. A Promise with no own then or constructor is settled
-      // without looking up its then: awaited when its constructor is the realm's Promise (Await then subscribes with
-      // the realm's own steps, in the same turn result.then would), and otherwise through the then the realm started
-      // with, which asks that constructor, not Promise, for a species; so neither a script's Promise.prototype.then nor
-      // its Promise[Symbol.species] changes the verdict. A then counts only when the result or one of its prototypes
-      // below Object.prototype has it, so a then a script puts on Object.prototype makes no result a thenable. Such an
-      // assertion counts when it is made, as Vitest counts an expect call, so one nobody awaits counts for its own
-      // test and never for a later one, and so does one whose then getter throws
+      // given, throwing the matcher's message when that fails. The then is the first one found on the result or its
+      // prototypes below Object.prototype, so a then a script puts on Object.prototype makes no result a thenable.
+      // When that is Promise.prototype's (an async matcher's Promise, or a subclass's that keeps it), the then is not
+      // looked up, and the assertion returns a Promise of the library's own that settles in the turn
+      // result.then(settle) would. A Promise whose prototype is Promise.prototype, with no constructor of its own, is
+      // awaited while Promise.prototype.constructor is still the realm's Promise as a data property: Await then asks
+      // no species and no then, so no script's built-in reaches the verdict (no script runs between that check and
+      // the await). Any other is settled through the then the realm started with, whose species (another
+      // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
+      // throws fails the assertion, but none can make a failing matcher pass. Such an assertion counts when it is
+      // made, as Vitest counts an expect call, so one nobody awaits counts for its own test and never for a later one,
+      // and so does one whose then getter throws
       static custom(name, fn) {
-        const awaited = async (p, settle) => settle(await p);
-        const thenBelowObjectPrototype = (o) => {
+        // the first object on o's chain below Object.prototype that has an own then, or null
+        const thenHolder = (o) => {
           for (let p = o; p !== null && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
-            if (ObjectPrototypeHasOwnProperty(p, 'then')) return true;
-          return false;
+            if (ObjectPrototypeHasOwnProperty(p, 'then')) return p;
+          return null;
         };
+        const awaited = async (p, settle) => settle(await p);
+        const constructorIntact = () => {
+          const d = getOwnPropertyDescriptor(PromisePrototype, 'constructor');
+          return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && d.value === PromiseIntrinsic;
+        };
+        const settledThroughRealm = (p, settle) => new PromiseIntrinsic((resolve, reject) => {
+          apply(promiseThen, p, [(v) => {
+            try {
+              resolve(settle(v));
+            } catch (e) {
+              reject(e);
+            }
+          }, reject]);
+        });
         put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
           const r = apply(fn, extendContext(this.#not), callArgs);
           const message = (v) => (typeof v.message === 'function' ? v.message() : String(v.message || name));
-          if (r !== null && typeof r === 'object') {
-            const plain = ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'then') &&
-              !ObjectPrototypeHasOwnProperty(r, 'constructor');
-            let thenable = plain;
-            if (!plain && thenBelowObjectPrototype(r)) {
+          const holder = r !== null && typeof r === 'object' ? thenHolder(r) : null;
+          if (holder !== null) {
+            const realm = holder === PromisePrototype;
+            let thenable = realm;
+            if (!realm) {
               try {
                 thenable = typeof r.then === 'function';
               } catch (e) {
@@ -2431,8 +2450,9 @@
                 if (!!v.pass === negated) throw new AssertionError(message(v));
               };
               assertionCount++;
-              if (!plain) return r.then(settle);
-              return r.constructor === PromiseIntrinsic ? awaited(r, settle) : apply(promiseThen, r, [settle]);
+              if (!realm) return r.then(settle);
+              return ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'constructor') &&
+                constructorIntact() ? awaited(r, settle) : settledThroughRealm(r, settle);
             }
           }
           this.#check(!!r.pass, () => message(r));

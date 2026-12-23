@@ -823,7 +823,7 @@ describe("toStrictEqual with matchers whose samples hold themselves", () => {
     expect(arrayHolding()).not.toStrictEqual(lengthTwo());
   });
 
-  test("a matcher whose sample it shares with another is compared as Vitest compares it", () => {
+  test("a matcher sharing its sample with another equals a matcher that holds the other, as in Vitest", () => {
     const sample = [];
     const m1 = expect.arrayContaining(sample), m3 = expect.arrayContaining(sample);
     sample.push(m1);

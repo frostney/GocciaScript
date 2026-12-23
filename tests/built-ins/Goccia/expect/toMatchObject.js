@@ -1560,3 +1560,19 @@ describe("toMatchObject with matchers whose samples hold themselves", () => {
     expect({ k: arrayHolding() }).not.toMatchObject({ k: lengthTwo() });
   });
 });
+
+// Vitest compares two matchers under toMatchObject as a subset, each key in a fresh equals, and passes both of these
+describe("toMatchObject compares two matchers' samples in full", () => {
+  test("a sample with one more key does not match", () => {
+    expect({ k: expect.objectContaining({ a: 1, b: 2 }) }).not.toMatchObject({ k: expect.objectContaining({ a: 1 }) });
+  });
+
+  test("a matcher met again beside a different partner does not match", () => {
+    const A = { m: null }, D = { m: null }, C = { m: null }, B = { m: null };
+    A.m = expect.objectContaining({ back: A });
+    D.m = A.m;
+    C.m = expect.objectContaining({ back: D });
+    B.m = expect.objectContaining({ back: C });
+    expect(A).not.toMatchObject(B);
+  });
+});

@@ -447,6 +447,12 @@ describe("an async matcher as an assertion", () => {
     expect(reads).toEqual(["pass"]);
   });
 
+  test("reads pass, then message twice, once the matcher fails", async () => {
+    reads.length = 0;
+    await expect(expect(2).toReadItsResult()).rejects.toThrow("read");
+    expect(reads).toEqual(["pass", "message", "message"]);
+  });
+
   test("a message that is text is the failure's message", async () => {
     await expect(expect(1).toHaveTextMessage()).rejects.toThrow("a text");
   });
@@ -475,7 +481,7 @@ describe("an async matcher as an assertion", () => {
     await expect(expect(1).not.toResolveNoPass()).resolves.toBeUndefined();
   });
 
-  test("a thenable that is no Promise settles it later", async () => {
+  test("a thenable that is no Promise settles later", async () => {
     await expect(1).toBeLaterThenable();
     await expect(expect(2).toBeLaterThenable()).rejects.toThrow("later");
   });
@@ -595,5 +601,149 @@ describe("an async matcher as an assertion", () => {
 
   test("a synchronous matcher still returns undefined", () => {
     expect(expect(1).toBeSyncOne()).toBeUndefined();
+  });
+});
+
+// a script that replaces a Promise built-in it can reach: an async matcher's Promise is awaited only while
+// Promise.prototype.constructor is still the realm's Promise, and otherwise settled through the then the realm started
+// with, so neither path lets the script's then, species or constructor decide the verdict
+describe("an async matcher beside a script's Promise built-ins", () => {
+  const PromiseCtor = Promise;
+  expect.extend({
+    toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
+  });
+  // what a pending assertion settled with: its message when it rejected, "passed" otherwise
+  const outcome = async (assertion) => {
+    try {
+      await assertion;
+      return "passed";
+    } catch (e) {
+      return e.message;
+    }
+  };
+
+  test("a script's Promise.prototype.then and Promise[Symbol.species] leave an async expect.extend matcher's verdict alone", async () => {
+    const savedThen = PromiseCtor.prototype.then;
+    const savedSpecies = Object.getOwnPropertyDescriptor(PromiseCtor, Symbol.species);
+    // a species whose Promises never settle, and a then that answers at once
+    class Stuck extends PromiseCtor {
+      constructor(executor) {
+        super(() => {});
+        executor(() => {}, () => {});
+      }
+    }
+    let passing, failing;
+    PromiseCtor.prototype.then = () => "replaced";
+    Object.defineProperty(PromiseCtor, Symbol.species, { get: () => Stuck, configurable: true });
+    try {
+      passing = expect(4).toBeEvenLater();
+      failing = expect(3).toBeEvenLater();
+    } finally {
+      PromiseCtor.prototype.then = savedThen;
+      Object.defineProperty(PromiseCtor, Symbol.species, savedSpecies);
+    }
+    expect(await outcome(passing)).toBe("passed");
+    expect(await outcome(failing)).toBe("odd later");
+  });
+
+  test("a script's Promise.prototype.constructor and then together leave an async expect.extend matcher's verdict alone", async () => {
+    const saved = [Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor"), PromiseCtor.prototype.then];
+    let failing;
+    // awaiting the Promise would ask the replaced then, which answers at once with a pass
+    Object.defineProperty(PromiseCtor.prototype, "constructor", { value: Object, writable: true, configurable: true });
+    PromiseCtor.prototype.then = (resolve) => {
+      resolve({ pass: true, message: () => "" });
+    };
+    try {
+      failing = expect(3).toBeEvenLater();
+    } finally {
+      Object.defineProperty(PromiseCtor.prototype, "constructor", saved[0]);
+      PromiseCtor.prototype.then = saved[1];
+    }
+    expect(await outcome(failing)).toBe("odd later");
+  });
+
+  test("a species reached through a script's Promise.prototype.constructor leaves an async expect.extend matcher's verdict alone", async () => {
+    const saved = Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor");
+    // the species the realm's then builds its Promise from: one that says the matcher passed
+    class Forged {
+      constructor(executor) {
+        executor(() => {}, () => {});
+      }
+      then(onFulfilled) {
+        onFulfilled("forged");
+      }
+    }
+    let failing;
+    Object.defineProperty(PromiseCtor.prototype, "constructor", {
+      value: { [Symbol.species]: Forged }, writable: true, configurable: true,
+    });
+    try {
+      failing = expect(3).toBeEvenLater();
+    } finally {
+      Object.defineProperty(PromiseCtor.prototype, "constructor", saved);
+    }
+    expect(await outcome(failing)).toBe("odd later");
+  });
+
+  test("a Promise subclass that keeps Promise.prototype.then is settled without a script's then", async () => {
+    class Kept extends PromiseCtor {}
+    expect.extend({
+      toBeEvenInASubclass: (actual) => Kept.resolve({ pass: actual % 2 === 0, message: () => "odd in a subclass" }),
+    });
+    const savedThen = PromiseCtor.prototype.then;
+    let failing;
+    PromiseCtor.prototype.then = (resolve) => {
+      resolve({ pass: true, message: () => "" });
+    };
+    try {
+      failing = expect(3).toBeEvenInASubclass();
+    } finally {
+      PromiseCtor.prototype.then = savedThen;
+    }
+    expect(await outcome(failing)).toBe("odd in a subclass");
+  });
+
+  test("a Promise with a constructor of its own is settled without a script's then", async () => {
+    expect.extend({
+      toBeEvenWithOwnConstructor: (actual) => {
+        const p = PromiseCtor.resolve({ pass: actual % 2 === 0, message: () => "odd with its own constructor" });
+        Object.defineProperty(p, "constructor", { value: Object });
+        return p;
+      },
+    });
+    const savedThen = PromiseCtor.prototype.then;
+    let failing;
+    PromiseCtor.prototype.then = (resolve) => {
+      resolve({ pass: true, message: () => "" });
+    };
+    try {
+      failing = expect(3).toBeEvenWithOwnConstructor();
+    } finally {
+      PromiseCtor.prototype.then = savedThen;
+    }
+    expect(await outcome(failing)).toBe("odd with its own constructor");
+  });
+
+  test("an async expect.extend matcher's Promise is awaited without asking for a species", async () => {
+    const savedSpecies = Object.getOwnPropertyDescriptor(PromiseCtor, Symbol.species);
+    let asked = 0;
+    Object.defineProperty(PromiseCtor, Symbol.species, {
+      get() {
+        asked++;
+        return this;
+      },
+      configurable: true,
+    });
+    let passing, failing;
+    try {
+      passing = expect(4).toBeEvenLater();
+      failing = expect(3).toBeEvenLater();
+    } finally {
+      Object.defineProperty(PromiseCtor, Symbol.species, savedSpecies);
+    }
+    expect(asked).toBe(0);
+    expect(await outcome(passing)).toBe("passed");
+    expect(await outcome(failing)).toBe("odd later");
   });
 });

@@ -41,3 +41,11 @@ export const holdingWith = (x) => {
   sample.push(m);
   return m;
 };
+
+// the expect.extend matcher of the given name, as an asymmetric matcher whose sample holds it
+export const extendHolding = (name) => {
+  const sample = [];
+  const m = expect[name](sample);
+  sample.push(m);
+  return m;
+};

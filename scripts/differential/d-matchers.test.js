@@ -2773,6 +2773,14 @@ describe("asymmetric matchers whose samples hold themselves", () => {
     expect(extendContext.equals(m1, expect.arrayContaining([m3]))).toBe(false);
   });
 
+  test("under toStrictEqual, a matcher sharing its sample with another equals a matcher that holds the other", () => {
+    const sample = [];
+    const m1 = expect.arrayContaining(sample);
+    const m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).toStrictEqual(expect.arrayContaining([m3]));
+  });
+
   test("the equals an expect.extend matcher is given", () => {
     const { equals } = extendContext;
     const { iterableEquality } = extendContext.utils;

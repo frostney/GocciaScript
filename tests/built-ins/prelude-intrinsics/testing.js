@@ -220,60 +220,44 @@ test("a script's changes to the prototypes and to a matcher leave expect.extend'
   }
 });
 
-// an async matcher and a sync one whose result is an object: the prelude settles the first through the then the realm
-// started with and looks for a then on the second only where the result or a prototype other than Object.prototype has one
+// an async matcher and a sync one whose result is an object: the prelude settles the first inside a Promise of its own
+// and looks for a then on the second only where the result or a prototype below Object.prototype has one. The tripwire
+// leaves every Promise built-in an accessor, as a script could, so here the first is settled through the then the
+// realm started with; the cases that replace a Promise built-in a script can reach are in
+// tests/built-ins/Goccia/expect/extend.js, where they meet the built-ins as the realm made them
 expect.extend({
   toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
 });
+// what a pending assertion settled with: its message when it rejected, "passed" otherwise
+const outcome = async (assertion) => {
+  try {
+    await assertion;
+    return "passed";
+  } catch (e) {
+    return e.message;
+  }
+};
 
-test("an async expect.extend matcher, awaited, looks up nothing a script can replace", async () => {
+test("an async expect.extend matcher, awaited, looks up nothing a script can replace but the species then asks for", async () => {
   const r = await wire.watchAsync(async () => {
     await expect(4).toBeEvenLater();
     await expect(3).not.toBeEvenLater();
-    let message;
-    try {
-      await expect(3).toBeEvenLater();
-    } catch (e) {
-      message = e.message;
-    }
+    const message = await outcome(expect(3).toBeEvenLater());
     return message;
   });
   if (r.threw) throw r.error;
   expect(r.value).toBe("odd later");
-  // awaiting the matcher's Promise reads its constructor (ECMA-262 27.2.4.7 PromiseResolve), which a strict
-  // comparison reads too; neither its then nor Promise[Symbol.species]. The failure names its error as every failing
-  // assertion does
-  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual(["Error.prototype.name set"]);
+  // the tripwire makes Promise.prototype.constructor a getter, which a script could have done too, so the library
+  // does not await the result but settles it through the realm's then, which asks the constructor for the species of
+  // the Promise it makes (ECMA-262 27.2.5.4 step 3, 7.3.22 SpeciesConstructor); that Promise is not the one the
+  // assertion returns, so what it answers changes nothing. The failure names its error as every failing assertion does
+  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual([
+    "Promise[Symbol.species] getter", "Promise[Symbol.species] getter", "Promise[Symbol.species] getter",
+    "Error.prototype.name set",
+  ]);
 });
 
-test("a script's Promise.prototype.then, Promise[Symbol.species] and Object.prototype.then leave an expect.extend matcher's verdict alone", async () => {
-  const savedThen = PromiseCtor.prototype.then;
-  const savedSpecies = Object.getOwnPropertyDescriptor(PromiseCtor, Symbol.species);
-  // a species whose promises never settle, and a then that answers at once
-  class Stuck extends PromiseCtor {
-    constructor() {
-      super(() => {});
-    }
-  }
-  let passing, failing;
-  PromiseCtor.prototype.then = () => "replaced";
-  Object.defineProperty(PromiseCtor, Symbol.species, { get: () => Stuck, configurable: true });
-  try {
-    passing = expect(4).toBeEvenLater();
-    failing = expect(3).toBeEvenLater();
-  } finally {
-    PromiseCtor.prototype.then = savedThen;
-    Object.defineProperty(PromiseCtor, Symbol.species, savedSpecies);
-  }
-  await passing;
-  let message;
-  try {
-    await failing;
-  } catch (e) {
-    message = e.message;
-  }
-  expect(message).toBe("odd later");
-  // a then on Object.prototype makes no sync result a thenable: the assertion still throws at the call
+test("a then on Object.prototype makes no sync expect.extend result a thenable", () => {
   Object.prototype.then = () => "replaced";
   let returned, thrown;
   try {
@@ -288,48 +272,6 @@ test("a script's Promise.prototype.then, Promise[Symbol.species] and Object.prot
   }
   expect(returned).toBe(undefined);
   expect(thrown).toBe("odd");
-});
-
-test("a script's Promise.prototype.constructor and then together leave an expect.extend matcher's verdict alone", async () => {
-  const saved = [Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor"), PromiseCtor.prototype.then];
-  let failing;
-  // awaiting the Promise would then ask the replaced then, which answers at once with a pass
-  Object.defineProperty(PromiseCtor.prototype, "constructor", { value: Object, writable: true, configurable: true });
-  PromiseCtor.prototype.then = (resolve) => {
-    resolve({ pass: true, message: () => "" });
-  };
-  try {
-    failing = expect(3).toBeEvenLater();
-  } finally {
-    Object.defineProperty(PromiseCtor.prototype, "constructor", saved[0]);
-    PromiseCtor.prototype.then = saved[1];
-  }
-  let message;
-  try {
-    await failing;
-  } catch (e) {
-    message = e.message;
-  }
-  expect(message).toBe("odd later");
-});
-
-test("a Promise with its own constructor is settled through its then, as any thenable is", () => {
-  expect.extend({
-    toReturnOwnConstructor() {
-      const p = PromiseCtor.resolve({ pass: true, message: () => "" });
-      Object.defineProperty(p, "constructor", { value: PromiseCtor });
-      return p;
-    },
-  });
-  const savedThen = PromiseCtor.prototype.then;
-  let returned;
-  PromiseCtor.prototype.then = () => "the script's then";
-  try {
-    returned = expect(1).toReturnOwnConstructor();
-  } finally {
-    PromiseCtor.prototype.then = savedThen;
-  }
-  expect(returned).toBe("the script's then");
 });
 
 test("a sync expect.extend matcher reads no then from Object.prototype", () => {

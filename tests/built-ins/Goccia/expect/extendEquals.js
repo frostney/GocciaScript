@@ -3,7 +3,7 @@ description: The equals and testers a matcher added with expect.extend is given 
 features: [Goccia]
 ---*/
 
-import { arrayHolding } from "./helpers/self-holding.js";
+import { extendHolding, arrayHolding } from "./helpers/self-holding.js";
 
 let context;
 expect.extend({
@@ -590,12 +590,6 @@ describe("the equals an expect.extend matcher is given", () => {
 });
 
 describe("the equals an expect.extend matcher is given, on matchers whose samples hold themselves", () => {
-  const extendHolding = () => {
-    const sample = [];
-    const m = expect.toPassOne(sample);
-    sample.push(m);
-    return m;
-  };
 
   test("two are equal", () => {
     expect(equals(arrayHolding(), arrayHolding())).toBe(true);
@@ -615,7 +609,7 @@ describe("the equals an expect.extend matcher is given, on matchers whose sample
   });
 
   test("two expect.extend matchers are equal", () => {
-    expect(equals(extendHolding(), extendHolding())).toBe(true);
+    expect(equals(extendHolding("toPassOne"), extendHolding("toPassOne"))).toBe(true);
   });
 
   test("one is equal to itself", () => {
