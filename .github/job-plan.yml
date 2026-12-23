@@ -136,6 +136,7 @@ workflows:
         - scripts/lib/**
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
+        - source/shared/ContentCoding.pas
         - source/shared/HTTPClient.pas
         - source/units/Goccia.FetchDevice.Protocol.pas
     wasm:

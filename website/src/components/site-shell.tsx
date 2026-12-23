@@ -6,6 +6,7 @@ import { LinkProvider } from "@astryxdesign/core/Link";
 import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
 import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
+import { useTheme } from "@astryxdesign/core/theme";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -13,8 +14,7 @@ import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo-mark";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { test262FigureText } from "@/lib/test262-counts";
-import { chooseTheme, followThemeChanges } from "@/lib/theme";
-import { useTheme } from "@/lib/use-theme";
+import { chooseTheme } from "@/lib/theme";
 
 const TABS = [
   { label: "Home", href: "/" },
@@ -32,7 +32,15 @@ function isActive(pathname: string, href: string): boolean {
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const [conformance, setConformance] = useState<string | null>(null);
-  const theme = useTheme();
+  // AppShell closes the menu for the rows it makes itself, not for these. Like
+  // there, a click that opens a new tab or window leaves the menu open.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = (event: React.MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    setMenuOpen(false);
+  };
+  const { mode: theme } = useTheme();
   const pathname = usePathname() ?? "/";
 
   useEffect(() => {
@@ -60,10 +68,8 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  useEffect(followThemeChanges, []);
-
   const navigation = (
-    <div className="astryx-desktop-nav">
+    <div className="site-desktop-nav">
       {TABS.map((tab) => (
         <TopNavItem
           key={tab.href}
@@ -84,6 +90,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             key={tab.href}
             as={Link}
             href={tab.href}
+            onClick={closeMenu}
             label={
               tab.href === "/compatibility" && conformance
                 ? `Compatibility · ${conformance}`
@@ -94,6 +101,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
         ))}
         <SideNavItem
           href={GITHUB_REPO_URL}
+          onClick={closeMenu}
           label="GitHub"
           icon={<GithubIcon size={16} />}
         />
@@ -108,7 +116,12 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           height="auto"
           variant="section"
           contentPadding={0}
-          mobileNav={{ content: mobileNavigation, breakpoint: "lg" }}
+          mobileNav={{
+            content: mobileNavigation,
+            breakpoint: "lg",
+            isOpen: menuOpen,
+            onOpenChange: setMenuOpen,
+          }}
           topNav={
             <TopNav
               className="site-top-nav"
@@ -117,7 +130,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 <TopNavHeading
                   as={Link}
                   logo={
-                    <span className="astryx-brand">
+                    <span className="site-brand">
                       <LogoMark size={36} />
                       <span>
                         Goccia<em>Script</em>
@@ -130,7 +143,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
               }
               startContent={navigation}
               endContent={
-                <div className="astryx-nav-actions">
+                <div className="site-nav-actions">
                   <IconButton
                     label={
                       theme === "dark"
@@ -151,7 +164,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                       chooseTheme(theme === "dark" ? "light" : "dark")
                     }
                   />
-                  <div className="astryx-desktop-actions">
+                  <div className="site-desktop-actions">
                     {conformance && (
                       <Link
                         className="nav-conformance"

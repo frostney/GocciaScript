@@ -654,7 +654,7 @@ begin
   { The store is one file; a directory would otherwise surface later as a
     read error on a run, or a failed write after --trust has asked. }
   if FTrustStore.Present and (FTrustStore.Value <> '') and
-     DirectoryExists(ExpandFileName(FTrustStore.Value)) then
+     HostDirectoryExists(ExpandFileName(FTrustStore.Value)) then
     raise Exception.CreateFmt('--%s=%s is a directory; pass the path of the ' +
       'trust store file (for example %s)', [TRUST_STORE_FLAG,
       FTrustStore.Value, IncludeTrailingPathDelimiter(FTrustStore.Value) +
@@ -1661,7 +1661,7 @@ begin
   if APaths.Count > 0 then
   begin
     FirstPath := ExpandFileName(APaths[0]);
-    if DirectoryExists(FirstPath) then
+    if HostDirectoryExists(FirstPath) then
       Exit(FirstPath);
     if FileExists(FirstPath) or (ExtractFilePath(FirstPath) <> '') then
       Exit(ExtractFilePath(FirstPath));
@@ -1867,7 +1867,7 @@ var
 begin
   Expanded := ExpandFileName(AValue);
 
-  if DirectoryExists(Expanded) then
+  if HostDirectoryExists(Expanded) then
   begin
     for E := 0 to High(CONFIG_FILE_EXTENSIONS) do
     begin

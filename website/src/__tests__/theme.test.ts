@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { themeBuild } from "@astryxdesign/cli/api";
 import { THEME_INIT_SCRIPT, THEME_STORAGE_KEY } from "@/lib/theme";
 
 const GLOBALS = path.resolve(import.meta.dir, "../app/globals.css");
@@ -38,38 +39,44 @@ describe("theme before first paint", () => {
 });
 
 describe("theme after the page has loaded", () => {
-  const globals = globalThis as { window?: unknown; document?: unknown };
-  const real = { window: globals.window, document: globals.document };
-  afterEach(() => Object.assign(globals, real));
+  const globals = globalThis as { window?: unknown };
+  const real = globals.window;
+  afterEach(() => {
+    globals.window = real;
+  });
 
   let pages = 0;
 
-  /** A page, with a theme module of its own, whose system theme can change;
-   *  `storage` null refuses every use. */
-  async function page(storage: Map<string, string> | null) {
+  /** A page that reads the theme when told to, with a theme module of its own
+   *  and a system theme that can change. `storage` null refuses every use, and
+   *  a `full` one keeps what it has. */
+  async function page(storage: Map<string, string> | null, full = false) {
     const refuse = () => {
       throw new Error("storage is blocked");
     };
-    const dataset: { theme?: string } = {};
     const media = new EventTarget() as EventTarget & { matches: boolean };
     media.matches = false;
-    globals.document = { documentElement: { dataset } };
     const window = Object.assign(new EventTarget(), {
       matchMedia: () => media,
       localStorage: {
         getItem: (key: string) =>
           storage ? (storage.get(key) ?? null) : refuse(),
         setItem: (key: string, value: string) =>
-          storage ? storage.set(key, value) : refuse(),
+          storage && !full ? storage.set(key, value) : refuse(),
       },
     });
     globals.window = window;
     const theme = (await import(
       `../lib/theme?page=${++pages}`
     )) as typeof import("@/lib/theme");
+    let shown = theme.readTheme();
+    const stop = theme.subscribeToTheme(() => {
+      shown = theme.readTheme();
+    });
     return {
-      ...theme,
-      dataset,
+      chooseTheme: theme.chooseTheme,
+      shown: () => shown,
+      stop,
       anotherTabChooses(choice: string) {
         storage?.set(THEME_STORAGE_KEY, choice);
         const event = new Event("storage");
@@ -84,41 +91,47 @@ describe("theme after the page has loaded", () => {
 
   test("follows the system until the visitor chooses", async () => {
     const storage = new Map<string, string>();
-    const { chooseTheme, followThemeChanges, dataset, systemTurns } =
-      await page(storage);
-    const stop = followThemeChanges();
+    const { chooseTheme, shown, systemTurns } = await page(storage);
     systemTurns(true);
-    expect(dataset.theme).toBe("dark");
+    expect(shown()).toBe("dark");
     systemTurns(false);
-    expect(dataset.theme).toBe("light");
+    expect(shown()).toBe("light");
 
     chooseTheme("light");
     expect(storage.get(THEME_STORAGE_KEY)).toBe("light");
     systemTurns(true);
-    expect(dataset.theme).toBe("light");
-    stop();
+    expect(shown()).toBe("light");
   });
 
-  test("follows a choice made in another tab", async () => {
-    const { chooseTheme, followThemeChanges, dataset, anotherTabChooses } =
-      await page(new Map());
-    const stop = followThemeChanges();
-    chooseTheme("light");
-    anotherTabChooses("dark");
-    expect(dataset.theme).toBe("dark");
-    stop();
+  test("shows a choice at once, and one made in another tab", async () => {
+    const { chooseTheme, shown, stop, anotherTabChooses } = await page(
+      new Map(),
+    );
+    chooseTheme("dark");
+    expect(shown()).toBe("dark");
     anotherTabChooses("light");
-    expect(dataset.theme).toBe("dark");
+    expect(shown()).toBe("light");
+    stop();
+    anotherTabChooses("dark");
+    expect(shown()).toBe("light");
   });
 
   test("keeps the choice for the page when storage is blocked", async () => {
-    const { chooseTheme, followThemeChanges, dataset, systemTurns } =
-      await page(null);
-    const stop = followThemeChanges();
+    const { chooseTheme, shown, systemTurns } = await page(null);
     chooseTheme("dark");
     systemTurns(false);
-    expect(dataset.theme).toBe("dark");
-    stop();
+    expect(shown()).toBe("dark");
+  });
+
+  test("shows a choice that cannot replace the saved one", async () => {
+    const { chooseTheme, shown, anotherTabChooses } = await page(
+      new Map([[THEME_STORAGE_KEY, "light"]]),
+      true,
+    );
+    chooseTheme("dark");
+    expect(shown()).toBe("dark");
+    anotherTabChooses("light");
+    expect(shown()).toBe("light");
   });
 });
 
@@ -151,5 +164,13 @@ describe("stylesheet layers", () => {
     expect(order).toEqual(expect.arrayContaining(imported));
     expect(order.indexOf("reset")).toBe(0);
     expect(order.indexOf("base")).toBeLessThan(order.indexOf("astryx-base"));
+  });
+});
+
+test("the generated theme files match gocciaTheme.ts", async () => {
+  // If not, run `bunx astryx theme build src/themes/goccia/gocciaTheme.ts`.
+  const source = path.join(import.meta.dir, "../themes/goccia/gocciaTheme.ts");
+  expect(await themeBuild(source, { check: true })).toMatchObject({
+    data: { upToDate: true, stale: [] },
   });
 });

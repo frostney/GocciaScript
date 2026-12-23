@@ -1091,7 +1091,7 @@ begin
       RawFiles := TStringList.Create;
       try
         for I := 0 to APaths.Count - 1 do
-          if DirectoryExists(APaths[I]) then
+          if HostDirectoryExists(APaths[I]) then
           begin
             Discovered := FindAllFilesExcludingDirectories(APaths[I], ScriptExtensions,
               TEST_DISCOVERY_EXCLUDED_DIRECTORIES);

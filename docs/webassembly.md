@@ -98,19 +98,34 @@ directory preopened, and fails with an error naming the file without it.
 
 ```bash
 wasmtime run GocciaRunner.wasm < app.js                      # no files
-wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the current directory's files, at /app
+wasmtime run --dir . GocciaRunner.wasm app.js                # the current directory's files
+wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the same, at /app
+wasmedge --dir "/app:$PWD" GocciaRunner.wasm /app/app.js     # the same, under WasmEdge
 ```
 
-Give the directory an absolute name inside the module, as `/app` here: under a relative one, such as `--dir .`, a data
-file (JSON, TOML, YAML) that a script imports is read as JavaScript
-([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
-
 FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
-host preopens none, there is no current directory, and relative paths start from `/`. `SysUtils.GetCurrentDir` then
-leaves an I/O error pending in the runtime, which silently drops the output written after it until a checked write
-raises it as `EInOutError: Invalid drive specified`
+host preopens none, there is no current directory, and relative paths start from `/`.
+
+A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
+`/host/cwd` in error messages and `import.meta.url`, and `../lib` is `/host/lib`. `app` is `/app`, and beside `.` also
+`/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a directory named
+`app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module loader then
+read an imported data file as JavaScript ([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
+`WASIPreopens` writes the runtime's own tables, as it offers no call for this, so a new toolchain can break it; the
+`wasm` job checks it.
+
+FreePascal does not expand paths directly below `/` correctly on WASI
+([#3281](https://github.com/frostney/GocciaScript/issues/3281)), so a relative import can fail when the directory is
+preopened as `/`, or under a name that climbs above `/host`, such as `../..`. As the current directory, one with a name of
+two characters, such as `js`, stays `/host/cwd/js` for the same reason: there `./x.js` and `/js/x.js` are two modules.
+
+With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
+the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
-`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`.
+`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
+a preopened directory's own name, only below it. Code that may be handed that directory therefore calls
+`HostDirectoryExists` and `ForceHostDirectories` (`FileUtils`), not `DirectoryExists` and `ForceDirectories`
+([#3289](https://github.com/frostney/GocciaScript/issues/3289)).
 
 ## Fetch through the host
 
@@ -134,8 +149,9 @@ The request is one UTF-8 JSON object (followed, when the request has a non-empty
 refuses a method it does not know. `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs`
 is the time left before the run's deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms,
 so that the engine's deadline ends the run or aborts the signal first (0: neither applies). `net` is the run's net
-rules, one object per capability layer. The answer is one line of UTF-8 JSON ended by a line feed, then the body's
-bytes:
+rules, one object per capability layer. A deny the host cannot read, such as one that lists a method it does not know,
+denies every request, so a host is updated before its module's rules name a new method. The answer is one line of
+UTF-8 JSON ended by a line feed, then the body's bytes:
 
 ```text
 {"ok":true,"status":200,"statusText":"OK","url":"https://icanhazdadjoke.com/","redirected":false,"headers":[["content-type","application/json"]],"bodyLength":106}
@@ -145,6 +161,10 @@ bytes:
 A network error is `{"ok":false,"error":"<the TypeError's message>"}`, with `"deniedScope":"<host[:port]>"` when the
 host refused the destination, which rejects the fetch with `PermissionDenied` for that scope. Fields the transport does
 not know are skipped (`Goccia.FetchDevice.Protocol`).
+
+The body is what the script reads: a host that asks for a compressed response undoes the response's content codings, as
+the server's client does ([Compressed responses](built-ins-fetch.md#compressed-responses)) and a browser does by
+itself.
 
 Everything `fetch` decides before network work stays in the engine: the device never sees a host `--allow-net`
 refuses. A host that follows redirects and resolves names itself checks each hop and each resolved address against
@@ -174,7 +194,9 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 - It drops request headers it forbids, such as `Host` and `Connection`.
 - A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
   speaks HTTP/1.1, reports one such as `OK`.
-- It checks the body against the ceiling once all of it has arrived.
+- It sends an `Accept-Encoding` of its own, whatever the script asks for, and may undo a coding the server's client
+  leaves, such as `zstd`.
+- It checks the body against the ceiling once all of it has arrived and is decoded.
 
 ### Testing the device
 
@@ -266,7 +288,7 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
-default, none with `--no-dir`) at the same path inside it:
+default, none with `--no-dir`) at the same path inside it, or under the name in `--dir <path>::<name>`:
 
 ```bash
 node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
@@ -280,11 +302,13 @@ that traps or faults counts as listed only when its reason names the host stack.
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
 instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
-preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With `--icu-data` it checks that `GocciaRunner`
+preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that a script's imports, data files
+included, load from a directory preopened under a relative name, and that `--copy`, `--copy-rw`, `--config`, a config's
+`log` file and a snapshot work with the preopened directory itself. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
-only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
