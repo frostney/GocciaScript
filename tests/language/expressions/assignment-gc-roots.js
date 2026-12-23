@@ -1,7 +1,9 @@
 /*---
 description: Assignment and update expressions keep their temporaries reachable during explicit GC
-features: [Goccia.gc, Symbol.toPrimitive]
+features: [Goccia.gc, Symbol.toPrimitive, import-defer]
 ---*/
+
+import defer * as deferredGlobalNs from "./helpers/deferred-global-store-target.js";
 
 const hasGoccia = typeof Goccia !== "undefined";
 
@@ -355,6 +357,37 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
       }
     } finally {
       delete globalThis.__gocciaGlobalMissingTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment keeps young values live when a deferred module namespace on globalThis's prototype collects", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const store = (x) => {
+      __gocciaDeferredGlobalStoreTarget = x;
+    };
+
+    // Warm up past the default JIT threshold before triggering the one-shot deferred evaluation.
+    globalThis.__gocciaDeferredGlobalStoreTarget = 0;
+    try {
+      for (const i of Array.from({ length: 30 }, (_, n) => n)) {
+        store(i);
+      }
+
+      delete globalThis.__gocciaDeferredGlobalStoreTarget;
+      Object.setPrototypeOf(globalThis, deferredGlobalNs);
+
+      const obj = { tag: "deferred-ns", n: 42 };
+      store(obj);
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget).toBe(obj);
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.tag).toBe("deferred-ns");
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.n).toBe(42);
+      churn();
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget).toBe(obj);
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.tag).toBe("deferred-ns");
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.n).toBe(42);
+    } finally {
+      delete globalThis.__gocciaDeferredGlobalStoreTarget;
       Object.setPrototypeOf(globalThis, orig);
     }
   });
