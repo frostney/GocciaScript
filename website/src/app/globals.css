@@ -2160,32 +2160,24 @@ a.info-term {
 .docs-main li {
   margin: 0.3em 0;
 }
-.docs-main code {
+.docs-main code:not(pre code) {
   background: var(--paper-2);
   border: 1px solid var(--rule-soft);
   padding: 0.08em 0.35em;
   font-size: 0.85em;
   color: var(--espresso);
 }
-[data-theme="dark"] .docs-main code {
+[data-theme="dark"] .docs-main code:not(pre code) {
   color: var(--amber);
 }
 .docs-main pre {
   background: var(--paper-2);
   border: 1px solid var(--rule-soft);
-  padding: 1.1rem 1.25rem;
   border-radius: 10px;
   overflow-x: auto;
   font-size: 0.85rem;
   line-height: 1.6;
   margin: 1.25rem 0;
-}
-.docs-main pre code {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  color: var(--ink);
-  font-size: 1em;
 }
 .docs-main blockquote {
   border-left: 3px solid var(--accent);

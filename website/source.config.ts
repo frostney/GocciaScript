@@ -75,5 +75,8 @@ export default defineConfig({
     // Local repository images stay bundled by Fumadocs' image plugin; external
     // fetching is off there so `remarkExternalImages` owns it.
     remarkImageOptions: docsImageOptions,
+    // `docs-mdx.tsx` draws code blocks and diagrams from the fence's language,
+    // which Fumadocs' highlighter would replace with markup of its own.
+    rehypeCodeOptions: false,
   },
 });
