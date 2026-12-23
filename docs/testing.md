@@ -421,7 +421,7 @@ conventions](contributing/cli-conventions.md#exit-codes)).
 
 ### Snapshot Testing
 
-`toMatchSnapshot()` writes external snapshots to `__snapshots__/<test-file>.snap`; `toMatchInlineSnapshot()` inserts or updates them in the test source. Both use Vitest-compatible formatting and escape lone UTF-16 surrogates as `\uXXXX` template escapes (in `.snap` keys and values, and in inline template literals, keeping valid pairs as UTF-8), while `.snap` reads decode `\uXXXX` and `\u{...}` so lone surrogates survive under any locale; older `.snap` files that dropped a lone surrogate fail until updated with `-u`. The runner refuses a `.snap` file
+`toMatchSnapshot()` writes external snapshots to `__snapshots__/<test-file>.snap` beside the test file; `toMatchInlineSnapshot()` inserts or updates them in the test source. A test file given by a bare name (`GocciaTestRunner a.test.js`) is in the working directory, so both are written relative to it; an inline snapshot of a symbolic link is written into the file the link points to. Both use Vitest-compatible formatting and escape lone UTF-16 surrogates as `\uXXXX` template escapes (in `.snap` keys and values, and in inline template literals, keeping valid pairs as UTF-8), while `.snap` reads decode `\uXXXX` and `\u{...}` so lone surrogates survive under any locale; older `.snap` files that dropped a lone surrogate fail until updated with `-u`. The runner refuses a `.snap` file
 or a `__snapshots__` directory that is a symbolic link rather than read, write,
 or delete through it, so a link committed to a repository cannot redirect a
 snapshot update outside the project; a snapshot file is replaced by writing

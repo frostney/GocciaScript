@@ -83,7 +83,7 @@ var
   Bytes: TBytes;
   Stream: TFileStream;
 begin
-  ForceDirectories(ExtractFileDir(APath));
+  ForceHostDirectories(ExtractFileDir(APath));
   Bytes := EncodeUTF8WithReplacement(AContent);
   Stream := TFileStream.Create(APath, fmCreate);
   try
@@ -893,7 +893,7 @@ var
 begin
   RequireRealSnapshotPath;
   Directory := ExtractFileDir(FSnapshotPath);
-  if not DirectoryExists(Directory) and not ForceDirectories(Directory) then
+  if not ForceHostDirectories(Directory) then
     raise Exception.Create('Cannot create snapshot directory: ' +
       ShownHostPath(Directory));
   RequireRealSnapshotPath;
