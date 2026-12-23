@@ -790,10 +790,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Spotlight indexes the runner's own files in a job's first minutes, beside
-      # its steps; .github/scripts/disable-spotlight.sh says what that costs (#3200).
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
       - name: Switch Spotlight indexing off
-        if: matrix.runner == 'macos-15-intel'
+        if: runner.os == 'macOS' && runner.arch == 'X64'
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
@@ -897,10 +897,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Spotlight indexes the runner's own files in a job's first minutes, beside
-      # its steps; .github/scripts/disable-spotlight.sh says what that costs (#3200).
+      # Intel macOS only: Spotlight indexes the runner's own files in a job's first
+      # minutes, beside its steps (#3200, docs/build-system.md).
       - name: Switch Spotlight indexing off
-        if: matrix.runner == 'macos-15-intel'
+        if: runner.os == 'macOS' && runner.arch == 'X64'
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download the build

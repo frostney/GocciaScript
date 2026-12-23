@@ -14,9 +14,12 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("disable-spotlight.sh")
 
+# mdutil -a -s output as macOS prints it, a trailing space after "Indexing enabled." included
 OFF = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing disabled.\n"
-ON = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing enabled.\n"
+ON = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tIndexing enabled. \n"
 UNKNOWN = "/:\n\tIndexing disabled.\n/System/Volumes/Data:\n\tError: unknown indexing state.\n"
+NOT_INDEXED = OFF + "/Volumes/Other:\n\tIndexing and searching disabled.\n"
+NEW_STATE = OFF + "/Volumes/Other:\n\tIndexing paused.\n"
 
 STUBS = {
     "uname": 'echo "$STUB_OS"\n',
@@ -57,9 +60,19 @@ class DisableSpotlightTest(unittest.TestCase):
         self.assertNotIn("::warning", out)
 
     def test_warns_with_the_exit_status_when_mdutil_fails(self):
-        out = self.run_script(STUB_MDUTIL_RC="3", STUB_STATE=ON)
-        self.assertIn("::warning title=Spotlight indexing not switched off::mdutil -a -i off exited 3", out)
-        self.assertIn("/System/Volumes/Data: Indexing enabled.", out)
+        # every volume reads as off, so only the exit status can raise the warning
+        out = self.run_script(STUB_MDUTIL_RC="3")
+        self.assertIn("::warning title=Spotlight indexing not switched off::mdutil -a -i off exited 3; "
+                      "volumes now: /: Indexing disabled. /System/Volumes/Data: Indexing disabled. The job", out)
+
+    def test_a_volume_it_does_not_index_counts_as_off(self):
+        out = self.run_script(STUB_STATE=NOT_INDEXED)
+        self.assertIn("Indexing and searching disabled.", out)
+        self.assertNotIn("::warning", out)
+
+    def test_warns_on_a_state_it_does_not_know(self):
+        out = self.run_script(STUB_STATE=NEW_STATE)
+        self.assertIn("/Volumes/Other: Indexing paused.", out.split("::warning", 1)[1])
 
     def test_warns_when_sudo_refuses(self):
         out = self.run_script(STUB_SUDO_REFUSES="1", STUB_STATE=ON)
@@ -77,7 +90,8 @@ class DisableSpotlightTest(unittest.TestCase):
 
     def test_warns_when_mdutil_lists_no_volume(self):
         out = self.run_script(STUB_STATE="")
-        self.assertIn("::warning title=Spotlight indexing not switched off::", out)
+        self.assertIn("::warning title=Spotlight indexing not switched off::mdutil -a -i off exited 0; "
+                      "volumes now: none listed. The job", out)
 
     def test_does_nothing_off_macos(self):
         out = self.run_script(STUB_OS="Linux")
