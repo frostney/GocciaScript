@@ -750,6 +750,43 @@ describe("toMatchObject through a cycle", () => {
     ]);
   });
 
+  test("a cycle through an object and an array is unequal to one of a different period", () => {
+    // Vitest overflows the stack building the diff here (docs/testing-api.md); its comparison answers no match
+    const period1 = () => {
+      const a = { v: 1 };
+      a.n = [a];
+      return a;
+    };
+    const period2 = () => {
+      const b1 = { v: 1 };
+      const b2 = { v: 1, n: [b1] };
+      b1.n = [b2];
+      return b1;
+    };
+    expect(period1()).not.toMatchObject(period2());
+    expect(period2()).not.toMatchObject(period1());
+    expect({ k: period1() }).not.toMatchObject({ k: period2() });
+  });
+
+  test("the full comparison that closes a cycle pairs a String object met again with its first partner", () => {
+    const self = () => {
+      const s = new String("a");
+      s.self = s;
+      return s;
+    };
+    const ring = () => {
+      const a = new String("a");
+      const b = new String("a");
+      const c = new String("a");
+      a.self = b;
+      b.self = c;
+      c.self = a;
+      return a;
+    };
+    expect({ x: self() }).not.toMatchObject({ x: ring() });
+    expect({ x: ring() }).toMatchObject({ x: self() });
+  });
+
   test("compares functions, asymmetric matchers, undefined keys, and prototype getters on a cycle", () => {
     const f = () => {};
     const aFn = { v: 1, f };
@@ -1174,40 +1211,10 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
         throw new Boom("boom");
       },
     };
+    // the received keys are not in the expected Map, so each received entry is matched against every expected one
     expect(() =>
-      expect(new Map([["k", { a: 1 }], ["l", { a: 1, z: 1 }]])).toMatchObject(new Map([["k", { a: 1 }], ["l", boom]])),
+      expect(new Map([[{}, { a: 1, z: 1 }], [{}, { a: 1 }]])).toMatchObject(new Map([[{}, { a: 1 }], [{}, boom]])),
     ).toThrow(Boom);
-  });
-
-  test("the full comparison that closes a cycle pairs each value met again with its first partner", () => {
-    const self = () => cyclic(new String("a"));
-    const ring = () => {
-      const a = new String("a");
-      const b = new String("a");
-      const c = new String("a");
-      a.self = b;
-      b.self = c;
-      c.self = a;
-      return a;
-    };
-    expect({ x: self() }).not.toMatchObject({ x: ring() });
-    expect({ x: ring() }).toMatchObject({ x: self() });
-    // a cycle through an object and an array whose periods differ; Vitest overflows the stack building the diff here
-    // (docs/testing-api.md), and its comparison answers no match
-    const period1 = () => {
-      const a = { v: 1 };
-      a.n = [a];
-      return a;
-    };
-    const period2 = () => {
-      const b1 = { v: 1 };
-      const b2 = { v: 1, n: [b1] };
-      b1.n = [b2];
-      return b1;
-    };
-    expect(period1()).not.toMatchObject(period2());
-    expect(period2()).not.toMatchObject(period1());
-    expect({ k: period1() }).not.toMatchObject({ k: period2() });
   });
 
   test("a String object or array met again is paired on the received side", () => {

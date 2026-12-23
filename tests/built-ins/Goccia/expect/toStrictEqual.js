@@ -382,7 +382,6 @@ describe("toStrictEqual through a cycle", () => {
 
   test("the path starts again at the first array, as Vitest's sparseArrayEquality compares it afresh", () => {
     expect(self()).toStrictEqual(leadIn());
-    expect(self()).not.toEqual(leadIn());
   });
 
   test("an array above the first one has already started the path again", () => {
@@ -392,5 +391,11 @@ describe("toStrictEqual through a cycle", () => {
   test("a Set member keeps the path's restart at its first array", () => {
     expect(new Set([self()])).toStrictEqual(new Set([leadIn()]));
     expect([new Set([self()])]).not.toStrictEqual([new Set([leadIn()])]);
+  });
+
+  test("a String object's entries are compared as an array that has already started the path again", () => {
+    expect(Object.assign(new String("a"), { o: self() })).not.toStrictEqual(
+      Object.assign(new String("a"), { o: leadIn() }),
+    );
   });
 });

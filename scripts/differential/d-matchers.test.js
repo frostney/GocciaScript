@@ -717,6 +717,42 @@ describe("deep equality through a cycle", () => {
     expect(b1).not.toEqual(a);
   });
 
+  test("every matcher that compares by deep equality reads a cycle the same way", () => {
+    expect({ p: one() }).not.toHaveProperty("p", two());
+    expect({ p: one() }).not.toEqual(expect.objectContaining({ p: two() }));
+    expect([one()]).not.toEqual(expect.arrayContaining([two()]));
+    expect(one()).not.toEqual(expect.toBeOneOf([two()]));
+    const thrown = Object.assign(new Error("m"), { d: one() });
+    expect(() => {
+      throw thrown;
+    }).not.toThrow(Object.assign(new Error("m"), { d: two() }));
+  });
+
+  test("a cycle through a typed array or another iterable is looked up on the received side only", () => {
+    const byte = () => new Uint8Array(1);
+    const iterable = () => ({ t: 1, *[Symbol.iterator]() {} });
+    for (const make of [byte, iterable]) {
+      const x = make();
+      x.self = x;
+      const leadIn = Object.assign(make(), { self: x });
+      const self = make();
+      self.self = self;
+      const b1 = make();
+      const b2 = make();
+      b1.self = b2;
+      b2.self = b1;
+      expect(leadIn).toEqual(self);
+      expect(self).not.toEqual(leadIn);
+      expect(self).not.toEqual(b1);
+    }
+  });
+
+  test("an asymmetric matcher inside a Set member compares with the Set's cycle stack", () => {
+    const set = new Set();
+    set.add({ k: set });
+    expect(set).not.toEqual(new Set([expect.objectContaining({ k: set })]));
+  });
+
   test("a cycle through a Set, a Map or String objects is looked up on the received side only", () => {
     const setOne = () => {
       const s = new Set();
