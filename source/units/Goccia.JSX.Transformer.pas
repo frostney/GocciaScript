@@ -1259,7 +1259,6 @@ end;
 function TGocciaJSXTransformer.IsJSXStart: Boolean;
 var
   Index, ListEnd, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
-  AfterDelete: Boolean;
   Tail: Char;
 begin
   if not IsJSXContext then
@@ -1274,6 +1273,19 @@ begin
   if (FPos < FTypeEnd) or
      (FNewTakesTypeArguments and CalleeMayStart(FLastSignificant)) then
     Exit(False);
+  // In a TypeScript file `delete<T>(url: T) {}` is a method. The operator
+  // could take the element `<T>(url)</T>` there, but has no use for it.
+  if FNewTakesTypeArguments and
+     EndsInKeyword(FLastSignificant, KEYWORD_DELETE) then
+  begin
+    ListEnd := JSXTypeArgumentsEnd(FPos, StoppedAt);
+    if ListEnd > 0 then
+    begin
+      ListEnd := SkipTriviaAt(ListEnd);
+      if (ListEnd <= Length(FSource)) and (FSource[ListEnd] = '(') then
+        Exit(False);
+    end;
+  end;
   // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
   // except on the line after an expression's end, where a `<` is more likely
   // a comparison. Whitespace alone does not open an element, so a spaced
@@ -1293,24 +1305,10 @@ begin
   if not IsIdentifierStart(FSource[NameStart]) then
     Exit(False);
 
-  // `async delete<T>(url: T) {}` is a method, not the operator with the
-  // element `<T>(url: T) {}…</T>`.
-  AfterDelete := EndsInKeyword(FLastSignificant, KEYWORD_DELETE);
-  if (AfterDelete or StartsAssignmentExpression) and
-     OpensTypeParameterList(NameStart) then
+  if StartsAssignmentExpression and OpensTypeParameterList(NameStart) then
     Exit(False);
 
   Index := IdentifierEndAt(NameStart);
-  if AfterDelete then
-  begin
-    ListEnd := SkipTriviaAt(Index);
-    if (ListEnd <= Length(FSource)) and (FSource[ListEnd] = '>') then
-    begin
-      ListEnd := SkipTriviaAt(ListEnd + 1);
-      if (ListEnd <= Length(FSource)) and (FSource[ListEnd] = '(') then
-        Exit(False);
-    end;
-  end;
   while (Index <= Length(FSource)) and (FSource[Index] = '.') do
   begin
     Inc(Index);

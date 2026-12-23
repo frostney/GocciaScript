@@ -21,6 +21,24 @@ test("an async method named delete with constrained type parameters", async () =
   expect(await new Client().delete("a")).toBe("a");
 });
 
+test("a method named delete with a const type parameter", () => {
+  class Store {
+    delete<const T>(key: T): T {
+      return key;
+    }
+  }
+  expect(new Store().delete("a")).toBe("a");
+});
+
+test("a method named delete with several type parameters and a default", () => {
+  class Store {
+    delete<K extends string, V = Array<K>>(key: K, value?: V): K {
+      return key;
+    }
+  }
+  expect(new Store().delete("a")).toBe("a");
+});
+
 test("an interface method named delete with type parameters", () => {
   interface Store {
     delete<T>(key: T): T;
@@ -39,4 +57,16 @@ test("the operator delete with an element that has children", () => {
   const createElement = () => ({ x: 1 });
   // prettier-ignore
   expect(delete <b>text</b>.x).toBe(true);
+});
+
+test("the operator delete with an element that has an attribute named extends", () => {
+  const createElement = () => ({ x: 1 });
+  // prettier-ignore
+  expect(delete <b extends c />.x).toBe(true);
+});
+
+test("the operator delete with an element in parentheses whose text starts with one", () => {
+  const createElement = () => ({ x: 1 });
+  // prettier-ignore
+  expect(delete (<b>(text)</b>).x).toBe(true);
 });
