@@ -1,9 +1,7 @@
 <!-- doc-length-limit: 1000 -->
 # Testing
 
-<!-- A proof run for the pull-request job plan (#3191). -->
-
-*For contributors writing, running, or debugging tests.*
+*For contributors who write, run or debug tests.*
 
 ## Executive Summary
 
