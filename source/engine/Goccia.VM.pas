@@ -12886,18 +12886,25 @@ begin
   Fr := FrameAt(StopFrame);
   Code := @Tpl^.Code[0];
   PC := Fr^.PC;
-  if FastOp[Code[PC] and $FF] and not (InstrCounted or CoverageOn or ProfileOn or MultiRealmAny) then
+  if FastOp[Code[PC] and $FF] and
+     not ({$IFNDEF GOCCIA_NO_THREADS}InstrCounted or {$ENDIF}CoverageOn or ProfileOn or MultiRealmAny) then
   begin
     StackTop := Fr^.Base + Tpl^.MaxRegs;
     R := @VStack[Fr^.Base];
-    PC := FastLoop(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame);
+    {$IFDEF GOCCIA_NO_THREADS}
+    if InstrCounted then PC := FastLoopCounted(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame)
+    else
+    {$ENDIF}
+      PC := FastLoop(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame);
     { below zero: another frame runs now, or an error is thrown (InjectThrow) }
     if PC >= 0 then
     begin
       Op := TOp(Code[PC] and $FF);
-      if (Op = opRet) or (Op = opRetUndef) then
+      if ((Op = opRet) or (Op = opRetUndef))
+         {$IFDEF GOCCIA_NO_THREADS}and (not InstrCounted or (InstrLeft > 0)){$ENDIF} then
       begin
-        { Execute's opRet for a frame of Kind 0 that ends at StopFrame }
+        { Execute's opRet for a frame of Kind 0 that ends at StopFrame, charged as there }
+        {$IFDEF GOCCIA_NO_THREADS}if InstrCounted then Dec(InstrLeft);{$ENDIF}
         if Op = opRet then Res := R[InsA(Code[PC])] else Res := VUndefined;
         CloseUpvals(Fr^.Base);
         while (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= StopFrame) do Dec(HandlerTop);
