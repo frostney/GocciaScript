@@ -1374,6 +1374,8 @@ begin
   ExpectNoMatch('cd /e && ls ??');
   ExpectNoMatch('cd /e && ls *' + LONE_LOW);
   ExpectNoMatch('cd /e && ls [' + LONE_HIGH + ']*');
+  ExpectNoMatch('cd /e && ls ' + LONE_HIGH + '*');
+  ExpectOutput('find /e -type f -name ''' + LONE_HIGH + '*''', '');
   ExpectOutput('find /e -type f -name ''*' + LONE_LOW + '''', '');
   ExpectOutput('cd /s && ls ? [' + SNOWMAN + '] [a-' + SNOWMAN + ']',
     SNOWMAN + #10 + SNOWMAN + #10 + SNOWMAN + #10);

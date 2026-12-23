@@ -2764,14 +2764,14 @@ begin
 end;
 
 // sed's y: the code unit index in ADstChars of the character that stands
-// where the character of AText at AIndex, ACharLength code units long, first
-// stands in ASrcChars, with its length in ADstLength; both strings are walked
-// a character at a time, a surrogate pair or one code unit each. 0 when
-// ASrcChars does not hold the character.
+// where the character of AText at AIndex first stands in ASrcChars, with its
+// length in ADstLength; both strings are walked a character at a time, a
+// surrogate pair or one code unit each. 0 when ASrcChars does not hold the
+// character.
 function TransliterationTarget(const ASrcChars, ADstChars, AText: string;
-  const AIndex, ACharLength: Integer; out ADstLength: Integer): Integer;
+  const AIndex: Integer; out ADstLength: Integer): Integer;
 var
-  SrcIndex, DstIndex, SrcLength: Integer;
+  SrcIndex, DstIndex, SrcLength, MatchLength: Integer;
 begin
   ADstLength := 0;
   SrcIndex := 1;
@@ -2780,10 +2780,7 @@ begin
   begin
     SrcLength := CodePointSequenceLengthAt(ASrcChars, SrcIndex);
     ADstLength := CodePointSequenceLengthAt(ADstChars, DstIndex);
-    if (SrcLength = ACharLength) and
-       (ASrcChars[SrcIndex] = AText[AIndex]) and
-       ((ACharLength = 1) or
-        (ASrcChars[SrcIndex + 1] = AText[AIndex + 1])) then
+    if SameCharacterAt(ASrcChars, SrcIndex, AText, AIndex, MatchLength) then
       Exit(DstIndex);
     Inc(SrcIndex, SrcLength);
     Inc(DstIndex, ADstLength);
@@ -3271,7 +3268,7 @@ var
         begin
           CharLength := CodePointSequenceLengthAt(ALine, CharIdx);
           MapPos := TransliterationTarget(ACmd.SrcChars, ACmd.DstChars, ALine,
-            CharIdx, CharLength, MapLength);
+            CharIdx, MapLength);
           if MapPos > 0 then
             for UnitIdx := MapPos to MapPos + MapLength - 1 do
               TransBuf.AppendChar(ACmd.DstChars[UnitIdx])
