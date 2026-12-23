@@ -16,9 +16,9 @@
  *
  * A finding that only moved, such as with a renamed file or a message an
  * upgrade rewords, is moved in the baseline by hand. `--base <commit>` fails
- * when the baseline holds more findings in all than it did in that commit, so
- * it can only shrink. Only a change of Astryx's version may raise it, since a
- * new version can find more in the same code.
+ * when the baseline holds more findings in all than the source has in that
+ * commit, so it can only shrink. Both are counted by the installed version, so
+ * an upgrade that finds more in the same code is no exception.
  *
  * The command names only the first five findings, so the check calls the scan
  * behind it. That scan is not part of the package's public interface. If an
@@ -33,7 +33,9 @@
  * (from website/)
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { git } from "./check-site-paths";
 
@@ -139,41 +141,48 @@ export function shrinkBaseline(
   return shrunk;
 }
 
-function total(baseline: Baseline): number {
-  return Object.values(baseline)
-    .flatMap((messages) => Object.values(messages))
-    .reduce((sum, each) => sum + each, 0);
-}
-
 /** Why the baseline of the site at `site` holds more than it may after the
  *  commit `base`, or null when it does not. */
-export function baselineGrowth(site: string, base: string): string | null {
-  const inBase = (file: string) => git(site, ["show", `${base}:./${file}`]);
-  const version = (manifest: string): string | undefined =>
-    JSON.parse(manifest).devDependencies?.["@astryxdesign/cli"];
-
-  if (git(site, ["ls-tree", base, "--", BASELINE_FILE]) === "") return null;
-  const before = version(inBase("package.json"));
-  const after = version(readFileSync(path.join(site, "package.json"), "utf8"));
-  if (before !== after) return null;
-  const allowed = total(JSON.parse(inBase(BASELINE_FILE)) as Baseline);
-  const now = total(readBaseline(site));
+export async function baselineGrowth(
+  site: string,
+  base: string,
+): Promise<string | null> {
+  const before = mkdtempSync(path.join(tmpdir(), "goccia-astryx-"));
+  let allowed: number;
+  try {
+    const archive = path.join(before, "src.tar");
+    git(site, ["archive", `--output=${archive}`, base, "src"]);
+    const tar = spawnSync("tar", ["-xf", archive, "-C", before], {
+      encoding: "utf8",
+    });
+    if (tar.status !== 0) throw new Error(`tar failed: ${tar.stderr}`);
+    allowed = (await astryxFindings(before)).length;
+  } finally {
+    rmSync(before, { recursive: true, force: true });
+  }
+  const now = Object.values(readBaseline(site))
+    .flatMap((messages) => Object.values(messages))
+    .reduce((sum, each) => sum + each, 0);
   return now > allowed
-    ? `${BASELINE_FILE} records ${now} findings, and ${allowed} in ${base}. It can only shrink: use Astryx's component, or move another finding over with this change.`
+    ? `${BASELINE_FILE} records ${now} findings, and the source at ${base} has ${allowed}. It can only shrink: use Astryx's component, or move another finding over with this change.`
     : null;
 }
 
 if (import.meta.main) {
   const site = path.join(import.meta.dir, "..");
-  const baseAt = process.argv.indexOf("--base");
-  if (baseAt !== -1) {
-    const growth = baselineGrowth(site, process.argv[baseAt + 1]);
+  const [option, base] = process.argv.slice(2);
+  if (option === "--base") {
+    if (!base) {
+      console.error("Usage: bun scripts/check-astryx.ts --base <commit>");
+      process.exit(2);
+    }
+    const growth = await baselineGrowth(site, base);
     if (growth) console.error(growth);
     process.exit(growth ? 1 : 0);
   }
   const findings = await astryxFindings(site);
   let baseline = readBaseline(site);
-  if (process.argv.includes("--update")) {
+  if (option === "--update") {
     baseline = shrinkBaseline(findings, baseline);
     writeFileSync(
       path.join(site, BASELINE_FILE),

@@ -79,9 +79,18 @@ describe("a site with one raw <div> in its baseline", () => {
   });
 });
 
+test("a source file the scan cannot read fails the check", async () => {
+  const bad = path.join(site, "src", "bad.tsx");
+  writeFileSync(bad, "export const Bad = () => <Card>;\n");
+  await expect(astryxFindings(site)).rejects.toThrow("bad.tsx");
+  rmSync(bad);
+});
+
 describe("the baseline against the commit a change starts from", () => {
   const repo = mkdtempSync(path.join(tmpdir(), "goccia-astryx-"));
   afterAll(() => rmSync(repo, { recursive: true, force: true }));
+  // Not the repository's root, as in this one.
+  const website = path.join(repo, "website");
   const git = (...args: string[]) => {
     const result = spawnSync(
       "git",
@@ -90,42 +99,39 @@ describe("the baseline against the commit a change starts from", () => {
     );
     if (result.status !== 0) throw new Error(result.stderr);
   };
-  const record = (baseline: object, version = "1.0.0") => {
+  const record = (baseline: object) =>
     writeFileSync(
-      path.join(repo, "astryx-baseline.json"),
+      path.join(website, "astryx-baseline.json"),
       JSON.stringify(baseline),
     );
-    const devDependencies = { "@astryxdesign/cli": version };
-    writeFileSync(
-      path.join(repo, "package.json"),
-      JSON.stringify({ devDependencies }),
-    );
-  };
-  record({});
+  mkdirSync(path.join(website, "src"), { recursive: true });
+  writeFileSync(
+    path.join(website, "src", "a.tsx"),
+    `import { Card } from "@astryxdesign/core/Card";\nexport const A = () => <Card><div /><div /></Card>;\n`,
+  );
   git("init", "-q");
-  git("add", "package.json");
-  git("commit", "-q", "-m", "no baseline yet");
-  record({ "src/a.tsx": { [DIV]: 2 } });
   git("add", ".");
-  git("commit", "-q", "-m", "first baseline");
+  git("commit", "-q", "-m", "two raw elements");
 
-  test("may be new, stay the same, move or shrink", () => {
-    expect(baselineGrowth(repo, "HEAD^")).toBeNull();
-    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+  test("may record what the source had, moved or fewer", async () => {
+    record({ "src/a.tsx": { [DIV]: 2 } });
+    expect(await baselineGrowth(website, "HEAD")).toBeNull();
     record({ "src/a.tsx": { [DIV]: 1 }, "src/b.tsx": { [DIV]: 1 } });
-    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+    expect(await baselineGrowth(website, "HEAD")).toBeNull();
     record({ "src/b.tsx": { [DIV]: 1 } });
-    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+    expect(await baselineGrowth(website, "HEAD")).toBeNull();
   });
 
-  test("may grow only with another Astryx version", () => {
+  test("may not record more", async () => {
     record({ "src/a.tsx": { [DIV]: 3 } });
-    expect(baselineGrowth(repo, "HEAD")).toContain("3 findings, and 2 in HEAD");
-    record({ "src/a.tsx": { [DIV]: 3 } }, "1.0.1");
-    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+    expect(await baselineGrowth(website, "HEAD")).toContain(
+      "records 3 findings, and the source at HEAD has 2",
+    );
   });
 
-  test("fails when the commit cannot be read", () => {
-    expect(() => baselineGrowth(repo, "missing")).toThrow("git ls-tree");
+  test("fails when the commit cannot be read", async () => {
+    await expect(baselineGrowth(website, "missing")).rejects.toThrow(
+      "git archive",
+    );
   });
 });

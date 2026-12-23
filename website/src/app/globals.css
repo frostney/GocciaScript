@@ -2523,7 +2523,6 @@ a.info-term {
   cursor: pointer;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.25rem;
   padding: 0.65rem 0.7rem;
   text-align: left;
 }
@@ -2538,8 +2537,11 @@ a.info-term {
   border-color: var(--accent-2);
   color: var(--ink);
 }
-.pg-example-button span {
+/* The wrapper Astryx's Button puts around its content, which it centres. */
+.pg-example-button > span {
   justify-content: start;
+}
+.pg-example-button span {
   font-size: 0.88rem;
   font-weight: 600;
   line-height: 1.25;

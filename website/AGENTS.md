@@ -4,7 +4,7 @@
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
 <!-- END:nextjs-agent-rules -->
 
-`bun run test` fails when a file gains a raw element, `className` or inline `style` that `astryx doctor --built` reports. [README.md](README.md#getting-started) says how the check works.
+`bun run test` fails when a file gains a finding of `bunx astryx doctor --built src`. [README.md](README.md#getting-started) says how the check works.
 
 <!-- markdownlint-disable MD032 -->
 <!-- ASTRYX:START -->
