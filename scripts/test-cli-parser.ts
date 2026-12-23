@@ -7801,6 +7801,32 @@ console.log("Private-name membership test beside relational operators...");
   );
 }
 
+// -- A private name right after an operand (#3213) -------------------------------
+
+console.log("A private name right after an operand...");
+{
+  // ES2026 §13.3: only `.` and `?.` lead to a private member, so a private
+  // name right after an operand is a SyntaxError
+  // (tests/language/classes/private-members-across-lines.js has the ones after
+  // a dot).
+  for (const operand of ["this", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
+    const source = `class C {\n  #a = 1;\n  m(o) { return ${operand} #a; }\n}\n`;
+    const at = { line: 3, column: 18 + operand.length };
+    for (const args of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `a private name after ${operand} (${mode(args)})`, args, at);
+  }
+  // Under --compat-asi a line break ends the statement before the private name,
+  // which alone is no expression.
+  const nextLine = "class C { #a = 1; m() { return this\n#a; } }\n";
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode([])})`, [], { line: 2, column: 1 });
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode(["--compat-asi"])})`, ["--compat-asi"],
+    { messageIncludes: 'Expected "in" after private field name', line: 2 });
+  // An erased type does not take the private name after it along.
+  for (const type of ["as C", "as C<T>", "satisfies C[]"])
+    assertSyntaxError(`class C { #a = 1; m() { return this ${type} #a; } }\n`, `a private name after this ${type}`, [],
+      { line: 1, column: 38 + type.length });
+}
+
 // -- Early errors of private names spelled like keywords (#2691) -----------------
 
 console.log("Early errors of private names spelled like keywords...");
