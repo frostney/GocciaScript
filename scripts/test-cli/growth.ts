@@ -19,10 +19,10 @@
  * It catches growth near the square of the size, not every growth faster
  * than linear: with sizes eight times apart, work that grows as n^k gives a
  * ratio of about 8^(k-1), so a bound b lets growth below k = 1 + log8(b)
- * pass (about n^1.67 for a bound of 4, n^1.5 for 2.8). Only the work is timed: the program prepares
- * both sizes' inputs before the clock starts, so a cost the check is not
- * about (building a source text, making the keys of a table) cannot hide a
- * regression in the work or stand in for it.
+ * pass (about n^1.67 for a bound of 4, n^1.5 for 2.8). Only the work is
+ * timed: the program prepares both sizes' inputs before the clock starts,
+ * so a cost the check is not about (building a source text, making the keys
+ * of a table) cannot hide a regression in the work or stand in for it.
  */
 
 import { writeFileSync } from "fs";
