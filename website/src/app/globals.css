@@ -412,6 +412,8 @@ p {
     display: none;
   }
 }
+/* 1024px, here and in the two blocks below, is where AppShell swaps its menu
+   button for the links (`breakpoint: "lg"` in site-shell.tsx). */
 @media (min-width: 1024px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
@@ -422,8 +424,6 @@ p {
     gap: 0.35rem;
   }
 }
-/* AppShell shows its menu button below the same width (`breakpoint: "lg"` in
-   site-shell.tsx). */
 @media (width < 1024px) {
   .site-top-nav {
     padding-inline: 0.75rem;

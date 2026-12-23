@@ -2,7 +2,7 @@
  * Check that the site's source holds no new code Astryx has a component, a
  * prop or a token for.
  *
- * It takes the findings of `bunx astryx doctor --built .`: raw elements Astryx
+ * It takes the findings of `bunx astryx doctor --built src`: raw elements Astryx
  * has a component for, raw SVG icons, and class names, inline styles and
  * stylesheets where a prop or token would do. The site is older than that
  * check and is moved over page by page, so the findings it has are recorded in
@@ -14,9 +14,11 @@
  *     moved over. `--update` records the lower counts. It never records a
  *     higher one.
  *
- * Code that needs a raw element on purpose, such as the social card in
- * `opengraph-image.tsx`, is recorded by editing the baseline by hand, where a
- * review sees it.
+ * A finding that only moved, such as with a renamed file or a message an
+ * upgrade rewords, is moved in the baseline by hand. `--base <commit>` fails
+ * when the baseline holds more findings in all than it did in that commit, so
+ * it can only shrink. Only a change of Astryx's version may raise it, since a
+ * new version can find more in the same code.
  *
  * The command names only the first five findings, so the check calls the scan
  * behind it. That scan is not part of the package's public interface. If an
@@ -24,13 +26,16 @@
  * check fails for having fewer findings, so neither passes unnoticed.
  *
  * It reads source files only, so it needs no build. CI's `website` job runs it
- * as part of `bun run test` (`src/__tests__/check-astryx.test.ts`).
+ * as part of `bun run test` (`src/__tests__/check-astryx.test.ts`), and
+ * `--base` in a step of its own, where the commit to compare with is known.
  *
- * Usage: bun scripts/check-astryx.ts [--update]   (from website/)
+ * Usage: bun scripts/check-astryx.ts [--update | --base <commit>]
+ * (from website/)
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { git } from "./check-site-paths";
 
 export type Finding = { file: string; line: number; message: string };
 /** How many findings of each message each file has. */
@@ -53,7 +58,7 @@ export async function astryxFindings(site: string): Promise<Finding[]> {
     ).href
   )) as { scanBuilt: (target: string, packages: string[]) => Scan };
   const scan = scanBuilt(path.join(site, "src"), ["@astryxdesign/core"]);
-  if (scan.truncated || scan.unreadFiles.length > 0) {
+  if (scan.truncated !== false || scan.unreadFiles.length > 0) {
     throw new Error(
       `The Astryx scan did not read every source file: ${scan.unreadFiles.join(", ") || "too many files"}`,
     );
@@ -134,8 +139,38 @@ export function shrinkBaseline(
   return shrunk;
 }
 
+function total(baseline: Baseline): number {
+  return Object.values(baseline)
+    .flatMap((messages) => Object.values(messages))
+    .reduce((sum, each) => sum + each, 0);
+}
+
+/** Why the baseline of the site at `site` holds more than it may after the
+ *  commit `base`, or null when it does not. */
+export function baselineGrowth(site: string, base: string): string | null {
+  const inBase = (file: string) => git(site, ["show", `${base}:./${file}`]);
+  const version = (manifest: string): string | undefined =>
+    JSON.parse(manifest).devDependencies?.["@astryxdesign/cli"];
+
+  if (git(site, ["ls-tree", base, "--", BASELINE_FILE]) === "") return null;
+  const before = version(inBase("package.json"));
+  const after = version(readFileSync(path.join(site, "package.json"), "utf8"));
+  if (before !== after) return null;
+  const allowed = total(JSON.parse(inBase(BASELINE_FILE)) as Baseline);
+  const now = total(readBaseline(site));
+  return now > allowed
+    ? `${BASELINE_FILE} records ${now} findings, and ${allowed} in ${base}. It can only shrink: use Astryx's component, or move another finding over with this change.`
+    : null;
+}
+
 if (import.meta.main) {
   const site = path.join(import.meta.dir, "..");
+  const baseAt = process.argv.indexOf("--base");
+  if (baseAt !== -1) {
+    const growth = baselineGrowth(site, process.argv[baseAt + 1]);
+    if (growth) console.error(growth);
+    process.exit(growth ? 1 : 0);
+  }
   const findings = await astryxFindings(site);
   let baseline = readBaseline(site);
   if (process.argv.includes("--update")) {

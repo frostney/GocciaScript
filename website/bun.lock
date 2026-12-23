@@ -22,7 +22,7 @@
         "zod": "^4.3.6",
       },
       "devDependencies": {
-        "@astryxdesign/cli": "^0.7.33",
+        "@astryxdesign/cli": "0.7.33",
         "@biomejs/biome": "2.4.13",
         "@mdx-js/mdx": "^3.1.1",
         "@tailwindcss/postcss": "^4",

@@ -1,14 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
   astryxFindings,
+  baselineGrowth,
   compareWithBaseline,
   readBaseline,
   shrinkBaseline,
 } from "../../scripts/check-astryx";
+import { gitEnv } from "./git-env";
 
 /** The site's source may gain no code Astryx has a component, a prop or a
  *  token for, and the baseline of what it has only shrinks. The first case is
@@ -73,5 +76,56 @@ describe("a site with one raw <div> in its baseline", () => {
       `src/page.tsx: ${DIV} (0, baseline 1)`,
     ]);
     expect(shrinkBaseline(findings, baseline)).toEqual({});
+  });
+});
+
+describe("the baseline against the commit a change starts from", () => {
+  const repo = mkdtempSync(path.join(tmpdir(), "goccia-astryx-"));
+  afterAll(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args: string[]) => {
+    const result = spawnSync(
+      "git",
+      ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args],
+      { cwd: repo, env: gitEnv(), encoding: "utf8" },
+    );
+    if (result.status !== 0) throw new Error(result.stderr);
+  };
+  const record = (baseline: object, version = "1.0.0") => {
+    writeFileSync(
+      path.join(repo, "astryx-baseline.json"),
+      JSON.stringify(baseline),
+    );
+    const devDependencies = { "@astryxdesign/cli": version };
+    writeFileSync(
+      path.join(repo, "package.json"),
+      JSON.stringify({ devDependencies }),
+    );
+  };
+  record({});
+  git("init", "-q");
+  git("add", "package.json");
+  git("commit", "-q", "-m", "no baseline yet");
+  record({ "src/a.tsx": { [DIV]: 2 } });
+  git("add", ".");
+  git("commit", "-q", "-m", "first baseline");
+
+  test("may be new, stay the same, move or shrink", () => {
+    expect(baselineGrowth(repo, "HEAD^")).toBeNull();
+    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+    record({ "src/a.tsx": { [DIV]: 1 }, "src/b.tsx": { [DIV]: 1 } });
+    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+    record({ "src/b.tsx": { [DIV]: 1 } });
+    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+  });
+
+  test("may grow only with another Astryx version", () => {
+    record({ "src/a.tsx": { [DIV]: 3 } });
+    expect(baselineGrowth(repo, "HEAD")).toContain("3 findings, and 2 in HEAD");
+    record({ "src/a.tsx": { [DIV]: 3 } }, "1.0.1");
+    expect(baselineGrowth(repo, "HEAD")).toBeNull();
+  });
+
+  test("fails when the commit cannot be read", () => {
+    expect(() => baselineGrowth(repo, "missing")).toThrow("git ls-tree");
   });
 });
