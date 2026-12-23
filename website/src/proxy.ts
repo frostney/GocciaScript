@@ -6,6 +6,7 @@ import {
 } from "@/lib/markdown-negotiation";
 
 const SKIPPED_PATHS = new Set([
+  "/apple-icon",
   "/favicon.ico",
   "/install",
   "/opengraph-image",

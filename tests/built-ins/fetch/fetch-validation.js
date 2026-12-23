@@ -57,16 +57,26 @@ describe("fetch", () => {
     }
   });
 
-  test("rejects with TypeError for PUT method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "PUT" }), TypeError, /does not support method 'PUT'/);
+  test("accepts PUT, PATCH and DELETE with and without a body", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    for (const method of ["PUT", "put", "PATCH", "DELETE", "delete"]) {
+      for (const init of [{ method }, { method, body: null }, { method, body: "" }, { method, body: "hello" }]) {
+        await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
+      }
+    }
   });
 
-  test("rejects with TypeError for DELETE method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "DELETE" }), TypeError, /does not support method 'DELETE'/);
+  // WHATWG Fetch, normalize a method: PATCH is the one method here whose lower-case spelling is another method
+  test("rejects with TypeError for a PATCH that is not in upper case", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "patch" }), TypeError, /does not support method 'patch'/);
+    await rejectsWith(fetch("http://example.com", { method: "Patch" }), TypeError, /does not support method 'Patch'/);
   });
 
-  test("rejects with TypeError for PATCH method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "PATCH" }), TypeError, /does not support method 'PATCH'/);
+  // U+017F, the long s, is S in upper case; a method's case changes for ASCII letters only
+  test("rejects with TypeError for a method that is POST only in Unicode's upper case", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "po\u017Ft" }), TypeError, /does not support method 'po\u017Ft'/);
   });
 
   test("rejects with TypeError for OPTIONS method", async () => {

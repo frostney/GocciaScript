@@ -44,8 +44,6 @@ read-by-none:
   - .codex/**
   - cliff.toml
   - lefthook.yml
-  - logo-original.png
-  - logo.svg
   - packaging/apt/build-deb.sh
   - packaging/apt/gocciascript.list
   - vitest.config.js
@@ -113,7 +111,8 @@ workflows:
         - config/**
         - toolchain.lock
         - LICENSE
-        - logo.png
+        - logo.svg
+        - logo-dark.svg
     test-structure:
       reads:
         - .github/workflows/**
@@ -130,10 +129,14 @@ workflows:
         - website/**
         - docs/**
         - README.md
+        # the README's logo, which the docs index bundles and a test compares with the site's mark
+        - logo.svg
+        - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
+        - source/shared/ContentCoding.pas
         - source/shared/HTTPClient.pas
         - source/units/Goccia.FetchDevice.Protocol.pas
     wasm:

@@ -937,7 +937,7 @@ const
 
   // Fetch API
   SErrorFetchRequiresURL = 'fetch requires a URL argument';
-  SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, and POST are allowed';
+  SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed';
   SErrorFetchInvalidRedirect = 'fetch redirect option ''%s'' is not a valid redirect mode';
   SErrorHeadersNotHeaders = 'Headers method called on non-Headers object';
   SErrorHeadersForEachNotCallable = 'Headers.prototype.forEach: callback is not a function';
