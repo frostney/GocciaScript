@@ -2527,3 +2527,149 @@ describe("Set members and Map entries are compared with every candidate", () => 
     expect(keyed()).toEqual(keyed());
   });
 });
+
+// vitest's JestExtendPlugin settles a matcher's result that is an object with
+// a then method: the assertion returns result.then(settle), settle throwing
+// the matcher's message when pass fails its polarity. The assertion counts at
+// the expect call, so an unawaited one counts for its own test.
+const laterTurns = async (n) => {
+  for (const _ of Array.from({ length: n })) await null;
+};
+expect.extend({
+  async toBeAsyncTwo(received) {
+    return { pass: received === 2, message: () => `expected ${received} to be 2` };
+  },
+  async toBeSlowTwo(received) {
+    await laterTurns(50);
+    return { pass: received === 2, message: () => `slow ${received}` };
+  },
+  async toRejectInside() {
+    throw new RangeError("the matcher failed");
+  },
+  async toResolveNoPass() {
+    return { message: () => "no pass" };
+  },
+  async toSeeIsNot() {
+    return { pass: !this.isNot, message: () => `isNot ${this.isNot}` };
+  },
+  toBeLaterThenable(received) {
+    return {
+      then(resolve) {
+        return Promise.resolve().then(() => resolve({ pass: received === 2, message: () => `later ${received}` }));
+      },
+    };
+  },
+  toBeAtOnceThenable(received) {
+    return {
+      then(resolve) {
+        resolve({ pass: received === 2, message: () => `at once ${received}` });
+        return "what then returned";
+      },
+    };
+  },
+  toHaveThrowingThen() {
+    return {
+      then() {
+        throw new TypeError("then threw");
+      },
+    };
+  },
+  toReturnAFunction() {
+    const result = () => {};
+    result.then = () => {};
+    result.pass = false;
+    result.message = () => "function result";
+    return result;
+  },
+});
+
+describe("an async expect.extend matcher as an assertion", () => {
+  test("a passing one resolves to undefined", async () => {
+    await expect(expect(2).toBeAsyncTwo()).resolves.toBe(undefined);
+  });
+
+  test("a failing one rejects with its message", async () => {
+    await expect(expect(1).toBeAsyncTwo()).rejects.toThrow("expected 1 to be 2");
+  });
+
+  test("negated", async () => {
+    await expect(1).not.toBeAsyncTwo();
+    await expect(expect(2).not.toBeAsyncTwo()).rejects.toThrow("expected 2 to be 2");
+  });
+
+  test("one that settles after many turns", async () => {
+    await expect(2).toBeSlowTwo();
+    await expect(expect(1).toBeSlowTwo()).rejects.toThrow("slow 1");
+  });
+
+  test("a matcher that rejects rejects the assertion with its error", async () => {
+    await expect(expect(1).toRejectInside()).rejects.toThrow(RangeError);
+    await expect(expect(1).not.toRejectInside()).rejects.toThrow("the matcher failed");
+  });
+
+  test("a result without pass fails, and passes negated", async () => {
+    await expect(expect(1).toResolveNoPass()).rejects.toThrow("no pass");
+    await expect(1).not.toResolveNoPass();
+  });
+
+  test("the matcher sees the polarity", async () => {
+    await expect(1).toSeeIsNot();
+    await expect(1).not.toSeeIsNot();
+  });
+
+  test("a thenable that settles later", async () => {
+    await expect(2).toBeLaterThenable();
+    await expect(expect(1).toBeLaterThenable()).rejects.toThrow("later 1");
+  });
+
+  test("the assertion returns what the thenable's then returned", () => {
+    expect(expect(2).toBeAtOnceThenable()).toBe("what then returned");
+  });
+
+  test("a thenable that settles at once with a failure throws at the call", () => {
+    expect(() => expect(1).toBeAtOnceThenable()).toThrow("at once 1");
+  });
+
+  test("a then that throws throws at the call", () => {
+    expect(() => expect(1).toHaveThrowingThen()).toThrow("then threw");
+  });
+
+  test("a function result is not a thenable", () => {
+    expect(() => expect(1).toReturnAFunction()).toThrow("function result");
+  });
+
+  test("through resolves and rejects", async () => {
+    await expect(Promise.resolve(2)).resolves.toBeAsyncTwo();
+    await expect(Promise.reject(2)).rejects.toBeAsyncTwo();
+    await expect(Promise.resolve(1)).resolves.not.toBeAsyncTwo();
+    await expect(Promise.reject(1)).rejects.not.toBeAsyncTwo();
+    await expect(expect(Promise.resolve(1)).resolves.toBeAsyncTwo()).rejects.toThrow("expected 1 to be 2");
+    await expect(expect(Promise.reject(2)).rejects.not.toBeAsyncTwo()).rejects.toThrow("expected 2 to be 2");
+  });
+
+  test("counts for expect.assertions when it is made", async () => {
+    expect.assertions(2);
+    const pending = expect(2).toBeSlowTwo();
+    await expect(2).toBeAsyncTwo();
+    await pending;
+  });
+
+  test("counts for expect.hasAssertions", async () => {
+    expect.hasAssertions();
+    await expect(2).toBeAsyncTwo();
+  });
+
+  test("an unawaited one counts for its own test", () => {
+    expect.assertions(1);
+    expect(2).toBeSlowTwo();
+  });
+
+  test("and never for the next one", () => {
+    expect.assertions(1);
+    expect(1).toBe(1);
+  });
+
+  test("its asymmetric form still reads only pass from the promise", () => {
+    expect({ n: 2 }).not.toEqual({ n: expect.toBeAsyncTwo() });
+  });
+});

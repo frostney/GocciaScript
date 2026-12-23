@@ -20,7 +20,7 @@ const valueChecked = (f) => {
   if (r.threw) throw r.error;
   return r.hits.filter((h) => !VALUE_READS.test(h));
 };
-const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error;
+const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error, PromiseCtor = Promise;
 
 // the other tests filter RegExp.prototype reads out (a strict comparison reads constructor); toEqual reads none
 test("toEqual compares RegExps without reading a RegExp.prototype member", () => {
@@ -218,6 +218,104 @@ test("a script's changes to the prototypes and to a matcher leave expect.extend'
     Set.prototype[Symbol.iterator] = saved[3];
     delete Object.prototype.pass;
   }
+});
+
+// an async matcher and a sync one whose result is an object: the prelude settles the first through the then the realm
+// started with and looks for a then on the second only where the result or a prototype other than Object.prototype has one
+expect.extend({
+  toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
+});
+
+test("an async expect.extend matcher, awaited, looks up nothing a script can replace", async () => {
+  const r = await wire.watchAsync(async () => {
+    await expect(4).toBeEvenLater();
+    await expect(3).not.toBeEvenLater();
+    let message;
+    try {
+      await expect(3).toBeEvenLater();
+    } catch (e) {
+      message = e.message;
+    }
+    return message;
+  });
+  if (r.threw) throw r.error;
+  expect(r.value).toBe("odd later");
+  // awaiting the matcher's Promise reads its constructor (ECMA-262 27.2.4.7 PromiseResolve), which a strict
+  // comparison reads too; neither its then nor Promise[Symbol.species]. The failure names its error as every failing
+  // assertion does
+  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual(["Error.prototype.name set"]);
+});
+
+test("a script's Promise.prototype.then, Promise[Symbol.species] and Object.prototype.then leave an expect.extend matcher's verdict alone", async () => {
+  const savedThen = PromiseCtor.prototype.then;
+  const savedSpecies = Object.getOwnPropertyDescriptor(PromiseCtor, Symbol.species);
+  // a species whose promises never settle, and a then that answers at once
+  class Stuck extends PromiseCtor {
+    constructor() {
+      super(() => {});
+    }
+  }
+  let passing, failing;
+  PromiseCtor.prototype.then = () => "replaced";
+  Object.defineProperty(PromiseCtor, Symbol.species, { get: () => Stuck, configurable: true });
+  try {
+    passing = expect(4).toBeEvenLater();
+    failing = expect(3).toBeEvenLater();
+  } finally {
+    PromiseCtor.prototype.then = savedThen;
+    Object.defineProperty(PromiseCtor, Symbol.species, savedSpecies);
+  }
+  await passing;
+  let message;
+  try {
+    await failing;
+  } catch (e) {
+    message = e.message;
+  }
+  expect(message).toBe("odd later");
+  // a then on Object.prototype makes no sync result a thenable: the assertion still throws at the call
+  Object.prototype.then = () => "replaced";
+  let returned, thrown;
+  try {
+    returned = expect(4).toBeEvenValue();
+    try {
+      expect(3).toBeEvenValue();
+    } catch (e) {
+      thrown = e.message;
+    }
+  } finally {
+    delete Object.prototype.then;
+  }
+  expect(returned).toBe(undefined);
+  expect(thrown).toBe("odd");
+});
+
+test("a Promise with its own constructor is settled through its then, as any thenable is", () => {
+  expect.extend({
+    toReturnOwnConstructor() {
+      const p = PromiseCtor.resolve({ pass: true, message: () => "" });
+      Object.defineProperty(p, "constructor", { value: PromiseCtor });
+      return p;
+    },
+  });
+  const savedThen = PromiseCtor.prototype.then;
+  let returned;
+  PromiseCtor.prototype.then = () => "the script's then";
+  try {
+    returned = expect(1).toReturnOwnConstructor();
+  } finally {
+    PromiseCtor.prototype.then = savedThen;
+  }
+  expect(returned).toBe("the script's then");
+});
+
+test("a sync expect.extend matcher reads no then from Object.prototype", () => {
+  const r = withPrototypeAdditions(() => {
+    expect(4).toBeEvenValue();
+    expect(3).not.toBeEvenValue();
+  }, ["then", "pass", "message"]);
+  if (r.threw) throw r.error;
+  expect(r.hits).toEqual([]);
 });
 
 test("expect.stringMatching with a string runs its own pattern", () => {

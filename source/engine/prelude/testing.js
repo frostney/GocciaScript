@@ -2374,13 +2374,35 @@
           (n) => `Expected ${show(a)}${n} to satisfy the predicate`);
       }
 
-      // custom matchers (expect.extend) run with the actual value and the polarity
+      // custom matchers (expect.extend) run with the actual value and the polarity. A result that is an object with
+      // a then method, such as an async matcher's Promise, is settled as Vitest's JestExtendPlugin settles it: the
+      // assertion returns what result.then(settle) returns, and settle reads pass and message from the value it is
+      // given, throwing the matcher's message when that fails. An unmodified Promise (no own then or constructor) is
+      // awaited instead, which settles it in the same turn and subscribes with the realm's own steps, so neither a
+      // script's Promise.prototype.then nor its Promise[Symbol.species] changes the verdict; and a then is looked up
+      // only when the result or a prototype other than Object.prototype has one, so a then a script puts on
+      // Object.prototype makes no result a thenable. Such an assertion counts when it is made, as Vitest counts an
+      // expect call, so one nobody awaits counts for its own test and never for a later one
       static custom(name, fn) {
+        const awaited = async (p, settle) => settle(await p);
         put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
           const r = apply(fn, extendContext(this.#not), callArgs);
-          this.#check(!!r.pass, () => (typeof r.message === 'function' ? r.message() : String(r.message || name)));
+          const message = (v) => (typeof v.message === 'function' ? v.message() : String(v.message || name));
+          if (r !== null && typeof r === 'object') {
+            const plain = ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'then') &&
+              !ObjectPrototypeHasOwnProperty(r, 'constructor');
+            if (plain || (subsetHasKey(r, 'then') && typeof r.then === 'function')) {
+              const negated = this.#not;
+              const settle = (v) => {
+                if (!!v.pass === negated) throw new AssertionError(message(v));
+              };
+              assertionCount++;
+              return plain ? awaited(r, settle) : r.then(settle);
+            }
+          }
+          this.#check(!!r.pass, () => message(r));
         });
         PromiseExpectation.forward(name);
       }

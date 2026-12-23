@@ -304,3 +304,241 @@ describe("expect.extend", () => {
     });
   });
 });
+
+describe("an async matcher as an assertion", () => {
+  const reads = [];
+  const later = async (n) => {
+    for (const _ of Array.from({ length: n })) await null;
+  };
+  expect.extend({
+    async toBeAsyncOne(actual) {
+      return { pass: actual === 1, message: () => `expected ${actual} to be 1` };
+    },
+    async toBeSlowOne(actual) {
+      await later(100);
+      return { pass: actual === 1, message: () => `slow ${actual}` };
+    },
+    async toReadItsResult(actual) {
+      return {
+        get pass() { reads[reads.length] = "pass"; return actual === 1; },
+        get message() { reads[reads.length] = "message"; return () => "read"; },
+      };
+    },
+    async toHaveTextMessage() {
+      return { pass: false, message: "a text" };
+    },
+    async toHaveNoMessage() {
+      return { pass: false };
+    },
+    async toRejectInside() {
+      throw new RangeError("inside the async matcher");
+    },
+    async toResolveNothing() {
+      return undefined;
+    },
+    async toResolveNoPass() {
+      return { message: () => "no pass" };
+    },
+    async toSeeIsNot() {
+      return { pass: !this.isNot, message: () => "isNot" };
+    },
+    toBeLaterThenable(actual) {
+      return { then: (settle) => Promise.resolve().then(() => settle({ pass: actual === 1, message: () => "later" })) };
+    },
+    toBeAtOnceThenable(actual) {
+      return { then: (settle) => settle({ pass: actual === 1, message: () => "at once" }) };
+    },
+    toBeTwiceThenable() {
+      return {
+        then: (settle) => {
+          for (const pass of [true, false]) {
+            try { settle({ pass, message: () => "twice" }); reads[reads.length] = "settled"; }
+            catch (e) { reads[reads.length] = e.message; }
+          }
+          return "what then returned";
+        },
+      };
+    },
+    toHaveThenGetter() {
+      return { get then() { reads[reads.length] = "then"; return (settle) => settle({ pass: true, message: () => "" }); } };
+    },
+    toHaveThrowingThen() {
+      return { then: () => { throw new TypeError("then threw"); } };
+    },
+    toHaveThrowingThenGetter() {
+      return { get then() { throw new TypeError("the then getter threw"); } };
+    },
+    toHaveThenNumber() {
+      return { then: 1, pass: false, message: () => "then is a number" };
+    },
+    toBeSyncOne(actual) {
+      return { pass: actual === 1, message: () => `sync ${actual}` };
+    },
+  });
+
+  test("returns a Promise when it is made", () => {
+    const assertion = expect(1).toBeAsyncOne();
+    expect(assertion).toBeInstanceOf(Promise);
+    return assertion;
+  });
+
+  test("resolves to undefined once the matcher passes", async () => {
+    await expect(expect(1).toBeAsyncOne()).resolves.toBeUndefined();
+  });
+
+  test("rejects with the matcher's message once it fails", async () => {
+    await expect(expect(2).toBeAsyncOne()).rejects.toThrow("expected 2 to be 1");
+  });
+
+  test("passes under .not when the matcher fails", async () => {
+    await expect(2).not.toBeAsyncOne();
+  });
+
+  test("rejects under .not when the matcher passes", async () => {
+    await expect(expect(1).not.toBeAsyncOne()).rejects.toThrow("expected 1 to be 1");
+  });
+
+  test("gives the matcher this.isNot", async () => {
+    await expect(1).toSeeIsNot();
+    await expect(1).not.toSeeIsNot();
+  });
+
+  // as a synchronous matcher's result is read; Vitest reads message from every result and calls it, so a message
+  // that is text or missing fails there with a TypeError
+  test("reads pass, and nothing else, once the matcher passes", async () => {
+    reads.length = 0;
+    await expect(1).toReadItsResult();
+    expect(reads).toEqual(["pass"]);
+  });
+
+  test("reads nothing before the matcher's Promise settles", async () => {
+    reads.length = 0;
+    const assertion = expect(2).toReadItsResult();
+    expect(reads).toEqual([]);
+    await expect(assertion).rejects.toThrow("read");
+  });
+
+  test("a message that is text is the failure's message", async () => {
+    await expect(expect(1).toHaveTextMessage()).rejects.toThrow("a text");
+  });
+
+  test("a missing message gives the matcher's name", async () => {
+    await expect(expect(1).toHaveNoMessage()).rejects.toThrow("toHaveNoMessage");
+  });
+
+  test("a matcher that rejects rejects the assertion with its error", async () => {
+    await expect(expect(1).toRejectInside()).rejects.toThrow(RangeError);
+  });
+
+  test("a matcher that rejects rejects under .not too", async () => {
+    await expect(expect(1).not.toRejectInside()).rejects.toThrow(RangeError);
+  });
+
+  test("a matcher that resolves to nothing rejects with a TypeError", async () => {
+    await expect(expect(1).toResolveNothing()).rejects.toThrow(TypeError);
+  });
+
+  test("a result without pass fails", async () => {
+    await expect(expect(1).toResolveNoPass()).rejects.toThrow("no pass");
+  });
+
+  test("a result without pass passes under .not", async () => {
+    await expect(1).not.toResolveNoPass();
+  });
+
+  test("a thenable that is no Promise settles it later", async () => {
+    await expect(1).toBeLaterThenable();
+    await expect(expect(2).toBeLaterThenable()).rejects.toThrow("later");
+  });
+
+  // what the thenable's then returned, undefined here, as a synchronous matcher returns undefined; Vitest returns its
+  // assertion object in both cases
+  test("a thenable that settles at once passes at the call", () => {
+    expect(expect(1).toBeAtOnceThenable()).toBeUndefined();
+  });
+
+  test("a thenable that settles at once fails at the call", () => {
+    expect(() => expect(2).toBeAtOnceThenable()).toThrow("at once");
+  });
+
+  test("a thenable that settles twice is judged each time, and its then's result is returned", () => {
+    reads.length = 0;
+    expect(expect(1).toBeTwiceThenable()).toBe("what then returned");
+    expect(reads).toEqual(["settled", "twice"]);
+  });
+
+  test("a then getter is read twice, as Vitest reads it", () => {
+    reads.length = 0;
+    expect(1).toHaveThenGetter();
+    expect(reads).toEqual(["then", "then"]);
+  });
+
+  test("a then that throws throws at the call", () => {
+    expect(() => expect(1).toHaveThrowingThen()).toThrow(TypeError);
+  });
+
+  test("a then getter that throws throws at the call", () => {
+    expect(() => expect(1).toHaveThrowingThenGetter()).toThrow(TypeError);
+  });
+
+  test("a then that is not a function leaves the result synchronous", () => {
+    expect(() => expect(1).toHaveThenNumber()).toThrow("then is a number");
+  });
+
+  test("works after .resolves", async () => {
+    await expect(Promise.resolve(1)).resolves.toBeAsyncOne();
+    await expect(expect(Promise.resolve(2)).resolves.toBeAsyncOne()).rejects.toThrow("expected 2 to be 1");
+  });
+
+  test("works after .rejects", async () => {
+    await expect(Promise.reject(1)).rejects.toBeAsyncOne();
+    await expect(expect(Promise.reject(2)).rejects.toBeAsyncOne()).rejects.toThrow("expected 2 to be 1");
+  });
+
+  test("works after .resolves.not", async () => {
+    await expect(Promise.resolve(2)).resolves.not.toBeAsyncOne();
+    await expect(expect(Promise.resolve(1)).resolves.not.toBeAsyncOne()).rejects.toThrow("expected 1 to be 1");
+  });
+
+  test("works after .rejects.not", async () => {
+    await expect(Promise.reject(2)).rejects.not.toBeAsyncOne();
+    await expect(expect(Promise.reject(1)).rejects.not.toBeAsyncOne()).rejects.toThrow("expected 1 to be 1");
+  });
+
+  test("counts as an assertion when it is awaited", async () => {
+    expect.assertions(1);
+    await expect(1).toBeAsyncOne();
+  });
+
+  test("counts when it is made, so one nobody awaits counts for its test", () => {
+    expect.assertions(1);
+    expect(1).toBeSlowOne();
+  });
+
+  test("one nobody awaits satisfies hasAssertions", () => {
+    expect.hasAssertions();
+    expect(1).toBeSlowOne();
+  });
+
+  test("one nobody awaits does not count for the next test (its own test)", () => {
+    expect(1).toBeSlowOne();
+  });
+
+  test("one nobody awaits does not count for the next test (the next test)", () => {
+    expect.assertions(1);
+    expect(1).toBe(1);
+  });
+
+  test("a synchronous matcher still throws at the call", () => {
+    expect(() => expect(2).toBeSyncOne()).toThrow("sync 2");
+  });
+
+  test("a synchronous matcher still returns undefined", () => {
+    expect(expect(1).toBeSyncOne()).toBeUndefined();
+  });
+
+  test("the asymmetric form still does not match, as only pass is read from the Promise", () => {
+    expect({ n: 1 }).not.toEqual({ n: expect.toBeAsyncOne() });
+    expect({ n: 1 }).toEqual({ n: expect.not.toBeAsyncOne() });
+  });
+});
