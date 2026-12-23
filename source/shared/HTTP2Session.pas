@@ -1073,7 +1073,7 @@ end;
 procedure THTTP2Session.ReadSettings(const AFlags: Byte;
   const APayload: TBytes);
 var
-  Index: Integer;
+  Offset: Integer;
   Setting: Word;
   Stream: THTTP2Stream;
   Value: Cardinal;
@@ -1088,11 +1088,12 @@ begin
   if not FHasPeerSettings then
     FPeerStreamsMaximum := High(Cardinal);
   FHasPeerSettings := True;
-  for Index := 0 to Length(APayload) div SETTING_BYTES - 1 do
+  Offset := 0;
+  while Offset < Length(APayload) do
   begin
-    Setting := APayload[Index * SETTING_BYTES] shl 8 or
-      APayload[Index * SETTING_BYTES + 1];
-    Value := ReadNumber(APayload, Index * SETTING_BYTES + 2);
+    Setting := APayload[Offset] shl 8 or APayload[Offset + 1];
+    Value := ReadNumber(APayload, Offset + 2);
+    Inc(Offset, SETTING_BYTES);
     case Setting of
       SETTING_ENABLE_PUSH:
         if Value <> 0 then
