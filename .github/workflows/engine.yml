@@ -934,7 +934,7 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Download the build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: ./.github/actions/download-artifact
         with:
           name: engine-${{ matrix.target }}
           path: build/
