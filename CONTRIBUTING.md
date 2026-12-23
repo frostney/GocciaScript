@@ -43,7 +43,7 @@ These rules apply to the README's first screen, the website and `llms.txt`:
 - **State each trade-off as a choice and what it buys.** FreePascal gives native binaries with GocciaScript's own compiler, VM and collector and nothing underneath; the recommended profile keeps new code explicit, and each core form it disables has a flag a host can turn on.
 - **The agent sandbox is a reference host, not the headline.** `GocciaRunner`'s sandbox mode is described as a reference host and an example of what an embedder can build on the capability model; it is never the lead, and no page outside the sandbox host's own pages presents agents as the primary audience.
 - **State the capability boundary as a rule.** For Node.js compatibility, CommonJS, `node:` modules and Web APIs, say that GocciaScript provides a capability when it fits the vision and cannot be shimmed in userland, and leaves what userland can shim to userland, and state only that rule: how-to detail such as bringing a package in belongs in [Module Resolution](docs/module-resolution.md), not in positioning copy. Never word it as Node compatibility being a non-goal or GocciaScript not being a Node.js host.
-- **Say only what CI enforces.** Check the workflow before you write a claim, and word it to match: test262 runs on every pull request and fails it only on a regression against main, not on the failures main already has; fuzzing and the memory checks run nightly, not per change.
+- **Say only what CI enforces.** Check the workflow before you write a claim, and word it to match: test262 runs on every pull request that changes the engine and fails it only on a regression against main, not on the failures main already has; fuzzing and the memory checks run nightly, not per change.
 - **Status is one neutral line with what it means.** Pre-1.0: the host API and command-line flags may change between releases, so pin a version.
 - **Figures stay live.** A conformance figure comes from the published reports (the dashboard, a rendered value or the badge), as the rule above requires.
 
@@ -91,7 +91,8 @@ JavaScript end-to-end tests are the **primary** way of testing GocciaScript. Whe
 - Add JavaScript tests under the `tests/` directory, following the existing directory structure.
 - For real-network fetch behavior that needs a live listener, use the existing
   `scripts/fetch-e2e.sh` JavaScript runner and `scripts/fetch_test_server.py`
-  loopback fixture instead. PR CI and non-Windows main CI run this check; the
+  loopback fixture instead. The `cli` job runs this check on main (not on
+  Windows) and on every pull request that changes a file it reads; the
   ordinary `tests/` suite has no server fixture. Add native HTTP client tests
   for the shared transport boundary as well.
 - **One method per file** — each test file focuses on a single method or operation.

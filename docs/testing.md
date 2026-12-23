@@ -637,7 +637,7 @@ JavaScript end-to-end tests are the **primary** testing mechanism. Every new fea
 - **Readable specifications** -- JavaScript test files are readable by anyone familiar with Jest/Vitest conventions.
 - **Source of truth** -- If a behavior isn't covered by a JavaScript test, it isn't guaranteed.
 
-CLI behavior tests — the bun scripts under `scripts/test-cli-*.ts`, run by the workflows' `cli` job — form the second layer, verifying that the command-line tools produce correct output structure, **reject malformed source with the right error**, and that options like `--coverage`, `--output=json`, `--source-map`, and `--timeout` work end-to-end. These tests run in CI on every pull request.
+CLI behavior tests — the bun scripts under `scripts/test-cli-*.ts`, run by the workflows' `cli` job — form the second layer, verifying that the command-line tools produce correct output structure, **reject malformed source with the right error**, and that options like `--coverage`, `--output=json`, `--source-map`, and `--timeout` work end-to-end. These tests run in CI on every pull request that changes a file they read ([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)).
 
 Pascal unit tests (`*.Test.pas`) exist as a tertiary layer for behavior that cannot be reached through script code or other documented user-facing entry points. Even there, prefer stateless, repeatable input/output checks over tests that are tightly coupled to incidental implementation structure.
 
@@ -657,7 +657,7 @@ The `GocciaTestRunner` program:
 
 ## CLI Behavior Tests (CI Integration)
 
-The CLI behaviour tests are the checks `scripts/run-cli-checks.ts` lists, mostly bun scripts under `scripts/test-cli-*.ts`. Both workflows' `cli` jobs run them through it: `pr.yml` on every pull request, and `ci.yml` on `main`, tags and dispatched runs. A new top-level script goes into that runner's list; `bun run scripts/run-cli-checks.ts <name>` runs one check. Both `cli` jobs run the job's TypeScript scripts under the latest Bun release (`setup-bun` without a `bun-version`), so run a new or changed check under that release before pushing: an older Bun can behave differently (`readdirSync(dir, { encoding: "buffer" })` returns `Uint8Array` entries under 1.3.14 and `Buffer` entries under 1.5.0, so `name.toString("hex")` prints decimal bytes under the first and hex under the second). They assert on command output, exit codes, and error envelopes rather than internal state, catching regressions in the user-facing interface. `test-cli-parser.ts` and `test-cli-lexer.ts` specifically own the parser/lexer **rejection** paths (malformed source must fail with the correct `SyntaxError` and envelope) that the JavaScript suite cannot express.
+The CLI behaviour tests are the checks `scripts/run-cli-checks.ts` lists, mostly bun scripts under `scripts/test-cli-*.ts`. Both workflows' `cli` jobs run them through it: `pr.yml` on every pull request that changes a file the job reads ([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)), and `ci.yml` on `main`, tags and dispatched runs. A new top-level script goes into that runner's list; `bun run scripts/run-cli-checks.ts <name>` runs one check. Both `cli` jobs run the job's TypeScript scripts under the latest Bun release (`setup-bun` without a `bun-version`), so run a new or changed check under that release before pushing: an older Bun can behave differently (`readdirSync(dir, { encoding: "buffer" })` returns `Uint8Array` entries under 1.3.14 and `Buffer` entries under 1.5.0, so `name.toString("hex")` prints decimal bytes under the first and hex under the second). They assert on command output, exit codes, and error envelopes rather than internal state, catching regressions in the user-facing interface. `test-cli-parser.ts` and `test-cli-lexer.ts` specifically own the parser/lexer **rejection** paths (malformed source must fail with the correct `SyntaxError` and envelope) that the JavaScript suite cannot express.
 
 **What the CLI tests cover:**
 
@@ -821,7 +821,7 @@ The `test`, `awfy`, `jetstream`, `web-tooling`, `benchmark`, `cli`, and `test262
 
 ### PR Workflow (`.github/workflows/pr.yml`)
 
-Runs on every pull request, including stacked PRs whose base is not `main`, on **ubuntu-latest x64 only**:
+Runs for every pull request, including stacked PRs whose base is not `main`, on **ubuntu-latest x64 only**. Each job runs when the pull request changes a file it reads, and is skipped otherwise ([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)):
 
 ```text
 build → test, boot-timing, benchmark*      → timing comment (benchmark* also → benchmark comment)
