@@ -33,6 +33,8 @@ type
 {$ENDIF}
 
 type
+  ETransportSecurityError = class(Exception);
+
   TTransportSecurityConnection = record
   public
     Active: Boolean;
@@ -56,11 +58,21 @@ type
   ACancellation (nil for none) ends the handshake and every later read and write
   once it is cancelled, within NETWORK_CANCELLATION_POLL_MILLISECONDS, as the
   deadline ends them: each wait for the socket observes it. The connection
-  does not own it, and it must outlive the connection. }
+  does not own it, and it must outlive the connection.
+
+  AProtocols names the application protocols the client offers (ALPN, RFC
+  7301), the preferred one first; TransportSecurityProtocol tells which one
+  the server chose. Only the OpenSSL backend offers them. }
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const ADeadlineNanoseconds: Int64 = 0;
-  const ACancellation: TNetworkCancellation = nil);
+  const ACancellation: TNetworkCancellation = nil;
+  const AProtocols: TStringArray = nil);
+{ Whether this build's TLS backend offers application protocols. }
+function TransportSecurityOffersProtocols: Boolean;
+{ The application protocol the server chose, or '' for none. }
+function TransportSecurityProtocol(
+  const AConnection: TTransportSecurityConnection): string;
 procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
 { The connection's reads and writes end from now on by ADeadlineNanoseconds
   and ACancellation, as StartTransportSecurity's do: another request uses it. }
@@ -74,6 +86,24 @@ function TransportSecurityHasInput(
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;
 function TransportSecurityWrite(var AConnection: TTransportSecurityConnection;
+  const ABuffer: Pointer; const ALength: Integer): Integer;
+
+const
+  { What a call that never waits returns when it can go on only once the
+    socket is readable or writable. }
+  TRANSPORT_WANTS_READ = -1;
+  TRANSPORT_WANTS_WRITE = -2;
+
+{ TransportSecurityRead and TransportSecurityWrite for a connection several
+  requests share: they never wait, and return the byte count, 0 when the peer
+  closed the connection, or one of the two values above. Only for a connection
+  with a TransportSecurityProtocol, so only the OpenSSL backend has them. After
+  a write that wants more, the next one repeats the same bytes, which more may
+  follow. }
+function TransportSecurityReadNow(var AConnection: TTransportSecurityConnection;
+  var ABuffer: TBytes): Integer;
+function TransportSecurityWriteNow(
+  var AConnection: TTransportSecurityConnection;
   const ABuffer: Pointer; const ALength: Integer): Integer;
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
@@ -201,9 +231,6 @@ implementation
 
 {$IFDEF GOCCIA_NO_SOCKETS}
 
-type
-  ETransportSecurityError = class(Exception);
-
 const
   NO_TLS_ERROR = 'TLS transport is not available on this platform';
 
@@ -222,6 +249,30 @@ end;
 procedure CloseTransportSecurity(var AConnection: TTransportSecurityConnection);
 begin
   AConnection.Active := False;
+end;
+
+function TransportSecurityOffersProtocols: Boolean;
+begin
+  Result := False;
+end;
+
+function TransportSecurityProtocol(
+  const AConnection: TTransportSecurityConnection): string;
+begin
+  Result := '';
+end;
+
+function TransportSecurityReadNow(var AConnection: TTransportSecurityConnection;
+  var ABuffer: TBytes): Integer;
+begin
+  Result := 0;
+end;
+
+function TransportSecurityWriteNow(
+  var AConnection: TTransportSecurityConnection;
+  const ABuffer: Pointer; const ALength: Integer): Integer;
+begin
+  Result := 0;
 end;
 
 procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
@@ -281,9 +332,6 @@ const
     builds on every platform, reads. }
   ERR_SEC_SUCCESS = 0;
   ERR_SSL_WOULD_BLOCK = -9803;
-
-type
-  ETransportSecurityError = class(Exception);
 
 function EncodeTLSHostName(const AHost: string): TBytes;
 var
@@ -864,6 +912,8 @@ type
   TSSLSetDefaultVerifyPaths = function(AContext: PSSL_CTX): cint; cdecl;
   TSSLSetHostName = function(ASSL: PSSL; AHost: PAnsiChar): cint; cdecl;
   TSSLMethodGetter = function: Pointer; cdecl;
+  TSSLSetProtocols = function(ASSL: PSSL; AProtocols: PByte;
+    ALength: cuint): cint; cdecl;
 
 const
   OPENSSL_VERSION_THREE = '.3';
@@ -1164,6 +1214,45 @@ begin
   end;
 end;
 
+{ Offers AProtocols, each a length byte and its name (RFC 7301). A library
+  without ALPN offers none. }
+procedure OfferOpenSSLProtocols(const ASSL: PSSL;
+  const AProtocols: TStringArray);
+var
+  Name: AnsiString;
+  Offer: AnsiString;
+  Protocol: string;
+  SetProtocols: TSSLSetProtocols;
+begin
+  SetProtocols := TSSLSetProtocols(GetProcedureAddress(SSLLibHandle,
+    'SSL_set_alpn_protos'));
+  if (Length(AProtocols) = 0) or not Assigned(SetProtocols) then
+    Exit;
+  Offer := '';
+  for Protocol in AProtocols do
+  begin
+    Name := AnsiString(Protocol);
+    Offer := Offer + AnsiChar(Length(Name)) + Name;
+  end;
+  // unlike OpenSSL's other setters, this one returns 0 for success
+  if SetProtocols(ASSL, PByte(@Offer[1]), Length(Offer)) <> 0 then
+    raise ETransportSecurityError.Create(
+      'Failed to offer the application protocols');
+end;
+
+function ChosenOpenSSLProtocol(const ASSL: PSSL): string;
+var
+  Name: AnsiString;
+  NameLength: cuint;
+  Protocol: PByte;
+begin
+  Protocol := nil;
+  NameLength := 0;
+  SslGet0AlpnSelected(ASSL, @Protocol, @NameLength);
+  SetString(Name, PAnsiChar(Protocol), NameLength);
+  Result := string(Name);
+end;
+
 function OpenSSLClientContextsBuilt: Integer;
 begin
   CriticalSectionEnter(GOpenSSLLoadLock);
@@ -1175,7 +1264,7 @@ begin
 end;
 
 procedure StartOpenSSL(var AConnection: TTransportSecurityConnection;
-  const AHost: string);
+  const AHost: string; const AProtocols: TStringArray);
 var
   Data: TOpenSSLData;
   HostName: TBytes;
@@ -1204,6 +1293,11 @@ begin
       on, so a peer that streams such records cannot keep one call running
       past the deadline: every return comes back through WaitForSocketBefore. }
     SslCtrl(Data.SSL, SSL_CTRL_CLEAR_MODE, SSL_MODE_AUTO_RETRY, nil);
+    { A write that never waits returns what it wrote, and is repeated from
+      another buffer. }
+    SslCtrl(Data.SSL, SSL_CTRL_MODE, SSL_MODE_ENABLE_PARTIAL_WRITE or
+      SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER, nil);
+    OfferOpenSSLProtocols(Data.SSL, AProtocols);
     SetSocketNonBlocking(AConnection.Socket);
     repeat
       Outcome := GuardedSslConnect(Data.SSL);
@@ -1263,6 +1357,26 @@ begin
     AConnection.DeadlineNanoseconds, AConnection.Cancellation);
   if not Result then
     FpSetErrNo(ESysEAGAIN);
+end;
+
+{ What a call that returned AOutcome waits for: 0 when the peer closed the
+  connection. Raises AError for one that failed. }
+function OpenSSLStateAfter(const ASSL: PSSL; const AOutcome: Integer;
+  const AError: string): Integer;
+var
+  ErrorCode: Integer;
+begin
+  ErrorCode := SslGetError(ASSL, AOutcome);
+  case ErrorCode of
+    SSL_ERROR_ZERO_RETURN:
+      Result := 0;
+    SSL_ERROR_WANT_READ:
+      Result := TRANSPORT_WANTS_READ;
+    SSL_ERROR_WANT_WRITE:
+      Result := TRANSPORT_WANTS_WRITE;
+  else
+    raise ETransportSecurityError.CreateFmt('%s: %d', [AError, ErrorCode]);
+  end;
 end;
 
 function ReadOpenSSL(var AConnection: TTransportSecurityConnection;
@@ -1894,7 +2008,8 @@ end;
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const ADeadlineNanoseconds: Int64;
-  const ACancellation: TNetworkCancellation);
+  const ACancellation: TNetworkCancellation;
+  const AProtocols: TStringArray);
 begin
   FillChar(AConnection, SizeOf(AConnection), 0);
   AConnection.Socket := ASocket;
@@ -1908,7 +2023,7 @@ begin
   {$IFDEF MSWINDOWS}
   StartSChannel(AConnection, AHost);
   {$ELSE}
-  StartOpenSSL(AConnection, AHost);
+  StartOpenSSL(AConnection, AHost, AProtocols);
   {$ENDIF}
   {$ENDIF}
 end;
@@ -1939,6 +2054,63 @@ begin
   AConnection.Backend := TSB_NONE;
   AConnection.BackendData := nil;
 end;
+
+function TransportSecurityOffersProtocols: Boolean;
+begin
+  Result := {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}True{$ELSE}False{$IFEND};
+end;
+
+function TransportSecurityProtocol(
+  const AConnection: TTransportSecurityConnection): string;
+begin
+  Result := '';
+  {$IFDEF UNIX}
+  {$IFNDEF DARWIN}
+  if AConnection.Backend = TSB_OPENSSL then
+    Result := ChosenOpenSSLProtocol(
+      TOpenSSLData(AConnection.BackendData).SSL);
+  {$ENDIF}
+  {$ENDIF}
+end;
+
+function TransportSecurityReadNow(var AConnection: TTransportSecurityConnection;
+  var ABuffer: TBytes): Integer;
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
+var
+  Data: TOpenSSLData;
+begin
+  Data := TOpenSSLData(AConnection.BackendData);
+  { SSL_get_error reads the thread's error queue, where another connection's
+    error may be left. }
+  ErrClearError;
+  Result := GuardedSslRead(Data.SSL, @ABuffer[0], Length(ABuffer));
+  if Result <= 0 then
+    Result := OpenSSLStateAfter(Data.SSL, Result, TLS_READ_ERROR);
+end;
+{$ELSE}
+begin
+  raise ETransportSecurityError.Create(TLS_READ_ERROR);
+end;
+{$IFEND}
+
+function TransportSecurityWriteNow(
+  var AConnection: TTransportSecurityConnection;
+  const ABuffer: Pointer; const ALength: Integer): Integer;
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
+var
+  Data: TOpenSSLData;
+begin
+  Data := TOpenSSLData(AConnection.BackendData);
+  ErrClearError;
+  Result := GuardedSslWrite(Data.SSL, ABuffer, ALength);
+  if Result <= 0 then
+    Result := OpenSSLStateAfter(Data.SSL, Result, TLS_WRITE_ERROR);
+end;
+{$ELSE}
+begin
+  raise ETransportSecurityError.Create(TLS_WRITE_ERROR);
+end;
+{$IFEND}
 
 procedure BindTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ADeadlineNanoseconds: Int64;

@@ -138,6 +138,9 @@ uses
   {$IFNDEF GOCCIA_NO_SOCKETS}
   CompressedData,
   ContentCoding,
+  HTTP2Connection,
+  HTTP2Session,
+  HTTPConnection,
   HTTPConnections,
   {$ENDIF}
   CriticalSections,
@@ -152,12 +155,14 @@ const
   MAX_HTTP_CONNECTION_WORKERS = 16;
   CONNECT_FALLBACK_NANOSECONDS = 250 * 1000000; // RFC 8305 section 8
   MAX_REDIRECTS = 20;
-  HTTP_STATUS_MOVED_PERMANENTLY = 301;
-  HTTP_STATUS_FOUND = 302;
-  HTTP_STATUS_SEE_OTHER = 303;
   HTTP_STATUS_RESET_CONTENT = 205;
-  HTTP_STATUS_TEMPORARY_REDIRECT = 307;
-  HTTP_STATUS_PERMANENT_REDIRECT = 308;
+  { The name HTTP/1.1 has in a TLS handshake (ALPN). }
+  HTTP1_PROTOCOL_IDENTIFIER = 'http/1.1';
+  HTTP2_RESPONSE_PROTOCOL = 'HTTP/2';
+  { How often a request that HTTP/2 servers refused is sent again. A server
+    that limits the requests at once may refuse several times, as its limit is
+    known only once it answers. }
+  REFUSED_RETRIES_MAXIMUM = 5;
   REDIRECT_MODE_ERROR_MESSAGE =
     'redirect refused: the request''s redirect mode is "error"';
   REDIRECT_LIMIT_ERROR_MESSAGE =
@@ -172,7 +177,6 @@ const
   NO_SOCKETS_MESSAGE =
     'Failed to connect to host: %s (this build has no network sockets)';
   {$ENDIF}
-  MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
   CRLF = #13#10;
   RECV_BUF_SIZE = 8192;
 
@@ -693,7 +697,7 @@ begin
         raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
       NowNs := GetNanoseconds;
       if (ADeadlineNs <> 0) and (NowNs >= ADeadlineNs) then
-        raise EHTTPError.Create('HTTP request timed out');
+        raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
       if (Next < Length(Order)) and (NowNs >= NextAttemptNs) then
       begin
         AddressIndex := Order[Next];
@@ -1030,13 +1034,13 @@ begin
     if WaitResult = wrTimeout then
     begin
       if State.TryAbandon then
-        raise EHTTPError.Create('HTTP request timed out');
+        raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     end
     else if WaitResult <> wrSignaled then
       raise EHTTPError.Create('HTTP connection wait failed');
 
     if not State.TakeResult(Result, AConnectedIndex, ErrorMessage) then
-      raise EHTTPError.Create('HTTP request timed out');
+      raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     if ErrorMessage <> '' then
       raise EHTTPError.Create(ErrorMessage);
     if not IsValidHTTPSocket(Result) then
@@ -1071,7 +1075,7 @@ begin
     if NetworkCancelled(ACancellation) then
       raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
     if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
-      raise EHTTPError.Create('HTTP request timed out');
+      raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     Len := Total - Sent;
     if Len > MAX_SEND_CHUNK then
       Len := MAX_SEND_CHUNK;
@@ -1085,7 +1089,7 @@ begin
       if NetworkCancelled(ACancellation) then
         raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
       if (ADeadlineNs <> 0) and (GetNanoseconds >= ADeadlineNs) then
-        raise EHTTPError.Create('HTTP request timed out');
+        raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
       raise EHTTPError.Create('Send failed');
     end;
     Inc(Sent, N);
@@ -1227,6 +1231,10 @@ type
       const AHeaderBytes, ABodyBytes: Integer);
     procedure SetResponse(const AProtocol: string;
       const AResponse: TRawHTTPResponse; const AHeaderBytes: Integer);
+    { The steps of a request that began to be sent at AStarted and shared its
+      connection, from the times its response has (0: not reached). }
+    procedure SetSharedSteps(const AStarted: Int64;
+      const AResponse: THTTP2Response);
     { The hop's response has been read; ReportHop or FailHop follows. }
     procedure EndHop(const ABodyBytes: Integer);
     { Reports the hop under way, if any. }
@@ -1331,6 +1339,36 @@ begin
   FExchange.ResponseHeaderBytes := AHeaderBytes;
 end;
 
+procedure THTTPExchangeRecorder.SetSharedSteps(const AStarted: Int64;
+  const AResponse: THTTP2Response);
+var
+  Answered, Finished, Sent: Int64;
+begin
+  if not FActive then
+    Exit;
+  Finished := AResponse.FinishedNanoseconds;
+  if Finished = 0 then
+    Finished := GetNanoseconds;
+  Answered := AResponse.AnsweredNanoseconds;
+  Sent := AResponse.SentNanoseconds;
+  { A server may answer before it has read the whole request. }
+  if (Answered <> 0) and ((Sent = 0) or (Sent > Answered)) then
+    Sent := Answered;
+  if Sent = 0 then
+    FExchange.StepNanoseconds[hesSend] := Finished - AStarted
+  else
+  begin
+    FExchange.StepNanoseconds[hesSend] := Sent - AStarted;
+    if Answered = 0 then
+      FExchange.StepNanoseconds[hesWait] := Finished - Sent
+    else
+    begin
+      FExchange.StepNanoseconds[hesWait] := Answered - Sent;
+      FExchange.StepNanoseconds[hesReceive] := Finished - Answered;
+    end;
+  end;
+end;
+
 procedure THTTPExchangeRecorder.EndHop(const ABodyBytes: Integer);
 begin
   if not FActive then
@@ -1376,7 +1414,7 @@ begin
     raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
   if (FDeadlineNanoseconds <> 0) and
     (GetNanoseconds >= FDeadlineNanoseconds) then
-    raise EHTTPError.Create('HTTP request timed out');
+    raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
 end;
 
 function FindHeaderValue(const AHeaders: THTTPHeaders;
@@ -1569,15 +1607,6 @@ begin
   end;
 end;
 
-{ WHATWG Fetch: a redirect status is 301, 302, 303, 307 or 308. }
-function IsRedirectStatus(const AStatus: Integer): Boolean;
-begin
-  Result := (AStatus = HTTP_STATUS_MOVED_PERMANENTLY) or
-    (AStatus = HTTP_STATUS_FOUND) or (AStatus = HTTP_STATUS_SEE_OTHER) or
-    (AStatus = HTTP_STATUS_TEMPORARY_REDIRECT) or
-    (AStatus = HTTP_STATUS_PERMANENT_REDIRECT);
-end;
-
 function ReadResponse(const ASock: TSocket;
   var ATransport: TTransportSecurityConnection;
   const AIsHead: Boolean; const ADeadlineNs: Int64;
@@ -1612,7 +1641,7 @@ var
       Exit(0);
     RemainingNs := ADeadlineNs - GetNanoseconds;
     if RemainingNs <= 0 then
-      raise EHTTPError.Create('HTTP request timed out');
+      raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     Result := Integer((RemainingNs + 999999) div 1000000);
   end;
 
@@ -1653,7 +1682,7 @@ var
       begin
         if NetworkCancelled(ACancellation) then
           raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
-        raise EHTTPError.Create('HTTP request timed out');
+        raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
       end;
       ConfigureSocketTimeout(ASock, RemainingTimeoutMilliseconds);
       try
@@ -1666,7 +1695,7 @@ var
           connection raises its read error when the socket timeout ends
           the read. Past the deadline that is the request timing out. }
         if DeadlinePassed then
-          raise EHTTPError.Create('HTTP request timed out');
+          raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         raise;
       end;
       if (Result < 0) and NetworkCancelled(ACancellation) then
@@ -1676,7 +1705,7 @@ var
         Failure := LastSocketReadFailure;
     until Failure <> srfInterrupted;
     if (Result <= 0) and ((Failure = srfTimedOut) or DeadlinePassed) then
-      raise EHTTPError.Create('HTTP request timed out');
+      raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     { A failed read (a reset connection) is not the peer closing it, which
       is what ends a body without a declared length. }
     if Result < 0 then
@@ -1711,7 +1740,7 @@ begin
     if N <= 0 then Break;
     if Length(RawHeader) = 0 then
       ARecorder.BeginStep(hesReceive);
-    AppendBytes(RawHeader, @Buf[0], N, MAX_RESPONSE_HEADER_BYTES);
+    AppendBytes(RawHeader, @Buf[0], N, MAX_HTTP_RESPONSE_HEADER_BYTES);
     HeaderEnd := FindHeaderTerminator(RawHeader);
   until HeaderEnd >= 0;
 
@@ -1884,7 +1913,7 @@ begin
         repeat
           while FindCRLF(ChunkBuf) < 0 do
           begin
-            if Length(ChunkBuf) > MAX_RESPONSE_HEADER_BYTES - TrailerBytes then
+            if Length(ChunkBuf) > MAX_HTTP_RESPONSE_HEADER_BYTES - TrailerBytes then
               raise EHTTPError.Create(MALFORMED_CHUNK_ERROR);
             N := Receive(Buf, RECV_BUF_SIZE);
             if N <= 0 then
@@ -1893,7 +1922,7 @@ begin
           end;
           I := FindCRLF(ChunkBuf);
           Inc(TrailerBytes, I + 2);
-          if TrailerBytes > MAX_RESPONSE_HEADER_BYTES then
+          if TrailerBytes > MAX_HTTP_RESPONSE_HEADER_BYTES then
             raise EHTTPError.Create(MALFORMED_CHUNK_ERROR);
           if (I > 0) and not IsFieldLine(IsomorphicDecode(ChunkBuf, 0, I)) then
             raise EHTTPError.Create(MALFORMED_CHUNK_ERROR);
@@ -2270,10 +2299,13 @@ var
   ConnectedIndex: Integer;
   Sock: TSocket;
   MaxBodyBytes: Integer;
-  Request, Body: TBytes;
+  Body: TBytes;
   SentHeaders: THTTPHeaders;
   Raw: TRawHTTPResponse;
-  I, Redirects, BodyStart: Integer;
+  Answered: Boolean;
+  { The application protocols a TLS handshake offers. }
+  Protocols: TStringArray;
+  I, Redirects: Integer;
   CurrentURL, Location: string;
   SendCredentials: Boolean;
   DropBodyHeaders: Boolean;
@@ -2285,8 +2317,13 @@ var
     carried an earlier hop or request. }
   Connection: THTTPConnection;
   Reused: Boolean;
-  { The hop is made again, on a connection of its own. }
-  Retried: Boolean;
+  { An HTTP/2 connection the hop has a use of, or nil. }
+  Shared: THTTP2Connection;
+  { Others wait for this request to open a connection to Origin. }
+  IsOpener: Boolean;
+  Origin: string;
+  { How often the hop was made again. }
+  Retries: Integer;
   Cancellation: TNetworkCancellation;
   Pool: THTTPConnectionPool;
 
@@ -2313,7 +2350,7 @@ var
       Exit(0);
     RemainingNs := DeadlineNs - GetNanoseconds;
     if RemainingNs <= 0 then
-      raise EHTTPError.Create('HTTP request timed out');
+      raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
     Result := Integer((RemainingNs + 999999) div 1000000);
   end;
 
@@ -2439,6 +2476,148 @@ var
     FreeAndNil(Connection);
   end;
 
+  procedure EndSharedUse;
+  var
+    Used: THTTP2Connection;
+  begin
+    if not Assigned(Shared) then
+      Exit;
+    Used := Shared;
+    Shared := nil;
+    Used.EndUse;
+  end;
+
+  { Tells the requests that wait for this one to open a connection. }
+  procedure EndOpening(const AHasOwnConnections: Boolean);
+  begin
+    if not IsOpener then
+      Exit;
+    IsOpener := False;
+    Pool.Opened(Origin, AHasOwnConnections);
+  end;
+
+  { The connection just opened is shared from now on when the server chose
+    HTTP/2 for it. }
+  procedure ShareConnection;
+  var
+    Opened: THTTPConnection;
+  begin
+    if TransportSecurityProtocol(Connection.Transport) <>
+       HTTP2_PROTOCOL_IDENTIFIER then
+    begin
+      EndOpening(True);
+      Exit;
+    end;
+    Opened := Connection;
+    Connection := nil;
+    Shared := THTTP2Connection.Create(Opened);
+    Pool.Offer(Shared);
+    EndOpening(False);
+  end;
+
+  { Performs the hop on Shared. False when it is to be made again: the server
+    did nothing with the request, or it has not answered a GET or HEAD before
+    a connection that carried earlier requests ended. }
+  function PerformShared: Boolean;
+  var
+    Request: THTTP2Request;
+    Response: THTTP2Response;
+    Started: Int64;
+  begin
+    Request.Method := Method;
+    Request.Scheme := Parsed.Scheme;
+    Request.Authority := HTTPDestinationScope(Parsed);
+    Request.Path := Parsed.Path;
+    Request.Headers := SentHeaders;
+    Request.Body := Body;
+    Request.MaximumResponseBytes := MaxBodyBytes;
+    Started := GetNanoseconds;
+    Response := Shared.Perform(Request, APolicy.RedirectMode = hrmError,
+      DeadlineNs, Cancellation);
+    ARecorder.SetSharedSteps(Started, Response);
+    EndSharedUse;
+    ARecorder.SetRequest(Response.RequestHeaders, Response.RequestHeaderBytes,
+      Length(Body));
+    Raw := Default(TRawHTTPResponse);
+    Raw.StatusCode := Response.StatusCode;
+    Raw.Headers := Response.Headers;
+    Raw.Body := Response.Body;
+    if Response.StatusCode <> 0 then
+      ARecorder.SetResponse(HTTP2_RESPONSE_PROTOCOL, Raw,
+        Response.HeaderBytes);
+    Result := Response.Outcome = hoAnswered;
+    if Result then
+      ARecorder.EndHop(Length(Raw.Body))
+    else if not (((Response.Outcome = hoRefused) and
+        (Retries < REFUSED_RETRIES_MAXIMUM)) or
+       ((Response.Outcome = hoLost) and Reused and (Retries = 0) and
+        IsReadOnlyHTTPMethod(Method))) then
+      raise EHTTPError.Create(Response.Error);
+  end;
+
+  { Performs the hop on Connection. False when it is to be made again, as
+    PerformShared; only GET and HEAD are sent on a reused connection. }
+  function PerformAlone: Boolean;
+  var
+    BodyStart, Index: Integer;
+    Request: TBytes;
+  begin
+    { the request line as text, the header fields one byte per code unit }
+    Request := EncodeUTF8WithReplacement(
+      Method + ' ' + Parsed.Path + ' HTTP/1.1' + CRLF);
+    for Index := 0 to High(SentHeaders) do
+      AppendIsomorphicEncoded(Request,
+        SentHeaders[Index].Name + ': ' + SentHeaders[Index].Value + CRLF);
+    AppendIsomorphicEncoded(Request, CRLF);
+    BodyStart := Length(Request);
+    ARecorder.SetRequest(SentHeaders, BodyStart, Length(Body));
+    if Length(Body) > 0 then
+    begin
+      SetLength(Request, BodyStart + Length(Body));
+      Move(Body[0], Request[BodyStart], Length(Body));
+    end;
+
+    try
+      ARecorder.BeginStep(hesSend);
+      try
+        SendAll(Connection.Socket, Connection.Transport, Request,
+          DeadlineNs, Cancellation);
+      except
+        { A send on a reused connection that fails (plain or TLS): the
+          server closed it, and no response can come. }
+        on E: Exception do
+          if Reused then
+            raise EHTTPNoResponse.Create(E.Message)
+          else
+            raise;
+      end;
+      ARecorder.BeginStep(hesWait);
+      Raw := ReadResponse(Connection.Socket, Connection.Transport, IsHead,
+        DeadlineNs, MaxBodyBytes, APolicy.RedirectMode = hrmError, Reused,
+        Cancellation, ARecorder);
+      ARecorder.EndHop(Length(Raw.Body));
+    except
+      on E: Exception do
+      begin
+        CloseConnection;
+        { A cancelled request is not retried, whatever its read reported. }
+        CheckCancelled;
+        { A send or a read the deadline ended is the request timing out:
+          the TLS backends end a send by it, as they end a read. }
+        if (DeadlineNs <> 0) and (GetNanoseconds >= DeadlineNs) then
+          raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
+        { A reused connection the server closed between two hops, before
+          any response arrived: the hop (a GET or HEAD) is made again, once,
+          on a connection of its own. A response that did arrive is never
+          requested twice. }
+        if Reused and (E is EHTTPNoResponse) then
+          Exit(False);
+        raise;
+      end;
+    end;
+    Result := True;
+  end;
+
   { The hop is done with the connection, which another request may use when
     the response ended cleanly. }
   procedure ReleaseConnection;
@@ -2480,33 +2659,54 @@ begin
   Cancellation := APolicy.Cancellation;
 
   Pool := APolicy.Connections as THTTPConnectionPool;
+  Protocols := nil;
+  if Assigned(Pool) then
+    Protocols := TStringArray.Create(HTTP2_PROTOCOL_IDENTIFIER,
+      HTTP1_PROTOCOL_IDENTIFIER);
 
   Connection := nil;
-  Retried := False;
+  Shared := nil;
+  IsOpener := False;
+  Retries := 0;
   try
     while True do
     begin
-      CheckCancelled;
-      Parsed := ParseHTTPURL(CurrentURL);
-      if Retried then
+      if Retries > 0 then
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
+      CheckCancelled;
+      Parsed := ParseHTTPURL(CurrentURL);
       ValidateName(Parsed);
-      { Only GET and HEAD use a connection again: it may turn out dead, and a
-        request that changes something is never sent twice. }
-      if Assigned(Pool) and not Assigned(Connection) and not Retried and
-         IsReadOnlyHTTPMethod(Method) then
+      Origin := HTTPOrigin(Parsed);
+      if Assigned(Pool) and not Assigned(Connection) then
       begin
-        Connection := Pool.Take(HTTPOrigin(Parsed));
-        if Assigned(Connection) then
-          Connection.Bind(DeadlineNs, Cancellation);
+        if (Parsed.Scheme = 'https') and TransportSecurityOffersProtocols then
+        begin
+          Shared := Pool.Share(Origin, DeadlineNs, Cancellation, IsOpener);
+          { It may have waited. }
+          CheckCancelled;
+          RemainingTimeoutMilliseconds;
+        end;
+        { Only GET and HEAD use an HTTP/1.1 connection again: it may turn out
+          dead, and a request that changes something is never sent twice. }
+        if not Assigned(Shared) and (Retries = 0) and
+           IsReadOnlyHTTPMethod(Method) then
+        begin
+          Connection := Pool.Take(Origin);
+          if Assigned(Connection) then
+          begin
+            EndOpening(True);
+            Connection.Bind(DeadlineNs, Cancellation);
+          end;
+        end;
       end;
-      Retried := False;
-      Reused := Assigned(Connection);
-      if Reused then
-        { The address the connection was pinned to is checked again, without a
-          second lookup. }
+      Reused := Assigned(Connection) or Assigned(Shared);
+      { The address the connection was pinned to is checked again, without a
+        second lookup. }
+      if Assigned(Shared) then
+        ValidateAddress(Parsed, Shared.Address)
+      else if Reused then
         ValidateAddress(Parsed, Connection.Address)
       else
       begin
@@ -2527,7 +2727,7 @@ begin
           stays pinned for the later hops and requests on this connection. }
         Sock := ConnectSocket(Parsed.Host, Parsed.Port, Addresses, DeadlineNs,
           RemainingTimeoutMilliseconds, Cancellation, ConnectedIndex);
-        Connection := THTTPConnection.Create(HTTPOrigin(Parsed),
+        Connection := THTTPConnection.Create(Origin,
           Addresses[ConnectedIndex].Text, Sock);
         ARecorder.SetConnection(Connection.Address, False);
         CheckCancelled;
@@ -2541,17 +2741,22 @@ begin
           ARecorder.BeginStep(hesSecure);
           try
             StartTransportSecurity(Connection.Transport, Sock, Parsed.Host,
-              DeadlineNs, Cancellation);
+              DeadlineNs, Cancellation, Protocols);
           except
             CheckCancelled;
             { A handshake the deadline ended is the request timing out. }
             if (DeadlineNs <> 0) and (GetNanoseconds >= DeadlineNs) then
-              raise EHTTPError.Create('HTTP request timed out');
+              raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
             raise;
           end;
+          ARecorder.EndStep;
+          if Assigned(Pool) then
+            ShareConnection;
         end;
         ARecorder.EndStep;
       end
+      else if Assigned(Shared) then
+        ARecorder.SetConnection(Shared.Address, True)
       else
       begin
         ARecorder.SetConnection(Connection.Address, True);
@@ -2561,7 +2766,8 @@ begin
 
       ValidateHTTPRequestHeaders(AHeaders);
       SentHeaders := nil;
-      AddSentHeader('Host', HTTPDestinationScope(Parsed));
+      if not Assigned(Shared) then
+        AddSentHeader('Host', HTTPDestinationScope(Parsed));
       { HTTP/1.1 connections persist by default (RFC 9112 section 9.3), so
         a redirect within the origin can reuse this one. When nothing can
         follow on it, the server is asked to close it, so the closed socket
@@ -2602,61 +2808,14 @@ begin
          not IsReadOnlyHTTPMethod(Method)) then
         AddSentHeader('Content-Length', IntToStr(Length(Body)));
 
-      { the request line as text, the header fields one byte per code unit }
-      Request := EncodeUTF8WithReplacement(
-        Method + ' ' + Parsed.Path + ' HTTP/1.1' + CRLF);
-      for I := 0 to High(SentHeaders) do
-        AppendIsomorphicEncoded(Request,
-          SentHeaders[I].Name + ': ' + SentHeaders[I].Value + CRLF);
-      AppendIsomorphicEncoded(Request, CRLF);
-      BodyStart := Length(Request);
-      ARecorder.SetRequest(SentHeaders, BodyStart, Length(Body));
-      if Length(Body) > 0 then
+      if Assigned(Shared) then
+        Answered := PerformShared
+      else
+        Answered := PerformAlone;
+      if not Answered then
       begin
-        SetLength(Request, BodyStart + Length(Body));
-        Move(Body[0], Request[BodyStart], Length(Body));
-      end;
-
-      try
-        ARecorder.BeginStep(hesSend);
-        try
-          SendAll(Connection.Socket, Connection.Transport, Request,
-            DeadlineNs, Cancellation);
-        except
-          { A send on a reused connection that fails (plain or TLS): the
-            server closed it, and no response can come. }
-          on E: Exception do
-            if Reused then
-              raise EHTTPNoResponse.Create(E.Message)
-            else
-              raise;
-        end;
-        ARecorder.BeginStep(hesWait);
-        Raw := ReadResponse(Connection.Socket, Connection.Transport, IsHead,
-          DeadlineNs, MaxBodyBytes, APolicy.RedirectMode = hrmError, Reused,
-          Cancellation, ARecorder);
-        ARecorder.EndHop(Length(Raw.Body));
-      except
-        on E: Exception do
-        begin
-          CloseConnection;
-          { A cancelled request is not retried, whatever its read reported. }
-          CheckCancelled;
-          { A send or a read the deadline ended is the request timing out:
-            the TLS backends end a send by it, as they end a read. }
-          if (DeadlineNs <> 0) and (GetNanoseconds >= DeadlineNs) then
-            raise EHTTPError.Create('HTTP request timed out');
-          { A reused connection the server closed between two hops, before
-            any response arrived: the hop (a GET or HEAD) is made again, once,
-            on a connection of its own. A response that did arrive is never
-            requested twice. }
-          if Reused and (E is EHTTPNoResponse) then
-          begin
-            Retried := True;
-            Continue;
-          end;
-          raise;
-        end;
+        Inc(Retries);
+        Continue;
       end;
 
       { WHATWG Fetch, HTTP fetch: a redirect status is handled by the
@@ -2686,6 +2845,7 @@ begin
               [AMaxRedirects]);
           Inc(Redirects);
           Result.Redirected := True;
+          Retries := 0;
 
           { Fetch removes Authorization once a redirect changes origin.
             Keep caller credentials off every later hop, even if it
@@ -2731,6 +2891,8 @@ begin
       Break;
     end;
   finally
+    EndSharedUse;
+    EndOpening(False);
     CloseConnection;
   end;
 end;

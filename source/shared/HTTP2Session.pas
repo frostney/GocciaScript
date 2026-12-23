@@ -171,6 +171,10 @@ type
     function IsEnding: Boolean;
     { No stream is open. }
     function IsIdle: Boolean;
+    { The streams the server lets the client have open at once. }
+    property StreamsMaximum: Int64 read FPeerStreamsMaximum;
+    { How much TakeOutput has to return, request bodies aside. }
+    property OutputLength: Integer read FOutputLength;
     property Error: string read FError;
   end;
 
@@ -245,7 +249,7 @@ const
     enough not to slow a distant server down. }
   INITIAL_WINDOW = 65535;
   STREAM_WINDOW = 1024 * 1024;
-  CONNECTION_WINDOW = 8 * 1024 * 1024;
+  CONNECTION_WINDOW = 16 * 1024 * 1024;
   { The streams to open at most until the server's settings say. }
   STREAMS_BEFORE_SETTINGS = 100;
   { TakeOutput stops adding request bodies here. }

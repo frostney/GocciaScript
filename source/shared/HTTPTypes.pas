@@ -196,6 +196,16 @@ const
   DEFAULT_MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
   { The error of a request its policy's Cancellation ended. }
   HTTP_REQUEST_CANCELLED_MESSAGE = 'HTTP request cancelled';
+  { The error of a request that took longer than it may. }
+  HTTP_REQUEST_TIMED_OUT_MESSAGE = 'HTTP request timed out';
+  { The most a response's header fields may take. }
+  MAX_HTTP_RESPONSE_HEADER_BYTES = 64 * 1024;
+  { WHATWG Fetch's redirect statuses. }
+  HTTP_STATUS_MOVED_PERMANENTLY = 301;
+  HTTP_STATUS_FOUND = 302;
+  HTTP_STATUS_SEE_OTHER = 303;
+  HTTP_STATUS_TEMPORARY_REDIRECT = 307;
+  HTTP_STATUS_PERMANENT_REDIRECT = 308;
   { THTTPExchange.StepNanoseconds of a step the hop did not make. }
   HTTP_STEP_NOT_MADE = -1;
 
@@ -215,6 +225,7 @@ function HTTPURLAuditHost(const AURL: string): string;
   again for, as they change nothing on the server, and the ones fetch() sends
   without a body. }
 function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
+function IsRedirectStatus(const AStatus: Integer): Boolean;
 { A destination as a request names it, for a net refusal's scope and the Host
   header: the host (an IPv6 literal in brackets), plus the port when it is
   not the scheme's default. Never a resolved address. }
@@ -476,6 +487,14 @@ end;
 function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
 begin
   Result := (AMethod = 'GET') or (AMethod = 'HEAD');
+end;
+
+function IsRedirectStatus(const AStatus: Integer): Boolean;
+begin
+  Result := (AStatus = HTTP_STATUS_MOVED_PERMANENTLY) or
+    (AStatus = HTTP_STATUS_FOUND) or (AStatus = HTTP_STATUS_SEE_OTHER) or
+    (AStatus = HTTP_STATUS_TEMPORARY_REDIRECT) or
+    (AStatus = HTTP_STATUS_PERMANENT_REDIRECT);
 end;
 
 procedure ValidateHTTPRequestText(const AValue, AKind: string;

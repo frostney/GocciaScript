@@ -10,6 +10,7 @@ uses
   SysUtils,
 
   HTTPClient,
+  HTTPConnection,
   HTTPConnections,
   HTTPTypes,
   NetworkAddress,
