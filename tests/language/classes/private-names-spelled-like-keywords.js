@@ -42,47 +42,71 @@ describe("private names spelled like keywords", () => {
     );
   });
 
-  test("methods, accessors, generators and static elements", () => {
-    class Members {
-      static #delete = 3;
-      static #new() { return 5; }
-      static get #typeof() { return 7; }
-      #value = 0;
-      #in() { return 11; }
-      get #class() { return this.#value; }
-      set #class(value) { this.#value = value; }
-      async #void() { return 13; }
-      *#return() { yield 17; }
-      static sum() {
-        return Members.#delete + Members.#new() + Members.#typeof;
-      }
-      use() {
-        this.#class = 2;
-        this.#class += 1;
-        return [this.#in(), this.#class, [...this.#return()][0]];
-      }
-      later() { return this.#void(); }
-    }
-    expect(Members.sum()).toBe(15);
-    expect(new Members().use()).toEqual([11, 3, 17]);
-    return new Members().later().then((value) => expect(value).toBe(13));
+  test("a private method", () => {
+    class C { #in() { return 1; } call() { return this.#in(); } }
+    expect(new C().call()).toBe(1);
   });
 
-  test("optional chains, brand checks and calls", () => {
-    class Holder {
-      #in = 1;
-      #if = () => "called";
-      static read(holder) { return holder?.#in; }
-      static has(value) { return #in in value; }
-      static call(holder) { return holder?.#if(); }
-      static both(value) { return #if in value && !(#in in {}); }
+  test("a private getter and setter", () => {
+    class C {
+      #value = 0;
+      get #class() { return this.#value; }
+      set #class(value) { this.#value = value; }
+      count() { this.#class = 2; this.#class += 1; return this.#class; }
     }
-    expect(Holder.read(new Holder())).toBe(1);
-    expect(Holder.read(undefined)).toBe(undefined);
-    expect(Holder.has(new Holder())).toBe(true);
-    expect(Holder.has({})).toBe(false);
-    expect(Holder.call(new Holder())).toBe("called");
-    expect(Holder.both(new Holder())).toBe(true);
+    expect(new C().count()).toBe(3);
+  });
+
+  test("a private generator", () => {
+    class C { *#return() { yield 1; } all() { return [...this.#return()]; } }
+    expect(new C().all()).toEqual([1]);
+  });
+
+  test("a private async method", () => {
+    class C { async #void() { return 1; } call() { return this.#void(); } }
+    return new C().call().then((value) => expect(value).toBe(1));
+  });
+
+  test("a static private field", () => {
+    class C { static #delete = 1; static read() { return C.#delete; } }
+    expect(C.read()).toBe(1);
+  });
+
+  test("a static private method", () => {
+    class C { static #new() { return 1; } static call() { return C.#new(); } }
+    expect(C.call()).toBe(1);
+  });
+
+  test("a static private getter", () => {
+    class C { static get #typeof() { return 1; } static read() { return C.#typeof; } }
+    expect(C.read()).toBe(1);
+  });
+
+  test("get and set are names after a #, not the start of an accessor", () => {
+    class C {
+      #get = 1;
+      #set() { return 2; }
+      static get #static() { return 3; }
+      all() { return [this.#get, this.#set(), C.#static]; }
+    }
+    expect(new C().all()).toEqual([1, 2, 3]);
+  });
+
+  test("an optional chain", () => {
+    class C { #in = 1; static read(value) { return value?.#in; } }
+    expect(C.read(new C())).toBe(1);
+    expect(C.read(undefined)).toBe(undefined);
+  });
+
+  test("a call in an optional chain", () => {
+    class C { #if = () => 1; static call(value) { return value?.#if(); } }
+    expect(C.call(new C())).toBe(1);
+  });
+
+  test("a brand check", () => {
+    class C { #in; static has(value) { return #in in value; } }
+    expect(C.has(new C())).toBe(true);
+    expect(C.has({})).toBe(false);
   });
 
   test("a / after the name divides, in the scans that look ahead too", () => {
@@ -126,20 +150,22 @@ describe("private names spelled like keywords", () => {
     expect(new Spaced().sum()).toBe(3);
   });
 
-  test("a decorator and destructuring targets", () => {
-    const calls = [];
-    class Target {
-      static #in = (value, context) => { calls.push(context.name); };
-      static #delete = 0;
-      static #new = 0;
-      static {
-        class Decorated { @Target.#in method() {} }
-        [Target.#delete] = [5];
-        ({ value: Target.#new } = { value: 6 });
-      }
-      static read() { return [Target.#delete, Target.#new]; }
+  test("a decorator", () => {
+    const names = [];
+    class C {
+      static #in = (value, context) => { names.push(context.name); };
+      static { class Decorated { @C.#in method() {} } }
     }
-    expect(calls).toEqual(["method"]);
-    expect(Target.read()).toEqual([5, 6]);
+    expect(names).toEqual(["method"]);
+  });
+
+  test("an array destructuring target", () => {
+    class C { #delete; read() { [this.#delete] = [1]; return this.#delete; } }
+    expect(new C().read()).toBe(1);
+  });
+
+  test("an object destructuring target", () => {
+    class C { #new; read() { ({ value: this.#new } = { value: 1 }); return this.#new; } }
+    expect(new C().read()).toBe(1);
   });
 });

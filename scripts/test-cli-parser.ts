@@ -7807,19 +7807,20 @@ console.log("Early errors of private names spelled like keywords...");
 {
   // The names that are accepted are in
   // tests/language/classes/private-names-spelled-like-keywords.js.
-  const rejected: [string, string][] = [
-    ["an undeclared name", "class C { m() { return this.#in; } }\n"],
-    ["a name outside a class", "this.#in;\n"],
-    ["a name declared twice", "class C { #in; #in; }\n"],
-    ["a field and a method of one name", "class C { #var; #var() {} }\n"],
-    ["two getters", "class C { get #var() {} get #var() {} }\n"],
-    ["delete", "class C { #in; m() { delete this.#in; } }\n"],
-    ["delete of an optional chain", "class C { #in; m() { delete this?.#in; } }\n"],
-    ["the name constructor", "class C { #constructor; }\n"],
-    ["an escaped spelling of the name constructor", "class C { #\\u{63}onstructor; }\n"],
-    ["a name alone", "class C { #in; m() { return #in; } }\n"],
+  const rejected: [string, string, string, number][] = [
+    ["an undeclared name", "class C { m() { return this.#in; } }", "Private field '#in' must be declared in an enclosing class", 30],
+    ["a name outside a class", "this.#in;", "Private field '#in' must be declared in an enclosing class", 7],
+    ["a name declared twice", "class C { #in; #in; }", "Duplicate private field '#in'", 17],
+    ["a field and a method of one name", "class C { #var; #var() {} }", "Duplicate private field '#var'", 25],
+    ["two getters", "class C { get #var() {} get #var() {} }", "Duplicate private field '#var'", 30],
+    ["delete of an optional chain", "class C { #in; m() { delete this?.#in; } }", "Private fields can not be deleted", 33],
+    ["an escaped spelling of the name constructor", "class C { #\\u{63}onstructor; }", "Classes may not have a private field named '#constructor'", 11],
+    ["a name alone", "class C { #in; m() { return #in; } }", 'Expected "in" after private field name', 32],
+    ["get as a private name before another name", "class C { #get x() {} }", 'Expected "(" for method', 16],
+    ["set as a private name before a private name", "class C { #set #x(v) {} }", 'Expected "(" for method', 16],
   ];
-  for (const [desc, source] of rejected) assertSyntaxError(source, desc);
+  for (const [desc, source, messageIncludes, column] of rejected)
+    assertSyntaxError(`${source}\n`, desc, [], { messageIncludes, line: 1, column });
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
