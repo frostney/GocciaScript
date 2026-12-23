@@ -1162,7 +1162,8 @@ begin
   begin
     while not IsAtEnd and CharInSet(CurrentChar, ['0'..'9', '_']) do
       CopyChar;
-    // The dot is the number's with no digit after it too: `1. / 2` divides.
+    // The first dot is the number's, whether digits stand on both sides of it
+    // or on one (`.5`, `1. / 2`).
     if not IsAtEnd and (CurrentChar = '.') then
     begin
       CopyChar;
@@ -1222,6 +1223,16 @@ begin
     CopyChar;
     if not IsAtEnd and (CurrentChar = '=') then
       CopyChar;
+    FLastTokenKind := ltkOperator;
+    Exit;
+  end;
+
+  // A spread's last dot is no number's: `...1. / 2` divides.
+  if (C = '.') and (Next = '.') and (PeekAt(2) = '.') then
+  begin
+    CopyChar;
+    CopyChar;
+    CopyChar;
     FLastTokenKind := ltkOperator;
     Exit;
   end;
@@ -1971,8 +1982,7 @@ begin
             Exit(OperandEnd);
           Word := Copy(FSource, Next, WordEnd - Next);
           if CharInSet(C, ['0'..'9']) and (WordEnd < Length(FSource)) and
-             (FSource[WordEnd] = '.') and
-             CharInSet(FSource[WordEnd + 1], ['0'..'9']) then
+             (FSource[WordEnd] = '.') then
           begin
             Index := IdentifierEndAt(WordEnd + 1);
             AfterOperand := True;
@@ -3275,7 +3285,8 @@ begin
         Continue;
       end;
 
-      if CharInSet(C, ['0'..'9']) then
+      if CharInSet(C, ['0'..'9']) or
+         ((C = '.') and CharInSet(PeekAt(1), ['0'..'9'])) then
       begin
         CopyNumber;
         Continue;
