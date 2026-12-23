@@ -21,8 +21,9 @@
  *   bun .github/scripts/job-plan.ts --self-test
  */
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,51 +39,28 @@ type Plan = {
   groups?: Record<string, string[]>;
   workflows: Record<string, Record<string, JobEntry | null>>;
 };
-type WorkflowStep = { run?: string };
+type WorkflowStep = { id?: string; run?: string; "continue-on-error"?: unknown };
 type WorkflowJob = {
   needs?: string | string[];
   if?: string | boolean;
   outputs?: Record<string, string>;
   steps?: WorkflowStep[];
+  "continue-on-error"?: unknown;
 };
 type Workflow = { jobs: Record<string, WorkflowJob> };
 type Result = { run: Map<string, string>; skip: string[]; runAll: string | null };
 
 // ── Paths ──────────────────────────────────────────────────────────────
 
-// `**` matches across directories, `*` and `?` within one name.
-const globToRegExp = (pattern: string): RegExp => {
-  let source = "";
-  let i = 0;
-  while (i < pattern.length) {
-    if (pattern.startsWith("**/", i)) {
-      source += "(?:.*/)?";
-      i += 3;
-    } else if (pattern.startsWith("**", i)) {
-      source += ".*";
-      i += 2;
-    } else if (pattern[i] === "*") {
-      source += "[^/]*";
-      i += 1;
-    } else if (pattern[i] === "?") {
-      source += "[^/]";
-      i += 1;
-    } else {
-      source += pattern[i].replace(/[.+^${}()|[\]\\]/g, "\\$&");
-      i += 1;
-    }
-  }
-  return new RegExp(`^${source}$`);
-};
-
-const matcherCache = new Map<string, RegExp>();
+// Bun's globs: `**` matches across directories, `*` and `?` within one name.
+const matcherCache = new Map<string, Bun.Glob>();
 const matches = (pattern: string, path: string): boolean => {
-  let re = matcherCache.get(pattern);
-  if (!re) {
-    re = globToRegExp(pattern);
-    matcherCache.set(pattern, re);
+  let glob = matcherCache.get(pattern);
+  if (!glob) {
+    glob = new Bun.Glob(pattern);
+    matcherCache.set(pattern, glob);
   }
-  return re.test(path);
+  return glob.match(path);
 };
 
 const anyMatch = (patterns: string[], path: string): boolean => patterns.some((pattern) => matches(pattern, path));
@@ -231,7 +209,56 @@ const checkCondition = (name: string, id: string, job: WorkflowJob, errors: stri
   }
 };
 
+const isStringList = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+const isMap = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// A misspelt key or a list where a map belongs would leave a job with no
+// reads, so the plan's shape is checked before anything else.
+const checkShape = (plan: unknown): string[] => {
+  const errors: string[] = [];
+  if (!isMap(plan)) return ["the plan is not a map"];
+  for (const key of Object.keys(plan)) {
+    if (!["run-all", "read-by-none", "groups", "workflows"].includes(key)) errors.push(`unknown top-level key ${key}`);
+  }
+  for (const key of ["run-all", "read-by-none"]) {
+    if (!isStringList(plan[key])) errors.push(`${key} is not a list of paths`);
+  }
+  if (plan.groups !== undefined) {
+    if (!isMap(plan.groups)) errors.push("groups is not a map");
+    else for (const [name, entries] of Object.entries(plan.groups)) {
+      if (!isStringList(entries)) errors.push(`group ${name} is not a list of paths`);
+    }
+  }
+  if (!isMap(plan.workflows)) return [...errors, "workflows is not a map"];
+  for (const [name, jobs] of Object.entries(plan.workflows)) {
+    if (!isMap(jobs)) {
+      errors.push(`${name} is not a map of jobs`);
+      continue;
+    }
+    for (const [id, entry] of Object.entries(jobs)) {
+      if (entry === null) continue;
+      if (!isMap(entry)) {
+        errors.push(`${name} ${id} is neither empty nor a map of reads and checks`);
+        continue;
+      }
+      for (const key of Object.keys(entry)) {
+        if (key !== "reads" && key !== "checks") errors.push(`${name} ${id} has an unknown key ${key}`);
+        else if (!isStringList(entry[key])) errors.push(`${name} ${id} ${key} is not a list of paths`);
+      }
+    }
+  }
+  return errors;
+};
+
+// The lines of a step's script that are not comments.
+const commandLines = (run: string | undefined): string[] =>
+  (run ?? "").split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"));
+
 const checkPlan = (plan: Plan, workflows: Map<string, Workflow>, tracked: string[]): string[] => {
+  const shape = checkShape(plan);
+  if (shape.length > 0) return shape;
   const errors: string[] = [];
   const patterns: { pattern: string; where: string }[] = [];
   const note = (entries: string[] | undefined, where: string): void => {
@@ -262,9 +289,13 @@ const checkPlan = (plan: Plan, workflows: Map<string, Workflow>, tracked: string
       if (planner.outputs?.skip?.replace(/\s+/g, "") !== "${{steps.plan.outputs.skip}}") {
         errors.push(`${name}: the ${PLAN_JOB} job's output skip is not steps.plan.outputs.skip`);
       }
-      const command = `.github/scripts/job-plan.ts plan --workflow ${name}`;
-      if (!(planner.steps ?? []).some((step) => (step.run ?? "").includes(command))) {
-        errors.push(`${name}: the ${PLAN_JOB} job does not run ${command}`);
+      if (planner["continue-on-error"] !== undefined) errors.push(`${name}: the ${PLAN_JOB} job may not continue on error`);
+      const command = `bun .github/scripts/job-plan.ts plan --workflow ${name}`;
+      const step = (planner.steps ?? []).find((candidate) => candidate.id === "plan");
+      if (!step || !commandLines(step.run).includes(command)) {
+        errors.push(`${name}: the ${PLAN_JOB} job's step plan does not run ${command}`);
+      } else if (step["continue-on-error"] !== undefined) {
+        errors.push(`${name}: the ${PLAN_JOB} job's step plan may not continue on error`);
       }
     }
     for (const id of plannedJobs(workflow)) {
@@ -289,6 +320,14 @@ const checkPlan = (plan: Plan, workflows: Map<string, Workflow>, tracked: string
 
 const readPlan = (): Plan => Bun.YAML.parse(readFileSync(join(ROOT, PLAN_FILE), "utf8")) as Plan;
 
+// The shape is checked first, so a plan the planner cannot read stops here
+// instead of failing later on a field it lacks.
+const readCheckedPlan = (): { plan: Plan } | { errors: string[] } => {
+  const plan = readPlan();
+  const errors = checkShape(plan);
+  return errors.length > 0 ? { errors } : { plan };
+};
+
 const readWorkflows = (plan: Plan): Map<string, Workflow> => {
   const workflows = new Map<string, Workflow>();
   for (const name of Object.keys(plan.workflows)) {
@@ -301,8 +340,8 @@ const readWorkflows = (plan: Plan): Map<string, Workflow> => {
   return workflows;
 };
 
-const git = (args: string[]): { ok: boolean; out: string; err: string } => {
-  const result = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 });
+const git = (args: string[], cwd = ROOT): { ok: boolean; out: string; err: string } => {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
   return { ok: result.status === 0, out: result.stdout ?? "", err: (result.stderr ?? "").trim() };
 };
 
@@ -315,10 +354,10 @@ const trackedFiles = (): string[] => {
 // The files the pull request changed: from the merge base of its base and
 // head to its head, as the pull request's own diff shows them. A rename is a
 // deletion and an addition, so both names count.
-const changedFiles = (base: string, head: string): { files: string[] } | { error: string } => {
-  const mergeBase = git(["merge-base", base, head]);
+const changedFiles = (base: string, head: string, cwd = ROOT): { files: string[] } | { error: string } => {
+  const mergeBase = git(["merge-base", base, head], cwd);
   if (!mergeBase.ok) return { error: `git merge-base ${base} ${head} failed: ${mergeBase.err}` };
-  const diff = git(["diff", "--name-only", "--no-renames", "-z", mergeBase.out.trim(), head]);
+  const diff = git(["diff", "--name-only", "--no-renames", "-z", mergeBase.out.trim(), head], cwd);
   if (!diff.ok) return { error: `git diff failed: ${diff.err}` };
   return { files: diff.out.split("\0").filter((path) => path !== "") };
 };
@@ -342,7 +381,12 @@ const report = (workflow: Workflow, result: Result, changed: string[] | null): s
 
 const commandPlan = (): number => {
   const name = option("--workflow");
-  const plan = readPlan();
+  const read = readCheckedPlan();
+  if ("errors" in read) {
+    for (const error of read.errors) console.error(`::error::job-plan: ${error}`);
+    return 1;
+  }
+  const { plan } = read;
   const workflows = readWorkflows(plan);
   const workflow = name ? workflows.get(name) : undefined;
   if (!name || !workflow) {
@@ -379,8 +423,8 @@ const commandPlan = (): number => {
 };
 
 const commandCheck = (): number => {
-  const plan = readPlan();
-  const errors = checkPlan(plan, readWorkflows(plan), trackedFiles());
+  const read = readCheckedPlan();
+  const errors = "errors" in read ? read.errors : checkPlan(read.plan, readWorkflows(read.plan), trackedFiles());
   for (const error of errors) console.error(`job-plan: ${error}`);
   if (errors.length === 0) console.log("job-plan: the plan covers every job of its workflows");
   return errors.length === 0 ? 0 : 1;
@@ -388,7 +432,12 @@ const commandCheck = (): number => {
 
 const commandReplay = async (): Promise<number> => {
   const name = option("--workflow") ?? "";
-  const plan = readPlan();
+  const read = readCheckedPlan();
+  if ("errors" in read) {
+    for (const error of read.errors) console.error(`job-plan: ${error}`);
+    return 1;
+  }
+  const { plan } = read;
   const workflow = readWorkflows(plan).get(name);
   if (!workflow) {
     console.error(`job-plan: no workflow ${name}`);
@@ -415,11 +464,12 @@ const selfTest = (): number => {
     jobs: {
       plan: {
         outputs: { skip: "${{ steps.plan.outputs.skip }}" },
-        steps: [{ run: "bun .github/scripts/job-plan.ts plan --workflow w.yml" }],
+        steps: [{ id: "plan", run: "bun .github/scripts/job-plan.ts --self-test\nbun .github/scripts/job-plan.ts plan --workflow w.yml" }],
       },
       build: { needs: "plan", if: ask("build") },
       test: { needs: ["plan", "build"], if: ask("test") },
       report: { needs: ["plan", "test"], if: `\${{ !cancelled() && ${PLAN_SUCCEEDED} && ${askClause("report")} }}` },
+      publish: { needs: ["plan", "report"], if: ask("publish") },
       docs: { needs: "plan", if: ask("docs") },
     },
   });
@@ -432,6 +482,7 @@ const selfTest = (): number => {
         build: { reads: ["@engine"], checks: ["format.pas"] },
         test: { reads: ["tests/**"] },
         report: { reads: ["scripts/report.js"] },
+        publish: null,
         docs: { reads: ["docs/**", "*.md"] },
       },
     },
@@ -489,26 +540,79 @@ const selfTest = (): number => {
   delete noPlanner.jobs.plan;
   expect("a workflow without the plan job", check(plan(), noPlanner).some((e) => e.includes("has no plan job")), "");
 
+  const quoted = workflow();
+  quoted.jobs.docs.if = `\${{ github.head_ref != 'a || (b' && ${askClause("docs")} }}`;
+  expect("an || or ( inside a quoted string is no operator", check(plan(), quoted).length === 0, check(plan(), quoted));
+  const noWorkflow = plan();
+  noWorkflow.workflows["other.yml"] = {};
+  failsWith("a workflow that does not exist", check(noWorkflow, workflow()), "other.yml: the plan names a workflow that does not exist");
+  const plannerNeeds = workflow();
+  plannerNeeds.jobs.plan.needs = "docs";
+  expect("a plan job that needs another job", check(plan(), plannerNeeds).some((e) => e.includes("the plan job needs no other job")), "");
+  const plannerIf = workflow();
+  plannerIf.jobs.plan.if = "github.event_name == 'pull_request'";
+  failsWith("a plan job with a condition", check(plan(), plannerIf), "the plan job runs whatever the event");
+  const plannerOutput = workflow();
+  plannerOutput.jobs.plan.outputs = { skip: "[]" };
+  failsWith("a plan job whose output is not the planner's", check(plan(), plannerOutput), "output skip is not");
+  const plannerComment = workflow();
+  plannerComment.jobs.plan.steps = [{ id: "plan", run: "# bun .github/scripts/job-plan.ts plan --workflow w.yml\necho skip=[]" }];
+  failsWith("a plan job that only names the command in a comment", check(plan(), plannerComment), "step plan does not run");
+  const plannerSoft = workflow();
+  plannerSoft.jobs.plan["continue-on-error"] = true;
+  failsWith("a plan job that may continue on error", check(plan(), plannerSoft), "may not continue on error");
+  const misspelt = plan() as unknown as { workflows: Record<string, Record<string, unknown>> };
+  misspelt.workflows["w.yml"].test = { read: ["tests/**"] };
+  failsWith("a misspelt key in a job's entry", check(misspelt as unknown as Plan, workflow()), "w.yml test has an unknown key read");
+  const listed = plan() as unknown as { workflows: Record<string, Record<string, unknown>> };
+  listed.workflows["w.yml"].test = ["tests/**"];
+  failsWith("a job's entry written as a list", check(listed as unknown as Plan, workflow()), "neither empty nor a map");
+  const topKey = plan() as unknown as Record<string, unknown>;
+  topKey["run_all"] = [];
+  failsWith("an unknown top-level key", check(topKey as unknown as Plan, workflow()), "unknown top-level key run_all");
+
   // Planning.
   const runs = (changed: string[]): string[] => [...planJobs(plan(), "w.yml", workflow(), changed).run.keys()].sort();
   const same = (label: string, got: string[], want: string[]): void =>
     expect(label, JSON.stringify(got) === JSON.stringify([...want].sort()), { got, want });
   same("a docs change runs docs only", runs(["docs/a.md"]), ["docs"]);
   same("a top-level Markdown file runs docs", runs(["README.md"]), ["docs"]);
-  same("a test change runs the build it needs and the report on it", runs(["tests/a.js"]), ["build", "test", "report"]);
-  same("an engine change runs what the build hands on", runs(["source/a.pas"]), ["build", "test", "report"]);
+  const chain = ["build", "test", "report", "publish"];
+  same("a test change runs the build it needs and everything after it", runs(["tests/a.js"]), chain);
+  same("an engine change flows through every job after the build", runs(["source/a.pas"]), chain);
   same("a build check runs the build alone", runs(["format.pas"]), ["build"]);
-  same("a report script runs its whole chain", runs(["scripts/report.js"]), ["build", "test", "report"]);
+  same("a report script runs its whole chain", runs(["scripts/report.js"]), chain);
   same("a path no job reads runs nothing", runs(["LICENSE"]), []);
-  same("an unknown path runs every job", runs(["docs/a.md", "unknown.txt"]), ["build", "test", "report", "docs"]);
-  same("a workflow change runs every job", runs([".github/workflows/w.yml"]), ["build", "test", "report", "docs"]);
-  same("a deleted file counts", runs(["tests/gone.js"]), ["build", "test", "report"]);
+  same("an unknown path runs every job", runs(["docs/a.md", "unknown.txt"]), [...chain, "docs"]);
+  same("a workflow change runs every job", runs([".github/workflows/w.yml"]), [...chain, "docs"]);
+  same("a deleted file counts", runs(["tests/gone.js"]), chain);
   same("nothing changed runs nothing", runs([]), []);
   expect("skipped jobs are listed", JSON.stringify(planJobs(plan(), "w.yml", workflow(), ["docs/a.md"]).skip) ===
-    JSON.stringify(["build", "test", "report"]), "");
+    JSON.stringify(chain), "");
   same("a glob's * stays inside a directory", runs(["docs/x/y.md"]), ["docs"]);
   expect("*.md does not reach into directories", !matches("*.md", "website/a.md"), "");
   expect("** matches no directory at all", matches("a/**/b", "a/b") && matches("a/**/b", "a/x/y/b"), "");
+  expect("? matches one character of a name, not a /", matches("docs/a?c", "docs/abc") && !matches("docs/a?c", "docs/a/c"), "");
+  expect("a . is a dot", !matches("a.b", "axb"), "");
+
+  // A rename counts under both names, from a real repository.
+  const repo = mkdtempSync(join(tmpdir(), "job-plan-"));
+  try {
+    const run = (...args: string[]): boolean =>
+      git(["-c", "user.name=job-plan", "-c", "user.email=job-plan@invalid", "-c", "commit.gpgsign=false", ...args], repo).ok;
+    run("init", "-q");
+    writeFileSync(join(repo, "old.txt"), "the same contents\n".repeat(20));
+    run("add", "old.txt");
+    run("commit", "-q", "-m", "base");
+    const base = git(["rev-parse", "HEAD"], repo).out.trim();
+    run("mv", "old.txt", "new.txt");
+    run("commit", "-q", "-m", "rename");
+    const listed = changedFiles(base, "HEAD", repo);
+    same("a rename counts under both names", "files" in listed ? listed.files.sort() : [], ["new.txt", "old.txt"]);
+    expect("a commit that is not there cannot be listed", "error" in changedFiles(base, "0".repeat(40), repo), "");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
   if (failures === 0) console.log("job-plan: self-test passed");
   return failures === 0 ? 0 : 1;
 };

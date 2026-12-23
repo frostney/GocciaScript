@@ -818,19 +818,19 @@ Report publication uses `.github/scripts/publish-website-report.sh` for the opti
 
 On a pull request, `pr.yml` and `engine.yml` each start with a `plan` job. It lists the files the pull request changed and runs only the jobs that read one of them. Every other job needs `plan` and shows on the pull request as skipped.
 
-A push to `main`, a tag and a dispatched run still run every job. The planner plans only `pull_request` events.
+Every other event runs every job. The planner plans only `pull_request` events; `pr.yml` runs on no other, and `engine.yml` also runs on pushes to `main` and `feat/g2-**` and when dispatched.
 
 What each job reads is written once, in [`.github/job-plan.yml`](../.github/job-plan.yml). A job's `reads` are the files it, or what it builds or measures, depends on. Every job that needs it reads them too, since it runs that job's output: a change to `source/` runs `build` and every job that tests or measures what `build` built.
 
 A job's `checks` are files only its own steps read, such as `build`'s formatter tests. A job that runs takes every job it needs with it, so `benchmark` always has `build`'s and `build-main`'s artifacts.
 
-The lists come from each job's steps and the scripts they run. They were checked against the files each job opened in an instrumented run ([#3191](https://github.com/frostney/GocciaScript/issues/3191)).
+The lists come from each job's steps and the scripts they run. They were checked against the files the jobs opened in an instrumented run of both workflows ([#3191](https://github.com/frostney/GocciaScript/issues/3191)). `benchmark`, `benchmark-comment` and `timing-comment` were not traced, so theirs come from their scripts alone.
 
-The plan errs towards running. A change under `.github/` (the workflows, the actions, the scripts, the plan and its planner), to `.gitattributes` or to a `.gitignore` runs every job.
+The plan errs towards running. A change to `pr.yml` or `engine.yml`, to `.github/actions/` or `.github/scripts/`, to the plan, to `.gitattributes` or to a `.gitignore` runs every job. The rest of `.github/` (the other workflows, the templates, the settings) is read only by the `docs` and `test-structure` checks.
 
-So does a changed path that no job reads and that the plan's `read-by-none` list does not name. A new kind of file is never left out unseen. The `read-by-none` list holds the editor, agent and release-notes settings that no job reads.
+So does a changed path that no job reads and that the plan's `read-by-none` list does not name. A new kind of file is never left out unseen. The `read-by-none` list holds what no job reads: editor and agent settings, the release-notes settings, the git hooks, the logo sources, the APT packaging files and `vitest.config.js`.
 
-The changed files are those between the merge base of the pull request's base and head commits and its head (`git diff --name-only --no-renames`). A renamed or deleted file counts under every name it had.
+The changed files are those between the merge base of the pull request's base and head commits and its head (`git diff --name-only --no-renames`). A renamed file counts under both names, and a deleted file counts too.
 
 `main`'s newer commits are not in that range. A branch that is behind `main` runs the jobs its own changes need, and a merge of `main` into the branch adds only what the merge brought into it. A stacked pull request compares with the branch below it.
 
@@ -840,7 +840,7 @@ When git cannot list the changed files, the plan job warns and every job runs. W
 
 The merge and comment jobs that run under `!cancelled()` also require `needs.plan.result == 'success'`. A failed job they need still fails them as before.
 
-A skipped comment job posts nothing, so the pull request keeps its earlier comment: nothing that comment measured changed.
+A skipped comment job posts nothing, so the pull request keeps its earlier comment. That comment can describe an earlier head: a later push that undoes the change it measured leaves it in place.
 
 `bun .github/scripts/job-plan.ts check` holds the plan to the workflows. It fails when a workflow gains a job the plan does not name, when the plan names a job that is gone, when a job's `if:` no longer asks the plan or no longer needs `plan`, and when a path in the plan matches no tracked file.
 
