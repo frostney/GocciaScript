@@ -198,6 +198,7 @@ type
     FCopy: TRepeatableOption;
     FCopyReadWrite: TRepeatableOption;
     FEntry: TStringOption;
+    FCwd: TStringOption;
     FDiff: TOptionalStringOption;
     FDiffFile: TStringOption;
     FMaxFsBytes: TByteSizeOption;
@@ -220,6 +221,7 @@ type
     property Copy: TRepeatableOption read FCopy;
     property CopyReadWrite: TRepeatableOption read FCopyReadWrite;
     property Entry: TStringOption read FEntry;
+    property Cwd: TStringOption read FCwd;
     property Diff: TOptionalStringOption read FDiff;
     property DiffFile: TStringOption read FDiffFile;
     property MaxFsBytes: TByteSizeOption read FMaxFsBytes;
@@ -1061,7 +1063,7 @@ const
   SANDBOX_GROUP = 'Sandbox';
   SANDBOX_CONFIG_HINT =
     '; declare sandbox inputs in the config''s "sandbox" section instead';
-  SANDBOX_OPTION_COUNT = 8;
+  SANDBOX_OPTION_COUNT = 9;
 
 type
   { A repeatable option whose help shows a placeholder of its own. }
@@ -1148,6 +1150,11 @@ begin
     'successful run');
   FEntry := CreateString('entry', '<sandbox-path>',
     'Run a path inside the sandbox instead of a host file');
+  FCwd := CreateString('cwd', '<sandbox-path>',
+    'Directory inside the sandbox that relative paths start from ' +
+    '(default: /)');
+  { No key of the config's sandbox section stands in for it. }
+  FCwd.ConfigHint := '';
   FDiff := TSandboxDiffOption.Create('diff',
     'Print sandbox filesystem changes after the run (default: json); ' +
     'json-contents adds each changed file''s bytes, in base64',
@@ -1201,6 +1208,7 @@ begin
   FCopy.Free;
   FCopyReadWrite.Free;
   FEntry.Free;
+  FCwd.Free;
   FDiff.Free;
   FDiffFile.Free;
   FMaxFsBytes.Free;
@@ -1220,10 +1228,11 @@ begin
   Result[1] := FCopy;
   Result[2] := FCopyReadWrite;
   Result[3] := FEntry;
-  Result[4] := FDiff;
-  Result[5] := FDiffFile;
-  Result[6] := FMaxFsBytes;
-  Result[7] := FMaxFsNodes;
+  Result[4] := FCwd;
+  Result[5] := FDiff;
+  Result[6] := FDiffFile;
+  Result[7] := FMaxFsBytes;
+  Result[8] := FMaxFsNodes;
   for I := 0 to High(Removed) do
     Result[SANDBOX_OPTION_COUNT + I] := Removed[I];
 end;
@@ -1244,6 +1253,8 @@ function TGocciaSandboxOptions.FirstSandboxOnlyCommandLineOption: string;
 begin
   if FEntry.Present then
     Result := '--entry'
+  else if FCwd.Present then
+    Result := '--cwd'
   else if FDiff.Present then
     Result := '--diff'
   else if FDiffFile.Present then

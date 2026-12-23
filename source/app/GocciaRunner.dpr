@@ -1957,6 +1957,7 @@ begin
       Host.CopyIn(ARequest.Inputs[I].HostPath, ARequest.Inputs[I].SandboxPath,
         ARequest.Inputs[I].ReadWrite, ARequest.Inputs[I].Pin);
     EntryPath := ResolveSandboxEntry(Host, ARequest);
+    Host.SetWorkingDirectory(ARequest.Cwd);
     Host.CaptureBaseline;
 
     RunResult := Host.Run(EntryPath);

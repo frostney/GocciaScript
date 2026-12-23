@@ -125,6 +125,9 @@ type
       returned, classified; only a capability audit the sink could not take
       is raised (EGocciaCapabilityAuditDeliveryError). }
     function Run(const AEntryPath: string): TGocciaSandboxRunResult;
+    { Where the root run's relative paths start. Raises TCLIUsageError when
+      the copied inputs have no such directory. }
+    procedure SetWorkingDirectory(const APath: string);
     function DiffText(const AFormat: TGocciaSandboxDiffFormat): string;
     { the resolver's import map and aliases, for a run's module resolver }
     procedure ConfigureResolver(const AResolver: TObject);
@@ -165,6 +168,7 @@ type
 implementation
 
 uses
+  CLI.Options,
   TextSemantics,
 
   Goccia.CapabilityAudit,
@@ -575,6 +579,17 @@ function TGocciaSandboxHost.CopyIn(const AHostPath, ASandboxPath: string;
   const AReadWrite: Boolean; const APin: TSandboxHostPin): string;
 begin
   Result := FInputs.CopyIn(AHostPath, ASandboxPath, AReadWrite, APin);
+end;
+
+procedure TGocciaSandboxHost.SetWorkingDirectory(const APath: string);
+var
+  Path: string;
+begin
+  Path := FContext.Fs.Normalize(APath);
+  if not FContext.Fs.IsDirectory(Path) then
+    raise TCLIUsageError.CreateFmt('--cwd %s: the sandbox has no such ' +
+      'directory; copy one there with --copy <host>=%s', [APath, APath]);
+  FContext.Shell.WorkingDirectory := Path;
 end;
 
 procedure TGocciaSandboxHost.CaptureBaseline;

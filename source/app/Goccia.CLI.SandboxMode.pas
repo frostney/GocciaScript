@@ -68,6 +68,8 @@ type
     EntryHost: string;
     { A path inside the sandbox to run (--entry, or the config's `entry`). }
     EntrySandbox: string;
+    { The directory inside the sandbox that relative paths start from. }
+    Cwd: string;
     DiffRequested: Boolean;
     DiffFormat: TGocciaSandboxDiffFormat;
     { Absolute host path the diff is written to; '' prints it. }
@@ -654,7 +656,7 @@ begin
     not TryInferDiffFormat(ARequest.DiffFile, ARequest.DiffFormat) then
     raise TParseError.CreateFmt(
       'Cannot tell the diff format from "%s": name the file .json or ' +
-      '.diff, or pass --diff=json or --diff=unified',
+      '.diff, or pass --diff=json, --diff=json-contents or --diff=unified',
       [ExtractFileName(ARequest.DiffFile)]);
 end;
 
@@ -750,6 +752,11 @@ begin
     raise TCLIUsageError.Create('sandbox mode needs an entry: pass a host ' +
       'file, or --entry <sandbox-path> for a copied one (sandbox mode does ' +
       'not read stdin)');
+
+  Result.Cwd := SANDBOX_ROOT;
+  if AOptions.Cwd.FromCommandLine then
+    Result.Cwd := CheckedSandboxPath(CommandLineSandboxPath(
+      AOptions.Cwd.Value, '--cwd'), '--cwd');
 
   { The inputs. }
   if UseConfig then

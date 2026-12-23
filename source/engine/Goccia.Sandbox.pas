@@ -359,6 +359,14 @@ end;
 
 { ---- the file system ---- }
 
+{ a relative path starts at the sandbox's working directory, as the shell's and a glob's do }
+function AtCwd(const Path: UnicodeString): UnicodeString;
+begin
+  Result := Path;
+  if (Path <> '') and (Path[1] <> '/') and (Path[1] <> '\') and (Box.Shell.WorkingDirectory <> '/') then
+    Result := Box.Shell.WorkingDirectory + '/' + Path;
+end;
+
 { sbRead(path, text): the file's text, or its bytes as an ArrayBuffer }
 function SB_Read(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path: UnicodeString; Bytes: TBytes; Text: UnicodeString;
@@ -368,13 +376,13 @@ begin
   try
     if BoolArg(Args, Argc, 2) then
     begin
-      Text := Box.Fs.ReadAllText(Path);
+      Text := Box.Fs.ReadAllText(AtCwd(Path));
       if not HeapReserve(StringBytes(Length(Text))) then
         Exit(ThrowMemoryLimit);
       Res := StrFromUnicode(Text);
       Exit(True);
     end;
-    Bytes := Box.Fs.ReadAllBytes(Path);
+    Bytes := Box.Fs.ReadAllBytes(AtCwd(Path));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'readFile', Path, '', False));
     on E: Exception do
@@ -414,15 +422,15 @@ begin
     begin
       { opening for append refuses a read-only path before the content is copied, and creates a missing file; an
         append does not read, so the access time stays }
-      Box.Fs.Open(Path, omAppend).Free;
-      Existing := Box.Fs.SnapshotReadAllBytes(Path);
+      Box.Fs.Open(AtCwd(Path), omAppend).Free;
+      Existing := Box.Fs.SnapshotReadAllBytes(AtCwd(Path));
       SetLength(Combined, Length(Existing) + Length(Data));
       if Length(Existing) > 0 then Move(Existing[0], Combined[0], Length(Existing));
       if Length(Data) > 0 then Move(Data[0], Combined[Length(Existing)], Length(Data));
-      Box.Fs.WriteAllBytes(Path, Combined);
+      Box.Fs.WriteAllBytes(AtCwd(Path), Combined);
     end
     else
-      Box.Fs.WriteAllBytes(Path, Data);
+      Box.Fs.WriteAllBytes(AtCwd(Path), Data);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, Op, Path, '', False));
     on E: Exception do
@@ -442,7 +450,7 @@ begin
   Path := StrArg(Args, Argc, 1);
   Recursive := BoolArg(Args, Argc, 2);
   try
-    First := Box.Fs.MakeDirectoryWithResult(Path, Recursive);
+    First := Box.Fs.MakeDirectoryWithResult(AtCwd(Path), Recursive);
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'mkdir', Path, '', False));
     on E: Exception do
@@ -462,7 +470,7 @@ begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   try
-    Entries := Box.Fs.List(Path);
+    Entries := Box.Fs.List(AtCwd(Path));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'readdir', Path, '', False));
     on E: Exception do
@@ -486,7 +494,7 @@ begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   try
-    S := Box.Fs.Stat(Path);
+    S := Box.Fs.Stat(AtCwd(Path));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'stat', Path, '', False));
     on E: Exception do
@@ -518,7 +526,7 @@ begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   try
-    B := Box.Fs.Exists(Path);
+    B := Box.Fs.Exists(AtCwd(Path));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'exists', Path, '', False));
     on E: Exception do
@@ -537,7 +545,7 @@ begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
   try
-    Box.Fs.DeletePath(Path, BoolArg(Args, Argc, 2));
+    Box.Fs.DeletePath(AtCwd(Path), BoolArg(Args, Argc, 2));
   except
     on E: ESandboxFsError do Exit(ThrowFsError(E, 'rm', Path, '', False));
     on E: Exception do
@@ -559,7 +567,7 @@ begin
   Dest := StrArg(Args, Argc, 2);
   Copy_ := BoolArg(Args, Argc, 3);
   try
-    if Copy_ then Box.Fs.CopyPath(Path, Dest, False) else Box.Fs.MovePath(Path, Dest);
+    if Copy_ then Box.Fs.CopyPath(AtCwd(Path), AtCwd(Dest), False) else Box.Fs.MovePath(AtCwd(Path), AtCwd(Dest));
   except
     on E: ESandboxFsError do
       if Copy_ then Exit(ThrowFsError(E, 'copyFile', Path, Dest, True))
