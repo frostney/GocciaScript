@@ -95,6 +95,10 @@ type
     procedure TestGlobsMatchWholeCharacters;
     procedure TestTwoCharacterDelimitersStillRefused;
     procedure TestSedNumberAndGlobalFlag;
+    procedure TestSedSecondNumberRefused;
+    procedure TestSedRepeatedGlobalOrPrintRefused;
+    procedure TestSedNumberTakenByItsValue;
+    procedure TestSedBlanksBeforeFlags;
     procedure TestSedEmptyMatchStepsWholeCharacter;
     procedure TestCutCharactersAreWhole;
     procedure TestTrTranslatesWholeCharacters;
@@ -246,6 +250,14 @@ begin
     TestTwoCharacterDelimitersStillRefused);
   Test('sed s with a number and g replaces from that match on',
     TestSedNumberAndGlobalFlag);
+  Test('sed s refuses a second number among its flags',
+    TestSedSecondNumberRefused);
+  Test('sed s refuses g or p given twice and takes i and I again',
+    TestSedRepeatedGlobalOrPrintRefused);
+  Test('sed s takes its number by its value, leading zeros and all',
+    TestSedNumberTakenByItsValue);
+  Test('sed s skips blanks before each of its flags',
+    TestSedBlanksBeforeFlags);
   Test('sed s steps past an empty match by a whole character',
     TestSedEmptyMatchStepsWholeCharacter);
   Test('cut -c counts a character outside the BMP once',
@@ -1446,6 +1458,73 @@ begin
   ExpectOutput('echo aaaa | sed s/a/b/g', 'bbbb'#10);
   ExpectOutput('echo aaaa | sed s/a/b/', 'baaa'#10);
   ExpectOutput('echo aaaa | sed s/a/b/5', 'aaaa'#10);
+end;
+
+// GNU sed reads the flags after s the same way: one number, g and p once
+// each, i and I as often as given, and blanks before any flag skipped.
+procedure TTestSandboxShell.TestSedSecondNumberRefused;
+begin
+  ExpectUsageError('echo aaaa | sed s/a/b/2p3',
+    'sed: repeated s occurrence count: 3');
+  ExpectUsageError('echo aaaa | sed s/a/b/2g3',
+    'sed: repeated s occurrence count: 3');
+  ExpectUsageError('echo aaaa | sed s/a/b/1i2',
+    'sed: repeated s occurrence count: 2');
+  ExpectUsageError('echo aaaa | sed s/a/b/2I03',
+    'sed: repeated s occurrence count: 03');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/2 3''',
+    'sed: repeated s occurrence count: 3');
+  // Guard: digits next to each other are one number.
+  ExpectOutput('echo aaaaaaaaaaaaa | sed s/a/b/12', 'aaaaaaaaaaaba'#10);
+end;
+
+procedure TTestSandboxShell.TestSedRepeatedGlobalOrPrintRefused;
+begin
+  ExpectUsageError('echo aaaa | sed s/a/b/gg', 'sed: repeated s flag: g');
+  ExpectUsageError('echo aaaa | sed s/a/b/g2g', 'sed: repeated s flag: g');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/g g''',
+    'sed: repeated s flag: g');
+  ExpectUsageError('echo aaaa | sed s/a/b/pp', 'sed: repeated s flag: p');
+  ExpectUsageError('echo aaaa | sed -n s/a/b/p2p', 'sed: repeated s flag: p');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/p p''',
+    'sed: repeated s flag: p');
+  ExpectOutput('echo Aaaa | sed s/a/b/iI', 'baaa'#10);
+  ExpectOutput('echo Aaaa | sed s/a/b/ii2', 'Abaa'#10);
+end;
+
+procedure TTestSandboxShell.TestSedNumberTakenByItsValue;
+begin
+  ExpectOutput('echo aaaa | sed s/a/b/02', 'abaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/002g', 'abbb'#10);
+  ExpectOutput('echo aaaaaaaaaaaa | sed s/a/b/010', 'aaaaaaaaabaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/0002147483647', 'aaaa'#10);
+  ExpectUsageError('echo aaaa | sed s/a/b/0',
+    'sed: invalid s occurrence count: 0');
+  ExpectUsageError('echo aaaa | sed s/a/b/00',
+    'sed: invalid s occurrence count: 0');
+  ExpectUsageError('echo aaaa | sed s/a/b/g0',
+    'sed: invalid s occurrence count: 0');
+  ExpectUsageError('echo aaaa | sed s/a/b/2147483648',
+    'sed: s occurrence count overflow');
+  ExpectUsageError('echo aaaa | sed s/a/b/0002147483648',
+    'sed: s occurrence count overflow');
+end;
+
+procedure TTestSandboxShell.TestSedBlanksBeforeFlags;
+begin
+  ExpectOutput('echo aaaa | sed ''s/a/b/ g''', 'bbbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/2 g''', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/'#9'2'#9'g''', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/ g p ''', 'bbbb'#10'bbbb'#10);
+  ExpectOutput('echo aaaa | sed -e ''s/a/b/ 2'' -e p',
+    'abaa'#10'abaa'#10);
+  // Guards: a blank before a ; or a line break still ends the flags.
+  ExpectOutput('echo aaaa | sed ''s/a/b/g ;p''', 'bbbb'#10'bbbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/2 '#10'p''', 'abaa'#10'abaa'#10);
+  // A command after a blank is no flag; w stays refused.
+  ExpectUsageError('echo aaaa | sed ''s/a/b/ s/a/c/''',
+    'sed: unknown s flag: s');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/ w''', 'sed: unknown s flag: w');
 end;
 
 procedure TTestSandboxShell.TestSedEmptyMatchStepsWholeCharacter;

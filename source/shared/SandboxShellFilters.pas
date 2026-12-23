@@ -3161,7 +3161,9 @@ var
     Cmd: TSedCommand;
     CmdChar: Char;
     Delim, PatText, RepText, RegErr: string;
-    IgnoreCase, CmdOwned: Boolean;
+    IgnoreCase, CmdOwned, HasCount: Boolean;
+    Count: Int64;
+    CountStart: Integer;
   begin
     AErr := '';
     Cursor := 1;
@@ -3242,30 +3244,71 @@ var
                 Exit(False);
               end;
               IgnoreCase := False;
+              HasCount := False;
               Cmd.NthOccurrence := 0;
-              while (Cursor <= ScriptLen) and (AScript[Cursor] <> ';') and
-                (AScript[Cursor] <> #10) and (AScript[Cursor] <> #13) and
-                (AScript[Cursor] <> ' ') and (AScript[Cursor] <> #9) do
+              // The flags are read as GNU sed reads them: blanks before a
+              // flag are skipped, the number is one run of digits taken by
+              // its value (02 is 2), and the number, g and p come once each.
+              while Cursor <= ScriptLen do
               begin
+                while (Cursor <= ScriptLen) and
+                  ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+                  Inc(Cursor);
+                if (Cursor > ScriptLen) or (AScript[Cursor] = ';') or
+                   (AScript[Cursor] = #10) or (AScript[Cursor] = #13) then
+                  Break;
                 case AScript[Cursor] of
-                  'g': Cmd.GlobalFlag := True;
+                  'g':
+                    begin
+                      if Cmd.GlobalFlag then
+                      begin
+                        AErr := 'repeated s flag: g';
+                        Exit(False);
+                      end;
+                      Cmd.GlobalFlag := True;
+                    end;
                   'i', 'I': IgnoreCase := True;
-                  'p': Cmd.PrintFlag := True;
+                  'p':
+                    begin
+                      if Cmd.PrintFlag then
+                      begin
+                        AErr := 'repeated s flag: p';
+                        Exit(False);
+                      end;
+                      Cmd.PrintFlag := True;
+                    end;
                   '0'..'9':
                     begin
-                      if (Cmd.NthOccurrence = 0) and (AScript[Cursor] = '0') then
+                      CountStart := Cursor;
+                      while (Cursor <= ScriptLen) and
+                        CharInSet(AScript[Cursor], ['0'..'9']) do
+                        Inc(Cursor);
+                      if HasCount then
+                      begin
+                        AErr := 'repeated s occurrence count: ' +
+                          Copy(AScript, CountStart, Cursor - CountStart);
+                        Exit(False);
+                      end;
+                      Count := 0;
+                      while CountStart < Cursor do
+                      begin
+                        Count := Count * 10 +
+                          (Ord(AScript[CountStart]) - Ord('0'));
+                        if Count > High(Integer) then
+                        begin
+                          AErr := 's occurrence count overflow';
+                          Exit(False);
+                        end;
+                        Inc(CountStart);
+                      end;
+                      if Count = 0 then
                       begin
                         AErr := 'invalid s occurrence count: 0';
                         Exit(False);
                       end;
-                      if Int64(Cmd.NthOccurrence) * 10 +
-                         (Ord(AScript[Cursor]) - Ord('0')) > High(Integer) then
-                      begin
-                        AErr := 's occurrence count overflow';
-                        Exit(False);
-                      end;
-                      Cmd.NthOccurrence := Cmd.NthOccurrence * 10 +
-                        (Ord(AScript[Cursor]) - Ord('0'));
+                      Cmd.NthOccurrence := Integer(Count);
+                      HasCount := True;
+                      Continue;
                     end;
                 else
                   AErr := 'unknown s flag: ' +
