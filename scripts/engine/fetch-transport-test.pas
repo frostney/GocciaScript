@@ -7,7 +7,7 @@ program FetchTransportTest;
   was taken; a raising transport; the requests fetch() or the client refuses before the transport; the 16-request
   cap and the order requests reach the transport; a pooled thread's next engine going to the network; a sandbox
   child with no transport unless its host gives it one; and FetchOverNetwork forwarding to the network with the
-  redirect mode and the hop checks. Builds against the runner target (the sandbox host); takes the fetch test
+  redirect mode and the hop checks, and reporting its hops. Builds against the runner target (the sandbox host); takes the fetch test
   server's base URL (scripts/fetch_test_server.py); prints "Fetch transport: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -40,6 +40,8 @@ type
     { the requests' URLs in the order they reached the transport }
     URLs: array of string;
     Threads: TList;
+    { mForward: "<path> <status>;" for each hop FetchOverNetwork reported }
+    Hops: string;
     { mTwice: what the first and the second answer returned }
     FirstTaken, SecondTaken: Boolean;
     constructor Create(AMode: TMode);
@@ -61,7 +63,9 @@ type
   public
     Request: TGocciaFetchTransportRequest;
     Responder: IGocciaFetchResponder;
+    Transport: TTestTransport;
     procedure Execute; override;
+    procedure AddHop(const AExchange: THTTPExchange);
   end;
 
   TSink = class
@@ -200,6 +204,7 @@ begin
         F := TForwardThread.Create(True);
         F.Request := ARequest;
         F.Responder := AResponder;
+        F.Transport := Self;
         Threads.Add(F);
         F.Start;
       end;
@@ -215,8 +220,14 @@ end;
 
 procedure TForwardThread.Execute;
 begin
-  FetchOverNetwork(Request, Responder);
+  FetchOverNetwork(Request, Responder, AddHop);
   Responder := nil;
+end;
+
+procedure TForwardThread.AddHop(const AExchange: THTTPExchange);
+begin
+  Transport.Hops := Transport.Hops + StringReplace(AExchange.URL, BaseURL, '', []) + ' ' +
+    IntToStr(AExchange.StatusCode) + ';';
 end;
 
 constructor TSink.Create;
@@ -654,6 +665,7 @@ begin
     '[200,"hello world"]', 'a forwarded request');
   Expect(RunWith(Ref, 'const r = await fetch(base + "/redirect"); return [r.redirected, r.url.endsWith("/json")];'),
     '[true,true]', 'a forwarded redirect');
+  Expect(T.Hops, '/text 200;/redirect 302;/json 200;', 'every hop is reported before its request is answered');
   Expect(RunWith(Ref, 'const r = await fetch(base + "/redirect", { redirect: "manual" }); return r.status;'),
     '302', 'a forwarded manual redirect');
   Check(Pos('threw PermissionDenied', RunWith(Ref, 'await fetch(base + "/redirect-external");')) = 1,

@@ -112,6 +112,10 @@ type
     procedure TestReusedHopChecksTheApprovedIPv6Winner;
     {$ENDIF}
     {$ENDIF}
+    procedure TestReportsEachHop;
+    procedure TestReportsAReplacedConnectionOnce;
+    procedure TestReportsAFailedHop;
+    procedure TestReportsARefusedHop;
     procedure TestComparesOrigins;
     procedure TestClassifiesPrivateAddressRanges;
     procedure TestClassifiesPublicAddressesAsRoutable;
@@ -560,6 +564,56 @@ begin
       AReason := 'denied by the test';
       Result := False;
     end;
+  end;
+end;
+
+type
+  { Keeps every exchange a request reports. }
+  TExchangeLog = class
+  public
+    Exchanges: array of THTTPExchange;
+    procedure Add(const AExchange: THTTPExchange);
+    { A line for each: the method, the status, whether the connection was new
+      or reused, and a letter for each step made, "-" for one not made. Checks
+      that the steps fit in the exchange's whole time. }
+    function Summary: string;
+  end;
+
+procedure TExchangeLog.Add(const AExchange: THTTPExchange);
+begin
+  SetLength(Exchanges, Length(Exchanges) + 1);
+  Exchanges[High(Exchanges)] := AExchange;
+end;
+
+function TExchangeLog.Summary: string;
+const
+  STEP_LETTERS: array[THTTPExchangeStep] of Char = (
+    'L', 'C', 'T', 'S', 'W', 'R');
+  CONNECTION: array[Boolean] of string = (' new ', ' reused ');
+var
+  Exchange: THTTPExchange;
+  Step: THTTPExchangeStep;
+  Total: Int64;
+begin
+  Result := '';
+  for Exchange in Exchanges do
+  begin
+    if Result <> '' then
+      Result := Result + '|';
+    Result := Result + Exchange.Method + ' ' + IntToStr(Exchange.StatusCode) +
+      CONNECTION[Exchange.ReusedConnection];
+    Total := 0;
+    for Step := Low(THTTPExchangeStep) to High(THTTPExchangeStep) do
+      if Exchange.StepNanoseconds[Step] = HTTP_STEP_NOT_MADE then
+        Result := Result + '-'
+      else
+      begin
+        Result := Result + STEP_LETTERS[Step];
+        Inc(Total, Exchange.StepNanoseconds[Step]);
+      end;
+    if (Exchange.StartedNanoseconds = 0) or
+       (Total > Exchange.FinishedNanoseconds - Exchange.StartedNanoseconds) then
+      Result := Result + ' (its steps do not fit in its time)';
   end;
 end;
 
@@ -1240,6 +1294,11 @@ begin
     TestReusedHopChecksTheApprovedIPv6Winner);
   {$ENDIF}
   {$ENDIF}
+  Test('Reports each hop it makes', TestReportsEachHop);
+  Test('Reports a hop made again on a new connection once',
+    TestReportsAReplacedConnectionOnce);
+  Test('Reports a failed hop', TestReportsAFailedHop);
+  Test('Reports a refused hop', TestReportsARefusedHop);
   Test('Compares origins by scheme, host and port', TestComparesOrigins);
   Test('Classifies private address ranges',
     TestClassifiesPrivateAddressRanges);
@@ -2163,14 +2222,21 @@ end;
 procedure THTTPClientTests.TestBrotliIsAcceptedOverTLS;
 var
   CertificateFile, KeyFile: string;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
   Server: TAnsweringTLSServer;
 begin
+  Log := TExchangeLog.Create;
   TrustTestCertificate(CertificateFile, KeyFile);
   try
     Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1);
     try
-      HTTPGet(Format('https://localhost:%d/', [Server.Port]), nil, nil, 10000);
+      Policy := DefaultHTTPPolicy;
+      Policy.OnExchange := Log.Add;
+      HTTPGet(Format('https://localhost:%d/', [Server.Port]), nil, nil, 10000,
+        Policy);
       Server.WaitFor;
+      Expect<string>(Log.Summary).ToBe('GET 200 new LCTSWR');
       Expect<Boolean>(Pos('Accept-Encoding: gzip, deflate, br'#13#10,
         Server.LastRequest) > 0).ToBe(True);
     finally
@@ -2179,6 +2245,7 @@ begin
   finally
     DeleteFile(CertificateFile);
     DeleteFile(KeyFile);
+    Log.Free;
   end;
 end;
 
@@ -4090,6 +4157,145 @@ end;
 { HTML Standard, same origin: scheme, host and port. An HTTPS-to-HTTP
   redirect changes the scheme, so it is another origin even on the same
   host and port. }
+procedure THTTPClientTests.TestReportsEachHop;
+const
+  URL = 'http://127.0.0.1:%d/%s';
+var
+  Answer: RawByteString;
+  Exchange: THTTPExchange;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  Answer := CodedResponse('gzip', CODED_TEXT_GZIP);
+  Log := TExchangeLog.Create;
+  Server := TKeepAliveServer.Create(['HTTP/1.1 303 See Other'#13#10 +
+    'Location: /next'#13#10'Content-Length: 0'#13#10#13#10,
+    KEEP_ALIVE_HOP, Answer]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    HTTPPost(Format(URL + '#part', [Server.Port, 'start']), nil,
+      TBytes.Create(1, 2, 3), nil, 5000, Policy);
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe(
+      'POST 303 new LC-SWR|GET 302 reused ---SWR|GET 200 reused ---SWR');
+
+    Exchange := Log.Exchanges[0];
+    Expect<string>(Exchange.URL).ToBe(Format(URL, [Server.Port, 'start']));
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'host'))
+      .ToBe(Format('127.0.0.1:%d', [Server.Port]));
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'accept-encoding'))
+      .ToBe('gzip, deflate');
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'content-length'))
+      .ToBe('3');
+    Expect<Integer>(Exchange.RequestBodyBytes).ToBe(3);
+    Expect<string>(FindHeader(Exchange.ResponseHeaders, 'location'))
+      .ToBe('/next');
+
+    Exchange := Log.Exchanges[2];
+    Expect<string>(Exchange.RemoteAddress).ToBe('127.0.0.1');
+    Expect<string>(Exchange.ResponseProtocol).ToBe('HTTP/1.1');
+    Expect<string>(Exchange.StatusText).ToBe('OK');
+    // the body as it was received: the script's is longer
+    Expect<Integer>(Exchange.ResponseBodyBytes)
+      .ToBe(Length(CODED_TEXT_GZIP) div 2);
+    Expect<Integer>(Exchange.ResponseHeaderBytes)
+      .ToBe(Length(Answer) - Exchange.ResponseBodyBytes);
+    Expect<string>(Exchange.Error).ToBe('');
+  finally
+    Server.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsAReplacedConnectionOnce;
+var
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  Log := TExchangeLog.Create;
+  Server := TKeepAliveServer.Create(['{close}' + KEEP_ALIVE_HOP,
+    KEEP_ALIVE_DONE]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 5000,
+      Policy);
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe(
+      'GET 302 new LC-SWR|GET 200 new LC-SWR');
+  finally
+    Server.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsAFailedHop;
+var
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Log := TExchangeLog.Create;
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    Server := TCannedResponseServer.Create([
+      'HTTP/1.1 200 OK'#13#10'Content-Length: 10'#13#10#13#10'abc', '']);
+    try
+      Expect<string>(FetchStart(Server, Policy, Response))
+        .ToBe('error: HTTP response body ended before its declared length');
+      Expect<string>(Log.Summary).ToBe('GET 200 new LC-SWR');
+      Expect<string>(Log.Exchanges[0].Error)
+        .ToBe('HTTP response body ended before its declared length');
+      Expect<Integer>(Log.Exchanges[0].ResponseBodyBytes).ToBe(0);
+
+      FetchStart(Server, Policy, Response);
+      Server.WaitFor;
+      Expect<string>(Log.Summary).ToBe(
+        'GET 200 new LC-SWR|GET 0 new LC-SW-');
+    finally
+      Server.Free;
+    end;
+  finally
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsARefusedHop;
+var
+  Gate: TMethodHopGate;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+begin
+  Log := TExchangeLog.Create;
+  Gate := TMethodHopGate.Create;
+  try
+    Gate.AllowNamePost := False;
+    Gate.ReportMethodDenied := True;
+    Policy := DefaultHTTPPolicy;
+    Policy.MethodHostCheck := Gate.Check;
+    Policy.OnExchange := Log.Add;
+    try
+      HTTPPost('http://127.0.0.1:18080/submit', nil, nil, nil, 5000, Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        Expect<string>(Log.Exchanges[0].Error).ToBe(E.Message);
+    end;
+    Expect<string>(Log.Summary).ToBe('POST 0 new L-----');
+    Expect<string>(Log.Exchanges[0].DeniedScope)
+      .ToBe('POST 127.0.0.1:18080');
+    Expect<string>(Log.Exchanges[0].RemoteAddress).ToBe('');
+    Expect<Integer>(Length(Log.Exchanges[0].RequestHeaders)).ToBe(0);
+  finally
+    Gate.Free;
+    Log.Free;
+  end;
+end;
+
 procedure THTTPClientTests.TestComparesOrigins;
 begin
   Expect<Boolean>(IsSameHTTPOrigin('https://h.example/a',
