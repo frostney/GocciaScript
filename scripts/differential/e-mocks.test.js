@@ -69,6 +69,23 @@ describe("mock semantics (vitest-documented behavior)", () => {
     const m = vi.fn();
     expect(m).toMatchObject(m);
   });
+  test("toHaveReturnedWith compares from the expected value's last key", () => {
+    class Boom extends Error {}
+    const boom = Object.defineProperty({}, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    const fn = vi.fn(() => ({ a: 1, o: { v: 1 } }));
+    fn();
+    expect(fn).not.toHaveReturnedWith({ o: boom, a: 2 });
+  });
+  test("toHaveReturnedWith counts the returned error's cause, as it compares the expected value first", () => {
+    const fn = vi.fn(() => new Error("m", { cause: "c" }));
+    fn();
+    expect(fn).not.toHaveReturnedWith(new Error("m"));
+  });
   test("toMatchObject matches a mock function in an object by identity", () => {
     const m = vi.fn();
     expect({ m, other: 1 }).toMatchObject({ m });

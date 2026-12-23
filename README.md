@@ -128,17 +128,18 @@ none of them ships yet.
 
 ## Where it is going
 
-The goals, in the order [VISION.md](VISION.md) sets them. The stable C ABI and
+These are the goals [VISION.md](VISION.md) sets. The stable C ABI and
 `.gcbundle` are planned; neither ships yet.
 
 - **Conformance.** All of test262 in every mode it requires, strict and
   non-strict, Annex B and staging included. Progress is on the
   [compatibility dashboard](https://www.gocciascript.dev/compatibility).
-- **Performance.** An interpreter faster than QuickJS first, then `.gcbundle`
-  bytecode artifacts, a baseline JIT on every target (today only Linux x86-64
-  has one) and a compiled executable; see [Benchmarks](docs/benchmarks.md).
-- **1.0.** A stable C ABI and public API, all of test262, an interpreter faster
-  than QuickJS, and `.gcbundle`.
+- **Performance.** Excellent performance matters in an engine people embed.
+  `.gcbundle` bytecode artifacts, a baseline JIT on every target (today only
+  Linux x86-64 has one) and a compiled executable are planned. The
+  [Performance Barometer](https://www.gocciascript.dev/performance) shows the
+  current measurements, and [Benchmarks](docs/benchmarks.md) explains them.
+- **1.0.** A stable C ABI and public API, all of test262, and `.gcbundle`.
 
 ## Reference host: a sandbox for AI agents
 
