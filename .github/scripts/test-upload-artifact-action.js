@@ -428,9 +428,10 @@ test('jobs checking out base.sha restore the PR upload action before uploading',
   let checkedBaseJobs = 0;
   for (const [file, jobs] of workflows) {
     for (const [jobId, { steps }] of jobs) {
-      const checksOutBase = steps.some(
+      const baseIdx = steps.findIndex(
         s => (s.uses || '').startsWith('actions/checkout@') && /base\.sha/.test(s.with.ref || ''),
       );
+      const checksOutBase = baseIdx !== -1;
       const uploadIdx = steps.findIndex(s => s.uses === SHARED_USES);
       if (!checksOutBase || uploadIdx === -1) continue;
       checkedBaseJobs += 1;
@@ -441,7 +442,7 @@ test('jobs checking out base.sha restore the PR upload action before uploading',
           /^\s*git checkout "\$GITHUB_SHA" -- \.github\/actions\/upload-artifact\s*$/m.test(s.run),
       );
       assert.ok(
-        restoreIdx !== -1 && restoreIdx < uploadIdx,
+        restoreIdx !== -1 && baseIdx < restoreIdx && restoreIdx < uploadIdx,
         `${file} job ${jobId} checks out base.sha and calls ${SHARED_USES} without first restoring action.yml from $GITHUB_SHA`,
       );
     }
