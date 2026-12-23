@@ -509,3 +509,26 @@ describe("division after a new expression's type arguments whose callee is", () 
     expect(Holder.make().children).toEqual([2]);
   });
 });
+
+describe("a regular expression after a comparison with the result of a member named new", () => {
+  const o = { new: (n) => n };
+
+  test("on the line after its dot", () => {
+    // prettier-ignore
+    const compared = o.
+      new(1) < 2 > /<b>/.test("<b>");
+    expect(compared).toBe(false);
+  });
+
+  test("after a dot and a space", () => {
+    // prettier-ignore
+    const compared = o. new(1) < 2 > /<b>/.test("<b>");
+    expect(compared).toBe(false);
+  });
+
+  test("after an optional chain's dot and a comment", () => {
+    // prettier-ignore
+    const compared = o?./* c */new(1) < 2 > /<b>/.test("<b>");
+    expect(compared).toBe(false);
+  });
+});

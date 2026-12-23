@@ -123,12 +123,14 @@ type
     FListParser: TGocciaParser;
     FListLexer: TGocciaLexer;
     // Whether a `<` after a `new` and its callee may open type arguments, as
-    // it does in a TypeScript file. If so, FCalleeEnd is the FLastSignificant
-    // at which the callee read last ends, or goes on after a `.` or `#`; any
-    // other token after it moves FLastSignificant on. FCalleeBrackets holds
-    // the depths of the open parentheses and square brackets that belong to a
-    // callee, innermost last (NoteCalleeWord, NoteCalleeOperator).
+    // it does in a TypeScript file. If so, FNewEnd is the FLastSignificant at
+    // which the last `new` ends, and FCalleeEnd the one at which the callee
+    // read last ends, or goes on after a `.` or `#`; any other token after
+    // either moves FLastSignificant on. FCalleeBrackets holds the depths of
+    // the open parentheses and square brackets that belong to a callee,
+    // innermost last (NoteCalleeWord, NoteCalleeOperator).
     FNewTakesTypeArguments: Boolean;
+    FNewEnd: Integer;
     FCalleeEnd: Integer;
     FBracketDepth: Integer;
     FCalleeBrackets: array of Integer;
@@ -188,12 +190,11 @@ type
     procedure NoteTypeAfterWord(const AWord: string;
       const AStart, AOperandEnd: Integer);
     procedure NoteNewTypeArguments;
-    procedure NoteCalleeWord(const ABefore: Integer);
+    procedure NoteCalleeWord(const AWord: string; const ABefore: Integer);
     procedure NoteCalleeOperator(const ABefore: Integer);
     function CalleeMayStart(const ABefore: Integer): Boolean;
     function IsMemberName(const AStart: Integer): Boolean;
-    function EndsInKeyword(const AEnd: Integer;
-      const AKeyword: string): Boolean;
+    function EndsInDefaultKeyword(const AEnd: Integer): Boolean;
     function HasLineBreakBetween(const AStart, AEnd: Integer): Boolean;
     procedure CopyNumber;
     procedure CopyOperator;
@@ -821,7 +822,7 @@ begin
   Result := Copy(FSource, Start, FPos - Start);
   FLastTokenKind := TokenKindAfterWord(Result, Start);
   NoteTypeAfterWord(Result, Start, OperandEnd);
-  NoteCalleeWord(Before);
+  NoteCalleeWord(Result, Before);
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
@@ -836,7 +837,7 @@ begin
     Exit;
   // `export default as(x)` names a function.
   if ((AWord = KEYWORD_AS) or (AWord = KEYWORD_SATISFIES)) and
-     not EndsInKeyword(AOperandEnd, KEYWORD_DEFAULT) and
+     not EndsInDefaultKeyword(AOperandEnd) and
      not HasLineBreakBetween(AOperandEnd + 1, AStart) then
     FTypeEnd := TypeEndAt(FPos, 0, FTypeScannedTo);
 end;
@@ -844,7 +845,7 @@ end;
 { Notes where the type arguments end that open at FPos, a `<` after a `new` and
   its callee in a TypeScript file, for what NoteTypeAfterWord notes a type for.
   What is between those angles can also be an operand,
-  `new a < (b) > /c/.test(d)`, so the parser says which it is: it reads the
+  `new a < (f()) > /c/.test(d)`, so the parser says which it is: it reads the
   output of this pass, and a second answer that differed would refuse valid
   source. }
 procedure TGocciaJSXTransformer.NoteNewTypeArguments;
@@ -872,16 +873,23 @@ end;
 // callee of a `new`.
 function TGocciaJSXTransformer.CalleeMayStart(const ABefore: Integer): Boolean;
 begin
-  Result := FNewTakesTypeArguments and EndsInKeyword(ABefore, KEYWORD_NEW);
+  Result := (FNewEnd > 0) and (ABefore = FNewEnd);
 end;
 
-// Notes the callee of a `new` that the word just copied starts or goes on.
-procedure TGocciaJSXTransformer.NoteCalleeWord(const ABefore: Integer);
+// Notes a `new`, or the callee of one that AWord, just copied, starts or goes
+// on. ABefore is the FLastSignificant before the word: in `x. new` it is the
+// `.` of a member.
+procedure TGocciaJSXTransformer.NoteCalleeWord(const AWord: string;
+  const ABefore: Integer);
 begin
+  if not FNewTakesTypeArguments then
+    Exit;
   if CalleeMayStart(ABefore) or
      ((FCalleeEnd > 0) and (ABefore = FCalleeEnd) and
       CharInSet(FSource[ABefore], ['.', '#'])) then
     FCalleeEnd := FLastSignificant;
+  if (AWord = KEYWORD_NEW) and not IsMemberName(ABefore + 1) then
+    FNewEnd := FLastSignificant;
 end;
 
 { Notes the callee of a `new` that the character just copied starts, goes on or
@@ -936,7 +944,7 @@ begin
   Result := False;
 end;
 
-// Whether the word at AStart is a member's or a private name, whatever it
+// Whether a word at AStart is a member's or a private name, whatever it
 // spells: it stands right after a `.` or `#`, but not after a spread's `...`.
 function TGocciaJSXTransformer.IsMemberName(const AStart: Integer): Boolean;
 begin
@@ -945,21 +953,18 @@ begin
      not ((AStart > 2) and (FSource[AStart - 2] = '.'))));
 end;
 
-// Whether the word that ends at AEnd is AKeyword, not a member of its name.
-function TGocciaJSXTransformer.EndsInKeyword(const AEnd: Integer;
-  const AKeyword: string): Boolean;
+// Whether the word that ends at AEnd is the keyword `default`.
+function TGocciaJSXTransformer.EndsInDefaultKeyword(
+  const AEnd: Integer): Boolean;
 var
-  Index, Start: Integer;
+  Start: Integer;
 begin
-  Start := AEnd - Length(AKeyword) + 1;
-  if Start < 1 then
-    Exit(False);
-  for Index := Length(AKeyword) downto 1 do
-    if FSource[Start + Index - 1] <> AKeyword[Index] then
-      Exit(False);
-  Result := not IsMemberName(Start) and ((Start = 1) or
-    not (IsIdentifierPart(FSource[Start - 1]) or
-      (FSource[Start - 1] >= #128)));
+  Start := AEnd - Length(KEYWORD_DEFAULT) + 1;
+  Result := (Start >= 1) and
+    (Copy(FSource, Start, Length(KEYWORD_DEFAULT)) = KEYWORD_DEFAULT) and
+    ((Start = 1) or not (IsIdentifierPart(FSource[Start - 1]) or
+     (FSource[Start - 1] >= #128) or
+     CharInSet(FSource[Start - 1], ['.', '#'])));
 end;
 
 // What a '/' after AWord would be: a regex after a word that expects an
