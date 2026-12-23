@@ -12571,6 +12571,37 @@ console.log('A "/" after an unparenthesized new expression divides...');
   );
 }
 
+// -- An arrow function after await needs parentheses ----------------------------
+
+console.log("An arrow function after await needs parentheses...");
+{
+  // ES2026 §15.8 AwaitExpression : await UnaryExpression, and an arrow function
+  // is an AssignmentExpression. V8 and TypeScript refuse each of these too. The
+  // parenthesized ones run in tests/language/async-await/await-operand-start.js.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const [desc, operand] of [
+    ["a generic arrow function", "<T,>(x: T): T => x"],
+    ["a generic async arrow function", "async <T,>(x: T) => x"],
+    ["an arrow function", "(x) => x"],
+    ["an arrow function without parameters", "() => 1"],
+    ["an async arrow function", "async (x) => x"],
+    ["an async arrow function with a bare parameter", "async x => x"],
+  ] as const) {
+    refused(`${desc} after await in an async function`,
+      `const f = async () => await ${operand};\n`, [], { message, line: 1, column: 29 });
+    refused(`${desc} after await at a module's top level`,
+      `await ${operand};\n`, ["--source-type=module"], { message, line: 1, column: 7 });
+  }
+
+  // Any other "<" is no operand, and in a script "await" is a name it compares.
+  refused("a comparison sign after await in an async function",
+    "const f = async () => await < 3;\n", [], { message: 'Expected expression after "await"', line: 1, column: 23 });
+  const script = runLoaderJson("const await = 1, T = 2; console.log(await < 3, await < T > (0));\n",
+    ["--source-type=script"]);
+  if (script.exitCode !== 0 || normalizeLineEndings(script.json.output) !== "true true\n")
+    throw new Error(`await < 3 in a script should compare, got ${JSON.stringify(script.json)}`);
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");

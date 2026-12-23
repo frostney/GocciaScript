@@ -51,6 +51,24 @@ describe("await of an operand that starts with a token of its own", () => {
     expect(C.tag).toBe("c");
   });
 
+  test("awaits an arrow function in parentheses", async () => {
+    const plain = await ((x) => x + 1);
+
+    expect(plain(1)).toBe(2);
+  });
+
+  test("awaits a generic arrow function in parentheses", async () => {
+    const generic = await (<T,>(x: T): T => x);
+
+    expect(generic(3)).toBe(3);
+  });
+
+  test("awaits a generic async arrow function in parentheses", async () => {
+    const asyncGeneric = await (async <T,>(x: T) => x);
+
+    expect(await asyncGeneric(4)).toBe(4);
+  });
+
   test("awaits a call named as inside a comma expression", async () => {
     const as = (value) => Promise.resolve(value);
     const g = Promise.resolve("g");
