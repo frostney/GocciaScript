@@ -28,3 +28,15 @@ test("an interface method named delete with type parameters", () => {
   const store: Store = { delete: (key) => key };
   expect(store.delete("a")).toBe("a");
 });
+
+test("the operator delete with an element", () => {
+  const createElement = () => ({ x: 1 });
+  // prettier-ignore
+  expect(delete <b />.x).toBe(true);
+});
+
+test("the operator delete with an element that has children", () => {
+  const createElement = () => ({ x: 1 });
+  // prettier-ignore
+  expect(delete <b>text</b>.x).toBe(true);
+});

@@ -1258,7 +1258,8 @@ end;
 
 function TGocciaJSXTransformer.IsJSXStart: Boolean;
 var
-  Index, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
+  Index, ListEnd, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
+  AfterDelete: Boolean;
   Tail: Char;
 begin
   if not IsJSXContext then
@@ -1272,10 +1273,6 @@ begin
   // parameters of a function or constructor type.
   if (FPos < FTypeEnd) or
      (FNewTakesTypeArguments and CalleeMayStart(FLastSignificant)) then
-    Exit(False);
-  // `async delete<T>(url: T) {}`: the type parameters of a method. There is
-  // no use in deleting an element.
-  if EndsInKeyword(FLastSignificant, KEYWORD_DELETE) then
     Exit(False);
   // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
   // except on the line after an expression's end, where a `<` is more likely
@@ -1296,10 +1293,24 @@ begin
   if not IsIdentifierStart(FSource[NameStart]) then
     Exit(False);
 
-  if StartsAssignmentExpression and OpensTypeParameterList(NameStart) then
+  // `async delete<T>(url: T) {}` is a method, not the operator with the
+  // element `<T>(url: T) {}…</T>`.
+  AfterDelete := EndsInKeyword(FLastSignificant, KEYWORD_DELETE);
+  if (AfterDelete or StartsAssignmentExpression) and
+     OpensTypeParameterList(NameStart) then
     Exit(False);
 
   Index := IdentifierEndAt(NameStart);
+  if AfterDelete then
+  begin
+    ListEnd := SkipTriviaAt(Index);
+    if (ListEnd <= Length(FSource)) and (FSource[ListEnd] = '>') then
+    begin
+      ListEnd := SkipTriviaAt(ListEnd + 1);
+      if (ListEnd <= Length(FSource)) and (FSource[ListEnd] = '(') then
+        Exit(False);
+    end;
+  end;
   while (Index <= Length(FSource)) and (FSource[Index] = '.') do
   begin
     Inc(Index);
