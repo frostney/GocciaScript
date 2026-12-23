@@ -2851,8 +2851,7 @@ begin
     It := V;
     NextM := GenNextFn;
   end
-  else if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and Assigned(MapSetIterHook) and
-     MapSetIterHook(V, It, NextM) then
+  else if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and CallMapSetIterHook(V, It, NextM) then
   else if IsObject(V) and (ObjOf(V)^.OKind = okPlain) and not MultiRealmAny then
   begin
     if not JitGetIterPlain(V, It, NextM, Handled) then Exit(False);

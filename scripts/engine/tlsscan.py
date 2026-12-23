@@ -10,8 +10,9 @@ TLS_OK = {'R_X86_64_TPOFF32', 'R_X86_64_TPOFF64', 'R_X86_64_GOTTPOFF', 'R_X86_64
           'R_X86_64_DTPOFF32', 'R_X86_64_DTPOFF64', 'R_X86_64_DTPMOD64', 'R_X86_64_GOTPC32_TLSDESC', 'R_X86_64_TLSDESC_CALL'}
 # Also lists a call or jump whose target is a threadvar (a procedural threadvar called as a function: FPC 3.3.1's
 # GNU assembler output writes `call U_$...` for `call *%fs:U_$...@tpoff`, so with -Aas the call jumps into the
-# thread's data). The TLS symbols are gathered across every object first: a reference from another unit is not
-# marked TLS in the object that makes it.
+# thread's data). An ordinary build's `call *%fs:U_$...@tpoff` works, and is listed all the same: a pull request
+# makes only ordinary builds, and the same source breaks the AFL build. The TLS symbols are gathered across every
+# object first: a reference from another unit is not marked TLS in the object that makes it.
 bad = collections.Counter(); where = collections.defaultdict(set)
 tls = set()
 for o in sys.argv[1:]:
@@ -28,7 +29,8 @@ for o in sys.argv[1:]:
         m = re.search(r'(R_X86_64_\w+)\s+(\S+?)(?:[+-]0x[0-9a-f]+)?$', l)
         if m and m.group(2) in tls:
             if m.group(1) not in TLS_OK or (m.group(1) in ('R_X86_64_TPOFF32', 'R_X86_64_TPOFF64') and
-                                             '%fs:' not in insn and not re.search(r'\(%\w+', insn)):
+                                             ('%fs:' not in insn and not re.search(r'\(%\w+', insn) or
+                                              re.search(r'\b(call|jmp)q?\s+\*%fs:', insn))):
                 bad[o.split('/')[-1]] += 1; where[o.split('/')[-1]].add(fn)
             continue
         if re.match(r'^\s+[0-9a-f]+:\t', l): insn = l
