@@ -162,7 +162,6 @@ export function CopyableCommand({
       language={language === "shell" ? "bash" : language}
       hasCopyButton
       width="100%"
-      size="sm"
     />
   );
 }

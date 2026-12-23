@@ -5,6 +5,7 @@ import { SiteShell } from "@/components/site-shell";
 import { WebMcpTools } from "@/components/webmcp-tools";
 import "@/lib/fonts";
 import { getSiteUrlObject, SITE_DESCRIPTION, SITE_TITLE } from "@/lib/site-url";
+import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 const SITE_URL = getSiteUrlObject();
@@ -64,6 +65,12 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" data-accent="amber" suppressHydrationWarning>
+      <head>
+        <script
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: a constant from src/lib/theme.ts
+          dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
+        />
+      </head>
       <body data-grain="true">
         <SiteShell>{children}</SiteShell>
         {/* `<Analytics>` reads `useSearchParams()` for page-view URLs,

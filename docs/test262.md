@@ -64,12 +64,25 @@ replacement is recorded in
 The public compatibility dashboard lives at `/compatibility`. It reads the
 latest available main-branch test262 report for each UTC day, renders pass-rate
 and runtime timelines, shows the top-level test262 category split, and ranks the
-five least-covered path groups from the latest report. Its figures count runs,
-not files (see "Strict mode"), and it shows the strict and non-strict runs
-separately for reports that record each run's mode; reports graded before
-contract 4 ran each file once and show no per-mode figures, so the pass-rate
-timeline steps where the two-mode runs begin. The "JSON result" link
+five least-covered path groups from the latest report. The "JSON result" link
 on the dashboard points back to the exact report used for the latest view.
+
+The website counts tests, not runs, and shows runs only as the strict and
+non-strict detail. A test passes when every run it had is a `PASS`, so a
+failure, a timeout or a wrapper-infra error in either mode counts the test as
+not passing. The total is every discovered test: none is skipped, and one that
+needs an unsupported feature runs and fails ([Test corpus](#test-corpus)). The
+runner's report counts runs (see "Strict mode"), so `normalizeTest262Report`
+(`website/src/lib/test262-dashboard.ts`) counts the tests from `results` when
+the report is published or read, and adds `tests: { passed, total }` to
+`summary` and to each `byCategory` entry. A daily point published before that,
+from a run in both modes, shows its run counts, labelled as runs. Reports
+graded before contract 4 ran each file once and show no per-mode figures, so
+the pass-rate timeline steps where the two-mode runs begin.
+
+`/api/test262/headline` returns the latest report's `passed` and `total` with
+the `unit` they count (`tests` or `runs`), `percent`, the run counts as `runs`
+and the per-mode run counts as `byMode`.
 
 Dashboard data is built from Vercel Blob at request time and served with CDN
 caching. Main CI publishes future dashboard points directly to Blob. To seed
@@ -463,7 +476,8 @@ run is identified by the pair. The report counts runs: `summary.totalRun`
 and every pass, fail, timeout and wrapper-infra count, overall and per
 `byCategory` entry, are run counts, and `summary.byMode` and each category's
 `byMode` break them down per mode, always listing both modes.
-`summary.totalDiscovered` still counts test files.
+`summary.totalDiscovered` still counts test files. The website counts tests
+instead ([Website dashboard](#website-dashboard)).
 
 A shard report also records `summary.expectedRuns`, the runs the runner
 planned per mode from the flag rules above. The merge rejects a shard whose

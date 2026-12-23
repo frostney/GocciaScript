@@ -7,6 +7,7 @@ import {
   readTest262BlobReportJsonByArtifactId,
   type Test262BlobRun,
 } from "@/lib/test262-blob-store";
+import { countTests, type Test262TestCounts } from "@/lib/test262-counts";
 import type {
   Test262Mode,
   Test262ModeBreakdown,
@@ -43,8 +44,10 @@ export type Test262Record = {
   diagnostic?: string;
 };
 
+/** `run`, `passed` and the outcome counts are of runs, `tests` of tests. */
 export type Test262CategorySummary = {
   category: string;
+  tests?: Test262TestCounts;
   run: number;
   passed: number;
   failed: number;
@@ -53,9 +56,13 @@ export type Test262CategorySummary = {
   byMode?: Test262ModeBreakdown;
 };
 
+/** `passed` and the outcome counts are of runs, `tests` of tests. */
 export type Test262SuiteSummary = {
   /** Test files discovered, not runs. */
   totalDiscovered: number;
+  /** Counted from the result list when the report is published or read. A daily
+   *  point published before that lacks it. */
+  tests?: Test262TestCounts;
   /** Runs executed: a file that runs in both modes counts twice. */
   totalRun: number;
   passed: number;
@@ -95,14 +102,13 @@ export type Test262TimelinePoint = Test262RunMeta & {
 
 export type Test262GroupCoverage = {
   key: string;
-  /** Runs attempted in the group; both runs of a file count. */
-  attempted: number;
+  /** Tests in the group; a test that ran in both modes counts once. */
+  tests: number;
+  /** Tests that passed in every mode they ran in. */
   passed: number;
-  failed: number;
-  wrapperInfra: number;
-  timeouts: number;
   passRate: number;
-  /** Present only when every run in the group recorded its mode. */
+  /** Counts of runs. Present only when every run in the group recorded its
+   *  mode. */
   byMode?: Test262ModeBreakdown;
 };
 
@@ -241,11 +247,36 @@ export function normalizeTest262Report(value: unknown): Test262Report | null {
     .filter((r): r is Test262Record => r !== null);
 
   const summaryByMode = normalizeModeBreakdown(summary.byMode);
+  const totalDiscovered = Number(summary.totalDiscovered) || 0;
+  const totalRun = Number(summary.totalRun) || normalizedResults.length;
+
+  // Tests can be counted only from a list that holds every run.
+  let tests: Test262TestCounts | undefined;
+  if (totalRun > 0 && normalizedResults.length === totalRun) {
+    const counted = countTests(normalizedResults);
+    tests = {
+      passed: counted.passed,
+      total: Math.max(counted.total, totalDiscovered),
+    };
+    const resultsByCategory = new Map<string, Test262Record[]>();
+    for (const result of normalizedResults) {
+      const key = result.id.split("/")[0] || "unknown";
+      const group = resultsByCategory.get(key);
+      if (group) group.push(result);
+      else resultsByCategory.set(key, [result]);
+    }
+    for (const category of byCategory) {
+      category.tests = countTests(
+        resultsByCategory.get(category.category) ?? [],
+      );
+    }
+  }
 
   return {
     summary: {
-      totalDiscovered: Number(summary.totalDiscovered) || 0,
-      totalRun: Number(summary.totalRun) || normalizedResults.length,
+      totalDiscovered,
+      ...(tests ? { tests } : {}),
+      totalRun,
       passed: Number(summary.passed) || 0,
       failed: Number(summary.failed) || 0,
       wrapperInfraFailures: Number(summary.wrapperInfraFailures) || 0,
@@ -258,33 +289,21 @@ export function normalizeTest262Report(value: unknown): Test262Report | null {
   };
 }
 
-/** Groups results by their first two path segments. Every record is one
- *  run, so a file that ran in both modes adds two to `attempted`. */
+/** Groups tests by their first two path segments. */
 export function groupCoverage(
   report: Test262Report,
   minTests = MIN_GROUP_TESTS,
 ): Test262GroupCoverage[] {
-  const groups = new Map<string, Test262GroupCoverage>();
+  const groups = new Map<string, Test262Record[]>();
   const modeCounts = new Map<string, Test262ModeBreakdown>();
   const unmoded = new Set<string>();
   for (const result of report.results) {
     const parts = result.id.split("/");
     if (parts.length < GROUP_SEGMENTS) continue;
     const key = parts.slice(0, GROUP_SEGMENTS).join("/");
-    const group =
-      groups.get(key) ??
-      ({
-        key,
-        attempted: 0,
-        passed: 0,
-        failed: 0,
-        wrapperInfra: 0,
-        timeouts: 0,
-        passRate: 0,
-      } satisfies Test262GroupCoverage);
-    group.attempted++;
-    countOutcome(group, result.status);
-    groups.set(key, group);
+    const group = groups.get(key);
+    if (group) group.push(result);
+    else groups.set(key, [result]);
 
     if (result.mode) {
       const breakdown = modeCounts.get(key) ?? {
@@ -299,16 +318,17 @@ export function groupCoverage(
     }
   }
 
-  return Array.from(groups.values())
-    .filter((group) => group.attempted >= minTests)
-    .map((group) => {
-      const byMode = modeCounts.get(group.key);
-      return {
-        ...group,
-        passRate: pct(group.passed, group.attempted),
-        ...(byMode && !unmoded.has(group.key) ? { byMode } : {}),
-      };
-    });
+  return Array.from(groups, ([key, results]) => {
+    const { passed, total } = countTests(results);
+    const byMode = modeCounts.get(key);
+    return {
+      key,
+      tests: total,
+      passed,
+      passRate: pct(passed, total),
+      ...(byMode && !unmoded.has(key) ? { byMode } : {}),
+    };
+  }).filter((group) => group.tests >= minTests);
 }
 
 export function rankGroupCoverage(report: Test262Report) {
@@ -317,7 +337,7 @@ export function rankGroupCoverage(report: Test262Report) {
     .sort(
       (a, b) =>
         a.passRate - b.passRate ||
-        b.attempted - a.attempted ||
+        b.tests - a.tests ||
         a.key.localeCompare(b.key),
     )
     .slice(0, 5);
@@ -325,7 +345,7 @@ export function rankGroupCoverage(report: Test262Report) {
     .sort(
       (a, b) =>
         b.passRate - a.passRate ||
-        b.attempted - a.attempted ||
+        b.tests - a.tests ||
         a.key.localeCompare(b.key),
     )
     .slice(0, 5);
@@ -525,7 +545,13 @@ export function createTest262DashboardData({
     );
   }
 
-  const latest = timeline[timeline.length - 1];
+  // The last point is the latest report's own run (readNewestValidTest262Report drops
+  // what follows it), and the report has test counts even when its point was
+  // published without them.
+  const latest = {
+    ...timeline[timeline.length - 1],
+    summary: latestReport.summary,
+  };
   const { leastCovered, mostCovered } = rankGroupCoverage(latestReport);
 
   return {
@@ -533,7 +559,7 @@ export function createTest262DashboardData({
     generatedAt,
     source: test262DashboardSource(),
     latest,
-    timeline,
+    timeline: [...timeline.slice(0, -1), latest],
     leastCovered,
     mostCovered,
   };

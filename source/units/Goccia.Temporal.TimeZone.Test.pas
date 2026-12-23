@@ -6,10 +6,12 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  SysUtils,
 
   TestingPascalLibrary,
 
-  Goccia.Temporal.TimeZone;
+  Goccia.Temporal.TimeZone,
+  Goccia.Temporal.TimeZoneAliases;
 
 type
   TTemporalTimeZoneTests = class(TTestSuite)
@@ -22,6 +24,10 @@ type
     procedure TestTargetOutsideZoneInfoFallsBackToUTC;
     procedure TestZoneInfoPrefixNeedsDirectoryBoundary;
     procedure TestEmptyOrBareDirectoryFallsBackToUTC;
+    procedure TestAliasTableIsSorted;
+    procedure TestAliasesResolveInAnyCase;
+    procedure TestUnknownNamesHaveNoAlias;
+    procedure TestIdentifiersEqual;
     {$IFDEF UNIX}
     procedure TestSystemTimeZoneFollowsLocalTimeLink;
     {$ENDIF}
@@ -44,6 +50,12 @@ begin
     TestZoneInfoPrefixNeedsDirectoryBoundary);
   Test('an empty link or the bare directory falls back to UTC',
     TestEmptyOrBareDirectoryFallsBackToUTC);
+  Test('the alias table is sorted for its search', TestAliasTableIsSorted);
+  Test('a link and its primary resolve in any case',
+    TestAliasesResolveInAnyCase);
+  Test('a name the table lacks has no alias', TestUnknownNamesHaveNoAlias);
+  Test('zones are equal when their primary identifiers are',
+    TestIdentifiersEqual);
   {$IFDEF UNIX}
   Test('the system time zone follows the /etc/localtime link',
     TestSystemTimeZoneFollowsLocalTimeLink);
@@ -108,6 +120,57 @@ begin
     'UTC');
   Expect<string>(TimeZoneIdFromLocalTimeLink('/usr/share/zoneinfo/')).ToBe(
     'UTC');
+end;
+
+procedure TTemporalTimeZoneTests.TestAliasTableIsSorted;
+var
+  Index: Integer;
+begin
+  for Index := 1 to TIME_ZONE_ALIAS_COUNT - 1 do
+    Expect<Boolean>(LowerCase(string(TIME_ZONE_ALIASES[Index - 1].Identifier)) <
+      LowerCase(string(TIME_ZONE_ALIASES[Index].Identifier))).ToBe(True);
+end;
+
+procedure TTemporalTimeZoneTests.TestAliasesResolveInAnyCase;
+var
+  Identifier, Primary: string;
+  Index: Integer;
+begin
+  for Index := 0 to TIME_ZONE_ALIAS_COUNT - 1 do
+  begin
+    Identifier := string(TIME_ZONE_ALIASES[Index].Identifier);
+    Expect<Integer>(FindTimeZoneAlias(Identifier)).ToBe(Index);
+    Expect<Integer>(FindTimeZoneAlias(LowerCase(Identifier))).ToBe(Index);
+    Expect<Integer>(FindTimeZoneAlias(UpperCase(Identifier))).ToBe(Index);
+    // A primary identifier has an entry of its own, naming itself.
+    Expect<Boolean>(TryKnownPrimaryTimeZoneIdentifier(
+      string(TIME_ZONE_ALIASES[Index].PrimaryIdentifier), Primary)).ToBe(True);
+    Expect<string>(Primary).ToBe(
+      string(TIME_ZONE_ALIASES[Index].PrimaryIdentifier));
+  end;
+end;
+
+procedure TTemporalTimeZoneTests.TestUnknownNamesHaveNoAlias;
+begin
+  Expect<Integer>(FindTimeZoneAlias('')).ToBe(-1);
+  Expect<Integer>(FindTimeZoneAlias('!')).ToBe(-1);
+  Expect<Integer>(FindTimeZoneAlias('Africa/Abidjan')).ToBe(-1);
+  Expect<Integer>(FindTimeZoneAlias('UT')).ToBe(-1);
+  Expect<Integer>(FindTimeZoneAlias('UTCx')).ToBe(-1);
+  Expect<Integer>(FindTimeZoneAlias('zzz')).ToBe(-1);
+end;
+
+procedure TTemporalTimeZoneTests.TestIdentifiersEqual;
+begin
+  Expect<Boolean>(TimeZoneIdentifiersEqual('Etc/GMT+0', 'zulu')).ToBe(True);
+  Expect<Boolean>(TimeZoneIdentifiersEqual('utc', 'Etc/Greenwich')).ToBe(True);
+  Expect<Boolean>(TimeZoneIdentifiersEqual('Asia/Calcutta',
+    'Asia/Kolkata')).ToBe(True);
+  Expect<Boolean>(TimeZoneIdentifiersEqual('Asia/Calcutta', 'UTC')).ToBe(False);
+  Expect<Boolean>(TimeZoneIdentifiersEqual('Africa/Abidjan',
+    'Africa/Accra')).ToBe(False);
+  Expect<Boolean>(TimeZoneIdentifiersEqual('+01:00', '+0100')).ToBe(True);
+  Expect<Boolean>(TimeZoneIdentifiersEqual('+00:00', 'UTC')).ToBe(False);
 end;
 
 {$IFDEF UNIX}

@@ -444,7 +444,7 @@ matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framewo
 `expect.closeTo`, `expect.arrayContaining`, `expect.objectContaining`,
 `expect.stringContaining`, `expect.stringMatching`, and
 `expect.schemaMatching`, plus `expect.toBeOneOf`, `expect.toSatisfy`,
-`expect.toBeFasterThan`, and `expect.toBeSlowerThan`, including their supported
+`expect.toBeFasterThan`, `expect.toBeSlowerThan`, and the asymmetric form of each `expect.extend` matcher ([Custom Matchers](testing-custom-matchers.md)), including their supported
 `expect.not` forms. Snapshot
 assertions themselves do not support `.not`.
 
@@ -590,7 +590,7 @@ The script runs every program with an empty temp folder of its own and fails whe
 
 ## Writing Tests
 
-See [Test Framework API](testing-api.md) for the complete test authoring reference including assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility.
+See [Test Framework API](testing-api.md) for the complete test authoring reference including assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility. To add matchers of your own, see [Custom Matchers](testing-custom-matchers.md).
 
 ## Test Principles
 
@@ -776,14 +776,14 @@ Expect<Boolean>(Math.IsNaN(Value)).ToBe(True);
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on push to `main` and tags, with a post-build job fan-out plus release packaging. Its first job, `supersede`, cancels any in-flight `main` run whose commit is an ancestor of the pushed commit, or its own run when a newer `main` commit is already being tested; tag and dispatched runs are never cancelled. See [Build System](build-system.md#ciyml--push-to-main--tags) for the rules.
 
 ```text
-supersede → build → test         → artifacts (main), release (tags)
+supersede → build → test         → artifacts (main), release → homebrew (tags)
                    → awfy         →
                    → jetstream    →
                    → web-tooling  →
                    → benchmark    →
                    → cli          →
                    → test262 → test262-merge
-supersede → wasm (its own build) → release (tags)
+supersede → wasm (its own build) → release → homebrew (tags)
 docs, test-structure (no build)
 ```
 
@@ -815,7 +815,7 @@ docs, test-structure (no build)
 
 **`live-fetch`** (`.github/workflows/live-fetch.yml`) — Runs daily and on demand on macOS. It downloads the nightly macOS arm64 build and runs `scripts/check-live-fetch.js`, which fetches the first 40 pages of the project's sitemap one after another, each with a 15-second deadline; any GET that does not complete fails the job. It is the only check of fetch over SecureTransport against a real HTTPS server, because a macOS runner cannot be made to trust a local fixture's certificate without a person approving it. It is not a pull-request gate, because it depends on the network and on the live site.
 
-**`release`** (same gates, tags only) — Packages and publishes release archives.
+**`release`** (same gates, tags only) — Packages and publishes release archives. `homebrew` then proposes the release to the Homebrew tap ([CI Integration](build-system.md#ci-integration)).
 
 The `test`, `awfy`, `jetstream`, `web-tooling`, `benchmark`, `cli`, and `test262` lanes run in parallel after `build`. Every lane reuses the already-built binaries from the matrix build artifacts instead of installing FPC again, so platform-specific issues are caught on the same Linux, macOS, and Windows targets as the main test lanes (test262 runs on Linux only because its outcomes are platform-independent for this engine; AWFY, JetStream and Web Tooling run on Linux x64 only for now, and measuring them on the other shipped platforms is tracked in [#2102](https://github.com/frostney/GocciaScript/issues/2102)).
 

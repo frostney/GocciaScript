@@ -728,7 +728,9 @@ function padRight(s: string, width: number): string {
 
 function pct(n: number, d: number): string {
   if (d === 0) return "0.0%";
-  return ((n / d) * 100).toFixed(1) + "%";
+  const rounded = ((n / d) * 100).toFixed(1);
+  // Below 100 never reads as 100, as on the website (website/src/lib/test262-percent.ts).
+  return rounded === "100.0" && n < d ? ">99.9%" : `${rounded}%`;
 }
 
 // ---------------------------------------------------------------------------

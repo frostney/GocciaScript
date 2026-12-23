@@ -63,11 +63,7 @@ import {
   VITEST_COMPATIBILITY_QUESTION,
 } from "@/lib/positioning";
 import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
-import {
-  type Test262ModeBreakdown,
-  test262ModeRates,
-} from "@/lib/test262-modes";
-import { compatibilityPercent } from "@/lib/test262-percent";
+import { type Test262Count, test262CountText } from "@/lib/test262-counts";
 
 const FEATURE_ICONS: Record<
   FeatureIcon,
@@ -917,11 +913,8 @@ export function Landing({
   locale,
 }: {
   compatibility?: {
-    passed: number;
-    totalRun: number;
+    count: Test262Count;
     annexBIncluded: boolean;
-    /** Per-mode figures; absent for a report that predates them. */
-    byMode?: Test262ModeBreakdown;
   } | null;
   release?: ReleaseInfo | null;
   /** BCP-47 locale tag from `Accept-Language` so the release-date in
@@ -929,7 +922,6 @@ export function Landing({
    *  the browser. */
   locale: string;
 }) {
-  const modeRates = test262ModeRates(compatibility?.byMode);
   return (
     <>
       <section className="hero">
@@ -1044,16 +1036,9 @@ export function Landing({
                         : ", Annex B excluded,"}{" "}
                       has{" "}
                       <strong>
-                        {compatibility.passed.toLocaleString(locale)} of{" "}
-                        {compatibility.totalRun.toLocaleString(locale)}
+                        {test262CountText(compatibility.count, locale)}
                       </strong>{" "}
-                      runs passing (
-                      {compatibilityPercent(
-                        compatibility.passed,
-                        compatibility.totalRun,
-                      )}
-                      {modeRates ? `; ${modeRates}` : ""}
-                      ); see results{" "}
+                      {compatibility.count.unit} passing; see results{" "}
                     </>
                   ) : (
                     <>See results </>
