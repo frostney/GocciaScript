@@ -528,7 +528,7 @@ begin
   Out_ := RunWith(Ref, 'await fetch("http://other.test/x");');
   Check(Pos('threw PermissionDenied', Out_) = 1, 'a host the capability does not allow: ' + Out_);
   Expect(LastAudit, 'net.fetch deny', 'a refused host''s audit trail');
-  Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "PUT" });')) = 1,
+  Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "OPTIONS" });')) = 1,
     'an unsupported method');
   Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "GET", body: "x" });')) = 1,
     'a GET request with a body');
@@ -664,6 +664,12 @@ begin
     '[200,"POST","{\"k\":1}","application/json"]', 'a forwarded POST request with body');
   Check(T.Last.Method = 'POST', 'the transport received method POST');
   Check(TEncoding.UTF8.GetString(T.Last.Body) = '{"k":1}', 'the transport received the POST body bytes');
+  Expect(RunWith(Ref,
+    'const seen = []; for (const method of ["PUT", "PATCH", "DELETE"]) {' +
+    ' const d = await (await fetch(base + "/echo", { method, body: method })).json(); seen.push(d.method, d.body); }' +
+    ' return seen;'),
+    '["PUT","PUT","PATCH","PATCH","DELETE","DELETE"]', 'forwarded PUT, PATCH and DELETE requests with their bodies');
+  Check(T.Last.Method = 'DELETE', 'the transport received method DELETE');
   T.WaitThreads;
 end;
 

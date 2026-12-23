@@ -24,6 +24,7 @@ import {
   encodeFetchDeviceAnswer,
   type FetchDeviceAnswer,
   type FetchDeviceRequest,
+  isReadOnlyMethod,
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from "../../../scripts/lib/fetch-device-codec.mjs";
@@ -216,18 +217,19 @@ export function createXhrFetchDevice(options: {
         };
       }
     }
-    // Browser XHR does not disclose whether a POST response stayed POST or was
-    // downgraded to GET (including a 303 redirect back to the exact same URL),
-    // so require both POST and GET on the final destination before returning it.
-    if (request.method === "POST") {
-      const postFinalRefusal =
-        netRefusedScope(request, final, "POST") ??
+    // Browser XHR does not disclose whether a request that is not GET or HEAD
+    // kept its method or was downgraded to GET (including a 303 redirect back
+    // to the exact same URL), so require both the method and GET on the final
+    // destination before returning the response.
+    if (!isReadOnlyMethod(request.method)) {
+      const writeFinalRefusal =
+        netRefusedScope(request, final, request.method) ??
         netRefusedScope(request, final, "GET");
-      if (postFinalRefusal !== null) {
+      if (writeFinalRefusal !== null) {
         return {
           ok: false,
           error: DEVICE_MESSAGES.notAllowed,
-          deniedScope: postFinalRefusal,
+          deniedScope: writeFinalRefusal,
         };
       }
     } else if (redirected) {

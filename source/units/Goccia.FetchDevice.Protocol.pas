@@ -81,10 +81,11 @@ function FetchDeviceDestinationRefused(
   supplied (for example by a host that follows redirects itself), no extra
   check is needed if the URL did not change and the method stayed the same,
   and otherwise the final destination is judged for AFinalMethod. When
-  AFinalMethod is omitted for a POST (for example from browser XHR, which
-  cannot distinguish a non-redirected POST from a same-URL 303 downgraded to
-  GET), the final destination is judged conservatively against both POST and
-  GET even when the URL did not change. }
+  AFinalMethod is omitted for a method other than GET and HEAD (for example
+  from browser XHR, which cannot distinguish a non-redirected POST from a
+  same-URL 303 downgraded to GET), the final destination is judged
+  conservatively against both that method and GET even when the URL did not
+  change. }
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
   const ARequestURL, AFinalURL: string; out AScope, AReason: string;
   const AMethod: string = ''; const ARedirected: Boolean = False;
@@ -206,8 +207,11 @@ begin
       URL := AValue;
     afFinalMethod:
       begin
-        if (AValue <> 'GET') and (AValue <> 'HEAD') and (AValue <> 'POST') then
-          Malformed('"finalMethod" must be GET, HEAD, or POST');
+        if not IsReadOnlyHTTPMethod(AValue) and (AValue <> 'POST') and
+           (AValue <> 'PUT') and (AValue <> 'PATCH') and
+           (AValue <> 'DELETE') then
+          Malformed('"finalMethod" must be GET, HEAD, POST, PUT, PATCH, ' +
+            'or DELETE');
         FinalMethod := AValue;
       end;
     afError:
@@ -507,10 +511,10 @@ begin
     Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
       AReason, FinalMethodUpper));
   end;
-  if EffectiveMethod = 'POST' then
+  if (EffectiveMethod <> '') and not IsReadOnlyHTTPMethod(EffectiveMethod) then
   begin
     if FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
-       AReason, 'POST') then
+       AReason, EffectiveMethod) then
       Exit(True);
     Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
       AReason, 'GET'));
