@@ -286,6 +286,10 @@ begin
   ExpectParsePasses('export {};', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0];', stDetect, stModule, [], 1);
   ExpectParsePasses('await[0]; export {};', stDetect, stModule, [], 1);
+  // await in a class field initializer is a name, which does not select Module
+  ExpectParsePasses('class C { x = await (1); }', stDetect, stScript, [], 1);
+  Expect<string>(ParseErrorOf('class C { x = await (1); } export {};',
+    stDetect, [])).ToBe('Module code must not use await as an identifier');
   // Failure of the Module reading must return the second parse, never a third.
   ExpectParsePasses('const await = {0: 1}; await[0];',
     stDetect, stScript, [], 2);
