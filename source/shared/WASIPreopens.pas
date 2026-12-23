@@ -11,6 +11,9 @@ unit WASIPreopens;
   it, so a relative path means what it does on the host. It is two levels deep, not `/`, because ExpandFileName does
   not normalize the first level of a path on WASI (#3281).
 
+  `data` is `/data` as well, as wasi-libc reads it: WasmEdge drops the leading `/` of a name before the module sees it,
+  so a directory its user preopened as `/data` arrives as `data`.
+
   The runtime has no call to rename a preopened directory, so this writes its tables (rtl/wasicommon/system.pp of the
   build toolchain.lock pins); scripts/check-wasm-modules.js fails when a toolchain's differ. FileUtils uses the unit,
   so the names are set before a program reads a path. }
@@ -54,21 +57,50 @@ var
   DriveCount: LongInt; external name 'U_$SYSTEM_$$_DRIVES_COUNT';
   CurrentDirectories: PCurrentDirectory; external name 'U_$SYSTEM_$$_CURRENT_DIRS';
 
-procedure MakeAbsolute(var AName: RawByteString);
+function IsRelative(const AName: RawByteString): Boolean;
 begin
-  if (AName <> '') and not (AName[1] in AllowDirectorySeparators) then
-    AName := ExcludeTrailingPathDelimiter(ExpandFileName(WASI_WORKING_DIRECTORY + '/' + AName));
+  Result := (AName <> '') and not (AName[1] in AllowDirectorySeparators);
+end;
+
+{ `.`, `..` or a path from one of them }
+function StartsWithDotSegment(const AName: RawByteString): Boolean;
+var
+  Segment: RawByteString;
+begin
+  Segment := Copy(AName, 1, Pos('/', AName + '/') - 1);
+  Result := (Segment = '.') or (Segment = '..');
+end;
+
+function NameBelow(const ADirectory, AName: RawByteString): RawByteString;
+begin
+  Result := ExcludeTrailingPathDelimiter(ExpandFileName(ADirectory + '/' + AName));
+end;
+
+procedure AddPreopen(const AName: RawByteString; const ADescriptor: LongInt);
+begin
+  ReAllocMem(Preopened, (PreopenedCount + 1) * SizeOf(TPreopenedDirectory));
+  FillChar(Preopened[PreopenedCount], SizeOf(TPreopenedDirectory), 0);
+  Preopened[PreopenedCount].Name := AName;
+  Preopened[PreopenedCount].Descriptor := ADescriptor;
+  Inc(PreopenedCount);
 end;
 
 procedure MakePreopensAbsolute;
 var
   I: Integer;
+  Name: RawByteString;
 begin
   for I := 0 to PreopenedCount - 1 do
-    if Preopened[I].Drive = '' then
-      MakeAbsolute(Preopened[I].Name);
-  if DriveCount > 0 then
-    MakeAbsolute(CurrentDirectories[0].Name);
+  begin
+    Name := Preopened[I].Name;
+    if (Preopened[I].Drive <> '') or not IsRelative(Name) then
+      Continue;
+    Preopened[I].Name := NameBelow(WASI_WORKING_DIRECTORY, Name);
+    if not StartsWithDotSegment(Name) then
+      AddPreopen(NameBelow('', Name), Preopened[I].Descriptor);
+  end;
+  if (DriveCount > 0) and IsRelative(CurrentDirectories[0].Name) then
+    CurrentDirectories[0].Name := NameBelow(WASI_WORKING_DIRECTORY, CurrentDirectories[0].Name);
 end;
 
 initialization

@@ -164,6 +164,8 @@ function checkRelativeDirectory(runner, testRunner) {
       'test("reads", () => { expect([json, toml, yaml, js]).toEqual([1, 2, 3, 5]); });\n',
     'beside/data.json': '{"json":6}\n',
     'project/outside.js': 'import { json } from "../beside/data.json";\nconsole.log("beside", json);\n',
+    'project/nested.js': 'import { json } from "./shared/data.json";\nimport { json as rooted } from "/shared/data.json";\n' +
+      'console.log("nested", json, rooted);\n',
   }, (dir) => {
     const project = path.join(dir, 'project');
     // [module, arguments, exit code, what the output holds]
@@ -177,10 +179,15 @@ function checkRelativeDirectory(runner, testRunner) {
     ];
     const hosts = [
       ['.', [], cases],
-      ['app', [], cases],
+      // also what WasmEdge makes of --dir /app:<host>
+      ['app', [], [...cases, [runner, ['/app/main.js'], 0, [output]]]],
+      // directly below the root, FreePascal drops the separator after a name of two characters (#3281)
+      ['js', [], cases],
       ['/app', [], [...cases, [runner, ['/app/main.js'], 0, [output]]]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
         [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
+      ['.', ['--dir', `${path.join(dir, 'beside')}::shared`],
+        [[runner, ['--allow-read', 'nested.js'], 0, ['nested 6 6']]]],
     ];
     for (const [name, hostOptions, runs] of hosts) {
       for (const [module, args, status, expected] of runs) {
@@ -192,8 +199,8 @@ function checkRelativeDirectory(runner, testRunner) {
         }
       }
     }
-    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app or /app, ` +
-      'and from one preopened as ../beside');
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, js or /app, ` +
+      'and from others beside and below it');
   });
 }
 
