@@ -906,8 +906,8 @@ const report = async (path) => {
   const r = await fetch('${BASE}' + path)
   return [r.status, r.redirected, [...r.headers.keys()].join(), await r.text()].join('|')
 }
-console.log(await report('/interim'), await report('/bare'), await report('/text').then((text) => text.length > 0))
-" "200|false|content-length|final 204|false|| true"
+console.log(await report('/interim'), await report('/bare'), await report('/interim'))
+" "200|false|content-length|final 204|false|| 200|false|content-length|final"
 
 # Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
 echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"

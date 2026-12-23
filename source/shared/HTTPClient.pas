@@ -1589,7 +1589,7 @@ function ReadResponse(const ASock: TSocket;
 var
   Buf: array[0..RECV_BUF_SIZE - 1] of Byte;
   RawHeader: TBytes;
-  N, HeaderEnd, InterimBytes, I, J, ContentLen, ChunkSize: Integer;
+  N, HeaderEnd, Interim, InterimBytes, I, J, ContentLen, ChunkSize: Integer;
   DeclaredLength: Int64;
   TrailerBytes: Integer;
   Line, HeaderBlock, Protocol: string;
@@ -1736,15 +1736,16 @@ begin
   SetLength(RawHeader, 0);
   HasAnswered := False;
   InterimBytes := 0;
-  ReceiveHead;
-  while InterimStatus <> 0 do
-  begin
-    if InterimStatus = HTTP_STATUS_SWITCHING_PROTOCOLS then
+  repeat
+    ReceiveHead;
+    Interim := InterimStatus;
+    if Interim = 0 then
+      Break;
+    if Interim = HTTP_STATUS_SWITCHING_PROTOCOLS then
       raise EHTTPError.Create(UNASKED_UPGRADE_ERROR);
     Inc(InterimBytes, HeaderEnd + 4);
     RemoveLeadingBytes(RawHeader, HeaderEnd + 4);
-    ReceiveHead;
-  end;
+  until False;
 
   // Split headers from any body bytes already received
   HeaderBlock := IsomorphicDecode(RawHeader, 0, HeaderEnd);

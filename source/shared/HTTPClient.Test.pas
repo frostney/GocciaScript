@@ -128,6 +128,7 @@ type
     procedure TestInterimResponsesAreReadPast;
     procedure TestInterimResponsesShareTheHeaderLimit;
     procedure TestInterimResponsesKeepTheDeadline;
+    procedure TestCancelAfterAnInterimResponse;
     procedure TestInterimResponsesOnReusedConnections;
     procedure TestResponsesWithoutHeaderLines;
     procedure TestConnectionCloseWhenNoReuseCanFollow;
@@ -1394,6 +1395,8 @@ begin
     TestInterimResponsesShareTheHeaderLimit);
   Test('A final response that never follows is a timeout',
     TestInterimResponsesKeepTheDeadline);
+  Test('A cancel ends the wait for the final response',
+    TestCancelAfterAnInterimResponse);
   Test('Interim responses on reused connections',
     TestInterimResponsesOnReusedConnections);
   Test('Responses without header lines have none',
@@ -1750,7 +1753,8 @@ end;
 { A request to AURL, which blocks on a silent peer, is cancelled from another
   thread: it ends within CANCELLED_WITHIN_MILLISECONDS with the cancellation's
   error, and leaves no connection attempt running (#2216). A request still
-  running then is ended by AUnblock, which takes its peer away. }
+  running then is ended by AUnblock, which takes its peer away, or by itself
+  where that is nil. }
 procedure THTTPClientTests.ExpectCancelEndsTheRequest(const AURL: string;
   const ATimeoutMilliseconds: Integer; const AUnblock: TThreadMethod);
 var
@@ -1770,7 +1774,7 @@ begin
       Finished := Client.WaitDone(CANCELLED_WITHIN_MILLISECONDS);
       ElapsedMilliseconds := (GetNanoseconds - CancelledAtNanoseconds) div
         1000000;
-      if not Finished then
+      if not Finished and Assigned(AUnblock) then
         AUnblock;
       Client.WaitFor;
       Expect<Boolean>(BlockedBeforeCancel).ToBe(True);
@@ -5135,6 +5139,23 @@ begin
     end;
     Expect<string>(Error).ToBe('HTTP request timed out');
     // the server's last answer
+    Expect<string>(FetchKeepAlive(Server)).ToBe('200|ok');
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+{ As above; the server ends an unanswered connection itself. }
+procedure THTTPClientTests.TestCancelAfterAnInterimResponse;
+var
+  Server: TKeepAliveServer;
+begin
+  Server := TKeepAliveServer.Create([EARLY_HINTS, KEEP_ALIVE_DONE]);
+  try
+    ExpectCancelEndsTheRequest(Format('http://127.0.0.1:%d/', [Server.Port]),
+      NO_REQUEST_TIMEOUT, nil);
+    Expect<Integer>(Server.Served).ToBe(1);
     Expect<string>(FetchKeepAlive(Server)).ToBe('200|ok');
     Server.WaitFor;
   finally
