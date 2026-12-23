@@ -82,6 +82,13 @@ function IsHostRootPath(const APath: string): Boolean;
   which name the working directory and that drive's working directory. }
 function ExcludeTrailingHostPathDelimiter(const APath: string): string;
 
+{ The current directory, for every caller that would use SysUtils.GetCurrentDir. Where the RTL has none to give,
+  GetCurrentDir returns whatever its result held and leaves an I/O error pending, which silently drops each later
+  text write until a checked one raises it. A WASI module whose host preopens no directory has none
+  (docs/webassembly.md#files-the-host-preopens): this then answers the root, where ExpandFileName puts a relative
+  name there, and leaves the pending I/O error as it was. }
+function HostCurrentDirectory: string;
+
 function HostDirectoryExists(const APath: string): Boolean;
 function HostFileExists(const APath: string): Boolean;
 
@@ -694,6 +701,18 @@ begin
     [AShown, HOST_PATH_MALFORMED_REASON]);
 end;
 
+function HostCurrentDirectory: string;
+var
+  PendingError: Word;
+begin
+  PendingError := InOutRes;
+  InOutRes := 0;
+  Result := GetCurrentDir;
+  if InOutRes <> 0 then
+    Result := PathDelim;
+  InOutRes := PendingError;
+end;
+
 function HostDirectoryExists(const APath: string): Boolean;
 begin
   if HostPathHasNul(APath) then
@@ -715,7 +734,7 @@ begin
   if HostPathHasNul(ADirectory) then
     Exit(False);
   if ADirectory = '' then
-    Exit(DirectoryExists(GetCurrentDir));
+    Exit(DirectoryExists(HostCurrentDirectory));
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
     attempt per level is therefore enough, and a real failure such as a

@@ -241,7 +241,7 @@ begin
   begin
     BaseDirectory := ExtractFilePath(AImportingFilePath);
     if BaseDirectory = '' then
-      BaseDirectory := GetCurrentDir + PathDelim;
+      BaseDirectory := HostCurrentDirectory + PathDelim;
     Result := ExpandHostFileName(BaseDirectory + AModulePath);
   end;
 
@@ -307,7 +307,7 @@ begin
   if ABaseDirectory <> '' then
     FBaseDirectory := IncludeTrailingPathDelimiter(ExpandHostFileName(ABaseDirectory))
   else
-    FBaseDirectory := IncludeTrailingPathDelimiter(GetCurrentDir);
+    FBaseDirectory := IncludeTrailingPathDelimiter(HostCurrentDirectory);
 end;
 
 destructor TModuleResolver.Destroy;
@@ -652,7 +652,7 @@ begin
   begin
     BaseDirectory := ExtractFilePath(AImportingFilePath);
     if BaseDirectory = '' then
-      BaseDirectory := GetCurrentDir + PathDelim;
+      BaseDirectory := HostCurrentDirectory + PathDelim;
 
     CandidatePath := ExpandHostFileName(BaseDirectory + AModulePath);
     CheckPathCandidate(AModulePath, AImportingFilePath, CandidatePath);
