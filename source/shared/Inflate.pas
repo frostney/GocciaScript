@@ -36,17 +36,35 @@ const
   LITERAL_CODE_COUNT = 288;
   { Codes 30 and 31 never occur in valid data (ReadCodedBlock refuses them). }
   FIXED_DISTANCE_CODE_COUNT = 32;
+  { The fixed literal code's lengths (section 3.2.6): 8 for the first 144
+    symbols, 9 for the next 112, 7 for the next 24 and 8 for the rest. }
+  FIXED_LITERAL_LENGTH = 8;
+  FIXED_LONG_START = 144;
+  FIXED_LONG_LENGTH = 9;
+  FIXED_SHORT_START = 256;
+  FIXED_SHORT_LENGTH = 7;
+  FIXED_REST_START = 280;
+  FIXED_DISTANCE_LENGTH = 5;
   LITERAL_CODE_MAXIMUM = 286;
   DISTANCE_CODE_COUNT = 30;
   CODE_LENGTH_CODE_COUNT = 19;
   END_OF_BLOCK = 256;
   FIRST_LENGTH_CODE = 257;
   LAST_LENGTH_CODE = 285;
+  STORED_LENGTH_BITS = 16;
+  STORED_LENGTH_MASK = $FFFF;
   BLOCK_STORED = 0;
   BLOCK_FIXED = 1;
   BLOCK_DYNAMIC = 2;
   REPEAT_PREVIOUS = 16;
   REPEAT_ZERO_SHORT = 17;
+  { How often each of them repeats: the least, and the bits that add to it. }
+  REPEAT_PREVIOUS_MINIMUM = 3;
+  REPEAT_PREVIOUS_BITS = 2;
+  REPEAT_ZERO_SHORT_MINIMUM = 3;
+  REPEAT_ZERO_SHORT_BITS = 3;
+  REPEAT_ZERO_LONG_MINIMUM = 11;
+  REPEAT_ZERO_LONG_BITS = 7;
   { The counts and lengths that open a dynamic block (section 3.2.7). }
   LITERAL_COUNT_BITS = 5;
   DISTANCE_COUNT_BITS = 5;
@@ -78,6 +96,9 @@ const
   GZIP_FLAG_NAME = $08;
   GZIP_FLAG_COMMENT = $10;
   GZIP_FLAGS_RESERVED = $E0;
+  GZIP_EXTRA_LENGTH_BYTES = 2;
+  GZIP_HEADER_CRC_BYTES = 2;
+  GZIP_HEADER_CRC_MASK = $FFFF;
   GZIP_TRAILER_LENGTH = 8;
   METHOD_DEFLATE = 8;
   ZLIB_HEADER_LENGTH = 2;
@@ -199,9 +220,9 @@ var
   Complement, Position, Size: Integer;
 begin
   AlignToByte;
-  Size := ReadBits(16);
-  Complement := ReadBits(16);
-  if Size <> (Complement xor $FFFF) then
+  Size := ReadBits(STORED_LENGTH_BITS);
+  Complement := ReadBits(STORED_LENGTH_BITS);
+  if Size <> (Complement xor STORED_LENGTH_MASK) then
     Fail('a stored block''s length is malformed');
   RequireBytes(Size);
   Position := BytePosition;
@@ -218,13 +239,14 @@ var
 begin
   if FFixedLiterals.Used > 0 then
     Exit;
-  FillChar(Lengths[0], 144, 8);
-  FillChar(Lengths[144], 112, 9);
-  FillChar(Lengths[256], 24, 7);
-  FillChar(Lengths[280], 8, 8);
+  FillChar(Lengths[0], LITERAL_CODE_COUNT, FIXED_LITERAL_LENGTH);
+  FillChar(Lengths[FIXED_LONG_START], FIXED_SHORT_START - FIXED_LONG_START,
+    FIXED_LONG_LENGTH);
+  FillChar(Lengths[FIXED_SHORT_START], FIXED_REST_START - FIXED_SHORT_START,
+    FIXED_SHORT_LENGTH);
   AddPrefixTable(FFixedLiterals, Lengths, LITERAL_CODE_COUNT,
     LITERAL_ROOT_BITS, False);
-  FillChar(Lengths[0], FIXED_DISTANCE_CODE_COUNT, 5);
+  FillChar(Lengths[0], FIXED_DISTANCE_CODE_COUNT, FIXED_DISTANCE_LENGTH);
   AddPrefixTable(FFixedDistances, Lengths, FIXED_DISTANCE_CODE_COUNT,
     DISTANCE_ROOT_BITS, False);
 end;
@@ -290,12 +312,12 @@ begin
       if Filled = 0 then
         Fail('a repeated code length has nothing to repeat');
       Value := Lengths[Filled - 1];
-      Repeats := ReadBits(2) + 3;
+      Repeats := ReadBits(REPEAT_PREVIOUS_BITS) + REPEAT_PREVIOUS_MINIMUM;
     end
     else if Symbol = REPEAT_ZERO_SHORT then
-      Repeats := ReadBits(3) + 3
+      Repeats := ReadBits(REPEAT_ZERO_SHORT_BITS) + REPEAT_ZERO_SHORT_MINIMUM
     else
-      Repeats := ReadBits(7) + 11;
+      Repeats := ReadBits(REPEAT_ZERO_LONG_BITS) + REPEAT_ZERO_LONG_MINIMUM;
     if Repeats > Total - Filled then
       Fail('a block has too many code lengths');
     FillChar(Lengths[Filled], Repeats, Value);
@@ -378,12 +400,21 @@ end;
 // RFC 1952 section 2.3, from SeekByte's position
 procedure TInflateDecoder.ReadGzipMember;
 var
-  Flags, MemberOutput, Position, Start: Integer;
+  ExtraLength, Flags, MemberOutput, Position, Start: Integer;
+
+  { The input may be as long as an Integer counts, so a length read from it is
+    compared with what is left, never added first. }
+  procedure RequireHeaderBytes(const ACount: Integer);
+  begin
+    if ACount > Length(FInput) - Position then
+      FailTruncated;
+  end;
 
   procedure SkipText;
   begin
     while (Position < Length(FInput)) and (FInput[Position] <> 0) do
       Inc(Position);
+    RequireHeaderBytes(1);
     Inc(Position);
   end;
 
@@ -400,9 +431,11 @@ begin
   Position := Start + GZIP_HEADER_LENGTH;
   if (Flags and GZIP_FLAG_EXTRA) <> 0 then
   begin
-    if Position + 2 > Length(FInput) then
-      FailTruncated;
-    Inc(Position, 2 + FInput[Position] + FInput[Position + 1] shl 8);
+    RequireHeaderBytes(GZIP_EXTRA_LENGTH_BYTES);
+    ExtraLength := FInput[Position] or (FInput[Position + 1] shl 8);
+    Inc(Position, GZIP_EXTRA_LENGTH_BYTES);
+    RequireHeaderBytes(ExtraLength);
+    Inc(Position, ExtraLength);
   end;
   if (Flags and GZIP_FLAG_NAME) <> 0 then
     SkipText;
@@ -410,15 +443,12 @@ begin
     SkipText;
   if (Flags and GZIP_FLAG_HEADER_CRC) <> 0 then
   begin
-    if Position + 2 > Length(FInput) then
-      FailTruncated;
-    if (CRC32(FInput, Start, Position - Start) and $FFFF) <>
+    RequireHeaderBytes(GZIP_HEADER_CRC_BYTES);
+    if (CRC32(FInput, Start, Position - Start) and GZIP_HEADER_CRC_MASK) <>
        UInt32(FInput[Position] or (FInput[Position + 1] shl 8)) then
       Fail('the gzip header does not match its checksum');
-    Inc(Position, 2);
+    Inc(Position, GZIP_HEADER_CRC_BYTES);
   end;
-  if Position > Length(FInput) then
-    FailTruncated;
 
   MemberOutput := FOutputLength;
   FWindowStart := MemberOutput;

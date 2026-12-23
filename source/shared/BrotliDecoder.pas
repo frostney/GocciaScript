@@ -35,6 +35,13 @@ const
   LITERAL_CONTEXTS_BITS = 6;
   DISTANCE_CONTEXTS_BITS = 2;
   WINDOW_GAP = 16;
+  { The window sizes as section 9.1 codes them: one of its own, then the ones
+    that follow WINDOW_BITS_LONG, then the ones that follow WINDOW_BITS_SHORT. }
+  WINDOW_BITS_DEFAULT = 16;
+  WINDOW_BITS_LONG = 17;
+  WINDOW_BITS_SHORT = 8;
+  { The distances before the first one, the last used one last (section 4). }
+  INITIAL_DISTANCES: array[0..3] of Integer = (16, 15, 11, 4);
   BLOCK_COUNT_ENDLESS = 1 shl 24;
   { Commands below this one use the last distance and name no other. }
   FIRST_COMMAND_WITH_DISTANCE = 128;
@@ -233,21 +240,21 @@ procedure TBrotliDecoder.ReadWindowBits;
 var
   Bits, Value: Integer;
 begin
-  Bits := 16;
+  Bits := WINDOW_BITS_DEFAULT;
   if ReadBits(1) = 1 then
   begin
     Value := ReadBits(3);
     if Value <> 0 then
-      Bits := 17 + Value
+      Bits := WINDOW_BITS_LONG + Value
     else
     begin
       Value := ReadBits(3);
       if Value = 1 then
         Fail('the window size is not one the format has');
       if Value = 0 then
-        Bits := 17
+        Bits := WINDOW_BITS_LONG
       else
-        Bits := 8 + Value;
+        Bits := WINDOW_BITS_SHORT + Value;
     end;
   end;
   FWindowLimit := 1 shl Bits - WINDOW_GAP;
@@ -484,7 +491,7 @@ begin
     begin
       Move(Order[0], Order[1], Position);
       Order[0] := Value;
-      Work(1);
+      Work(Position);
     end;
   end;
 end;
@@ -762,10 +769,8 @@ function TBrotliDecoder.Decode: TBytes;
 var
   Index, Last, Nibbles, Size, Value: Integer;
 begin
-  FDistances[0] := 16;
-  FDistances[1] := 15;
-  FDistances[2] := 11;
-  FDistances[3] := 4;
+  for Index := 0 to High(INITIAL_DISTANCES) do
+    FDistances[Index] := INITIAL_DISTANCES[Index];
   FNextDistance := 0;
   ReadWindowBits;
   repeat
