@@ -123,7 +123,8 @@ type
     FListParser: TGocciaParser;
     FListLexer: TGocciaLexer;
     // FNewEnd is the FLastSignificant at which the last `new` ends; any token
-    // after it moves FLastSignificant on. FNewTakesTypeArguments says whether
+    // after it moves FLastSignificant on, but an element, which is not copied,
+    // resets FNewEnd (TransformSource). FNewTakesTypeArguments says whether
     // a `<` after a `new` and its callee may open type arguments, as it does
     // in a TypeScript file. If so, FCalleeEnd is the FLastSignificant at which
     // the callee read last ends, or goes on after a `.` or `#`, and

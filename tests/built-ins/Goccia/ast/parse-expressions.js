@@ -717,6 +717,15 @@ describe("ast.parse with expressions", () => {
     expect(text(result, created.children[0])).toBe("<Tag />");
   });
 
+  test("with jsx on, new with an element and no arguments ends where the element does", () => {
+    const source = "const a = new <Tag />;\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+    const created = find(result.root, "NewExpression");
+
+    expect(text(result, created)).toBe("new <Tag />");
+    expect(kinds(created)).toEqual(["JSXElement"]);
+  });
+
   test("with jsx on, parentheses the file has around an element after new are reported", () => {
     const source = "const a = new (<Tag />)(2);\n";
     const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });

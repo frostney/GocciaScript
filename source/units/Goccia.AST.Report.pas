@@ -870,19 +870,16 @@ begin
 end;
 
 { True when AExpression is in parentheses that a preprocessor wrote, as the JSX
-  transformer does around an element after `new`. Such a `(` stands for no text
-  of the file, so its offset maps to where the expression starts there. The `(`
-  of a file maps to itself, before the expression. Whether the offset maps
-  exactly does not tell them apart: a written `(` right after copied text maps
-  exactly to that text's end. }
+  transformer does around an element after `new`: their `(` is no copy of the
+  file's text. }
 function TASTFlattener.HasWrittenParentheses(
   const AExpression: TGocciaExpression): Boolean;
 var
-  Exact: Boolean;
+  Offset: Integer;
 begin
   Result := Assigned(FOriginMap) and
-    (MapOffset(AExpression.ParenStartOffset, obStart, Exact) =
-     MapOffset(AExpression.Span.StartOffset, obStart, Exact));
+    not FOriginMap.MapVerbatim(AExpression.ParenStartOffset,
+      AExpression.ParenStartOffset + 1, Offset);
 end;
 
 procedure TASTFlattener.VisitNode(const ANode: TGocciaASTNode);
