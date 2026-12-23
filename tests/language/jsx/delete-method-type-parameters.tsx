@@ -1,0 +1,30 @@
+/*---
+description: The type parameters of a method named delete are not read as an element
+features: [jsx]
+---*/
+
+test("a method named delete with type parameters", () => {
+  class Store {
+    delete<T>(key: T): T {
+      return key;
+    }
+  }
+  expect(new Store().delete<string>("a")).toBe("a");
+});
+
+test("an async method named delete with constrained type parameters", async () => {
+  class Client {
+    async delete<T extends string>(url: T): Promise<T> {
+      return url;
+    }
+  }
+  expect(await new Client().delete("a")).toBe("a");
+});
+
+test("an interface method named delete with type parameters", () => {
+  interface Store {
+    delete<T>(key: T): T;
+  }
+  const store: Store = { delete: (key) => key };
+  expect(store.delete("a")).toBe("a");
+});

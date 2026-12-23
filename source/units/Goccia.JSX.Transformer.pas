@@ -1273,6 +1273,10 @@ begin
   if (FPos < FTypeEnd) or
      (FNewTakesTypeArguments and CalleeMayStart(FLastSignificant)) then
     Exit(False);
+  // `async delete<T>(url: T) {}`: the type parameters of a method. There is
+  // no use in deleting an element.
+  if EndsInKeyword(FLastSignificant, KEYWORD_DELETE) then
+    Exit(False);
   // A comment may follow the `<`, as in TypeScript's JSX (`</* c */div />`),
   // except on the line after an expression's end, where a `<` is more likely
   // a comparison. Whitespace alone does not open an element, so a spaced
