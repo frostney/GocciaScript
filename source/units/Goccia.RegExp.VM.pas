@@ -1284,12 +1284,16 @@ begin
           if ABackward then
           begin
             ComparePos := InputPos - (RefEnd - RefStart);
-            // Without the u flag's own back references, a program that reads
-            // code points never starts a comparison inside a surrogate pair:
-            // an unpaired surrogate the group took is not half of the pair.
-            if (ComparePos < 0) or ((not BackrefUnicode) and
-               AProgram.FullUnicode and (ComparePos > 0) and
-               (ComparePos < AInput.Length) and
+            // A program that reads code points never starts a comparison
+            // inside a surrogate pair. Under u and v the input is a list of
+            // code points (ES2026 §22.2.7.2 RegExpBuiltinExec), and a back
+            // reference matched backwards starts len characters before the
+            // current one (ES2026 §22.2.2.7.2 BackreferenceMatcher);
+            // CompileRegExp's AMatchCodePoints reads code points the same way
+            // (ADR 0312). So an unpaired surrogate the group took is never
+            // compared with the half of a pair.
+            if (ComparePos < 0) or (AProgram.FullUnicode and
+               (ComparePos > 0) and (ComparePos < AInput.Length) and
                IsLowSurrogate(AInput.Units[ComparePos]) and
                IsHighSurrogate(AInput.Units[ComparePos - 1])) then
             begin
