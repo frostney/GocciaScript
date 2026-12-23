@@ -586,3 +586,55 @@ describe("the equals an expect.extend matcher is given", () => {
     expect(equals.name).toBe("equals");
   });
 });
+
+describe("the equals an expect.extend matcher is given, on matchers whose samples hold themselves", () => {
+  // a matcher whose sample holds the matcher itself
+  const arrayHolding = (ns = expect) => {
+    const sample = [];
+    const m = ns.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+  const extendHolding = () => {
+    const sample = [];
+    const m = expect.toPassOne(sample);
+    sample.push(m);
+    return m;
+  };
+
+  test("two are equal", () => {
+    expect(equals(arrayHolding(), arrayHolding())).toBe(true);
+    expect(equals(arrayHolding(expect.not), arrayHolding(expect.not))).toBe(true);
+  });
+
+  test("two are equal with iterableEquality", () => {
+    expect(equals(arrayHolding(), arrayHolding(), [iterableEquality])).toBe(true);
+  });
+
+  test("two are equal under strictCheck", () => {
+    expect(equals(arrayHolding(), arrayHolding(), [], true)).toBe(true);
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(equals(arrayHolding(), arrayHolding(expect.not))).toBe(false);
+  });
+
+  test("two expect.extend matchers are equal", () => {
+    expect(equals(extendHolding(), extendHolding())).toBe(true);
+  });
+
+  test("one is equal to itself", () => {
+    const m = arrayHolding();
+    expect(equals(m, m)).toBe(true);
+    expect(equals(m, expect.arrayContaining([m]))).toBe(true);
+  });
+
+  test("a matcher met again beside another partner is not equal to it", () => {
+    // m1 and m3 share their sample [m1]: below the pair (m1, m2), m1 meets m3
+    const sample = [];
+    const m1 = expect.arrayContaining(sample), m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(equals(m1, expect.arrayContaining([m3]))).toBe(false);
+    expect(equals(m1, expect.arrayContaining([m3]), [iterableEquality])).toBe(false);
+  });
+});

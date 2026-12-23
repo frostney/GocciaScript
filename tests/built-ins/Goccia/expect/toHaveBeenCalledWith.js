@@ -196,3 +196,32 @@ describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () =
     expect(returnsPlain).toHaveReturnedWith(new Error("m", { cause: "c" }));
   });
 });
+
+describe("toHaveBeenCalledWith and matchers whose samples hold themselves", () => {
+  // a matcher whose sample holds the matcher itself
+  const arrayHolding = (ns = expect) => {
+    const sample = [];
+    const m = ns.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+
+  test("a call with one is matched by another", () => {
+    const fn = mock();
+    fn(arrayHolding(), { k: arrayHolding() });
+    expect(fn).toHaveBeenCalledWith(arrayHolding(), { k: arrayHolding() });
+  });
+
+  test("a call with one is not matched by one of different polarity", () => {
+    const fn = mock();
+    fn(arrayHolding());
+    expect(fn).not.toHaveBeenCalledWith(arrayHolding(expect.not));
+  });
+
+  test("toHaveReturnedWith compares them too", () => {
+    const fn = mock(() => arrayHolding());
+    fn();
+    expect(fn).toHaveReturnedWith(arrayHolding());
+    expect(fn).not.toHaveReturnedWith(arrayHolding(expect.not));
+  });
+});

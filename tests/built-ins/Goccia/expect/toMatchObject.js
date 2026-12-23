@@ -1533,3 +1533,45 @@ describe("toMatchObject compares two arrays with toEqual's key step, as Vitest d
     expect([{ a: undefined }]).toMatchObject([{ a: expect.toBeOneOf([undefined, 1]) }]);
   });
 });
+
+describe("toMatchObject with matchers whose samples hold themselves", () => {
+  // a matcher whose sample holds the matcher itself
+  const arrayHolding = (ns = expect) => {
+    const sample = [];
+    const m = ns.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+  const objectHolding = () => {
+    const sample = {};
+    const m = expect.objectContaining(sample);
+    sample.self = m;
+    return m;
+  };
+  // m1 -> [m2] -> m2 -> [m1]: a cycle through two matchers
+  const lengthTwo = () => {
+    const s1 = [], s2 = [];
+    const m1 = expect.arrayContaining(s1);
+    s1.push(expect.arrayContaining(s2));
+    s2.push(m1);
+    return m1;
+  };
+
+  test("two arrayContaining matchers are equal", () => {
+    expect({ k: arrayHolding() }).toMatchObject({ k: arrayHolding() });
+    expect([arrayHolding()]).toMatchObject([arrayHolding()]);
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect({ k: objectHolding() }).toMatchObject({ k: objectHolding() });
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect({ k: arrayHolding() }).not.toMatchObject({ k: arrayHolding(expect.not) });
+  });
+
+  test("cycles of length one and two are not equal", () => {
+    expect({ k: arrayHolding() }).not.toMatchObject({ k: lengthTwo() });
+    expect({ k: lengthTwo() }).toMatchObject({ k: lengthTwo() });
+  });
+});

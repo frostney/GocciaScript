@@ -950,21 +950,30 @@
         // compares strictly while sparseArrayEquality is among the testers. toBeOneOf takes none of the testers, as
         // Vitest's, an expect.extend matcher, reads only the custom testers registered globally. Two matchers compare
         // their samples with the key check of the place where they meet (strict outside a matcher or below an array,
-        // loose inside a matcher), as Vitest compares them there as objects.
-        const keyStrict = am && bm ? strict : false;
-        const own = !(am && bm) && AsymmetricMatcher.spec(am ? a : b).ownEquality;
-        const loose = own || (!keyStrict && run.iters === null && !run.sparse && !run.types);
+        // loose inside a matcher), as Vitest compares them there as objects: on this comparison's path, so a pair of
+        // matchers met again in their own samples is a cycle (#3276), and the memo keeps no pair above them.
+        if (am && bm) {
+          equalTaint++;
+          // Vitest's Object.is comes before its cycle check
+          if (a === b) return true;
+          const paired = pathPair(path, a, b);
+          if (paired !== undefined) return paired;
+          const below = { a, b, next: path };
+          const inner = run.sub === undefined ? run : { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined };
+          return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) => deepEqual(x, y, strict, below, inner));
+        }
+        const own = AsymmetricMatcher.spec(am ? a : b).ownEquality;
+        const loose = own || (run.iters === null && !run.sparse && !run.types);
         let compared = false;
         const eq = (x, y) => {
           compared = true;
           return loose ? looseEquals(x, y) :
-            equalsFresh(x, y, keyStrict, { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined });
+            equalsFresh(x, y, false, { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined });
         };
-        const result = am && bm ? AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq) :
-          am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
+        const result = am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
         // the memo keeps the pair only for a matcher that compared nothing, runs no script's code and took a
         // primitive: an object it took is not walked, so a cycle through that object would go unseen
-        if (compared || am === bm || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
+        if (compared || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
         return result;
       }
       // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
@@ -1408,11 +1417,16 @@
       }
       // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
       // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
-      // comparison, which has none, takes any two families as equal and never shows them to a tester
+      // comparison, which has none, takes any two families as equal and never shows them to a tester. The pair goes
+      // on the stack as two objects do, so two matchers met again in their own samples are a cycle (#3276)
       if (am) {
+        if (a === b) return true;
+        const paired = pathPair(stack, a, b);
+        if (paired !== undefined) return paired;
+        const below = { a, b, next: stack };
         return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) =>
           (WeakMapPrototypeGet(matcherFamilies, x) === true && WeakMapPrototypeGet(matcherFamilies, y) === true) ||
-          testerEq(x, y, stack, testers, strict));
+          testerEq(x, y, below, testers, strict));
       }
       if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
       if (ObjectIs(a, b)) return true;

@@ -798,3 +798,52 @@ describe("toStrictEqual compares keys from the last one down and Set and Map mem
     expect({ a: undefined }).toStrictEqual({ a: expect.toBeOneOf([undefined, 1]) });
   });
 });
+
+describe("toStrictEqual with matchers whose samples hold themselves", () => {
+  // a matcher whose sample holds the matcher itself
+  const arrayHolding = (ns = expect) => {
+    const sample = [];
+    const m = ns.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+  const objectHolding = () => {
+    const sample = {};
+    const m = expect.objectContaining(sample);
+    sample.self = m;
+    return m;
+  };
+  // m1 -> [m2] -> m2 -> [m1]: a cycle through two matchers
+  const lengthTwo = () => {
+    const s1 = [], s2 = [];
+    const m1 = expect.arrayContaining(s1);
+    s1.push(expect.arrayContaining(s2));
+    s2.push(m1);
+    return m1;
+  };
+
+  test("two arrayContaining matchers are equal", () => {
+    expect(arrayHolding()).toStrictEqual(arrayHolding());
+    expect({ k: [arrayHolding()] }).toStrictEqual({ k: [arrayHolding()] });
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect(objectHolding()).toStrictEqual(objectHolding());
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(arrayHolding()).not.toStrictEqual(arrayHolding(expect.not));
+  });
+
+  test("cycles of length one and two are not equal", () => {
+    expect(arrayHolding()).not.toStrictEqual(lengthTwo());
+    expect(lengthTwo()).toStrictEqual(lengthTwo());
+  });
+
+  test("a matcher whose sample it shares with another is compared as Vitest compares it", () => {
+    const sample = [];
+    const m1 = expect.arrayContaining(sample), m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).toStrictEqual(expect.arrayContaining([m3]));
+  });
+});

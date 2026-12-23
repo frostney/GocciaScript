@@ -2673,3 +2673,112 @@ describe("an async expect.extend matcher as an assertion", () => {
     expect({ n: 2 }).not.toEqual({ n: expect.toBeAsyncTwo() });
   });
 });
+
+describe("asymmetric matchers whose samples hold themselves", () => {
+  // a matcher whose sample holds the matcher itself
+  const arrayHolding = (ns = expect) => {
+    const sample = [];
+    const m = ns.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+  const objectHolding = (ns = expect) => {
+    const sample = {};
+    const m = ns.objectContaining(sample);
+    sample.self = m;
+    return m;
+  };
+  // m1 -> [m2] -> m2 -> [m1]: a cycle through two matchers
+  const lengthTwo = () => {
+    const s1 = [];
+    const s2 = [];
+    const m1 = expect.arrayContaining(s1);
+    s1.push(expect.arrayContaining(s2));
+    s2.push(m1);
+    return m1;
+  };
+  const holdingThrough = (wrap) => {
+    const sample = [];
+    const m = expect.arrayContaining(sample);
+    sample.push(wrap(m));
+    return m;
+  };
+  const holdingWith = (x) => {
+    const sample = [x];
+    const m = expect.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+
+  test("two arrayContaining matchers are equal", () => {
+    expect(arrayHolding()).toEqual(arrayHolding());
+    expect(arrayHolding()).toStrictEqual(arrayHolding());
+    expect({ k: arrayHolding() }).toMatchObject({ k: arrayHolding() });
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect(objectHolding()).toEqual(objectHolding());
+    expect(objectHolding()).toStrictEqual(objectHolding());
+  });
+
+  test("two expect.not matchers are equal", () => {
+    expect(arrayHolding(expect.not)).toEqual(arrayHolding(expect.not));
+    expect(objectHolding(expect.not)).toEqual(objectHolding(expect.not));
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(arrayHolding()).not.toEqual(arrayHolding(expect.not));
+    expect(arrayHolding()).not.toStrictEqual(arrayHolding(expect.not));
+  });
+
+  test("a cycle through two kinds of matcher", () => {
+    const make = () => {
+      const sample = {};
+      const m = expect.arrayContaining([expect.objectContaining(sample)]);
+      sample.m = m;
+      return m;
+    };
+    expect(make()).toEqual(make());
+  });
+
+  test("a cycle through an object, an array, a Set or a Map", () => {
+    expect(holdingThrough((m) => ({ m }))).toEqual(holdingThrough((m) => ({ m })));
+    expect(holdingThrough((m) => [m])).toEqual(holdingThrough((m) => [m]));
+    expect(holdingThrough((m) => new Set([m]))).toEqual(holdingThrough((m) => new Set([m])));
+    expect(holdingThrough((m) => new Map([["k", m]]))).toEqual(holdingThrough((m) => new Map([["k", m]])));
+  });
+
+  test("cycles of the same length are equal, of different length not", () => {
+    expect(lengthTwo()).toEqual(lengthTwo());
+    expect(arrayHolding()).not.toEqual(lengthTwo());
+  });
+
+  test("samples beside the cycle are compared", () => {
+    expect(holdingWith(1)).toEqual(holdingWith(1));
+    expect(holdingWith(1)).not.toEqual(holdingWith(2));
+  });
+
+  test("a matcher is equal to itself and to one holding it", () => {
+    const m = arrayHolding();
+    expect(m).toEqual(m);
+    expect(m).toEqual(expect.arrayContaining([m]));
+  });
+
+  test("a matcher met again beside another partner is not equal to it", () => {
+    const sample = [];
+    const m1 = expect.arrayContaining(sample);
+    const m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).not.toEqual(expect.arrayContaining([m3]));
+    expect(extendContext.equals(m1, expect.arrayContaining([m3]))).toBe(false);
+  });
+
+  test("the equals an expect.extend matcher is given", () => {
+    const { equals } = extendContext;
+    const { iterableEquality } = extendContext.utils;
+    expect(equals(arrayHolding(), arrayHolding())).toBe(true);
+    expect(equals(arrayHolding(), arrayHolding(), [iterableEquality])).toBe(true);
+    expect(equals(arrayHolding(), arrayHolding(), [], true)).toBe(true);
+    expect(equals(arrayHolding(), arrayHolding(expect.not))).toBe(false);
+  });
+});

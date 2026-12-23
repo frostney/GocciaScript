@@ -87,6 +87,8 @@ In messages it prints with its arguments, as `toBeDivisibleBy<10>`, or `not.toBe
 
 Two of these matchers compared with each other are equal when one `expect.extend` call added them under the same name, they have the same polarity and they have equal arguments. Under `.toEqual()`, two matchers with different names but equal arguments are equal too, because Vitest compares them as plain objects. `.toStrictEqual()` tells them apart.
 
+A matcher's arguments can hold the matcher itself, directly or through objects, arrays, `Set`s, `Map`s or other matchers. Two such matchers are compared as Vitest compares two objects that hold themselves: when the comparison meets the same two matchers again inside their own arguments, that pair counts as equal, and meeting one of them beside a different partner makes the two unequal.
+
 ## The matcher's context
 
 Inside a matcher, `this` holds:
