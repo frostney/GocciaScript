@@ -8,7 +8,8 @@ QuickJS while passing test262; it replaced the old engine, whose units are gone,
 
 ## Status
 
-test262 runs on every pull request through `.github/workflows/engine.yml` against the pinned suite, and every
+test262 runs through `.github/workflows/engine.yml` against the pinned suite on every pull request that changes a file
+it reads, the engine's sources among them ([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and every
 test passes (with the corrections in `scripts/test262-patches`, [test262](../test262.md)). The JavaScript suite
 under `tests/` passes in full on every platform. A failure in either fails the job.
 
@@ -624,7 +625,8 @@ where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as mac
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.
 
-`.github/workflows/engine.yml` runs part of this in CI on every pull request and on pushes to `main` and `feat/g2-**`,
+`.github/workflows/engine.yml` runs part of this in CI on pull requests, each job when the pull request changes a file it reads
+([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**`,
 with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
 compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the `run262.py` gate test, the

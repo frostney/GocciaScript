@@ -1034,8 +1034,8 @@ export function Landing({
                 <Heading level={4}>Conformance</Heading>
                 <Text as="p" type="supporting" display="block">
                   test262, the official ECMAScript conformance suite, runs on
-                  every pull request and on main, and a regression against main
-                  fails the pull request.{" "}
+                  every pull request that changes the engine and on main, and a
+                  regression against main fails the pull request.{" "}
                   {compatibility ? (
                     <>
                       The latest published report
@@ -1067,11 +1067,11 @@ export function Landing({
             </Card>
             <Card className="paper-card feature-card" padding={6}>
               <VStack gap={2}>
-                <Heading level={4}>Tested on every change</Heading>
+                <Heading level={4}>Tested on every engine change</Heading>
                 <Text as="p" type="supporting" display="block">
-                  40,000+ JavaScript tests run on every pull request on Linux
-                  x64 and on six targets on main. Differential suites are
-                  checked against Bun and Vitest.
+                  40,000+ JavaScript tests run on every pull request that
+                  changes the engine, on Linux x64, and on six targets on main.
+                  Differential suites are checked against Bun and Vitest.
                 </Text>
               </VStack>
             </Card>

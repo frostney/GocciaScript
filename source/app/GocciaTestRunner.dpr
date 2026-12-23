@@ -796,7 +796,7 @@ begin
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
     if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := GetCurrentDir
+      AliasBaseDirectory := HostCurrentDirectory
     else
       AliasBaseDirectory := ExtractFilePath(RootConfigPath);
     ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
