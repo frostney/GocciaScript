@@ -795,6 +795,10 @@
     // ParseTimeZoneIdentifier: { name } or { offsetMinutes }
     function ParseTimeZoneIdentifier(s) {
       if (pTimeZoneIdentifier(s, 0) !== s.length) throw rangeError("invalid time zone: " + s);
+      return timeZoneIdentifierParts(s);
+    }
+    // the same of a string already known to be a TimeZoneIdentifier
+    function timeZoneIdentifierParts(s) {
       if (IsOffsetTimeZoneIdentifier(s)) {
         var ns = ParseDateTimeUTCOffset(s);
         return { name: undefined, offsetMinutes: ns / 60e9 };
@@ -802,7 +806,7 @@
       return { name: s, offsetMinutes: undefined };
     }
     function ParseTemporalTimeZoneString(s) {
-      if (pTimeZoneIdentifier(s, 0) === s.length) return ParseTimeZoneIdentifier(s);
+      if (pTimeZoneIdentifier(s, 0) === s.length) return timeZoneIdentifierParts(s);
       var r = ParseISODateTime(s, ALL_GOALS);
       var tz = r.timeZone;
       if (tz.tzAnnotation !== undefined) return ParseTimeZoneIdentifier(tz.tzAnnotation);
@@ -902,12 +906,13 @@
     // ---------------- time zones ----------------
     // The zone database: tzdata.zi names the zones (Z lines) and links (L target link); a zone's rules come from
     // its TZif file. UTC is the primary identifier its aliases resolve to, as ECMA-402 requires.
-    var zoneIndex = null;   // lowercased name -> { id, primary }
+    var zoneIndex = null;   // a name, as spelled in the database and lowercased -> { id, primary }
     var UTC_ALIASES = ["Etc/UTC", "Etc/GMT", "GMT", "Etc/Universal", "Etc/Zulu", "Etc/UCT", "Etc/Greenwich", "UCT",
       "Universal", "Zulu", "Greenwich", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "GMT0", "GMT+0", "GMT-0"];
+    function indexZone(id, primary) { zoneIndex[id] = zoneIndex[asciiLower(id)] = { id: id, primary: primary }; }
     function loadZoneIndex() {
       zoneIndex = ObjectCreate(null);
-      zoneIndex["utc"] = { id: "UTC", primary: "UTC" };
+      indexZone("UTC", "UTC");
       var text = tzIndex();
       if (typeof text === "string") {
         var lines = StringPrototypeSplit(text, "\n"), links = newList();
@@ -915,7 +920,7 @@
           var l = lines[i];
           if (StringPrototypeCharCodeAt(l, 0) === 90 && StringPrototypeCharCodeAt(l, 1) === 32) {          // "Z name ..."
             var name = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ")[0];
-            if (zoneIndex[asciiLower(name)] === undefined) zoneIndex[asciiLower(name)] = { id: name, primary: name };
+            if (zoneIndex[asciiLower(name)] === undefined) indexZone(name, name);
           } else if (StringPrototypeCharCodeAt(l, 0) === 76 && StringPrototypeCharCodeAt(l, 1) === 32) {   // "L target link"
             var p = StringPrototypeSplit(StringPrototypeSlice(l, 2), " ");
             append(links, p);
@@ -925,17 +930,24 @@
           var target = links[k][0], link = links[k][1];
           if (zoneIndex[asciiLower(link)] !== undefined) continue;
           var t = zoneIndex[asciiLower(target)];
-          zoneIndex[asciiLower(link)] = { id: link, primary: t !== undefined ? t.primary : target };
+          indexZone(link, t !== undefined ? t.primary : target);
         }
       }
-      for (var u = 0; u < UTC_ALIASES.length; u++) zoneIndex[asciiLower(UTC_ALIASES[u])] = { id: UTC_ALIASES[u], primary: "UTC" };
+      for (var u = 0; u < UTC_ALIASES.length; u++) indexZone(UTC_ALIASES[u], "UTC");
     }
     // GetAvailableNamedTimeZoneIdentifier: { identifier, primaryIdentifier } or undefined
     function GetAvailableNamedTimeZoneIdentifier(name) {
       if (zoneIndex === null) loadZoneIndex();
-      var r = zoneIndex[asciiLower(name)];
+      var r = zoneIndex[name];
+      if (r === undefined) r = zoneIndex[asciiLower(name)];
       if (r === undefined) return undefined;
       return { identifier: r.id, primaryIdentifier: r.primary };
+    }
+    // the identifier of a string that is one of the index's names, once it is loaded, without parsing it; undefined for
+    // any other string, which may still name a zone
+    function indexedTimeZoneIdentifier(s) {
+      var r = zoneIndex === null ? undefined : zoneIndex[s];
+      return r === undefined ? undefined : r.id;
     }
     function FormatOffsetTimeZoneIdentifier(offsetMinutes, unseparated) {
       var sg = offsetMinutes >= 0 ? "+" : "-", a = MathAbs(offsetMinutes);
@@ -949,6 +961,8 @@
     function ToTemporalTimeZoneIdentifier(v) {
       if (isZonedDateTime(v)) return getZDT(v).timeZone;
       if (typeof v !== "string") throw typeError("time zone must be a string");
+      var indexed = indexedTimeZoneIdentifier(v);
+      if (indexed !== undefined) return indexed;
       var p = ParseTemporalTimeZoneString(v);
       if (p.offsetMinutes !== undefined) return FormatOffsetTimeZoneIdentifier(p.offsetMinutes);
       var rec = GetAvailableNamedTimeZoneIdentifier(p.name);
@@ -3289,12 +3303,15 @@
         var ns = ToBigIntV(epochNanoseconds);
         if (!IsValidEpochNanoseconds(ns)) throw rangeError("instant out of range");
         if (typeof timeZone !== "string") throw typeError("time zone must be a string");
-        var p = ParseTimeZoneIdentifier(timeZone), tz;
-        if (p.offsetMinutes === undefined) {
-          var rec = GetAvailableNamedTimeZoneIdentifier(p.name);
-          if (rec === undefined) throw rangeError("unknown time zone: " + p.name);
-          tz = rec.identifier;
-        } else tz = FormatOffsetTimeZoneIdentifier(p.offsetMinutes);
+        var tz = indexedTimeZoneIdentifier(timeZone);
+        if (tz === undefined) {
+          var p = ParseTimeZoneIdentifier(timeZone);
+          if (p.offsetMinutes === undefined) {
+            var rec = GetAvailableNamedTimeZoneIdentifier(p.name);
+            if (rec === undefined) throw rangeError("unknown time zone: " + p.name);
+            tz = rec.identifier;
+          } else tz = FormatOffsetTimeZoneIdentifier(p.offsetMinutes);
+        }
         var c = toCalendarArg(calendar);
         return new ZonedDateTimeSlots(createFrom(new.target, ZonedDateTime.prototype), { ns: ns, timeZone: tz, calendar: c });
       }
