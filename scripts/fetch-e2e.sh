@@ -377,10 +377,41 @@ const r = await fetch('${BASE}/status/500')
 console.log(r.status, r.ok)
 " "500 false"
 
-# --- POST requests and method restriction ---
-check "PUT is rejected" 1 \
-  "fetch('${BASE}/', { method: 'PUT' })" \
+# --- POST, PUT, PATCH and DELETE requests and method restriction ---
+check "OPTIONS is rejected" 1 \
+  "fetch('${BASE}/', { method: 'OPTIONS' })" \
   "TypeError"
+
+check "PUT, PATCH and DELETE send their method, headers and body" 0 "
+const out = []
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  const d = await (await fetch('${BASE}/echo', { method, headers: { 'X-Test': method }, body: '{\"a\":1}' })).json()
+  out.push([d.method, d.body, d.headers['content-length'], d.headers['x-test']].join(':'))
+}
+console.log(out.join('|'))
+" 'PUT:{"a":1}:7:PUT|PATCH:{"a":1}:7:PATCH|DELETE:{"a":1}:7:DELETE'
+
+check "PUT and PATCH without a body state Content-Length 0, DELETE none" 0 "
+const out = []
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  const d = await (await fetch('${BASE}/echo', { method })).json()
+  out.push(d.method + ':' + (d.headers['content-length'] ?? 'none') + ':' + (d.headers['content-type'] ?? 'none'))
+}
+console.log(out.join('|'))
+" "PUT:0:none|PATCH:0:none|DELETE:none:none"
+
+check "PUT, PATCH and DELETE redirects: 301, 302, 307 and 308 keep the method and body; 303 becomes GET" 0 "
+const out = []
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  const line = []
+  for (const status of [301, 302, 303, 307, 308]) {
+    const d = await (await fetch('${BASE}/redirect-' + status, { method, body: 'b' })).json()
+    line.push(d.method + ':' + d.body + ':' + (d.headers['content-type'] ? 'typed' : 'none'))
+  }
+  out.push(line.join(' '))
+}
+console.log(out.join('|'))
+" "PUT:b:typed PUT:b:typed GET::none PUT:b:typed PUT:b:typed|PATCH:b:typed PATCH:b:typed GET::none PATCH:b:typed PATCH:b:typed|DELETE:b:typed DELETE:b:typed GET::none DELETE:b:typed DELETE:b:typed"
 
 check "POST sends string body with default text/plain Content-Type" 0 "
 const r = await fetch('${BASE}/echo', { method: 'POST', body: 'hello post' })
@@ -495,9 +526,18 @@ try {
 " "PermissionDenied|net: POST 127.0.0.1:${PORT}" \
   "--allow-net=GET+HEAD 127.0.0.1"
 
-check_args "method-scoped allow GET+HEAD still rejects unsupported PUT with TypeError" 0 "
+check_args "method-scoped allow GET+PATCH permits PATCH and refuses PUT and DELETE" 0 "
+const p = await (await fetch('${BASE}/echo', { method: 'PATCH', body: 'x' })).json()
+const refused = []
+for (const method of ['PUT', 'DELETE'])
+  await fetch('${BASE}/echo', { method }).catch((e) => { refused.push(e.name + '|' + e.message) })
+console.log(p.method, refused.join(' '))
+" "PATCH PermissionDenied|net: PUT 127.0.0.1:${PORT} PermissionDenied|net: DELETE 127.0.0.1:${PORT}" \
+  "--allow-net=GET+PATCH 127.0.0.1"
+
+check_args "method-scoped allow GET+HEAD still rejects unsupported OPTIONS with TypeError" 0 "
 try {
-  await fetch('${BASE}/echo', { method: 'PUT' })
+  await fetch('${BASE}/echo', { method: 'OPTIONS' })
   console.log('allowed')
 } catch (e) {
   console.log(e.name)
@@ -836,9 +876,9 @@ console.log(all.map((r) => r.status === 'fulfilled' ? r.value.status : r.reason.
 " "true"
 
 # fetchCheck keeps the URL it normalized for fetchStart (#2466). Script that runs between them, here an init getter,
-# can check another URL that never starts (a PUT is refused after its check); the outer fetch still goes to its own.
+# can check another URL that never starts (OPTIONS is refused after its check); the outer fetch still goes to its own.
 check "a fetch started from an init getter between the check and the start does not change the outer URL" 0 "
-const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'PUT' }).catch(() => {}); return 'GET' } })
+const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'OPTIONS' }).catch(() => {}); return 'GET' } })
 console.log('outer', new URL(outer.url).pathname)
 " "outer /text"
 

@@ -349,9 +349,7 @@ begin
   Policy.RedirectMode := ARedirect;
   Policy.Cancellation := ACancellation;
   try
-    if AMethod = 'HEAD' then AResponse := HTTPHead(AURL, AHeaders, nil, ATimeoutMs, Policy)
-    else if AMethod = 'POST' then AResponse := HTTPPost(AURL, AHeaders, ABody, nil, ATimeoutMs, Policy)
-    else AResponse := HTTPGet(AURL, AHeaders, nil, ATimeoutMs, Policy);
+    AResponse := HTTPRequest(AMethod, AURL, AHeaders, ABody, nil, ATimeoutMs, Policy);
     AOk := True;
   except
     on E: EHTTPDestinationDenied do

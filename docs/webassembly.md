@@ -121,7 +121,7 @@ the transport (`Goccia.CLI.FetchDevice`) opens that file, writes the request, re
 it; the host performs the request at the first read. Without the file, no transport is installed and `fetch` fails
 without connecting.
 
-The request is one UTF-8 JSON object (followed, when a `POST` request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
+The request is one UTF-8 JSON object (followed, when the request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
 
 ```json
 {"version":1,"method":"GET","url":"https://icanhazdadjoke.com/","headers":[["accept","application/json"]],
@@ -129,11 +129,12 @@ The request is one UTF-8 JSON object (followed, when a `POST` request has a non-
  "net":[{"allowAll":false,"allow":["icanhazdadjoke.com"],"denyAll":false,"deny":[]}]}
 ```
 
-`headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs` is the time left before the run's
-deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms, so that the engine's deadline
-ends the run or aborts the signal first (0: neither applies). `net` is the run's net rules, one object per capability
-layer. The answer is one line of UTF-8 JSON ended by a line feed,
-then the body's bytes:
+`method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`; only the last four can come with a body, and a host
+refuses a method it does not know. `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs`
+is the time left before the run's deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms,
+so that the engine's deadline ends the run or aborts the signal first (0: neither applies). `net` is the run's net
+rules, one object per capability layer. The answer is one line of UTF-8 JSON ended by a line feed, then the body's
+bytes:
 
 ```text
 {"ok":true,"status":200,"statusText":"OK","url":"https://icanhazdadjoke.com/","redirected":false,"headers":[["content-type","application/json"]],"bodyLength":106}
@@ -161,17 +162,18 @@ the host performs the request.
 The playground's browser runner performs each request with a synchronous `XMLHttpRequest` in its worker, for the
 page's own allowed hosts only. A browser cannot do all that the server's client does:
 
-- It follows redirects itself and reports only the final URL, without disclosing whether a `POST` stayed `POST` or was
-  downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
+- It follows redirects itself and reports only the final URL, without disclosing whether a `POST`, `PUT`, `PATCH` or `DELETE`
+  kept its method or was downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
   request (by the engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has
-  already requested. Because the final method of an XHR `POST` is unknown (the browser host omits `finalMethod`), both
-  the browser host and the engine's transport conservatively require both `POST` and `GET` on the final destination
-  before returning a `POST` response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
+  already requested. Because the final method of such a request is unknown (the browser host omits `finalMethod`), both
+  the browser host and the engine's transport conservatively require both its method and `GET` on the final destination
+  before returning its response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
   fail only once a redirect was followed, and `"manual"` cannot answer with the redirect itself.
 - It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
 - CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
   it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and
-  exposes none beyond the CORS-safelisted ones.
+  exposes none beyond the CORS-safelisted ones. A `PUT`, `PATCH` or `DELETE` to another origin is always preflighted: the
+  server must allow the method in `Access-Control-Allow-Methods`.
 - It drops request headers it forbids, such as `Host` and `Connection`.
 - A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
   speaks HTTP/1.1, reports one such as `OK`.

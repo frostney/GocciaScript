@@ -1,7 +1,7 @@
 unit HTTPClient;
 
 // Minimal HTTP/1.1 client built on raw BSD sockets.
-// Supports GET, HEAD, and POST over HTTP and HTTPS.
+// Supports GET, HEAD, POST, PUT, PATCH and DELETE over HTTP and HTTPS.
 // Cross-platform: Unix (macOS, Linux) and Windows.
 // Designed for synchronous use today with a path to non-blocking I/O later.
 
@@ -54,6 +54,14 @@ function HTTPPost(const AURL: string;
   const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse; overload;
+{ One request with any method the client sends: GET, HEAD, POST, PUT, PATCH or
+  DELETE, in upper case; EHTTPError for another. A GET or HEAD request sends
+  no body, whatever ABody holds. }
+function HTTPRequest(const AMethod, AURL: string;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
+  const AAllowedHosts: TStrings;
+  const ATimeoutMilliseconds: Integer;
+  const APolicy: THTTPRequestPolicy): THTTPResponse;
 
 { Exposed for testing: the address-classification and resolution steps that
   DoRequest performs between validating a destination and connecting to it. }
@@ -2283,10 +2291,10 @@ begin
   Result.Redirected := False;
   Method := UpperCase(AMethod);
   IsHead := (Method = 'HEAD');
-  if Method = 'POST' then
-    Body := ABody
+  if IsReadOnlyHTTPMethod(Method) then
+    Body := nil
   else
-    Body := nil;
+    Body := ABody;
   Cancellation := APolicy.Cancellation;
 
   Connected := False;
@@ -2386,11 +2394,15 @@ begin
             (HeaderNameLower = 'content-type')) then Continue;
         AppendIsomorphicEncoded(Request, HeaderName + ': ' + HeaderValue + CRLF);
       end;
-      if Method = 'POST' then
+      { RFC 9110 section 8.6: a method that defines a meaning for content
+        states its length, 0 included; DELETE defines none, so it states only
+        the length of a body it has. }
+      if (Length(Body) > 0) or ((Method <> 'DELETE') and
+         not IsReadOnlyHTTPMethod(Method)) then
         AppendIsomorphicEncoded(Request,
           'Content-Length: ' + IntToStr(Length(Body)) + CRLF);
       AppendIsomorphicEncoded(Request, CRLF);
-      if (Method = 'POST') and (Length(Body) > 0) then
+      if Length(Body) > 0 then
       begin
         BodyStart := Length(Request);
         SetLength(Request, BodyStart + Length(Body));
@@ -2478,7 +2490,7 @@ begin
           if (((Raw.StatusCode = HTTP_STATUS_MOVED_PERMANENTLY) or
                (Raw.StatusCode = HTTP_STATUS_FOUND)) and (Method = 'POST')) or
              ((Raw.StatusCode = HTTP_STATUS_SEE_OTHER) and
-              (Method <> 'GET') and not IsHead) then
+              not IsReadOnlyHTTPMethod(Method)) then
           begin
             Method := 'GET';
             IsHead := False;
@@ -2488,10 +2500,10 @@ begin
 
           { The next hop reuses this connection only within the origin
             (scheme, host and port), on a message that ended cleanly, and
-            only for safe methods (GET or HEAD), so a closed keep-alive
-            socket never retries a non-idempotent POST. }
+            only for GET or HEAD, so a closed keep-alive socket never makes
+            the client send a request that changes something twice. }
           if Raw.Reusable and SameHTTPOrigin(Parsed, NextParsed) and
-             (Method <> 'POST') then
+             IsReadOnlyHTTPMethod(Method) then
             Reused := True
           else
             CloseConnection;
@@ -2661,6 +2673,20 @@ function HTTPPost(const AURL: string;
   const APolicy: THTTPRequestPolicy): THTTPResponse;
 begin
   Result := DoRequest('POST', AURL, AHeaders, ABody, MAX_REDIRECTS,
+    AAllowedHosts, ATimeoutMilliseconds, APolicy);
+end;
+
+function HTTPRequest(const AMethod, AURL: string;
+  const AHeaders: THTTPHeaders; const ABody: TBytes;
+  const AAllowedHosts: TStrings;
+  const ATimeoutMilliseconds: Integer;
+  const APolicy: THTTPRequestPolicy): THTTPResponse;
+begin
+  if not IsReadOnlyHTTPMethod(AMethod) and (AMethod <> 'POST') and
+     (AMethod <> 'PUT') and (AMethod <> 'PATCH') and
+     (AMethod <> 'DELETE') then
+    raise EHTTPError.Create('Unsupported HTTP method');
+  Result := DoRequest(AMethod, AURL, AHeaders, ABody, MAX_REDIRECTS,
     AAllowedHosts, ATimeoutMilliseconds, APolicy);
 end;
 

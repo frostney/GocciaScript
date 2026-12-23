@@ -279,7 +279,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         headers_dict = {k.lower(): v for k, v in self.headers.items()}
         body = json.dumps({
-            "method": "POST",
+            "method": self.command,
             "path": self.path,
             "headers": headers_dict,
             "body": raw.decode("utf-8", errors="replace"),
@@ -290,6 +290,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    do_PUT = do_POST
+    do_PATCH = do_POST
+    do_DELETE = do_POST
 
 
 class LoopbackHTTPServer(http.server.ThreadingHTTPServer):

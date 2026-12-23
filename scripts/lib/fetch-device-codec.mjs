@@ -22,6 +22,11 @@ export const FETCH_DEVICE_VERSION = 1;
 export const FETCH_DEVICE_DEADLINE_SLACK_MS = 500;
 export const MAX_REDIRECTS = 20;
 
+/** The methods fetch() sends, and so a request names, in a net scope's order. */
+export const FETCH_DEVICE_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
+/** Whether a method sends no body and may be requested again (IsReadOnlyHTTPMethod in HTTPTypes.pas). */
+export const isReadOnlyMethod = (/** @type {string} */ method) => method === 'GET' || method === 'HEAD';
+
 /** The built-in client's wording, so a host's errors read as the server's,
  *  and the device's own. */
 export const CLIENT_MESSAGES = {
@@ -117,7 +122,7 @@ export function parseFetchDeviceRequest(bytes) {
     typeof value !== 'object' ||
     value === null ||
     value.version !== FETCH_DEVICE_VERSION ||
-    (value.method !== 'GET' && value.method !== 'HEAD' && value.method !== 'POST') ||
+    !FETCH_DEVICE_METHODS.includes(value.method) ||
     typeof value.url !== 'string' ||
     !Array.isArray(value.headers) ||
     !value.headers.every(isPair) ||
@@ -136,7 +141,7 @@ export function parseFetchDeviceRequest(bytes) {
   } else if (value.bodyLength !== undefined && value.bodyLength !== 0) {
     throw new Error('the request does not follow the device\'s contract');
   }
-  if (body.length > 0 && value.method !== 'POST') {
+  if (body.length > 0 && isReadOnlyMethod(value.method)) {
     throw new Error('the request does not follow the device\'s contract');
   }
   return { ...value, body };
