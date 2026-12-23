@@ -27,13 +27,17 @@ class OwnSet extends Set {}
 describe("the equals an expect.extend matcher is given", () => {
   describe("strictCheck", () => {
     test("counts a key holding undefined", () => {
-      expect({ k: undefined }).not.toEqualStrictly({});
-      expect({}).not.toEqualStrictly({ k: undefined });
+      expect(equals({ k: undefined }, {}, [], true)).toBe(false);
+      expect(equals({}, { k: undefined }, [], true)).toBe(false);
     });
 
     test("counts a hole", () => {
-      expect([, 1]).not.toEqualStrictly([undefined, 1]);
-      expect([, 1]).toEqualStrictly([, 1]);
+      expect(equals([, 1], [undefined, 1], [], true)).toBe(false);
+      expect(equals([, 1], [, 1], [], true)).toBe(true);
+    });
+
+    test("reaches a matcher through this.equals", () => {
+      expect({ k: undefined }).not.toEqualStrictly({});
     });
 
     test("holds below the top level", () => {
@@ -42,13 +46,22 @@ describe("the equals an expect.extend matcher is given", () => {
     });
 
     test("without it a key holding undefined counts as missing", () => {
+      expect(equals({ k: undefined }, {})).toBe(true);
       expect({ k: undefined }).toEqualLoosely({});
+    });
+
+    test("without it a hole equals undefined", () => {
       expect(equals([, 1], [undefined, 1])).toBe(true);
     });
 
     test("without it a symbol key holding undefined still counts", () => {
       const s = Symbol("s");
       expect(equals({ [s]: undefined }, {})).toBe(false);
+    });
+
+    test("is not passed on to objectContaining and arrayContaining", () => {
+      expect(equals({ a: { k: undefined } }, expect.objectContaining({ a: {} }), [], true)).toBe(true);
+      expect(equals([{ k: undefined }], expect.arrayContaining([{}]), [], true)).toBe(true);
     });
 
     test("is not passed on to the comparisons a tester makes", () => {
@@ -87,22 +100,71 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(equals(new A(), new B())).toBe(true);
     });
 
-    test("values of a class compare by what they hold", () => {
+    test("Dates compare by their time, invalid ones equal", () => {
       expect(equals(new Date(1), new Date(1))).toBe(true);
       expect(equals(new Date(1), new Date(2))).toBe(false);
+      expect(equals(new Date(NaN), new Date(NaN))).toBe(true);
+    });
+
+    test("RegExps compare by source and flags", () => {
+      expect(equals(/a/g, /a/g)).toBe(true);
+      expect(equals(/a/, /b/)).toBe(false);
       expect(equals(/a/g, /a/i)).toBe(false);
+    });
+
+    test("a boxed primitive compares by its value and never equals the primitive", () => {
       expect(equals(new String("ab"), new String("ac"))).toBe(false);
       expect(equals("a", new String("a"))).toBe(false);
+    });
+
+    test("primitives compare with Object.is", () => {
       expect(equals(NaN, NaN)).toBe(true);
       expect(equals(0, -0)).toBe(false);
       expect(equals(null, undefined)).toBe(false);
     });
 
-    test("errors compare by class, name, message and own keys", () => {
+    test("URLs compare by their href", () => {
+      expect(equals(new URL("https://a.example/"), new URL("https://a.example/"))).toBe(true);
+      expect(equals(new URL("https://a.example/"), new URL("https://b.example/"))).toBe(false);
+    });
+
+    // as Vitest's eq compares them; Node, which Vitest runs on, has no Temporal yet
+    test("Temporal values compare with equals, and durations by their text", () => {
+      expect(equals(Temporal.PlainDate.from("2026-01-01"), Temporal.PlainDate.from("2026-01-01"))).toBe(true);
+      expect(equals(Temporal.PlainDate.from("2026-01-01"), Temporal.PlainDate.from("2026-01-02"))).toBe(false);
+      expect(equals(Temporal.Duration.from({ hours: 1 }), Temporal.Duration.from({ minutes: 60 }))).toBe(false);
+    });
+
+    test("only own keys count", () => {
+      expect(equals(Object.create({ a: 1 }), { a: 1 })).toBe(false);
+      expect(equals(Object.create({ a: 1 }), Object.create({ a: 2 }))).toBe(true);
+    });
+
+    test("a key the other object only inherits is missing there", () => {
+      expect(equals({ a: 1 }, Object.assign(Object.create({ a: 1 }), { z: 1 }))).toBe(false);
+    });
+
+    test("errors compare by class, name and message", () => {
       expect(equals(new Error("a"), new Error("a"))).toBe(true);
       expect(equals(new Error("a"), new Error("b"))).toBe(false);
       expect(equals(new TypeError("a"), new Error("a"))).toBe(false);
       expect(equals(new Error("a"), { message: "a" })).toBe(false);
+    });
+
+    test("errors compare by their own enumerable keys", () => {
+      expect(equals(Object.assign(new Error("a"), { code: 1 }), Object.assign(new Error("a"), { code: 2 }))).toBe(false);
+      expect(equals(Object.assign(new Error("a"), { code: 1 }), new Error("a"))).toBe(false);
+    });
+
+    test("errors compare by cause when the expected error has one", () => {
+      expect(equals(new Error("a", { cause: 1 }), new Error("a", { cause: 2 }))).toBe(false);
+      expect(equals(new Error("a"), new Error("a", { cause: 1 }))).toBe(false);
+      expect(equals(new Error("a", { cause: 1 }), new Error("a"))).toBe(true);
+    });
+
+    test("AggregateErrors compare by their errors", () => {
+      expect(equals(new AggregateError([1], "a"), new AggregateError([1], "a"))).toBe(true);
+      expect(equals(new AggregateError([1], "a"), new AggregateError([2], "a"))).toBe(false);
     });
 
     test("cycles are equal at the same depth", () => {
@@ -116,6 +178,9 @@ describe("the equals an expect.extend matcher is given", () => {
 
     test("an array is not an object with the same keys", () => {
       expect(equals([1], { 0: 1 })).toBe(false);
+    });
+
+    test("arrays of different lengths are not equal", () => {
       expect(equals([1], [1, undefined])).toBe(false);
     });
 
@@ -123,6 +188,11 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(equals(4, expect.any(Number))).toBe(true);
       expect(equals(expect.any(Number), 4)).toBe(true);
       expect(equals({ a: 1, b: undefined }, expect.objectContaining({ a: 1 }))).toBe(true);
+    });
+
+    test("two asymmetric matchers compare with each other", () => {
+      expect(equals(expect.any(Number), expect.any(Number))).toBe(true);
+      expect(equals(expect.any(Number), expect.any(String))).toBe(false);
     });
 
     // A documented difference: Vitest's toBeOneOf compares with no testers, so
@@ -210,6 +280,25 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(iterableEquality(new Map([[1, { k: undefined }]]), new Map([[1, {}]]))).toBe(true);
     });
 
+    test("finds a Map entry whose key is an equal object", () => {
+      expect(equals(new Map([[{ k: 1 }, "v"]]), new Map([[{ k: 1 }, "v"]]), [iterableEquality])).toBe(true);
+      expect(equals(new Map([[{ k: 1 }, "v"]]), new Map([[{ k: 2 }, "v"]]), [iterableEquality])).toBe(false);
+    });
+
+    test("collections of different sizes are not equal", () => {
+      expect(equals(new Set([1]), new Set([1, 2]), [iterableEquality])).toBe(false);
+      expect(equals(new Map([[1, 1]]), new Map([[1, 1], [2, 2]]), [iterableEquality])).toBe(false);
+    });
+
+    test("Sets that hold themselves are equal at the same depth", () => {
+      const a = new Set();
+      a.add(a);
+      const b = new Set();
+      b.add(b);
+      expect(equals(a, b, [iterableEquality])).toBe(true);
+      expect(equals(a, new Set([new Set([1])]), [iterableEquality])).toBe(false);
+    });
+
     test("compares a String object's characters", () => {
       expect(equals(new String("ab"), new String("ac"), [iterableEquality])).toBe(false);
     });
@@ -234,10 +323,13 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(equals([new Set([1])], [new Set([2])], [iterableEquality])).toBe(false);
     });
 
-    test("called directly, answers for two iterables and leaves anything else undefined", () => {
+    test("called directly, answers for two iterables", () => {
       expect(iterableEquality(new Set([1]), new Set([1]))).toBe(true);
       expect(iterableEquality(new Set([1]), new Set([2]))).toBe(false);
       expect(iterableEquality(new Set([new Set([1])]), new Set([new Set([2])]))).toBe(false);
+    });
+
+    test("called directly, leaves anything but two iterables undefined", () => {
       expect(iterableEquality(1, 2)).toBe(undefined);
       expect(iterableEquality([1], [1])).toBe(undefined);
     });
@@ -253,8 +345,11 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(equals({ a: 1 }, { a: 1, b: 2 }, [subsetEquality])).toBe(false);
     });
 
-    test("matches nested objects and array elements as subsets", () => {
+    test("matches nested objects as subsets", () => {
       expect(equals({ a: { x: 1, y: 2 } }, { a: { x: 1 } }, [subsetEquality])).toBe(true);
+    });
+
+    test("matches array elements as subsets", () => {
       expect(equals([{ a: 1, b: 2 }], [{ a: 1 }], [subsetEquality])).toBe(true);
     });
 
@@ -262,18 +357,35 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(equals(new Set([{ a: 1, b: 2 }]), new Set([{ a: 1 }]), [iterableEquality, subsetEquality])).toBe(true);
     });
 
-    test("called directly, answers for a subset object and leaves anything else undefined", () => {
+    test("called directly, answers for a subset object", () => {
       expect(subsetEquality({ a: 1, b: 2 }, { a: 1 })).toBe(true);
       expect(subsetEquality({ a: 1 }, { a: 2 })).toBe(false);
       expect(subsetEquality(1, {})).toBe(true);
       expect(subsetEquality(null, { a: 1 })).toBe(false);
-      expect(subsetEquality(1, 2)).toBe(undefined);
-      expect(subsetEquality({ a: 1 }, [1])).toBe(undefined);
     });
 
-    test("asks that the object has each key, own or inherited", () => {
+    test("called directly, leaves a subset that is no plain object undefined", () => {
+      expect(subsetEquality(1, 2)).toBe(undefined);
+      expect(subsetEquality({ a: 1 }, [1])).toBe(undefined);
+      expect(subsetEquality(new Set([1]), new Set([2]))).toBe(undefined);
+      expect(subsetEquality(new Map(), new Map([[1, 1]]))).toBe(undefined);
+      expect(subsetEquality(new Date(1), new Date(2))).toBe(undefined);
+      expect(subsetEquality(new Error("a"), new Error("b"))).toBe(undefined);
+    });
+
+    test("asks that the object has each key, own or inherited below Object.prototype", () => {
       expect(subsetEquality({}, { a: undefined })).toBe(false);
       expect(subsetEquality(Object.create({ a: 1 }), { a: 1 })).toBe(true);
+      expect(subsetEquality({}, { toString: Object.prototype.toString })).toBe(false);
+    });
+
+    test("compares a subset met again inside itself in full", () => {
+      const subset = { a: 1 };
+      subset.self = subset;
+      const same = { a: 1 };
+      same.self = same;
+      expect(subsetEquality(same, subset)).toBe(true);
+      expect(subsetEquality({ a: 1, self: { a: 2 } }, subset)).toBe(false);
     });
 
     test("takes two parameters before its optional one", () => {

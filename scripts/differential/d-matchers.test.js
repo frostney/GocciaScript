@@ -766,7 +766,13 @@ expect.extend({
     const modTen = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
     return { pass: this.equals(received, expected, [modTen]), message: () => "mod ten" };
   },
+  toKeepExtendContext() {
+    extendContext = this;
+    return { pass: true, message: () => "kept" };
+  },
 });
+let extendContext;
+expect(1).toKeepExtendContext();
 
 describe("an expect.extend matcher as an asymmetric matcher", () => {
   test("as a value", () => {
@@ -785,14 +791,23 @@ describe("an expect.extend matcher as an asymmetric matcher", () => {
     expect(4).toBeDivisibleBy(2);
   });
 
-  test("under toStrictEqual and toMatchObject", () => {
+  test("under toStrictEqual", () => {
     expect({ n: 4 }).toStrictEqual({ n: expect.toBeDivisibleBy(2) });
+  });
+
+  test("under toMatchObject", () => {
     expect({ n: 4, m: 1 }).toMatchObject({ n: expect.toBeDivisibleBy(2) });
   });
 
-  test("in a Set, a Map and arrayContaining", () => {
+  test("as a Set member", () => {
     expect(new Set([4])).toEqual(new Set([expect.toBeDivisibleBy(2)]));
+  });
+
+  test("as a Map value", () => {
     expect(new Map([["k", 3]])).toEqual(new Map([["k", expect.not.toBeDivisibleBy(2)]]));
+  });
+
+  test("inside arrayContaining", () => {
     expect([1, 4]).toEqual(expect.arrayContaining([expect.toBeDivisibleBy(2)]));
   });
 
@@ -807,9 +822,17 @@ describe("an expect.extend matcher as an asymmetric matcher", () => {
     expect({ n: 1 }).toEqual({ n: expect.not.toBeAsyncOne() });
   });
 
-  test("its toString and toAsymmetricMatcher", () => {
+  test("its toString", () => {
     expect(String(expect.not.toBeDivisibleBy(2))).toBe("not.toBeDivisibleBy");
+  });
+
+  test("its toAsymmetricMatcher", () => {
     expect(expect.toBeDivisibleBy(2).toAsymmetricMatcher()).toBe("toBeDivisibleBy<2>");
+  });
+
+  test("its toAsymmetricMatcher prints an object sample and a function's name", () => {
+    expect(expect.toTakeAnySample({ a: 1 }).toAsymmetricMatcher()).toBe('toTakeAnySample<Object {\n  "a": 1,\n}>');
+    expect(expect.toTakeAnySample([() => 1][0]).toAsymmetricMatcher()).toBe("toTakeAnySample<[Function anonymous]>");
   });
 
   test("two of different matchers compare equal under toEqual only", () => {
@@ -821,10 +844,16 @@ describe("an expect.extend matcher as an asymmetric matcher", () => {
 describe("the equals an expect.extend matcher is given", () => {
   test("strictCheck counts a key holding undefined", () => {
     expect({ k: undefined }).not.toEqualStrictly({});
+    expect(extendContext.equals({ k: undefined }, {}, [], true)).toBe(false);
   });
 
   test("strictCheck counts a hole", () => {
     expect([, 1]).not.toEqualStrictly([undefined, 1]);
+    expect(extendContext.equals([, 1], [undefined, 1], [], true)).toBe(false);
+  });
+
+  test("strictCheck is not passed on to objectContaining", () => {
+    expect(extendContext.equals({ a: { k: undefined } }, expect.objectContaining({ a: {} }), [], true)).toBe(true);
   });
 
   test("control: without it the key counts as missing", () => {
@@ -840,9 +869,33 @@ describe("the equals an expect.extend matcher is given", () => {
     expect(new Set([{ a: 1 }])).toEqualWithIterables(new Set([{ a: 1 }]));
   });
 
+  test("iterableEquality tells collections of different sizes apart", () => {
+    expect(new Set([1])).not.toEqualWithIterables(new Set([1, 2]));
+  });
+
   test("subsetEquality matches a subset of the keys", () => {
     expect({ a: { x: 1, y: 2 } }).toMatchWithSubsets({ a: { x: 1 } });
+  });
+
+  test("subsetEquality matches Set members as subsets", () => {
     expect(new Set([{ a: 1, b: 2 }])).toMatchWithSubsets(new Set([{ a: 1 }]));
+  });
+
+  test("two asymmetric matchers compare with each other", () => {
+    expect(extendContext.equals(expect.any(Number), expect.any(String))).toBe(false);
+  });
+
+  test("RegExps compare by their source", () => {
+    expect(extendContext.equals(/a/, /b/)).toBe(false);
+  });
+
+  test("errors compare by their own enumerable keys", () => {
+    expect(extendContext.equals(Object.assign(new Error("a"), { code: 1 }), Object.assign(new Error("a"), { code: 2 }))).toBe(false);
+  });
+
+  test("errors compare by cause when the expected error has one", () => {
+    expect(extendContext.equals(new Error("a"), new Error("a", { cause: 1 }))).toBe(false);
+    expect(extendContext.equals(new Error("a", { cause: 1 }), new Error("a"))).toBe(true);
   });
 
   test("a script's own tester decides where it answers", () => {

@@ -32,7 +32,7 @@ test("divisibility", () => {
 
 Return `pass` as if the assertion were not negated. The runner inverts it for `.not`, and it calls `message` only when the assertion fails.
 
-`expect.extend` takes any number of matchers in one object. A name that is already a matcher or a member of `expect` is replaced, and so is a matcher added earlier under the same name: the last one added wins. An async matcher is not awaited yet in this form ([#3264](https://github.com/frostney/GocciaScript/issues/3264)).
+`expect.extend` takes any number of matchers in one object. A name that is already a matcher or a member of `expect` is replaced, and so is a matcher added earlier under the same name: the last one added wins. An async matcher is not awaited yet when it is called as an assertion, `expect(value).name()` ([#3264](https://github.com/frostney/GocciaScript/issues/3264)).
 
 ## Using a matcher inside another value
 
@@ -52,11 +52,11 @@ test("an order total", () => {
 
 It works wherever the matchers compare by deep equality. That includes `.toEqual()`, `.toStrictEqual()`, `.toMatchObject()`, the call and return-value matchers, `.toThrow()` (which tests the thrown value), `.toContainEqual()` and `.toHaveProperty()`. It also works inside `expect.objectContaining()`, `expect.arrayContaining()`, and the members of a `Set` or `Map`.
 
-The matcher is called with the value found there, then the arguments you gave it. Only `pass` is read from what it returns. A result without `pass` does not match, and neither does an async matcher's Promise, so its `expect.not` form matches any value, as in Vitest. An error the matcher throws fails the assertion with that error.
+The matcher is called with the value found there, then the arguments you gave it. Only `pass` is read from what it returns, and only whether it is truthy. A result without `pass` does not match, and neither does an async matcher's Promise, so its `expect.not` form matches any value, as in Vitest. An error the matcher throws fails the assertion with that error.
 
-In messages it prints with its arguments, as `toBeDivisibleBy<10>`. Its `toAsymmetricMatcher()` returns that text, and its `toString()` returns the name alone: `toBeDivisibleBy`, or `not.toBeDivisibleBy` for the `expect.not` form. Nested inside another value, a failure message prints it as `{}` for now ([#3265](https://github.com/frostney/GocciaScript/issues/3265)).
+In messages it prints with its arguments, as `toBeDivisibleBy<10>`, or `not.toBeDivisibleBy<10>` for the `expect.not` form. Its `toAsymmetricMatcher()` returns that text, and its `toString()` returns the name alone: `toBeDivisibleBy`, or `not.toBeDivisibleBy` for the `expect.not` form. Nested inside another value, a failure message prints it as `{}` for now ([#3265](https://github.com/frostney/GocciaScript/issues/3265)).
 
-Two of these matchers compared with each other are equal when they come from the same matcher, have the same polarity and have equal arguments. Under `.toEqual()`, two matchers with different names but equal arguments are equal too, because Vitest compares them as plain objects. `.toStrictEqual()` tells them apart.
+Two of these matchers compared with each other are equal when one `expect.extend` call added them under the same name, they have the same polarity and they have equal arguments. Under `.toEqual()`, two matchers with different names but equal arguments are equal too, because Vitest compares them as plain objects. `.toStrictEqual()` tells them apart.
 
 ## The matcher's context
 
@@ -73,7 +73,7 @@ Write the matcher as a method, as the examples do, not as an arrow function, so 
 
 ## `this.equals`
 
-`this.equals(a, b)` compares two values the way Vitest's `equals` does. Called with no testers, it compares objects by their own enumerable keys and nothing else. That makes it looser than `.toEqual()` in one way: a `Set`, a `Map` or another iterable has no such keys, so any two `Set`s, or any two `Map`s, are equal to it. Pass `this.utils.iterableEquality` to compare their contents.
+`this.equals(a, b)` compares two values the way Vitest's `equals` does. Called with no testers, it compares Dates, RegExps, URLs, errors, boxed primitives and Temporal values by what they hold, and any other object by its own enumerable keys. That makes it looser than `.toEqual()` in one way: a `Set`, a `Map` or another iterable has no such keys, so any two `Set`s, or any two `Map`s, are equal to it. Pass `this.utils.iterableEquality` to compare their contents.
 
 The third argument lists the testers to use. A tester is a function that takes two values and returns `true` or `false` to decide, or `undefined` to leave the pair to the next tester and then to the comparison itself:
 
@@ -109,7 +109,8 @@ The fourth argument, `strictCheck`, makes the comparison count a key that holds 
 
 - **The context is smaller.** Vitest's `this` also holds `customTesters`, `promise`, `currentTestName`, the snapshot state and more, and its `this.utils` holds `matcherHint`, `printReceived`, `printExpected`, `diff` and `stringify`. GocciaScript has no `expect.addEqualityTesters`, so there are no registered testers to pass on.
 - **The matcher objects have no public fields.** Vitest's have `sample`, `inverse` and `$$typeof` and a `getExpectedType()` method, and each name has a class of its own. Here they share one class and keep their arguments private.
-- **`Set`s and `Map`s are read through the engine's own methods.** When a `Set` or `Map` has the built-in prototype and none of its own `has`, `get`, `size` or iterator, `iterableEquality` reads it through the methods the engine started with. A script that replaces `Set.prototype.has` therefore changes nothing. A subclass, or one with methods of its own, is read through its methods, as in Vitest.
+- **`Set`s and `Map`s are read through the engine's own methods.** When a `Set` or `Map` has the built-in prototype and none of its own `has`, `get`, `size`, `constructor` or iterator, `iterableEquality` reads it through the methods the engine started with. A script that replaces `Set.prototype.has` therefore changes nothing. Its `Symbol.toStringTag` is still read, as Vitest reads it. A subclass, or one with methods of its own, is read through its methods, as in Vitest.
+- **`pass` counts by its truthiness.** In Vitest the asymmetric form returns `pass` as the matcher gave it, so `this.equals(4, expect.name())` can return `1`, and a `pass` of `1` does not match inside a `Set`. Here the asymmetric form always answers `true` or `false`.
 - **`expect.toBeOneOf()` compares through `.toEqual()`'s comparison** inside `this.equals` too, as it does everywhere ([Test Framework API](testing-api.md#deep-equality)).
 - **Some shapes are not special-cased.** An object of your own with an `asymmetricMatch` method is compared as a plain object ([#3044](https://github.com/frostney/GocciaScript/issues/3044)). Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
 

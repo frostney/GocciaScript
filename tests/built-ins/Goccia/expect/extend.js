@@ -54,6 +54,9 @@ describe("expect.extend", () => {
 
     test("the assertion form still works", () => {
       expect(4).toBeDivisibleBy(2);
+    });
+
+    test("the assertion form still works under .not", () => {
       expect(3).not.toBeDivisibleBy(2);
     });
   });
@@ -108,9 +111,14 @@ describe("expect.extend", () => {
       expect(new Map([["k", 3]])).not.toEqual(new Map([["k", expect.toBeDivisibleBy(2)]]));
     });
 
-    test("toContainEqual and toHaveProperty", () => {
+    test("toContainEqual", () => {
       expect([1, 4]).toContainEqual(expect.toBeDivisibleBy(2));
+      expect([1, 3]).not.toContainEqual(expect.toBeDivisibleBy(2));
+    });
+
+    test("toHaveProperty", () => {
       expect({ n: 4 }).toHaveProperty("n", expect.toBeDivisibleBy(2));
+      expect({ n: 3 }).not.toHaveProperty("n", expect.toBeDivisibleBy(2));
     });
   });
 
@@ -174,6 +182,26 @@ describe("expect.extend", () => {
       expect(expect.toBeDivisibleBy(2).toAsymmetricMatcher()).toBe("toBeDivisibleBy<2>");
       expect(expect.not.toTakeSample(2, "x").toAsymmetricMatcher()).toBe('not.toTakeSample<2, "x">');
       expect(expect.toTakeSample().toAsymmetricMatcher()).toBe("toTakeSample<>");
+    });
+
+    test("toAsymmetricMatcher prints an object sample as Vitest's stringify does", () => {
+      expect(expect.toTakeSample({ a: 1, b: [2] }).toAsymmetricMatcher()).toBe(
+        'toTakeSample<Object {\n  "a": 1,\n  "b": Array [\n    2,\n  ],\n}>',
+      );
+      expect(expect.toTakeSample(new Set([1])).toAsymmetricMatcher()).toBe("toTakeSample<Set {\n  1,\n}>");
+    });
+
+    test("toAsymmetricMatcher prints a function sample with its name", () => {
+      const named = ({ named() {} }).named;
+      class Box {}
+      expect(expect.toTakeSample(named, Box).toAsymmetricMatcher()).toBe("toTakeSample<[Function named], [Function Box]>");
+      expect(expect.toTakeSample([() => 1][0]).toAsymmetricMatcher()).toBe("toTakeSample<[Function anonymous]>");
+    });
+
+    test("toAsymmetricMatcher prints other samples as Vitest's stringify does", () => {
+      expect(expect.toTakeSample(undefined, null, Symbol("s"), 1n, expect.any(Number)).toAsymmetricMatcher()).toBe(
+        "toTakeSample<undefined, null, Symbol(s), 1n, Any<Number>>",
+      );
     });
 
     test("a failure message shows the matcher with its sample", () => {

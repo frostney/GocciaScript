@@ -1386,8 +1386,9 @@
       return copy;
     }
     // A Set or Map whose own prototype is the realm's and that overrides none of what the testers call is read through
-    // the captured intrinsics, so a script that changes Set.prototype or Map.prototype changes nothing here; any other
-    // one is read live, as Vitest reads it
+    // the captured intrinsics, so a script that replaces Set.prototype's or Map.prototype's methods or iterator changes
+    // nothing here; any other one is read live, as Vitest reads it. Its Symbol.toStringTag is still read, as Vitest
+    // reads it, to choose the comparison.
     const COLLECTION_READS = [SymbolIterator, 'size', 'has', 'get', 'constructor'];
     function plainCollection(v) {
       const proto = isSet(v) ? SetPrototype : isMap(v) ? MapPrototype : null;
@@ -1763,7 +1764,12 @@
         case 'symbol': return String(v);
       }
       if (isMock(v)) return formatMockValue(v, s, indentation, depth, refs);
-      if (typeof v === 'function') return '[Function]';
+      // pretty-format's printFunction: the name only when the settings ask for it, anonymous when it has none
+      if (typeof v === 'function') {
+        if (!s.printFunctionName) return '[Function]';
+        const fnName = v.name;
+        return '[Function ' + (typeof fnName === 'string' && fnName !== '' ? fnName : 'anonymous') + ']';
+      }
       if (brand(symbolValueOf)(v)) return String(apply(symbolValueOf, v, []));
       if (isWeakMap(v)) return 'WeakMap {}';
       if (isWeakSet(v)) return 'WeakSet {}';
