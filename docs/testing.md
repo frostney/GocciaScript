@@ -1,6 +1,8 @@
 <!-- doc-length-limit: 1000 -->
 # Testing
 
+<!-- A proof run for the pull-request job plan (#3191). -->
+
 *For contributors writing, running, or debugging tests.*
 
 ## Executive Summary
@@ -997,4 +999,3 @@ Coverage is recorded by the interpreter, which counts the sites the compiler mar
 Locations come from the AST's source spans, converted to Babel's. The parser gives an operator expression (a binary or conditional expression, a call, a member access) the span of its operator or last token, so the compiler takes an expression's location as the extent of the node and its operands, parentheses included, as Babel's node covers them.
 
 Data is collected by `TGocciaCoverageTracker`, a per-thread tracker holding, per file, the statement list (location and count), the branches (type, location, path locations and counts) and the functions, each with an index by location so that compiling a site again (the code of a `finally` block, which runs through two paths) finds the same counter. Each file's thread initializes its own instance and, when the file ends, merges it into the run's tracker via `TGocciaCoverageTracker.MergeFrom`, which adds the counts site by site, matched by location, because the indexes differ between threads. The lines, the totals and Istanbul's numbering of the maps are derived when a report is written (`LineCoverage`, `StatementOrder`, `BranchOrder`, `FunctionOrder`). Output formatting is in `Goccia.Coverage.Report.pas`, which can translate positions through a source map registered with `TGocciaCoverageTracker.RegisterSourceMap`. The hosts register no map: positions come from the source the parser saw, which for `.jsx`/`.tsx` is the JSX transformer's output.
-
