@@ -22512,8 +22512,8 @@ await section("Runner: a file that compiles within --timeout and then loops ends
       // how long this machine takes to run it, from the run's own report
       const times = unlimitedTimes(RUNNER, ["ends.js"], tmp);
       const wholeMs = medianOf(times);
-      // a limit of twice that: the compile fits and the loop does not, which LOOPING shows was reached. Counted from
-      // the start, the run takes the limit; counted from the first statement, as it was before, the limit and the
+      // a limit of 2 ** n times that, twice it at first: the compile fits and the loop does not, which LOOPING shows was
+      // reached. Counted from the start, the run takes the limit; counted from the first statement, as it was before, the limit and the
       // compile. Half the run's own compile lies between, on any machine, so the check holds no fixed time, and a
       // compile faster or slower than the runs before it moves the bound with it. A run stopped before LOOPING was
       // still compiling at the limit, its compile slowed to 2 ** n times the median of the runs before it: the attempt
