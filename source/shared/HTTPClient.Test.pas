@@ -125,6 +125,11 @@ type
     procedure TestCrossOriginRedirectOpensAConnection;
     procedure TestLateLeftoverBytesAreNotAResponse;
     procedure TestArrivedResponseIsNotRequestedTwice;
+    procedure TestInterimResponsesAreReadPast;
+    procedure TestInterimResponsesShareTheHeaderLimit;
+    procedure TestInterimResponsesKeepTheDeadline;
+    procedure TestInterimResponsesOnReusedConnections;
+    procedure TestResponsesWithoutHeaderLines;
     procedure TestConnectionCloseWhenNoReuseCanFollow;
     procedure TestSendOnResetConnectionIsRetried;
     procedure TestReusedHopChecksThePinnedAddress;
@@ -1383,6 +1388,16 @@ begin
     TestLateLeftoverBytesAreNotAResponse);
   Test('A response that arrived on a reused connection is not requested again',
     TestArrivedResponseIsNotRequestedTwice);
+  Test('Interim responses are read past to the final one',
+    TestInterimResponsesAreReadPast);
+  Test('Interim responses and the final one share the header limit',
+    TestInterimResponsesShareTheHeaderLimit);
+  Test('A final response that never follows is a timeout',
+    TestInterimResponsesKeepTheDeadline);
+  Test('Interim responses on reused connections',
+    TestInterimResponsesOnReusedConnections);
+  Test('Responses without header lines have none',
+    TestResponsesWithoutHeaderLines);
   Test('Connection: close is sent when no redirect can reuse the connection',
     TestConnectionCloseWhenNoReuseCanFollow);
   Test('A send that fails on a reset reused connection is retried once',
@@ -5055,6 +5070,146 @@ begin
   finally
     Server.Free;
   end;
+end;
+
+const
+  CONTINUE_RESPONSE: RawByteString = 'HTTP/1.1 100 Continue'#13#10#13#10;
+  EARLY_HINTS: RawByteString = 'HTTP/1.1 103 Early Hints'#13#10 +
+    'Link: </a.css>; rel=preload'#13#10'Set-Cookie: a=b'#13#10#13#10;
+  RESPONSE_LIMIT = 'error: HTTP response exceeds 65536 byte limit';
+
+procedure THTTPClientTests.TestInterimResponsesAreReadPast;
+var
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Server := TCannedResponseServer.Create([CONTINUE_RESPONSE + EARLY_HINTS +
+    EARLY_HINTS + 'HTTP/1.1 201 Made'#13#10'X-A: b'#13#10 +
+    'Content-Length: 5'#13#10#13#10'hello']);
+  try
+    FetchStart(Server, DefaultHTTPPolicy, Response);
+    Server.WaitFor;
+    Expect<Integer>(Response.StatusCode).ToBe(201);
+    Expect<string>(Response.StatusText).ToBe('Made');
+    Expect<Integer>(Length(Response.Body)).ToBe(5);
+    Expect<Integer>(Length(Response.Headers)).ToBe(2);
+    Expect<string>(FindHeader(Response.Headers, 'x-a')).ToBe('b');
+    Expect<Boolean>(Response.Redirected).ToBe(False);
+  finally
+    Server.Free;
+  end;
+
+  // the client asks for no other protocol
+  Expect<string>(FetchCanned('HTTP/1.1 101 Switching Protocols'#13#10 +
+    'Upgrade: websocket'#13#10#13#10 + KEEP_ALIVE_DONE)).ToBe(
+    'error: Invalid HTTP response: an upgrade no request asked for');
+  Expect<string>(FetchCanned(EARLY_HINTS)).ToBe(
+    'error: Invalid HTTP response: no header terminator');
+end;
+
+procedure THTTPClientTests.TestInterimResponsesShareTheHeaderLimit;
+var
+  Interim: RawByteString;
+begin
+  Interim := 'HTTP/1.1 103 Early Hints'#13#10'X-A: ' +
+    RawByteString(StringOfChar('a', 20000)) + #13#10#13#10;
+  Expect<string>(FetchCanned(Interim + Interim + KEEP_ALIVE_DONE)).ToBe('ok');
+  Expect<string>(FetchCanned(Interim + Interim + Interim + Interim +
+    KEEP_ALIVE_DONE)).ToBe(RESPONSE_LIMIT);
+end;
+
+{ The interim response arrives and the final one does not. }
+procedure THTTPClientTests.TestInterimResponsesKeepTheDeadline;
+var
+  Error: string;
+  Server: TKeepAliveServer;
+begin
+  Error := '';
+  Server := TKeepAliveServer.Create([EARLY_HINTS, KEEP_ALIVE_DONE]);
+  try
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 300);
+    except
+      on E: EHTTPError do
+        Error := E.Message;
+    end;
+    Expect<string>(Error).ToBe('HTTP request timed out');
+    // the server's last answer
+    Expect<string>(FetchKeepAlive(Server)).ToBe('200|ok');
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestInterimResponsesOnReusedConnections;
+var
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  // the connection goes on after the final response, which alone is reported
+  Log := TExchangeLog.Create;
+  Server := TKeepAliveServer.Create([EARLY_HINTS + KEEP_ALIVE_HOP,
+    CONTINUE_RESPONSE + KEEP_ALIVE_DONE]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    Expect<string>(FetchKeepAlive(Server, Policy)).ToBe('200|ok');
+    Server.WaitFor;
+    Expect<Integer>(Server.Connections).ToBe(1);
+    Expect<string>(Log.Summary).ToBe(
+      'GET 302 new LC-SWR|GET 200 reused ---SWR');
+    Expect<Integer>(Log.Exchanges[1].ResponseHeaderBytes)
+      .ToBe(Length(KEEP_ALIVE_DONE) - Length('ok'));
+  finally
+    Server.Free;
+    Log.Free;
+  end;
+
+  // the final head follows later, the interim one in two parts
+  ExpectAnswerOver([EARLY_HINTS + '{late}' + KEEP_ALIVE_DONE], False,
+    '200|ok', 1);
+  ExpectAnswerOver(['HTTP/1.1 103 Early Hints'#13'{late}'#10#13#10 +
+    KEEP_ALIVE_DONE], False, '200|ok', 1);
+
+  // the server has the request: it is not sent again
+  Server := TKeepAliveServer.Create([KEEP_ALIVE_HOP, '{close}' + EARLY_HINTS,
+    KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(FetchKeepAlive(Server)).ToBe(
+      'error: Invalid HTTP response: no header terminator');
+    Expect<Integer>(Server.Served).ToBe(2);
+    // a second try would have taken this answer
+    Expect<string>(FetchKeepAlive(Server)).ToBe('200|ok');
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+  ExpectAnswerOver([KEEP_ALIVE_HOP, EARLY_HINTS +
+    'HTTP/1.1 408 Request Timeout'#13#10'Content-Length: 0'#13#10#13#10],
+    False, '408|', 1);
+end;
+
+procedure THTTPClientTests.TestResponsesWithoutHeaderLines;
+var
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Server := TCannedResponseServer.Create([
+    'HTTP/1.1 204 No Content'#13#10#13#10]);
+  try
+    FetchStart(Server, DefaultHTTPPolicy, Response);
+    Server.WaitFor;
+    Expect<Integer>(Response.StatusCode).ToBe(204);
+    Expect<string>(Response.StatusText).ToBe('No Content');
+    Expect<Integer>(Length(Response.Headers)).ToBe(0);
+  finally
+    Server.Free;
+  end;
+  // a body that ends with the connection
+  Expect<string>(FetchCanned('HTTP/1.1 200 OK'#13#10#13#10'hello'))
+    .ToBe('hello');
 end;
 
 { Redirect modes "manual" and "error", and the request that reaches the

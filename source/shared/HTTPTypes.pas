@@ -72,9 +72,9 @@ type
   { The steps of one hop, in the order it makes them. hesLookup includes the
     checks of the addresses it finds; hesConnect covers every address tried;
     hesSecure is the TLS handshake; hesWait ends at the response's first
-    byte. A hop on an open connection makes no lookup, connection or
-    handshake, and one to a name the policy refuses, or that was cancelled
-    before it began, makes no step. }
+    byte, an interim response's included. A hop on an open connection makes
+    no lookup, connection or handshake, and one to a name the policy refuses,
+    or that was cancelled before it began, makes no step. }
   THTTPExchangeStep = (hesLookup, hesConnect, hesSecure, hesSend, hesWait,
     hesReceive);
 
@@ -212,6 +212,7 @@ const
   HTTP_LENGTH_OVERSIZED = Int64(High(Integer)) + 1;
   { The most a response's header fields may take. }
   MAX_HTTP_RESPONSE_HEADER_BYTES = 64 * 1024;
+  HTTP_STATUS_SWITCHING_PROTOCOLS = 101;
   HTTP_STATUS_NO_CONTENT = 204;
   HTTP_STATUS_RESET_CONTENT = 205;
   HTTP_STATUS_NOT_MODIFIED = 304;
