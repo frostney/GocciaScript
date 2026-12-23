@@ -39,6 +39,8 @@ const
   { Commands below this one use the last distance and name no other. }
   FIRST_COMMAND_WITH_DISTANCE = 128;
   DISTANCE_SHORT_CODES = 16;
+  { The distances with extra bits, for each value of their postfix. }
+  DISTANCE_LONG_CODES = 48;
   INITIAL_REPEATED_LENGTH = 8;
   REPEAT_PREVIOUS = 16;
 
@@ -701,7 +703,7 @@ begin
   ReadCodes(bkLiteral, LiteralCodes, LITERAL_ALPHABET);
   ReadCodes(bkCommand, FBlocks[bkCommand].TypeCount, COMMAND_ALPHABET);
   ReadCodes(bkDistance, DistanceCodes,
-    DISTANCE_SHORT_CODES + FDirectDistances + 48 shl FPostfixBits);
+    DISTANCE_SHORT_CODES + FDirectDistances + DISTANCE_LONG_CODES shl FPostfixBits);
 
   { WriteByte refuses output past the caller's limit, far below High(Int64). }
   if ALength > High(Integer) - FOutputLength then
