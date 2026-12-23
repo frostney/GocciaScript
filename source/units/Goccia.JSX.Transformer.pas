@@ -309,12 +309,19 @@ const
   JSX_UNICODE_ESCAPE_PREFIX = '\u';
   JSX_UNICODE_ESCAPE_DIGITS = 4;
 
-// Whether AChar ends a line (ES2026 12.3). A raw U+2028 or U+2029 does, but
-// FLine and FOutputLine count neither.
+// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
 function EndsLine(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 begin
   Result := (AChar = #10) or (AChar = #13) or (AChar = Char($2028)) or
     (AChar = Char($2029));
+end;
+
+// Whether the line after the character at AIndex is a new one, as the lexer
+// counts lines: a CR LF ends one line, at its LF.
+function EndsLineAt(const AText: string; const AIndex: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := EndsLine(AText[AIndex]) and not ((AText[AIndex] = #13) and
+    (AIndex < Length(AText)) and (AText[AIndex + 1] = #10));
 end;
 
 // Whether AChar is white space or ends a line, outside ASCII too: a no-break
@@ -456,7 +463,7 @@ begin
     CheckCompileLimitsNow;
     FNextCharLook := FPos + COMPILE_LIMIT_STEPS;
   end;
-  if FSource[FPos] = #10 then
+  if EndsLineAt(FSource, FPos) then
   begin
     Inc(FLine);
     FColumn := 1;
@@ -570,7 +577,7 @@ begin
   FOutput.Append(AText);
   for I := 1 to Length(AText) do
   begin
-    if AText[I] = #10 then
+    if EndsLineAt(AText, I) then
     begin
       Inc(FOutputLine);
       FOutputColumn := 1;
@@ -603,7 +610,7 @@ begin
   FOutput.AppendChar(C);
   if (C > ' ') and not IsWhiteSpace(C) then
     FLastSignificant := FPos;
-  if C = #10 then
+  if EndsLineAt(FSource, FPos) then
   begin
     Inc(FOutputLine);
     FOutputColumn := 1;
@@ -2149,13 +2156,13 @@ begin
       begin
         C := CurrentChar;
         CopyChar;
-        if C = #10 then
+        if EndsLine(C) then
           AddIdentityMapping;
       end;
       Continue;
     end;
     CopyChar;
-    if C = #10 then
+    if EndsLine(C) then
       AddIdentityMapping
     else if (C = '<') and (CurrentChar = '<') then
       // `<<T>(x: T) => T>` opens a list with a generic function type, and

@@ -1,6 +1,6 @@
 /*---
 description: White space outside ASCII and line separators are read as white space around JSX
-features: [jsx]
+features: [jsx, dynamic-import]
 ---*/
 
 // The white space this file is about is invisible: each test names the
@@ -75,12 +75,34 @@ test("a no-break space between an operand and a comparison", () => {
   expect(result).toBe(true);
 });
 
-test("a form feed or a vertical tab before a division", () => {
+test("a form feed before a division", () => {
   const n = 12;
   // prettier-ignore
-  const result = [n/ 2, n/ 3, <b />];
-  expect(result.slice(0, 2)).toEqual([6, 4]);
-  expect(result[2].tag).toBe("b");
+  const result = [n/ 2, <b />, n / 3];
+  expect(result[0]).toBe(6);
+  expect(result[1].tag).toBe("b");
+  expect(result[2]).toBe(4);
+});
+
+test("a vertical tab before a division", () => {
+  const n = 12;
+  // prettier-ignore
+  const result = [n/ 2, <b />, n / 3];
+  expect(result[0]).toBe(6);
+  expect(result[1].tag).toBe("b");
+  expect(result[2]).toBe(4);
+});
+
+test("a paragraph separator before an element", () => {
+  // prettier-ignore
+  const list = [ <b />];
+  expect(list[0].tag).toBe("b");
+});
+
+test("a paragraph separator ends a line comment", () => {
+  // prettier-ignore
+  const element = // <i> <b />;
+  expect(element.tag).toBe("b");
 });
 
 test("a line separator ends a line comment", () => {
@@ -93,6 +115,11 @@ test("a line separator ends a line comment inside a tag", () => {
   // prettier-ignore
   const element = <b // a comment a="1" />;
   expect(element.props.a).toBe("1");
+});
+
+test("a no-break space between export default and an element", async () => {
+  const { default: element } = await import("./helpers/default-element-after-no-break-space.jsx");
+  expect(element).toBe("b");
 });
 
 test("letters outside ASCII are still part of a name", () => {
