@@ -305,8 +305,8 @@ begin
   ObjOf(Args[0])^.Aux1 := MkNumber(T);
 end;
 
-{ the time value now: the mock (fake timers), else the host's epoch clock (the deterministic profile's, or a provider module's,
-  which may throw: False with its exception pending), else the system's }
+{ the time value now: the mock (fake timers), else the host's epoch clock (the deterministic profile's, or a
+  provider module's, which may throw: False with its exception pending), else the system's }
 function NowMs(out Ms: Double): Boolean;
 begin
   Result := EpochOverride(Ms) or HostEpochMs(Ms);
