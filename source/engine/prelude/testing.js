@@ -618,22 +618,63 @@
     }
 
     // ---------------- equality ----------------
-    // pairs.head lists the (actual, expected) pairs under comparison, so a cycle reads as equal. A Set or Map member
-    // is tried on a copy, so a rejected candidate leaves no pair behind to pass a later comparison.
-    const newPairs = (from) => ({ head: from ? from.head : null });
-    function seen(pairs, a, b) {
-      for (let c = pairs.head; c !== null; c = c.next) if (c.a === a && c.b === b) return true;
-      pairs.head = { a, b, next: pairs.head };
-      return false;
+    // The comparison follows Vitest's equals. path lists the (actual, expected) objects and arrays under comparison on
+    // the current path, as its eq's aStack and bStack do: a pair leaves it once compared, and a value met again on it
+    // equals only the partner it met there. A run holds what equals passes down unchanged: iters, the Sets, Maps and
+    // String objects under comparison (iterableEquality's own stack, which checks the actual side alone), sparse,
+    // whether toStrictEqual's sparseArrayEquality is still among the testers (it compares the first array it meets
+    // through a fresh equals, so the path starts again there and it leaves the testers), and sub (see deepEqual).
+    // Every member of a Set or Map and every value of a String object is compared through a fresh equals too, so
+    // with an empty path.
+    const LOOSE_RUN = { iters: null, sparse: false, sub: undefined };
+    const STRICT_RUN = { iters: null, sparse: true, sub: undefined };
+    // equalMemo holds, for one comparison, the pairs found equal by a walk whose answer cannot depend on the path: one
+    // that met no value again on the path or the iterables' stack, no identical objects (an object member or Map key
+    // both sides hold included), no asymmetric matcher and no error (equalTaint counts each), outside a member's shape
+    // walk. Such a walk followed every key and member to its end, so a value from another path that its pair reaches
+    // would have brought it back to that pair, or to a Set, Map or String object on its way: met again with the same
+    // strictness and testers, the pair is equal on any path, and an object shared under many keys is
+    // compared once per pair rather than once per path. A comparison keeps nothing until it has met EQUAL_MEMO_AFTER
+    // objects, so a small one pays nothing for it, and a pair whose walk met no object below it is cheap to compare
+    // again and is not kept
+    const EQUAL_MEMO_AFTER = 64;
+    let equalMemo = null, equalTaint = 0, equalVisits = 0, equalStart = 0;
+    function equalsFresh(a, b, strict, run) {
+      const savedMemo = equalMemo, savedStart = equalStart;
+      equalMemo = null;
+      equalStart = equalVisits;
+      try {
+        return deepEqual(a, b, strict, null, run);
+      } finally {
+        equalMemo = savedMemo;
+        equalStart = savedStart;
+      }
     }
-    function tryPairs(pairs, compare) {
-      const trial = newPairs(pairs);
-      if (!compare(trial)) return false;
-      pairs.head = trial.head;
-      return true;
+    const looseEquals = (a, b) => equalsFresh(a, b, false, LOOSE_RUN);
+    const strictEquals = (a, b) => equalsFresh(a, b, true, STRICT_RUN);
+    function remembered(a, b, strict, run, sparse) {
+      if (equalMemo === null || run.sub) return false;
+      const known = WeakMapPrototypeGet(equalMemo, a);
+      return known !== undefined && known.b === b && known.strict === strict && known.sparse === sparse;
     }
-    const looseEquals = (a, b) => deepEqual(a, b, false, newPairs());
-    const strictEquals = (a, b) => deepEqual(a, b, true, newPairs());
+    function remember(a, b, strict, run, sparse, taint, visits) {
+      if (taint !== equalTaint || visits === equalVisits || equalVisits - equalStart < EQUAL_MEMO_AFTER || run.sub) return;
+      if (equalMemo === null) equalMemo = new WeakMapCtor();
+      WeakMapPrototypeSet(equalMemo, a, { b, strict, sparse });
+    }
+    // a cycle check's answer, counting a value met again as a walk the memo cannot keep
+    function tainting(paired) {
+      if (paired !== undefined) equalTaint++;
+      return paired;
+    }
+    // whether a is on the path: undefined if neither value is, else whether it is paired with b there
+    function pathPair(path, a, b) {
+      for (let c = path; c !== null; c = c.next) {
+        if (c.a === a) return c.b === b;
+        if (c.b === b) return false;
+      }
+      return undefined;
+    }
     const isUndefinedHole = (o, i) => !(i in o);
     function setMembers(s) { const out = []; apply(setForEach, s, [(x) => append(out, x)]); return out; }
     function mapEntries(m) { const out = []; apply(mapForEach, m, [(v, k) => append(out, [k, v])]); return out; }
@@ -697,11 +738,14 @@
     // order and count, one holding undefined included), each value by the matcher's compare. It asks neither for its
     // value, so a valueOf of their own is never called. An unmodified pair is asked nothing: its entries decide. A
     // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it,
-    // and an unmodified object beside one is still read from the captured intrinsics, each operand by its own state
-    function iterableStringsEqual(a, b, pairs, compare) {
+    // and an unmodified object beside one is still read from the captured intrinsics, each operand by its own state.
+    // paired answers the cycle check, after the constructor check as in Vitest; compareValue takes the iterator's
+    // values and compareEntry the entries' values
+    function iterableStringsEqual(a, b, paired, compareValue, compareEntry) {
       const aPlain = isPlainString(a), bPlain = isPlainString(b);
       if ((aPlain ? StringCtor : a.constructor) !== (bPlain ? StringCtor : b.constructor)) return false;
-      if (seen(pairs, a, b)) return true;
+      const known = paired(a, b);
+      if (known !== undefined) return known;
       if (!aPlain || !bPlain) {
         const size = aPlain ? undefined : a.size;
         if (size !== undefined && size !== (bPlain ? undefined : b.size)) return false;
@@ -709,14 +753,14 @@
         const bIterator = (bPlain ? plainCharacters(b) : b)[SymbolIterator]();
         for (const x of aValues) {
           const next = bIterator.next();
-          if (next.done || !compare(x, next.value, pairs)) return false;
+          if (next.done || !compareValue(x, next.value)) return false;
         }
         if (!bIterator.next().done) return false;
       }
       const aKeys = keysOf(a), bKeys = keysOf(b);
       if (aKeys.length !== bKeys.length) return false;
       for (let i = 0; i < aKeys.length; i++)
-        if (aKeys[i] !== bKeys[i] || !compare(a[aKeys[i]], b[bKeys[i]], pairs)) return false;
+        if (aKeys[i] !== bKeys[i] || !compareEntry(a[aKeys[i]], b[bKeys[i]])) return false;
       return true;
     }
     // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
@@ -754,17 +798,24 @@
       return true;
     }
 
-    // sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member ({ pairs, inherited }):
-    // Vitest's full comparison there still hands the members of a Set or Map, and a String object's entries, to
-    // subsetEquality, so those go back to partialEqual
-    function deepEqual(a, b, strict, pairs, sub) {
+    // run.sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member
+    // ({ pairs, inherited }): Vitest's full comparison there still hands the members of a Set or Map, and a String
+    // object's entries, to subsetEquality, so those go back to partialEqual
+    function deepEqual(a, b, strict, path, run) {
       const am = isAsym(a), bm = isAsym(b);
       const eq = strict ? strictEquals : looseEquals;
+      if (am || bm) equalTaint++;
       if (am && bm) return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq);
       if (am) return asymMatch(a, b, eq);
       if (bm) return asymMatch(b, a, eq);
-      // Object.is for leaves: NaN equals NaN, +0 and -0 differ
-      if (ObjectIs(a, b)) return true;
+      // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
+      // so inside a Set, Map or String object one of those compared with itself is still compared, and is unequal
+      // where it, or one it holds, is met again beside another partner
+      if (ObjectIs(a, b)) {
+        if (!isObject(a)) return true;
+        equalTaint++;
+        if (run.iters === null || !isIterableKind(a)) return true;
+      }
       if (!isObject(a) || !isObject(b)) return false;
       if (strict && a.constructor !== b.constructor) return false;
       if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
@@ -775,23 +826,42 @@
       // different kinds of container never compare equal, nor typed arrays of different kinds
       const aArray = isArray(a), aSet = isSet(a), aMap = isMap(a), aKind = typedKind(a);
       if (aArray !== isArray(b) || aSet !== isSet(b) || aMap !== isMap(b) || aKind !== typedKind(b)) return false;
-      if (sub && (aSet || aMap)) return partialEqual(a, b, sub.pairs, null, sub.inherited, null, false);
-      // Sets and Maps ignore order; every actual member must equal some expected member, which may match several
-      if (aSet) {
-        if (setSize(a) !== setSize(b)) return false;
-        if (seen(pairs, a, b)) return true;
-        const xs = setMembers(a), ys = setMembers(b);
-        if (xs.length !== ys.length) return false;
-        for (let i = 0; i < xs.length; i++) { const x = xs[i]; if (!someList(ys, (y) => tryPairs(pairs, (p) => deepEqual(x, y, strict, p)))) return false; }
-        return true;
-      }
-      if (aMap) {
-        if (mapSize(a) !== mapSize(b)) return false;
-        if (seen(pairs, a, b)) return true;
+      if (run.sub && (aSet || aMap)) return partialEqual(a, b, run.sub.pairs, null, run.sub.inherited, null, false);
+      // Sets and Maps ignore order; every actual member must be held by the expected one or equal some expected
+      // member, which may match several, as in Vitest's iterableEquality
+      if (aSet || aMap) {
+        const paired = pairedIterable(run.iters, a, b);
+        if (paired !== undefined) {
+          equalTaint++;
+          return paired;
+        }
+        if (aSet ? setSize(a) !== setSize(b) : mapSize(a) !== mapSize(b)) return false;
+        const inner = { iters: { a, b, next: run.iters }, sparse: run.sparse, sub: undefined };
+        const same = (x, y) => deepEqual(x, y, strict, null, inner);
+        if (aSet) {
+          const xs = setMembers(a), ys = setMembers(b);
+          if (xs.length !== ys.length) return false;
+          for (let i = 0; i < xs.length; i++) {
+            const x = xs[i];
+            if (apply(setHas, b, [x])) {
+              // an object both Sets hold is not walked, as an identical pair is not
+              if (isObject(x)) equalTaint++;
+              continue;
+            }
+            if (!someList(ys, (y) => same(x, y))) return false;
+          }
+          return true;
+        }
         const xs = mapEntries(a), ys = mapEntries(b);
         if (xs.length !== ys.length) return false;
-        const entryEqual = (x, y, p) => deepEqual(x[0], y[0], strict, p) && deepEqual(x[1], y[1], strict, p);
-        for (let i = 0; i < xs.length; i++) { const x = xs[i]; if (!someList(ys, (y) => tryPairs(pairs, (p) => entryEqual(x, y, p)))) return false; }
+        for (let i = 0; i < xs.length; i++) {
+          const x = xs[i];
+          if (apply(mapHas, b, [x[0]])) {
+            if (isObject(x[0])) equalTaint++;
+            if (same(x[1], apply(mapGet, b, [x[0]]))) continue;
+          }
+          if (!someList(ys, (y) => same(x[0], y[0]) && same(x[1], y[1]))) return false;
+        }
         return true;
       }
       // compare by Object.prototype.toString class first, as Vitest's eq does: values of different classes never equal,
@@ -810,9 +880,14 @@
             // two objects with an iterator meet Vitest's iterableEquality; a String-tagged object without one, and an
             // array, compares by its valueOf alone
             if (!aArray && hasIterator(a) && hasIterator(b)) {
-              if (sub && isStringProto(a) && isStringObj(a) && isStringProto(b) && isStringObj(b))
-                return partialEqual(a, b, sub.pairs, null, sub.inherited, null, false);
-              return iterableStringsEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p));
+              if (run.sub && isStringProto(a) && isStringObj(a) && isStringProto(b) && isStringObj(b))
+                return partialEqual(a, b, run.sub.pairs, null, run.sub.inherited, null, false);
+              const iters = { a, b, next: run.iters };
+              const values = { iters, sparse: run.sparse, sub: undefined };
+              // Vitest compares the entries as arrays, which toStrictEqual's sparseArrayEquality takes
+              const entries = run.sparse ? { iters, sparse: false, sub: undefined } : values;
+              return iterableStringsEqual(a, b, (x, y) => tainting(pairedIterable(run.iters, x, y)),
+                (x, y) => deepEqual(x, y, strict, null, values), (x, y) => deepEqual(x, y, strict, null, entries));
             }
             return ObjectIs(boxValue(a, className), boxValue(b, className));
           case '[object Date]': {
@@ -836,20 +911,43 @@
       }
       // distinct functions are never equal, or every schema validator would match every other
       if (typeof a === 'function' || typeof b === 'function') return false;
+      const sparse = run.sparse;
       if (aArray) {
+        // toStrictEqual's sparseArrayEquality compares the first array it meets through a fresh equals without itself,
+        // so the path starts again at that array
+        if (sparse) {
+          path = null;
+          run = { iters: run.iters, sparse: false, sub: run.sub };
+        }
+        const paired = pathPair(path, a, b);
+        if (paired !== undefined) {
+          equalTaint++;
+          return paired;
+        }
         // length first: [1] never equals [1, undefined]; loosely a hole reads as undefined, strictly only as a hole
         if (a.length !== b.length) return false;
-        if (seen(pairs, a, b)) return true;
+        if (remembered(a, b, strict, run, sparse)) return true;
+        const taint = equalTaint, visits = ++equalVisits;
+        const below = { a, b, next: path };
         for (let i = 0; i < a.length; i++) {
           const aHole = isUndefinedHole(a, i), bHole = isUndefinedHole(b, i);
           if (strict && (aHole || bHole)) {
             if (aHole !== bHole) return false;
             continue;
           }
-          if (!deepEqual(aHole ? undefined : a[i], bHole ? undefined : b[i], strict, pairs, sub)) return false;
+          if (!deepEqual(aHole ? undefined : a[i], bHole ? undefined : b[i], strict, below, run)) return false;
         }
+        remember(a, b, strict, run, sparse, taint, visits);
         return true;
       }
+      const paired = pathPair(path, a, b);
+      if (paired !== undefined) {
+        equalTaint++;
+        return paired;
+      }
+      if (remembered(a, b, strict, run, sparse)) return true;
+      const taint = equalTaint, visits = ++equalVisits;
+      const below = { a, b, next: path };
       // an error is never equal to a plain object, whose visible keys would otherwise match any error's
       const aError = isError(a), bError = isError(b);
       if (aError !== bError) return false;
@@ -858,14 +956,14 @@
       const comparable = (keys) => (both ? filterList(keys, (k) => k !== 'stack') : keys);
       const aKeys = comparable(keysOf(a)), bKeys = comparable(keysOf(b));
       if (strict && aKeys.length !== bKeys.length) return false;
-      if (seen(pairs, a, b)) return true;
       if (both) {
+        equalTaint++;
         // name and message compare as values, never stringified; cause and errors only when the expected side has them
-        if (!deepEqual(a.name, b.name, strict, pairs, sub) || !deepEqual(a.message, b.message, strict, pairs, sub))
+        if (!deepEqual(a.name, b.name, strict, below, run) || !deepEqual(a.message, b.message, strict, below, run))
           return false;
         if (ObjectPrototypeHasOwnProperty(b, 'cause') && b.cause !== undefined &&
-            (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, pairs, sub))) return false;
-        if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, pairs, sub)))
+            (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, below, run))) return false;
+        if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, below, run)))
           return false;
       }
       // loosely, a key holding undefined matches a missing one, in either direction
@@ -875,10 +973,17 @@
           if (strict || a[k] !== undefined) return false;
           continue;
         }
-        if (!deepEqual(a[k], b[k], strict, pairs, sub)) return false;
+        if (!deepEqual(a[k], b[k], strict, below, run)) return false;
       }
       for (let i = 0; i < bKeys.length; i++) { const k = bKeys[i]; if (!ObjectPrototypeHasOwnProperty(a, k) && (strict || b[k] !== undefined)) return false; }
+      remember(a, b, strict, run, sparse, taint, visits);
       return true;
+    }
+    // the kinds Vitest's iterableEquality compares here: Sets, Maps, and String objects with an iterator
+    function isIterableKind(v) {
+      if (isSet(v) || isMap(v)) return true;
+      return !isArray(v) && typedKind(v) === undefined && typeof v === 'object' &&
+        ObjectPrototypeToString(v) === '[object String]' && hasIterator(v);
     }
 
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
@@ -902,6 +1007,8 @@
       for (let c = iterablePairs; c !== null; c = c.next) if (c.a === a) return c.b === b;
       return undefined;
     }
+    // for a pair whose cycle check has already run
+    const unpaired = () => undefined;
     // shapeMemo holds, for one toMatchObject or snapshot comparison, received objects that matched an expected object,
     // with the iterables under comparison where that walk began, in a walk that answered no cycle check from the path
     // and walked every object below the pair (shapeHits counts what breaks that: a shape object, an array or an
@@ -935,7 +1042,7 @@
       // what a shape cannot describe a subset of compares in full: matchers, errors, Dates, and, outside a member,
       // typed arrays against typed arrays
       if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
-          (!member && typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs());
+          (!member && typedKind(b) !== undefined && typedKind(a) !== undefined)) return looseEquals(a, b);
       if (member || shapeMemo === null || !isObject(a) || !isObject(b))
         return partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member);
       const known = WeakMapPrototypeGet(shapeMemo, a);
@@ -1009,8 +1116,8 @@
           return paired;
         }
         const next = { a, b, next: iterablePairs };
-        return iterableStringsEqual(a, b, newPairs(),
-          (x, y) => partialEqual(x, y, next, null, inherited, memberShapes, true));
+        const entry = (x, y) => partialEqual(x, y, next, null, inherited, memberShapes, true);
+        return iterableStringsEqual(a, b, unpaired, entry, entry);
       }
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially. No tester of Vitest's takes two arrays,
@@ -1052,7 +1159,8 @@
           // the iterables under comparison where the keys began
           if (track && hasShape(activeShapes, expected)) {
             shapeHits++;
-            if (!deepEqual(a[k], expected, false, newPairs(), root !== null ? { pairs: root, inherited } : undefined))
+            if (!equalsFresh(a[k], expected, false,
+              root !== null ? { iters: root, sparse: false, sub: { pairs: root, inherited } } : LOOSE_RUN))
               return false;
             continue;
           }
@@ -1063,7 +1171,7 @@
         }
         return true;
       }
-      return deepEqual(a, b, false, newPairs());
+      return looseEquals(a, b);
     }
 
     // ---------------- toThrow ----------------

@@ -1158,12 +1158,56 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
   });
 
   test("every expected member is tried, so a getter on a later one runs", () => {
+    class Boom extends Error {}
     const boom = {
       get a() {
-        throw new Error("boom");
+        throw new Boom("boom");
       },
     };
-    expect(() => expect(new Set([{ a: 1 }, { a: 1, z: 1 }])).toMatchObject(new Set([{ a: 1 }, boom]))).toThrow("boom");
+    expect(() => expect(new Set([{ a: 1 }, { a: 1, z: 1 }])).toMatchObject(new Set([{ a: 1 }, boom]))).toThrow(Boom);
+  });
+
+  test("every expected Map entry is tried, so a getter on a later one's value runs", () => {
+    class Boom extends Error {}
+    const boom = {
+      get a() {
+        throw new Boom("boom");
+      },
+    };
+    expect(() =>
+      expect(new Map([["k", { a: 1 }], ["l", { a: 1, z: 1 }]])).toMatchObject(new Map([["k", { a: 1 }], ["l", boom]])),
+    ).toThrow(Boom);
+  });
+
+  test("the full comparison that closes a cycle pairs each value met again with its first partner", () => {
+    const self = () => cyclic(new String("a"));
+    const ring = () => {
+      const a = new String("a");
+      const b = new String("a");
+      const c = new String("a");
+      a.self = b;
+      b.self = c;
+      c.self = a;
+      return a;
+    };
+    expect({ x: self() }).not.toMatchObject({ x: ring() });
+    expect({ x: ring() }).toMatchObject({ x: self() });
+    // a cycle through an object and an array whose periods differ; Vitest overflows the stack building the diff here
+    // (docs/testing-api.md), and its comparison answers no match
+    const period1 = () => {
+      const a = { v: 1 };
+      a.n = [a];
+      return a;
+    };
+    const period2 = () => {
+      const b1 = { v: 1 };
+      const b2 = { v: 1, n: [b1] };
+      b1.n = [b2];
+      return b1;
+    };
+    expect(period1()).not.toMatchObject(period2());
+    expect(period2()).not.toMatchObject(period1());
+    expect({ k: period1() }).not.toMatchObject({ k: period2() });
   });
 
   test("a String object or array met again is paired on the received side", () => {

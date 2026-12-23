@@ -979,3 +979,282 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(fn).not.toHaveReturnedWith(new Date(1));
   });
 });
+
+describe("toEqual through a cycle", () => {
+  const one = () => {
+    const a = { v: 1 };
+    a.self = a;
+    return a;
+  };
+  const two = () => {
+    const b = { v: 1 };
+    const b2 = { v: 1, self: b };
+    b.self = b2;
+    return b;
+  };
+  const three = () => {
+    const c = { v: 1 };
+    const c2 = { v: 1 };
+    const c3 = { v: 1, self: c };
+    c.self = c2;
+    c2.self = c3;
+    return c;
+  };
+  // 70 objects compared before the keys that follow, enough for the comparison to start remembering equal pairs
+  const pad = () => Array.from({ length: 70 }, (_, i) => ({ i }));
+
+  test("an object that holds itself does not equal two objects that hold each other", () => {
+    expect(one()).not.toEqual(two());
+    expect(two()).not.toEqual(one());
+  });
+
+  test("cycles of two and three objects are unequal", () => {
+    expect(two()).not.toEqual(three());
+    expect(three()).not.toEqual(two());
+  });
+
+  test("equal cycles of the same length still compare equal from any starting object", () => {
+    expect(two()).toEqual(two());
+    expect(two()).toEqual(two().self);
+    expect(three()).toEqual(three().self.self);
+  });
+
+  test("an object met again beside another expected value is unequal, on the received or the expected side", () => {
+    const leadIn = () => ({ v: 1, self: one() });
+    expect(one()).not.toEqual(leadIn());
+    expect(leadIn()).not.toEqual(one());
+  });
+
+  test("array cycles of different lengths are unequal", () => {
+    const arrayOne = () => {
+      const a = [];
+      a.push(a);
+      return a;
+    };
+    const arrayTwo = () => {
+      const b1 = [];
+      b1.push([b1]);
+      return b1;
+    };
+    expect(arrayOne()).not.toEqual(arrayTwo());
+    expect(arrayTwo()).not.toEqual(arrayOne());
+    expect(arrayTwo()).toEqual(arrayTwo());
+  });
+
+  test("a cycle through an object and an array is unequal to one of a different length", () => {
+    const period1 = () => {
+      const a = { v: 1 };
+      a.n = [a];
+      return a;
+    };
+    const period2 = () => {
+      const b1 = { v: 1 };
+      const b2 = { v: 1, n: [b1] };
+      b1.n = [b2];
+      return b1;
+    };
+    expect(period1()).not.toEqual(period2());
+    expect(period2()).not.toEqual(period1());
+    expect(period1()).toEqual(period1());
+  });
+
+  test("a pair leaves the path once compared, so one shared object may meet distinct equal copies", () => {
+    const shared = { v: 1 };
+    expect({ x: shared, y: shared }).toEqual({ x: { v: 1 }, y: { v: 1 } });
+    expect({ x: { v: 1 }, y: { v: 1 } }).toEqual({ x: shared, y: shared });
+    const cyclic = one();
+    expect({ x: cyclic, y: cyclic }).toEqual({ x: one(), y: one() });
+    expect({ x: one(), y: one() }).toEqual({ x: cyclic, y: cyclic });
+    expect({ x: cyclic, y: cyclic }).not.toEqual({ x: one(), y: two() });
+  });
+
+  test("a cycle through a Set is looked up on the received side only", () => {
+    const setOne = () => {
+      const s = new Set();
+      const o = { s };
+      s.add(o);
+      return o;
+    };
+    const setTwo = () => {
+      const s1 = new Set();
+      const s2 = new Set();
+      const o1 = { s: s1 };
+      s1.add({ s: s2 });
+      s2.add(o1);
+      return o1;
+    };
+    expect(setOne()).not.toEqual(setTwo());
+    expect(setTwo()).toEqual(setOne());
+    expect(setOne()).toEqual(setOne());
+  });
+
+  test("a cycle through a Map is looked up on the received side only", () => {
+    const mapOne = () => {
+      const m = new Map();
+      const o = { m };
+      m.set("k", o);
+      return o;
+    };
+    const mapTwo = () => {
+      const m1 = new Map();
+      const m2 = new Map();
+      const o1 = { m: m1 };
+      m1.set("k", { m: m2 });
+      m2.set("k", o1);
+      return o1;
+    };
+    expect(mapOne()).not.toEqual(mapTwo());
+    expect(mapTwo()).toEqual(mapOne());
+    expect(mapOne()).toEqual(mapOne());
+  });
+
+  test("a cycle through String objects is looked up on the received side only", () => {
+    const self = () => {
+      const s = new String("a");
+      s.self = s;
+      return s;
+    };
+    const ring = () => {
+      const t1 = new String("a");
+      const t2 = new String("a");
+      const t3 = new String("a");
+      t1.self = t2;
+      t2.self = t3;
+      t3.self = t1;
+      return t1;
+    };
+    expect(self()).not.toEqual(ring());
+    expect({ x: self() }).not.toEqual({ x: ring() });
+    expect(ring()).toEqual(self());
+  });
+
+  test("a Set met again inside its own member is unequal even to itself when paired with another", () => {
+    const held = new Set();
+    held.add({ x: held });
+    expect(held).not.toEqual(new Set([{ x: held }]));
+    const set = new Set();
+    const map = new Map([["k", set]]);
+    set.add({ m: map });
+    expect(set).not.toEqual(new Set([{ m: map }]));
+  });
+
+  test("error cause cycles of different lengths are unequal", () => {
+    const causeOne = () => {
+      const e = new Error("m");
+      e.cause = e;
+      return e;
+    };
+    const causeTwo = () => {
+      const e1 = new Error("m");
+      const e2 = new Error("m");
+      e1.cause = e2;
+      e2.cause = e1;
+      return e1;
+    };
+    expect(causeOne()).not.toEqual(causeTwo());
+    expect(causeTwo()).not.toEqual(causeOne());
+  });
+
+  test("toContainEqual reads a cycle the same way", () => {
+    expect([one()]).not.toContainEqual(two());
+    expect([one()]).toContainEqual(one());
+  });
+
+  test("a pair equal where its cycle closed is compared again where the cycle meets another partner", () => {
+    const m = { up: null };
+    const A = { down: m };
+    m.up = A;
+    const n = { up: null };
+    const B = { down: n };
+    n.up = B;
+    expect({ pad: pad(), p: m, q: A }).not.toEqual({ pad: pad(), p: n, q: { down: n } });
+  });
+
+  test("a pair of arrays equal where its cycle closed is compared again where the cycle meets another partner", () => {
+    const m = [null];
+    const A = [m];
+    m[0] = A;
+    const n = [null];
+    const B = [n];
+    n[0] = B;
+    expect({ pad: pad(), p: m, q: A }).not.toEqual({ pad: pad(), p: n, q: [n] });
+  });
+
+  test("a pair equal where its cycle closed through a Set is compared again where the Set meets another", () => {
+    const x = {};
+    const U = new Set([{ up: x }]);
+    x.s = U;
+    const y = {};
+    y.s = new Set([{ up: y }]);
+    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Set([{ up: y }]) });
+  });
+
+  test("a pair equal where its cycle closed through a String object is compared again where it meets another", () => {
+    const str = (up) => Object.assign(new String("a"), { m: { up } });
+    const x = {};
+    const U = str(x);
+    x.s = U;
+    const y = {};
+    y.s = str(y);
+    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: str(y) });
+  });
+
+  test("a pair equal through an object both sides hold is compared again elsewhere", () => {
+    const m = { k2: null };
+    const x = { p: { k: m } };
+    m.k2 = x;
+    const y = { p: { k: m } };
+    expect({ pad: pad(), first: x, second: x.p }).not.toEqual({ pad: pad(), first: y, second: { k: { k2: y } } });
+  });
+
+  test("a pair equal without the cause its expected error lacks is compared again where the cause is expected", () => {
+    const x = {};
+    const U = new Error("m", { cause: x });
+    x.e = U;
+    const y = { e: new Error("m") };
+    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Error("m", { cause: y }) });
+  });
+
+  test("a pair equal through a member both Sets hold is compared again elsewhere", () => {
+    const x = { o: {} };
+    const m = { up: x };
+    const U = new Set([m]);
+    x.s = U;
+    const y = { o: {}, s: new Set([m]) };
+    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Set([{ up: y }]) });
+  });
+
+  test("a pair equal through a key both Maps hold is compared again elsewhere", () => {
+    const x = { o: {} };
+    const m = { up: x };
+    const U = new Map([[m, 1]]);
+    x.s = U;
+    const y = { o: {}, s: new Map([[m, 1]]) };
+    expect({ pad: pad(), first: x, second: U }).not.toEqual({ pad: pad(), first: y, second: new Map([[{ up: y }, 1]]) });
+  });
+
+  test("an asymmetric matcher in a shared object runs on every path", () => {
+    let calls = 0;
+    const counted = expect.toSatisfy((v) => {
+      calls++;
+      return v === 1;
+    });
+    const s = { in: { m: 1 } };
+    const t = { in: { m: counted } };
+    expect({ pad: pad(), x: s, y: s }).toEqual({ pad: pad(), x: t, y: t });
+    expect(calls).toBe(2);
+  });
+
+  test("an object shared down many levels is compared once per pair", () => {
+    // 2^30 paths through 31 objects: comparing every path would outlast the file's time limit
+    const shared = (leaf) => Array.from({ length: 30 }).reduce((e) => ({ x: e, y: e }), leaf());
+    expect(shared(() => ({ v: 1 }))).toEqual(shared(() => ({ v: 1 })));
+    expect(shared(() => ({ v: 1 }))).not.toEqual(shared(() => ({ v: 2 })));
+    expect(shared(() => [{ v: 1 }])).toEqual(shared(() => [{ v: 1 }]));
+    expect(shared(() => new Set([{ a: 1 }]))).toEqual(shared(() => new Set([{ a: 1 }])));
+    expect(shared(() => new Map([["k", { a: 1 }]]))).toEqual(shared(() => new Map([["k", { a: 1 }]])));
+    expect(shared(() => Object.assign(new String("ab"), { o: { a: 1 } }))).toEqual(
+      shared(() => Object.assign(new String("ab"), { o: { a: 1 } })),
+    );
+  });
+});
