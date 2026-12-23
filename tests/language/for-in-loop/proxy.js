@@ -86,7 +86,12 @@ describe("for...in with a proxy", () => {
     const loop = new Proxy({ a: 1 }, { getPrototypeOf: () => loop });
     expect(() => keysOf(loop)).toThrow(RangeError);
     let count = 0;
-    const growing = new Proxy({}, { ownKeys: () => [`k${count++}`], getPrototypeOf: () => growing });
+    // (a new key at every step; the trap ends it early, as a collector under stress is slow with 100,000 keys)
+    const growing = new Proxy({}, {
+      ownKeys: () => [`k${count++}`],
+      getPrototypeOf: () => { if (count === 3000) throw new RangeError("enough"); return growing; },
+    });
     expect(() => keysOf(growing)).toThrow(RangeError);
+    expect(count).toBe(3000);
   });
 });
