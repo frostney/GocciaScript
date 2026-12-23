@@ -976,7 +976,7 @@ type
   { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit, and wakes the
     wait it is in (RunWait). macOS delays a plain timed wait on purpose (on hosted macOS CI runners up to 160 ms past
     its time, and more in a process at background priority: ADR 0281 has the kernel's rule), so there this thread
-    sleeps on a kqueue timer marked critical, which the system does not delay (KQ, ADR 0314). Where the system has
+    sleeps on a kqueue timer marked critical, which the system barely delays (KQ, ADR 0314). Where the system has
     none, or no kqueue can be made, it sleeps on Wake. The engine thread also fires a passed deadline itself where
     it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
@@ -1365,8 +1365,9 @@ const
   EV_ONESHOT = $0010;
   EV_CLEAR = $0020;
   NOTE_TRIGGER = $01000000;
-  { the timer's leeway is none: the kernel does not coalesce it with others, whatever the thread's latency tier,
-    the process's priority or the user idle level (ADR 0314) }
+  { the timer is coalesced as little as the system can (<sys/event.h>: "minimal timer coalescing"), whatever the
+    thread's latency tier, the process's priority or the user idle level: on hosted CI runners it woke within 2 ms
+    where a plain timed wait woke up to 160 ms late (ADR 0314) }
   NOTE_CRITICAL = $00000020;
   { the identifiers of the timer's two events in its kqueue }
   KQ_WAKE = 1;

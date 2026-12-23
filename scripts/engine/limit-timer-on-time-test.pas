@@ -1,20 +1,21 @@
 program LimitTimerOnTimeTest;
 
 { A run under a deadline stops at the deadline, not when the system lets a late timed wait end (ADR 0314). Two parts.
+  CI runs it on Linux and on both macOS runner types.
 
-  On every platform: the timer's fire ends a wait the engine's thread is in. A native waits for an event that nothing
-  sets, for a minute in one wait (Goccia.NativeLimits' WaitForNativeEvent), under a deadline of 200 ms: the run must
-  end as a timeout within two seconds, however busy the machine is. An engine whose fire does not end the wait holds
-  the run for the minute. A native that goes on waiting past the fire, in slices, still sleeps: its waits do not return
-  at once.
+  On every platform with threads: the timer's fire ends a wait the engine's thread is in. A native waits for an event
+  that nothing sets, for 20 s in one wait (Goccia.NativeLimits' WaitForNativeEvent), under a deadline of 200 ms: the
+  run must end as a timeout within two seconds, however busy the machine is. An engine whose fire does not end the
+  wait holds the run for the 20 s. A native that goes on waiting past the fire, in slices, still sleeps: its waits do
+  not return at once.
 
-  On macOS: the timer thread sleeps on a critical timer, which the system does not delay. The process sets itself to
-  background priority, where macOS lets a plain timed wait end 100 ms or more late, and runs a loop, calls, native
-  work, an Atomics.wait and the native wait under a deadline of 200 ms. Each must end within 60 ms of it in two of
-  three attempts. A loop that starts with no file descriptor left, so that its timer makes no kqueue, must still end
-  as a timeout. With --plain-wait every timer sleeps in the plain timed wait (Goccia.VM's LimitTimerPlainWait), as
-  main's did. On a hosted CI runner at background priority that wait woke 70 ms late in the median, so it rarely
-  passes all five cases.
+  On macOS: the timer thread sleeps on a critical kqueue timer, which the system does not delay. The run holds one
+  kqueue more than the process held before it, that kqueue closes on exec, and it is closed when the run ends. The
+  process then sets itself to background priority, where macOS lets a plain timed wait end 100 ms or more late, and
+  runs a loop, calls, native work, an Atomics.wait and the native wait under a deadline of 200 ms. Each must end within
+  30 ms of it in two of three attempts. A loop that starts with no file descriptor left, so that its timer makes no
+  kqueue, must still end as a timeout. With --plain-wait every timer sleeps in the plain timed wait (Goccia.VM's
+  LimitTimerPlainWait), as main's did.
 
   Prints "Limit timer on time: passed". }
 
@@ -32,9 +33,9 @@ const
   DEADLINE_MS = 200;
   { the latest a run may end after its deadline where the timer thread wakes on time: the engine's setup, the stop
     and the return, on a busy machine }
-  ON_TIME_MS = 60;
-  { a minute: a wait the fire does not end }
-  LONG_WAIT_MS = 60000;
+  ON_TIME_MS = 30;
+  { a wait the fire does not end: 20 s, so that three attempts stay inside the CI step's time limit }
+  LONG_WAIT_MS = 20000;
   { how long nativeWaitOn() goes on waiting, past the deadline, without looking at the run's interrupt }
   WAIT_ON_MS = 500;
   { the most waits nativeWaitOn() may make: waits of a millisecond or more once the deadline has fired, and of 50 ms
@@ -50,7 +51,18 @@ const
 
 function setpriority(AWhich, AWho, APrio: LongInt): LongInt; cdecl; external 'c' name 'setpriority';
 
+type
+  TTimeSpec = record
+    Sec: PtrInt;
+    NSec: PtrInt;
+  end;
+
+function kevent(AKQ: LongInt; AChanges: Pointer; ANChanges: LongInt; AEvents: Pointer; ANEvents: LongInt;
+  ATimeout: Pointer): LongInt; cdecl; external 'c' name 'kevent';
+
 const
+  { the descriptors looked at for kqueues: the test opens few }
+  LOOKED_AT_FILES = 1024;
   RLIMIT_NOFILE = 8;
   { the file descriptors the process may hold while the run has none left }
   FEW_FILES = 64;
@@ -70,8 +82,10 @@ var
   WaitOnCalls: Int64;
   { macOS: the run starts with no file descriptor left, so its timer makes no kqueue }
   NoFilesLeft: Boolean;
+  { macOS: what nativeQueues() saw during the run: the kqueues open, and how many of them close on exec }
+  QueuesInRun, CloseOnExecQueuesInRun: Integer;
 
-{ nativeWait(): one wait of a minute for an event nothing sets, as a unit below the engine waits for its worker }
+{ nativeWait(): one wait of LONG_WAIT_MS for an event nothing sets, as a unit below the engine waits for its worker }
 function NativeWait(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
 begin
   WaitForNativeEvent(NeverSet, LONG_WAIT_MS);
@@ -95,6 +109,33 @@ begin
   AValue := VUndefined;
   Result := True;
 end;
+
+{$IFDEF DARWIN}
+{ the kqueues the process holds, and how many of them close on exec: a kevent call with no change and no event
+  returns 0 on a kqueue, and fails on any other descriptor }
+function CountQueues(out ACloseOnExec: Integer): Integer;
+var Fd: LongInt; Zero: TTimeSpec;
+begin
+  Zero.Sec := 0;
+  Zero.NSec := 0;
+  Result := 0;
+  ACloseOnExec := 0;
+  for Fd := 0 to LOOKED_AT_FILES - 1 do
+    if (FpFcntl(Fd, F_GETFD) >= 0) and (kevent(Fd, nil, 0, nil, 0, @Zero) = 0) then
+    begin
+      Inc(Result);
+      if (FpFcntl(Fd, F_GETFD) and FD_CLOEXEC) <> 0 then Inc(ACloseOnExec);
+    end;
+end;
+
+{ nativeQueues(): counts the kqueues while the run's timer lives }
+function NativeQueues(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  QueuesInRun := CountQueues(CloseOnExecQueuesInRun);
+  AValue := VUndefined;
+  Result := True;
+end;
+{$ENDIF}
 
 { nativeWork(): native work that polls the run's limits until they stop it }
 function NativeWork(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
@@ -157,6 +198,9 @@ begin
     DefineNative(GlobalObj, 'nativeWait', @NativeWait, 0);
     DefineNative(GlobalObj, 'nativeWork', @NativeWork, 0);
     DefineNative(GlobalObj, 'nativeWaitOn', @NativeWaitOn, 0);
+    {$IFDEF DARWIN}
+    DefineNative(GlobalObj, 'nativeQueues', @NativeQueues, 0);
+    {$ENDIF}
     Engine.TimeoutMs := DEADLINE_MS;
     {$IFDEF DARWIN}
     FileCount := 0;
@@ -211,14 +255,19 @@ begin
     IntToStr(ABoundMs) + ' ms in ' + IntToStr(ANeeded) + ' of three attempts, and ended after ' + Seen);
 end;
 
+{$IFDEF DARWIN}
+var
+  QueuesBefore, CloseOnExecBefore: Integer;
+{$ENDIF}
+
 begin
   try
     if (ParamCount >= 1) and (ParamStr(1) = '--plain-wait') then LimitTimerPlainWait := True;
     NeverSet := RTLEventCreate;
 
-    { every platform: the fire ends a wait in one piece, which would otherwise last a minute }
+    { every platform with threads: the fire ends a wait in one piece, which would otherwise last LONG_WAIT_MS }
     WaitReturned := False;
-    ExpectStop('a native wait of a minute', 'nativeWait(); while (true) {}', WOKEN_BOUND_MS);
+    ExpectStop('a long native wait', 'nativeWait(); while (true) {}', WOKEN_BOUND_MS);
     Check(WaitReturned, 'the run ended, but not after the native wait returned');
     { a wait that goes on past the fire sleeps, and does not spin }
     ExpectStop('a native wait that goes on past the deadline', 'nativeWaitOn(); while (true) {}', WOKEN_BOUND_MS);
@@ -227,6 +276,16 @@ begin
       ': its waits returned at once');
 
     {$IFDEF DARWIN}
+    { macOS: the timer's kqueue is the run's one more, closes on exec, and is given back when the run ends }
+    QueuesBefore := CountQueues(CloseOnExecBefore);
+    ExpectStop('a loop that counts the kqueues', 'nativeQueues(); while (true) {}', WOKEN_BOUND_MS);
+    { with the plain wait the timer makes none, which shows the count sees a kqueue that is not there }
+    Check(QueuesInRun = QueuesBefore + Ord(not LimitTimerPlainWait), 'a run under a deadline held ' +
+      IntToStr(QueuesInRun) + ' kqueues, where the process held ' + IntToStr(QueuesBefore) + ' before it');
+    Check(CloseOnExecQueuesInRun = CloseOnExecBefore + Ord(not LimitTimerPlainWait),
+      'the timer''s kqueue does not close on exec');
+    Check(CountQueues(CloseOnExecBefore) = QueuesBefore, 'the timer''s kqueue was not closed when the run ended');
+
     { macOS: at background priority a plain timed wait ends 100 ms or more late; the critical timer does not }
     Check(setpriority(PRIO_DARWIN_PROCESS, FpGetPid, PRIO_DARWIN_BG) = 0, 'the process could not set itself to ' +
       'background priority');
@@ -237,8 +296,9 @@ begin
     ExpectStop('an Atomics.wait', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);',
       DEADLINE_MS + ON_TIME_MS, 2);
     WaitReturned := False;
-    ExpectStop('a native wait of a minute, at background priority', 'nativeWait(); while (true) {}',
+    ExpectStop('a long native wait, at background priority', 'nativeWait(); while (true) {}',
       DEADLINE_MS + ON_TIME_MS, 2);
+    Check(WaitReturned, 'the run ended, but not after the native wait returned');
     { with no file descriptor left the timer makes no kqueue: it naps in the plain timed wait, and the run still ends
       at its deadline, as late as that wait wakes }
     NoFilesLeft := True;
