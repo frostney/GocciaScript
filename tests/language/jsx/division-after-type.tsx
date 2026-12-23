@@ -226,3 +226,118 @@ test("a member spelled as keeps the regular expression after its comparison", ()
   const el = <p>{o.as < b > /<b>/.exec("x")}</p>;
   expect(el.children).toEqual([false]);
 });
+
+// Each of these compares `new Foo` with an operand that no type is, so the `/`
+// after the second comparison starts a regular expression.
+describe("a comparison of a new expression keeps the regular expression after it", () => {
+  class Foo {
+    valueOf() {
+      return 1;
+    }
+  }
+  const two = 2;
+  const f = () => 2;
+
+  test("with a regular expression that starts with an equals sign", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < two > /=<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a negated operand", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < -two > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([false]);
+  });
+
+  test("with a negative number after typeof", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < typeof -1 > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([false]);
+  });
+
+  test("with a parenthesized call", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (f()) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a parenthesized tagged template", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (f`a`) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a parenthesized division", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (two / 1) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a parenthesized assertion", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (two as number) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a parenthesized void expression", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (void 0) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([false]);
+  });
+
+  test("with a void expression whose number starts with a dot", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < void .5 > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([false]);
+  });
+
+  test("with a parenthesized comparison", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (0 < two) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([false]);
+  });
+
+  test("with a template that substitutes an expression", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < `${two + 1}` > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a call of a function named abstract", () => {
+    const abstract = f;
+    // prettier-ignore
+    const el = <p>{new Foo < abstract (two) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a call of a method named readonly", () => {
+    const o = { readonly: f };
+    // prettier-ignore
+    const el = <p>{new Foo < o.readonly (two) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+});
+
+test("division after a new expression's list that holds types in brackets", () => {
+  class Box<A, B, C, D> {
+    valueOf() {
+      return 10;
+    }
+  }
+  // prettier-ignore
+  const el = <p>{new Box<-1, (a: number, b: Array<void>) => void, [a: string, b?: keyof (string | number)], { m(x: number): void; n: "/" }>/5}</p>;
+  expect(el.children).toEqual([2]);
+});
+
+test("division on the next line after a new expression's type arguments", () => {
+  class Box<T> {
+    valueOf() {
+      return 10;
+    }
+  }
+  // prettier-ignore
+  const el = <p>{new Box<number>
+    /5}</p>;
+  expect(el.children).toEqual([2]);
+});

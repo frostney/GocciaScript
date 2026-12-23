@@ -114,9 +114,11 @@ type
     // how far the search for one has read: a word before that is in a type.
     FTypeEnd: Integer;
     FTypeScannedTo: Integer;
-    // Whether the search is for the type arguments of a `new`. It then stops at
-    // another `new`, or a chain of them that opens no list, such as
-    // `new a < (new a < (new a < (b)))`, would be read again from each.
+    // Whether the search is for the type arguments of a `new`, which may turn
+    // out to be a comparison. It then takes no more than the parser does
+    // (NewListBracketsEndAt). It also stops at another `new`, or a chain of
+    // them that opens no list, such as `new a < (new a < (new a < (b)))`,
+    // would be read again from each.
     FAfterNew: Boolean;
     // The last character copied that is neither whitespace nor part of a
     // comment, 0 before the first: the end of the token before a `<`.
@@ -203,6 +205,8 @@ type
       out AUnclosed: Boolean): Boolean;
     function BracketsEndAt(const AStart: Integer;
       out AStoppedAt: Integer): Integer;
+    function NewListBracketsEndAt(const AStart: Integer): Integer;
+    function HoldsSubstitution(const AStart, AEnd: Integer): Boolean;
     function TypeEndAt(const AStart, ADepth: Integer;
       out AStoppedAt: Integer): Integer;
     function TypeArgumentsEndAt(const AStart, ADepth: Integer;
@@ -839,7 +843,11 @@ begin
   if ListEnd = 0 then
     Exit;
   Index := SkipTriviaAt(ListEnd);
-  if (Index <= Length(FSource)) and (FSource[Index] = '/') then
+  // On the list's own line `/=` starts a regular expression there, as the
+  // parser reads it (CanFollowConstructorTypeArguments).
+  if (Index <= Length(FSource)) and (FSource[Index] = '/') and
+     ((Copy(FSource, Index, 2) <> '/=') or
+      HasLineBreakBetween(ListEnd, Index)) then
     FTypeEnd := ListEnd;
   FTypeScannedTo := ListEnd;
 end;
@@ -1701,11 +1709,6 @@ begin
           Exit;
         Continue;
       end;
-      if FAfterNew and (FSource[Index] = 'n') and
-         not IsIdentifierPart(FSource[Index - 1]) and
-         (IdentifierEndAt(Index) = Index + Length(KEYWORD_NEW)) and
-         (Copy(FSource, Index, Length(KEYWORD_NEW)) = KEYWORD_NEW) then
-        Exit;
       case FSource[Index] of
         '(', '[', '{':
           Inc(Depth);
@@ -1721,6 +1724,139 @@ begin
   finally
     AStoppedAt := Index;
   end;
+end;
+
+{ The index after the bracket that closes the one at AStart in the type
+  arguments of a `new`, or 0 when it does not close or holds what the parser
+  takes for an expression (TGocciaParser.ScanTypeArgumentList): a division or
+  a regular expression, a call or a tagged template, an assertion, `void` with
+  an operand, or angles that do not pair up. In doubt it answers 0 too, which
+  leaves the list a comparison: at another `new`, at a template with a
+  substitution, at a shift, and at `as` in a mapped type's key. }
+function TGocciaJSXTransformer.NewListBracketsEndAt(
+  const AStart: Integer): Integer;
+const
+  // What the type `void` can stand before (AFTER_VOID_TYPE).
+  AFTER_VOID = [')', ']', ',', '|', '&', '>', '[', '?', ':', '='];
+var
+  AfterDot, AfterOperand, InBraces, Unclosed: Boolean;
+  Angles, Index, Next, Start, Steps: Integer;
+  C, Following: Char;
+  // The brackets open here, innermost last.
+  Open, Word: string;
+begin
+  Result := 0;
+  Index := AStart;
+  Angles := 0;
+  AfterDot := False;
+  AfterOperand := False;
+  Open := '';
+  Steps := COMPILE_LIMIT_STEPS;
+  while Index <= Length(FSource) do
+  begin
+    CountStep(Steps);
+    C := FSource[Index];
+    if C <= ' ' then
+    begin
+      Inc(Index);
+      Continue;
+    end;
+    InBraces := (Open <> '') and (Open[Length(Open)] = '{');
+    if CharInSet(C, ['(', '`']) and AfterOperand and not InBraces then
+      Exit;
+
+    Start := Index;
+    if PassQuotedOrComment(Index, Unclosed) then
+    begin
+      if Unclosed or ((C = '`') and HoldsSubstitution(Start, Index)) then
+        Exit;
+      if C <> '/' then
+      begin
+        AfterDot := False;
+        AfterOperand := True;
+      end;
+      Continue;
+    end;
+
+    if IsIdentifierPart(C) or (C >= #128) then
+    begin
+      Index := IdentifierEndAt(Index);
+      Word := Copy(FSource, Start, Index - Start);
+      if not AfterDot then
+      begin
+        if Word = KEYWORD_NEW then
+          Exit;
+        if AfterOperand and not InBraces and
+           ((Word = KEYWORD_AS) or (Word = KEYWORD_SATISFIES)) then
+          Exit;
+        if (Word = KEYWORD_VOID) and not InBraces then
+        begin
+          Next := SkipTriviaAt(Index);
+          if (Next > Length(FSource)) or
+             not CharInSet(FSource[Next], AFTER_VOID) then
+            Exit;
+        end;
+      end;
+      AfterOperand := AfterDot or not ((Word = KEYWORD_KEYOF) or
+        (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
+        (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
+        (Word = KEYWORD_EXTENDS) or (Word = KEYWORD_IN) or
+        (Word = KEYWORD_IMPORT));
+      AfterDot := False;
+      Continue;
+    end;
+
+    if Index < Length(FSource) then
+      Following := FSource[Index + 1]
+    else
+      Following := #0;
+    AfterDot := C = '.';
+    AfterOperand := CharInSet(C, [')', ']']);
+    case C of
+      '/':
+        Exit;
+      '=':
+        if Following = '>' then
+          Inc(Index);
+      '<':
+        begin
+          if CharInSet(Following, ['<', '=']) then
+            Exit;
+          Inc(Angles);
+        end;
+      '>':
+        begin
+          Dec(Angles);
+          if (Angles < 0) or (Following = '=') then
+            Exit;
+        end;
+      '(', '[', '{':
+        Open := Open + C;
+      ')', ']', '}':
+        begin
+          SetLength(Open, Length(Open) - 1);
+          if Open = '' then
+          begin
+            if Angles = 0 then
+              Result := Index + 1;
+            Exit;
+          end;
+        end;
+    end;
+    Inc(Index);
+  end;
+end;
+
+// Whether the template from AStart up to AEnd holds a `${`.
+function TGocciaJSXTransformer.HoldsSubstitution(const AStart,
+  AEnd: Integer): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := AStart to AEnd - 2 do
+    if (FSource[Index] = '$') and (FSource[Index + 1] = '{') then
+      Exit(True);
+  Result := False;
 end;
 
 (* The index after the type that starts at AStart, or 0 when none does or a
@@ -1753,6 +1889,11 @@ var
       GroupEnd := TypeArgumentsEndAt(Next, ADepth + 1, StoppedAt)
     else if C = '<' then
       GroupEnd := JSXTypeArgumentsEnd(Next, StoppedAt)
+    else if FAfterNew then
+    begin
+      GroupEnd := NewListBracketsEndAt(Next);
+      StoppedAt := Next;
+    end
     else
       GroupEnd := BracketsEndAt(Next, StoppedAt);
     Result := GroupEnd > 0;
@@ -1791,8 +1932,17 @@ begin
       if not AfterOperand then
       begin
         case C of
-          '|', '&', '-':
+          '|', '&':
             Index := Next + 1;
+          '-':
+            begin
+              // In a `new` list only a negative number's sign, which follows
+              // no word: `new a < typeof -b > /c/` compares.
+              if FAfterNew and (IsIdentifierPart(FSource[Index - 1]) or
+                 not CharInSet(Following, ['0'..'9'])) then
+                Exit(0);
+              Index := Next + 1;
+            end;
           '<':
             if FAfterNew or not SkipGroup then
               Exit(0);
@@ -1811,6 +1961,8 @@ begin
                 Index := Next;
                 Exit(0);
               end;
+              if FAfterNew and (C = '`') and HoldsSubstitution(Next, Index) then
+                Exit(0);
               AfterOperand := True;
               TakesArguments := False;
             end;
@@ -1837,7 +1989,7 @@ begin
             Continue;
           end;
           // A constructor type, not a `new` expression.
-          if Word = KEYWORD_NEW then
+          if (Word = KEYWORD_NEW) and not AfterDot then
           begin
             Next := SkipTriviaAt(WordEnd);
             if FAfterNew or (Next > Length(FSource)) or
@@ -1845,7 +1997,7 @@ begin
               Exit(0);
           end;
           // `import("m")`, whose type arguments follow the parenthesis.
-          if Word = KEYWORD_IMPORT then
+          if (Word = KEYWORD_IMPORT) and not AfterDot then
           begin
             Next := SkipTriviaAt(WordEnd);
             if (Next > Length(FSource)) or (FSource[Next] <> '(') then
@@ -1862,16 +2014,17 @@ begin
             (Word = KEYWORD_VOID) or (Word = KEYWORD_NULL) or
             (Word = KEYWORD_TRUE) or (Word = KEYWORD_FALSE) or
             (Word = KEYWORD_THIS) or (Word = KEYWORD_CONST));
-          if Word = KEYWORD_TYPEOF then
+          if (Word = KEYWORD_TYPEOF) and not AfterDot then
             InQuery := True;
           // `infer U extends C` names a constraint, not a conditional type.
           InferredName := AfterInfer;
           AfterInfer := (Word = KEYWORD_INFER) and (Extending > 0);
-          AfterDot := False;
-          AfterOperand := not ((Word = KEYWORD_KEYOF) or
+          AfterOperand := AfterDot or not ((Word = KEYWORD_KEYOF) or
             (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
             (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
-            (Word = KEYWORD_NEW) or (Word = KEYWORD_ABSTRACT));
+            (Word = KEYWORD_NEW) or
+            ((Word = KEYWORD_ABSTRACT) and not FAfterNew));
+          AfterDot := False;
         end;
         if AfterOperand then
           OperandEnd := Index;
@@ -1886,7 +2039,8 @@ begin
       case C of
         '.':
           begin
-            if Following = '.' then
+            // A spread, or a number such as `.5`, is no member.
+            if CharInSet(Following, ['.', '0'..'9']) then
               Exit(OperandEnd);
             Index := Next + 1;
             AfterDot := True;
