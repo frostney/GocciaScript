@@ -46,11 +46,12 @@ test("comparisons with a child, an attribute or text between them", () => {
 });
 
 test("comparisons in spread attributes", () => {
-  const first = { a: 1 };
-  const last = { b: 2 };
+  const called = [];
+  const f = (value) => called.push(value);
   // prettier-ignore
-  const row = <b {...i < n && first} {...i > (1) && last} c={i < n} {...i > (5) && first} />;
-  expect(row.props).toEqual({ a: 1, b: 2, c: true });
+  const row = <b {...f < n} {...i > (1)} c={3} />;
+  expect(row.props).toEqual({ c: 3 });
+  expect(called).toEqual([]);
 });
 
 test("a comparison before a spread child", () => {
@@ -59,23 +60,36 @@ test("a comparison before a spread child", () => {
   expect((<b>{i < n}{...items}{/* c */ ...items}{i > (1)}</b>).children).toEqual([true, 1, 2, 1, 2, true]);
 });
 
-test("a comparison in an element inside the first container", () => {
+test("a comparison with an element inside its container", () => {
+  const called = [];
+  const f = (value) => called.push(value);
   // prettier-ignore
-  const row = <b>{i < n && <i a={n}>{i}</i>}{i > (1)}</b>;
-  expect(row.children[1]).toBe(true);
+  const row = <b>{f < (<i a={n}>{i}</i>)}{i > (1)}</b>;
+  expect(row.children).toEqual([true, true]);
+  expect(called).toEqual([]);
 });
 
-test("a comment at the end of the second container", () => {
+test("a comparison after new", () => {
+  class Foo {
+    valueOf() {
+      return 1;
+    }
+  }
   // prettier-ignore
-  const row = <b a={i < n} c={i > (1) // c
-  }>{i < n}{i > (1) // c
-  }</b>;
-  expect(row.props.c).toBe(true);
+  expect((<b>{new Foo < n}{i > (1)}</b>).children).toEqual([true, true]);
+});
+
+test("a comment at the end of a container", () => {
+  // prettier-ignore
+  const row = <b a={i < n // c
+  } c={i > (1)}>{i < n // c
+  }{i > (1)}</b>;
+  expect(row.props).toEqual({ a: true, c: true });
   expect(row.children).toEqual([true, true]);
 });
 
-test("a function in an attribute after a comparison keeps its name", () => {
+test("a generic arrow function in an attribute keeps its name", () => {
   // prettier-ignore
-  const row = <b a={i < n} onClick={() => 1} />;
+  const row = <b onClick={<T,>(value: T) => value} />;
   expect(row.props.onClick.name).toBe("onClick");
 });
