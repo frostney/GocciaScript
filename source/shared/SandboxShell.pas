@@ -1391,15 +1391,19 @@ var
   function MatchMaskedSegment(const ASeg: TGlobSegment;
     const AName: string): Boolean;
   var
-    PatLen, NameLen, PatIdx, NameIdx, StarPat, StarName, NextPat: Integer;
+    PatLen, NameLen, PatIdx, NameIdx, StarPat, StarName, NextPat, NameLength,
+      SameLength: Integer;
+    NameCode: Cardinal;
     ClassMatched, IsClass: Boolean;
 
-    function MatchMaskedClass(const APos: Integer; const ACh: Char;
+    // ACodePoint is the name's character; a class item and a range's ends
+    // are whole characters of the pattern, compared by code point.
+    function MatchMaskedClass(const APos: Integer; const ACodePoint: Cardinal;
       out ANext: Integer; out AIsClass: Boolean): Boolean;
     var
-      Cursor: Integer;
+      Cursor, LowLength, HighLength: Integer;
       Negated, FirstItem, Hit: Boolean;
-      LowCh, HighCh: Char;
+      LowCode, HighCode: Cardinal;
     begin
       Cursor := APos + 1;
       Negated := False;
@@ -1424,21 +1428,25 @@ var
             Exit(Hit);
         end;
         FirstItem := False;
-        LowCh := ASeg.Text[Cursor];
-        if (Cursor + 2 <= PatLen) and (ASeg.Text[Cursor + 1] = '-') and
-           ASeg.Mask[Cursor] and (not ((ASeg.Text[Cursor + 2] = ']') and
-           ASeg.Mask[Cursor + 1])) then
+        TryReadCodePointAtAllowSurrogates(ASeg.Text, Cursor, LowCode,
+          LowLength);
+        if (Cursor + LowLength + 1 <= PatLen) and
+           (ASeg.Text[Cursor + LowLength] = '-') and
+           ASeg.Mask[Cursor + LowLength - 1] and
+           (not ((ASeg.Text[Cursor + LowLength + 1] = ']') and
+           ASeg.Mask[Cursor + LowLength])) then
         begin
-          HighCh := ASeg.Text[Cursor + 2];
-          if (ACh >= LowCh) and (ACh <= HighCh) then
+          TryReadCodePointAtAllowSurrogates(ASeg.Text, Cursor + LowLength + 1,
+            HighCode, HighLength);
+          if (ACodePoint >= LowCode) and (ACodePoint <= HighCode) then
             Hit := True;
-          Inc(Cursor, 3);
+          Inc(Cursor, LowLength + 1 + HighLength);
         end
         else
         begin
-          if ACh = LowCh then
+          if ACodePoint = LowCode then
             Hit := True;
-          Inc(Cursor);
+          Inc(Cursor, LowLength);
         end;
       end;
       AIsClass := False;
@@ -1473,17 +1481,18 @@ var
          (ASeg.Text[PatIdx] = '?') then
       begin
         Inc(PatIdx);
-        Inc(NameIdx);
+        Inc(NameIdx, CodePointSequenceLengthAt(AName, NameIdx));
       end
       else if (PatIdx <= PatLen) and ASeg.Mask[PatIdx - 1] and
          (ASeg.Text[PatIdx] = '[') then
       begin
-        ClassMatched := MatchMaskedClass(PatIdx, AName[NameIdx], NextPat,
-          IsClass);
+        TryReadCodePointAtAllowSurrogates(AName, NameIdx, NameCode,
+          NameLength);
+        ClassMatched := MatchMaskedClass(PatIdx, NameCode, NextPat, IsClass);
         if ClassMatched then
         begin
           PatIdx := NextPat;
-          Inc(NameIdx);
+          Inc(NameIdx, NameLength);
         end
         else if (not IsClass) and (AName[NameIdx] = '[') then
         begin
@@ -1493,21 +1502,22 @@ var
         else if StarPat > 0 then
         begin
           PatIdx := StarPat + 1;
-          Inc(StarName);
+          Inc(StarName, CodePointSequenceLengthAt(AName, StarName));
           NameIdx := StarName;
         end
         else
           Exit(False);
       end
-      else if (PatIdx <= PatLen) and (ASeg.Text[PatIdx] = AName[NameIdx]) then
+      else if (PatIdx <= PatLen) and
+        SameCharacterAt(ASeg.Text, PatIdx, AName, NameIdx, SameLength) then
       begin
-        Inc(PatIdx);
-        Inc(NameIdx);
+        Inc(PatIdx, SameLength);
+        Inc(NameIdx, SameLength);
       end
       else if StarPat > 0 then
       begin
         PatIdx := StarPat + 1;
-        Inc(StarName);
+        Inc(StarName, CodePointSequenceLengthAt(AName, StarName));
         NameIdx := StarName;
       end
       else
@@ -3680,10 +3690,7 @@ begin
           'c':
             begin
               ArgStr := NextArg;
-              if Length(ArgStr) > 0 then
-                ArgStr := ArgStr[1]
-              else
-                ArgStr := '';
+              ArgStr := Copy(ArgStr, 1, CodePointSequenceLengthAt(ArgStr, 1));
               AOutput.Append(PadString(ArgStr, Width, LeftAlign, False));
             end;
           'd', 'i', 'u':

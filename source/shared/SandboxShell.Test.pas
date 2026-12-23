@@ -55,6 +55,8 @@ type
       const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
       var AResult: TExecResult): Boolean;
     procedure ExpectUsageError(const ACommand, AExpected: string);
+    procedure ExpectOutput(const ACommand, AExpected: string);
+    procedure ExpectNoMatch(const ACommand: string);
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -84,6 +86,14 @@ type
     procedure TestSplitFlagsNamesWholeCharacter;
     procedure TestOptionLoopsNameWholeCharacter;
     procedure TestSedScriptNamesWholeCharacter;
+    procedure TestSedDelimiterIsWholeCharacter;
+    procedure TestSedTransliteratesWholeCharacters;
+    procedure TestSortDelimiterIsWholeCharacter;
+    procedure TestCutDelimiterIsWholeCharacter;
+    procedure TestPrintfCharacterIsWholeCharacter;
+    procedure TestWcCountsWholeCharacters;
+    procedure TestGlobsMatchWholeCharacters;
+    procedure TestTwoCharacterDelimitersStillRefused;
   end;
 
 // U+1F600 takes two UTF-16 code units; a message names it whole, names an
@@ -93,6 +103,8 @@ const
   LONE_HIGH = #$D83D;
   LONE_LOW = #$DE00;
   SNOWMAN = #$2603;
+  // U+1F601 shares its high surrogate with U+1F600.
+  GRINNING = #$D83D#$DE01;
 
 function TShellTestClock.Now: TDateTime;
 begin
@@ -209,6 +221,22 @@ begin
     TestOptionLoopsNameWholeCharacter);
   Test('A refused sed s flag or command names the whole character',
     TestSedScriptNamesWholeCharacter);
+  Test('A sed s delimiter outside the BMP is one character',
+    TestSedDelimiterIsWholeCharacter);
+  Test('sed y maps a character outside the BMP as one character',
+    TestSedTransliteratesWholeCharacters);
+  Test('A sort -t delimiter outside the BMP is one character',
+    TestSortDelimiterIsWholeCharacter);
+  Test('A cut -d delimiter outside the BMP is one character',
+    TestCutDelimiterIsWholeCharacter);
+  Test('printf %c writes a whole character outside the BMP',
+    TestPrintfCharacterIsWholeCharacter);
+  Test('wc -m counts a character outside the BMP once',
+    TestWcCountsWholeCharacters);
+  Test('A glob ? or bracket expression matches a whole character',
+    TestGlobsMatchWholeCharacters);
+  Test('A two-character sort -t or cut -d delimiter is still refused',
+    TestTwoCharacterDelimitersStillRefused);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1130,6 +1158,26 @@ begin
   Expect<string>(Res.ErrorOutput).ToBe(AExpected + #10);
 end;
 
+procedure TTestSandboxShell.ExpectOutput(const ACommand, AExpected: string);
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec(ACommand);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe(AExpected);
+end;
+
+// A glob that matches nothing stays as written, and ls fails on it.
+procedure TTestSandboxShell.ExpectNoMatch(const ACommand: string);
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec(ACommand);
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.Output).ToBe('');
+end;
+
 procedure TTestSandboxShell.TestSplitFlagsNamesWholeCharacter;
 begin
   ExpectUsageError('echo a | cat -' + EMOJI, 'cat: unknown option -' + EMOJI);
@@ -1185,6 +1233,174 @@ begin
     'sed: unknown s flag: ' + SNOWMAN);
   ExpectUsageError('echo a | sed ' + SNOWMAN,
     'sed: unsupported sed command: ' + SNOWMAN);
+end;
+
+// A lone surrogate is one character too, so it never matches half of the
+// U+1F600 pair in the input, and a BMP character keeps the result it had.
+
+procedure TTestSandboxShell.TestSedDelimiterIsWholeCharacter;
+begin
+  ExpectOutput('echo a | sed s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI, 'b'#10);
+  ExpectOutput('echo aa | sed s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI + 'g',
+    'bb'#10);
+  ExpectOutput('echo a | sed -n s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI + 'p',
+    'b'#10);
+  ExpectOutput('echo aaa | sed -n s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI +
+    '2p', 'aba'#10);
+  ExpectOutput('echo x' + EMOJI + 'y | sed ''s' + EMOJI + '\' + EMOJI +
+    EMOJI + '-' + EMOJI + '''', 'x-y'#10);
+  ExpectOutput('echo ab | sed ''s' + EMOJI + 'b' + EMOJI + '<\' + EMOJI +
+    '>' + EMOJI + 'g''', 'a<' + EMOJI + '>'#10);
+  ExpectUsageError('echo a | sed s' + EMOJI + 'a' + EMOJI + 'b' + LONE_HIGH,
+    'sed: unterminated s command');
+  ExpectUsageError('echo a | sed ''s' + EMOJI + '[' + EMOJI + ']' + EMOJI +
+    '-' + EMOJI + '''', 'sed: unknown s flag: -');
+  ExpectUsageError('echo a | sed s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI + 'x',
+    'sed: unknown s flag: x');
+  ExpectOutput('echo a | sed s' + SNOWMAN + 'a' + SNOWMAN + 'b' + SNOWMAN,
+    'b'#10);
+  ExpectUsageError('echo a | sed ''s' + SNOWMAN + '[' + SNOWMAN + ']' +
+    SNOWMAN + '-' + SNOWMAN + '''', 'sed: unknown s flag: -');
+  ExpectOutput('echo a' + EMOJI + 'b | sed s' + LONE_LOW + EMOJI + LONE_LOW +
+    'X' + LONE_LOW, 'aXb'#10);
+  ExpectOutput('echo a | sed ''s' + LONE_HIGH + 'a' + LONE_HIGH + '\' +
+    LONE_HIGH + LONE_HIGH + '''', LONE_HIGH + #10);
+end;
+
+procedure TTestSandboxShell.TestSedTransliteratesWholeCharacters;
+begin
+  ExpectOutput('echo a' + EMOJI + ' | sed y/a' + EMOJI + '/bc/', 'bc'#10);
+  ExpectOutput('echo ab | sed y/ab/' + EMOJI + 'x/', EMOJI + 'x'#10);
+  ExpectOutput('echo ab | sed y' + EMOJI + 'ab' + EMOJI + 'xy' + EMOJI,
+    'xy'#10);
+  ExpectOutput('echo ' + EMOJI + GRINNING + ' | sed y/' + EMOJI + '/x/',
+    'x' + GRINNING + #10);
+  ExpectOutput('echo a' + EMOJI + ' | sed ''y' + EMOJI + 'a\' + EMOJI +
+    EMOJI + 'bc' + EMOJI + '''', 'bc'#10);
+  ExpectUsageError('echo ab | sed y/ab/' + EMOJI + '/',
+    'sed: y transform strings are not the same length');
+  ExpectUsageError('echo a | sed y/a' + EMOJI + '/bcd/',
+    'sed: y transform strings are not the same length');
+  ExpectOutput('echo a' + SNOWMAN + ' | sed y/a' + SNOWMAN + '/bc/', 'bc'#10);
+  ExpectOutput('echo ' + EMOJI + ' | sed y/' + LONE_HIGH + '/x/',
+    EMOJI + #10);
+  ExpectOutput('echo ' + EMOJI + ' | sed y/' + LONE_LOW + '/x/', EMOJI + #10);
+  ExpectOutput('echo ' + LONE_HIGH + EMOJI + ' | sed y/' + LONE_HIGH + '/x/',
+    'x' + EMOJI + #10);
+end;
+
+procedure TTestSandboxShell.TestSortDelimiterIsWholeCharacter;
+begin
+  ExpectOutput('printf ''a' + EMOJI + 'c\nb' + EMOJI + 'a\n'' | sort -t ' +
+    EMOJI + ' -k2', 'b' + EMOJI + 'a'#10'a' + EMOJI + 'c'#10);
+  ExpectOutput('printf ''a' + EMOJI + 'c\nb' + EMOJI + 'a\n'' | sort -t' +
+    EMOJI + ' -k2', 'b' + EMOJI + 'a'#10'a' + EMOJI + 'c'#10);
+  ExpectOutput('printf ''a' + EMOJI + '10\nb' + EMOJI + '9\n'' | sort -t ' +
+    EMOJI + ' -k2 -n', 'b' + EMOJI + '9'#10'a' + EMOJI + '10'#10);
+  ExpectOutput('printf ''x' + EMOJI + 'b' + EMOJI + '1\ny' + EMOJI + 'a' +
+    EMOJI + '2\n'' | sort -t ' + EMOJI + ' -k2,2',
+    'y' + EMOJI + 'a' + EMOJI + '2'#10'x' + EMOJI + 'b' + EMOJI + '1'#10);
+  ExpectOutput('printf ''a' + SNOWMAN + 'c\nb' + SNOWMAN + 'a\n'' | sort -t' +
+    SNOWMAN + ' -k2', 'b' + SNOWMAN + 'a'#10'a' + SNOWMAN + 'c'#10);
+  ExpectOutput('printf ''b' + EMOJI + 'a\na' + EMOJI + 'c\n'' | sort -t ' +
+    LONE_HIGH + ' -k2', 'a' + EMOJI + 'c'#10'b' + EMOJI + 'a'#10);
+  ExpectOutput('printf ''b' + EMOJI + 'a\na' + EMOJI + 'c\n'' | sort -t ' +
+    LONE_LOW + ' -k2', 'a' + EMOJI + 'c'#10'b' + EMOJI + 'a'#10);
+  ExpectOutput('printf ''a' + LONE_HIGH + 'c\nb' + LONE_HIGH +
+    'a\n'' | sort -t ' + LONE_HIGH + ' -k2',
+    'b' + LONE_HIGH + 'a'#10'a' + LONE_HIGH + 'c'#10);
+end;
+
+procedure TTestSandboxShell.TestCutDelimiterIsWholeCharacter;
+begin
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d ' + EMOJI + ' -f2', 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d' + EMOJI + ' -f2', 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b' + EMOJI + 'c | cut -d ' + EMOJI +
+    ' -f1,3', 'a' + EMOJI + 'c'#10);
+  ExpectOutput('printf ''abc\na' + EMOJI + 'b\n'' | cut -s -d ' + EMOJI +
+    ' -f1', 'a'#10);
+  ExpectOutput('echo a' + SNOWMAN + 'b' + SNOWMAN + 'c | cut -d ' + SNOWMAN +
+    ' -f1,3', 'a' + SNOWMAN + 'c'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d ' + LONE_HIGH + ' -f2',
+    'a' + EMOJI + 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d ' + LONE_LOW + ' -f2',
+    'a' + EMOJI + 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b' + LONE_LOW + 'c | cut -d ' + LONE_LOW +
+    ' -f2', 'c'#10);
+end;
+
+procedure TTestSandboxShell.TestPrintfCharacterIsWholeCharacter;
+begin
+  ExpectOutput('printf %c ' + EMOJI + 'x', EMOJI);
+  ExpectOutput('printf %c ' + EMOJI, EMOJI);
+  ExpectOutput('printf %c%c ' + EMOJI + ' b', EMOJI + 'b');
+  ExpectOutput('printf %c ' + SNOWMAN + 'x', SNOWMAN);
+  ExpectOutput('printf %c ' + LONE_HIGH + 'x', LONE_HIGH);
+  ExpectOutput('printf %c ' + LONE_LOW + 'x', LONE_LOW);
+end;
+
+procedure TTestSandboxShell.TestWcCountsWholeCharacters;
+begin
+  ExpectOutput('printf a' + EMOJI + ' | wc -m', '2'#10);
+  ExpectOutput('printf a' + SNOWMAN + ' | wc -m', '2'#10);
+  ExpectOutput('printf ' + LONE_LOW + EMOJI + LONE_HIGH + ' | wc -m', '3'#10);
+end;
+
+procedure TTestSandboxShell.TestGlobsMatchWholeCharacters;
+begin
+  FFs.MakeDirectory('/e', True);
+  FFs.WriteAllText('/e/' + EMOJI, 'z');
+  FFs.MakeDirectory('/s', True);
+  FFs.WriteAllText('/s/' + SNOWMAN, 'z');
+  FFs.MakeDirectory('/h', True);
+  FFs.WriteAllText('/h/' + LONE_HIGH, 'z');
+  ExpectOutput('cd /e && ls ?', EMOJI + #10);
+  ExpectOutput('cd /e && ls [' + EMOJI + ']', EMOJI + #10);
+  ExpectOutput('cd /e && ls [!a]', EMOJI + #10);
+  ExpectOutput('cd /e && ls [a-' + EMOJI + ']', EMOJI + #10);
+  ExpectOutput('find /e -type f -name ''?''', '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -name ''[' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -name ''[a-' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('grep -r --include=''?'' z /e', '/e/' + EMOJI + ':z'#10);
+  ExpectOutput('find /e -type f -iname ''[' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -path ''/e/?''', '/e/' + EMOJI + #10);
+  FFs.MakeDirectory('/x/' + EMOJI, True);
+  FFs.WriteAllText('/x/' + EMOJI + '/f', 'z');
+  FFs.WriteAllText('/x/ab', 'z');
+  ExpectOutput('grep -r --exclude-dir=''?'' z /x', '/x/ab:z'#10);
+  ExpectNoMatch('cd /e && ls ??');
+  ExpectNoMatch('cd /e && ls *' + LONE_LOW);
+  ExpectNoMatch('cd /e && ls [' + LONE_HIGH + ']*');
+  ExpectNoMatch('cd /e && ls ' + LONE_HIGH + '*');
+  ExpectOutput('find /e -type f -name ''' + LONE_HIGH + '*''', '');
+  ExpectOutput('find /e -type f -name ''*' + LONE_LOW + '''', '');
+  ExpectOutput('cd /s && ls ? [' + SNOWMAN + '] [a-' + SNOWMAN + ']',
+    SNOWMAN + #10 + SNOWMAN + #10 + SNOWMAN + #10);
+  ExpectOutput('find /s -type f -name ''?''', '/s/' + SNOWMAN + #10);
+  ExpectOutput('cd /h && ls ? [' + LONE_HIGH + ']',
+    LONE_HIGH + #10 + LONE_HIGH + #10);
+end;
+
+// Guards: these refusals read the same before and after a character outside
+// the BMP became one character, and name nothing by half.
+procedure TTestSandboxShell.TestTwoCharacterDelimitersStillRefused;
+begin
+  ExpectUsageError('echo a | sort -t ' + EMOJI + EMOJI,
+    'sort: -t requires a single character delimiter');
+  ExpectUsageError('echo a | sort -t ab',
+    'sort: -t requires a single character delimiter');
+  ExpectUsageError('echo a | sort -t' + EMOJI + EMOJI,
+    'sort: unknown option -t');
+  ExpectUsageError('echo a | sort -tab', 'sort: unknown option -t');
+  ExpectUsageError('echo a | cut -d ' + EMOJI + EMOJI + ' -f1',
+    'cut: -d requires a single character delimiter');
+  ExpectUsageError('echo a | cut -d' + EMOJI + EMOJI + ' -f1',
+    'cut: -d requires a single character delimiter');
+  ExpectUsageError('echo a | cut -dab -f1',
+    'cut: -d requires a single character delimiter');
 end;
 
 begin
