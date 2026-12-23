@@ -1766,11 +1766,15 @@ begin
   FIn := Chars;
   FLen := Len;
   if Start > Len then Exit(False);
+  P := Start;
+  { a start inside a surrogate pair moves to the pair (Unicode mode), the empty pattern's included: no match begins
+    inside a pair (ECMA-262 es2026 22.2.7.2 RegExpBuiltinExec, sec-regexpbuiltinexec, step 13.b's inputIndex) }
+  if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);
   if FEmpty then
   begin
     for I := 0 to FSlotCount - 1 do FSlots[I] := -1;
-    FMatchIndex := Start;
-    FMatchEnd := Start;
+    FMatchIndex := P;
+    FMatchEnd := P;
     Exit(True);
   end;
   if FLitOn then
@@ -1793,9 +1797,6 @@ begin
   FUseBits := Int64(FCodeLen + 1) * FStride <= 1 shl 24;   { at most 2 MB of bits per depth }
   FStepLimit := Int64(Len) * STEPS_PER_INPUT_UNIT;
   if FStepLimit < MIN_STEP_LIMIT then FStepLimit := MIN_STEP_LIMIT;
-  P := Start;
-  { a start inside a surrogate pair moves to the pair (Unicode mode) }
-  if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);
   Result := False;
   if RequireStart or (FAnchor = 1) then
   begin

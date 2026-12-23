@@ -363,3 +363,61 @@ describe("a back reference matched backwards with u compares whole characters", 
     expect(m[1]).toBe(LOW);
   });
 });
+
+describe("the empty pattern with u or v does not match inside a surrogate pair", () => {
+  // U+1F600 is the surrogate pair U+D83D U+DE00: index 1 of PAIR is its second half.
+  const PAIR = String.fromCodePoint(0x1f600);
+  const LOW = String.fromCharCode(0xde00);
+
+  const execFrom = (re, text, start) => {
+    re.lastIndex = start;
+    const m = re.exec(text);
+    return [m.index, re.lastIndex];
+  };
+
+  test("exec with g and u starts at the pair", () => {
+    expect(execFrom(/(?:)/gu, PAIR, 1)).toEqual([0, 0]);
+  });
+
+  test("exec with g and v starts at the pair", () => {
+    expect(execFrom(/(?:)/gv, "a" + PAIR, 2)).toEqual([1, 1]);
+  });
+
+  test("exec with y and u starts at the pair", () => {
+    expect(execFrom(/(?:)/uy, "a" + PAIR, 2)).toEqual([1, 1]);
+  });
+
+  test("exec with y and v starts at the pair", () => {
+    expect(execFrom(/(?:)/vy, PAIR + PAIR, 3)).toEqual([2, 2]);
+  });
+
+  test("the RegExp constructor's empty group starts at the pair", () => {
+    expect(execFrom(new RegExp("(?:)", "gu"), PAIR, 1)).toEqual([0, 0]);
+  });
+
+  test("test leaves lastIndex at the pair", () => {
+    const re = /(?:)/gu;
+    re.lastIndex = 1;
+    expect(re.test(PAIR)).toBe(true);
+    expect(re.lastIndex).toBe(0);
+  });
+
+  test("matchAll from inside a pair starts at the pair", () => {
+    const re = /(?:)/gu;
+    re.lastIndex = 1;
+    expect([...(PAIR + "a").matchAll(re)].map((m) => m.index)).toEqual([0, 2, 3]);
+  });
+
+  test("from the start, replace and split step over the pair", () => {
+    expect((PAIR + "a").replace(/(?:)/gu, "-")).toBe("-" + PAIR + "-a-");
+    expect((PAIR + "a").split(/(?:)/u)).toEqual([PAIR, "a"]);
+  });
+
+  test("a lone second half is a character of its own", () => {
+    expect(execFrom(/(?:)/gu, "a" + LOW, 1)).toEqual([1, 1]);
+  });
+
+  test("without u or v it matches between the two halves", () => {
+    expect(execFrom(/(?:)/g, PAIR, 1)).toEqual([1, 1]);
+  });
+});
