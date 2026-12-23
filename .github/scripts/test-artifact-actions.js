@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync, readdirSync } = require('node:fs');
 const { join, resolve } = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const REPO_ROOT = resolve(__dirname, '../..');
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github/workflows');
@@ -742,6 +743,23 @@ test('the download report warns on a recovered download and fails the step after
   assert.equal(tail[7], 'exit 1', 'two failed tries must fail the step');
   assert.equal(tail[8], 'fi');
   assert.equal(tail.length, 9);
+  const say = env => {
+    const r = spawnSync('bash', ['-c', report.run], {
+      env: { PATH: process.env.PATH, ARTIFACT_NAME: '', ARTIFACT_IDS: '', ARTIFACT_PATTERN: '', RECOVERED: 'false', ONE_TRY: 'false', ...env },
+      encoding: 'utf8',
+    });
+    return [r.status, r.stdout.trim()];
+  };
+  assert.deepEqual(say({ ARTIFACT_NAME: 'build-pr', RECOVERED: 'true' }),
+    [0, '::warning title=Artifact download retried::The first try to download artifact build-pr failed; the second try downloaded it.']);
+  assert.deepEqual(say({ ARTIFACT_PATTERN: 'fixture-*', RECOVERED: 'true' }),
+    [0, '::warning title=Artifact download retried::The first try to download the artifacts matching fixture-* failed; the second try downloaded them.']);
+  assert.deepEqual(say({ ARTIFACT_IDS: '1,2', RECOVERED: 'true' }),
+    [0, '::warning title=Artifact download retried::The first try to download the artifacts with IDs 1,2 failed; the second try downloaded them.']);
+  assert.deepEqual(say({}),
+    [1, '::error title=Artifact download failed::Both tries to download every artifact of the run failed; see the errors above.']);
+  assert.deepEqual(say({ ARTIFACT_NAME: 'build-pr', ONE_TRY: 'true' }),
+    [1, '::error title=Artifact download failed::The try to download artifact build-pr failed; the job was cancelled, so there was no second try.']);
   for (const step of steps) {
     if (/^(first-v[78]|cancelled-at-start)$/.test(step.id || '') || step === report || /Validate action version/.test(step.name || '')) continue;
     assert.doesNotMatch(step.if || '', /always\(\)/, `step "${step.name}" must not run in a cancelled job`);
