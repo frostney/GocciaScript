@@ -36,6 +36,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { expectGrowsLinearly } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity } from "./test-cli/module-identity";
@@ -2129,29 +2130,76 @@ console.log("--max-instructions (Object.groupBy and Map.groupBy over many groups
   if (run.exitCode !== 0) throw new Error(`groupBy over 4,000 groups should stay within --max-instructions=2000000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
 }
 
-console.log("--timeout (a Map and Sets of thousands of BigInt keys)...");
+console.log("Map and Set lookups of BigInt keys (a constant expected number of comparisons per key)...");
 {
   // A BigInt key is hashed by its value, its limb count and its sign, so each
-  // lookup takes constant expected time: the whole case takes about 0.1 s.
-  // With every BigInt in one bucket each lookup compared with the keys before
-  // it (8,000 keys took about 8 s), and a hash that ignored low zero limbs put
-  // the 16,000 powers of two into 32 buckets (about 4 s). Map lookups are
-  // native work the instruction budget does not see, so the deadline is the
-  // check.
-  const source = [
-    "const keys = Array.from({ length: 8000 }, (_, i) => BigInt(i) << 64n);",
-    "const map = new Map(keys.map((k, i) => [k, i]));",
-    "const set = new Set(keys);",
-    "let found = 0;",
-    "for (const k of keys) found += map.get(k) >= 0 && set.has(k) ? 1 : 0;",
-    "const powers = Array.from({ length: 16000 }, (_, i) => 1n << BigInt(i));",
-    "const powerSet = new Set(powers);",
-    "for (const k of powers) found += powerSet.has(k) ? 1 : 0;",
-    "found;",
-    "",
-  ].join("\n");
-  const run = runLoaderJson(source, ["--timeout=2000"], { timeout: 30_000 });
-  if (run.exitCode !== 0) throw new Error(`thousands of BigInt Map and Set keys should finish within --timeout=2000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
+  // insertion and lookup compares it with a constant expected number of keys,
+  // and a pass over n keys of a bounded size takes time linear in n. With
+  // every BigInt in one bucket each lookup compared with the keys before it
+  // (8,000 keys took about 8 s), and a hash that ignored low zero limbs put
+  // powers of two into 32 buckets (16,000 of them took about 4 s). Map
+  // lookups are native work the instruction budget does not see, so no count
+  // can stand in for the time: each check times one pass over 2,000 keys
+  // against eight over 250 in one process (scripts/test-cli/growth.ts). A
+  // pass builds a Map or a Set of the keys and looks each one up; the keys
+  // are made before the clock starts, and on an arm64 Mac the table's work is
+  // about 97 per cent of a pass, the loop around it the rest. On the macOS
+  // Intel runner, in 628 checks of the keys and 627 of the powers on the
+  // current engine, 120 of each alone and the rest beside the CLI checks, the
+  // larger pass took at most 1.30 and 1.51 times as long as the smaller ones,
+  // judged by the first nine rounds as the check judges, and at most 2.61 and
+  // 1.53 over any nine consecutive rounds of 25. The one-bucket hash took at
+  // least 7.54 times as long on the keys (39 checks), and the hash that
+  // ignored low zero limbs at least 5.44 times on the powers by the first
+  // nine rounds and 5.17 over any nine (314 checks), so the bounds are 4 and
+  // 2.8. That hash leaves the keys linear (at most 1.34 in 39 checks), so
+  // each regression has a check of its own. The old check's one run spent 140
+  // to 750 ms executing there, against its fixed 2,000 ms.
+  const tmp = mkdtemp("goccia-bigint-keys-");
+  try {
+    const timeout = 120_000;
+    // 2,000 keys, each but 0n of three limbs, which the one-bucket hash put
+    // together.
+    expectGrowsLinearly("Map and Set lookups of BigInt keys", tmp, {
+      source: [
+        "const prepare = (size) => {",
+        "  const keys = Array.from({ length: size }, (_, i) => BigInt(i) << 64n);",
+        "  return { keys, entries: keys.map((k, i) => [k, i]) };",
+        "};",
+        "const work = ({ keys, entries }) => {",
+        "  const map = new Map(entries);",
+        "  const set = new Set(keys);",
+        "  let found = 0;",
+        "  for (const k of keys) found += map.get(k) >= 0 && set.has(k) ? 1 : 0;",
+        "  if (found !== keys.length) throw new Error(\"found \" + found + \" of \" + keys.length + \" keys\");",
+        "};",
+      ].join("\n"),
+      unit: "keys",
+      run: "pass",
+      runs: "passes",
+    }, 250, { bound: 4, timeout });
+    // 2,000 powers of two, whose one set limb takes 32 values: a hash that
+    // ignores low zero limbs puts them into 32 buckets. A power's limbs grow
+    // with the size, so hashing and comparing one takes longer at the larger
+    // size and the current engine's pass grows faster than linearly here too,
+    // though far below what the 32 buckets cost.
+    expectGrowsLinearly("Set lookups of BigInt powers of two", tmp, {
+      source: [
+        "const prepare = (size) => Array.from({ length: size }, (_, i) => 1n << BigInt(i));",
+        "const work = (powers) => {",
+        "  const set = new Set(powers);",
+        "  let found = 0;",
+        "  for (const k of powers) found += set.has(k) ? 1 : 0;",
+        "  if (found !== powers.length) throw new Error(\"found \" + found + \" of \" + powers.length + \" powers\");",
+        "};",
+      ].join("\n"),
+      unit: "powers of two",
+      run: "pass",
+      runs: "passes",
+    }, 250, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
 }
 
 console.log("--max-instructions (native work counted once, and by what it covers)...");

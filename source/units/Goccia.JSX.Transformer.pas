@@ -780,9 +780,11 @@ end;
 function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
   const AStart: Integer): TLastTokenKind;
 begin
-  // A word right after `.` is a property name, whatever it spells:
-  // `obj.return / 2` divides and `obj.for(x)` opens no for header.
-  if (AStart > 1) and (FSource[AStart - 1] = '.') then
+  // A word right after `.` or `#` is a property or private name, whatever it
+  // spells: `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens
+  // no for header.
+  if (AStart > 1) and
+     ((FSource[AStart - 1] = '.') or (FSource[AStart - 1] = '#')) then
   begin
     FForPending := False;
     FHeaderPending := False;
