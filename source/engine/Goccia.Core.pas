@@ -611,6 +611,7 @@ procedure EnsureElementsCap(A: PObj; Need: Integer);
 procedure ValueArrayStore(VA: PValueArray; I: Integer; V: TValue); inline;
 
 { ---- conversions without calling JS ---- }
+function IntToStrValue(I: Int32): TValue;
 function NumberToStr(D: Double): TValue;
 function PrimitiveToNumber(V: TValue): Double;
 function ToBool(V: TValue): Boolean; inline;
@@ -2364,8 +2365,25 @@ type
 threadvar
   SmallIntAtoms: PIntAtoms;   { the atoms of 0..1023, made on first use (atoms are permanent) }
 
+type
+  TIntDigits = array[0..23] of WideChar;
+
+{ I in decimal at the end of Buf: the index its text starts at }
+function IntDigits(I: Int64; out Buf: TIntDigits): Integer;
+var U: QWord;
+begin
+  Result := Length(Buf);
+  if I < 0 then U := QWord(0) - QWord(I) else U := QWord(I);
+  repeat
+    Dec(Result);
+    Buf[Result] := WideChar(48 + U mod 10);
+    U := U div 10;
+  until U = 0;
+  if I < 0 then begin Dec(Result); Buf[Result] := '-'; end;
+end;
+
 function IntAtom(I: Int64): PStr;
-var Buf: array[0..23] of WideChar; P, N: Integer; U: QWord; H: UInt32; Small: Boolean;
+var Buf: TIntDigits; P, N: Integer; H: UInt32; Small: Boolean;
 begin
   Small := (I >= 0) and (I <= High(TIntAtoms));
   if Small then
@@ -2379,14 +2397,7 @@ begin
     Result := SmallIntAtoms^[I];
     if Result <> nil then Exit;
   end;
-  P := Length(Buf);
-  if I < 0 then U := QWord(0) - QWord(I) else U := QWord(I);
-  repeat
-    Dec(P);
-    Buf[P] := WideChar(48 + U mod 10);
-    U := U div 10;
-  until U = 0;
-  if I < 0 then begin Dec(P); Buf[P] := '-'; end;
+  P := IntDigits(I, Buf);
   N := Length(Buf) - P;
   H := HashChars(@Buf[P], N);
   Result := AtomFind(@Buf[P], N, H);
@@ -2395,20 +2406,25 @@ begin
 end;
 
 function IntAtomIfExists(I: Int64): PStr;
-var Buf: array[0..23] of WideChar; P, N: Integer; U: QWord;
+var Buf: TIntDigits; P, N: Integer;
 begin
   if (I >= 0) and (I <= High(TIntAtoms)) and (SmallIntAtoms <> nil) and (SmallIntAtoms^[I] <> nil) then
     Exit(SmallIntAtoms^[I]);
-  P := Length(Buf);
-  if I < 0 then U := QWord(0) - QWord(I) else U := QWord(I);
-  repeat
-    Dec(P);
-    Buf[P] := WideChar(48 + U mod 10);
-    U := U div 10;
-  until U = 0;
-  if I < 0 then begin Dec(P); Buf[P] := '-'; end;
+  P := IntDigits(I, Buf);
   N := Length(Buf) - P;
   Result := AtomFind(@Buf[P], N, HashChars(@Buf[P], N));
+end;
+
+{ 6.1.6.1.20 Number::toString of an integer. No RTL string: the conversion runs for every "a" + i }
+function IntToStrValue(I: Int32): TValue;
+var Buf: TIntDigits; P, N: Integer; S: PStr;
+begin
+  if (I >= 0) and (I <= High(TIntAtoms)) then Exit(MkPtr(IntAtom(I)));
+  P := IntDigits(I, Buf);
+  N := Length(Buf) - P;
+  S := NewString(N);
+  Move(Buf[P], S^.Chars[0], N * SizeOf(WideChar));
+  Result := MkPtr(S);
 end;
 
 { concatenation of 256+ chars builds a view on a growable buffer: appending to the newest view of a buffer
