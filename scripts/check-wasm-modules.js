@@ -157,7 +157,8 @@ function checkPreopenedDirectory(runner, testRunner) {
       [runner, ['--copy=.=/copy', '--entry=/copy/main.js'], 'ran'],
       [runner, [`--copy-rw=${dir}=/copy`, '--entry=/copy/writes.js'], '1 file(s) written', 'written.txt', 'back'],
       [runner, [`--config=${dir}`, main], 'ran number', 'run.log', 'ran number'],
-      [testRunner, ['-P', '--no-progress', path.join(dir, 'main.test.js')], 'Passed: 1',
+      // on CI the test runner writes a new snapshot only when asked to
+      [testRunner, ['-P', '--no-progress', '--update-snapshots', path.join(dir, 'main.test.js')], 'Passed: 1',
         path.join('__snapshots__', 'main.test.js.snap'), 'matches'],
     ];
     for (const [module, args, expected, file, text] of cases) {
