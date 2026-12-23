@@ -2685,6 +2685,10 @@ begin
   end;
   if Path = '/more' then
     AllowStreams(MORE_STREAMS);
+  { Before the answer: the client's next request could overtake it. }
+  if Path = '/away' then
+    WriteFrame(HTTP2_GOAWAY, 0, 0, Concat(BigEndianBytes(AIdentifier),
+      BigEndianBytes(0)));
   if Path = '/together' then
   begin
     SetLength(FTogether, Length(FTogether) + 1);
@@ -2730,9 +2734,6 @@ begin
     FLateStream := AIdentifier
   else if Path <> '/silent' then
     Answer(AIdentifier, OK);
-  if Path = '/away' then
-    WriteFrame(HTTP2_GOAWAY, 0, 0, Concat(BigEndianBytes(AIdentifier),
-      BigEndianBytes(0)));
 end;
 
 procedure THTTP2TestServer.AllowStreams(const ACount: Integer);
