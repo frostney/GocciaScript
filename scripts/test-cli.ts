@@ -2153,8 +2153,8 @@ console.log("Map and Set lookups of BigInt keys (a constant expected number of c
   // ignored low zero limbs at least 5.44 times on the powers by the first
   // nine rounds and 5.17 over any nine (314 checks), so the bounds are 4 and
   // 2.8. That hash leaves the keys linear (at most 1.34 in 39 checks), so
-  // each regression has a check of its own. The old check's one run took 140
-  // to 750 ms there against its fixed 2,000 ms.
+  // each regression has a check of its own. The old check's one run spent 140
+  // to 750 ms executing there, against its fixed 2,000 ms.
   const tmp = mkdtemp("goccia-bigint-keys-");
   try {
     const timeout = 120_000;

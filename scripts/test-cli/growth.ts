@@ -1,5 +1,5 @@
 /**
- * Whether some work grows linearly with its input, judged inside one process.
+ * Whether some work grows too fast with its input, judged inside one process.
  *
  * A check that times one run against a fixed number of milliseconds fails
  * whenever the machine holds that run up (#3168; docs/testing.md has the
@@ -16,9 +16,10 @@
  * fastest larger read took up to 7.7 times as long as the fastest smaller one
  * during a whole run of the CLI checks, where the usual ratio was about 4.
  *
- * It catches growth with the square of the size, not every growth faster
- * than linear: with sizes eight times apart and a bound of 4, work that
- * grows as n^1.6 still passes. Only the work is timed: the program prepares
+ * It catches growth near the square of the size, not every growth faster
+ * than linear: with sizes eight times apart, work that grows as n^k gives a
+ * ratio of about 8^(k-1), so a bound b lets growth below k = 1 + log8(b)
+ * pass (about n^1.67 for a bound of 4, n^1.5 for 2.8). Only the work is timed: the program prepares
  * both sizes' inputs before the clock starts, so a cost the check is not
  * about (building a source text, making the keys of a table) cannot hide a
  * regression in the work or stand in for it.
@@ -89,7 +90,7 @@ console.log(JSON.stringify(rounds));
  * the fastest of GROWTH_ROUNDS alternating rounds in one process. Prints the
  * times it measured when it passes. `bound` sits between the largest ratio
  * the current engine gave and the smallest the regression the check guards
-  * against gave, near the middle of the two as a ratio, both measured on the
+ * against gave, near the middle of the two as a ratio, both measured on the
  * macOS Intel runner (for the parse checks they were closer there than on an
  * arm64 Mac).
  * `timeout` only guards against a hang: it should let the regression finish
@@ -138,7 +139,7 @@ export function expectGrowsLinearly(
   if (!(small > 0 && large > 0))
     throw new Error(`${label}: the clock did not measure the ${work.runs}; ${times}; ${each}`);
   if (!(ratio <= opts.bound))
-    throw new Error(`${label} must take time linear in the size: one ${work.run} of ${sizes[1]} ${work.unit} took ` +
+    throw new Error(`${label} grew too fast with its size: one ${work.run} of ${sizes[1]} ${work.unit} took ` +
       `${ratio.toFixed(2)} times as long as ${smaller}, over the bound of ${opts.bound}; ${times}; ${each}`);
   console.log(`  ${label}: one ${work.run} of ${sizes[1]} ${work.unit} took ${ratio.toFixed(2)} times as long as ` +
     `${smaller} (bound ${opts.bound}); ${times}`);
