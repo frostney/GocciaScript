@@ -227,6 +227,20 @@ describe("a matcher's sample", () => {
 describe("every message that prints a value", () => {
   const matcher = () => ({ n: expect.any(Number) });
 
+  test("toBeInstanceOf, which reads a matcher's sample once", () => {
+    let reads = 0;
+    const sample = {
+      get g() {
+        reads++;
+        return 1;
+      },
+    };
+    expect(messageOf(() => expect(new Box(expect.toBeDivisibleBy(sample))).toBeInstanceOf(Error))).toBe(
+      'Expected Box{ v: toBeDivisibleBy<Object {\n  "g": 1,\n}> } to be an instance of Error',
+    );
+    expect(reads).toBe(1);
+  });
+
   test("not.toEqual", () => {
     expect(messageOf(() => expect({ n: 1 }).not.toEqual(matcher()))).toBe("Expected { n: 1 } not to equal { n: Any<Number> }");
   });

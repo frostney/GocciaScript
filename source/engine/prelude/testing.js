@@ -394,21 +394,28 @@
     // a thrown value in a report: an error as show prints it, any other object that carries a string name and
     // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
-      if (isObject(v) && !isError(v)) {
-        let name, message;
-        try { name = v.name; message = v.message; } catch { return show(v); }
-        if (typeof name === 'string' && typeof message === 'string') return name + ': ' + message;
-      }
-      return show(v);
+      const named = nameAndMessage(v);
+      return named !== undefined ? named : show(v);
+    }
+    // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
+    // value or when reading them throws
+    function nameAndMessage(v) {
+      if (!isObject(v) || isError(v)) return undefined;
+      let name, message;
+      try { name = v.name; message = v.message; } catch { return undefined; }
+      return typeof name === 'string' && typeof message === 'string' ? name + ': ' + message : undefined;
     }
     function describeConstructor(c) {
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name
+    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name. It is
+    // printed once, so a getter in it, or in a matcher's sample inside it, runs once
     function describeInstance(v) {
-      const rendered = describeThrown(v);
-      if (!isObject(v) || isError(v) || rendered !== show(v)) return rendered;
+      const named = nameAndMessage(v);
+      if (named !== undefined) return named;
+      const rendered = show(v);
+      if (!isObject(v) || isError(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||

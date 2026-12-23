@@ -19,6 +19,11 @@ describe("toContain", () => {
     expect("{}").not.toContain(new Error("boom"));
   });
 
+  test("finds a value holding an asymmetric matcher in a string as a message prints it", () => {
+    expect("got { n: Any<Number> }").toContain({ n: expect.any(Number) });
+    expect("got { n: {} }").not.toContain({ n: expect.any(Number) });
+  });
+
   test("distinguishes -0 from 0", () => {
     // Protected parity: goccia and vitest agree, bun does not.
     expect([0]).toContain(-0);
