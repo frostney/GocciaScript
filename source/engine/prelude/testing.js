@@ -889,7 +889,8 @@
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
     // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
-    // only: a function in the prototype chain ends it, and a received function never gets here (partialEqual)
+    // only: a function in the prototype chain ends it, and a received function, primitive, null or undefined never
+    // gets here (partialWalk's holder check)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
       if (ObjectPrototypeHasOwnProperty(o, k)) return true;
@@ -1056,6 +1057,10 @@
           // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
           // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
           const expected = b[k];
+          // a value that is not an object holds no key. Below a shape object already under comparison Vitest reads
+          // the key off a received null or undefined and throws a TypeError; that gives no verdict, so the miss is
+          // reported as anywhere else, which is the verdict Vitest's walk gives a primitive there
+          if (!holder) return false;
           const track = expected !== null && typeof expected === 'object';
           // once an expected key reaches a shape object already under comparison on this path, compare the pair in full
           // as Vitest's subsetEquality does with seenReferences; sibling keys get the parent path back, and every key
@@ -1066,7 +1071,7 @@
               return false;
             continue;
           }
-          if (!holder || !hasPropertyInObject(a, k) ||
+          if (!hasPropertyInObject(a, k) ||
               !partialEqual(a[k], expected, root, null,
                 track ? { value: expected, next: activeShapes, root } : activeShapes, false))
             return false;

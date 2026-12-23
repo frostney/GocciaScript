@@ -298,8 +298,9 @@ describe("error equality", () => {
 
 // vitest's subsetEquality requires every key of an expected object with
 // every(), which holds for no keys whatever the received value is; arrays,
-// Sets, Maps, Dates and errors are not such shapes, and its array comparison
-// counts an undefined element as a missing key.
+// Sets, Maps, Dates and errors are not such shapes, and its loose comparison
+// counts an undefined array element, or a String object's own entry holding
+// undefined, as a missing key.
 describe("toMatchObject with a shape without keys and a value that is not an object", () => {
   class Empty {}
 
@@ -319,42 +320,91 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
     expect(() => expect("x").not.toMatchObject({})).toThrow(Error);
   });
 
-  test("a string, null and undefined match {} under a key", () => {
+  test("a string matches {} under a key", () => {
     expect({ a: "x" }).toMatchObject({ a: {} });
+  });
+
+  test("null matches {} under a key", () => {
     expect({ a: null }).toMatchObject({ a: {} });
+  });
+
+  test("undefined held by a key matches {}", () => {
     expect({ a: undefined }).toMatchObject({ a: {} });
   });
 
-  test("a number matches {} as an array element, a Set member and a Map value", () => {
+  test("a number matches {} as an array element", () => {
     expect([1]).toMatchObject([{}]);
+  });
+
+  test("a number matches {} as a Set member", () => {
     expect(new Set([1])).toMatchObject(new Set([{}]));
+  });
+
+  test("a number matches {} as a Map value", () => {
     expect(new Map([["k", 1]])).toMatchObject(new Map([["k", {}]]));
   });
 
-  test("objects without own enumerable string keys match a primitive", () => {
+  test("a class instance without own keys matches a bigint", () => {
     expect(1n).toMatchObject(new Empty());
+  });
+
+  test("an object with only symbol keys matches a boolean", () => {
     expect(true).toMatchObject({ [Symbol("s")]: 1 });
+  });
+
+  test("a null-prototype object without keys matches a string", () => {
     expect("x").toMatchObject(Object.create(null));
+  });
+
+  test("a RegExp matches a number under a key", () => {
     expect({ a: 0 }).toMatchObject({ a: /x/ });
   });
 
-  test("an array, Set, Map, Date or error does not match a primitive", () => {
+  test("an asymmetric matcher given as the expected value matches a primitive", () => {
+    expect(5).toMatchObject(expect.any(Number));
+  });
+
+  test("an empty array does not match a primitive", () => {
     expect(0).not.toMatchObject([]);
+  });
+
+  test("an empty Set does not match a primitive", () => {
     expect({ a: 0 }).not.toMatchObject({ a: new Set() });
+  });
+
+  test("an empty Map does not match a primitive", () => {
     expect({ a: 0 }).not.toMatchObject({ a: new Map() });
+  });
+
+  test("an expected Date does not match a primitive", () => {
     expect({ a: 0 }).not.toMatchObject({ a: new Date(0) });
+  });
+
+  test("an expected error does not match a primitive", () => {
     expect({ a: 0 }).not.toMatchObject({ a: new Error("x") });
   });
 
-  test("a key the shape names is not looked up on a primitive", () => {
+  test("a key the shape names is not looked up on a string at the top", () => {
     expect("x").not.toMatchObject({ length: 1 });
+  });
+
+  test("a key the shape names is not looked up on a string under a key", () => {
     expect({ a: "x" }).not.toMatchObject({ a: { length: 1 } });
   });
 
-  test("an undefined array element or hole matches only undefined", () => {
+  test("an undefined array element does not match {}", () => {
     expect([undefined]).not.toMatchObject([{}]);
+  });
+
+  test("an array hole does not match {}", () => {
     expect([, 1]).not.toMatchObject([{}, 1]);
+  });
+
+  test("an undefined array element does not match an asymmetric matcher that accepts undefined", () => {
     expect([undefined]).not.toMatchObject([expect.toBeOneOf([undefined, 1])]);
+  });
+
+  test("an undefined array element matches an undefined one", () => {
     expect([undefined, 1]).toMatchObject([undefined, 1]);
   });
 
@@ -364,6 +414,16 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
     const expected = new String("a");
     expected.k = {};
     expect(received).not.toMatchObject(expected);
+  });
+
+  test("toEqual does not match a String object's own key holding undefined with a matcher that accepts undefined", () => {
+    const str = (v) => Object.assign(new String("a"), { x: v });
+    expect(str(undefined)).not.toEqual(str(expect.toBeOneOf([undefined, 1])));
+  });
+
+  test("toStrictEqual matches a String object's own key holding undefined with a matcher that accepts undefined", () => {
+    const str = (v) => Object.assign(new String("a"), { x: v });
+    expect(str(undefined)).toStrictEqual(str(expect.toBeOneOf([undefined, 1])));
   });
 });
 

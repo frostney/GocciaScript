@@ -440,7 +440,7 @@ test("user", () => {
 
 The first object argument is a snapshot property shape. Matching happens before
 any write, and the stored value replaces shaped fields with their asymmetric
-matcher descriptions. Snapshot shapes support `expect.anything`, `expect.any`,
+matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framework API](testing-api.md)), and under a key a value that is not an object, which a shape without keys matches, is stored as it is. Snapshot shapes support `expect.anything`, `expect.any`,
 `expect.closeTo`, `expect.arrayContaining`, `expect.objectContaining`,
 `expect.stringContaining`, `expect.stringMatching`, and
 `expect.schemaMatching`, plus `expect.toBeOneOf`, `expect.toSatisfy`,

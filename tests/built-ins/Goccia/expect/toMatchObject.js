@@ -342,6 +342,26 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
     expected.k = {};
     expect(received).not.toMatchObject(expected);
   });
+
+  // Vitest throws a TypeError here, reading the shape's next key off the value;
+  // with no verdict to copy, the miss is reported as for a primitive
+  test("null under a key does not match a shape that points back at itself", () => {
+    const shape = {};
+    shape.y = shape;
+    expect({ x: null }).not.toMatchObject({ x: shape });
+  });
+
+  test("undefined under a key does not match a shape that points back at itself", () => {
+    const shape = {};
+    shape.y = shape;
+    expect({ x: undefined }).not.toMatchObject({ x: shape });
+  });
+
+  test("null met where a cycle of the shape closes does not match", () => {
+    const shape = {};
+    shape.y = { z: shape };
+    expect({ y: { z: null } }).not.toMatchObject(shape);
+  });
 });
 
 // Vitest is the oracle: its subsetEquality takes an object for a shape, and its
