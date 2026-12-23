@@ -146,6 +146,10 @@ A network error is `{"ok":false,"error":"<the TypeError's message>"}`, with `"de
 host refused the destination, which rejects the fetch with `PermissionDenied` for that scope. Fields the transport does
 not know are skipped (`Goccia.FetchDevice.Protocol`).
 
+The body is what the script reads: a host that asks for a compressed response undoes the response's content codings, as
+the server's client does ([Compressed responses](built-ins-fetch.md#compressed-responses)) and a browser does by
+itself.
+
 Everything `fetch` decides before network work stays in the engine: the device never sees a host `--allow-net`
 refuses. A host that follows redirects and resolves names itself checks each hop and each resolved address against
 `net` before it requests or connects to it, and answers a refusal with its `deniedScope`; the Node test host does. The
@@ -174,7 +178,9 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 - It drops request headers it forbids, such as `Host` and `Connection`.
 - A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
   speaks HTTP/1.1, reports one such as `OK`.
-- It checks the body against the ceiling once all of it has arrived.
+- It sends an `Accept-Encoding` of its own, whatever the script asks for, and may undo a coding the server's client
+  leaves, such as `zstd`.
+- It checks the body against the ceiling once all of it has arrived and is decoded.
 
 ### Testing the device
 
@@ -283,8 +289,8 @@ instance fails a file that times out alone, and that programs from stdin run, an
 preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. With `--icu-data` it checks that `GocciaRunner`
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
-only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).

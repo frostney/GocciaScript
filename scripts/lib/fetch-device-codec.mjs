@@ -36,6 +36,8 @@ export const CLIENT_MESSAGES = {
   redirectLimit: (limit) => `redirect limit exceeded: more than ${limit} redirects`,
   /** @param {number} limit */
   bodyLimit: (limit) => `HTTP response body exceeds ${limit} byte limit`,
+  /** @param {string} reason */
+  undecodableBody: (reason) => `HTTP response body could not be decoded: ${reason}`,
   /**
    * The client's connect failure (`Failed to connect to %s:%d (%s)`): the
    * address or host, an IPv6 one in brackets, the port and why.

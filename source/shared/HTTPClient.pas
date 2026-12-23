@@ -127,6 +127,10 @@ uses
   {$IFDEF MSWINDOWS}
   WinSock2,
   {$ENDIF}
+  {$IFNDEF GOCCIA_NO_SOCKETS}
+  CompressedData,
+  ContentCoding,
+  {$ENDIF}
   CriticalSections,
   NetworkAddress,
   NetworkCancellation,
@@ -142,6 +146,7 @@ const
   HTTP_STATUS_MOVED_PERMANENTLY = 301;
   HTTP_STATUS_FOUND = 302;
   HTTP_STATUS_SEE_OTHER = 303;
+  HTTP_STATUS_RESET_CONTENT = 205;
   HTTP_STATUS_TEMPORARY_REDIRECT = 307;
   HTTP_STATUS_PERMANENT_REDIRECT = 308;
   REDIRECT_MODE_ERROR_MESSAGE =
@@ -1201,6 +1206,36 @@ type
     DoRequest makes the hop again only when its connection was reused. }
   EHTTPNoResponse = class(EHTTPError);
 
+  { Ends a body's decoding when its request is cancelled or out of time. }
+  THTTPDecodingCheck = class
+  private
+    FCancellation: TNetworkCancellation;
+    FDeadlineNanoseconds: Int64;
+  public
+    constructor Create(const ACancellation: TNetworkCancellation;
+      const ADeadlineNanoseconds: Int64);
+
+    procedure Check;
+  end;
+
+constructor THTTPDecodingCheck.Create(
+  const ACancellation: TNetworkCancellation;
+  const ADeadlineNanoseconds: Int64);
+begin
+  inherited Create;
+  FCancellation := ACancellation;
+  FDeadlineNanoseconds := ADeadlineNanoseconds;
+end;
+
+procedure THTTPDecodingCheck.Check;
+begin
+  if NetworkCancelled(FCancellation) then
+    raise EHTTPError.Create(HTTP_REQUEST_CANCELLED_MESSAGE);
+  if (FDeadlineNanoseconds <> 0) and
+    (GetNanoseconds >= FDeadlineNanoseconds) then
+    raise EHTTPError.Create('HTTP request timed out');
+end;
+
 function FindHeaderValue(const AHeaders: THTTPHeaders;
   const AName: string): string;
 var
@@ -1219,6 +1254,7 @@ end;
 
 const
   TRUNCATED_BODY_ERROR = 'HTTP response body ended before its declared length';
+  BODY_LIMIT_ERROR = 'HTTP response body exceeds %d byte limit';
   MALFORMED_CHUNK_ERROR = 'Invalid HTTP response: malformed chunked body';
   NO_HEADER_TERMINATOR_ERROR = 'Invalid HTTP response: no header terminator';
 
@@ -1315,6 +1351,79 @@ begin
       Break;
     end;
   Result := LowerCase(Trim(Result));
+end;
+
+{ HasHeader for a caller's headers, whose names keep their case. }
+function HasRequestHeader(const AHeaders: THTTPHeaders;
+  const AName: string): Boolean;
+var
+  Header: THTTPHeader;
+begin
+  for Header in AHeaders do
+    if SameText(Header.Name, AName) then
+      Exit(True);
+  Result := False;
+end;
+
+{ The Accept-Encoding of a request that names none. A Range counts the bytes
+  of the coded body, and a part of one cannot be decoded, so a request with a
+  Range asks for the body as it is (WHATWG Fetch, HTTP-network-or-cache
+  fetch). }
+function AcceptedContentCodings(const AHeaders: THTTPHeaders;
+  const AScheme: string): string;
+begin
+  if HasRequestHeader(AHeaders, 'range') then
+    Result := 'identity'
+  else if AScheme = 'https' then
+    Result := ACCEPTED_CONTENT_CODINGS_HTTPS
+  else
+    Result := ACCEPTED_CONTENT_CODINGS_HTTP;
+end;
+
+{ The values of every AName field, joined by commas as one list (RFC 9110
+  section 5.3). }
+function JoinedHeaderValues(const AHeaders: THTTPHeaders;
+  const AName: string): string;
+var
+  Header: THTTPHeader;
+begin
+  Result := '';
+  for Header in AHeaders do
+    if SameText(Header.Name, AName) then
+    begin
+      if Result <> '' then
+        Result := Result + ',';
+      Result := Result + Header.Value;
+    end;
+end;
+
+{ The body a script reads: AResponse's with its content codings undone. A 205
+  has none (WHATWG Fetch, a null body status), so what a server sends with one
+  is left as it is. }
+function DecodedBody(const AResponse: TRawHTTPResponse;
+  const AMaximumBytes: Integer; const ACancellation: TNetworkCancellation;
+  const ADeadlineNanoseconds: Int64): TBytes;
+var
+  Check: THTTPDecodingCheck;
+begin
+  if AResponse.StatusCode = HTTP_STATUS_RESET_CONTENT then
+    Exit(AResponse.Body);
+  Check := THTTPDecodingCheck.Create(ACancellation, ADeadlineNanoseconds);
+  try
+    try
+      Result := DecodeContentCodings(
+        JoinedHeaderValues(AResponse.Headers, 'content-encoding'),
+        AResponse.Body, AMaximumBytes, Check.Check);
+    except
+      on ECompressedDataTooLarge do
+        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaximumBytes]);
+      on E: ECompressedData do
+        raise EHTTPError.Create('HTTP response body could not be decoded: ' +
+          E.Message);
+    end;
+  finally
+    Check.Free;
+  end;
 end;
 
 { WHATWG Fetch: a redirect status is 301, 302, 303, 307 or 308. }
@@ -1612,8 +1721,7 @@ begin
       if not TryParseChunkSize(Trim(Line), DeclaredLength) then
         raise EHTTPError.Create(MALFORMED_CHUNK_ERROR);
       if DeclaredLength > AMaxBodyBytes - Length(Result.Body) then
-        raise EHTTPError.CreateFmt('HTTP response body exceeds %d byte limit',
-          [AMaxBodyBytes]);
+        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
       ChunkSize := Integer(DeclaredLength);
       if ChunkSize = 0 then
       begin
@@ -1683,16 +1791,14 @@ begin
           DeclaredLength := FieldLength;
         end;
       if DeclaredLength > AMaxBodyBytes then
-        raise EHTTPError.CreateFmt('HTTP response body exceeds %d byte limit',
-          [AMaxBodyBytes]);
+        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
       ContentLen := Integer(DeclaredLength);
     end;
 
     if ContentLen >= 0 then
     begin
       if ContentLen > AMaxBodyBytes then
-        raise EHTTPError.CreateFmt('HTTP response body exceeds %d byte limit',
-          [AMaxBodyBytes]);
+        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
       SetLength(Result.Body, ContentLen);
       BodyLen := 0;
 
@@ -1742,9 +1848,7 @@ begin
         if N <= 0 then Break;
         BodyLen := Length(Result.Body);
         if BodyLen > AMaxBodyBytes - N then
-          raise EHTTPError.CreateFmt(
-            'HTTP response body exceeds %d byte limit',
-            [AMaxBodyBytes]);
+          raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
         SetLength(Result.Body, BodyLen + N);
         Move(Buf[0], Result.Body[BodyLen], N);
       until False;
@@ -2013,7 +2117,6 @@ var
   Raw: TRawHTTPResponse;
   I, Redirects, BodyStart: Integer;
   CurrentURL, Location, HostHeader: string;
-  HasUserAgent: Boolean;
   SendCredentials: Boolean;
   DropBodyHeaders: Boolean;
   IsHead: Boolean;
@@ -2268,14 +2371,11 @@ begin
          (Redirects >= AMaxRedirects) then
         RequestText := RequestText + 'Connection: close' + CRLF;
 
-      // Check if user provided User-Agent
-      HasUserAgent := False;
-      for I := 0 to High(AHeaders) do
-        if LowerCase(AHeaders[I].Name) = 'user-agent' then
-          HasUserAgent := True;
-
-      if not HasUserAgent then
+      if not HasRequestHeader(AHeaders, 'user-agent') then
         RequestText := RequestText + 'User-Agent: GocciaScript/1.0' + CRLF;
+      if not HasRequestHeader(AHeaders, 'accept-encoding') then
+        RequestText := RequestText + 'Accept-Encoding: ' +
+          AcceptedContentCodings(AHeaders, Parsed.Scheme) + CRLF;
 
       // the request line and the client's own headers as text; the custom
       // headers after them byte for byte (skip Host, Content-Length, and
@@ -2418,11 +2518,12 @@ begin
         end;
       end;
 
-      // No redirect — build final response
+      // No redirect — build final response; decoding needs no connection
+      CloseConnection;
       Result.StatusCode := Raw.StatusCode;
       Result.StatusText := Raw.StatusText;
       Result.Headers := Raw.Headers;
-      Result.Body := Raw.Body;
+      Result.Body := DecodedBody(Raw, MaxBodyBytes, Cancellation, DeadlineNs);
       Result.FinalURL := CurrentURL;
       Break;
     end;
