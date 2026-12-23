@@ -9,12 +9,12 @@ import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { test262FigureText } from "@/lib/test262-counts";
-
-type Theme = "cream" | "espresso";
+import { chooseTheme, followThemeChanges } from "@/lib/theme";
+import { useTheme } from "@/lib/use-theme";
 
 const TABS = [
   { label: "Home", href: "/" },
@@ -32,8 +32,7 @@ function isActive(pathname: string, href: string): boolean {
 
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const [conformance, setConformance] = useState<string | null>(null);
-  const [theme, setTheme] = useState<Theme>("cream");
-  const userOverrideRef = useRef(false);
+  const theme = useTheme();
   const pathname = usePathname() ?? "/";
 
   useEffect(() => {
@@ -61,27 +60,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    const fromDom = document.documentElement.dataset.theme;
-    if (fromDom === "espresso" || fromDom === "cream") setTheme(fromDom);
-
-    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    if (!media) return;
-    if (fromDom !== "espresso" && fromDom !== "cream") {
-      setTheme(media.matches ? "espresso" : "cream");
-    }
-    const onChange = (event: MediaQueryListEvent) => {
-      if (!userOverrideRef.current) {
-        setTheme(event.matches ? "espresso" : "cream");
-      }
-    };
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+  useEffect(followThemeChanges, []);
 
   const navigation = (
     <div className="astryx-desktop-nav">
@@ -160,12 +139,12 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 <div className="astryx-nav-actions">
                   <IconButton
                     label={
-                      theme === "espresso"
+                      theme === "dark"
                         ? "Switch to light mode"
                         : "Switch to dark mode"
                     }
                     icon={
-                      theme === "espresso" ? (
+                      theme === "dark" ? (
                         <SunIcon size={14} />
                       ) : (
                         <MoonIcon size={14} />
@@ -173,11 +152,10 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                     }
                     variant="ghost"
                     size="sm"
-                    aria-pressed={theme === "espresso"}
-                    onClick={() => {
-                      userOverrideRef.current = true;
-                      setTheme(theme === "espresso" ? "cream" : "espresso");
-                    }}
+                    aria-pressed={theme === "dark"}
+                    onClick={() =>
+                      chooseTheme(theme === "dark" ? "light" : "dark")
+                    }
                   />
                   <div className="astryx-desktop-actions">
                     {conformance && (
