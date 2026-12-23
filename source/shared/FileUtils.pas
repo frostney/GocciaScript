@@ -85,8 +85,8 @@ function ExcludeTrailingHostPathDelimiter(const APath: string): string;
 { The current directory, for every caller that would use SysUtils.GetCurrentDir. Where the RTL has none to give,
   GetCurrentDir returns whatever its result held and leaves an I/O error pending, which silently drops each later
   text write until a checked one raises it. A WASI module whose host preopens no directory has none
-  (docs/webassembly.md#files-the-host-preopens): this then answers the root, where ExpandFileName puts a relative
-  name there, and leaves the pending I/O error as it was. }
+  (docs/webassembly.md#files-the-host-preopens): this then answers the root, which ExpandFileName starts a relative
+  name from as well. An I/O error already pending stays as it was. }
 function HostCurrentDirectory: string;
 
 function HostDirectoryExists(const APath: string): Boolean;

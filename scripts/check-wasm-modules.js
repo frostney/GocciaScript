@@ -114,6 +114,7 @@ function checkNoDirectory(runner, testRunner) {
     [runner, [], 'let x = ;\n', 1, ['SyntaxError', '<stdin>:1:9']],
     [runner, [loops, `--timeout=${TIMEOUT_MS}`], spins, 1, ['before', `timed out after ${TIMEOUT_MS}ms`]],
     [runner, [loops, '--max-memory=8000000'], grows, 1, ['before', 'RangeError', 'memory limit']],
+    // refused as a read permission until #3281 is fixed; then 'Module not found' belongs here too
     [runner, [], 'import { a } from "./missing.js";\nconsole.log(a);\n', 1, ['./missing.js']],
     [runner, ['missing.js'], '', 1, ['Path not found: missing.js']],
     [runner, ['--output=compact-json', 'missing.js'], '', 1, ['"ok":false', 'Path not found: missing.js']],
