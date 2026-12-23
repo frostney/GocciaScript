@@ -56,7 +56,7 @@ site_paths=(
   # docs, and the image README.md shows, which the docs build bundles.
   ":(top)README.md"
   ":(top)docs"
-  ":(top)logo.png"
+  ":(top)logo.svg"
   # Generates the ADR index page's list.
   ":(top)scripts/lib/adr-index.ts"
   # The playground's browser runner bundles both

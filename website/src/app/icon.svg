@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill-rule="evenodd">
+  <style>@media (prefers-color-scheme: dark) { #cup { fill: #7ea77a } #drop { fill: #e6a25c } }</style>
+  <path id="cup" fill="#2d4a2b" d="M0 36H48C67 30 68 55 45 55Q39 62 25 62C10 62 1 52 0 36Z M49 41L47 50C59 48 59 39 49 41Z"/>
+  <path id="drop" fill="#b8651b" d="M26 0C22 8 13 14 13 20A13 11 0 0 0 39 20C39 14 30 8 26 0Z"/>
+</svg>

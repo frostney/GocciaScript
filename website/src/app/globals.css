@@ -350,9 +350,6 @@ p {
   letter-spacing: -0.015em;
   white-space: nowrap;
 }
-.astryx-brand img {
-  filter: drop-shadow(0 2px 4px rgba(42, 36, 25, 0.15));
-}
 .astryx-brand em {
   color: var(--accent);
   font-style: italic;
@@ -412,17 +409,19 @@ p {
     display: none;
   }
 }
-@media (min-width: 1025px) and (max-width: 1150px) {
+/* 1024px, here and in the two blocks below, is where AppShell swaps its menu
+   button for the links (`breakpoint: "lg"` in site-shell.tsx). */
+@media (min-width: 1024px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
   }
 }
-@media (min-width: 1025px) and (max-width: 1319px) {
+@media (min-width: 1024px) and (max-width: 1319px) {
   .astryx-desktop-nav {
     gap: 0.35rem;
   }
 }
-@media (max-width: 1024px) {
+@media (width < 1024px) {
   .site-top-nav {
     padding-inline: 0.75rem;
   }
@@ -435,7 +434,7 @@ p {
   .astryx-brand {
     font-size: 1.3rem;
   }
-  .astryx-brand img {
+  .astryx-brand svg {
     width: 30px;
     height: 30px;
   }
@@ -729,7 +728,7 @@ p {
 .cmd-tabs-wrap[data-command-set="os"] .cmd-tabs [role="radio"] {
   min-width: 6rem;
 }
-.cmd-tabs-wrap [role="tabpanel"] .astryx-codeblock {
+.cmd-tabs-wrap [role="tabpanel"] .astryx-code-block {
   border-start-start-radius: 0;
 }
 
@@ -2129,9 +2128,6 @@ a.info-term {
   height: auto;
   margin-block: 0.5rem;
 }
-.docs-logo-image {
-  margin-block: -1rem;
-}
 .docs-main h1 {
   font-size: clamp(2.5rem, 4vw, 3.5rem);
   margin-bottom: 0.4rem;
@@ -2512,6 +2508,7 @@ a.info-term {
   min-height: 0;
 }
 .pg-example-button {
+  height: auto;
   width: 100%;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -2519,7 +2516,7 @@ a.info-term {
   color: var(--ink-2);
   cursor: pointer;
   display: grid;
-  gap: 0.25rem;
+  grid-template-columns: minmax(0, 1fr);
   padding: 0.65rem 0.7rem;
   text-align: left;
 }
@@ -2534,6 +2531,10 @@ a.info-term {
   border-color: var(--accent-2);
   color: var(--ink);
 }
+/* The wrapper Astryx's Button puts around its content, which it centres. */
+.pg-example-button > span {
+  justify-content: start;
+}
 .pg-example-button span {
   font-size: 0.88rem;
   font-weight: 600;
@@ -2543,6 +2544,8 @@ a.info-term {
   white-space: nowrap;
 }
 .pg-example-button small {
+  display: block;
+  margin-top: 0.25rem;
   color: var(--ink-3);
   font-size: 0.74rem;
   line-height: 1.35;
@@ -3109,10 +3112,6 @@ a.info-term {
   font-family: var(--display);
   font-size: 1.35rem;
   color: var(--ink);
-}
-.footer-brand img {
-  width: 28px;
-  height: 28px;
 }
 .footer-brand-row {
   display: flex;

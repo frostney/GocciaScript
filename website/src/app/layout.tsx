@@ -34,10 +34,6 @@ export const metadata: Metadata = {
   ],
   authors: [{ name: "Johannes Stein" }],
   creator: "Johannes Stein",
-  icons: {
-    icon: [{ url: "/logo.png", type: "image/png" }],
-    apple: "/logo.png",
-  },
   alternates: {
     canonical: "/",
   },
