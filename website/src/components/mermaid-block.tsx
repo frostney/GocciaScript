@@ -25,8 +25,8 @@ let renderSeq = 0;
  */
 export function MermaidBlock({ code }: { code: string }) {
   const [state, setState] = useState<State>({ kind: "loading" });
-  // Reads the theme on the first client render: `useTheme` answers `light`
-  // while hydrating, which would draw every diagram twice on the dark theme.
+  // Reads the theme on the first client render: `SiteTheme` starts with `light`,
+  // which would draw every diagram twice on the dark theme.
   const [theme, setTheme] = useState<Theme>(() =>
     typeof document === "undefined" ? "light" : readTheme(),
   );

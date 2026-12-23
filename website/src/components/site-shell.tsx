@@ -6,6 +6,7 @@ import { LinkProvider } from "@astryxdesign/core/Link";
 import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
 import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
+import { useTheme } from "@astryxdesign/core/theme";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -13,8 +14,7 @@ import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo-mark";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { test262FigureText } from "@/lib/test262-counts";
-import { chooseTheme, followThemeChanges } from "@/lib/theme";
-import { useTheme } from "@/lib/use-theme";
+import { chooseTheme } from "@/lib/theme";
 
 const TABS = [
   { label: "Home", href: "/" },
@@ -40,7 +40,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
       return;
     setMenuOpen(false);
   };
-  const theme = useTheme();
+  const { mode: theme } = useTheme();
   const pathname = usePathname() ?? "/";
 
   useEffect(() => {
@@ -68,10 +68,8 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  useEffect(followThemeChanges, []);
-
   const navigation = (
-    <div className="astryx-desktop-nav">
+    <div className="site-desktop-nav">
       {TABS.map((tab) => (
         <TopNavItem
           key={tab.href}
@@ -132,7 +130,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 <TopNavHeading
                   as={Link}
                   logo={
-                    <span className="astryx-brand">
+                    <span className="site-brand">
                       <LogoMark size={36} />
                       <span>
                         Goccia<em>Script</em>
@@ -145,7 +143,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
               }
               startContent={navigation}
               endContent={
-                <div className="astryx-nav-actions">
+                <div className="site-nav-actions">
                   <IconButton
                     label={
                       theme === "dark"
@@ -166,7 +164,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                       chooseTheme(theme === "dark" ? "light" : "dark")
                     }
                   />
-                  <div className="astryx-desktop-actions">
+                  <div className="site-desktop-actions">
                     {conformance && (
                       <Link
                         className="nav-conformance"
