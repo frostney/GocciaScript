@@ -109,6 +109,9 @@ class Fixture(unittest.TestCase):
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.home),
                     "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_CACHE_HOME": str(self.home / ".cache"),
                     "GIT_CONFIG_NOSYSTEM": "1",
+                    # Each commit would otherwise start a detached `git maintenance run --auto`, whose
+                    # objects/maintenance.lock can vanish while age() walks the fixture.
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
                     "FAKE_GH_STATE": str(self.state_file), "FAKE_GH_LOG": str(self.log)}

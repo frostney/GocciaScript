@@ -556,6 +556,213 @@ describe("property and containment matchers", () => {
   });
 });
 
+describe("toMatchObject with Set and Map", () => {
+  test("a Set member matches a subset shape", () => {
+    expect(new Set([{ a: 1, b: 2 }])).toMatchObject(new Set([{ a: 1 }]));
+  });
+
+  test("a Map value matches a subset shape", () => {
+    expect(new Map([["k", { a: 1, b: 2 }]])).toMatchObject(new Map([["k", { a: 1 }]]));
+  });
+
+  test("a Set nested in an object matches a subset shape", () => {
+    expect({ s: new Set([{ a: 1, b: 2 }]) }).toMatchObject({ s: new Set([{ a: 1 }]) });
+  });
+
+  test("a Set or Map with different size does not match", () => {
+    expect(new Set([1, 2])).not.toMatchObject(new Set([1]));
+    expect(new Set([1])).not.toMatchObject(new Set([1, 2]));
+    expect(new Map([["a", 1], ["b", 2]])).not.toMatchObject(new Map([["a", 1]]));
+  });
+
+  test("Map object keys match as subsets", () => {
+    expect(new Map([[{ k: 1, extra: 2 }, { v: 10, extra: 20 }]])).toMatchObject(
+      new Map([[{ k: 1 }, { v: 10 }]]),
+    );
+    expect(new Map([[{ k: 1, extra: 2 }, { v: 10 }]])).not.toMatchObject(
+      new Map([[{ k: 2 }, { v: 10 }]]),
+    );
+    expect(new Map([[{ k: 1 }, { v: 10 }]])).not.toMatchObject(
+      new Map([[{ k: 1, extra: 2 }, { v: 10 }]]),
+    );
+  });
+
+  test("an expected member may match several received members existentially", () => {
+    expect(new Set([{ a: 1, b: 2 }, { a: 1, b: 3 }])).toMatchObject(
+      new Set([{ a: 1 }, { c: 9 }]),
+    );
+    expect(new Set([{ a: 1, b: 2 }, { x: 1 }])).not.toMatchObject(
+      new Set([{ a: 1 }, { a: 1, b: 2 }]),
+    );
+    expect(new Map([[{ a: 1, b: 2 }, 1], [{ a: 1, b: 3 }, 1]])).toMatchObject(
+      new Map([[{ a: 1 }, 1], [{ c: 9 }, 1]]),
+    );
+  });
+
+  test("nested Sets, Maps, and arrays keep the subset rule", () => {
+    expect(new Set([new Set([{ a: 1, b: 2 }])])).toMatchObject(
+      new Set([new Set([{ a: 1 }])]),
+    );
+    expect(new Map([["outer", new Map([["inner", { a: 1, b: 2 }]])]])).toMatchObject(
+      new Map([["outer", new Map([["inner", { a: 1 }]])]]),
+    );
+    expect(new Set([new Map([["k", [{ a: 1, b: 2 }]]])])).toMatchObject(
+      new Set([new Map([["k", [{ a: 1 }]]])]),
+    );
+  });
+
+  test("a function or class inside a Set or Map matches an empty shape but not a keyed shape", () => {
+    const fn = () => {};
+    fn.x = 1;
+    class Box {
+      static x = 1;
+    }
+    expect(new Set([fn])).toMatchObject(new Set([{}]));
+    expect(new Set([Box])).toMatchObject(new Set([{}]));
+    expect(new Set([fn])).not.toMatchObject(new Set([{ x: 1 }]));
+    expect(new Set([Box])).not.toMatchObject(new Set([{ x: 1 }]));
+    expect(new Map([["k", fn]])).toMatchObject(new Map([["k", {}]]));
+    expect(new Map([["k", fn]])).not.toMatchObject(new Map([["k", { x: 1 }]]));
+    expect(new Map([[fn, 1]])).toMatchObject(new Map([[{}, 1]]));
+    expect(new Map([[fn, 1]])).not.toMatchObject(new Map([[{ x: 1 }, 1]]));
+  });
+
+  test("cycles through Sets and Maps follow Vitest's container and path rules", () => {
+    const directSetA = new Set([{ x: 1, extra: 2 }]);
+    directSetA.add(directSetA);
+    const directSetB = new Set([{ x: 1 }]);
+    directSetB.add(directSetB);
+    expect(directSetA).toMatchObject(directSetB);
+
+    const setA = new Set();
+    const objA = { v: 1, extra: 2, s: setA };
+    setA.add(objA);
+    const setB = new Set();
+    const objB = { v: 1, s: setB };
+    setB.add(objB);
+    expect(setA).toMatchObject(setB);
+    expect(objA).not.toMatchObject(objB);
+    expect({ root: setA }).not.toMatchObject({ root: setB });
+
+    const directMapA = new Map([["o", { x: 1, extra: 2 }]]);
+    directMapA.set("k", directMapA);
+    const directMapB = new Map([["o", { x: 1 }]]);
+    directMapB.set("k", directMapB);
+    expect(directMapA).toMatchObject(directMapB);
+
+    const mapA = new Map();
+    const mObjA = { v: 1, extra: 2, m: mapA };
+    mapA.set("k", mObjA);
+    const mapB = new Map();
+    const mObjB = { v: 1, m: mapB };
+    mapB.set("k", mObjB);
+    expect(mapA).toMatchObject(mapB);
+    expect(mObjA).not.toMatchObject(mObjB);
+  });
+});
+
+describe("toMatchObject through a cycle", () => {
+  test("an equal shape through a cycle matches", () => {
+    const a = { v: 1 };
+    a.self = a;
+    const b = { v: 1 };
+    b.self = b;
+    expect(a).toMatchObject(b);
+  });
+
+  test("a received object with one more key than a cyclic shape does not match", () => {
+    const a = { v: 1, extra: 2 };
+    a.self = a;
+    const b = { v: 1 };
+    b.self = b;
+    expect(a).not.toMatchObject(b);
+  });
+
+  test("a nested value with one more key than the cyclic shape's does not match", () => {
+    const a = { v: { k: 1 } };
+    a.self = a;
+    const b = { v: {} };
+    b.self = b;
+    expect(a).not.toMatchObject(b);
+  });
+
+  test("the same shapes without the cycle match as a subset", () => {
+    expect({ v: { k: 1 }, extra: 2 }).toMatchObject({ v: {} });
+  });
+
+  test("a cycle two levels down rejects an extra key", () => {
+    const a = { in: { v: 1, extra: 2 } };
+    a.in.up = a;
+    const b = { in: { v: 1 } };
+    b.in.up = b;
+    expect(a).not.toMatchObject(b);
+  });
+
+  test("a shape that points back at itself does not match an unrolled received object", () => {
+    const a = { v: 1, self: { v: 1, self: { v: 1 } } };
+    const b = { v: 1 };
+    b.self = b;
+    expect(a).not.toMatchObject(b);
+  });
+
+  test("the same shape under two sibling keys is not a cycle", () => {
+    const sub = { a: 1 };
+    expect({ x: { a: 1, extra: 2 }, y: { a: 1, extra: 3 } }).toMatchObject({ x: sub, y: sub });
+  });
+
+  test("an extra key outside a subtree cycle still matches, while one on the cycle fails", () => {
+    const aOut = { topExtra: 99, sub: { v: 1 } };
+    aOut.sub.self = aOut.sub;
+    const bOut = { sub: { v: 1 } };
+    bOut.sub.self = bOut.sub;
+    expect(aOut).toMatchObject(bOut);
+
+    const aIn = { topExtra: 99, in: { v: 1 } };
+    aIn.in.up = aIn;
+    const bIn = { in: { v: 1 } };
+    bIn.in.up = bIn;
+    expect(aIn).not.toMatchObject(bIn);
+  });
+
+  test("a nested cyclic array with a subset element matches", () => {
+    const arrA = [{ v: 1, extra: 2 }];
+    arrA.push(arrA);
+    const arrB = [{ v: 1 }];
+    arrB.push(arrB);
+    expect({ x: arrA }).toMatchObject({ x: arrB });
+  });
+
+  test("a function on a cycle matches itself and not an empty shape", () => {
+    const f = () => {};
+    const a = { v: 1, f };
+    a.self = a;
+    const bSame = { v: 1, f };
+    bSame.self = bSame;
+    const bEmpty = { v: 1, f: {} };
+    bEmpty.self = bEmpty;
+    expect(a).toMatchObject(bSame);
+    expect(a).not.toMatchObject(bEmpty);
+  });
+
+  test("asymmetric matchers still run in the full comparison once a cycle closes", () => {
+    const a = { v: 1 };
+    a.self = a;
+    const b = { v: expect.any(Number) };
+    b.self = b;
+    expect(a).toMatchObject(b);
+
+    const aExtra = { v: 1, extra: 2 };
+    aExtra.self = aExtra;
+    expect(aExtra).not.toMatchObject(b);
+
+    const aObj = { v: { k: 1, extra: 2 } };
+    aObj.self = aObj;
+    const bObj = { v: expect.objectContaining({ k: 1 }) };
+    bObj.self = bObj;
+    expect(aObj).toMatchObject(bObj);
+  });
+});
+
 describe("promise matchers", () => {
   test("resolves chains through matchers", async () => {
     await expect(Promise.resolve({ ok: true })).resolves.toEqual({ ok: true });
@@ -887,5 +1094,274 @@ describe("values compared by what they hold", () => {
     const taggedSet = new Set([1]);
     Object.defineProperty(taggedSet, Symbol.toStringTag, { value: "Other" });
     expect(taggedSet).toEqual(new Set([1]));
+  });
+});
+
+describe("toMatchObject with Sets and Maps of values compared by class", () => {
+  const str = (value, extra) => Object.assign(new String(value), extra);
+  const cyclic = (o) => {
+    o.self = o;
+    return o;
+  };
+
+  test("Dates, RegExps and boxed values as Set members", () => {
+    expect(new Set([new Date(0)])).toMatchObject(new Set([new Date(0)]));
+    expect(new Set([new Date(0)])).not.toMatchObject(new Set([new Date(1)]));
+    expect(new Set([new Date(0)])).toMatchObject(new Set([{}]));
+    expect(new Set([{}])).not.toMatchObject(new Set([new Date(0)]));
+    // an expected RegExp, Number or Boolean object is a shape without keys
+    expect(new Set([/a/])).toMatchObject(new Set([/b/]));
+    expect(new Set([{}])).toMatchObject(new Set([/a/]));
+    expect(new Set([new Number(1)])).toMatchObject(new Set([new Number(2)]));
+    expect(new Set([new Boolean(true)])).toMatchObject(new Set([new Boolean(false)]));
+    expect(new Set([new String("ab")])).toMatchObject(new Set([new String("ab")]));
+    expect(new Set([new String("a")])).not.toMatchObject(new Set([new String("b")]));
+  });
+
+  test("Dates, RegExps and boxed values as Map keys and values", () => {
+    expect(new Map([[new Date(0), 1]])).toMatchObject(new Map([[new Date(0), 1]]));
+    expect(new Map([[new Date(0), 1]])).not.toMatchObject(new Map([[new Date(1), 1]]));
+    expect(new Map([[/a/, 1]])).toMatchObject(new Map([[/b/, 1]]));
+    expect(new Map([[new Number(1), 1]])).toMatchObject(new Map([[new Number(2), 1]]));
+    expect(new Map([[new Boolean(true), 1]])).toMatchObject(new Map([[new Boolean(false), 1]]));
+    expect(new Map([[new String("a"), 1]])).toMatchObject(new Map([[new String("a"), 1]]));
+    expect(new Map([[new String("a"), 1]])).not.toMatchObject(new Map([[new String("b"), 1]]));
+    expect(new Map([["k", new Date(0)]])).toMatchObject(new Map([["k", new Date(0)]]));
+    expect(new Map([["k", new Date(0)]])).not.toMatchObject(new Map([["k", new Date(1)]]));
+    expect(new Map([["k", /a/]])).toMatchObject(new Map([["k", /b/]]));
+    expect(new Map([["k", new Number(1)]])).toMatchObject(new Map([["k", new Number(2)]]));
+    expect(new Map([["k", new Boolean(true)]])).toMatchObject(new Map([["k", new Boolean(false)]]));
+    expect(new Map([["k", new String("a")]])).toMatchObject(new Map([["k", new String("a")]]));
+    expect(new Map([["k", new String("a")]])).not.toMatchObject(new Map([["k", new String("b")]]));
+  });
+
+  test("an expected String object or typed array among members describes its index keys", () => {
+    expect(new Set([new String("ab")])).toMatchObject(new Set([new String("a")]));
+    expect(new Set([[new String("ab")]])).toMatchObject(new Set([[new String("a")]]));
+    expect(new Map([[new String("ab"), 1]])).toMatchObject(new Map([[new String("a"), 1]]));
+    expect(new Map([["k", new String("ab")]])).toMatchObject(new Map([["k", new String("a")]]));
+    expect(new Set([str("a", { x: 1, y: 2 })])).toMatchObject(new Set([str("a", { x: 1 })]));
+    expect(new Set([new Uint8Array([1, 2])])).toMatchObject(new Set([new Uint8Array([1])]));
+    expect(new Set([new Uint8Array([1, 2])])).not.toMatchObject(new Set([new Uint8Array([2])]));
+    expect(new Map([["k", new Uint8Array([1, 2])]])).toMatchObject(new Map([["k", new Uint8Array([1])]]));
+    expect(new Map([[new Uint8Array([1, 2]), 1]])).toMatchObject(new Map([[new Uint8Array([1]), 1]]));
+    expect(new Map([[new Uint8Array([1, 2]), 1]])).not.toMatchObject(new Map([[new Uint8Array([2]), 1]]));
+    expect(str("a", { x: new String("bc") })).toMatchObject(str("a", { x: new String("b") }));
+    expect(str("a", { x: new Uint8Array([1, 2]) })).toMatchObject(str("a", { x: new Uint8Array([1]) }));
+    // below a key, and outside any container, they still compare as iterables
+    expect(new Set([{ s: new String("ab") }])).not.toMatchObject(new Set([{ s: new String("a") }]));
+    expect({ k: new String("ab") }).not.toMatchObject({ k: new String("a") });
+    expect({ k: new Uint8Array([1, 2]) }).not.toMatchObject({ k: new Uint8Array([1]) });
+    expect(new Uint8Array([1, 2])).not.toMatchObject(new Uint8Array([1]));
+  });
+
+  test("the full comparison once a cycle closes compares values by class", () => {
+    expect(cyclic({ d: new Date(0) })).toMatchObject(cyclic({ d: new Date(0) }));
+    expect(cyclic({ d: new Date(0) })).not.toMatchObject(cyclic({ d: new Date(1) }));
+    expect(cyclic({ r: /a/ })).toMatchObject(cyclic({ r: /a/ }));
+    expect(cyclic({ r: /a/ })).not.toMatchObject(cyclic({ r: /b/ }));
+    expect(cyclic({ n: new Number(1) })).not.toMatchObject(cyclic({ n: new Number(2) }));
+    expect(cyclic({ n: new Boolean(true) })).not.toMatchObject(cyclic({ n: new Boolean(false) }));
+    expect(cyclic({ s: new String("a") })).toMatchObject(cyclic({ s: new String("a") }));
+    expect(cyclic({ s: new String("a") })).not.toMatchObject(cyclic({ s: new String("b") }));
+    expect(cyclic({ n: new Number(1), d: new Date(0) })).not.toMatchObject(cyclic({ n: new Number(1) }));
+    expect(cyclic({ s: new Set([new Date(0)]) })).toMatchObject(cyclic({ s: new Set([new Date(0)]) }));
+    expect(cyclic({ s: new Set([{ a: 1, b: 2 }]) })).not.toMatchObject(cyclic({ s: new Set([{ a: 1 }]) }));
+  });
+
+  test("Sets and Maps beside Dates and inside String objects keep the subset rule", () => {
+    expect({ d: new Date(0), s: new Set([{ a: 1, b: 2 }]) }).toMatchObject({ d: new Date(0), s: new Set([{ a: 1 }]) });
+    expect({ d: new Date(0), s: new Set([{ a: 1, b: 2 }]) }).not.toMatchObject({ d: new Date(1), s: new Set([{ a: 1 }]) });
+    expect(str("a", { x: new Set([{ a: 1, b: 2 }]) })).toMatchObject(str("a", { x: new Set([{ a: 1 }]) }));
+    expect(str("a", { x: new Map([["k", { a: 1, b: 2 }]]) })).toMatchObject(str("a", { x: new Map([["k", { a: 1 }]]) }));
+    expect(str("a", { x: new Set([1, 2]) })).not.toMatchObject(str("a", { x: new Set([1]) }));
+    expect(new Set([str("a", { x: { a: 1, b: 2 } })])).toMatchObject(new Set([str("a", { x: { a: 1 } })]));
+    expect(new Map([[new Date(0), { a: 1, b: 2 }]])).toMatchObject(new Map([[new Date(0), { a: 1 }]]));
+    expect({ n: new Number(1) }).not.toMatchObject({ n: new Set() });
+    expect({ r: /a/ }).not.toMatchObject({ r: new Set() });
+  });
+
+  test("a cycle through a Set or Map closes as in Vitest wherever the container sits", () => {
+    // each member points back at its container through a key
+    const set = (extra) => {
+      const member = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const s = new Set([member]);
+      member.s = s;
+      return s;
+    };
+    const map = (extra) => {
+      const value = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const m = new Map([["k", value]]);
+      value.m = m;
+      return m;
+    };
+    // reached through a key, the container's pair is forgotten at the member's key, so the cycle closes on the
+    // container as a shape and compares in full
+    expect({ k: set(true) }).not.toMatchObject({ k: set(false) });
+    expect({ k: [set(true)] }).not.toMatchObject({ k: [set(false)] });
+    expect({ k: [set(false)] }).toMatchObject({ k: [set(false)] });
+    expect({ k: [map(true)] }).not.toMatchObject({ k: [map(false)] });
+    expect({ k: [[set(true)]] }).not.toMatchObject({ k: [[set(false)]] });
+    expect({ k: new Set([[set(true)]]) }).not.toMatchObject({ k: new Set([[set(false)]]) });
+    // reached before any key, the container's pair is kept and closes the cycle as equal
+    expect(set(true)).toMatchObject(set(false));
+    expect([set(true)]).toMatchObject([set(false)]);
+    expect(new Set([[set(true)]])).toMatchObject(new Set([[set(false)]]));
+    expect(new Set([set(true)])).toMatchObject(new Set([set(false)]));
+    // the same with a member that reaches its container two keys down
+    const deep = (extra) => {
+      const member = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const s = new Set([member]);
+      member.o = { s };
+      return s;
+    };
+    expect(deep(true)).toMatchObject(deep(false));
+    expect({ k: deep(true) }).not.toMatchObject({ k: deep(false) });
+    expect({ k: [deep(true)] }).not.toMatchObject({ k: [deep(false)] });
+  });
+
+  test("a shape walk that begins at a member keeps no shape object from outside it", () => {
+    // the member points at itself through a Set; the shape unrolls that Set twice and ends in an empty shape
+    const member = () => {
+      const m = {};
+      m.k = new Set([m]);
+      return m;
+    };
+    const shape = () => ({ k: new Set([{ k: new Set([{}]) }]) });
+    expect(new Set([member()])).not.toMatchObject(new Set([shape()]));
+    expect(new Map([["x", member()]])).not.toMatchObject(new Map([["x", shape()]]));
+    expect([member()]).toMatchObject([shape()]);
+    expect({ r: member() }).toMatchObject({ r: shape() });
+    // a cycle that closes inside a member's walk is compared in full, and its Set and Map members still as shapes
+    const withSet = (extra) => cyclic({ s: new Set([extra ? { a: 1, b: 2 } : { a: 1 }]) });
+    const withMap = (extra) => cyclic({ m: new Map([["k", extra ? { a: 1, b: 2 } : { a: 1 }]]) });
+    const deepSet = (extra) => cyclic({ s: new Set([{ a: 1, o: extra ? { z: 1, y: 2 } : { z: 1 } }]) });
+    expect(new Set([withSet(true)])).toMatchObject(new Set([withSet(false)]));
+    expect(new Set([withMap(true)])).toMatchObject(new Set([withMap(false)]));
+    expect(new Set([deepSet(true)])).toMatchObject(new Set([deepSet(false)]));
+    expect(new Set([withSet(false)])).toMatchObject(new Set([withSet(false)]));
+    expect({ r: withSet(true) }).not.toMatchObject({ r: withSet(false) });
+    expect(withSet(true)).not.toMatchObject(withSet(false));
+    expect([withSet(true)]).not.toMatchObject([withSet(false)]);
+    // a String object, and a Map inside an array, on such a cycle keep the member rule too
+    const withStr = (x, text = "a") => cyclic({ s: str(text, { x }) });
+    expect(new Set([withStr({ p: 1, q: 2 })])).toMatchObject(new Set([withStr({ p: 1 })]));
+    expect(new Set([withStr({ p: 1, q: 2 })])).not.toMatchObject(new Set([withStr({ p: 2 })]));
+    expect(new Set([withStr({ p: 1 })])).not.toMatchObject(new Set([withStr({ p: 1 }, "b")]));
+    expect({ r: withStr({ p: 1, q: 2 }) }).not.toMatchObject({ r: withStr({ p: 1 }) });
+    const withMapList = (extra) => cyclic({ l: [new Map([["k", extra ? { a: 1, b: 2 } : { a: 1 }]])] });
+    expect(new Set([withMapList(true)])).toMatchObject(new Set([withMapList(false)]));
+    expect({ r: withMapList(true) }).not.toMatchObject({ r: withMapList(false) });
+  });
+
+  test("a match is not carried to a path where the same pair closes a cycle", () => {
+    // M sits in both Sets, so it matches unwalked, as in Vitest, and the cycle back to A through it stays unseen there
+    const sharedMember = (firstKey) => {
+      const E = {};
+      const A = {};
+      const M = { k2: E };
+      A.k = new Set([M]);
+      E.a = A;
+      const r1 = { a: { k: new Set([M]), extra: 1 } };
+      const second = { k: new Set([{ k2: r1 }]) };
+      return firstKey ? [{ first: r1, second }, { first: E, second: A }] : [{ second, first: r1 }, { second: A, first: E }];
+    };
+    const [received, expected] = sharedMember(true);
+    expect(received).not.toMatchObject(expected);
+    const [receivedSwapped, expectedSwapped] = sharedMember(false);
+    expect(receivedSwapped).not.toMatchObject(expectedSwapped);
+    // the same holds for an array both sides hold, which matches unwalked, as Vitest's eq answers Object.is first
+    const sharedArray = () => {
+      const E = {};
+      const A = {};
+      const L = [{ k2: E }];
+      A.k = L;
+      E.a = A;
+      const r1 = { a: { k: L, extra: 1 } };
+      return [{ first: r1, second: { k: [{ k2: r1 }] } }, { first: E, second: A }];
+    };
+    const [arrayReceived, arrayExpected] = sharedArray();
+    expect(arrayReceived).not.toMatchObject(arrayExpected);
+    const self = [];
+    self.push(self);
+    expect({ w: self }).toMatchObject({ w: [self] });
+    const E = {};
+    const A = {};
+    const K = { k2: E };
+    A.m = new Map([[K, 1]]);
+    E.a = A;
+    const r1 = { a: { m: new Map([[K, 1]]), extra: 1 } };
+    expect({ first: r1, second: { m: new Map([[{ k2: r1 }, 1]]) } }).not.toMatchObject({ first: E, second: A });
+    // a container met first as an element and then under a key closes its cycle on the key's shape the second time
+    const set = (extra) => {
+      const member = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const s = new Set([member]);
+      member.s = s;
+      return s;
+    };
+    const map = (extra) => {
+      const value = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const m = new Map([["k", value]]);
+      value.m = m;
+      return m;
+    };
+    const text = (extra) => {
+      const s = new String("a");
+      s.e = extra ? { x: 1, extra: 2, back: s } : { x: 1, back: s };
+      return s;
+    };
+    for (const make of [set, map, text]) {
+      const s1 = make(true);
+      const s2 = make(false);
+      expect([s1, { k: s1 }]).not.toMatchObject([s2, { k: s2 }]);
+      const e1 = make(false);
+      expect([e1, { k: e1 }]).toMatchObject([s2, { k: s2 }]);
+    }
+    // a pair that matched with no container under comparison does not match where its container is paired with
+    // another one: below the Set compared first, a.s meets X again beside a different expected Set
+    const a = {};
+    const X = new Set([{ inner: a }]);
+    a.s = X;
+    const b = { s: new Set([{}]) };
+    const Y = new Set([{ inner: b }]);
+    expect({ p: a }).toMatchObject({ p: b });
+    expect([{ p: a }, X]).not.toMatchObject([{ p: b }, Y]);
+  });
+
+  test("every expected member is tried, so a getter on a later one runs", () => {
+    const boom = {
+      get a() {
+        throw new Error("boom");
+      },
+    };
+    expect(() => expect(new Set([{ a: 1 }, { a: 1, z: 1 }])).toMatchObject(new Set([{ a: 1 }, boom]))).toThrow("boom");
+  });
+
+  test("a String object or array met again is paired on the received side", () => {
+    const self = () => cyclic(new String("a"));
+    const ring = () => {
+      const a = new String("a");
+      const b = new String("a");
+      const c = new String("a");
+      a.self = b;
+      b.self = c;
+      c.self = a;
+      return a;
+    };
+    expect(self()).not.toMatchObject(ring());
+    expect(ring()).toMatchObject(self());
+    expect(new Set([self()])).not.toMatchObject(new Set([ring()]));
+    // Vitest overflows the stack building the diff of the positive form, so only the negated one is asserted
+    const one = () => {
+      const a = [];
+      a.push(a);
+      return a;
+    };
+    const two = () => {
+      const b1 = [];
+      b1.push([b1]);
+      return b1;
+    };
+    expect(new Set([two()])).not.toMatchObject(new Set([one()]));
   });
 });
