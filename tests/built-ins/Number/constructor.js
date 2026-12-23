@@ -206,6 +206,75 @@ describe("Number constructor", () => {
     expect(Number("0." + "0".repeat(50000) + "1e50000")).toBe(0.1);
   });
 
+  test("leading fraction zeros cancel an exponent past 1,000,000", () => {
+    const zeros = "0".repeat(1000001);
+    expect(Number("0." + zeros + "1e1000001")).toBe(0.1);
+    expect(Number("0." + zeros + "1e1000002")).toBe(1);
+    expect(Number("0." + zeros + "1e1000000")).toBe(0.01);
+    expect(Number("-0." + zeros + "1e1000001")).toBe(-0.1);
+    // Fewer than a million zeros are enough once they bring the exponent back into range.
+    expect(Number("0." + "0".repeat(999800) + "1e1000100")).toBe(1e299);
+  });
+
+  test("trailing integer zeros cancel a negative exponent past 1,000,000", () => {
+    const zeros = "0".repeat(1000001);
+    expect(Number("1" + zeros + "e-1000001")).toBe(1);
+    expect(Number("1" + zeros + "e-1000002")).toBe(0.1);
+    expect(Number("1" + zeros + "e-1000000")).toBe(10);
+    expect(Number("-1" + zeros + "e-1000001")).toBe(-1);
+  });
+
+  test("integer digits dropped past the 768th cancel a negative exponent past 1,000,000", () => {
+    expect(Number("1".repeat(1000001) + "e-1000001")).toBe(1 / 9);
+  });
+
+  test("rounds the smallest subnormal midpoint reached through an exponent past 1,000,000", () => {
+    const zeros = "0".repeat(1000500);
+    const minMidDigits = (5n ** 1075n).toString();
+    expect(Object.is(Number("0." + zeros + minMidDigits + "e1000177"), 0)).toBe(true);
+    expect(Number("0." + zeros + minMidDigits + "0001e1000177")).toBe(Number.MIN_VALUE);
+    expect(Object.is(Number("-0." + zeros + minMidDigits + "e1000177"), -0)).toBe(true);
+    expect(Number("-0." + zeros + minMidDigits + "0001e1000177")).toBe(-Number.MIN_VALUE);
+  });
+
+  test("rounds the overflow midpoint reached through an exponent past 1,000,000", () => {
+    const zeros = "0".repeat(1000500);
+    const overflowMid = (((1n << 54n) - 1n) * (1n << 970n)).toString();
+    const overflowBelow = ((((1n << 54n) - 1n) * (1n << 970n)) - 1n).toString();
+    expect(Number("0." + zeros + overflowMid + "e1000809")).toBe(Infinity);
+    expect(Number("0." + zeros + overflowBelow + "9999e1000809")).toBe(Number.MAX_VALUE);
+    expect(Number(overflowMid + zeros + "e-1000500")).toBe(Infinity);
+    expect(Number(overflowBelow + "9999" + zeros + "e-1000504")).toBe(Number.MAX_VALUE);
+  });
+
+  test("reads an exponent past 1,000,000 written with 5,000 leading zeros", () => {
+    const zeros = "0".repeat(1000001);
+    expect(Number("0." + zeros + "1e+" + "0".repeat(5000) + "1000001")).toBe(0.1);
+    expect(Number("1" + zeros + "e-" + "0".repeat(5000) + "1000001")).toBe(1);
+  });
+
+  test("an exponent with no digits to cancel it gives Infinity or zero, with the sign kept", () => {
+    expect(Number("1e100000000000000000000")).toBe(Infinity);
+    expect(Number("-1e100000000000000000000")).toBe(-Infinity);
+    expect(Object.is(Number("1e-100000000000000000000"), 0)).toBe(true);
+    expect(Object.is(Number("-1e-100000000000000000000"), -0)).toBe(true);
+  });
+
+  test("an exponent too large for its digits to cancel gives Infinity or zero, with the sign kept", () => {
+    const zeros = "0".repeat(1000001);
+    expect(Number("0." + zeros + "1e1000000000000000")).toBe(Infinity);
+    expect(Number("-0." + zeros + "1e1000000000000000")).toBe(-Infinity);
+    expect(Object.is(Number("1" + zeros + "e-1000000000000000"), 0)).toBe(true);
+    expect(Object.is(Number("-1" + zeros + "e-1000000000000000"), -0)).toBe(true);
+    expect(Number("0." + zeros + "1e" + "9".repeat(5000))).toBe(Infinity);
+    expect(Object.is(Number("-1" + zeros + "e-" + "9".repeat(5000)), -0)).toBe(true);
+  });
+
+  test("a zero significand keeps its sign under an exponent past 1,000,000", () => {
+    expect(Object.is(Number("0e" + "9".repeat(5000)), 0)).toBe(true);
+    expect(Object.is(Number("-0e" + "9".repeat(5000)), -0)).toBe(true);
+  });
+
   test("converting a long decimal stays within 3x of linear growth", () => {
     // Pair the large and small inputs inside each round, alternating which runs
     // first, and take the median of the per-round ratios so load shifting between
