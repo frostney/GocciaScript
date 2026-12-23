@@ -13944,7 +13944,7 @@ begin
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
-  OptCellCount := 0;
+  OptReleaseCells;
   { the caches only the JIT's thread's code reads and writes }
   if GetCurrentThreadId <> JitMainThread then Exit;
   FillChar(InstOfCache, SizeOf(InstOfCache), 0);
@@ -14234,8 +14234,11 @@ procedure GocciaVMThreadvarCleanup;
 begin
   { FPC does not finalize managed threadvars: the budget reference goes, with what it holds back to the job }
   ReleaseSharedBudget;
-  { the code a thread's engine published, when the thread ends without freeing the engine }
-  {$IFDEF GOCCIA_JIT}JitReleaseCodeMappings;{$ENDIF}
+  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the engine }
+  {$IFDEF GOCCIA_JIT}
+  JitReleaseCodeMappings;
+  OptReleaseCells;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}

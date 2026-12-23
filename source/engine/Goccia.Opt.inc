@@ -9025,9 +9025,18 @@ type
   POptCellChunk = ^TOptCellChunk;
 
 threadvar
-  { thread-owned: the thread's engines reuse its chunks; an engine's cells are the first OptCellCount }
+  { the engine's cells, the first OptCellCount of these chunks (OptReleaseCells frees them) }
   OptCellChunks: array of POptCellChunk;
   OptCellCount: Integer;
+
+{ frees the engine's closure cells, once the machine code that holds their addresses is unmapped }
+procedure OptReleaseCells;
+var I: Integer;
+begin
+  for I := 0 to High(OptCellChunks) do Dispose(OptCellChunks[I]);
+  OptCellChunks := nil;
+  OptCellCount := 0;
+end;
 
 procedure OptCellsHook;
 var C: Integer; P: Pointer; Cell: PValue;

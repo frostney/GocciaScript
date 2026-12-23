@@ -4,7 +4,8 @@ program JitThreadTest;
   function is neither compiled nor counted toward compiling. Before this, such a run went to the JIT's entry on
   every call and loop back edge only to be handed back, slower than a run with GOCCIA_JIT=0. The thread that takes
   the JIT compiles the same code, and the thread that gave it up runs in the interpreter from its next run, on the
-  engine it kept and on a new one. }
+  engine it kept and on a new one. Built with heaptrc (-gh), the program shows that an engine's compiled code leaves
+  nothing on the heap. }
 
 {$mode delphiunicode}{$H+}
 
@@ -70,6 +71,26 @@ begin
   end;
 end;
 
+{ a call inlined by the optimizing tier: its guard reads a closure cell, which must go with the engine (#3174) }
+procedure RunInlined;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+begin
+  Engine := NewEngine;
+  try
+    RunResult := Engine.Run('jit-thread-inlined.js',
+      'const add = (a, b) => a + b;' +
+      'const run = (n) => { let s = 0; for (let i = 0; i < n; i++) s = add(s, i); return s; };' +
+      'let t = 0; for (let k = 0; k < 300; k++) t += run(1000); t;');
+    Check(RunResult.Ok and (RunResult.ResultText = '149850000'),
+      'the inlined call did not finish: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    Check(OptInstalled, 'the optimizing tier compiled nothing');
+  finally
+    Engine.Free;
+  end;
+end;
+
 type
   { runs the fixture once without the JIT, then takes the JIT if ATake and runs it again }
   TFixtureThread = class(TThread)
@@ -88,6 +109,7 @@ begin
     begin
       JitTakeThread;
       After := RunFixture;
+      RunInlined;
     end;
   except
     on E: Exception do Failure := UnicodeString(E.Message);
@@ -151,5 +173,6 @@ begin
   JitTakeThread;
   Outcome := RunFixture;
   Check(Outcome = 'compiled', 'the thread that took the JIT back did not compile: ' + Outcome);
+  RunInlined;
   WriteLn('JIT thread: passed');
 end.
