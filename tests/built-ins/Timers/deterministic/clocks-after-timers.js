@@ -1,6 +1,6 @@
 /*---
 description: the deterministic profile's clocks stay fixed after a timer has run and after fake timers
-features: [Timers, Temporal, performance]
+features: [Timers, Temporal, performance, Event]
 ---*/
 
 import {

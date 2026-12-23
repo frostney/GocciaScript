@@ -41,13 +41,15 @@ describe("Event.prototype.timeStamp", () => {
     expect(fired.timeStamp).toBeLessThanOrEqual(after);
   });
 
-  test("does not change, dispatched or not", () => {
+  test("does not change when the event is dispatched or initialized again", () => {
     useFakeTimers();
     advanceTimersByTime(20);
     const event = new Event("x");
     advanceTimersByTime(30);
     new EventTarget().dispatchEvent(event);
 
+    expect(event.timeStamp).toBe(20);
+    event.initEvent("y");
     expect(event.timeStamp).toBe(20);
   });
 
