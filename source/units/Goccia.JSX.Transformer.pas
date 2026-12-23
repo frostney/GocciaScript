@@ -188,7 +188,7 @@ type
     procedure CopyBlockComment;
     function CopyIdentifierOrKeyword: string;
     function TokenKindAfterWord(const AWord: string;
-      const AStart: Integer): TLastTokenKind;
+      const AStart, ABefore: Integer): TLastTokenKind;
     procedure NoteTypeAfterWord(const AWord: string;
       const AStart, AOperandEnd: Integer);
     procedure NoteNewTypeArguments;
@@ -196,7 +196,8 @@ type
     procedure NoteCalleeOperator(const ABefore: Integer);
     function CalleeMayStart(const ABefore: Integer): Boolean;
     function IsMemberName(const AStart: Integer): Boolean;
-    function EndsInDefaultKeyword(const AEnd: Integer): Boolean;
+    function EndsInKeyword(const AEnd: Integer;
+      const AKeyword: string): Boolean;
     function HasLineBreakBetween(const AStart, AEnd: Integer): Boolean;
     procedure CopyNumber;
     procedure CopyOperator;
@@ -822,7 +823,7 @@ begin
         (CurrentChar >= #128)) do
     CopyChar;
   Result := Copy(FSource, Start, FPos - Start);
-  FLastTokenKind := TokenKindAfterWord(Result, Start);
+  FLastTokenKind := TokenKindAfterWord(Result, Start, Before);
   NoteTypeAfterWord(Result, Start, OperandEnd);
   NoteCalleeWord(Result, Before);
 end;
@@ -837,9 +838,9 @@ procedure TGocciaJSXTransformer.NoteTypeAfterWord(const AWord: string;
 begin
   if (AStart < FTypeScannedTo) or (AOperandEnd = 0) or IsMemberName(AStart) then
     Exit;
-  // `export default as(x)` names a function.
+  // `import { default as name }` holds no type.
   if ((AWord = KEYWORD_AS) or (AWord = KEYWORD_SATISFIES)) and
-     not EndsInDefaultKeyword(AOperandEnd) and
+     not EndsInKeyword(AOperandEnd, KEYWORD_DEFAULT) and
      not HasLineBreakBetween(AOperandEnd + 1, AStart) then
     FTypeEnd := TypeEndAt(FPos, 0, FTypeScannedTo);
 end;
@@ -953,15 +954,15 @@ begin
      not ((AStart > 2) and (FSource[AStart - 2] = '.'))));
 end;
 
-// Whether the word that ends at AEnd is the keyword `default`.
-function TGocciaJSXTransformer.EndsInDefaultKeyword(
-  const AEnd: Integer): Boolean;
+// Whether the word that ends at AEnd is AKeyword and no member's name.
+function TGocciaJSXTransformer.EndsInKeyword(const AEnd: Integer;
+  const AKeyword: string): Boolean;
 var
   Start: Integer;
 begin
-  Start := AEnd - Length(KEYWORD_DEFAULT) + 1;
+  Start := AEnd - Length(AKeyword) + 1;
   Result := (Start >= 1) and
-    (Copy(FSource, Start, Length(KEYWORD_DEFAULT)) = KEYWORD_DEFAULT) and
+    (Copy(FSource, Start, Length(AKeyword)) = AKeyword) and
     ((Start = 1) or not (IsIdentifierPart(FSource[Start - 1]) or
      (FSource[Start - 1] >= #128) or
      CharInSet(FSource[Start - 1], ['.', '#'])));
@@ -969,13 +970,14 @@ end;
 
 // What a '/' after AWord would be: a regex after a word that expects an
 // operand, a division after one that ends an expression. Reads FLastTokenKind
-// as the token before AWord; AStart is the word's position in FSource.
+// as the token before AWord; AStart is the word's position in FSource and
+// ABefore the FLastSignificant before it.
 //
 // `of` is the one contextual word here: a keyword, which a regex can follow,
 // only in a for-of header, and an ordinary identifier everywhere else, where
 // `of / 2` divides.
 function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
-  const AStart: Integer): TLastTokenKind;
+  const AStart, ABefore: Integer): TLastTokenKind;
 begin
   // `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens no for
   // header.
@@ -1004,6 +1006,11 @@ begin
      (AWord = KEYWORD_ELSE) or (AWord = KEYWORD_DO) then
     Result := ltkOperator
   else if (AWord = KEYWORD_OF) and IsForOfKeyword(AStart) then
+    Result := ltkOperator
+  // Not every `default`: a method of that name can have type parameters,
+  // `default<T>(x: T) {}`.
+  else if (AWord = KEYWORD_DEFAULT) and
+          EndsInKeyword(ABefore, KEYWORD_EXPORT) then
     Result := ltkOperator
   else
     Result := ltkExpressionEnd;
@@ -1444,7 +1451,8 @@ begin
     end;
     Word := Copy(FSource, WordStart, Last - WordStart + 1);
     Exit((Word = KEYWORD_RETURN) or (Word = KEYWORD_THROW) or
-      (Word = KEYWORD_CASE) or (Word = KEYWORD_YIELD) or (Word = KEYWORD_OF));
+      (Word = KEYWORD_CASE) or (Word = KEYWORD_YIELD) or (Word = KEYWORD_OF) or
+      (Word = KEYWORD_DEFAULT));
   end;
   if Last > 1 then
     Before := FSource[Last - 1]
