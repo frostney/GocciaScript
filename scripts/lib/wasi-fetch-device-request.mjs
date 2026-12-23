@@ -21,6 +21,7 @@ import {
   CLIENT_MESSAGES,
   destinationScope,
   encodeFetchDeviceAnswer,
+  isReadOnlyMethod,
   MAX_REDIRECTS,
   networkErrorAnswer,
   parseFetchDeviceRequest,
@@ -95,7 +96,10 @@ function requestOnce(url, address, method, headers, body, signal, transports = {
   const transport = url.protocol === 'https:' ? transports.https : transports.http;
   const family = address.includes(':') ? 6 : 4;
   const headerObj = Object.fromEntries(headers);
-  if (method === 'POST') headerObj['content-length'] = String(body.length);
+  // the built-in client's rule (HTTPClient.pas): DELETE states only the length of a body it has
+  if (body.length > 0 || (method !== 'DELETE' && !isReadOnlyMethod(method))) {
+    headerObj['content-length'] = String(body.length);
+  }
   return new Promise((resolve, reject) => {
     let connected = false;
     const request = transport.request({
@@ -117,12 +121,12 @@ function requestOnce(url, address, method, headers, body, signal, transports = {
     request.on('response', resolve);
     request.on('error', (error) => {
       // Tag whether TCP connect completed (so request bytes may have been sent):
-      // a non-idempotent POST must never be retried on another address after connect.
+      // a request that may change something must never be retried on another address after connect.
       const tagged = error instanceof Error ? error : new Error(String(error));
       /** @type {Error & { afterConnect?: boolean }} */ (tagged).afterConnect = connected;
       reject(tagged);
     });
-    if (method === 'POST' && body.length > 0) request.end(body);
+    if (body.length > 0) request.end(body);
     else request.end();
   });
 }
@@ -166,9 +170,9 @@ export async function perform(request, deps = {}) {
       } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
         failure = CLIENT_MESSAGES.connectFailed(address, portOf(url), error.code ?? error.message);
-        // Never retry a non-idempotent POST on another resolved address once
+        // Never retry a request that may change something on another resolved address once
         // the TCP connection succeeded (request bytes may already be transmitted).
-        if (method === 'POST' && error && error.afterConnect) break;
+        if (!isReadOnlyMethod(method) && error && error.afterConnect) break;
       }
     }
     if (!response) throw new DeviceError(failure);
@@ -179,7 +183,7 @@ export async function perform(request, deps = {}) {
       if (++redirects > MAX_REDIRECTS) throw new DeviceError(CLIENT_MESSAGES.redirectLimit(MAX_REDIRECTS));
       if (
         ((response.statusCode === 301 || response.statusCode === 302) && method === 'POST') ||
-        (response.statusCode === 303 && method !== 'GET' && method !== 'HEAD')
+        (response.statusCode === 303 && !isReadOnlyMethod(method))
       ) {
         method = 'GET';
         body = new Uint8Array(0);

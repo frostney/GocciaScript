@@ -71,6 +71,7 @@ type
     procedure TestNetMethodScopedAllowAndCanonicalJSON;
     procedure TestNetMethodScopedDenyCarvesOutMethod;
     procedure TestNetMethodScopedNarrowing;
+    procedure TestNetMethodScopesNameEveryMethod;
     procedure TestNetMethodScopedIDNAAndPrivate;
     procedure TestMalformedNetMethodPrefixesRejected;
   public
@@ -169,6 +170,8 @@ begin
     TestNetMethodScopedDenyCarvesOutMethod);
   Test('Narrowing with a method-scoped child layer restricts allowed methods',
     TestNetMethodScopedNarrowing);
+  Test('Net method scopes name PUT, PATCH and DELETE, and one without a list covers all six',
+    TestNetMethodScopesNameEveryMethod);
   Test('Method-scoped IDNA host and private grants enforce per-method checks',
     TestNetMethodScopedIDNAAndPrivate);
   Test('Malformed net method prefixes are rejected',
@@ -1688,6 +1691,53 @@ begin
   Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'POST')).ToBe(False);
 end;
 
+procedure TCapabilitiesTests.TestNetMethodScopesNameEveryMethod;
+const
+  METHODS: array[0..5] of string =
+    ('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE');
+var
+  Caps: TGocciaCapabilities;
+  Granted, Method, DenyScope: string;
+begin
+  Caps := TGocciaCapabilities.None.Allow(gcNet, 'api.example.com');
+  for Method in METHODS do
+    Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, Method))
+      .ToBe(True);
+  Expect<Boolean>(Caps.Allows(gcNet,
+    'GET+HEAD+POST+PUT+PATCH+DELETE api.example.com')).ToBe(True);
+
+  for Granted in METHODS do
+  begin
+    Caps := TGocciaCapabilities.None.Allow(gcNet,
+      LowerCase(Granted) + ' api.example.com');
+    for Method in METHODS do
+      Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, Method))
+        .ToBe(Method = Granted);
+  end;
+
+  { the list is written back in one order, whatever order it came in }
+  Caps := TGocciaCapabilities.None.Allow(gcNet,
+    'delete+patch+put+post api.example.com');
+  Expect<string>(Caps.NetRulesJSON).ToBe('[{"allowAll":false,' +
+    '"allow":["POST+PUT+PATCH+DELETE api.example.com"],"denyAll":false,"deny":[]}]');
+  Expect<Boolean>(Caps.Allows(gcNet, 'PUT+DELETE api.example.com')).ToBe(True);
+  Expect<Boolean>(Caps.Allows(gcNet, 'GET+PUT api.example.com')).ToBe(False);
+
+  { a deny that names every method refuses the host itself; one that leaves
+    a method out does not }
+  Caps := TGocciaCapabilities.None.Allow(gcNet, 'api.example.com')
+    .Deny(gcNet, 'GET+HEAD+POST api.example.com');
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443)).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'POST'))
+    .ToBe(False);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'PUT'))
+    .ToBe(True);
+  Caps := Caps.Deny(gcNet, 'GET+HEAD+POST+PUT+PATCH+DELETE api.example.com');
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443)).ToBe(False);
+  Expect<Boolean>(Caps.NetDenyScope('api.example.com', 443, DenyScope,
+    'DELETE')).ToBe(True);
+end;
+
 procedure TCapabilitiesTests.TestNetMethodScopedIDNAAndPrivate;
 var
   Caps: TGocciaCapabilities;
@@ -1709,7 +1759,7 @@ var
   Rejected: Boolean;
   BadScope: string;
 begin
-  for BadScope in ['PUT api.example.com', 'GET+GET api.example.com',
+  for BadScope in ['OPTIONS api.example.com', 'GET+GET api.example.com',
       'GET+ api.example.com', '+GET api.example.com', 'GET,HEAD api.example.com'] do
   begin
     Rejected := False;

@@ -312,6 +312,17 @@ begin
     'https://a.example/form', 'https://a.example/form', Scope, Reason,
     'POST', False, 'POST')).ToBe(False);
 
+  { The same for every method a 303 changes. }
+  Expect<Boolean>(FetchDeviceFinalURLRefused(
+    TGocciaCapabilities.None.Allow(gcNet, 'PUT a.example'),
+    'https://a.example/form', 'https://a.example/form', Scope, Reason,
+    'PUT', False)).ToBe(True);
+  Expect<string>(Scope).ToBe('GET a.example');
+  Expect<Boolean>(FetchDeviceFinalURLRefused(
+    TGocciaCapabilities.None.Allow(gcNet, 'GET+DELETE a.example'),
+    'https://a.example/form', 'https://a.example/form', Scope, Reason,
+    'DELETE', False)).ToBe(False);
+
   { Allowing both POST and GET on the final target accepts the redirected POST. }
   Capabilities := Capabilities.Allow(gcNet, 'POST b.example');
   Expect<Boolean>(FetchDeviceFinalURLRefused(Capabilities,
@@ -344,8 +355,12 @@ begin
     '{"ok":true,"status":200,"statusText":"OK","url":"https://b.example/",' +
     '"redirected":true,"finalMethod":"GET","headers":[],"bodyLength":0}' + #10));
   Expect<string>(Answer.FinalMethod).ToBe('GET');
+  Answer := DecodeFetchDeviceAnswer(Bytes(
+    '{"ok":true,"status":200,"finalMethod":"PATCH","headers":[],' +
+    '"bodyLength":0}' + #10));
+  Expect<string>(Answer.FinalMethod).ToBe('PATCH');
   Expect<Boolean>(DecodeRaises(
-    '{"ok":true,"status":200,"finalMethod":"PUT","headers":[],"bodyLength":0}' +
+    '{"ok":true,"status":200,"finalMethod":"OPTIONS","headers":[],"bodyLength":0}' +
     #10)).ToBe(True);
   Expect<Boolean>(DecodeRaises(
     '{"ok":true,"status":200,"finalMethod":123,"headers":[],"bodyLength":0}' +

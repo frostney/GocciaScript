@@ -99,7 +99,17 @@ describe("the answer's encoding", () => {
       parseFetchDeviceRequest(request({ redirect: "sideways" as "follow" })),
     ).toThrow();
     expect(() => parseFetchDeviceRequest(request({ version: 2 }))).toThrow();
-    expect(() => parseFetchDeviceRequest(request({ method: "PUT" }))).toThrow();
+    expect(() =>
+      parseFetchDeviceRequest(request({ method: "OPTIONS" })),
+    ).toThrow();
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const parsed = parseFetchDeviceRequest(
+        request({ method, body: encoder.encode("b") }),
+      );
+      expect(parsed.method).toBe(method);
+      expect(decoder.decode(parsed.body)).toBe("b");
+      expect(parseFetchDeviceRequest(request({ method })).body).toHaveLength(0);
+    }
     expect(() =>
       parseFetchDeviceRequest(
         request({ method: "GET", body: encoder.encode("nope") }),
@@ -350,6 +360,47 @@ describe("the XMLHttpRequest device", () => {
     expect(ok.status).toBe(200);
     expect(ok.finalMethod).toBe("GET");
     expect(decoder.decode(ok.body)).toBe("GET");
+  });
+
+  test("Node WASI host keeps PUT across a 301, turns it into GET after a 303", async () => {
+    const seen: Record<number, string> = {};
+    for (const status of [301, 303]) {
+      const transport = makeNodeRedirectTransport(status);
+      const answer = await performNodeFetch(
+        {
+          ...nodeRedirectBaseRequest(),
+          method: "PUT",
+          net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+        },
+        { transports: { http: transport, https: transport } },
+      );
+      seen[status] = decoder.decode(answer.body);
+    }
+    expect(seen).toEqual({ 301: "PUT", 303: "GET" });
+  });
+
+  test("browser XHR device refuses a same-URL DELETE response when GET is disallowed", () => {
+    const d = device({
+      "https://jokes.example/1": { status: 200, statusText: "OK", body: "" },
+    });
+    const net = (allow: string[]) => [
+      { allowAll: false, allow, denyAll: false, deny: [] },
+    ];
+    const answer = (allow: string[]) =>
+      decode(
+        d.handle(
+          request({
+            method: "DELETE",
+            url: "https://jokes.example/1",
+            net: net(allow),
+          }),
+        ),
+      ).head;
+    expect(answer(["DELETE jokes.example"])).toMatchObject({
+      ok: false,
+      deniedScope: "GET jokes.example",
+    });
+    expect(answer(["GET+DELETE jokes.example"])).toMatchObject({ ok: true });
   });
 
   test("browser XHR device refuses a redirected GET whose target only allows POST", () => {

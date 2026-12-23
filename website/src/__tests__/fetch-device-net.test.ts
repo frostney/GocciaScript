@@ -230,7 +230,7 @@ describe("method-scoped net rules", () => {
   });
 
   test("parseNetScope rejects malformed method prefixes", () => {
-    expect(parseNetScope("PUT api.example.com")).toBeNull();
+    expect(parseNetScope("OPTIONS api.example.com")).toBeNull();
     expect(parseNetScope("GET+GET api.example.com")).toBeNull();
     expect(parseNetScope("GET+ api.example.com")).toBeNull();
     expect(parseNetScope("POST bad host")).toBeNull();
@@ -248,6 +248,24 @@ describe("method-scoped net rules", () => {
     expect(
       netVerdict(readOnly, "api.example.com", 443, undefined, "POST"),
     ).toBe("notAllowed");
+  });
+
+  test("PUT, PATCH and DELETE are methods of their own, and a deny of every method refuses the host", () => {
+    const writes = [layer(["PUT+DELETE api.example.com"])];
+    const verdictOf = (rules: typeof writes, method?: string) =>
+      netVerdict(rules, "api.example.com", 443, undefined, method);
+    expect(verdictOf(writes, "PUT")).toBe("allowed");
+    expect(verdictOf(writes, "DELETE")).toBe("allowed");
+    expect(verdictOf(writes, "PATCH")).toBe("notAllowed");
+    expect(verdictOf(writes, "GET")).toBe("notAllowed");
+    const some = "GET+HEAD+POST";
+    const host = ["api.example.com"];
+    expect(verdictOf([layer(host, [`${some} api.example.com`])])).toBe(
+      "allowed",
+    );
+    expect(
+      verdictOf([layer(host, [`${some}+PUT+PATCH+DELETE api.example.com`])]),
+    ).toBe("denied");
   });
 
   test("method-scoped deny blocks only the denied HTTP method", () => {

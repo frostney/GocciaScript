@@ -56,7 +56,8 @@ type
     const AResolvedAddress: string; out AReason: string): Boolean of object;
 
   { Method-aware destination policy consulted on every hop, including after a
-    redirect changes POST to GET (301/302/303) or keeps POST (307/308). When
+    redirect changes the method to GET (a POST's 301/302, any method's 303
+    but HEAD's) or keeps it. When
     returning False, setting AMethodDenied to True marks the denial scope with
     AMethod (e.g. `POST api.example.com`) because the host itself is permitted
     only for other methods. }
@@ -130,6 +131,10 @@ function ParseHTTPURL(const AURL: string;
   const AAllowUserInfo: Boolean = False): THTTPParsedURL;
 function HTTPURLHost(const AURL: string): string;
 function HTTPURLAuditHost(const AURL: string): string;
+{ True for GET and HEAD, in upper case: the methods a request may be sent
+  again for, as they change nothing on the server, and the ones fetch() sends
+  without a body. }
+function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
 { A destination as a request names it, for a net refusal's scope and the Host
   header: the host (an IPv6 literal in brackets), plus the port when it is
   not the scheme's default. Never a resolved address. }
@@ -384,6 +389,11 @@ begin
   // This parser is only for capability-audit subjects. It canonicalizes the
   // destination after userinfo without relaxing request validation.
   Result := ParseHTTPURL(AURL, False, True).Host;
+end;
+
+function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
+begin
+  Result := (AMethod = 'GET') or (AMethod = 'HEAD');
 end;
 
 procedure ValidateHTTPRequestText(const AValue, AKind: string;

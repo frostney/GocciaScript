@@ -83,6 +83,9 @@ type
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
     procedure TestPostRedirectPreservesBodyOn307_308;
+    procedure TestPutPatchDeleteFraming;
+    procedure TestPutPatchDeleteRedirects;
+    procedure TestRequestRefusesOtherMethods;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
     procedure TestSilentlyClosedConnectionIsReplaced;
@@ -1177,6 +1180,12 @@ begin
     TestPostRedirectDropsBodyOn301_302_303);
   Test('POST redirects 307 and 308 preserve POST, body and content headers',
     TestPostRedirectPreservesBodyOn307_308);
+  Test('PUT, PATCH and DELETE send their body, and state a length without one but for DELETE',
+    TestPutPatchDeleteFraming);
+  Test('PUT, PATCH and DELETE keep method and body across a redirect but a 303, on a new connection',
+    TestPutPatchDeleteRedirects);
+  Test('HTTPRequest refuses a method it does not send',
+    TestRequestRefusesOtherMethods);
   Test('An empty Location resolves to the response URL and is followed',
     TestEmptyLocationIsFollowed);
   Test('Redirects within the origin share one connection',
@@ -3013,6 +3022,107 @@ begin
     finally
       Server.Free;
     end;
+  end;
+end;
+
+procedure THTTPClientTests.TestPutPatchDeleteFraming;
+const
+  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+var
+  Method: string;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  for Method in METHODS do
+  begin
+    Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK]);
+    try
+      Response := HTTPRequest(Method,
+        Format('http://127.0.0.1:%d/item', [Server.Port]), nil,
+        TBytes.Create($00, $FF), nil, 5000, DefaultHTTPPolicy);
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      HTTPRequest(Method, Format('http://127.0.0.1:%d/empty', [Server.Port]),
+        nil, nil, nil, 5000, DefaultHTTPPolicy);
+      Server.WaitFor;
+      Expect<Boolean>(Pos(RawByteString(Method + ' /item HTTP/1.1'),
+        Server.RequestHead(1)) = 1).ToBe(True);
+      Expect<Boolean>(Pos('Content-Length: 2'#13#10,
+        Server.RequestHead(1)) > 0).ToBe(True);
+      Expect<RawByteString>(Server.RequestBody(1)).ToBe(#0#$FF);
+      { RFC 9110 section 8.6 }
+      Expect<Boolean>(Pos('Content-Length: 0'#13#10,
+        Server.RequestHead(2)) > 0).ToBe(Method <> 'DELETE');
+      Expect<Boolean>(Pos('Content-Length:', Server.RequestHead(2)) > 0)
+        .ToBe(Method <> 'DELETE');
+    finally
+      Server.Free;
+    end;
+  end;
+end;
+
+{ WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. The
+  redirect here leaves its connection open and the server takes one request
+  per connection, so a request sent over the old one would never arrive. }
+procedure THTTPClientTests.TestPutPatchDeleteRedirects;
+const
+  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+  CODES: array[0..4] of Integer = (301, 302, 303, 307, 308);
+var
+  Code: Integer;
+  Headers: THTTPHeaders;
+  Method, Sent: string;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 1);
+  Headers[0].Name := 'Content-Type';
+  Headers[0].Value := 'application/json';
+  for Method in METHODS do
+    for Code in CODES do
+    begin
+      Server := TCannedResponseServer.Create([
+        RawByteString(Format('HTTP/1.1 %d Redirect'#13#10'Location: /next' +
+          #13#10'Content-Length: 0'#13#10#13#10, [Code])), FINAL_OK]);
+      try
+        Response := HTTPRequest(Method,
+          Format('http://127.0.0.1:%d/start', [Server.Port]), Headers,
+          TEncoding.UTF8.GetBytes('{"a":1}'), nil, 5000, DefaultHTTPPolicy);
+        Server.WaitFor;
+        Expect<Integer>(Response.StatusCode).ToBe(200);
+        if Code = 303 then
+          Sent := 'GET'
+        else
+          Sent := Method;
+        Expect<Boolean>(Pos(RawByteString(Sent + ' /next HTTP/1.1'),
+          Server.RequestHead(2)) = 1).ToBe(True);
+        Expect<Boolean>(Pos('Content-Type:', Server.RequestHead(2)) > 0)
+          .ToBe(Code <> 303);
+        if Code = 303 then
+          Expect<RawByteString>(Server.RequestBody(2)).ToBe('')
+        else
+          Expect<RawByteString>(Server.RequestBody(2)).ToBe('{"a":1}');
+      finally
+        Server.Free;
+      end;
+    end;
+end;
+
+procedure THTTPClientTests.TestRequestRefusesOtherMethods;
+var
+  Method: string;
+  Refused: Boolean;
+begin
+  for Method in ['', 'OPTIONS', 'put', 'GET / HTTP/1.1'#13#10'X: y'] do
+  begin
+    Refused := False;
+    try
+      HTTPRequest(Method, 'http://127.0.0.1:1/', nil, nil, nil, 1000,
+        DefaultHTTPPolicy);
+    except
+      on E: EHTTPError do
+        Refused := E.Message = 'Unsupported HTTP method';
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
   end;
 end;
 {$ENDIF}
