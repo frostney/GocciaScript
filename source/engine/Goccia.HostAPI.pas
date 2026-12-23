@@ -1917,7 +1917,7 @@ function Host_PerformanceNow(Args: PValue; Argc: Integer; var Res: TValue): Bool
 var Ms: Double;
 begin
   Result := PerformanceNowMs(Ms);
-  if Result then Res := MkNumber(Ms);
+  if Result then Res := MkDouble(Ms);
 end;
 
 { hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }

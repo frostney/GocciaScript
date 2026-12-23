@@ -1,6 +1,6 @@
 /*---
 description: an event's timeStamp is the time it was created, on performance.now()'s scale
-features: [Event, CustomEvent, AbortSignal, performance]
+features: [Event, CustomEvent, AbortSignal, performance, Timers]
 ---*/
 
 import {
