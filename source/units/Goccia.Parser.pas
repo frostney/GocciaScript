@@ -18319,7 +18319,7 @@ end;
 
 // Whether AFollower, the token after AGreater, lets the list that AGreater
 // closes be a constructor's type arguments. A JavaScript file takes only what
-// ends a `new` expression or opens its arguments, since `new a < b > / c / d`
+// ends a `new` expression or opens its arguments, since `new a < b > /c/d`
 // compares there.
 //
 // TypeScript source takes what TypeScript's own parser does
@@ -18594,7 +18594,12 @@ begin
       HasTypeArgument := True;
     end;
     Advance;
-  until IsAtEnd or (Depth <= 0);
+    // A '/' after a '>' may divide what a list closes, this one or one inside
+    // it that a later probe reads (RememberNotTypeArguments), so the token
+    // there takes the division goal, as the caller's look at it does.
+    if TokenType in [gttGreater, gttRightShift, gttUnsignedRightShift] then
+      PeekWithLexicalGoal(glgInputElementDiv);
+  until (Depth <= 0) or IsAtEnd;
 
   Result := HasTypeArgument and (Depth = 0) and (BracketDepth = 0) and
     not NumberOwed;
@@ -18868,7 +18873,7 @@ end;
 // and such a probe would lex the same place with the same goal and fail on
 // the same error. A division after a chain is one such error, since the
 // probes lex what follows a '<' as the start of an expression, where '/'
-// opens a regular expression.
+// opens a regular expression, except right after a '>'.
 //
 // A probe takes a template literal whole (SkipTemplateLiteralType), so a
 // template here is one type argument that leaves the depths as they were,

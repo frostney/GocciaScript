@@ -30,7 +30,16 @@ describe("a new expression with type arguments and no argument list", () => {
     expect(new Box<`a${string}`> / 2).toBe(5);
   });
 
-  test("a / divides after a type that only the token scan reads", () => {
+  test("a / divides inside a long comparison that follows another new expression", () => {
+    // The list after the first new does not close, so what its reading
+    // learnt about the lists inside it decides the second one.
+    // prettier-ignore
+    const result = new Box < (new Box<number> / 2 / 5, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+
+    expect(result).toBe(true);
+  });
+
+  test("a / divides after a mapped type", () => {
     expect(new Box<{ [K in "a" | "b"]: number }> / 2).toBe(5);
   });
 
