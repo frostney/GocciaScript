@@ -567,7 +567,7 @@ begin
   Result := AText <> '';
   for I := 1 to Length(AText) do
   begin
-    if not (AText[I] in ['0'..'9']) then
+    if not CharInSet(AText[I], ['0'..'9']) then
       Exit(False);
     if ALength < HTTP_LENGTH_OVERSIZED then
       ALength := ALength * 10 + Ord(AText[I]) - Ord('0');

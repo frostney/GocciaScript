@@ -849,8 +849,6 @@ begin
     FReceiveWindow := CONNECTION_WINDOW;
   end;
   Data := WithoutPadding(APayload, AFlags);
-  if Length(Data) > 0 then
-    FEmptyFrameCount := 0;
 
   { A stream the client has closed: the server had not read that yet. }
   Stream := FindOpenStream(AIdentifier);
@@ -882,6 +880,7 @@ begin
         (Int64(Stream.FBodyLength) + Length(Data)) * 2));
     Move(Data[0], Stream.FBody[Stream.FBodyLength], Length(Data));
     Inc(Stream.FBodyLength, Length(Data));
+    FEmptyFrameCount := 0;
   end;
   Dec(Stream.FReceiveWindow, Length(APayload));
   if AFlags and FLAG_END_STREAM <> 0 then
