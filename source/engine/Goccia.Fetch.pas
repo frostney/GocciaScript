@@ -68,7 +68,8 @@ procedure FetchDone;
   thread of its own. The hops it allows are not audited; a destination it refuses is, once its answer settles, as a
   net.fetch deny (the responder's Fail with a denied scope). Its answer passes the responder's rules, which a
   conforming server's response meets unchanged. AOnExchange, when given, is told of every hop the request made, with
-  its headers, its addresses and how long each step took, before AResponder is answered (THTTPExchangeEvent).
+  its headers, the address it connected to and how long each step took, before AResponder is answered
+  (THTTPExchangeEvent).
   AConnections, when given, are the connections it shares with the caller's other requests (CreateHTTPConnections,
   HTTPClient); without them it closes its own. Cancelling ACancellation ends it wherever it waits on the network }
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;

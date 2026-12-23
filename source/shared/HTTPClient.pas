@@ -156,6 +156,7 @@ const
   CONNECT_FALLBACK_NANOSECONDS = 250 * 1000000; // RFC 8305 section 8
   MAX_REDIRECTS = 20;
   HTTP_STATUS_RESET_CONTENT = 205;
+  HTTP_STATUS_REQUEST_TIMEOUT = 408;
   { The name HTTP/1.1 has in a TLS handshake (ALPN). }
   HTTP1_PROTOCOL_IDENTIFIER = 'http/1.1';
   HTTP2_RESPONSE_PROTOCOL = 'HTTP/2';
@@ -1790,6 +1791,10 @@ begin
     else
       Result.StatusCode := StrToIntDef(Line, 0);
   end;
+  { RFC 9110 section 15.5.9: a server says 408 as it closes an idle
+    connection, and the request may be sent again on another one. }
+  if AReused and (Result.StatusCode = HTTP_STATUS_REQUEST_TIMEOUT) then
+    raise EHTTPNoResponse.Create('HTTP connection closed while it was idle');
 
   // Parse header lines
   HeaderBlock := Copy(HeaderBlock, Pos(CRLF, HeaderBlock) + 2, Length(HeaderBlock));
@@ -2599,6 +2604,8 @@ var
     except
       on E: Exception do
       begin
+        { Closing the connection is no part of the step that failed. }
+        ARecorder.EndStep;
         CloseConnection;
         { A cancelled request is not retried, whatever its read reported. }
         CheckCancelled;
@@ -2671,13 +2678,17 @@ begin
   try
     while True do
     begin
+      { A URL that does not parse is no hop, so it is parsed before one
+        begins; a redirect's was parsed on the hop that answered it. }
+      Parsed := ParseHTTPURL(CurrentURL);
       if Retries > 0 then
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
       CheckCancelled;
-      Parsed := ParseHTTPURL(CurrentURL);
-      ValidateName(Parsed);
+      { A hop made again asks for the same name. }
+      if Retries = 0 then
+        ValidateName(Parsed);
       Origin := HTTPOrigin(Parsed);
       if Assigned(Pool) and not Assigned(Connection) then
       begin
@@ -2891,6 +2902,7 @@ begin
       Break;
     end;
   finally
+    ARecorder.EndStep;
     EndSharedUse;
     EndOpening(False);
     CloseConnection;

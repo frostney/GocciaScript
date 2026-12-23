@@ -22,9 +22,11 @@ handshake with each of them. ADR 0170 left reuse across requests for later.
 - **The request that takes one runs its own checks:** the name, and the address
   the connection was opened to, against its own policy.
 - **One that is not silent is closed, not used:** the server ended it, or sent
-  bytes no request asked for.
-- **An engine has its own connections,** at most 16 idle ones, each for at most
-  60 seconds, and closes them when it ends. They are never shared between
+  bytes no request asked for. A `408` that answers a request on an open
+  connection says the same (RFC 9110 section 15.5.9), so that request is made
+  once more too.
+- **An engine has its own connections,** at most 16 idle ones, none of them
+  used after 60 seconds, and closes them when it ends. They are never shared between
   engines, so one script cannot learn from the time a request takes which
   servers another one used.
 - **An embedder that forwards requests decides for itself.**
@@ -40,6 +42,9 @@ handshake with each of them. ADR 0170 left reuse across requests for later.
 - An engine can hold up to 16 sockets while it makes no request. The limits are
   applied when a request takes or leaves a connection, so an engine that makes
   none keeps an expired one until it ends.
+- A server that signs in a connection rather than a request (NTLM, Negotiate)
+  takes a later request on it for the same user, whatever headers it has. An
+  embedder that shares connections between engines shares that too.
 - A changed trust store applies to new connections; one that is idle was
   verified against the old one.
 - Requests that run at the same time still use a connection each.

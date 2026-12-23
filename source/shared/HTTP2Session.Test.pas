@@ -292,12 +292,12 @@ begin
   Bytes := FSession.TakeOutput;
   Expect<string>(AsText(Copy(Bytes, 0, PREFACE_BYTES)))
     .ToBe('PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10);
-  { no pushed responses, windows of 1 MiB for a stream and 8 MiB in all, and
+  { no pushed responses, windows of 1 MiB for a stream and 16 MiB in all, and
     the limit of a header block }
   Expect<string>(ToHex(Copy(Bytes, PREFACE_BYTES, Length(Bytes)))).ToBe(
     LowerCase(Frame(FRAME_SETTINGS, 0, 0, Setting(2, 0) +
       Setting(4, 1024 * 1024) + Setting(6, HEADER_MAXIMUM)) +
-    Frame(FRAME_WINDOW, 0, 0, Number(8 * 1024 * 1024 - 65535))));
+    Frame(FRAME_WINDOW, 0, 0, Number(16 * 1024 * 1024 - 65535))));
   Expect<Integer>(Length(FSession.TakeOutput)).ToBe(0);
   Expect<string>(Exchange(Frame(FRAME_SETTINGS, 0, 0))).ToBe('SETTINGS 0 1 ;');
   Expect<Boolean>(FSession.CanOpenStream).ToBe(True);
@@ -540,7 +540,7 @@ begin
   Answers := '';
   for Index := 1 to CHUNKS do
     Answers := Answers + Exchange(Frame(FRAME_DATA, 0, 1, Zeros(CHUNK)));
-  { half of the stream's 1 MiB each time, and half of the connection's 8 MiB
+  { half of the stream's 1 MiB each time, and half of the connection's 16 MiB
     not yet }
   Expect<string>(Answers).ToBe('WINDOW 1 0 00080000;WINDOW 1 0 00080000;' +
     'WINDOW 1 0 00080000;WINDOW 1 0 00080000;WINDOW 1 0 00080000;');
@@ -550,9 +550,9 @@ begin
   { the connection's window counts what is sent to a closed stream }
   FSession.CloseStream(Stream);
   Answers := '';
-  for Index := CHUNKS + 1 to 256 do
+  for Index := CHUNKS + 1 to 512 do
     Answers := Answers + Exchange(Frame(FRAME_DATA, 0, 1, Zeros(CHUNK)));
-  Expect<string>(Answers).ToBe('WINDOW 0 0 00400000;');
+  Expect<string>(Answers).ToBe('WINDOW 0 0 00800000;');
 end;
 
 procedure TSessionTests.TestWrongResponses;
