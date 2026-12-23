@@ -344,6 +344,18 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
     expect(new Map([["k", 1]])).toMatchObject(new Map([["k", {}]]));
   });
 
+  test("undefined matches {} as a Set member", () => {
+    expect(new Set([undefined])).toMatchObject(new Set([{}]));
+  });
+
+  test("null matches {} as a Map value", () => {
+    expect(new Map([["k", null]])).toMatchObject(new Map([["k", {}]]));
+  });
+
+  test("a primitive Map key matches {}", () => {
+    expect(new Map([[1, "v"]])).toMatchObject(new Map([[{}, "v"]]));
+  });
+
   test("a class instance without own keys matches a bigint", () => {
     expect(1n).toMatchObject(new Empty());
   });
@@ -362,6 +374,10 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
 
   test("an asymmetric matcher given as the expected value matches a primitive", () => {
     expect(5).toMatchObject(expect.any(Number));
+  });
+
+  test("the negated form fails for an asymmetric matcher that matches the primitive", () => {
+    expect(() => expect("x").not.toMatchObject(expect.any(String))).toThrow(Error);
   });
 
   test("an empty array does not match a primitive", () => {
@@ -415,13 +431,18 @@ describe("toMatchObject with a shape without keys and a value that is not an obj
     expected.k = {};
     expect(received).not.toMatchObject(expected);
   });
+});
 
-  test("toEqual does not match a String object's own key holding undefined with a matcher that accepts undefined", () => {
+// vitest's loose comparison counts a String object's own entry holding
+// undefined as a missing key, as it does an undefined array element; its
+// strict comparison counts the entry.
+describe("toEqual and toStrictEqual with a String object's own key holding undefined", () => {
+  test("toEqual does not match it with a matcher that accepts undefined", () => {
     const str = (v) => Object.assign(new String("a"), { x: v });
     expect(str(undefined)).not.toEqual(str(expect.toBeOneOf([undefined, 1])));
   });
 
-  test("toStrictEqual matches a String object's own key holding undefined with a matcher that accepts undefined", () => {
+  test("toStrictEqual matches it with a matcher that accepts undefined", () => {
     const str = (v) => Object.assign(new String("a"), { x: v });
     expect(str(undefined)).toStrictEqual(str(expect.toBeOneOf([undefined, 1])));
   });
@@ -563,6 +584,22 @@ describe("toMatchObject with a function", () => {
     const shape = { a: 1, get x() { reads++; return 1; } };
     expect(withKey()).not.toMatchObject(shape);
     expect(reads).toBe(0);
+  });
+
+  // below a shape object already under comparison, Vitest's subsetEquality
+  // compares the key in full without asking hasPropertyInObject
+  test("matches a received function's key below a shape that points back at itself", () => {
+    const shape = {};
+    shape.self = shape;
+    const f = () => {};
+    f.self = shape;
+    expect({ self: f }).toMatchObject(shape);
+  });
+
+  test("does not match a received function without the key below a shape that points back at itself", () => {
+    const shape = {};
+    shape.self = shape;
+    expect({ self: () => {} }).not.toMatchObject(shape);
   });
 });
 

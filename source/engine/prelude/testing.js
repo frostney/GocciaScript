@@ -890,7 +890,7 @@
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
     // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
     // only: a function in the prototype chain ends it, and a received function, primitive, null or undefined never
-    // gets here (partialWalk's holder check)
+    // gets here (partialWalk's checks)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
       if (ObjectPrototypeHasOwnProperty(o, k)) return true;
@@ -1048,16 +1048,18 @@
       // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
       // full comparison below, which matches it only with itself. Nor does a shape name a key of a primitive, null or
       // undefined, whatever the primitive's wrapper holds: like a received function, any of these matches a shape
-      // without keys only, as subsetEquality's every() over no keys is true for any received value
+      // without keys only, as subsetEquality's every() over no keys is true for any received value. The one exception
+      // is a received function's key below a shape object already under comparison, which subsetEquality compares in
+      // full without asking hasPropertyInObject
       if (isObject(b) && typeof b !== 'function') {
-        const keys = keysOf(b), holder = a !== null && typeof a === 'object';
+        const keys = keysOf(b), holder = a !== null && (typeof a === 'object' || typeof a === 'function');
         const root = activeShapes !== null ? activeShapes.root : iterablePairs;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
           // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
           const expected = b[k];
-          // a value that is not an object holds no key. Below a shape object already under comparison Vitest reads
+          // a primitive, null or undefined holds no key. Below a shape object already under comparison Vitest reads
           // the key off a received null or undefined and throws a TypeError; that gives no verdict, so the miss is
           // reported as anywhere else, which is the verdict Vitest's walk gives a primitive there
           if (!holder) return false;
@@ -1071,7 +1073,7 @@
               return false;
             continue;
           }
-          if (!hasPropertyInObject(a, k) ||
+          if (typeof a === 'function' || !hasPropertyInObject(a, k) ||
               !partialEqual(a[k], expected, root, null,
                 track ? { value: expected, next: activeShapes, root } : activeShapes, false))
             return false;
@@ -1422,25 +1424,27 @@
     // a snapshot's text: one line break before and after a multi-line value (AddSnapshotLineBreaks)
     const addSnapshotLineBreaks = (t) => (StringPrototypeIncludes(t, '\n') ? '\n' + t + '\n' : t);
     const isPropertyShape = (v) => v !== null && typeof v === 'object';
+    const isMergeObject = (v) => isPropertyShape(v) && !isArray(v);
     // the received value with the matcher's property shape put over it, for printing, as Vitest's deepMergeSnapshot
-    // puts it: under a key, a received value that is not an object keeps its place below an object shape (one
-    // without keys matches it), while an array element takes the shape's place (its deepMergeArray)
-    function mergePropertyShape(actual, shape, underKey) {
+    // puts it: at the top or under a key, a received value that is not an object other than an array keeps its place
+    // below such an object shape (a shape without keys matches a primitive, a shape with index keys an array; its
+    // isObject excludes arrays), while an array element takes the shape's place (its deepMergeArray)
+    function mergePropertyShape(actual, shape, element) {
       if (isAsym(shape)) return shape;
       if (isArray(actual) && isArray(shape)) {
         const merged = copyList(actual);
-        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i]));
+        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i], true));
         return merged;
       }
-      if (isPropertyShape(actual) && isPropertyShape(shape)) {
+      if (isMergeObject(actual) && isMergeObject(shape)) {
         const merged = {};
         const ak = keysOf(actual), as = getOwnPropertySymbols(actual), sk = keysOf(shape);
         for (let i = 0; i < ak.length; i++) put(merged, ak[i], actual[ak[i]]);
         for (let i = 0; i < as.length; i++) if (apply(propertyIsEnumerable, actual, [as[i]])) put(merged, as[i], actual[as[i]]);
-        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]], true));
+        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]], false));
         return merged;
       }
-      if (underKey && isPropertyShape(shape) && !isArray(shape) && !isPropertyShape(actual)) return actual;
+      if (!element && isMergeObject(shape)) return actual;
       return shape;
     }
     // an inline snapshot's common indentation removed, as Vitest's dedent does

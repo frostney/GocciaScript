@@ -124,4 +124,22 @@ describe("toMatchInlineSnapshot with a property shape", () => {
       }
     `);
   });
+
+  test("stores a received array under an object shape as the array", () => {
+    expect({ a: [5] }).toMatchInlineSnapshot({ a: { 0: expect.any(Number) } }, `
+      {
+        "a": [
+          5,
+        ],
+      }
+    `);
+  });
+
+  test("stores a received array at the top under an object shape as the array", () => {
+    expect([5]).toMatchInlineSnapshot({ 0: expect.any(Number) }, `
+      [
+        5,
+      ]
+    `);
+  });
 });
