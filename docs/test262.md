@@ -48,7 +48,9 @@ replacement is recorded in
 - CI assigns every normalized test ID to a deterministic shard, runs the
   configured shard matrix concurrently, then validates and merges it into the
   same canonical report and profile artifacts used by unsharded consumers.
-- CI uploads `test262-results.json` on every PR and main run. Main runs also
+- CI uploads `test262-results.json` on every main run and on every PR run that
+  runs test262 (one that changes a file it reads, the engine's sources among
+  them: [which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)). Main runs also
   publish the report to Vercel Blob when `BLOB_READ_WRITE_TOKEN` is configured,
   and the website compatibility dashboard reads those durable reports at
   request time with CDN caching.

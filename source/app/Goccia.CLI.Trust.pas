@@ -1566,7 +1566,7 @@ begin
   if Length(Blocking) > 0 then
     raise EGocciaConfigTrustError.Create(FormatUntrustedReport(Blocking,
       AProgramName, FStorePath, FStoreProblem, ATrustStoreArgument,
-      AArguments, GetCurrentDir));
+      AArguments, HostCurrentDirectory));
 end;
 
 { ── Report ────────────────────────────────────────────────────── }
@@ -1813,7 +1813,7 @@ var
   WorkingDirectory, Targets, Answer: string;
   I, Declaring, Unchanged: Integer;
 begin
-  WorkingDirectory := GetCurrentDir;
+  WorkingDirectory := HostCurrentDirectory;
   RequireTargetPaths('--trust', ATargets);
   Targets := DescribeTargets(ATargets, WorkingDirectory);
   for I := 0 to ATargets.Count - 1 do
@@ -1958,7 +1958,7 @@ var
   WorkingDirectory: string;
 begin
   RequireTargetPaths('--untrust', ATargets);
-  WorkingDirectory := GetCurrentDir;
+  WorkingDirectory := HostCurrentDirectory;
   Store := TGocciaTrustStore.Load(AStorePath);
   Report := TStringList.Create;
   try
