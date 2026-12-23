@@ -379,8 +379,10 @@ test('jobs checking out base.sha restore the PR upload action before uploading',
       const restoreIdx = steps.findIndex(
         s =>
           s.run &&
-          s.run.includes('$GITHUB_SHA:.github/actions/upload-artifact/action.yml') &&
-          s.run.includes('.github/actions/upload-artifact/action.yml'),
+          /^\s*mkdir -p \.github\/actions\/upload-artifact\s*$/m.test(s.run) &&
+          s.run.includes(
+            'git show "$GITHUB_SHA:.github/actions/upload-artifact/action.yml" > .github/actions/upload-artifact/action.yml',
+          ),
       );
       assert.ok(
         restoreIdx !== -1 && restoreIdx < uploadIdx,
