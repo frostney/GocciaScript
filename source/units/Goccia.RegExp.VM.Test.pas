@@ -34,6 +34,7 @@ type
     procedure TestCodePointKeepsCaseFoldingWithoutU;
     procedure TestCodePointBackReferenceTakesPairWhole;
     procedure TestCodePointKeepsCodeUnitPositions;
+    procedure TestUnicodeBackwardBackReferenceTakesPairWhole;
   public
     procedure SetupTests; override;
   end;
@@ -79,6 +80,8 @@ begin
     TestCodePointBackReferenceTakesPairWhole);
   Test('matching code points, a match is reported in UTF-16 code units',
     TestCodePointKeepsCodeUnitPositions);
+  Test('with u or v, a back reference matched backwards never starts ' +
+    'inside a pair', TestUnicodeBackwardBackReferenceTakesPairWhole);
 end;
 
 procedure TRegExpVMTests.TestShortSubjectGetsFloor;
@@ -447,6 +450,27 @@ procedure TRegExpVMTests.TestCodePointKeepsCodeUnitPositions;
 begin
   Expect<string>(CodePointMatch('b', '', EMOJI + 'ab')).ToBe('3-4');
   Expect<string>(CodePointMatch('x*', '', EMOJI)).ToBe('0-0');
+end;
+
+procedure TRegExpVMTests.TestUnicodeBackwardBackReferenceTakesPairWhole;
+begin
+  // The group takes the unpaired U+DE00 before x; the back reference before
+  // it would start inside the pair.
+  Expect<string>(FirstMatch('(?<=\1(.))x', 'u', EMOJI + LONE_LOW + 'x', False))
+    .ToBe('none');
+  Expect<string>(FirstMatch('(?<=\1(.))x', 'v', EMOJI + LONE_LOW + 'x', False))
+    .ToBe('none');
+  Expect<string>(FirstMatch('(?<=\1(.))x', 'iu', EMOJI + LONE_LOW + 'x',
+    False)).ToBe('none');
+  Expect<string>(FirstMatch('(?<!\1(.))x', 'u', EMOJI + LONE_LOW + 'x', False))
+    .ToBe('3-4');
+  Expect<string>(FirstMatch('(?<=\1(.))x', 'u', LONE_LOW + LONE_LOW + 'x',
+    False)).ToBe('2-3');
+  Expect<string>(FirstMatch('(?<=\1(.))x', 'u', EMOJI + EMOJI + 'x', False))
+    .ToBe('4-5');
+  // Without the flags the program compares code units.
+  Expect<string>(FirstMatch('(?<=\1(.))x', '', EMOJI + LONE_LOW + 'x', False))
+    .ToBe('3-4');
 end;
 
 begin

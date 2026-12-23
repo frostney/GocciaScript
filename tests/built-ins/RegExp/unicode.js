@@ -304,3 +304,53 @@ test("a lead surrogate escape before a braced escape is its own atom with u", ()
   expect(new RegExp("^\\uD83D\\u{41}$", "u").test("\uD83DA")).toBe(true);
   expect(new RegExp("\\uD83D\\u{DC38}+", "u").source).toBe("\\uD83D\\u{DC38}+");
 });
+
+describe("a back reference matched backwards with u compares whole characters", () => {
+  // U+1F600 is the surrogate pair U+D83D U+DE00; LOW is its second half alone.
+  const PAIR = String.fromCodePoint(0x1f600);
+  const LOW = String.fromCharCode(0xde00);
+
+  test("it does not start inside a surrogate pair", () => {
+    expect(/(?<=\1(.))x/u.exec(PAIR + LOW + "x")).toBe(null);
+  });
+
+  test("it does not start inside a pair with ignoreCase", () => {
+    expect(/(?<=\1(.))x/iu.exec(PAIR + LOW + "x")).toBe(null);
+  });
+
+  test("it does not start inside a pair before more of the lookbehind", () => {
+    expect(/(?<=\1(.)a)x/u.exec(PAIR + LOW + "ax")).toBe(null);
+  });
+
+  test("a named back reference does not start inside a pair", () => {
+    expect(/(?<=\k<a>(?<a>.))x/u.exec(PAIR + LOW + "x")).toBe(null);
+  });
+
+  test("a negative lookbehind matches where the pair is not the capture", () => {
+    const m = /(?<!\1(.))x/u.exec(PAIR + LOW + "x");
+    expect(m.index).toBe(3);
+    expect(m[1]).toBe(undefined);
+  });
+
+  test("an unpaired surrogate before another still matches", () => {
+    const m = /(?<=\1(.))x/u.exec(LOW + LOW + "x");
+    expect(m.index).toBe(2);
+    expect(m[1]).toBe(LOW);
+  });
+
+  test("a whole pair before another still matches", () => {
+    const m = /(?<=\1(.))x/u.exec(PAIR + PAIR + "x");
+    expect(m.index).toBe(4);
+    expect(m[1]).toBe(PAIR);
+  });
+
+  test("without u it compares code units", () => {
+    const m = /(?<=\1(.))x/.exec(PAIR + LOW + "x");
+    expect(m.index).toBe(3);
+    expect(m[1]).toBe(LOW);
+  });
+
+  test("matched forwards it does not end inside a pair", () => {
+    expect(/(.)\1x/u.exec(LOW + PAIR + "x")).toBe(null);
+  });
+});
