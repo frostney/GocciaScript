@@ -8,8 +8,8 @@ description: >-
   during the pause ends it on Linux and macOS (on Windows the pause runs its
   10 s).
   A first try that failed is followed by a warning that names the artifact when
-  the second try uploaded it; when both fail, or the one try of a job cancelled
-  before the step fails, the step fails with an error that names it.
+  the second try uploaded it; when both fail, or a cancel came before a second
+  try uploaded it, the step fails with an error that names it.
 
 inputs:
   name:
@@ -150,22 +150,27 @@ runs:
 
     # The second try's result, as an annotation that names the artifact, so a
     # recovered upload can be counted later and a job that failed after both
-    # tries says so. In a job cancelled before the step, a failed first try
-    # fails the step, as a direct upload did.
+    # tries says so. It runs in a cancelled job too, so a failed first try
+    # fails the step whenever the cancel came: before the step, during the
+    # pause or during the second try. GitHub reads %, CR and LF in a workflow
+    # command, so they are escaped as core.warning escapes them.
     - name: Report a retried upload
-      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}
+      if: ${{ always() && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}
       shell: bash
       env:
         ARTIFACT_NAME: ${{ inputs.name }}
         RECOVERED: ${{ steps.retry-v7.outcome == 'success' || steps.retry-v4.outcome == 'success' }}
-        ONE_TRY: ${{ steps.cancelled-at-start.outcome == 'success' }}
+        RETRIED: ${{ steps.retry-v7.outcome == 'failure' || steps.retry-v4.outcome == 'failure' }}
       run: |
+        name=${ARTIFACT_NAME//'%'/'%25'}
+        name=${name//$'\r'/'%0D'}
+        name=${name//$'\n'/'%0A'}
         if [ "$RECOVERED" = true ]; then
-          echo "::warning title=Artifact upload retried::The first try to upload artifact $ARTIFACT_NAME failed; the second try uploaded it."
-        elif [ "$ONE_TRY" = true ]; then
-          echo "::error title=Artifact upload failed::The try to upload artifact $ARTIFACT_NAME failed; the job was cancelled, so there was no second try."
+          echo "::warning title=Artifact upload retried::The first try to upload artifact $name failed; the second try uploaded it."
+        elif [ "$RETRIED" = true ]; then
+          echo "::error title=Artifact upload failed::Both tries to upload artifact $name failed; see the errors above."
           exit 1
         else
-          echo "::error title=Artifact upload failed::Both tries to upload artifact $ARTIFACT_NAME failed; see the errors above."
+          echo "::error title=Artifact upload failed::The first try to upload artifact $name failed; the job was cancelled before a second try uploaded it."
           exit 1
         fi

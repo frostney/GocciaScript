@@ -128,7 +128,7 @@ runs:
       run: exec sleep 10
 
     # The client writes each file of an artifact as it reads it, so a first try
-    # that failed part-way can leave some of the artifact's files, a last one
+    # that failed part-way can leave some of the artifact's files, one of them
     # cut short. The second try writes every file of the artifact again, and
     # replaces each one.
     - name: Retry artifact download (v8)

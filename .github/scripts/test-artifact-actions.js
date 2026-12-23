@@ -169,6 +169,27 @@ function parseActionSteps(text) {
   return parseSteps(lines, start, lines.length, 4);
 }
 
+// The `permissions:` mapping at the given key indentation between two lines:
+// an object of scopes, the string of a shorthand (`read-all`), or undefined.
+function readPermissions(lines, start, end, indent) {
+  const pad = ' '.repeat(indent);
+  for (let i = start; i < end; i += 1) {
+    const m = new RegExp(`^${pad}['"]?permissions['"]?\\s*:(.*)$`).exec(lines[i]);
+    if (!m) continue;
+    const value = stripComment(m[1]);
+    if (value !== '') return unquote(value);
+    const scopes = {};
+    for (let j = i + 1; j < end; j += 1) {
+      if (!lines[j].trim() || /^\s*#/.test(lines[j])) continue;
+      const s = new RegExp(`^${pad}  ['"]?([\\w-]+)['"]?\\s*:(.*)$`).exec(lines[j]);
+      if (!s) break;
+      scopes[s[1]] = unquote(s[2]);
+    }
+    return scopes;
+  }
+  return undefined;
+}
+
 function parseWorkflowJobs(text) {
   const lines = text.split('\n');
   const jobs = new Map();
@@ -186,7 +207,7 @@ function parseWorkflowJobs(text) {
       }
     }
     const steps = stepsStart === -1 ? [] : parseSteps(lines, stepsStart, end, 6);
-    jobs.set(currentJob, { steps });
+    jobs.set(currentJob, { steps, permissions: readPermissions(lines, jobStart, end, 4) });
   };
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -206,6 +227,7 @@ function parseWorkflowJobs(text) {
     }
   }
   finishJob(lines.length);
+  jobs.permissions = readPermissions(lines, 0, lines.length, 0);
   return jobs;
 }
 
@@ -401,25 +423,43 @@ test('the report step warns on a recovered upload and fails the step after two f
   assert.ok(report, 'action.yml must report the second try');
   assert.equal(steps[steps.length - 1], report, 'the report step must come last');
   assert.equal(report.shell, 'bash');
-  assert.equal(report.if, "${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}");
+  assert.equal(report.if, "${{ always() && (steps.first-v7.outcome == 'failure' || steps.first-v4.outcome == 'failure') }}", 'a failed first try must fail the step whenever the cancel came');
   assert.equal(report['continue-on-error'], undefined, 'the report step must fail the upload step');
   assert.equal(report.env?.ARTIFACT_NAME, '${{ inputs.name }}');
   assert.equal(
     report.env?.RECOVERED,
     "${{ steps.retry-v7.outcome == 'success' || steps.retry-v4.outcome == 'success' }}",
   );
-  assert.equal(report.env?.ONE_TRY, "${{ steps.cancelled-at-start.outcome == 'success' }}");
+  assert.equal(report.env?.RETRIED, "${{ steps.retry-v7.outcome == 'failure' || steps.retry-v4.outcome == 'failure' }}");
   const lines = (report.run || '').split('\n').map(line => line.trim()).filter(Boolean);
-  assert.equal(lines[0], 'if [ "$RECOVERED" = true ]; then', 'the warning branch must be the recovered one');
-  assert.match(lines[1], /^echo "::warning title=Artifact upload retried::.*\$ARTIFACT_NAME/);
-  assert.equal(lines[2], 'elif [ "$ONE_TRY" = true ]; then', 'a job cancelled before the step gets one try');
-  assert.match(lines[3], /^echo "::error title=Artifact upload failed::.*\$ARTIFACT_NAME.*no second try/);
-  assert.equal(lines[4], 'exit 1', 'a failed single try must fail the step');
-  assert.equal(lines[5], 'else');
-  assert.match(lines[6], /^echo "::error title=Artifact upload failed::Both tries to upload artifact \$ARTIFACT_NAME failed/);
-  assert.equal(lines[7], 'exit 1', 'two failed tries must fail the step');
-  assert.equal(lines[8], 'fi');
-  assert.equal(lines.length, 9);
+  const ifAt = lines.indexOf('if [ "$RECOVERED" = true ]; then');
+  assert.ok(ifAt > 0, 'the report must escape the name before it decides');
+  const tail = lines.slice(ifAt);
+  assert.match(tail[1], /^echo "::warning title=Artifact upload retried::.*\$name/);
+  assert.equal(tail[2], 'elif [ "$RETRIED" = true ]; then');
+  assert.match(tail[3], /^echo "::error title=Artifact upload failed::Both tries to upload artifact \$name failed/);
+  assert.equal(tail[4], 'exit 1', 'two failed tries must fail the step');
+  assert.equal(tail[5], 'else', 'a cancel before the second try finished');
+  assert.match(tail[6], /^echo "::error title=Artifact upload failed::.*\$name.*cancelled before a second try/);
+  assert.equal(tail[7], 'exit 1', 'a first try with no second try must fail the step');
+  assert.equal(tail[8], 'fi');
+  assert.equal(tail.length, 9);
+  const say = env => {
+    const r = spawnSync('bash', ['-c', report.run], {
+      env: { PATH: process.env.PATH, ARTIFACT_NAME: 'build', RECOVERED: 'false', RETRIED: 'false', ...env },
+      encoding: 'utf8',
+    });
+    return [r.status, r.stdout.trim()];
+  };
+  assert.deepEqual(say({ RECOVERED: 'true' }),
+    [0, '::warning title=Artifact upload retried::The first try to upload artifact build failed; the second try uploaded it.']);
+  assert.deepEqual(say({ RETRIED: 'true' }),
+    [1, '::error title=Artifact upload failed::Both tries to upload artifact build failed; see the errors above.']);
+  assert.deepEqual(say({}),
+    [1, '::error title=Artifact upload failed::The first try to upload artifact build failed; the job was cancelled before a second try uploaded it.']);
+  assert.deepEqual(say({ ARTIFACT_NAME: 'a%b\r\n::add-mask::x', RETRIED: 'true' }),
+    [1, '::error title=Artifact upload failed::Both tries to upload artifact a%25b%0D%0A::add-mask::x failed; see the errors above.'],
+    'a name must not end the workflow command or start another');
   const waits = steps.filter(s => /sleep \d+/.test(s.run || ''));
   assert.equal(waits.length, 1, 'one pause between the tries');
   for (const step of steps) {
@@ -468,10 +508,16 @@ test('every job checks the repository out at the workspace root before its first
   const workflows = loadWorkflows();
   let checkedJobs = 0;
   for (const [file, jobs] of workflows) {
-    for (const [jobId, { steps }] of jobs) {
+    for (const [jobId, { steps, permissions }] of jobs) {
       const first = steps.findIndex(s => s.uses === SHARED_USES || s.uses === SHARED_DOWNLOAD_USES);
       if (first === -1) continue;
       checkedJobs += 1;
+      // The checkout that brings the action needs the token to read contents.
+      const granted = permissions ?? jobs.permissions;
+      if (granted !== undefined) {
+        const contents = typeof granted === 'string' ? (/^(read|write)-all$/.test(granted) ? 'read' : 'none') : granted.contents;
+        assert.ok(contents === 'read' || contents === 'write', `${file} job ${jobId} checks out the action without contents: read`);
+      }
       const atRoot = s =>
         (s.uses || '').startsWith('actions/checkout@') && !s.with.path && !s.with.repository;
       const checkout = steps.findIndex(atRoot);
