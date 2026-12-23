@@ -8951,10 +8951,9 @@ begin
 end;
 
 procedure TCompiler.CompileTemplate(E: TGocciaTemplateWithInterpolationExpression; Dest: Integer);
-var Save, T, I: Integer;
+var Save, T, R, I: Integer; Part: TGocciaExpression; IsText: Boolean;
 begin
   Save := FS.FreeReg;
-  if E.Parts.Count = 0 then begin LoadString('', Dest); Exit; end;
   if IsVarReg(Dest) then
   begin
     T := AllocReg;
@@ -8964,13 +8963,20 @@ begin
     Exit;
   end;
   T := AllocReg;
-  LoadString('', Dest);
+  R := Dest;
   for I := 0 to E.Parts.Count - 1 do
   begin
-    ExprTo(E.Parts[I], T);
-    Emit(Ins(opToStr, T, T, 0));
-    Emit(Ins(opAdd, Dest, Dest, T));
+    { text needs no ToString, and none at all adds nothing }
+    Part := E.Parts[I];
+    IsText := (Part is TGocciaLiteralExpression) and (TGocciaLiteralExpression(Part).Kind = lkString);
+    if IsText and (TGocciaLiteralExpression(Part).StringValue = '') then Continue;
+    { the first part starts the result, each other is appended to it }
+    ExprTo(Part, R);
+    if not IsText then Emit(Ins(opToStr, R, R, 0));
+    if R = T then Emit(Ins(opAdd, Dest, Dest, T));
+    R := T;
   end;
+  if R = Dest then LoadString('', Dest);
   FreeTo(Save);
 end;
 

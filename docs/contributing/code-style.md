@@ -406,7 +406,7 @@ Units are organized by category using dot-separated names:
 | `Goccia.Modules.*` | Module resolution and loading configuration | `Resolver`, `Configuration`, `NodeResolution`, `Phases` |
 | `Goccia.Packages.*` | Package installation | `Install`, `Lockfile`, `Store`, `Crawl` |
 | `Goccia.Profiler.*` | Profile reports | `Compile`, `Report` |
-| `Goccia.Temporal.*` | Temporal calendar and time zone data | `Calendar`, `TimeZone`, `TimeZoneData`, `Utils` |
+| `Goccia.Temporal.*` | Temporal calendar and time zone data | `Calendar`, `TimeZone`, `TimeZoneAliases`, `TimeZoneData`, `Utils` |
 
 The engine's units in `source/engine/` take a flat `Goccia.<Name>` instead (`Goccia.Core`, `Goccia.Compiler`, `Goccia.VM`, `Goccia.ObjModel`).
 

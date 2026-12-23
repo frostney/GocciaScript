@@ -3151,11 +3151,12 @@ begin
 end;
 
 const
-  { A Brotli stream of 6,400,000 empty blocks, itself deflated: a few bytes
-    that decode to nothing and take far longer than either test below lets
-    them. }
+  { A few bytes that decode to nothing and take far longer than either test
+    below lets them: 680,000 empty deflate blocks, each with Huffman tables of
+    its own, compressed with Brotli. }
   EMPTY_BLOCKS_DEFLATE_BROTLI =
-    '9f01127af88fd456332cedae0610400054032025c96b51c0da043d3b00';
+    '9bdd117af89f05e5961b2b823c61aa93bf8f206ff7d84c335994822cd4248845fe43' +
+    'c2f54a6b2dbfbefafaab56929c183eecb304bd72a34107d14ef07cccc1afa12ed8ab0c';
 
 procedure THTTPClientTests.TestDeadlineEndsTheDecoding;
 var
