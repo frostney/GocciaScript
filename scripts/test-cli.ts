@@ -2142,8 +2142,17 @@ console.log("Map and Set lookups of BigInt keys (constant expected time per key)
   // one pass over 2,000 keys against eight over 250 in one process
   // (scripts/test-cli/growth.ts). A pass builds a Map or a Set of the keys
   // and looks each one up; the keys are made before the clock starts, and
-  // the table's work is about 95 per cent of a pass, the loop around it the
-  // rest.
+  // on an arm64 Mac the table's work is about 95 per cent of a pass, the loop
+  // around it the rest. On the macOS Intel runner, in 628 checks of the keys and 627 of the
+  // powers on the current engine, 120 of each alone and the rest beside the
+  // CLI checks, the larger pass took at most 1.30 and 1.51 times as long as
+  // the smaller ones, judged by the first nine rounds as the check judges,
+  // and at most 2.61 and 1.53 over any nine consecutive rounds of 25. The
+  // one-bucket hash took at least 7.54 times as long on the keys (39 checks)
+  // and the hash that ignored low zero limbs at least 5.17 times on the
+  // powers (314 checks), so the bounds are 4 and 2.8. That hash leaves the
+  // keys linear, so each regression has a check of its own. The old check's
+  // one run took 140 to 750 ms there against its fixed 2,000 ms.
   const tmp = mkdtemp("goccia-bigint-keys-");
   try {
     const timeout = 120_000;
@@ -2165,7 +2174,7 @@ console.log("Map and Set lookups of BigInt keys (constant expected time per key)
       unit: "keys",
       run: "pass",
       runs: "passes",
-    }, 250, { bound: 3, timeout });
+    }, 250, { bound: 4, timeout });
     // 2,000 powers of two, whose one set limb takes 32 values: a hash that
     // ignores low zero limbs puts them into 32 buckets. A power's limbs grow
     // with the size, so the current engine's hashing grows faster than
@@ -2183,7 +2192,7 @@ console.log("Map and Set lookups of BigInt keys (constant expected time per key)
       unit: "powers of two",
       run: "pass",
       runs: "passes",
-    }, 250, { bound: 3.5, timeout });
+    }, 250, { bound: 2.8, timeout });
   } finally {
     clean(tmp);
   }
