@@ -2614,9 +2614,9 @@ var
         if (DeadlineNs <> 0) and (GetNanoseconds >= DeadlineNs) then
           raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         { A reused connection the server closed between two hops, before
-          any response arrived: the hop (a GET or HEAD) is made again, once,
-          on a connection of its own. A response that did arrive is never
-          requested twice. }
+          any response arrived, or with a 408: the hop (a GET or HEAD) is
+          made again, once, on a connection of its own. Any other response
+          that did arrive is never requested twice. }
         if Reused and (E is EHTTPNoResponse) then
           Exit(False);
         raise;

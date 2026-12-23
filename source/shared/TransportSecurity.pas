@@ -1101,7 +1101,9 @@ end;
 
 { The OpenSSL calls that can write, each under the guard, so the window in
   which a SIGPIPE sent to the thread for another reason would be taken is
-  the call itself and not the waits between calls. }
+  the call itself and not the waits between calls. SSL_get_error reads the
+  thread's queue of errors, which another connection may have left one in; a
+  handshake empties it, the others need it emptied. }
 function GuardedSslConnect(const ASSL: PSSL): Integer;
 var
   Guard: TSigPipeGuard;
@@ -1121,6 +1123,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslRead(ASSL, ABuffer, ALength);
   finally
     EndSigPipeGuard(Guard);
@@ -1134,6 +1137,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslWrite(ASSL, ABuffer, ALength);
   finally
     EndSigPipeGuard(Guard);
@@ -1146,6 +1150,7 @@ var
 begin
   BeginSigPipeGuard(Guard);
   try
+    ErrClearError;
     Result := SslShutdown(ASSL);
   finally
     EndSigPipeGuard(Guard);
@@ -2080,9 +2085,6 @@ var
   Data: TOpenSSLData;
 begin
   Data := TOpenSSLData(AConnection.BackendData);
-  { SSL_get_error reads the thread's error queue, where another connection's
-    error may be left. }
-  ErrClearError;
   Result := GuardedSslRead(Data.SSL, @ABuffer[0], Length(ABuffer));
   if Result <= 0 then
     Result := OpenSSLStateAfter(Data.SSL, Result, TLS_READ_ERROR);
@@ -2101,7 +2103,6 @@ var
   Data: TOpenSSLData;
 begin
   Data := TOpenSSLData(AConnection.BackendData);
-  ErrClearError;
   Result := GuardedSslWrite(Data.SSL, ABuffer, ALength);
   if Result <= 0 then
     Result := OpenSSLStateAfter(Data.SSL, Result, TLS_WRITE_ERROR);

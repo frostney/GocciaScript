@@ -898,9 +898,9 @@ const later = new Set([await port(), await port(), await port()])
 console.log(first === second, together.has(first), together.size, [...later].every((p) => together.has(p)))
 " "true true 4 true"
 
-# Two files are two engines, and each has its own connections.
+# Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
 echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
-PORTS="$("$RUNNER" "$ALLOW_HOST" "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
+PORTS="$("$RUNNER" "$ALLOW_HOST" --jobs=1 "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
 if [ "$PORTS" -eq 2 ]; then
   echo "  PASS: engines do not share connections"
   PASS=$((PASS + 1))
