@@ -4,7 +4,7 @@ program ChargeCutNurseryTest;
 
   A structure charge (a new property key, a new shape) that takes the heap past the ceiling cuts the nursery's bound to
   its top, so that the next allocation collects (`HeapNativeCharge`). `AllocCell` measured "more than 1/16 of the
-  nursery" against that cut bound: when the nursery held under 512 bytes, a 32-byte accessor counted as big and was born
+  nursery" against that cut bound: when the nursery held under 384 bytes, a 24-byte accessor counted as big and was born
   in old space with no collection. Only arrays and objects born there are remembered, so the collector never updated
   the accessor's getter, which was still in the nursery, and the getter dangled after the next minor collection.
 
@@ -33,7 +33,7 @@ begin
 end;
 
 const
-  { above what the built-ins take on every target, so that each run has room to creep up to the limit }
+  { above what the built-ins take, so that each run has room to creep up to the limit }
   FIRST_CEILING = 3 * 1024 * 1024;
   CEILING_STEP = 1000;
   CEILINGS = 32;
