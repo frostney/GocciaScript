@@ -587,7 +587,8 @@ end;
   instruction goes too, unless it lands on a split (the VM's empty-loop exit looks at jumps to splits). }
 procedure TRegexMatcher.Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
 var
-  N, P, X, E, I, K, Depth, NewLen, T, Changes: Integer;
+  N, P, X, E, I, K, Head, Tail, S, ClassCount, ClassCap, NewCap, DestPos, Depth, NewLen, T, Changes: Integer;
+  TotalRanges, ClassTablePeakBytes: Int64;
   Dead: array of Boolean;
   Targets: array of Integer;
   Map: array of Integer;
@@ -595,7 +596,7 @@ var
   NewCode: array of UInt32;
   Ranges: TRegExpCharRangeArray;
   Cls: TRegExpCharClass;
-  Changed, Escapes: Boolean;
+  Changed, Escapes, HasTailJump: Boolean;
 
   function OpAt(I: Integer): TRegExpOpCode; inline; begin Result := TRegExpOpCode(FCodeArr[I] and $FF); end;
   function BxAt(I: Integer): Integer; inline; begin Result := Integer(FCodeArr[I] shr 8); end;
@@ -632,47 +633,80 @@ var
     if OpAt(I) = RX_CHAR then Exit(1);
     Result := Length(FProg.CharClasses[BxAt(I)].Ranges);
   end;
-  procedure AddRangesOf(I: Integer);
-  var J, L: Integer;
+  procedure AppendRangesOf(I: Integer; var Pos: Integer);
+  var Len: Integer;
   begin
     if OpAt(I) = RX_CHAR then
     begin
-      L := Length(Ranges);
-      SetLength(Ranges, L + 1);
-      Ranges[L].Lo := Cardinal(BxAt(I));
-      Ranges[L].Hi := Cardinal(BxAt(I));
+      Ranges[Pos].Lo := Cardinal(BxAt(I));
+      Ranges[Pos].Hi := Cardinal(BxAt(I));
+      Inc(Pos);
     end
     else
-      for J := 0 to High(FProg.CharClasses[BxAt(I)].Ranges) do
-      begin
-        L := Length(Ranges);
-        SetLength(Ranges, L + 1);
-        Ranges[L] := FProg.CharClasses[BxAt(I)].Ranges[J];
-      end;
-  end;
-  { sorted, merged ranges }
-  procedure Normalize;
-  var A, B: Integer; Tmp: TRegExpCharRange; Outp: TRegExpCharRangeArray;
-  begin
-    for A := 1 to High(Ranges) do
     begin
-      Tmp := Ranges[A];
-      B := A - 1;
-      while (B >= 0) and (Ranges[B].Lo > Tmp.Lo) do begin Ranges[B + 1] := Ranges[B]; Dec(B); end;
-      Ranges[B + 1] := Tmp;
-    end;
-    Outp := nil;
-    for A := 0 to High(Ranges) do
-      if (Length(Outp) > 0) and (Ranges[A].Lo <= Outp[High(Outp)].Hi + 1) then
+      Len := Length(FProg.CharClasses[BxAt(I)].Ranges);
+      if Len > 0 then
       begin
-        if Ranges[A].Hi > Outp[High(Outp)].Hi then Outp[High(Outp)].Hi := Ranges[A].Hi;
+        Move(FProg.CharClasses[BxAt(I)].Ranges[0], Ranges[Pos], Len * SizeOf(TRegExpCharRange));
+        Inc(Pos, Len);
+      end;
+    end;
+  end;
+  procedure SiftDown(Root, Limit: Integer);
+  var Child, Swap: Integer; Tmp: TRegExpCharRange;
+  begin
+    while Root * 2 + 1 <= Limit do
+    begin
+      Child := Root * 2 + 1;
+      Swap := Root;
+      if Ranges[Swap].Lo < Ranges[Child].Lo then Swap := Child;
+      if (Child + 1 <= Limit) and (Ranges[Swap].Lo < Ranges[Child + 1].Lo) then Swap := Child + 1;
+      if Swap = Root then Exit;
+      Tmp := Ranges[Root];
+      Ranges[Root] := Ranges[Swap];
+      Ranges[Swap] := Tmp;
+      Root := Swap;
+    end;
+  end;
+  { sorted, merged ranges in place }
+  procedure Normalize;
+  var M, A, B, OutLen: Integer; Tmp: TRegExpCharRange;
+  begin
+    M := Length(Ranges);
+    if M <= 1 then Exit;
+    if M <= 16 then
+    begin
+      for A := 1 to M - 1 do
+      begin
+        Tmp := Ranges[A];
+        B := A - 1;
+        while (B >= 0) and (Ranges[B].Lo > Tmp.Lo) do begin Ranges[B + 1] := Ranges[B]; Dec(B); end;
+        Ranges[B + 1] := Tmp;
+      end;
+    end
+    else
+    begin
+      for A := (M - 2) div 2 downto 0 do SiftDown(A, M - 1);
+      for A := M - 1 downto 1 do
+      begin
+        Tmp := Ranges[0];
+        Ranges[0] := Ranges[A];
+        Ranges[A] := Tmp;
+        SiftDown(0, A - 1);
+      end;
+    end;
+    OutLen := 1;
+    for A := 1 to M - 1 do
+      if Ranges[A].Lo <= Ranges[OutLen - 1].Hi + 1 then
+      begin
+        if Ranges[A].Hi > Ranges[OutLen - 1].Hi then Ranges[OutLen - 1].Hi := Ranges[A].Hi;
       end
       else
       begin
-        SetLength(Outp, Length(Outp) + 1);
-        Outp[High(Outp)] := Ranges[A];
+        if OutLen <> A then Ranges[OutLen] := Ranges[A];
+        Inc(OutLen);
       end;
-    Ranges := Outp;
+    if OutLen < M then SetLength(Ranges, OutLen);
   end;
   { the least number of characters any path from From to To consumes; -1 when a path leaves [From, To] }
   function MinConsumed(From, To_: Integer): Integer;
@@ -718,48 +752,119 @@ begin
   SetLength(Dead, N + 1);
   SetLength(Targets, N + 1);
   SetLength(Dist, N + 1);
+  ClassCount := Length(FProg.CharClasses);
+  ClassCap := ClassCount;
   Changes := 0;
+  { Targets is counted once and updated incrementally by R1; R2 and R3 only kill zero-target instructions. }
+  CountTargets;
   repeat
     Changed := False;
-    { R1, innermost alternatives first }
-    CountTargets;
-    for P := N - 4 downto 0 do
+    { R1, innermost runs of single-character alternatives folded at once }
+    P := N - 4;
+    while P >= 0 do
     begin
-      if Dead[P] or (OpAt(P) <> RX_SPLIT) then Continue;
+      if Dead[P] or (OpAt(P) <> RX_SPLIT) then begin Dec(P); Continue; end;
       X := BxAt(P);
-      if (X <> P + 3) or not IsSingle(P + 1) or Dead[P + 2] or (OpAt(P + 2) <> RX_JUMP) or not IsSingle(X) then Continue;
-      if IsGuardWord(P + 2) or (X + 1 > N) then Continue;
+      if (X <> P + 3) or not IsSingle(P + 1) or Dead[P + 2] or (OpAt(P + 2) <> RX_JUMP) or not IsSingle(X) then
+      begin
+        Dec(P);
+        Continue;
+      end;
+      if IsGuardWord(P + 2) or (X + 1 > N) then begin Dec(P); Continue; end;
       E := BxAt(P + 2);
-      if not ((E = X + 1) or ((X + 1 < N) and not Dead[X + 1] and (OpAt(X + 1) = RX_JUMP) and (BxAt(X + 1) = E) and
-         not IsGuardWord(X + 1))) then Continue;
-      if (Targets[P + 1] <> 0) or (Targets[P + 2] <> 0) or (Targets[X] <> 1) then Continue;
-      if (E <> X + 1) and (Targets[X + 1] <> 0) then Continue;
-      K := Length(FProg.CharClasses);
-      if K > REGEXP_MAX_OPERAND then Continue;
-      { Count retained synthesized ranges, both class tables during resize, and the source and replacement
-        range buffers during normalization (an output grow can briefly keep the old output as well). }
-      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes + Int64(2 * K + 1) * SizeOf(TRegExpCharClass) +
-        (Int64(RangeCountAt(P + 1)) + RangeCountAt(X)) * 3 * SizeOf(TRegExpCharRange));
+      HasTailJump := E <> X + 1;
+      if HasTailJump and not ((X + 1 < N) and not Dead[X + 1] and (OpAt(X + 1) = RX_JUMP) and (BxAt(X + 1) = E) and
+         not IsGuardWord(X + 1)) then
+      begin
+        Dec(P);
+        Continue;
+      end;
+      if (Targets[P + 1] <> 0) or (Targets[P + 2] <> 0) or (Targets[X] <> 1) then begin Dec(P); Continue; end;
+      if HasTailJump and (Targets[X + 1] <> 0) then begin Dec(P); Continue; end;
+      Tail := X;
+      Head := P;
+      while (Head >= 3) and
+            not Dead[Head - 3] and (OpAt(Head - 3) = RX_SPLIT) and (BxAt(Head - 3) = Head) and
+            IsSingle(Head - 2) and
+            not Dead[Head - 1] and (OpAt(Head - 1) = RX_JUMP) and (BxAt(Head - 1) = E) and
+            not IsGuardWord(Head - 1) and
+            (Targets[Head - 2] = 0) and (Targets[Head - 1] = 0) and (Targets[Head] = 1) do
+        Dec(Head, 3);
+      K := ClassCount;
+      if K > REGEXP_MAX_OPERAND then Break;
+      TotalRanges := RangeCountAt(Tail);
+      S := Head;
+      while S < Tail do
+      begin
+        Inc(TotalRanges, RangeCountAt(S + 1));
+        Inc(S, 3);
+      end;
+      if TotalRanges > High(Integer) then RaiseRegExpMemoryLimit;
+      if ClassCount >= ClassCap then
+      begin
+        NewCap := ClassCap * 2;
+        if NewCap < ClassCount + 8 then NewCap := ClassCount + 8;
+        if NewCap > REGEXP_MAX_OPERAND + 1 then NewCap := REGEXP_MAX_OPERAND + 1;
+        ClassTablePeakBytes := Int64(ClassCap + NewCap) * SizeOf(TRegExpCharClass);
+      end
+      else
+      begin
+        NewCap := ClassCap;
+        ClassTablePeakBytes := Int64(ClassCap) * SizeOf(TRegExpCharClass);
+      end;
+      { Count retained synthesized ranges, the class table (both old and new during a resize), and the
+        run's range buffer plus its shrunk copy when Normalize merges ranges in place. }
+      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes + ClassTablePeakBytes +
+        TotalRanges * 2 * SizeOf(TRegExpCharRange));
+      if NewCap > ClassCap then
+      begin
+        SetLength(FProg.CharClasses, NewCap);
+        ClassCap := NewCap;
+      end;
       Ranges := nil;
-      AddRangesOf(P + 1);
-      AddRangesOf(X);
+      SetLength(Ranges, Integer(TotalRanges));
+      DestPos := 0;
+      S := Head;
+      while S < Tail do
+      begin
+        AppendRangesOf(S + 1, DestPos);
+        Inc(S, 3);
+      end;
+      AppendRangesOf(Tail, DestPos);
       Normalize;
       Cls.Ranges := Ranges;
       Cls.PageFirstRange := nil;
-      SetLength(FProg.CharClasses, K + 1);
+      Ranges := nil;
       FProg.CharClasses[K] := Cls;
-      Inc(SynthesizedRangeBytes, Int64(Length(Ranges)) * SizeOf(TRegExpCharRange));
-      FCodeArr[P] := UInt32(Ord(RX_CHAR_CLASS)) or (UInt32(K) shl 8);
-      FCodeArr[P + 1] := UInt32(Ord(RX_JUMP)) or (UInt32(E) shl 8);
-      Dead[P + 2] := True;
-      Dead[X] := True;
-      if E <> X + 1 then Dead[X + 1] := True;
+      Inc(ClassCount);
+      Inc(SynthesizedRangeBytes, Int64(Length(Cls.Ranges)) * SizeOf(TRegExpCharRange));
+      FCodeArr[Head] := UInt32(Ord(RX_CHAR_CLASS)) or (UInt32(K) shl 8);
+      FCodeArr[Head + 1] := UInt32(Ord(RX_JUMP)) or (UInt32(E) shl 8);
+      S := Head;
+      while S < Tail do
+      begin
+        Dec(Targets[S + 3]);
+        if (E >= 0) and (E <= N) then Dec(Targets[E]);
+        Dead[S + 2] := True;
+        if S > Head then
+        begin
+          Dead[S] := True;
+          Dead[S + 1] := True;
+        end;
+        Inc(S, 3);
+      end;
+      Dead[Tail] := True;
+      if HasTailJump then
+      begin
+        Dead[Tail + 1] := True;
+        if (E >= 0) and (E <= N) then Dec(Targets[E]);
+      end;
+      if (E >= 0) and (E <= N) then Inc(Targets[E]);
       Changed := True;
       Inc(Changes);
-      CountTargets;
+      P := Head - 1;
     end;
     { R2 }
-    CountTargets;
     for P := 0 to N - 1 do
     begin
       if Dead[P] or (OpAt(P) <> RX_REPEAT_ENTER) then Continue;
@@ -792,7 +897,6 @@ begin
         Dead[K] := True;
         Changed := True;
         Inc(Changes);
-        CountTargets;
       end;
     end;
     { R3 }
@@ -833,10 +937,15 @@ begin
           Dead[P] := True;
           Changed := True;
           Inc(Changes);
-          CountTargets;
         end;
     end;
   until not Changed;
+  if ClassCount < ClassCap then
+  begin
+    CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+      Int64(ClassCap + ClassCount) * SizeOf(TRegExpCharClass));
+    SetLength(FProg.CharClasses, ClassCount);
+  end;
   if Changes = 0 then Exit;
 
   { compaction: dead instructions go, targets are renumbered (a dead target means the next live one); a jump
