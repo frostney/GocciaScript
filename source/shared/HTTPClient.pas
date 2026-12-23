@@ -2481,13 +2481,13 @@ begin
   try
     while True do
     begin
-      CheckCancelled;
-      Parsed := ParseHTTPURL(CurrentURL);
       if Retried then
         ARecorder.RestartHop
       else
         ARecorder.BeginHop(Method, CurrentURL);
       Retried := False;
+      CheckCancelled;
+      Parsed := ParseHTTPURL(CurrentURL);
       if Reused then
       begin
         { A redirect within the origin rides the connection that answered
@@ -2623,6 +2623,8 @@ begin
       except
         on E: Exception do
         begin
+          { Closing the connection is no part of the step that failed. }
+          ARecorder.EndStep;
           CloseConnection;
           { A cancelled request is not retried, whatever its read reported. }
           CheckCancelled;
@@ -2719,6 +2721,7 @@ begin
       Break;
     end;
   finally
+    ARecorder.EndStep;
     CloseConnection;
   end;
 end;
