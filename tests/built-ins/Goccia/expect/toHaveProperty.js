@@ -249,3 +249,24 @@ describe("toHaveProperty with a value compares a Set member with every candidate
     expect(second).toEqual([a, b]);
   });
 });
+
+// Vitest's toHaveProperty compares the expected value with the property's, equals(expected, value), so the expected
+// value's last key is compared first
+describe("toHaveProperty compares from the expected value's last key", () => {
+  class Boom extends Error {}
+  const boom = () => ({
+    get v() {
+      throw new Boom("read");
+    },
+  });
+
+  test("a getter below the expected value's last key runs before its other keys are compared", () => {
+    expect(() => expect({ p: { o: { v: 1 }, a: 1 } }).not.toHaveProperty("p", { a: 2, o: boom() })).toThrow(Boom);
+  });
+
+  // Vitest's equality reads the cause of its second operand's error, which is the property's here
+  test("the property's error's cause counts and the expected error's does not", () => {
+    expect({ e: new Error("m", { cause: "c" }) }).not.toHaveProperty("e", new Error("m"));
+    expect({ e: new Error("m") }).toHaveProperty("e", new Error("m", { cause: "c" }));
+  });
+});
