@@ -152,6 +152,12 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 (`engine.yml`) can be dispatched the same way; the engine guide's
 [Gate](../engine/README.md#gate) says what it runs and which runs cancel which.
 
+### Bun in the workflows
+
+Workflows install the latest Bun release: use `setup-bun` without a
+`bun-version`. When a new release breaks a check, fix the check. Johannes,
+23 Dec 2026: "the point is we should have the latest Bun version".
+
 ## After a merge
 
 A squash merge to `main` is delivered in up to three places without a further

@@ -39,4 +39,5 @@ Each ADR is listed by number with its first heading as its title:
 
 0121 is unused: it was reserved for the capability-gated provider imports proposal in
 [#1054](https://github.com/frostney/GocciaScript/pull/1054), which was withdrawn unmerged and superseded by
-[0122](0122-unified-capability-model.md).
+[0122](0122-unified-capability-model.md). 0176 was deleted: it set performance
+targets, which are not an architecture decision.

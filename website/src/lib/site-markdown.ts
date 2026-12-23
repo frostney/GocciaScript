@@ -27,7 +27,12 @@ import {
   type PerformanceSuite,
   type PerformanceSuiteData,
 } from "@/lib/performance-dashboard";
-import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
+import {
+  GOCCIA_JIT_DEFAULT_SINCE_LABEL,
+  PERFORMANCE_ENGINE_LABELS,
+  PERFORMANCE_SUITE_LABELS,
+} from "@/lib/performance-engines";
+import { performanceHeadline } from "@/lib/performance-headline";
 import {
   ECMASCRIPT_SCOPE_ANSWER,
   GOCCIASCRIPT_SUMMARY,
@@ -197,8 +202,8 @@ export function renderHomeMarkdown(
     "## Evidence",
     "",
     list([
-      `**Conformance.** test262, the official ECMAScript conformance suite, runs on every pull request and on main, and a regression against main fails the pull request. ${conformanceFigure}[by area on the compatibility dashboard](/compatibility).`,
-      "**Tested on every change.** 40,000+ JavaScript tests run on every pull request on Linux x64 and on six targets on main, plus differential suites checked against Bun and Vitest.",
+      `**Conformance.** test262, the official ECMAScript conformance suite, runs on every pull request that changes the engine and on main, and a regression against main fails the pull request. ${conformanceFigure}[by area on the compatibility dashboard](/compatibility).`,
+      "**Tested on every engine change.** 40,000+ JavaScript tests run on every pull request that changes the engine, on Linux x64, and on six targets on main, plus differential suites checked against Bun and Vitest.",
       `**Fuzzing and memory checks.** Every night, AFL++ fuzzes the engine and heap snapshot reader, and the full test suite runs under FreePascal's heap checker (heaptrc) and Valgrind memcheck; see the [nightly workflow](${GITHUB_REPO_URL}/actions/workflows/fuzz.yml). The [weekly GC-stress run](${GITHUB_REPO_URL}/actions/workflows/gc-stress.yml) collects garbage every 8 instructions across the whole test suite and the GC-sensitive part of test262.`,
       "**In production.** GocciaScript is the engine behind [Shotcup's hosted sandboxes](https://shotcup.dev), where every run gets a fresh engine with hard limits.",
       "**Prebuilt for six targets.** Every release and nightly provides binaries for macOS and Linux (x64 and arm64) and Windows (x64 and x86). [Install with the one-line installer or Homebrew on macOS](/installation).",
@@ -478,12 +483,16 @@ export function renderCompatibilityMarkdown(
   ].join("\n");
 }
 
+const PERFORMANCE_ENGINE_KEYS = Object.keys(PERFORMANCE_ENGINE_LABELS) as Array<
+  keyof typeof PERFORMANCE_ENGINE_LABELS
+>;
+
 function performanceRatio(value: number | null): string {
   return value === null ? "n/a" : `${value.toFixed(2)}x`;
 }
 
 function performanceSuiteLabel(suite: PerformanceSuite): string {
-  return suite === "awfy" ? "Are We Fast Yet" : "JetStream 3";
+  return PERFORMANCE_SUITE_LABELS[suite];
 }
 
 function performanceSuiteMarkdown(
@@ -501,12 +510,10 @@ function performanceSuiteMarkdown(
     "",
     "Each engine relative to QuickJS (1.00x is QuickJS; above it the engine was proportionally slower):",
     "",
-    `- Goccia interpreter (the target: below 1.00x): **${performanceRatio(point.gocciaInterpreterOverQuickjs)}**`,
-    `- Goccia with JIT: **${performanceRatio(point.gocciaJitOverQuickjs)}**`,
-    `- Node.js --jitless, interpreter-class context: **${performanceRatio(point.nodeJitlessOverQuickjs)}**`,
-    `- JSC (no JIT), interpreter-class context: **${performanceRatio(point.jscOverQuickjs)}**`,
-    `- Node.js with JIT (for scale): **${performanceRatio(point.nodeOverQuickjs)}**`,
-    `- JSC with JIT (for scale): **${performanceRatio(point.jscJitOverQuickjs)}**`,
+    ...PERFORMANCE_ENGINE_KEYS.map(
+      (key) =>
+        `- ${PERFORMANCE_ENGINE_LABELS[key]}: **${performanceRatio(point[key])}**`,
+    ),
     `- Workloads: ${compatibilityNumber(point.workloadCount)} (${compatibilityNumber(point.failedWorkloadCount)} failed)`,
     `- Runner: ${point.hardwareLabel}`,
     `- Commit: \`${point.shortSha}\``,
@@ -549,14 +556,23 @@ export function renderPerformanceMarkdown(
   return [
     frontmatter(
       "Performance Barometer - GocciaScript",
-      "GocciaScript's interpreter and its JIT against QuickJS, the bar for its first performance target, generated from the same data as the Performance Barometer page.",
+      "How fast GocciaScript's interpreter and its JIT run beside QuickJS, Node.js and JSC, generated from the same data as the Performance Barometer page.",
     ),
     "",
     "# Performance Barometer",
     "",
+    ...(data.status === "ready"
+      ? [
+          performanceHeadline(data, {
+            ratio: performanceRatio,
+            date: compatibilityDate,
+          }),
+          "",
+        ]
+      : []),
     "This is the concise Markdown representation of the GocciaScript Performance Barometer page. It is generated from the same retained main-branch AWFY and JetStream 3 reports as the HTML dashboard.",
     "",
-    `A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. The first performance target is an interpreter faster than QuickJS: the GocciaScript interpreter's two QuickJS ratios below 1.00x on every shipped platform. These reports measure Linux x64, where the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before ${GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a build without a JIT, so they count as the interpreter. Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count; Node.js and JSC, each with its JIT, are shown for scale. Because hosted CI runners span multiple CPU models and cross-engine ratios shift across hardware, the dashboard tracks each run's runner hardware class and compares trends within one CPU class while keeping older unrecorded reports readable.`,
+    `A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. On Linux x64 the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before ${GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a build without a JIT, so they count as the interpreter. JSC is JavaScriptCore. Because hosted CI runners span multiple CPU models and cross-engine ratios shift across hardware, the dashboard tracks each run's runner hardware class and compares trends within one CPU class while keeping older unrecorded reports readable.`,
     "",
     ...body,
     "",

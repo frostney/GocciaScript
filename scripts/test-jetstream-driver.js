@@ -414,7 +414,7 @@ console.log('jetstream-comment: barometer framing...');
     geomeanRatios: { goccia_over_qjs: 2, goccia_over_node: 4 },
   });
   assert(comment.includes('Performance Barometer'), 'uses canonical dashboard vocabulary');
-  assert(comment.includes('QuickJS is the bar for the interpreter-speed target'), 'names QuickJS as the target bar');
+  assert(comment.includes('QuickJS is the main reference engine'), 'names QuickJS as the main reference');
   assert(comment.includes('2.00×'), 'renders normalized ratio');
   assert(!comment.includes('vs Node.js --jitless'), 'a report without node-jitless has no node-jitless column');
 
@@ -463,7 +463,7 @@ console.log('jetstream-comment: barometer framing...');
     'JIT JSC gets a column of its own after JIT Node.js');
   assert(withJscJit.includes('| 2.00× | 3.00× | 2.50× | 4.00× | 5.00× |'), 'renders the JIT JSC ratio');
   assert(withJscJit.includes('JSC (JIT) 5.00×'), 'shows the JIT JSC geomean');
-  assert(withJscJit.includes('Node.js and JSC, each with its JIT, are shown for scale'), 'the footnote names both JIT engines as shown for scale');
+  assert(withJscJit.includes('Node.js and JSC (JIT) with them'), 'the footnote names both engines that run with their JITs');
 
   const withInterpreter = buildJetStreamComment({
     metadata: { engines: [{ name: 'goccia' }, { name: 'goccia-interpreter' }, { name: 'qjs' }] },

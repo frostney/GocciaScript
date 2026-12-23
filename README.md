@@ -23,15 +23,15 @@ Today the host is a FreePascal application; see
 [![Latest release](https://img.shields.io/github/v/release/frostney/GocciaScript?label=release)](https://github.com/frostney/GocciaScript/releases)
 
 - **Conformance you can check.** test262, the official ECMAScript conformance
-  suite, runs on every pull request and on main. When the run produces results
+  suite, runs on every pull request that changes the engine and on main. When the run produces results
   and a cached main baseline graded under the same contract is available, a
   pull request that turns a passing test into a failure other than a timeout,
   compared in the same mode, fails CI. The
   [compatibility dashboard](https://www.gocciascript.dev/compatibility) shows
   the current result by area, rendered from the published reports.
 - **Tested beyond the spec.** 40,000+ JavaScript tests run on every pull
-  request, and on six targets on main, with differential suites
-  checked against Bun and Vitest.
+  request that changes the engine, and on six targets on main, with
+  differential suites checked against Bun and Vitest.
 - **Fuzzed and memory-checked.** Every night the engine and its heap snapshot
   reader are [fuzzed](https://github.com/frostney/GocciaScript/actions/workflows/fuzz.yml),
   and the full test suite runs under FreePascal's heap checker and under
@@ -128,17 +128,18 @@ none of them ships yet.
 
 ## Where it is going
 
-The goals, in the order [VISION.md](VISION.md) sets them. The stable C ABI and
+These are the goals [VISION.md](VISION.md) sets. The stable C ABI and
 `.gcbundle` are planned; neither ships yet.
 
 - **Conformance.** All of test262 in every mode it requires, strict and
   non-strict, Annex B and staging included. Progress is on the
   [compatibility dashboard](https://www.gocciascript.dev/compatibility).
-- **Performance.** An interpreter faster than QuickJS first, then `.gcbundle`
-  bytecode artifacts, a baseline JIT on every target (today only Linux x86-64
-  has one) and a compiled executable; see [Benchmarks](docs/benchmarks.md).
-- **1.0.** A stable C ABI and public API, all of test262, an interpreter faster
-  than QuickJS, and `.gcbundle`.
+- **Performance.** Excellent performance matters in an engine people embed.
+  `.gcbundle` bytecode artifacts, a baseline JIT on every target (today only
+  Linux x86-64 has one) and a compiled executable are planned. The
+  [Performance Barometer](https://www.gocciascript.dev/performance) shows the
+  current measurements, and [Benchmarks](docs/benchmarks.md) explains them.
+- **1.0.** A stable C ABI and public API, all of test262, and `.gcbundle`.
 
 ## Reference host: a sandbox for AI agents
 
@@ -186,7 +187,7 @@ and [Built-ins — Sandbox Modules](docs/built-ins.md#sandbox-modules).
 ## ECMAScript implementation and recommended profile
 
 GocciaScript implements core ECMAScript and runs the official test262 corpus on
-every PR and on main. The exact current result is rendered from published
+every PR that changes the engine and on main. The exact current result is rendered from published
 main-branch data on the live
 [ECMAScript compatibility dashboard](https://www.gocciascript.dev/compatibility);
 canonical prose does not freeze a historical percentage.

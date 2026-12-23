@@ -740,7 +740,7 @@ rebuilding it meanwhile does not fail the rest of the run. A
 `TIMEOUT` is not a failure: verifying a large heap at every collection is slow,
 which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
-[engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine workflow runs
+[engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request that changes the engine, the Engine workflow runs
 the regress scripts it lists on i386-win32 with a 16 KB nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB
 nursery, which collects inside realm setup calls a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)).
 The scheduled GC-stress workflow below runs on Linux x86-64 only, and i386 reads a call's arguments in another order, so a root
