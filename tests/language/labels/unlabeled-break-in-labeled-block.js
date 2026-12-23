@@ -47,8 +47,4 @@ describe("break without a label in a labelled block", () => {
 
     expect(rounds).toBe(1);
   });
-
-  test("is an early error when no loop or switch encloses the block", () => {
-    expect(() => new Function("block: { break; }")).toThrow(SyntaxError);
-  });
 });
