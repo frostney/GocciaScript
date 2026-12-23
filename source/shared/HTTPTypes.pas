@@ -69,6 +69,69 @@ type
     with a network error, or answer with the redirect response itself. }
   THTTPRedirectMode = (hrmFollow, hrmError, hrmManual);
 
+  { The steps of one hop, in the order it makes them. hesLookup includes the
+    checks of the addresses it finds; hesConnect covers every address tried;
+    hesSecure is the TLS handshake; hesWait ends at the response's first
+    byte. A hop on an open connection makes no lookup, connection or
+    handshake, and one to a name the policy refuses, or that was cancelled
+    before it began, makes no step. }
+  THTTPExchangeStep = (hesLookup, hesConnect, hesSecure, hesSend, hesWait,
+    hesReceive);
+
+  { One hop of a request: what was sent, what came back and how long each
+    step took. StartedNanoseconds and FinishedNanoseconds are GetNanoseconds
+    readings (TimingUtils). }
+  THTTPExchange = record
+    Method: string;
+    { The hop's URL, without its fragment. }
+    URL: string;
+    { Every header field as it was sent, the client's own included; empty for
+      a hop that ended before it could send. }
+    RequestHeaders: THTTPHeaders;
+    { The request line and the header fields; the body alone. }
+    RequestHeaderBytes: Integer;
+    RequestBodyBytes: Integer;
+    { The address connected to; empty for a hop that connected to none. }
+    RemoteAddress: string;
+    { The hop used a connection an earlier one had opened. }
+    ReusedConnection: Boolean;
+    { The version the status line names, such as 'HTTP/1.1'. This and the
+      fields down to ResponseBodyBytes are empty for a hop no response's
+      headers arrived for. }
+    ResponseProtocol: string;
+    StatusCode: Integer;
+    StatusText: string;
+    { In the order they arrived, their names in lower case and their values
+      without the white space around them, as THTTPResponse.Headers. }
+    ResponseHeaders: THTTPHeaders;
+    { The status line and the header fields as received; the body without its
+      chunked framing and before its content codings are undone (0 for one
+      that was not read whole). }
+    ResponseHeaderBytes: Integer;
+    ResponseBodyBytes: Integer;
+    { The start on the wall clock, since the Unix epoch. }
+    StartedEpochNanoseconds: Int64;
+    StartedNanoseconds: Int64;
+    FinishedNanoseconds: Int64;
+    { Each step's time, up to the failure for the one that failed, and
+      HTTP_STEP_NOT_MADE for a step the hop did not make. What they leave of
+      the hop's whole time was spent on none of them, such as an attempt on
+      an open connection the server had closed. }
+    StepNanoseconds: array[THTTPExchangeStep] of Int64;
+    { Why the request ended here without a response: the hop failed, or its
+      redirect could not be followed or its body not decoded. Empty
+      otherwise. And the destination, when its check refused it
+      (EHTTPDestinationDenied.Scope). }
+    Error: string;
+    DeniedScope: string;
+  end;
+
+  { Called once for each hop, in order, on the thread that performs the
+    request: for a redirect before the next hop begins, for the last hop once
+    the request has succeeded or failed. An event that raises fails the
+    request. }
+  THTTPExchangeEvent = procedure(const AExchange: THTTPExchange) of object;
+
   { Per-request network policy.
 
     Separate from the allowlist because the allowlist answers "which names may
@@ -101,6 +164,8 @@ type
       network, and raises EHTTPError (HTTP_REQUEST_CANCELLED_MESSAGE). The
       caller keeps its reference for the length of the call. }
     Cancellation: TNetworkCancellation;
+    { Optional: told of every hop the request made; see THTTPExchangeEvent. }
+    OnExchange: THTTPExchangeEvent;
   end;
 
   THTTPParsedURL = record
@@ -117,6 +182,8 @@ const
   DEFAULT_MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
   { The error of a request its policy's Cancellation ended. }
   HTTP_REQUEST_CANCELLED_MESSAGE = 'HTTP request cancelled';
+  { THTTPExchange.StepNanoseconds of a step the hop did not make. }
+  HTTP_STEP_NOT_MADE = -1;
 
 function DefaultHTTPPolicy: THTTPRequestPolicy;
 
@@ -164,6 +231,7 @@ begin
   Result.MethodHostCheck := nil;
   Result.RedirectMode := hrmFollow;
   Result.Cancellation := nil;
+  Result.OnExchange := nil;
 end;
 
 constructor EHTTPDestinationDenied.CreateDenied(const AScope, AReason: string);
