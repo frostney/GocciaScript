@@ -256,7 +256,7 @@ begin
     TestTrSetsHoldWholeCharacters);
   Test('tr gives back exactly what it reserved when a reserve is refused',
     TestTrBalancesMemoryWhenRefused);
-  Test('a tr range spans at most 4,096 characters, counted whole',
+  Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
     TestTrRangeLimitCountsWholeCharacters);
 end;
 
