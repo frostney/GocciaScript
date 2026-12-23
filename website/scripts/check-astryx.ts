@@ -16,9 +16,10 @@
  *
  * A finding that only moved, such as with a renamed file or a message an
  * upgrade rewords, is moved in the baseline by hand. `--base <commit>` fails
- * when the baseline holds more findings in all than the source has in that
- * commit, so it can only shrink. Both are counted by the installed version, so
- * an upgrade that finds more in the same code is no exception.
+ * when the baseline holds more findings of a message, over all files, than the
+ * source has in that commit, so it can only shrink. Both are counted by the
+ * installed version, so an upgrade that finds more in the same code is no
+ * exception.
  *
  * The command names only the first five findings, so the check calls the scan
  * behind it. That scan is not part of the package's public interface. If an
@@ -73,9 +74,20 @@ export async function astryxFindings(site: string): Promise<Finding[]> {
 }
 
 export function readBaseline(site: string): Baseline {
-  return JSON.parse(
+  const baseline = JSON.parse(
     readFileSync(path.join(site, BASELINE_FILE), "utf8"),
   ) as Baseline;
+  for (const [file, messages] of Object.entries(baseline)) {
+    for (const [message, recorded] of Object.entries(messages)) {
+      // A count that is no number would compare as neither more nor fewer.
+      if (!Number.isSafeInteger(recorded) || recorded < 1) {
+        throw new Error(
+          `${BASELINE_FILE}: ${file}: ${message}: not a count: ${JSON.stringify(recorded)}`,
+        );
+      }
+    }
+  }
+  return baseline;
 }
 
 function count(findings: readonly Finding[]): Baseline {
@@ -141,14 +153,14 @@ export function shrinkBaseline(
   return shrunk;
 }
 
-/** Why the baseline of the site at `site` holds more than it may after the
- *  commit `base`, or null when it does not. */
+/** The messages the baseline of the site at `site` records more findings of
+ *  than its source had in the commit `base`. */
 export async function baselineGrowth(
   site: string,
   base: string,
-): Promise<string | null> {
+): Promise<string[]> {
   const before = mkdtempSync(path.join(tmpdir(), "goccia-astryx-"));
-  let allowed: number;
+  const allowed = new Map<string, number>();
   try {
     const archive = path.join(before, "src.tar");
     git(site, ["archive", `--output=${archive}`, base, "src"]);
@@ -156,16 +168,24 @@ export async function baselineGrowth(
       encoding: "utf8",
     });
     if (tar.status !== 0) throw new Error(`tar failed: ${tar.stderr}`);
-    allowed = (await astryxFindings(before)).length;
+    for (const { message } of await astryxFindings(before)) {
+      allowed.set(message, (allowed.get(message) ?? 0) + 1);
+    }
   } finally {
     rmSync(before, { recursive: true, force: true });
   }
-  const now = Object.values(readBaseline(site))
-    .flatMap((messages) => Object.values(messages))
-    .reduce((sum, each) => sum + each, 0);
-  return now > allowed
-    ? `${BASELINE_FILE} records ${now} findings, and the source at ${base} has ${allowed}. It can only shrink: use Astryx's component, or move another finding over with this change.`
-    : null;
+  const recorded = new Map<string, number>();
+  for (const messages of Object.values(readBaseline(site))) {
+    for (const [message, each] of Object.entries(messages)) {
+      recorded.set(message, (recorded.get(message) ?? 0) + each);
+    }
+  }
+  return [...recorded]
+    .filter(([message, now]) => now > (allowed.get(message) ?? 0))
+    .map(
+      ([message, now]) =>
+        `${message} (${now}, ${allowed.get(message) ?? 0} at ${base})`,
+    );
 }
 
 if (import.meta.main) {
@@ -177,8 +197,12 @@ if (import.meta.main) {
       process.exit(2);
     }
     const growth = await baselineGrowth(site, base);
-    if (growth) console.error(growth);
-    process.exit(growth ? 1 : 0);
+    if (growth.length > 0) {
+      console.error(
+        `${BASELINE_FILE} can only shrink, and records more findings than the source had. Use Astryx's component, prop or token instead:\n  ${growth.join("\n  ")}`,
+      );
+    }
+    process.exit(growth.length > 0 ? 1 : 0);
   }
   const findings = await astryxFindings(site);
   let baseline = readBaseline(site);

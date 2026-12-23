@@ -115,18 +115,33 @@ describe("the baseline against the commit a change starts from", () => {
 
   test("may record what the source had, moved or fewer", async () => {
     record({ "src/a.tsx": { [DIV]: 2 } });
-    expect(await baselineGrowth(website, "HEAD")).toBeNull();
+    expect(await baselineGrowth(website, "HEAD")).toEqual([]);
     record({ "src/a.tsx": { [DIV]: 1 }, "src/b.tsx": { [DIV]: 1 } });
-    expect(await baselineGrowth(website, "HEAD")).toBeNull();
+    expect(await baselineGrowth(website, "HEAD")).toEqual([]);
     record({ "src/b.tsx": { [DIV]: 1 } });
-    expect(await baselineGrowth(website, "HEAD")).toBeNull();
+    expect(await baselineGrowth(website, "HEAD")).toEqual([]);
   });
 
   test("may not record more", async () => {
     record({ "src/a.tsx": { [DIV]: 3 } });
-    expect(await baselineGrowth(website, "HEAD")).toContain(
-      "records 3 findings, and the source at HEAD has 2",
-    );
+    expect(await baselineGrowth(website, "HEAD")).toEqual([
+      `${DIV} (3, 2 at HEAD)`,
+    ]);
+  });
+
+  test("may not trade a finding for one of another kind", async () => {
+    const h1 = "raw `<h1>`: use `Heading`";
+    record({ "src/a.tsx": { [DIV]: 1, [h1]: 1 } });
+    expect(await baselineGrowth(website, "HEAD")).toEqual([
+      `${h1} (1, 0 at HEAD)`,
+    ]);
+  });
+
+  test("may not hold a count that is no number", () => {
+    for (const count of ["0x9", 1.5, 0, null]) {
+      record({ "src/a.tsx": { [DIV]: count } });
+      expect(() => readBaseline(website)).toThrow("not a count");
+    }
   });
 
   test("fails when the commit cannot be read", async () => {
