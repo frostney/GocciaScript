@@ -298,7 +298,8 @@ function IsValidShellVariableName(const AName: string): Boolean;
 implementation
 
 uses
-  SandboxShellFilters;
+  SandboxShellFilters,
+  TextSemantics;
 
 const
   BUFFER_INITIAL_CAPACITY = 128;
@@ -1757,7 +1758,7 @@ begin
         if Pos(Arg[CharIndex], AAllowedFlags) = 0 then
         begin
           WriteUsageError(AError, AExitCode, ACommand,
-            Format('unknown option -%s', [Arg[CharIndex]]));
+            'unknown option -' + DescribeCharacterAt(Arg, CharIndex));
           Exit(False);
         end;
         if Pos(Arg[CharIndex], AFlags) = 0 then

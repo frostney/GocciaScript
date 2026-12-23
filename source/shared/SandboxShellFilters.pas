@@ -55,7 +55,8 @@ implementation
 uses
   NumericText,
   SandboxGlob,
-  StringIndex;
+  StringIndex,
+  TextSemantics;
 
 const
   DEFAULT_HEAD_TAIL_LINES = 10;
@@ -1125,7 +1126,7 @@ begin
           'f': FoldCase := True;
         else
           AShell.WriteUsageError(AError, AExitCode, 'sort',
-            'unknown option -' + Arg[FlagIdx]);
+            'unknown option -' + DescribeCharacterAt(Arg, FlagIdx));
           Exit;
         end;
     end
@@ -2927,7 +2928,8 @@ var
                         (Ord(AScript[Cursor]) - Ord('0'));
                     end;
                 else
-                  AErr := 'unknown s flag: ' + AScript[Cursor];
+                  AErr := 'unknown s flag: ' +
+                    DescribeCharacterAt(AScript, Cursor);
                   Exit(False);
                 end;
                 Inc(Cursor);
@@ -2966,7 +2968,8 @@ var
               Cmd.DstChars := RepText;
             end;
         else
-          AErr := 'unsupported sed command: ' + CmdChar;
+          AErr := 'unsupported sed command: ' +
+            DescribeCharacterAt(AScript, Cursor - 1);
           Exit(False);
         end;
 
@@ -3290,7 +3293,7 @@ begin
           'i': InPlace := True;
         else
           AShell.WriteUsageError(AError, AExitCode, 'sed',
-            'unknown option -' + Arg[FlagIdx]);
+            'unknown option -' + DescribeCharacterAt(Arg, FlagIdx));
           Exit;
         end;
     end
@@ -3803,7 +3806,7 @@ begin
           'r', 'R': RecursiveMode := True;
         else
           AShell.WriteUsageError(AError, AExitCode, 'grep',
-            'unknown option -' + Arg[FlagIdx]);
+            'unknown option -' + DescribeCharacterAt(Arg, FlagIdx));
           Exit;
         end;
     end
