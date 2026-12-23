@@ -65,7 +65,7 @@ begin
     TestDecimalRoundingBoundaries);
   Test('long decimals truncate past 768 significant digits with sticky rounding',
     TestLongDecimalTruncationAndStickyRounding);
-  Test('exponents past 1,000,000 cancel against the digits; ones beyond Int64 give signed Infinity or zero',
+  Test('exponents past 1,000,000 cancel against the digits; ones too large to cancel give signed Infinity or zero',
     TestLargeExponentCancellationAndBounds);
   Test('long decimal scan invokes and propagates step callback',
     TestLongDecimalStepCallback);
@@ -453,6 +453,26 @@ begin
   ExpectBitsHex('neg-exp-thousands-neg',
     DecimalTextToNumber('-1' + MillionZeros + 'e-' + ExponentNines),
     UInt64($8000000000000000));
+  // An exponent of 10^15 and its neighbours beside a million digits that
+  // cancel only a part of it.
+  ExpectBitsHex('exp-1e15-frac-zeros',
+    DecimalTextToNumber('0.' + MillionZeros + '1e1000000000000000'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('neg-exp-1e15-frac-zeros',
+    DecimalTextToNumber('-0.' + MillionZeros + '1e1000000000000000'),
+    UInt64($FFF0000000000000));
+  ExpectBitsHex('exp-1e15-int-zeros',
+    DecimalTextToNumber('1' + MillionZeros + 'e-1000000000000000'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('neg-exp-1e15-int-zeros',
+    DecimalTextToNumber('-1' + MillionZeros + 'e-1000000000000000'),
+    UInt64($8000000000000000));
+  ExpectBitsHex('exp-1e15-less-one-frac-zeros',
+    DecimalTextToNumber('0.' + MillionZeros + '1e999999999999999'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('exp-1e15-plus-one-frac-zeros',
+    DecimalTextToNumber('0.' + MillionZeros + '1e1000000000000001'),
+    UInt64($7FF0000000000000));
   ExpectBitsHex('exp-int64-high',
     DecimalTextToNumber('1e9223372036854775807'), UInt64($7FF0000000000000));
   ExpectBitsHex('exp-int64-low',

@@ -253,14 +253,25 @@ describe("Number constructor", () => {
     expect(Number("1" + zeros + "e-" + "0".repeat(5000) + "1000001")).toBe(1);
   });
 
-  test("an exponent no digits can cancel gives Infinity or zero, with the sign kept", () => {
-    const zeros = "0".repeat(1000001);
+  test("an exponent with no digits to cancel it gives Infinity or zero, with the sign kept", () => {
     expect(Number("1e100000000000000000000")).toBe(Infinity);
     expect(Number("-1e100000000000000000000")).toBe(-Infinity);
     expect(Object.is(Number("1e-100000000000000000000"), 0)).toBe(true);
     expect(Object.is(Number("-1e-100000000000000000000"), -0)).toBe(true);
+  });
+
+  test("an exponent too large for its digits to cancel gives Infinity or zero, with the sign kept", () => {
+    const zeros = "0".repeat(1000001);
+    expect(Number("0." + zeros + "1e1000000000000000")).toBe(Infinity);
+    expect(Number("-0." + zeros + "1e1000000000000000")).toBe(-Infinity);
+    expect(Object.is(Number("1" + zeros + "e-1000000000000000"), 0)).toBe(true);
+    expect(Object.is(Number("-1" + zeros + "e-1000000000000000"), -0)).toBe(true);
     expect(Number("0." + zeros + "1e" + "9".repeat(5000))).toBe(Infinity);
     expect(Object.is(Number("-1" + zeros + "e-" + "9".repeat(5000)), -0)).toBe(true);
+  });
+
+  test("a zero significand keeps its sign under an exponent past 1,000,000", () => {
+    expect(Object.is(Number("0e" + "9".repeat(5000)), 0)).toBe(true);
     expect(Object.is(Number("-0e" + "9".repeat(5000)), -0)).toBe(true);
   });
 

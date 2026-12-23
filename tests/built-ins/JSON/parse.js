@@ -579,6 +579,9 @@ test("JSON.parse converts decimals whose exponent past 1,000,000 is cancelled by
   const millionOneZeros = "0".repeat(1000001);
   expect(JSON.parse("0." + millionOneZeros + "1e1000001")).toBe(0.1);
   expect(JSON.parse("1" + millionOneZeros + "e-1000001")).toBe(1);
+});
+
+test("JSON.parse gives Infinity or zero, with the sign kept, for an exponent with no digits to cancel it", () => {
   expect(JSON.parse("1e100000000000000000000")).toBe(Infinity);
   expect(Object.is(JSON.parse("-1e-100000000000000000000"), -0)).toBe(true);
 });
