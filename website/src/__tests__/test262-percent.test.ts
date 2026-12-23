@@ -10,6 +10,13 @@ describe("compatibilityPercent", () => {
     expect(compatibilityPercent(0, 3)).toBe("0.0%");
   });
 
+  test("never shows a rate below 100 as 100", () => {
+    expect(compatibilityPercent(1999, 2000)).toBe(">99.9%");
+    expect(compatibilityPercent(99_999, 100_000)).toBe(">99.9%");
+    expect(compatibilityPercent(1998, 2000)).toBe("99.9%");
+    expect(compatibilityPercent(2000, 2000)).toBe("100.0%");
+  });
+
   test("handles empty report counts without dividing by zero", () => {
     expect(compatibilityPercent(0, 0)).toBe("0.0%");
     expect(compatibilityPercent(0, -1)).toBe("0.0%");

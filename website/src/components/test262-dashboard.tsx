@@ -5,6 +5,12 @@ import {
   SegmentedControlItem,
 } from "@astryxdesign/core/SegmentedControl";
 import { type CSSProperties, useMemo, useRef, useState } from "react";
+import {
+  type Test262Count,
+  test262CategoryCount,
+  test262CountText,
+  test262SummaryCount,
+} from "@/lib/test262-counts";
 import type {
   Test262CategorySummary,
   Test262DashboardData,
@@ -17,6 +23,7 @@ import {
   test262ModeRate,
   test262ModeRates,
 } from "@/lib/test262-modes";
+import { compatibilityPercent } from "@/lib/test262-percent";
 
 const CATEGORY_COLORS: Record<string, string | undefined> = {
   total: "#2d4a2b",
@@ -47,16 +54,18 @@ const TIMELINE_RANGES: { value: TimelineRange; label: string; days: number }[] =
     { value: "all", label: "All time", days: Number.POSITIVE_INFINITY },
   ];
 
-/** Earlier points ran each file once, so run totals, the pass rate and the
- *  duration step where reports began running both modes. */
-const MODE_CUTOVER_NOTE =
-  "Points from before the runner ran both modes ran each test file once, so the totals, the pass rate and the duration step where both modes begin. A category's line starts at the first run that covers it, as annexB's does.";
+/** Why the two charts step, and what the points without test counts show. */
+const RATE_CHART_NOTE =
+  "The share of tests that pass. Points published while the reports counted only runs show the share of runs that pass, and their tooltips say so. The rate steps where the runner began to run tests in both modes. A category's line starts at the first report that covers it, as annexB's does.";
+const DURATION_CHART_NOTE =
+  "The duration steps where the runner began to run tests in both modes.";
 
 function fmt(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-function percent(rate: number): string {
+/** A bar's width; the figure beside it comes from `countRate`. */
+function barWidth(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
 
@@ -64,8 +73,12 @@ function minutes(seconds: number): string {
   return `${(seconds / 60).toFixed(1)} min`;
 }
 
-function passRate(passed: number, run: number): number {
-  return run > 0 ? passed / run : 0;
+function passRate(passed: number, total: number): number {
+  return total > 0 ? passed / total : 0;
+}
+
+function countRate({ passed, total }: Test262Count): string {
+  return compatibilityPercent(passed, total);
 }
 
 export function formatTest262CategoryLabel(category: string): string {
@@ -149,10 +162,13 @@ function categoryRate(
   category: string,
 ): number | null {
   if (category === "total") {
-    return passRate(point.summary.passed, point.summary.totalRun);
+    const { passed, total } = test262SummaryCount(point.summary);
+    return passRate(passed, total);
   }
   const item = point.summary.byCategory.find((c) => c.category === category);
-  return item ? passRate(item.passed, item.run) : null;
+  if (!item) return null;
+  const { passed, total } = test262CategoryCount(item);
+  return passRate(passed, total);
 }
 
 function xForPoint(
@@ -167,22 +183,21 @@ function xForPoint(
     : padX + (usableW * index) / (points.length - 1);
 }
 
-function coverageLine(label: string, passed: number, run: number): string {
-  return `${label}: ${percent(passRate(passed, run))} (${fmt(passed)} passed / ${fmt(run)} run)`;
+function coverageLine(label: string, count: Test262Count): string {
+  return `${label}: ${countRate(count)} (${test262CountText(count)} ${count.unit})`;
 }
 
 function categoryCoverageLine(category: Test262CategorySummary): string {
   return coverageLine(
     formatTest262CategoryLabel(category.category),
-    category.passed,
-    category.run,
+    test262CategoryCount(category),
   );
 }
 
 function coverageTooltipLines(point: Test262TimelinePoint): string[] {
   return [
     `${dateLabel(point.createdAt)} - run #${point.runNumber} - ${point.shortSha}`,
-    coverageLine("Total", point.summary.passed, point.summary.totalRun),
+    coverageLine("Total", test262SummaryCount(point.summary)),
     ...point.summary.byCategory.map(categoryCoverageLine),
   ];
 }
@@ -196,12 +211,13 @@ export function formatTest262TimelineTooltip(
 export function formatTest262DurationTooltip(
   point: Test262TimelinePoint,
 ): string {
+  const count = test262SummaryCount(point.summary);
   return [
     `${dateLabel(point.createdAt)} - run #${point.runNumber}`,
     `Commit ${point.shortSha}`,
-    `Pass rate ${percent(passRate(point.summary.passed, point.summary.totalRun))}`,
-    `${fmt(point.summary.passed)} passed / ${fmt(point.summary.totalRun)} run`,
-    `${fmt(point.summary.failed)} failed, ${fmt(point.summary.timeouts)} timeouts`,
+    `Pass rate ${countRate(count)}`,
+    `${test262CountText(count)} ${count.unit} passing`,
+    `${fmt(point.summary.failed)} failed runs, ${fmt(point.summary.timeouts)} timeouts`,
     `Duration ${minutes(point.summary.durationSeconds)}`,
   ].join("\n");
 }
@@ -220,26 +236,32 @@ function CoverageTooltipContent({ point }: { point: Test262TimelinePoint }) {
 }
 
 function DurationTooltipContent({ point }: { point: Test262TimelinePoint }) {
+  const count = test262SummaryCount(point.summary);
   return (
     <>
       <strong>
         {dateLabel(point.createdAt)} · run #{point.runNumber}
       </strong>
       <span>Commit {point.shortSha}</span>
+      <span>{countRate(count)} pass rate</span>
       <span>
-        {percent(passRate(point.summary.passed, point.summary.totalRun))} pass
-        rate
+        {test262CountText(count)} {count.unit} passing
       </span>
       <span>
-        {fmt(point.summary.passed)} passed / {fmt(point.summary.totalRun)} run
-      </span>
-      <span>
-        {fmt(point.summary.failed)} failed · {fmt(point.summary.timeouts)}{" "}
+        {fmt(point.summary.failed)} failed runs · {fmt(point.summary.timeouts)}{" "}
         timeouts
       </span>
       <span>Duration {minutes(point.summary.durationSeconds)}</span>
     </>
   );
+}
+
+/** Whether a point's date is on the axis: at most about ten are, so that a long
+ *  timeline's dates do not run into each other. */
+function showsDate(index: number, count: number): boolean {
+  const last = count - 1;
+  const step = Math.max(4, Math.ceil(last / 8));
+  return index === last || (index % step === 0 && last - index >= step / 2);
 }
 
 function linePath(
@@ -387,12 +409,7 @@ function CoverageTimeline({ points }: { points: Test262TimelinePoint[] }) {
     activeIndex === null ? null : (points[activeIndex] ?? null);
   const activeY = activePoint
     ? ((padY +
-        (height - padY * 2) *
-          (1 -
-            passRate(
-              activePoint.summary.passed,
-              activePoint.summary.totalRun,
-            ))) /
+        (height - padY * 2) * (1 - (categoryRate(activePoint, "total") ?? 0))) /
         height) *
       100
     : 50;
@@ -412,7 +429,7 @@ function CoverageTimeline({ points }: { points: Test262TimelinePoint[] }) {
       <div className="section-head">
         <p className="section-kicker">time diagram</p>
         <h2 id="test262-timeline">test262 pass rate over time</h2>
-        <p>{MODE_CUTOVER_NOTE}</p>
+        <p>{RATE_CHART_NOTE}</p>
       </div>
       <div className="compat-chart-shell" ref={shellRef}>
         <div className="compat-chart-wrap">
@@ -458,9 +475,7 @@ function CoverageTimeline({ points }: { points: Test262TimelinePoint[] }) {
                       y2={height - padY}
                       className="compat-chart-tick"
                     />
-                    {(index === 0 ||
-                      index === points.length - 1 ||
-                      index % 4 === 0) && (
+                    {showsDate(index, points.length) && (
                       <text
                         x={x}
                         y={height - 10}
@@ -594,7 +609,7 @@ function DurationTimeline({ points }: { points: Test262TimelinePoint[] }) {
       <div className="section-head">
         <p className="section-kicker">performance</p>
         <h2 id="test262-duration">test262 runtime over time</h2>
-        <p>{MODE_CUTOVER_NOTE}</p>
+        <p>{DURATION_CHART_NOTE}</p>
       </div>
       <div className="compat-chart-shell" ref={shellRef}>
         <div className="compat-chart-wrap">
@@ -640,9 +655,7 @@ function DurationTimeline({ points }: { points: Test262TimelinePoint[] }) {
                       y2={height - padY}
                       className="compat-chart-tick"
                     />
-                    {(index === 0 ||
-                      index === points.length - 1 ||
-                      index % 4 === 0) && (
+                    {showsDate(index, points.length) && (
                       <text
                         x={x}
                         y={height - 10}
@@ -775,11 +788,11 @@ function ModeSplit({ point }: { point: Test262TimelinePoint }) {
         <p className="section-kicker">modes</p>
         <h2 id="test262-modes">Strict and non-strict</h2>
         <p>
-          A test that allows both modes runs once non-strict and once strict, so
-          every pass and fail count on this page is a count of runs, not of test
-          files. Flagged tests run once and count under the mode they run in:{" "}
-          <code>noStrict</code> and <code>raw</code> non-strict,{" "}
-          <code>onlyStrict</code> strict, and module code counts as strict.
+          These figures count runs: a test that allows both modes runs once
+          non-strict and once strict. Flagged tests run once and count under the
+          mode they run in: <code>noStrict</code> and <code>raw</code>{" "}
+          non-strict, <code>onlyStrict</code> strict, and module code counts as
+          strict.
         </p>
       </div>
       {byMode ? (
@@ -795,11 +808,11 @@ function ModeSplit({ point }: { point: Test262TimelinePoint }) {
                 </div>
                 <div
                   className="compat-bar"
-                  style={{ "--coverage-rate": percent(rate) } as CSSProperties}
+                  style={{ "--coverage-rate": barWidth(rate) } as CSSProperties}
                   aria-hidden="true"
                 />
                 <p>
-                  {fmt(counts.passed)} passed / {fmt(counts.run)} run
+                  {fmt(counts.passed)} of {fmt(counts.run)} runs passing
                 </p>
                 <p>
                   {fmt(counts.failed)} failed · {fmt(counts.timeouts)} timeouts
@@ -827,23 +840,24 @@ function CategorySplit({ point }: { point: Test262TimelinePoint }) {
       </div>
       <div className="compat-category-grid">
         {point.summary.byCategory.map((category) => {
-          const rate = passRate(category.passed, category.run);
+          const count = test262CategoryCount(category);
+          const rate = passRate(count.passed, count.total);
           const modeRates = test262ModeRates(category.byMode, " · ");
           return (
             <div className="compat-category" key={category.category}>
               <div className="compat-category-head">
                 <h3>{formatTest262CategoryLabel(category.category)}</h3>
-                <strong>{percent(rate)}</strong>
+                <strong>{countRate(count)}</strong>
               </div>
               <div
                 className="compat-bar"
-                style={{ "--coverage-rate": percent(rate) } as CSSProperties}
+                style={{ "--coverage-rate": barWidth(rate) } as CSSProperties}
                 aria-hidden="true"
               />
               <p>
-                {fmt(category.passed)} passed / {fmt(category.run)} run
+                {test262CountText(count)} {count.unit} passing
               </p>
-              {modeRates && <p>{modeRates}</p>}
+              {modeRates && <p>Runs: {modeRates}</p>}
             </div>
           );
         })}
@@ -870,10 +884,10 @@ function GroupTable({
           <tr>
             <th>Group</th>
             <th>Pass rate</th>
-            <th>Passing runs</th>
+            <th>Passing tests</th>
             {showModes &&
               TEST262_MODES.map((mode) => (
-                <th key={mode}>{TEST262_MODE_LABELS[mode]}</th>
+                <th key={mode}>{TEST262_MODE_LABELS[mode]} runs</th>
               ))}
           </tr>
         </thead>
@@ -889,16 +903,18 @@ function GroupTable({
                     className="compat-rate-bar"
                     style={
                       {
-                        "--coverage-rate": percent(group.passRate),
+                        "--coverage-rate": barWidth(group.passRate),
                       } as CSSProperties
                     }
                     aria-hidden="true"
                   />
-                  <strong>{percent(group.passRate)}</strong>
+                  <strong>
+                    {compatibilityPercent(group.passed, group.tests)}
+                  </strong>
                 </span>
               </td>
               <td>
-                {fmt(group.passed)} / {fmt(group.attempted)}
+                {fmt(group.passed)} / {fmt(group.tests)}
               </td>
               {showModes &&
                 TEST262_MODES.map((mode) => (
@@ -943,7 +959,8 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
   }
 
   const latest = data.latest;
-  const totalRate = passRate(latest.summary.passed, latest.summary.totalRun);
+  const count = test262SummaryCount(latest.summary);
+  const runs = `${fmt(latest.summary.passed)} of ${fmt(latest.summary.totalRun)} runs`;
 
   return (
     <main className="container compat-page">
@@ -956,6 +973,12 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
             cached for 15 minutes. The timeline keeps the latest available
             result for each day.
           </p>
+          <p>
+            A test is one file of the suite. Most run twice, once non-strict and
+            once strict, and a test passes when every run it had passed. Nothing
+            is skipped: a test that needs a feature GocciaScript lacks runs and
+            fails.
+          </p>
         </div>
         <div className="compat-hero-actions">
           <a href="/compatibility.md">Markdown summary</a>
@@ -966,15 +989,13 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
 
       <section className="compat-metrics" aria-label="Latest test262 summary">
         <Metric
-          label="Overall corpus pass rate"
-          value={percent(totalRate)}
-          detail={`${fmt(latest.summary.passed)} / ${fmt(
-            latest.summary.totalRun,
-          )} runs${
-            latest.summary.totalDiscovered > 0
-              ? ` · ${fmt(latest.summary.totalDiscovered)} test files`
-              : ""
-          }`}
+          label={count.unit === "tests" ? "Tests passing" : "Runs passing"}
+          value={test262CountText(count)}
+          detail={
+            count.unit === "tests"
+              ? `${countRate(count)} · ${runs}`
+              : countRate(count)
+          }
         />
         <Metric
           label="Failed runs"
@@ -982,7 +1003,7 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
           detail={`${fmt(latest.summary.timeouts)} timeouts`}
         />
         <Metric
-          label="Latest run"
+          label="Latest CI run"
           value={`#${latest.runNumber}`}
           detail={`${latest.shortSha} · ${dateLabel(latest.createdAt)}`}
         />
@@ -1005,8 +1026,7 @@ export function Test262Dashboard({ data }: { data: Test262DashboardData }) {
           <h2>Grouped by test262 path</h2>
           <p>
             Groups use the first two path segments and include at least{" "}
-            {data.source.minGroupTests} attempted runs; a file that runs in both
-            modes counts twice.
+            {data.source.minGroupTests} tests.
           </p>
         </div>
         <div className="compat-groups-grid compat-groups-grid-single">

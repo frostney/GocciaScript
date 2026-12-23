@@ -463,6 +463,18 @@ and every pass, fail, timeout and wrapper-infra count, overall and per
 `byMode` break them down per mode, always listing both modes.
 `summary.totalDiscovered` still counts test files.
 
+The website counts tests, not runs, and shows the runs only as the strict and
+non-strict detail of the [compatibility dashboard](https://www.gocciascript.dev/compatibility).
+A test passes when every run it had is a `PASS`, so a failure, a timeout or a
+wrapper-infra error in either mode counts the test as not passing. The total is
+every discovered test: none is skipped, and one that needs an unsupported
+feature runs and fails ([Test corpus](#test-corpus)). The runner's report has
+no such count. `normalizeTest262Report`
+(`website/src/lib/test262-dashboard.ts`) counts the tests from `results` when
+the report is published or read, and adds `tests: { passed, total }` to
+`summary` and to each `byCategory` entry. A daily point published before that,
+from a run in both modes, shows its run counts, labelled as runs.
+
 A shard report also records `summary.expectedRuns`, the runs the runner
 planned per mode from the flag rules above. The merge rejects a shard whose
 results do not match it, and a contract-4 result without `mode`, so a missing

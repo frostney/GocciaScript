@@ -403,6 +403,12 @@ p {
   color: var(--accent);
   text-decoration: none;
 }
+/* Below this width the count would cover the last menu items. */
+@media (max-width: 1249px) {
+  .nav-conformance {
+    display: none;
+  }
+}
 @media (min-width: 1025px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
