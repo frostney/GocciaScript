@@ -51,7 +51,7 @@ describe("for...in with a proxy", () => {
     expect(seen).toEqual(["a", "c"]);
   });
 
-  test("runs each trap for the keys once, and asks for a descriptor when a key's turn comes", () => {
+  test("asks for the keys and the prototype first, and for a key again when its turn comes", () => {
     const log = [];
     const proxy = new Proxy({ a: 1, b: 2, __proto__: { c: 3 } }, {
       ownKeys: (target) => { log.push("ownKeys"); return Reflect.ownKeys(target); },
@@ -62,11 +62,10 @@ describe("for...in with a proxy", () => {
       },
       has: () => { throw new Error("not asked"); },
     });
-    for (const key in proxy) {
-      log.push(`visit ${key}`);
-      if (key === "a") break;
-    }
-    expect(log).toEqual(["ownKeys", "getPrototypeOf", "a", "visit a"]);
+    for (const key in proxy) log.push(`visit ${key}`);
+    expect(log).toEqual([
+      "ownKeys", "getPrototypeOf", "a", "visit a", "b", "visit b", "c", "getPrototypeOf", "visit c",
+    ]);
   });
 
   test("ends a chain of proxies that never ends with a RangeError", () => {
