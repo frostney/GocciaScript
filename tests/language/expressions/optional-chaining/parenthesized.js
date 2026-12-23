@@ -46,11 +46,6 @@ describe("delete of a parenthesized optional chain", () => {
 });
 
 describe("a call of a parenthesized optional chain", () => {
-  test("keeps the chain's this value", () => {
-    const o = receiver();
-    expect((o?.read)()).toBe(42);
-  });
-
   test("keeps the this value through several pairs of parentheses", () => {
     const o = receiver();
     expect((((o?.inner.read)))()).toBe(7);
@@ -94,6 +89,19 @@ describe("a parenthesized optional chain inside another chain", () => {
     expect(() => (o?.a[(nothing?.f)()])?.()).toThrow(TypeError);
   });
 
+  test("as a tag leaves the enclosing chain's short-circuit in place", () => {
+    let evaluated = 0;
+    const o = receiver();
+    expect(nothing?.a[(o?.read)`${evaluated++}`]).toBe(undefined);
+    expect(evaluated).toBe(0);
+  });
+
+  test("as a tag gets its object as this in a computed key", () => {
+    const o = receiver();
+    const byAnswer = { 42: "found" };
+    expect(byAnswer?.[(o?.read)`text`]).toBe("found");
+  });
+
   test("leaves the enclosing chain's short-circuit in place", () => {
     let evaluated = 0;
     expect((nothing?.a[(nothing?.f)(evaluated++)])?.()).toBe(undefined);
@@ -102,9 +110,13 @@ describe("a parenthesized optional chain inside another chain", () => {
 });
 
 describe("a parenthesized call with an optional chain among its arguments", () => {
-  test("goes on past the parentheses", () => {
-    const wrap = (value) => ({ value });
+  const wrap = (value) => ({ value });
+
+  test("goes on past the parentheses when the argument short-circuits", () => {
     expect((wrap(nothing?.x)).value).toBe(undefined);
+  });
+
+  test("goes on past the parentheses when the argument has a value", () => {
     expect((wrap(receiver()?.value)).value).toBe(42);
   });
 });

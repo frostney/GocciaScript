@@ -37,9 +37,15 @@ describe("a parenthesized member whose key is an optional chain", () => {
     expect(o.a).toBe(7);
   });
 
-  test("can be a destructuring target", () => {
+  test("can be an array destructuring target", () => {
     const o = { a: 1 };
     [(o[names?.key])] = [5];
+    expect(o.a).toBe(5);
+  });
+
+  test("can be an object destructuring target", () => {
+    const o = { a: 1 };
+    ({ x: (o[names?.key]) } = { x: 5 });
     expect(o.a).toBe(5);
   });
 

@@ -1549,7 +1549,7 @@ end;
 // The level's height only grows until LeaveNesting computes it, so checking
 // it here rejects the same trees, before anything walks the chain: the
 // parser itself recurses down a chain that is used as a template tag
-// (ExpressionIsOptionalChainTag), so that check must never see a chain taller
+// (ExpressionIsOptionalChain), so that check must never see a chain taller
 // than the limit.
 //
 // A chain costs the parser no stack, but the passes after it recurse once
@@ -4364,7 +4364,7 @@ begin
   end;
 end;
 
-function ExpressionIsOptionalChainTag(
+function ExpressionIsOptionalChain(
   const AExpr: TGocciaExpression): Boolean; forward;
 
 { A dotted member is located at its property name, where V8 reports a failed
@@ -4652,7 +4652,7 @@ begin
       gttTemplate, gttTemplateHead:
         begin
           // ES2026 §13.3.11 Tagged Templates: tag`...`
-          if ExpressionIsOptionalChainTag(Result) then
+          if ExpressionIsOptionalChain(Result) then
             raise TGocciaSyntaxError.Create(
               'Optional chains cannot be used as unparenthesized template tags',
               Peek.StartLine, Peek.Column, FFileName, FSourceLines);
@@ -4945,7 +4945,7 @@ begin
     SourceSpanFromToken(AToken));
 end;
 
-function ExpressionIsOptionalChainTag(
+function ExpressionIsOptionalChain(
   const AExpr: TGocciaExpression): Boolean;
 var
   CallExpr: TGocciaCallExpression;
@@ -4959,21 +4959,21 @@ begin
   begin
     MemberExpr := TGocciaMemberExpression(AExpr);
     Exit(MemberExpr.Optional or
-      ExpressionIsOptionalChainTag(MemberExpr.ObjectExpr));
+      ExpressionIsOptionalChain(MemberExpr.ObjectExpr));
   end;
 
   if AExpr is TGocciaPrivateMemberExpression then
   begin
     PrivateExpr := TGocciaPrivateMemberExpression(AExpr);
     Exit(PrivateExpr.Optional or
-      ExpressionIsOptionalChainTag(PrivateExpr.ObjectExpr));
+      ExpressionIsOptionalChain(PrivateExpr.ObjectExpr));
   end;
 
   if AExpr is TGocciaCallExpression then
   begin
     CallExpr := TGocciaCallExpression(AExpr);
     Exit(CallExpr.Optional or
-      ExpressionIsOptionalChainTag(CallExpr.Callee));
+      ExpressionIsOptionalChain(CallExpr.Callee));
   end;
 
   Result := False;
@@ -5471,7 +5471,7 @@ begin
           // The one-element sequence marks where a parenthesized chain ends;
           // the compiler and goccia:ast look through it (ChainInParentheses,
           // Goccia.AST.Report).
-          if ExpressionIsOptionalChainTag(Expr) then
+          if ExpressionIsOptionalChain(Expr) then
             Result := WrapOptionalChainParentheses(Expr)
           else
             Result := Expr;

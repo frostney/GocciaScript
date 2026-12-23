@@ -598,4 +598,17 @@ describe("tagged templates", () => {
     }
     expect(() => new Derived()).toThrow(ReferenceError);
   });
+
+  test("a computed super method used as a tag before super() throws before its key is evaluated", () => {
+    let evaluated = 0;
+    class Base {}
+    class Derived extends Base {
+      constructor() {
+        super[evaluated++]`text`;
+        super();
+      }
+    }
+    expect(() => new Derived()).toThrow(ReferenceError);
+    expect(evaluated).toBe(0);
+  });
 });
