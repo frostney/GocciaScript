@@ -235,18 +235,28 @@ begin
   end;
 end;
 
+// A one-character string whose code unit is not a surrogate: every code
+// unit of a text equal to it is that whole character, never half of a pair.
+function IsWholeCodeUnitCharacter(const ACharacter: string): Boolean;
+begin
+  Result := (Length(ACharacter) = 1) and
+    (not IsUnicodeSurrogateCodePoint(Ord(ACharacter[1])));
+end;
+
 function MatchSimpleGlobSegment(const APattern, AName: string;
   const AIgnoreCase: Boolean; const AShell: TSandboxShell): Boolean;
 var
   Pat, Subj: string;
   PatIdx, SubjIdx, StarPat, StarSubj, PatLen, SubjLen: Integer;
 
-  function MatchClass(const APos: Integer; const ACh: Char;
+  // ACodePoint is the subject's character; a class item and a range's ends
+  // are whole characters of the pattern, compared by code point.
+  function MatchClass(const APos: Integer; const ACodePoint: Cardinal;
     out ANextPos: Integer; out AIsClass: Boolean): Boolean;
   var
-    Cursor: Integer;
+    Cursor, LowLength, HighLength: Integer;
     Negated, FirstItem, Hit: Boolean;
-    LowCh, HighCh: Char;
+    LowCode, HighCode: Cardinal;
   begin
     Cursor := APos + 1;
     Negated := False;
@@ -269,20 +279,22 @@ var
           Exit(Hit);
       end;
       FirstItem := False;
-      LowCh := Pat[Cursor];
-      if (Cursor + 2 <= PatLen) and (Pat[Cursor + 1] = '-') and
-         (Pat[Cursor + 2] <> ']') then
+      TryReadCodePointAtAllowSurrogates(Pat, Cursor, LowCode, LowLength);
+      if (Cursor + LowLength + 1 <= PatLen) and
+         (Pat[Cursor + LowLength] = '-') and
+         (Pat[Cursor + LowLength + 1] <> ']') then
       begin
-        HighCh := Pat[Cursor + 2];
-        if (ACh >= LowCh) and (ACh <= HighCh) then
+        TryReadCodePointAtAllowSurrogates(Pat, Cursor + LowLength + 1,
+          HighCode, HighLength);
+        if (ACodePoint >= LowCode) and (ACodePoint <= HighCode) then
           Hit := True;
-        Inc(Cursor, 3);
+        Inc(Cursor, LowLength + 1 + HighLength);
       end
       else
       begin
-        if ACh = LowCh then
+        if ACodePoint = LowCode then
           Hit := True;
-        Inc(Cursor);
+        Inc(Cursor, LowLength);
       end;
     end;
     AIsClass := False;
@@ -291,7 +303,8 @@ var
   end;
 
 var
-  NextPat: Integer;
+  NextPat, SubjLength, SameLength: Integer;
+  SubjCode: Cardinal;
   ClassMatched, IsClass: Boolean;
 begin
   AShell.PollWork;
@@ -322,15 +335,16 @@ begin
     else if (PatIdx <= PatLen) and (Pat[PatIdx] = '?') then
     begin
       Inc(PatIdx);
-      Inc(SubjIdx);
+      Inc(SubjIdx, CodePointSequenceLengthAt(Subj, SubjIdx));
     end
     else if (PatIdx <= PatLen) and (Pat[PatIdx] = '[') then
     begin
-      ClassMatched := MatchClass(PatIdx, Subj[SubjIdx], NextPat, IsClass);
+      TryReadCodePointAtAllowSurrogates(Subj, SubjIdx, SubjCode, SubjLength);
+      ClassMatched := MatchClass(PatIdx, SubjCode, NextPat, IsClass);
       if ClassMatched then
       begin
         PatIdx := NextPat;
-        Inc(SubjIdx);
+        Inc(SubjIdx, SubjLength);
       end
       else if (not IsClass) and (Subj[SubjIdx] = '[') then
       begin
@@ -340,21 +354,22 @@ begin
       else if StarPat > 0 then
       begin
         PatIdx := StarPat + 1;
-        Inc(StarSubj);
+        Inc(StarSubj, CodePointSequenceLengthAt(Subj, StarSubj));
         SubjIdx := StarSubj;
       end
       else
         Exit(False);
     end
-    else if (PatIdx <= PatLen) and (Pat[PatIdx] = Subj[SubjIdx]) then
+    else if (PatIdx <= PatLen) and
+      SameCharacterAt(Pat, PatIdx, Subj, SubjIdx, SameLength) then
     begin
-      Inc(PatIdx);
-      Inc(SubjIdx);
+      Inc(PatIdx, SameLength);
+      Inc(SubjIdx, SameLength);
     end
     else if StarPat > 0 then
     begin
       PatIdx := StarPat + 1;
-      Inc(StarSubj);
+      Inc(StarSubj, CodePointSequenceLengthAt(Subj, StarSubj));
       SubjIdx := StarSubj;
     end
     else
@@ -715,7 +730,7 @@ var
   begin
     ALines := 0;
     AWords := 0;
-    AChars := Length(AText);
+    AChars := UnicodeCodePointLength(AText);
     InWord := False;
     for PosIdx := 1 to Length(AText) do
     begin
@@ -824,7 +839,9 @@ var
   ReverseSort, UniqueSort, NumericSort, FoldCase: Boolean;
   KeyFieldStart, KeyFieldEnd: Integer;
   HasDelimiter: Boolean;
-  Delimiter: Char;
+  Delimiter: string;
+  DelimiterHead: Char;
+  DelimiterIsCodeUnit: Boolean;
   Files: TStringArray;
   Index, LineCount: Integer;
   Arg, KeySpec, Content, LineText: string;
@@ -857,9 +874,14 @@ var
           FieldStart := PosIdx;
           Break;
         end;
-        if ALine[PosIdx] = Delimiter then
+        if (ALine[PosIdx] = DelimiterHead) and (DelimiterIsCodeUnit or
+          CharacterMatchesAt(ALine, PosIdx, Delimiter)) then
+        begin
           Inc(FieldNum);
-        Inc(PosIdx);
+          Inc(PosIdx, Length(Delimiter));
+        end
+        else
+          Inc(PosIdx);
       end;
       if FieldStart > LenLine then
         Exit('');
@@ -869,7 +891,8 @@ var
         PosIdx := FieldStart;
         while PosIdx <= LenLine do
         begin
-          if ALine[PosIdx] = Delimiter then
+          if (ALine[PosIdx] = DelimiterHead) and (DelimiterIsCodeUnit or
+            CharacterMatchesAt(ALine, PosIdx, Delimiter)) then
           begin
             if FieldNum = KeyFieldEnd then
             begin
@@ -877,8 +900,10 @@ var
               Break;
             end;
             Inc(FieldNum);
-          end;
-          Inc(PosIdx);
+            Inc(PosIdx, Length(Delimiter));
+          end
+          else
+            Inc(PosIdx);
         end;
       end;
       Exit(Copy(ALine, FieldStart, FieldEnd - FieldStart + 1));
@@ -1040,7 +1065,9 @@ begin
   KeyFieldStart := 0;
   KeyFieldEnd := 0;
   HasDelimiter := False;
-  Delimiter := #0;
+  Delimiter := '';
+  DelimiterHead := #0;
+  DelimiterIsCodeUnit := False;
   Files := nil;
   InvFmt := CreateInvariantFormatSettings;
 
@@ -1062,19 +1089,25 @@ begin
     if Arg = '-t' then
     begin
       Inc(Index);
-      if (Index > High(AArgs)) or (Length(AArgs[Index]) <> 1) then
+      if (Index > High(AArgs)) or
+         (UnicodeCodePointLength(AArgs[Index]) <> 1) then
       begin
         AShell.WriteUsageError(AError, AExitCode, 'sort',
           '-t requires a single character delimiter');
         Exit;
       end;
       HasDelimiter := True;
-      Delimiter := AArgs[Index][1];
+      Delimiter := AArgs[Index];
+      DelimiterHead := Delimiter[1];
+      DelimiterIsCodeUnit := IsWholeCodeUnitCharacter(Delimiter);
     end
-    else if (Length(Arg) = 3) and (Copy(Arg, 1, 2) = '-t') then
+    else if (Copy(Arg, 1, 2) = '-t') and
+      (UnicodeCodePointLength(Arg) = 3) then
     begin
       HasDelimiter := True;
-      Delimiter := Arg[3];
+      Delimiter := Copy(Arg, 3, MaxInt);
+      DelimiterHead := Delimiter[1];
+      DelimiterIsCodeUnit := IsWholeCodeUnitCharacter(Delimiter);
     end
     else if (Arg = '-k') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-k')) then
     begin
@@ -1469,7 +1502,9 @@ procedure ExecCutCommand(const AShell: TSandboxShell;
   var AOutput, AError: TSandboxShellBuffer; var AExitCode: Integer);
 var
   FieldMode, CharMode, OnlyDelimited: Boolean;
-  Delimiter: Char;
+  Delimiter: string;
+  DelimiterHead: Char;
+  DelimiterIsCodeUnit: Boolean;
   Ranges: TIntRangeArray;
   Files: TStringArray;
   Index: Integer;
@@ -1478,9 +1513,26 @@ var
   Slices: TLineSliceArray;
   SliceBytes, ContentBytes: Int64;
 
+  // Whether ALine holds the delimiter as a whole character.
+  function LineHasDelimiter(const ALine: string): Boolean;
+  var
+    PosIdx: Integer;
+  begin
+    PosIdx := Pos(DelimiterHead, ALine);
+    while PosIdx > 0 do
+    begin
+      if DelimiterIsCodeUnit or
+         CharacterMatchesAt(ALine, PosIdx, Delimiter) then
+        Exit(True);
+      PosIdx := Pos(DelimiterHead, ALine, PosIdx + 1);
+    end;
+    Result := False;
+  end;
+
   procedure ProcessCutText(const AText: string);
   var
-    LineIdx, PosIdx, FieldStart, FieldNum, EmittedCount, RangeCursor: Integer;
+    LineIdx, PosIdx, FieldStart, FieldNum, EmittedCount, RangeCursor,
+      Steps: Integer;
     Line: string;
   begin
     Slices := SplitLinesToSlices(AShell, AText, SliceBytes);
@@ -1503,7 +1555,7 @@ var
           Continue;
         end;
 
-        if Pos(Delimiter, Line) = 0 then
+        if not LineHasDelimiter(Line) then
         begin
           if not OnlyDelimited then
             AOutput.AppendLine(Line);
@@ -1512,22 +1564,30 @@ var
         FieldNum := 1;
         FieldStart := 1;
         EmittedCount := 0;
-        for PosIdx := 1 to Length(Line) + 1 do
+        PosIdx := 1;
+        Steps := 0;
+        while PosIdx <= Length(Line) + 1 do
         begin
-          if (PosIdx and 1023) = 0 then
+          Inc(Steps);
+          if (Steps and 1023) = 0 then
             AShell.PollWork;
-          if (PosIdx > Length(Line)) or (Line[PosIdx] = Delimiter) then
+          if (PosIdx > Length(Line)) or ((Line[PosIdx] = DelimiterHead) and
+            (DelimiterIsCodeUnit or
+             CharacterMatchesAt(Line, PosIdx, Delimiter))) then
           begin
             if AdvanceInCutRanges(FieldNum, Ranges, RangeCursor) then
             begin
               if EmittedCount > 0 then
-                AOutput.AppendChar(Delimiter);
+                AOutput.Append(Delimiter);
               AOutput.Append(Copy(Line, FieldStart, PosIdx - FieldStart));
               Inc(EmittedCount);
             end;
             Inc(FieldNum);
-            FieldStart := PosIdx + 1;
-          end;
+            Inc(PosIdx, Length(Delimiter));
+            FieldStart := PosIdx;
+          end
+          else
+            Inc(PosIdx);
         end;
         AOutput.AppendChar(#10);
       end;
@@ -1542,6 +1602,8 @@ begin
   CharMode := False;
   OnlyDelimited := False;
   Delimiter := #9;
+  DelimiterHead := #9;
+  DelimiterIsCodeUnit := True;
   Ranges := nil;
   Files := nil;
 
@@ -1567,23 +1629,28 @@ begin
       if Arg = '-d' then
       begin
         Inc(Index);
-        if (Index > High(AArgs)) or (Length(AArgs[Index]) <> 1) then
+        if (Index > High(AArgs)) or
+           (UnicodeCodePointLength(AArgs[Index]) <> 1) then
         begin
           AShell.WriteUsageError(AError, AExitCode, 'cut',
             '-d requires a single character delimiter');
           Exit;
         end;
-        Delimiter := AArgs[Index][1];
+        Delimiter := AArgs[Index];
+        DelimiterHead := Delimiter[1];
+        DelimiterIsCodeUnit := IsWholeCodeUnitCharacter(Delimiter);
       end
       else
       begin
-        if Length(Arg) <> 3 then
+        if UnicodeCodePointLength(Arg) <> 3 then
         begin
           AShell.WriteUsageError(AError, AExitCode, 'cut',
             '-d requires a single character delimiter');
           Exit;
         end;
-        Delimiter := Arg[3];
+        Delimiter := Copy(Arg, 3, MaxInt);
+        DelimiterHead := Delimiter[1];
+        DelimiterIsCodeUnit := IsWholeCodeUnitCharacter(Delimiter);
       end;
     end
     else if (Arg = '-f') or ((Length(Arg) > 2) and (Copy(Arg, 1, 2) = '-f')) then
@@ -2681,9 +2748,46 @@ type
     NthOccurrence: Integer;
     SrcChars: string;
     DstChars: string;
+    MapsCodeUnits: Boolean;
   end;
 
   TSedCommandArray = array of TSedCommand;
+
+function HasSurrogateCodeUnit(const AText: string): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := 1 to Length(AText) do
+    if IsUnicodeSurrogateCodePoint(Ord(AText[Index])) then
+      Exit(True);
+  Result := False;
+end;
+
+// sed's y: the code unit index in ADstChars of the character that stands
+// where the character of AText at AIndex first stands in ASrcChars, with its
+// length in ADstLength; both strings are walked a character at a time, a
+// surrogate pair or one code unit each. 0 when ASrcChars does not hold the
+// character.
+function TransliterationTarget(const ASrcChars, ADstChars, AText: string;
+  const AIndex: Integer; out ADstLength: Integer): Integer;
+var
+  SrcIndex, DstIndex, SrcLength, MatchLength: Integer;
+begin
+  ADstLength := 0;
+  SrcIndex := 1;
+  DstIndex := 1;
+  while (SrcIndex <= Length(ASrcChars)) and (DstIndex <= Length(ADstChars)) do
+  begin
+    SrcLength := CodePointSequenceLengthAt(ASrcChars, SrcIndex);
+    ADstLength := CodePointSequenceLengthAt(ADstChars, DstIndex);
+    if SameCharacterAt(ASrcChars, SrcIndex, AText, AIndex, MatchLength) then
+      Exit(DstIndex);
+    Inc(SrcIndex, SrcLength);
+    Inc(DstIndex, ADstLength);
+  end;
+  ADstLength := 0;
+  Result := 0;
+end;
 
 procedure ExecSedCommand(const AShell: TSandboxShell;
   const AArgs: TStringArray; const AStdin: string; const AHasStdin: Boolean;
@@ -2715,10 +2819,12 @@ var
     Commands := nil;
   end;
 
+  // ADelim is one character: a surrogate pair or one code unit.
   function ParseDelimited(const AScript: string; var ACursor: Integer;
-    const ADelim: Char; out AOutText: string): Boolean;
+    const ADelim: string; out AOutText: string): Boolean;
   var
     Buf: TSandboxShellBuffer;
+    EscapedLength: Integer;
   begin
     AOutText := '';
     AShell.InitBuffer(Buf);
@@ -2727,20 +2833,21 @@ var
       begin
         if (AScript[ACursor] = '\') and (ACursor < Length(AScript)) then
         begin
-          if AScript[ACursor + 1] = ADelim then
+          if CharacterMatchesAt(AScript, ACursor + 1, ADelim) then
           begin
-            Buf.AppendChar(ADelim);
-            Inc(ACursor, 2);
+            Buf.Append(ADelim);
+            Inc(ACursor, 1 + Length(ADelim));
             Continue;
           end;
+          EscapedLength := CodePointSequenceLengthAt(AScript, ACursor + 1);
           Buf.AppendChar('\');
-          Buf.AppendChar(AScript[ACursor + 1]);
-          Inc(ACursor, 2);
+          Buf.Append(Copy(AScript, ACursor + 1, EscapedLength));
+          Inc(ACursor, 1 + EscapedLength);
           Continue;
         end;
-        if AScript[ACursor] = ADelim then
+        if CharacterMatchesAt(AScript, ACursor, ADelim) then
         begin
-          Inc(ACursor);
+          Inc(ACursor, Length(ADelim));
           AOutText := Buf.ToString;
           Exit(True);
         end;
@@ -2820,8 +2927,8 @@ var
   var
     Cursor, ScriptLen: Integer;
     Cmd: TSedCommand;
-    CmdChar, Delim: Char;
-    PatText, RepText, RegErr: string;
+    CmdChar: Char;
+    Delim, PatText, RepText, RegErr: string;
     IgnoreCase, CmdOwned: Boolean;
   begin
     AErr := '';
@@ -2893,8 +3000,9 @@ var
                 AErr := 'unterminated s command';
                 Exit(False);
               end;
-              Delim := AScript[Cursor];
-              Inc(Cursor);
+              Delim := Copy(AScript, Cursor,
+                CodePointSequenceLengthAt(AScript, Cursor));
+              Inc(Cursor, Length(Delim));
               if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
                  (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
               begin
@@ -2950,15 +3058,17 @@ var
                 AErr := 'unterminated y command';
                 Exit(False);
               end;
-              Delim := AScript[Cursor];
-              Inc(Cursor);
+              Delim := Copy(AScript, Cursor,
+                CodePointSequenceLengthAt(AScript, Cursor));
+              Inc(Cursor, Length(Delim));
               if (not ParseDelimited(AScript, Cursor, Delim, PatText)) or
                  (not ParseDelimited(AScript, Cursor, Delim, RepText)) then
               begin
                 AErr := 'unterminated y command';
                 Exit(False);
               end;
-              if Length(PatText) <> Length(RepText) then
+              if UnicodeCodePointLength(PatText) <>
+                 UnicodeCodePointLength(RepText) then
               begin
                 AErr := 'y transform strings are not the same length';
                 Exit(False);
@@ -2966,6 +3076,10 @@ var
               Cmd.Kind := sckTransliterate;
               Cmd.SrcChars := PatText;
               Cmd.DstChars := RepText;
+              // With no surrogate in either string no half of a pair can
+              // match, so the map goes code unit by code unit.
+              Cmd.MapsCodeUnits := (not HasSurrogateCodeUnit(PatText)) and
+                (not HasSurrogateCodeUnit(RepText));
             end;
         else
           AErr := 'unsupported sed command: ' +
@@ -3129,15 +3243,55 @@ var
     end;
   end;
 
+  // y: each character of ALine that ACmd.SrcChars holds becomes the
+  // character at the same place in ACmd.DstChars.
+  procedure TransliterateLine(const ACmd: TSedCommand; var ALine: string);
+  var
+    TransBuf: TSandboxShellBuffer;
+    CharIdx, CharLength, MapPos, MapLength, UnitIdx: Integer;
+  begin
+    AShell.InitBuffer(TransBuf);
+    try
+      if ACmd.MapsCodeUnits then
+        for CharIdx := 1 to Length(ALine) do
+        begin
+          MapPos := Pos(ALine[CharIdx], ACmd.SrcChars);
+          if MapPos > 0 then
+            TransBuf.AppendChar(ACmd.DstChars[MapPos])
+          else
+            TransBuf.AppendChar(ALine[CharIdx]);
+        end
+      else
+      begin
+        CharIdx := 1;
+        while CharIdx <= Length(ALine) do
+        begin
+          CharLength := CodePointSequenceLengthAt(ALine, CharIdx);
+          MapPos := TransliterationTarget(ACmd.SrcChars, ACmd.DstChars, ALine,
+            CharIdx, MapLength);
+          if MapPos > 0 then
+            for UnitIdx := MapPos to MapPos + MapLength - 1 do
+              TransBuf.AppendChar(ACmd.DstChars[UnitIdx])
+          else
+            for UnitIdx := CharIdx to CharIdx + CharLength - 1 do
+              TransBuf.AppendChar(ALine[UnitIdx]);
+          Inc(CharIdx, CharLength);
+        end;
+      end;
+      ALine := TransBuf.ToString;
+    finally
+      TransBuf.Release;
+    end;
+  end;
+
   procedure RunSedOnText(const AText: string;
     var ATargetOut: TSandboxShellBuffer);
   var
     Slices: TLineSliceArray;
     SliceBytes: Int64;
-    LineIdx, CmdIdx, TotalLines, CharIdx, MapPos: Integer;
+    LineIdx, CmdIdx, TotalLines: Integer;
     Line: string;
     Active, Deleted, QuitNow, SubChanged: Boolean;
-    TransBuf: TSandboxShellBuffer;
   begin
     for CmdIdx := 0 to High(Commands) do
       Commands[CmdIdx].InRange := False;
@@ -3209,22 +3363,7 @@ var
                   ATargetOut.AppendLine(Line);
               end;
             sckTransliterate:
-              begin
-                AShell.InitBuffer(TransBuf);
-                try
-                  for CharIdx := 1 to Length(Line) do
-                  begin
-                    MapPos := Pos(Line[CharIdx], Commands[CmdIdx].SrcChars);
-                    if MapPos > 0 then
-                      TransBuf.AppendChar(Commands[CmdIdx].DstChars[MapPos])
-                    else
-                      TransBuf.AppendChar(Line[CharIdx]);
-                  end;
-                  Line := TransBuf.ToString;
-                finally
-                  TransBuf.Release;
-                end;
-              end;
+              TransliterateLine(Commands[CmdIdx], Line);
           end;
         end;
 

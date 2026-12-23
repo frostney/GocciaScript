@@ -35,6 +35,11 @@ function TryReadCodePointAtAllowSurrogates(const AText: string;
   out AByteLength: Integer): Boolean;
 function DescribeCharacterAt(const AText: string;
   const AIndex: Integer): string;
+function CharacterMatchesAt(const AText: string; const AIndex: Integer;
+  const ACharacter: string): Boolean;
+function SameCharacterAt(const ALeft: string; const ALeftIndex: Integer;
+  const ARight: string; const ARightIndex: Integer;
+  out ALength: Integer): Boolean;
 function IsUnicodeSurrogateCodePoint(const ACodePoint: Cardinal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 function IsECMAScriptWhitespaceCodePoint(const ACodePoint: Cardinal): Boolean;
 function TrimECMAScriptWhitespace(const AText: string): string;
@@ -233,6 +238,53 @@ begin
     Result := Copy(AText, AIndex, CodeUnits)
   else
     Result := Format('U+%.4X', [Ord(AText[AIndex])]);
+end;
+
+// Whether the character that starts at code unit AIndex is ACharacter, one
+// character as CodePointSequenceLengthAt counts it: a surrogate pair, or one
+// code unit, an unpaired surrogate included. The halves of a pair are never a
+// character of their own, so an unpaired surrogate matches neither of them.
+function CharacterMatchesAt(const AText: string; const AIndex: Integer;
+  const ACharacter: string): Boolean;
+var
+  CharLength, Offset: Integer;
+begin
+  CharLength := Length(ACharacter);
+  if (CharLength = 0) or (AIndex < 1) or
+     (AIndex + CharLength - 1 > Length(AText)) then
+    Exit(False);
+  if (AIndex > 1) and IsLowSurrogateCodeUnit(Ord(AText[AIndex])) and
+     IsHighSurrogateCodeUnit(Ord(AText[AIndex - 1])) then
+    Exit(False);
+  if CodePointSequenceLengthAt(AText, AIndex) <> CharLength then
+    Exit(False);
+  for Offset := 0 to CharLength - 1 do
+    if AText[AIndex + Offset] <> ACharacter[Offset + 1] then
+      Exit(False);
+  Result := True;
+end;
+
+// Whether the character that starts at ALeftIndex in ALeft is the one that
+// starts at ARightIndex in ARight, with its length in code units in ALength
+// (0 when they differ). Both indexes start a character, as a walk a
+// character at a time leaves them.
+function SameCharacterAt(const ALeft: string; const ALeftIndex: Integer;
+  const ARight: string; const ARightIndex: Integer;
+  out ALength: Integer): Boolean;
+var
+  Offset: Integer;
+begin
+  ALength := CodePointSequenceLengthAt(ALeft, ALeftIndex);
+  Result := (ALength > 0) and
+    (ALength = CodePointSequenceLengthAt(ARight, ARightIndex));
+  Offset := 0;
+  while Result and (Offset < ALength) do
+  begin
+    Result := ALeft[ALeftIndex + Offset] = ARight[ARightIndex + Offset];
+    Inc(Offset);
+  end;
+  if not Result then
+    ALength := 0;
 end;
 
 function CodePointSequenceLengthAt(const AText: string;

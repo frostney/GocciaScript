@@ -304,6 +304,30 @@ describe("a comparison of a new expression keeps the regular expression after it
     expect(el.children).toEqual([true]);
   });
 
+  test("with a template that substitutes a call", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < `${f()}` > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a tagged template that substitutes a type's name", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < f`${two}` > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a parenthesized assertion to a constructor type", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (two as new () => string) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
+
+  test("with a call inside a nested new expression's arguments", () => {
+    // prettier-ignore
+    const el = <p>{new Foo < (new Foo(f())) > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([false]);
+  });
+
   test("with a call of a function named abstract", () => {
     const abstract = f;
     // prettier-ignore
@@ -340,4 +364,171 @@ test("division on the next line after a new expression's type arguments", () => 
   const el = <p>{new Box<number>
     /5}</p>;
   expect(el.children).toEqual([2]);
+});
+
+describe("division after a new expression's list that holds", () => {
+  class Box<A, B = A> {
+    valueOf() {
+      return 10;
+    }
+  }
+
+  test("a template literal type with a substitution", () => {
+    // prettier-ignore
+    const el = <p>{new Box<`user-${string}`>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a constructor type", () => {
+    // prettier-ignore
+    const el = <p>{new Box<new (x: number) => string>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("an abstract constructor type", () => {
+    // prettier-ignore
+    const el = <p>{new Box<abstract new () => string>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a generic constructor type", () => {
+    // prettier-ignore
+    const el = <p>{new Box<new <T extends string>(x: T) => T>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a generic function type in an object type", () => {
+    // prettier-ignore
+    const el = <p>{new Box<{ m: <T>(x: T) => T }>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a mapped type that renames its keys", () => {
+    // prettier-ignore
+    const el = <p>{new Box<{ [K in "a" as "b"]: number }>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("the three inside each other", () => {
+    // prettier-ignore
+    const el = <p>{new Box<{ m: new () => Array<`a-${"b" | "c"}`> }, `${Box<`x${number}`>["k"]}`>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a constructor type, before an element on the same line", () => {
+    // prettier-ignore
+    const h = new Box<new () => string>/5, el = <p>{h}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a constructor type, in an attribute", () => {
+    // prettier-ignore
+    const el = <p a={new Box<number>/5} b={new Box<new () => string>/5} />;
+    expect(el.props).toEqual({ a: 2, b: 2 });
+  });
+});
+
+describe("division after a new expression's type arguments whose callee is", () => {
+  class Box<T> {
+    valueOf() {
+      return 10;
+    }
+  }
+  const ns = { Box, "a-b": Box };
+
+  test("in parentheses", () => {
+    // prettier-ignore
+    const el = <p>{new (Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a computed member", () => {
+    // prettier-ignore
+    const el = <p>{new ns["a-b"]<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a member after spaces and a comment", () => {
+    // prettier-ignore
+    const el = <p>{new ns /* < */ . Box<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a name outside ASCII", () => {
+    const Größe = Box;
+    // prettier-ignore
+    const el = <p>{new Größe<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("on the line above them", () => {
+    // prettier-ignore
+    const el = <p>{new Box
+      <number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses that hold a division", () => {
+    // prettier-ignore
+    const el = <p>{new (4/2 && Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses that hold a regular expression with a bracket", () => {
+    // prettier-ignore
+    const el = <p>{new (/[)]/ && Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses that hold another such division", () => {
+    // prettier-ignore
+    const el = <p>{new (new (Box)<string>/5 && Box)<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a member of an array literal", () => {
+    // prettier-ignore
+    const el = <p>{new [Box][0]<number>/5}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("in parentheses, in the arguments of another new", () => {
+    // prettier-ignore
+    const el = <p>{new Array(new (Box)<number>/5, 1).length}</p>;
+    expect(el.children).toEqual([2]);
+  });
+
+  test("a private member", () => {
+    class Holder {
+      static #Box = Box;
+      static make() {
+        // prettier-ignore
+        return <p>{new Holder.#Box<number>/5}</p>;
+      }
+    }
+    expect(Holder.make().children).toEqual([2]);
+  });
+});
+
+describe("a regular expression after a comparison with the result of a member named new", () => {
+  const o = { new: (n) => n };
+
+  test("on the line after its dot", () => {
+    // prettier-ignore
+    const compared = o.
+      new(1) < 2 > /<b>/.test("<b>");
+    expect(compared).toBe(false);
+  });
+
+  test("after a dot and a space", () => {
+    // prettier-ignore
+    const compared = o. new(1) < 2 > /<b>/.test("<b>");
+    expect(compared).toBe(false);
+  });
+
+  test("after an optional chain's dot and a comment", () => {
+    // prettier-ignore
+    const compared = o?./* c */new(1) < 2 > /<b>/.test("<b>");
+    expect(compared).toBe(false);
+  });
 });

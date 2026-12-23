@@ -374,4 +374,21 @@ describe("class implements clauses", () => {
     };
     expect(await g()).toBe(true);
   });
+
+  test("await as an implemented interface name in a setter's parameter default in async code and a static block", async () => {
+    const ready = [];
+    const target = {
+      set x(a = class implements await { ready = true; }) { ready.push(new a().ready); }
+    };
+    target.x = undefined;
+    class Outer {
+      static {
+        class Inner {
+          static set x(a = class implements await { ready = true; }) { ready.push(new a().ready); }
+        }
+        Inner.x = undefined;
+      }
+    }
+    expect(ready).toEqual([true, true]);
+  });
 });
