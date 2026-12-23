@@ -7,7 +7,7 @@ homebrew.yml runs this on frostney/homebrew-tap's Formula/gocciascript.rb after
 each release. It sets the version in the four archive URLs, each archive's
 SHA-256, and the list of installed programs, which it reads from the archives:
 a release that adds or drops a program would otherwise leave a formula that
-cannot install. A formula already at a newer version is left as it is.
+cannot install.
 """
 
 import hashlib
@@ -32,14 +32,8 @@ def fail(message):
     sys.exit(f"update-homebrew-formula.py: {message}")
 
 
-def version_key(version):
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        fail(f"{version!r} is not a MAJOR.MINOR.PATCH version")
-    return tuple(int(part) for part in version.split("."))
-
-
 def programs(archive):
-    """The program names in an archive's gocciascript-<version>-<platform>/."""
+    """The program names in an archive's one top-level directory."""
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as opened:
             names = [info.filename for info in opened.infolist() if not info.is_dir()]
@@ -47,17 +41,18 @@ def programs(archive):
         with tarfile.open(archive) as opened:
             names = [member.name for member in opened if member.isfile()]
     top_level = {name.split("/")[1] for name in names if name.count("/") == 1}
-    return sorted(name for name in top_level if re.fullmatch(r"Goccia\w+", name))
+    found = sorted(name for name in top_level if re.fullmatch(r"Goccia\w+", name))
+    if not set(found) - NOT_INSTALLED:
+        fail(f"{archive.name} holds no program to install")
+    return found
 
 
 def update(formula, version, directory):
-    """The formula's text for the version, or None when it is at a newer one."""
+    """The formula's text for the version."""
     urls = list(ARCHIVE_URL.finditer(formula))
     platforms = [match["platform"] for match in urls]
     if len(set(platforms)) != 4:
         fail(f"expected four release archives with checksums, found {platforms}")
-    if any(version_key(match["tag"]) > version_key(version) for match in urls):
-        return None
 
     archives = {name: directory / f"gocciascript-{version}-{name}" for name in platforms}
     missing = [path.name for path in archives.values() if not path.is_file()]
@@ -69,8 +64,6 @@ def update(formula, version, directory):
     if any(found != listed for found in contents.values()):
         fail(f"the archives hold different programs: {contents}")
     installed = [name for name in listed if name not in NOT_INSTALLED]
-    if not installed:
-        fail("the archives hold no program to install")
 
     def archive(match):
         name = match["platform"]
@@ -92,9 +85,7 @@ def main(arguments):
     path = Path(arguments[0])
     before = path.read_text(encoding="utf-8")
     after = update(before, arguments[1], Path(arguments[2]))
-    if after is None:
-        print(f"{path.name} is already at a newer version than {arguments[1]}")
-    elif after == before:
+    if after == before:
         print(f"{path.name} is already at {arguments[1]}")
     else:
         path.write_text(after, encoding="utf-8")

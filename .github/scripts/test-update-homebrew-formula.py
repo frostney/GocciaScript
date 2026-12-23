@@ -18,8 +18,9 @@ RELEASES = "https://github.com/frostney/GocciaScript/releases/download"
 
 def formula(version, digest, names):
     archives = "".join(
-        f'  url "{RELEASES}/{version}/gocciascript-{version}-{platform}"\n'
-        f'  sha256 "{digest(platform)}"\n' for platform in PLATFORMS)
+        f"    on_{platform.split('.')[0].replace('-', '_')} do\n"
+        f'      url "{RELEASES}/{version}/gocciascript-{version}-{platform}"\n'
+        f'      sha256 "{digest(platform)}"\n    end\n' for platform in PLATFORMS)
     listed = "".join(f"      {name}\n" for name in names)
     return (f"class Gocciascript < Formula\n{archives}"
             f"    executables = %w[\n{listed}    ]\nend\n")
@@ -39,7 +40,7 @@ class UpdateHomebrewFormula(unittest.TestCase):
         root = f"gocciascript-{version}-{platform.split('.')[0]}"
         files = [f"{root}/{name}" for name in names]
         # Neither a file that is no program nor one below the top level counts.
-        files += [f"{root}/README.md", f"{root}/tests/GocciaNested"]
+        files += [f"{root}/README.md", f"{root}/GocciaDirectory/GocciaNested"]
         if platform.endswith(".zip"):
             with zipfile.ZipFile(path, "w") as opened:
                 for name in files:
@@ -74,15 +75,12 @@ class UpdateHomebrewFormula(unittest.TestCase):
         self.assertIn("already at 0.10.0", self.run_script("0.10.0").stdout)
         self.assertEqual(self.formula.read_text(), updated)
 
-    def test_leaves_a_newer_formula(self):
-        self.release("0.8.0", ["GocciaRunner"])
-        self.assertIn("newer version", self.run_script("0.8.0").stdout)
-        self.assertEqual(self.formula.read_text(), self.old)
-
     def test_refuses_what_it_cannot_update(self):
         cases = {
             "no such archive": lambda: (self.dir / "gocciascript-0.10.0-macos-x64.zip").unlink(),
             "different programs": lambda: self.archive("0.10.0", "linux-x64.tar.gz", ["GocciaREPL"]),
+            "macos-x64.zip holds no program": lambda: self.archive(
+                "0.10.0", "macos-x64.zip", ["GocciaFuzzHarness"]),
             "expected one": lambda: self.formula.write_text(self.old.replace("%w[", "[")),
             "four release archives": lambda: self.formula.write_text(
                 self.old.replace("macos-x64", "macos-arm64")),

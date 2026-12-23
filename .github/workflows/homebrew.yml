@@ -1,9 +1,10 @@
 name: Homebrew formula
 
 # Opens, or updates, the pull request in frostney/homebrew-tap that moves the
-# formula to a release. ci.yml calls it once a tag's release is published; a
-# manual run does the same for the latest release, or the one it names, when
-# that job failed.
+# formula to the highest released version. ci.yml calls it once a tag's release
+# is published; run it by hand when that job failed. Every run aims at the
+# highest version, not at its own tag, so that a late or repeated run of an
+# older release cannot move the pull request back.
 #
 # It publishes as the repository App (SKILLS_APP_ID, SKILLS_APP_PRIVATE_KEY)
 # that update-project-skills.yml uses, with a token limited to the tap, because
@@ -15,17 +16,13 @@ on:
   workflow_call:
     inputs:
       tag:
+        description: The release just published, which the release list may not show yet
         type: string
         required: true
     secrets:
       SKILLS_APP_PRIVATE_KEY:
         required: true
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Release to move the formula to (default is the latest)
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -58,7 +55,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
         run: |
-          version="${TAG:-$(gh release view --json tagName --jq .tagName)}"
+          version="$({
+            gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+              --json tagName --jq '.[].tagName' &&
+              printf '%s\n' "$TAG"
+          } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
           gh release download "$version" --dir archives \
             --pattern "gocciascript-${version}-macos-*.zip" \
             --pattern "gocciascript-${version}-linux-*.tar.gz"
