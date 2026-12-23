@@ -756,16 +756,6 @@ expect.extend({
   toEqualLoosely(received, expected) {
     return { pass: this.equals(received, expected), message: () => "loose" };
   },
-  toEqualWithIterables(received, expected) {
-    return { pass: this.equals(received, expected, [this.utils.iterableEquality]), message: () => "iterables" };
-  },
-  toMatchWithSubsets(received, expected) {
-    return { pass: this.equals(received, expected, [this.utils.iterableEquality, this.utils.subsetEquality]), message: () => "subsets" };
-  },
-  toEqualModTen(received, expected) {
-    const modTen = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
-    return { pass: this.equals(received, expected, [modTen]), message: () => "mod ten" };
-  },
   toKeepExtendContext() {
     extendContext = this;
     return { pass: true, message: () => "kept" };
@@ -844,11 +834,17 @@ describe("an expect.extend matcher as an asymmetric matcher", () => {
 describe("the equals an expect.extend matcher is given", () => {
   test("strictCheck counts a key holding undefined", () => {
     expect({ k: undefined }).not.toEqualStrictly({});
-    expect(extendContext.equals({ k: undefined }, {}, [], true)).toBe(false);
   });
 
   test("strictCheck counts a hole", () => {
     expect([, 1]).not.toEqualStrictly([undefined, 1]);
+  });
+
+  test("with strictCheck a key holding undefined makes equals answer false", () => {
+    expect(extendContext.equals({ k: undefined }, {}, [], true)).toBe(false);
+  });
+
+  test("with strictCheck a hole makes equals answer false", () => {
     expect(extendContext.equals([, 1], [undefined, 1], [], true)).toBe(false);
   });
 
@@ -861,24 +857,32 @@ describe("the equals an expect.extend matcher is given", () => {
   });
 
   test("with no testers any two Sets are equal", () => {
-    expect(new Set([1])).toEqualLoosely(new Set([2]));
+    expect(extendContext.equals(new Set([1]), new Set([2]))).toBe(true);
   });
 
-  test("iterableEquality compares Set members", () => {
-    expect(new Set([1])).not.toEqualWithIterables(new Set([2]));
-    expect(new Set([{ a: 1 }])).toEqualWithIterables(new Set([{ a: 1 }]));
+  test("iterableEquality tells Sets with different members apart", () => {
+    const { iterableEquality } = extendContext.utils;
+    expect(extendContext.equals(new Set([1]), new Set([2]), [iterableEquality])).toBe(false);
+  });
+
+  test("iterableEquality compares Set members by equality", () => {
+    const { iterableEquality } = extendContext.utils;
+    expect(extendContext.equals(new Set([{ a: 1 }]), new Set([{ a: 1 }]), [iterableEquality])).toBe(true);
   });
 
   test("iterableEquality tells collections of different sizes apart", () => {
-    expect(new Set([1])).not.toEqualWithIterables(new Set([1, 2]));
+    const { iterableEquality } = extendContext.utils;
+    expect(extendContext.equals(new Set([1]), new Set([1, 2]), [iterableEquality])).toBe(false);
   });
 
   test("subsetEquality matches a subset of the keys", () => {
-    expect({ a: { x: 1, y: 2 } }).toMatchWithSubsets({ a: { x: 1 } });
+    const { subsetEquality } = extendContext.utils;
+    expect(extendContext.equals({ a: { x: 1, y: 2 } }, { a: { x: 1 } }, [subsetEquality])).toBe(true);
   });
 
   test("subsetEquality matches Set members as subsets", () => {
-    expect(new Set([{ a: 1, b: 2 }])).toMatchWithSubsets(new Set([{ a: 1 }]));
+    const { iterableEquality, subsetEquality } = extendContext.utils;
+    expect(extendContext.equals(new Set([{ a: 1, b: 2 }]), new Set([{ a: 1 }]), [iterableEquality, subsetEquality])).toBe(true);
   });
 
   test("two asymmetric matchers compare with each other", () => {
@@ -895,12 +899,20 @@ describe("the equals an expect.extend matcher is given", () => {
 
   test("errors compare by cause when the expected error has one", () => {
     expect(extendContext.equals(new Error("a"), new Error("a", { cause: 1 }))).toBe(false);
+  });
+
+  test("an error's cause is not compared when the expected error has none", () => {
     expect(extendContext.equals(new Error("a", { cause: 1 }), new Error("a"))).toBe(true);
   });
 
   test("a script's own tester decides where it answers", () => {
-    expect({ a: 1, b: [12] }).toEqualModTen({ a: 11, b: [2] });
-    expect({ a: 1 }).not.toEqualModTen({ a: 2 });
+    const modTen = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
+    expect(extendContext.equals({ a: 1, b: [12] }, { a: 11, b: [2] }, [modTen])).toBe(true);
+  });
+
+  test("a script's own tester's false decides too", () => {
+    const modTen = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
+    expect(extendContext.equals({ a: 1 }, { a: 2 }, [modTen])).toBe(false);
   });
 });
 

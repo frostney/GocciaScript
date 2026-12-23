@@ -28,6 +28,17 @@ expect.extend({
   async toBeAsync(actual) {
     return { pass: actual === 1, message: () => "async" };
   },
+  toPassOne() {
+    return { pass: 1, message: () => "one" };
+  },
+});
+// a matcher of an earlier expect.extend call, which the next call replaces under the same name
+const fromFirstCall = expect.toTakeSample(1);
+expect.extend({
+  toTakeSample(actual, ...sample) {
+    received[received.length] = [actual, ...sample];
+    return { pass: true, message: () => "took" };
+  },
 });
 
 describe("expect.extend", () => {
@@ -127,13 +138,12 @@ describe("expect.extend", () => {
       received.length = 0;
       expect({ n: 7 }).toEqual({ n: expect.toTakeSample(1, "a", undefined) });
       expect(received).toEqual([[7, 1, "a", undefined]]);
-      expect(received[0].length).toBe(4);
     });
 
     test("with the received value alone when there is no sample", () => {
       received.length = 0;
       expect({ n: 7 }).toEqual({ n: expect.toTakeSample() });
-      expect(received[0].length).toBe(1);
+      expect(received).toEqual([[7]]);
     });
 
     test("with isNot false in expect's form", () => {
@@ -161,6 +171,14 @@ describe("expect.extend", () => {
       expect(() => expect({ n: 1 }).toEqual({ n: expect.toThrowInside() })).toThrow(RangeError);
     });
 
+    test("a pass that is truthy but not a boolean matches", () => {
+      expect({ n: 4 }).toEqual({ n: expect.toPassOne() });
+    });
+
+    test("expect.not's form does not match where pass is truthy but not a boolean", () => {
+      expect({ n: 4 }).not.toEqual({ n: expect.not.toPassOne() });
+    });
+
     test("a result without pass does not match", () => {
       expect({ n: 1 }).not.toEqual({ n: expect.toReturnNoPass() });
       expect({ n: 1 }).toEqual({ n: expect.not.toReturnNoPass() });
@@ -175,12 +193,21 @@ describe("expect.extend", () => {
   describe("how it prints", () => {
     test("toString is the matcher's name", () => {
       expect(String(expect.toBeDivisibleBy(2))).toBe("toBeDivisibleBy");
+    });
+
+    test("toString is not. and the name in expect.not's form", () => {
       expect(String(expect.not.toBeDivisibleBy(2))).toBe("not.toBeDivisibleBy");
     });
 
     test("toAsymmetricMatcher adds the sample", () => {
       expect(expect.toBeDivisibleBy(2).toAsymmetricMatcher()).toBe("toBeDivisibleBy<2>");
+    });
+
+    test("toAsymmetricMatcher adds the sample in expect.not's form", () => {
       expect(expect.not.toTakeSample(2, "x").toAsymmetricMatcher()).toBe('not.toTakeSample<2, "x">');
+    });
+
+    test("toAsymmetricMatcher with no sample", () => {
       expect(expect.toTakeSample().toAsymmetricMatcher()).toBe("toTakeSample<>");
     });
 
@@ -188,6 +215,9 @@ describe("expect.extend", () => {
       expect(expect.toTakeSample({ a: 1, b: [2] }).toAsymmetricMatcher()).toBe(
         'toTakeSample<Object {\n  "a": 1,\n  "b": Array [\n    2,\n  ],\n}>',
       );
+    });
+
+    test("toAsymmetricMatcher prints a Set sample as Vitest's stringify does", () => {
       expect(expect.toTakeSample(new Set([1])).toAsymmetricMatcher()).toBe("toTakeSample<Set {\n  1,\n}>");
     });
 
@@ -233,6 +263,17 @@ describe("expect.extend", () => {
       expect({ n: expect.toBeDivisibleBy(2) }).toEqual({ n: expect.toTakeSample(2) });
       expect({ n: expect.toBeDivisibleBy(2) }).not.toStrictEqual({ n: expect.toTakeSample(2) });
     });
+
+    test("of one name added by different expect.extend calls are equal under toEqual only", () => {
+      expect({ n: fromFirstCall }).toEqual({ n: expect.toTakeSample(1) });
+      expect({ n: fromFirstCall }).not.toStrictEqual({ n: expect.toTakeSample(1) });
+    });
+
+    // A documented difference: Vitest compares the two as plain objects, which
+    // are equal under toEqual when their samples are.
+    test("one never equals a built-in matcher", () => {
+      expect({ n: expect.toTakeSample(1) }).not.toEqual({ n: expect.arrayContaining([1]) });
+    });
   });
 
   describe("names", () => {
@@ -244,10 +285,14 @@ describe("expect.extend", () => {
     });
 
     test("a name expect already has is replaced", () => {
-      const before = expect.assertions;
-      expect.extend({ assertions: () => ({ pass: true, message: () => "replaced" }) });
-      expect(expect.assertions).not.toBe(before);
-      expect(String(expect.assertions(1))).toBe("assertions");
+      const before = Object.getOwnPropertyDescriptor(expect, "assertions");
+      try {
+        expect.extend({ assertions: () => ({ pass: true, message: () => "replaced" }) });
+        expect(String(expect.assertions(1))).toBe("assertions");
+      } finally {
+        Object.defineProperty(expect, "assertions", before);
+        delete expect.not.assertions;
+      }
     });
 
     test("a name added again replaces both forms", () => {

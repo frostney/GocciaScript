@@ -73,7 +73,7 @@ Write the matcher as a method, as the examples do, not as an arrow function, so 
 
 ## `this.equals`
 
-`this.equals(a, b)` compares two values the way Vitest's `equals` does. Called with no testers, it compares Dates, RegExps, URLs, errors, boxed primitives and Temporal values by what they hold, and any other object by its own enumerable keys. That makes it looser than `.toEqual()` in one way: a `Set`, a `Map` or another iterable has no such keys, so any two `Set`s, or any two `Map`s, are equal to it. Pass `this.utils.iterableEquality` to compare their contents.
+`this.equals(a, b)` compares two values the way Vitest's `equals` does. Called with no testers, it compares Dates, RegExps, URLs, errors, boxed primitives and Temporal values by what they hold, and any other object by its own enumerable keys. That makes it looser than `.toEqual()`: a `Set`, a `Map` or another iterable has no such keys, so any two `Set`s, or any two `Map`s, are equal to it. Pass `this.utils.iterableEquality` to compare their contents.
 
 The third argument lists the testers to use. A tester is a function that takes two values and returns `true` or `false` to decide, or `undefined` to leave the pair to the next tester and then to the comparison itself:
 
@@ -97,7 +97,7 @@ test("last digits", () => {
 });
 ```
 
-The testers are asked about every pair of values the comparison reaches, the outer pair first, in the order you list them. A tester's `this` holds `equals`, and its third argument is the list of testers, so a tester can compare parts of its pair with the same testers. An asymmetric matcher on either side decides before any tester is asked. Whatever a tester returns, other than `undefined`, is the answer, returned as it is.
+The testers are asked about every pair of values the comparison reaches, the outer pair first, in the order you list them. A tester's `this` holds `equals`, and its third argument is the list of testers, so a tester can compare parts of its pair with the same testers. An asymmetric matcher on one side decides before any tester is asked. When both sides are matchers, the testers are asked first, and then the two matchers are compared. Whatever a tester returns, other than `undefined`, is the answer, returned as it is.
 
 The fourth argument, `strictCheck`, makes the comparison count a key that holds `undefined`, and tell a hole in an array from `undefined`. Without it, `{ k: undefined }` equals `{}` and `[, 1]` equals `[undefined, 1]`. With it, neither does.
 

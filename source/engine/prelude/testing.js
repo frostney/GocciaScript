@@ -1291,13 +1291,16 @@
     // With no tester a Set, Map or typed array is just such an object, so any two Sets or any two Maps are equal, as in
     // Vitest. strictCheck counts a key holding undefined and tells a hole from undefined; the testers' own comparisons
     // do not inherit it. stack lists the pairs of objects on the current path, as eq's aStack and bStack do.
+    // The class comparison below repeats deepEqual's: a change to one (#3251) is made to both.
     function extendEquals(a, b, customTesters, strictCheck) {
       return testerEq(a, b, null, customTesters || [], !!strictCheck);
     }
+    ObjectDefineProperty(extendEquals, 'name', { __proto__: null, value: 'equals', configurable: true });
     function testerEq(a, b, stack, testers, strict) {
       const am = isAsym(a), bm = isAsym(b);
-      // asymmetricMatch(other, customTesters): objectContaining and arrayContaining compare with the testers, through
-      // a fresh equals without the strict key check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
+      // a matcher on one side (two are compared below, after the testers). asymmetricMatch(other, customTesters):
+      // objectContaining and arrayContaining compare with the testers, through a fresh equals without the strict key
+      // check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
       if (am !== bm) {
         const m = am ? a : b;
         const own = AsymmetricMatcher.spec(m).ownEquality;
@@ -1414,10 +1417,16 @@
         for (const x of isPlainString(v) ? plainCharacters(v) : v) if (f(x) === false) return;
       }
     }
+    // an iterator over the values eachValue gives, read the same way
     function valueIterator(v) {
-      if (plainTypedArray(v)) {
+      const list = plainCollection(v) ? (isSet(v) ? setMembers(v) : mapEntries(v)) : null;
+      if (list !== null || plainTypedArray(v)) {
         let i = 0;
-        return { __proto__: null, next: () => (i < taLength(v) ? { done: false, value: v[i++] } : { done: true, value: undefined }) };
+        const size = list !== null ? list.length : taLength(v);
+        return {
+          __proto__: null,
+          next: () => (i < size ? { done: false, value: list !== null ? list[i++] : v[i++] } : { done: true, value: undefined }),
+        };
       }
       return (isPlainString(v) ? plainCharacters(v) : v)[SymbolIterator]();
     }
