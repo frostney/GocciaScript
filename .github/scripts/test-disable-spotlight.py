@@ -23,8 +23,10 @@ NEW_STATE = OFF + "/Volumes/Other:\n\tIndexing paused.\n"
 
 STUBS = {
     "uname": 'echo "$STUB_OS"\n',
-    # sudo -n <command...>: runs the command, or refuses as sudo does without a password
-    "sudo": '[ "$1" = -n ] && shift\n'
+    # sudo -n <command...>: runs the command, or refuses as sudo does without a password;
+    # a call without -n fails, so a test notices a script that could wait for a password
+    "sudo": 'if [ "$1" != -n ]; then echo "stub sudo: called without -n" >&2; exit 1; fi\n'
+            'shift\n'
             'if [ -n "${STUB_SUDO_REFUSES:-}" ]; then echo "sudo: a password is required" >&2; exit 1; fi\n'
             'exec "$@"\n',
     # mdutil -a -i off records the call and exits STUB_MDUTIL_RC; mdutil -a -s prints STUB_STATE
@@ -62,7 +64,7 @@ class DisableSpotlightTest(unittest.TestCase):
     def test_warns_with_the_exit_status_when_mdutil_fails(self):
         # every volume reads as off, so only the exit status can raise the warning
         out = self.run_script(STUB_MDUTIL_RC="3")
-        self.assertIn("::warning title=Spotlight indexing not switched off::mdutil -a -i off exited 3; "
+        self.assertIn("::warning title=Spotlight indexing not switched off::sudo -n mdutil -a -i off exited 3; "
                       "volumes now: /: Indexing disabled. /System/Volumes/Data: Indexing disabled. The job", out)
 
     def test_a_volume_it_does_not_index_counts_as_off(self):
@@ -77,11 +79,11 @@ class DisableSpotlightTest(unittest.TestCase):
     def test_warns_when_sudo_refuses(self):
         out = self.run_script(STUB_SUDO_REFUSES="1", STUB_STATE=ON)
         self.assertFalse(self.log.exists())
-        self.assertIn("mdutil -a -i off exited 1", out)
+        self.assertIn("sudo -n mdutil -a -i off exited 1", out)
 
     def test_warns_when_a_volume_is_still_enabled(self):
         out = self.run_script(STUB_STATE=ON)
-        self.assertIn("mdutil -a -i off exited 0; volumes now: /: Indexing disabled. "
+        self.assertIn("sudo -n mdutil -a -i off exited 0; volumes now: /: Indexing disabled. "
                       "/System/Volumes/Data: Indexing enabled.", out)
 
     def test_warns_when_a_volume_reports_no_state(self):
@@ -90,7 +92,7 @@ class DisableSpotlightTest(unittest.TestCase):
 
     def test_warns_when_mdutil_lists_no_volume(self):
         out = self.run_script(STUB_STATE="")
-        self.assertIn("::warning title=Spotlight indexing not switched off::mdutil -a -i off exited 0; "
+        self.assertIn("::warning title=Spotlight indexing not switched off::sudo -n mdutil -a -i off exited 0; "
                       "volumes now: none listed. The job", out)
 
     def test_does_nothing_off_macos(self):
