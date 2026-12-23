@@ -1480,9 +1480,9 @@
       if (typeof b.cause !== 'undefined') result = result && testerEq(a.cause, b.cause, stack, testers, strict);
       if (AggregateErrorPrototype !== null && hasPrototype(a, AggregateErrorPrototype) && hasPrototype(b, AggregateErrorPrototype))
         result = result && testerEq(a.errors, b.errors, stack, testers, strict);
-      return result && testerEq(ownCopy(a), ownCopy(b), stack, testers, strict);
+      return result && testerEq(spreadCopy(a), spreadCopy(b), stack, testers, strict);
     }
-    function ownCopy(o) {
+    function spreadCopy(o) {
       const copy = {}, keys = Reflect.ownKeys(o);
       for (let i = 0; i < keys.length; i++) {
         const d = getOwnPropertyDescriptor(o, keys[i]);

@@ -23,6 +23,21 @@ expect(1).toKeepContext();
 const { equals } = context;
 const { iterableEquality, subsetEquality } = context.utils;
 
+// an object whose enumerable keys are getters that write tag.key to log as they are read; "throw" throws a RangeError
+const logged = (log, tag, entries) => {
+  const o = {};
+  for (const [k, v] of entries) {
+    Object.defineProperty(o, k, {
+      enumerable: true,
+      get: () => {
+        log.push(tag + "." + k);
+        if (v === "throw") throw new RangeError(tag + "." + k);
+        return v;
+      },
+    });
+  }
+  return o;
+};
 // an iterable whose values are not among its own keys, so only the iteration tells two apart
 const valuesOf = (...values) => ({ [Symbol.iterator]: () => values[Symbol.iterator]() });
 class OwnSet extends Set {}
@@ -248,6 +263,48 @@ describe("the equals an expect.extend matcher is given", () => {
       const sets = [new Set([1])];
       expect(equals(sets, expect.arrayContaining([new Set([2])]))).toBe(true);
       expect(equals(sets, expect.arrayContaining([new Set([2])]), [iterableEquality])).toBe(false);
+    });
+  });
+
+  describe("keys read through getters", () => {
+    test("loosely, every value of both sides is read to count the keys, then each pair from the last key", () => {
+      const log = [];
+      const a = logged(log, "A", [["x", 1], ["y", 2]]);
+      const b = logged(log, "B", [["x", 1], ["y", 2]]);
+      expect(equals(a, b)).toBe(true);
+      expect(log.join(" ")).toBe("A.x A.y B.x B.y B.y A.y B.y B.x A.x B.x");
+    });
+
+    test("loosely, a getter that gives undefined matches a missing key", () => {
+      const log = [];
+      const a = logged(log, "A", [["x", 1], ["u", undefined]]);
+      const b = logged(log, "B", [["x", 1]]);
+      expect(equals(a, b)).toBe(true);
+      expect(log.join(" ")).toBe("A.x A.u B.x B.x A.x B.x");
+    });
+
+    test("strictly, the keys are counted without reading a value", () => {
+      const log = [];
+      const a = logged(log, "A", [["x", 1], ["y", 2]]);
+      const b = logged(log, "B", [["x", 1], ["y", 2]]);
+      expect(equals(a, b, [], true)).toBe(true);
+      expect(log.join(" ")).toBe("A.y B.y A.x B.x");
+      const c = logged(log, "C", [["x", 1], ["u", undefined]]);
+      expect(equals(c, logged(log, "D", [["x", 1]]), [], true)).toBe(false);
+      expect(log.join(" ")).toBe("A.y B.y A.x B.x");
+    });
+
+    test("an error a getter throws reaches the caller at the read that raised it", () => {
+      const log = [];
+      const a = logged(log, "A", [["x", 1], ["y", 2]]);
+      const b = logged(log, "B", [["x", 1], ["y", "throw"]]);
+      expect(() => equals(a, b)).toThrow(RangeError);
+      expect(log.join(" ")).toBe("A.x A.y B.x B.y");
+      const strictLog = [];
+      const c = logged(strictLog, "C", [["x", "throw"], ["y", 2]]);
+      const d = logged(strictLog, "D", [["x", 1], ["y", 2]]);
+      expect(() => equals(c, d, [], true)).toThrow(RangeError);
+      expect(strictLog.join(" ")).toBe("C.y D.y C.x");
     });
   });
 
