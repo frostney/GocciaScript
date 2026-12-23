@@ -911,8 +911,7 @@ describe("the equals an expect.extend matcher is given", () => {
   });
 
   test("a script's own tester's false decides too", () => {
-    const modTen = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
-    expect(extendContext.equals({ a: 1 }, { a: 2 }, [modTen])).toBe(false);
+    expect(extendContext.equals(1, 1, [() => false])).toBe(false);
   });
 });
 

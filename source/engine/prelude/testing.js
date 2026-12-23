@@ -1310,8 +1310,14 @@
         const r = apply(testers[i], { equals: extendEquals }, [a, b, testers]);
         if (r !== undefined) return r;
       }
-      // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples
-      if (am) return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) => testerEq(x, y, stack, testers, strict));
+      // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
+      // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
+      // comparison, which has none, takes any two families as equal and never shows them to a tester
+      if (am) {
+        return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) =>
+          (WeakMapPrototypeGet(matcherFamilies, x) === true && WeakMapPrototypeGet(matcherFamilies, y) === true) ||
+          testerEq(x, y, stack, testers, strict));
+      }
       if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
       if (ObjectIs(a, b)) return true;
       if (a === null || b === null) return false;
@@ -1524,6 +1530,8 @@
     // what this is in an expect.extend matcher: the expectation's polarity (an asymmetric matcher's own, which is set
     // for expect.not's), the equals above and its testers
     const extendContext = (isNot) => ({ isNot, equals: extendEquals, utils: { iterableEquality, subsetEquality } });
+    // the family object of each expect.extend call's matchers (see customMatcher)
+    const matcherFamilies = new WeakMapCtor();
 
     // ---------------- toThrow ----------------
     // the text the string and RegExp forms match: a thrown string itself, or an object's string message. A thrown
@@ -2368,6 +2376,7 @@
         // Vitest makes a class for each matcher it adds, so two of its asymmetric matchers are of the same class only
         // when one call added both
         const family = new (class {})();
+        WeakMapPrototypeSet(matcherFamilies, family, true);
         put(expect, name, (...sample) => customMatcher(name, fn, family, copyList(sample), false));
         put(expectNot, name, (...sample) => customMatcher(name, fn, family, copyList(sample), true));
       }

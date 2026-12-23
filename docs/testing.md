@@ -444,7 +444,7 @@ matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framewo
 `expect.closeTo`, `expect.arrayContaining`, `expect.objectContaining`,
 `expect.stringContaining`, `expect.stringMatching`, and
 `expect.schemaMatching`, plus `expect.toBeOneOf`, `expect.toSatisfy`,
-`expect.toBeFasterThan`, and `expect.toBeSlowerThan`, including their supported
+`expect.toBeFasterThan`, `expect.toBeSlowerThan`, and the asymmetric form of each `expect.extend` matcher ([Custom Matchers](testing-custom-matchers.md)), including their supported
 `expect.not` forms. Snapshot
 assertions themselves do not support `.not`.
 

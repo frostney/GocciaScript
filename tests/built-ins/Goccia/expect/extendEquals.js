@@ -153,7 +153,6 @@ describe("the equals an expect.extend matcher is given", () => {
     });
 
     // as Vitest's eq compares them; Node, which Vitest runs on, has no Temporal yet
-    // as Vitest's eq compares them; Node, which Vitest runs on, has no Temporal yet
     test("Temporal values compare with their equals", () => {
       expect(equals(Temporal.PlainDate.from("2026-01-01"), Temporal.PlainDate.from("2026-01-01"))).toBe(true);
       expect(equals(Temporal.PlainDate.from("2026-01-01"), Temporal.PlainDate.from("2026-01-02"))).toBe(false);
@@ -286,6 +285,12 @@ describe("the equals an expect.extend matcher is given", () => {
       expect(equals(expect.any(Number), expect.any(String), [() => true])).toBe(true);
     });
 
+    test("is not shown what two expect.extend matchers keep inside", () => {
+      const objectsDiffer = (a) =>
+        a !== null && typeof a === "object" && !Array.isArray(a) && typeof a.asymmetricMatch !== "function" ? false : undefined;
+      expect(equals(expect.toPassOne(1), expect.toPassOne(1), [objectsDiffer])).toBe(true);
+    });
+
     test("decides with any answer other than undefined", () => {
       const mod10 = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
       expect(equals({ a: 1, b: [12] }, { a: 11, b: [2] }, [mod10])).toBe(true);
@@ -401,6 +406,30 @@ describe("the equals an expect.extend matcher is given", () => {
         Object.defineProperty(Set.prototype, Symbol.iterator, iterator);
       }
       expect(result).toBe(true);
+    });
+
+    test("still reads a plain Set's tag, as Vitest does, to choose the comparison", () => {
+      const tag = Object.getOwnPropertyDescriptor(Set.prototype, Symbol.toStringTag);
+      let result;
+      try {
+        Object.defineProperty(Set.prototype, Symbol.toStringTag, { value: "Changed", configurable: true });
+        result = equals(new Set([1, 2]), new Set([2, 1]), [iterableEquality]);
+      } finally {
+        Object.defineProperty(Set.prototype, Symbol.toStringTag, tag);
+      }
+      expect(result).toBe(false);
+    });
+
+    test("reads a Set's own has", () => {
+      const ownHas = new Set([2]);
+      ownHas.has = () => true;
+      expect(equals(new Set([1]), ownHas, [iterableEquality])).toBe(true);
+    });
+
+    test("reads a Map's own get", () => {
+      const ownGet = new Map([[1, 2]]);
+      ownGet.get = () => 1;
+      expect(equals(new Map([[1, 1]]), ownGet, [iterableEquality])).toBe(true);
     });
 
     test("reads a subclass through its own methods", () => {
