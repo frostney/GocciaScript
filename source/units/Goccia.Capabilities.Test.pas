@@ -1541,7 +1541,7 @@ end;
 
 const
   NET_VECTORS_FILE = 'scripts/lib/net-capability-vectors.tsv';
-  NET_VECTOR_COLUMNS = 7;
+  NET_VECTOR_COLUMNS = 8;
   { an unscoped allow (allowAll) in the allow column }
   NET_VECTOR_ALLOW_ALL = '(all)';
 
@@ -1578,7 +1578,7 @@ var
   Lines: TStringList;
   Fields, Scopes: TUnicodeStringArray;
   Capabilities, Narrowing: TGocciaCapabilities;
-  Line, Scope, Verdict: string;
+  Line, Method, Scope, Verdict: string;
   Port, Checked: Integer;
 begin
   Expect<Boolean>(NetVectorsPath <> '').ToBe(True);
@@ -1609,8 +1609,11 @@ begin
         Capabilities := Capabilities.Narrow(Narrowing);
       end;
       Port := StrToInt(Fields[4]);
+      Method := Fields[6];
+      if Method = '-' then
+        Method := '';
       if Fields[5] = '-' then
-        case Capabilities.NetHostVerdict(Fields[3], Port) of
+        case Capabilities.NetHostVerdict(Fields[3], Port, Method) of
           nhvAllowed:
             Verdict := 'allowed';
           nhvDenied:
@@ -1620,11 +1623,12 @@ begin
         else
           Verdict := 'notAllowed';
         end
-      else if Capabilities.AllowsNetAddress(Fields[3], Port, Fields[5]) then
+      else if Capabilities.AllowsNetAddress(Fields[3], Port, Fields[5],
+        Method) then
         Verdict := 'allowed'
       else
         Verdict := 'refused';
-      Expect<string>(Line + ' -> ' + Verdict).ToBe(Line + ' -> ' + Fields[6]);
+      Expect<string>(Line + ' -> ' + Verdict).ToBe(Line + ' -> ' + Fields[7]);
       Inc(Checked);
     end;
     Expect<Boolean>(Checked > 0).ToBe(True);

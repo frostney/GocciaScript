@@ -88,6 +88,7 @@ type
     procedure TestRequestRefusesOtherMethods;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
+    procedure TestOtherMethodsNeverReuseAConnection;
     procedure TestSilentlyClosedConnectionIsReplaced;
     procedure TestAmbiguousFramingIsNotReused;
     procedure TestLeftoverBytesAreNotAResponse;
@@ -1190,6 +1191,8 @@ begin
     TestEmptyLocationIsFollowed);
   Test('Redirects within the origin share one connection',
     TestSameOriginRedirectsShareAConnection);
+  Test('A method other than GET and HEAD never rides a used connection',
+    TestOtherMethodsNeverReuseAConnection);
   Test('A reused connection the server closed is replaced once',
     TestSilentlyClosedConnectionIsReplaced);
   Test('A response with ambiguous framing ends its connection',
@@ -3060,9 +3063,7 @@ begin
   end;
 end;
 
-{ WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. The
-  redirect here leaves its connection open and the server takes one request
-  per connection, so a request sent over the old one would never arrive. }
+{ WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. }
 procedure THTTPClientTests.TestPutPatchDeleteRedirects;
 const
   METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
@@ -3330,6 +3331,41 @@ begin
   ExpectAnswerOver(['HTTP/1.1 302 Found'#13#10'Location: /next'#13#10 +
     'Content-Length: 7'#13#10#13#10,
     'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10], True, '200|', 1);
+end;
+
+{ A reused connection may have closed, and a request lost on one is sent once
+  more, so only GET and HEAD may ride one. The last case shows that the server
+  would have taken the second request on the first connection. }
+procedure THTTPClientTests.TestOtherMethodsNeverReuseAConnection;
+const
+  REDIRECT: RawByteString = 'HTTP/1.1 307 Temporary Redirect'#13#10 +
+    'Location: /next'#13#10'Content-Length: 0'#13#10#13#10;
+var
+  Connections: Integer;
+  Method: string;
+  Response: THTTPResponse;
+  Server: TKeepAliveServer;
+begin
+  for Method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'] do
+  begin
+    Server := TKeepAliveServer.Create([REDIRECT, KEEP_ALIVE_DONE]);
+    try
+      Response := HTTPRequest(Method,
+        Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, nil, 5000,
+        DefaultHTTPPolicy);
+      Server.WaitFor;
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      Expect<Integer>(Server.Served).ToBe(2);
+      if Method = 'GET' then
+        Connections := 1
+      else
+        Connections := 2;
+      Expect<string>(Format('%s over %d', [Method, Server.Connections]))
+        .ToBe(Format('%s over %d', [Method, Connections]));
+    finally
+      Server.Free;
+    end;
+  end;
 end;
 
 procedure THTTPClientTests.TestSilentlyClosedConnectionIsReplaced;

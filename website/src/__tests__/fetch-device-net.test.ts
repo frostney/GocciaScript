@@ -181,8 +181,9 @@ describe("the verdicts shared with the engine's tests", () => {
   });
 
   for (const line of vectors) {
-    const [allow, deny, narrow, host, port, address, verdict] =
+    const [allow, deny, narrow, host, port, address, methodText, verdict] =
       line.split("\t");
+    const method = methodText === "-" ? undefined : methodText;
     test(line.replaceAll("\t", " | "), () => {
       const layers = [
         allow === "(all)"
@@ -193,8 +194,9 @@ describe("the verdicts shared with the engine's tests", () => {
       if (allow === "-" && deny === "-") layers.length = 0;
       const result =
         address === "-"
-          ? netVerdict(layers, host, Number(port))
-          : netVerdict(layers, host, Number(port), address) === "allowed"
+          ? netVerdict(layers, host, Number(port), undefined, method)
+          : netVerdict(layers, host, Number(port), address, method) ===
+              "allowed"
             ? "allowed"
             : "refused";
       expect(result).toBe(verdict);

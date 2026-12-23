@@ -280,11 +280,15 @@ describe("the XMLHttpRequest device", () => {
   });
 
   const makeNodeRedirectTransport = (statusCode: number) => ({
-    request(opts: { host: string; method: string }) {
+    request(opts: {
+      host: string;
+      method: string;
+      headers: Record<string, string>;
+    }) {
       const req = new EventEmitter() as EventEmitter & {
         end: (b?: Uint8Array) => void;
       };
-      req.end = () => {
+      req.end = (body) => {
         queueMicrotask(() => {
           const res = new EventEmitter() as EventEmitter & {
             statusCode: number;
@@ -308,7 +312,14 @@ describe("the XMLHttpRequest device", () => {
             res.statusMessage = "OK";
             res.headers = { "content-type": "text/plain" };
             res.rawHeaders = ["Content-Type", "text/plain"];
-            const payload = Buffer.from(opts.method);
+            const payload = Buffer.from(
+              [
+                opts.method,
+                ...(body
+                  ? [opts.headers["content-type"], decoder.decode(body)]
+                  : []),
+              ].join(" "),
+            );
             res[Symbol.asyncIterator] = async function* () {
               yield payload;
             };
@@ -362,7 +373,7 @@ describe("the XMLHttpRequest device", () => {
     expect(decoder.decode(ok.body)).toBe("GET");
   });
 
-  test("Node WASI host keeps PUT across a 301, turns it into GET after a 303", async () => {
+  test("Node WASI host keeps PUT and its body across a 301, sends GET without one after a 303", async () => {
     const seen: Record<number, string> = {};
     for (const status of [301, 303]) {
       const transport = makeNodeRedirectTransport(status);
@@ -376,7 +387,7 @@ describe("the XMLHttpRequest device", () => {
       );
       seen[status] = decoder.decode(answer.body);
     }
-    expect(seen).toEqual({ 301: "PUT", 303: "GET" });
+    expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
   });
 
   test("browser XHR device refuses a same-URL DELETE response when GET is disallowed", () => {

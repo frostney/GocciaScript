@@ -41,6 +41,9 @@ it. Userland cannot fill the gap, as `fetch` is the only way to the network.
 - An existing grant of a host without a method list now also allows the three
   methods there, as ADR 0251 did for `POST`. A host that means a grant to read
   only writes `GET+HEAD`, which covers no method added later.
-- `GET+HEAD+POST`, until now the same as no list, now excludes the three.
+- `GET+HEAD+POST`, until now the same as no list, now excludes the three. **A
+  deny written that way blocked the whole host and now lets the three
+  through.** The scope's text does not change, so a permission block that was
+  trusted with it stays trusted. A deny of a whole host has no method list.
 - An embedder's transport that knew only `GET`, `HEAD` and `POST` must handle
   or refuse the new values of `TGocciaFetchTransportRequest.Method`.
