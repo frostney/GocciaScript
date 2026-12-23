@@ -1389,6 +1389,16 @@ describe("toEqual on shared objects", () => {
     );
   });
 
+  test("an object shared within each side that meets several partners is compared once per pair", () => {
+    // each received object meets three expected objects, which hold the same three children in rotated order
+    const rotated = (bs) => [0, 1, 2].map((i) => ({ l: bs[i % 3], m: bs[(i + 1) % 3], r: bs[(i + 2) % 3] }));
+    const [a, bs] = Array.from({ length: 30 }).reduce(
+      ([x, ys]) => [{ l: x, m: x, r: x }, rotated(ys)],
+      [{ v: 1 }, [{ v: 1 }, { v: 1 }, { v: 1 }]],
+    );
+    expect(a).toEqual(bs[0]);
+  });
+
   test("a Map shared down many levels is compared once per pair", () => {
     const maps = () => levels((e) => new Map([["x", e], ["y", e]]));
     expect(maps()).toEqual(maps());

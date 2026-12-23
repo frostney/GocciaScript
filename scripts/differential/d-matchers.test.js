@@ -874,6 +874,31 @@ describe("deep equality through a cycle", () => {
     expect(new Set([self()])).toStrictEqual(new Set([leadIn()]));
   });
 
+  test("toStrictEqual gives an iterable below an array inside an iterable the restart back", () => {
+    const self = () => {
+      const o = { arr: [] };
+      o.arr.push(o);
+      return o;
+    };
+    const leadIn = () => {
+      const B = [];
+      B.push({ arr: B });
+      return { arr: B };
+    };
+    expect(new Set([[new Set([self()])]])).toStrictEqual(new Set([[new Set([leadIn()])]]));
+    const nest = (o) => new Map([["k", [new Map([["k", o]])]]]);
+    expect(nest(self())).toStrictEqual(nest(leadIn()));
+    expect([new Set([self()])]).not.toStrictEqual([new Set([leadIn()])]);
+  });
+
+  test("objectContaining compares the sample's Set first, so each of its members needs a partner", () => {
+    expect({ s: new Set([{ n: 1 }, { n: 1 }]) }).not.toEqual(expect.objectContaining({ s: new Set([{ n: 1 }, { n: 2 }]) }));
+  });
+
+  test("arrayContaining compares the sample's Set first, so each of its members needs a partner", () => {
+    expect([new Set([{ n: 1 }, { n: 1 }])]).not.toEqual(expect.arrayContaining([new Set([{ n: 1 }, { n: 2 }])]));
+  });
+
   test("toMatchObject's full comparison pairs a String object met again with its first partner", () => {
     const self = () => {
       const s = new String("a");

@@ -657,16 +657,29 @@
     }
     const looseEquals = (a, b) => equalsFresh(a, b, false, LOOSE_RUN);
     const strictEquals = (a, b) => equalsFresh(a, b, true, STRICT_RUN);
+    // the memo maps an actual object to its expected partners, each to a bit per strictness and sparse state, so an
+    // object shared within one side keeps every partner it was found equal to
+    const memoBit = (strict, sparse) => (strict ? 1 : 2) * (sparse ? 4 : 1);
     function remembered(a, b, strict, run, sparse) {
       if (equalMemo === null || run.sub) return false;
-      const known = WeakMapPrototypeGet(equalMemo, a);
-      return known !== undefined && known.b === b && known.strict === strict && known.sparse === sparse;
+      const partners = WeakMapPrototypeGet(equalMemo, a);
+      const bits = partners === undefined ? undefined : WeakMapPrototypeGet(partners, b);
+      return bits !== undefined && (bits & memoBit(strict, sparse)) !== 0;
     }
     function remember(a, b, strict, run, sparse, taint, visits) {
       if (taint !== equalTaint || visits === equalVisits || equalVisits - equalStart < EQUAL_MEMO_AFTER || run.sub) return;
       if (equalMemo === null) equalMemo = new WeakMapCtor();
-      WeakMapPrototypeSet(equalMemo, a, { b, strict, sparse });
+      let partners = WeakMapPrototypeGet(equalMemo, a);
+      if (partners === undefined) {
+        partners = new WeakMapCtor();
+        WeakMapPrototypeSet(equalMemo, a, partners);
+      }
+      const bits = WeakMapPrototypeGet(partners, b);
+      WeakMapPrototypeSet(partners, b, (bits === undefined ? 0 : bits) | memoBit(strict, sparse));
     }
+    // Vitest's iterableEqualityWithStack hands every iterable below the first one in a chain that iterable's testers,
+    // so its members get sparseArrayEquality back if it was still among them there, even below an array that used it
+    const iterSparse = (run) => (run.iters === null ? run.sparse : !!run.iters.sparse);
     // a cycle check's answer, counting a value met again as a walk the memo cannot keep
     function tainting(paired) {
       if (paired !== undefined) equalTaint++;
@@ -862,7 +875,8 @@
         if (aSet ? setSize(a) !== setSize(b) : mapSize(a) !== mapSize(b)) return false;
         if (remembered(a, b, strict, run, run.sparse)) return true;
         const taint = equalTaint, visits = ++equalVisits;
-        const inner = { iters: { a, b, next: run.iters }, sparse: run.sparse, sub: undefined };
+        const top = iterSparse(run);
+        const inner = { iters: { a, b, next: run.iters, sparse: top }, sparse: top, sub: undefined };
         const same = (x, y) => deepEqual(x, y, strict, null, inner);
         if (!(aSet ? setsEqual(a, b, same) : mapsEqual(a, b, same))) return false;
         remember(a, b, strict, run, run.sparse, taint, visits);
@@ -886,10 +900,11 @@
             if (!aArray && hasIterator(a) && hasIterator(b)) {
               if (run.sub && isStringProto(a) && isStringObj(a) && isStringProto(b) && isStringObj(b))
                 return partialEqual(a, b, run.sub.pairs, null, run.sub.inherited, null, false);
-              const iters = { a, b, next: run.iters };
-              const values = { iters, sparse: run.sparse, sub: undefined };
+              const top = iterSparse(run);
+              const iters = { a, b, next: run.iters, sparse: top };
+              const values = { iters, sparse: top, sub: undefined };
               // Vitest compares the entries as arrays, which toStrictEqual's sparseArrayEquality takes
-              const entries = run.sparse ? { iters, sparse: false, sub: undefined } : values;
+              const entries = top ? { iters, sparse: false, sub: undefined } : values;
               let taint, visits;
               const paired = (x, y) => {
                 const known = tainting(pairedIterable(run.iters, x, y));
@@ -961,7 +976,7 @@
       // iterableEquality compares an iterable's own entries as arrays, through a fresh equals that
       // sparseArrayEquality leaves, with the pair on its stack
       const below = iterable ? null : { a, b, next: path };
-      if (iterable) run = { iters: { a, b, next: run.iters }, sparse: false, sub: run.sub };
+      if (iterable) run = { iters: { a, b, next: run.iters, sparse: iterSparse(run) }, sparse: false, sub: run.sub };
       // an error is never equal to a plain object, whose visible keys would otherwise match any error's
       const aError = isError(a), bError = isError(b);
       if (aError !== bError) return false;

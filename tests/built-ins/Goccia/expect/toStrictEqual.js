@@ -393,6 +393,15 @@ describe("toStrictEqual through a cycle", () => {
     expect([new Set([self()])]).not.toStrictEqual([new Set([leadIn()])]);
   });
 
+  test("a Set below an array inside a Set gets the restart back, as Vitest hands it the outer Set's testers", () => {
+    expect(new Set([[new Set([self()])]])).toStrictEqual(new Set([[new Set([leadIn()])]]));
+  });
+
+  test("a Map below an array inside a Map gets the restart back, as Vitest hands it the outer Map's testers", () => {
+    const nest = (o) => new Map([["k", [new Map([["k", o]])]]]);
+    expect(nest(self())).toStrictEqual(nest(leadIn()));
+  });
+
   test("a String object's entries are compared as an array that has already started the path again", () => {
     expect(Object.assign(new String("a"), { o: self() })).not.toStrictEqual(
       Object.assign(new String("a"), { o: leadIn() }),
