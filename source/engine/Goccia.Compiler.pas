@@ -1010,6 +1010,7 @@ type
     procedure NoteWrite(const N: UnicodeString);
     function ImplicitArgumentsFirst: Boolean;
     function NoteWriteB(const N: UnicodeString): Boolean;
+    function CompileMethodRef(E: TGocciaExpression; Base: Integer): Boolean;
     procedure CompileCall(E: TGocciaCallExpression; Dest: Integer);
     procedure CompileNew(E: TGocciaNewExpression; Dest: Integer);
     function CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integer; out Spread: Boolean;
@@ -8085,8 +8086,19 @@ begin
   FreeTo(Save);
 end;
 
+{ the parser closes a parenthesized optional chain, (a?.b), in a one-element sequence, so that what follows the
+  parentheses is no part of the chain. The parentheses keep the reference (13.2.9.2): this is the chain in them,
+  and E itself when it is no such sequence }
+function ChainInParentheses(E: TGocciaExpression): TGocciaExpression;
+begin
+  Result := E;
+  if (E is TGocciaSequenceExpression) and (TGocciaSequenceExpression(E).Expressions.Count = 1) then
+    Result := TGocciaSequenceExpression(E).Expressions[0];
+end;
+
 procedure TCompiler.CompileUnary(E: TGocciaUnaryExpression; Dest: Integer);
-var Save, ObjSave, R, K, J, CI: Integer; M: TGocciaMemberExpression; WEnds, SavedJ: TJumpList;
+var Save, ObjSave, R, K, J, CI: Integer; Operand: TGocciaExpression; M: TGocciaMemberExpression;
+  WEnds, SavedJ: TJumpList;
 begin
   NoBareYield(E.Operand);
   Save := FS.FreeReg;
@@ -8138,21 +8150,22 @@ begin
       end;
     gttVoid: begin ExprAny(E.Operand); Emit(Ins(opLoadUndef, Dest, 0, 0)); end;
     gttDelete:
-      if E.Operand is TGocciaPrivateMemberExpression then
-        RaiseEarlyError('Private fields can not be deleted', E.Operand)
-      else
       begin
-        if (E.Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(E.Operand).ObjectExpr is TGocciaSuperExpression) then
+        { parentheses around the operand keep its reference, those around an optional chain too }
+        Operand := ChainInParentheses(E.Operand);
+        if Operand is TGocciaPrivateMemberExpression then
+          RaiseEarlyError('Private fields can not be deleted', Operand);
+        if (Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(Operand).ObjectExpr is TGocciaSuperExpression) then
         begin
           { 13.5.1.2 step 5.a: the reference is evaluated, then a super reference is a ReferenceError }
-          M := TGocciaMemberExpression(E.Operand);
+          M := TGocciaMemberExpression(Operand);
           if M.Computed then EvalSuperRef('', M.PropertyExpression, R, K, M.ObjectExpr) else EvalSuperRef(M.PropertyName, nil, R, K, M.ObjectExpr);
           Emit(Ins(opThrowConst, 0, 1, 0));
         end
-        else if E.Operand is TGocciaMemberExpression then
+        else if Operand is TGocciaMemberExpression then
         begin
           { the operand ends an optional chain: a short-circuit makes the delete true (13.5.1.2 step 2) }
-          M := TGocciaMemberExpression(E.Operand);
+          M := TGocciaMemberExpression(Operand);
           ChainLink := False;
           ChainBegin(SavedJ);
           ChainObject(M.ObjectExpr);
@@ -8184,12 +8197,12 @@ begin
           end;
           ChainJumps := SavedJ;
         end
-        else if E.Operand is TGocciaIdentifierExpression then
-          CompileDeleteIdent(TGocciaIdentifierExpression(E.Operand).Name, Dest)
+        else if Operand is TGocciaIdentifierExpression then
+          CompileDeleteIdent(TGocciaIdentifierExpression(Operand).Name, Dest)
         else
         begin
           { not a reference: evaluated for its effects, then true }
-          ExprTo(E.Operand, Dest);
+          ExprTo(Operand, Dest);
           Emit(Ins(opLoadTrue, Dest, 0, 0));
         end;
       end;
@@ -8238,9 +8251,85 @@ begin
   Result := -1;
 end;
 
+{ a call's callee or a template's tag E that is a property reference: its value goes to Base and its this value to
+  Base + 1 (13.3.6.2 EvaluateCall). False, with nothing emitted, when E is none. A chain in parentheses
+  ends at them: a short-circuit makes both undefined, and the call goes on to reject the value }
+function TCompiler.CompileMethodRef(E: TGocciaExpression; Base: Integer): Boolean;
+var Target: TGocciaExpression; M: TGocciaMemberExpression; P: TGocciaPrivateMemberExpression; K, I: Integer;
+  SavedJ: TJumpList;
+begin
+  Target := ChainInParentheses(E);
+  Result := (Target is TGocciaMemberExpression) or (Target is TGocciaPrivateMemberExpression);
+  if not Result then Exit;
+  if Target <> E then ChainBegin(SavedJ);
+  if Target is TGocciaPrivateMemberExpression then
+  begin
+    P := TGocciaPrivateMemberExpression(Target);
+    ChainObject(P.ObjectExpr);
+    ExprTo(P.ObjectExpr, Base + 1);
+    ChainLink := False;
+    if P.Optional then ChainAdd(EmitJ(opJNullish, Base + 1, 0));
+    K := AllocReg;
+    LoadIdent(PrivKeyName(P.PrivateName), K, P);
+    Emit(Ins(opGetPriv, Base, Base + 1, K));
+    FreeTo(K);
+  end
+  else
+  begin
+    M := TGocciaMemberExpression(Target);
+    if M.ObjectExpr is TGocciaSuperExpression then
+    begin
+      LoadThis(Base + 1);
+      if M.Computed then CompileSuperMember('', M.PropertyExpression, Base, M.ObjectExpr)
+      else CompileSuperMember(M.PropertyName, nil, Base, M.ObjectExpr);
+    end
+    else if not M.Computed and not M.Optional and
+       (((M.ObjectExpr is TGocciaIdentifierExpression) and PureRead(M.ObjectExpr)) or
+        ((M.ObjectExpr is TGocciaThisExpression) and not FS.IsArrow)) then
+    begin
+      { a receiver in a register of its own: one instruction copies it to this and reads the method }
+      K := ExprAny(M.ObjectExpr);
+      NoteMemberPosition(M);
+      Emit(Ins(opGetMethod, Base, K, NewIC(M.PropertyName)));
+    end
+    else
+    begin
+      ChainObject(M.ObjectExpr);
+      ExprTo(M.ObjectExpr, Base + 1);
+      ChainLink := False;
+      if M.Optional then ChainAdd(EmitJ(opJNullish, Base + 1, 0));
+      if M.Computed then
+      begin
+        K := AllocReg;
+        ExprTo(M.PropertyExpression, K);
+        NoteMemberPosition(M);
+        Emit(Ins(opGetElem, Base, Base + 1, K));
+        FreeTo(K);
+      end
+      else
+      begin
+        NoteMemberPosition(M);
+        Emit(Ins(opGetProp, Base, Base + 1, NewIC(M.PropertyName)));
+      end;
+    end;
+  end;
+  if Target <> E then
+  begin
+    if Length(ChainJumps) > 0 then
+    begin
+      K := EmitJ(opJmp, 0, 0);
+      for I := 0 to High(ChainJumps) do PatchHere(ChainJumps[I]);
+      Emit(Ins(opLoadUndef, Base, 0, 0));
+      Emit(Ins(opLoadUndef, Base + 1, 0, 0));
+      PatchHere(K);
+    end;
+    ChainJumps := SavedJ;
+  end;
+end;
+
 procedure TCompiler.CompileCall(E: TGocciaCallExpression; Dest: Integer);
-var Base, Argc, K: Integer; M: TGocciaMemberExpression; Spread: Boolean; J: Integer; NullJ: Integer; UndefThis: Boolean;
-  Reuse: Boolean; EvalHint, EvalDescConst: Integer; F: TFuncState; Callee: TGocciaExpression; ParenChain: Boolean;
+var Base, Argc: Integer; Spread: Boolean; J: Integer; UndefThis: Boolean;
+  Reuse: Boolean; EvalHint, EvalDescConst: Integer; F: TFuncState;
   IsLink: Boolean; SavedJ: TJumpList; Tail: Boolean;
 begin
   if IsPreludeDefine(E) then
@@ -8252,18 +8341,6 @@ begin
   UndefThis := False;
   EvalHint := 0;
   EvalDescConst := 0;
-  { (a?.b)(...): the parser closes the parenthesized chain in a one-element sequence; the call keeps its
-    reference (13.2.10.1 returns the reference) and so its this, but the parentheses end the chain: a nullish
-    base gives an undefined callee, which the call rejects }
-  Callee := E.Callee;
-  ParenChain := False;
-  if (Callee is TGocciaSequenceExpression) and (TGocciaSequenceExpression(Callee).Expressions.Count = 1) and
-     ((TGocciaSequenceExpression(Callee).Expressions[0] is TGocciaMemberExpression) or
-      (TGocciaSequenceExpression(Callee).Expressions[0] is TGocciaPrivateMemberExpression)) then
-  begin
-    Callee := TGocciaSequenceExpression(Callee).Expressions[0];
-    ParenChain := True;
-  end;
   { a destination that is the newest temporary can be the call's base: the result lands in place, without a
     move (no part of the call expression can read a temporary it did not allocate) }
   Reuse := (Dest >= 1) and (Dest = FS.FreeReg - 1) and not IsVarReg(Dest);
@@ -8277,60 +8354,8 @@ begin
     Base := FS.FreeReg;
     AllocRegs(2);  { callee, this }
   end;
-  NullJ := -1;
-  if Callee is TGocciaMemberExpression then
-  begin
-    M := TGocciaMemberExpression(Callee);
-    if M.ObjectExpr is TGocciaSuperExpression then
-    begin
-      LoadThis(Base + 1);
-      if M.Computed then CompileSuperMember('', M.PropertyExpression, Base, M.ObjectExpr)
-      else CompileSuperMember(M.PropertyName, nil, Base, M.ObjectExpr);
-    end
-    else if not M.Computed and not M.Optional and
-       (((M.ObjectExpr is TGocciaIdentifierExpression) and PureRead(M.ObjectExpr)) or
-        ((M.ObjectExpr is TGocciaThisExpression) and not FS.IsArrow)) then
-    begin
-      { a receiver in a register of its own: one instruction copies it to this and reads the method }
-      if not ParenChain then ChainObject(M.ObjectExpr);
-      K := ExprAny(M.ObjectExpr);
-      ChainLink := False;
-      NoteMemberPosition(M);
-      Emit(Ins(opGetMethod, Base, K, NewIC(M.PropertyName)));
-    end
-    else
-    begin
-      if not ParenChain then ChainObject(M.ObjectExpr);
-      ExprTo(M.ObjectExpr, Base + 1);
-      ChainLink := False;
-      if M.Optional then NullJ := EmitJ(opJNullish, Base + 1, 0);
-      if M.Computed then
-      begin
-        K := AllocReg;
-        ExprTo(M.PropertyExpression, K);
-        NoteMemberPosition(M);
-        Emit(Ins(opGetElem, Base, Base + 1, K));
-        FreeTo(Base + 2);
-      end
-      else
-      begin
-        NoteMemberPosition(M);
-        Emit(Ins(opGetProp, Base, Base + 1, NewIC(M.PropertyName)));
-      end;
-    end;
-  end
-  else if Callee is TGocciaPrivateMemberExpression then
-  begin
-    { obj.#m(...): this is obj }
-    if not ParenChain then ChainObject(TGocciaPrivateMemberExpression(Callee).ObjectExpr);
-    ExprTo(TGocciaPrivateMemberExpression(Callee).ObjectExpr, Base + 1);
-    ChainLink := False;
-    if TGocciaPrivateMemberExpression(Callee).Optional then NullJ := EmitJ(opJNullish, Base + 1, 0);
-    K := AllocReg;
-    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(Callee).PrivateName), K, Callee);
-    Emit(Ins(opGetPriv, Base, Base + 1, K));
-    FreeTo(Base + 2);
-  end
+  if CompileMethodRef(E.Callee, Base) then
+    { obj.m(...), obj.#m(...), super.m(...): the value and its this are loaded }
   else if (E.Callee is TGocciaSuperExpression) and FS.IsArrow then
   begin
     { super(...) in an arrow: the enclosing derived constructor, its new.target and its this binding }
@@ -8382,20 +8407,6 @@ begin
     ExprTo(E.Callee, Base);
     ChainLink := False;
     UndefThis := True;   { the call sets this to undefined (bit 40) }
-  end;
-  if ParenChain and (NullJ >= 0) then
-  begin
-    J := EmitJ(opJmp, 0, 0);
-    PatchHere(NullJ);
-    Emit(Ins(opLoadUndef, Base, 0, 0));
-    Emit(Ins(opLoadUndef, Base + 1, 0, 0));
-    PatchHere(J);
-    NullJ := -1;
-  end
-  else if NullJ >= 0 then
-  begin
-    ChainAdd(NullJ);
-    NullJ := -1;
   end;
   { a direct eval: a call of the identifier eval, whatever binding holds it (a parameter, a var, a with object or
     an eval environment): the call is direct when the value is %eval% (13.3.6.1 step 6) }
@@ -8953,27 +8964,15 @@ end;
 
 // a tagged template calls the tag with (strings, ...values); strings has a raw property
 procedure TCompiler.CompileTagged(E: TGocciaTaggedTemplateExpression; Dest: Integer);
-var Base, I, Strs, Raw, V: Integer; M: TGocciaMemberExpression; K, Site, JMade: Integer;
+var Base, I, Strs, Raw, V: Integer; K, Site, JMade: Integer;
 begin
   { the tag's call passes the strings and one argument per substitution }
   if E.Expressions.Count > 65534 then
     RaiseEarlyError('Too many substitutions in one tagged template: more than 65534', E);
   Base := FS.FreeReg;
   AllocRegs(2);
-  if E.Tag is TGocciaMemberExpression then
-  begin
-    M := TGocciaMemberExpression(E.Tag);
-    ExprTo(M.ObjectExpr, Base + 1);
-    if M.Computed then
-    begin
-      K := AllocReg;
-      ExprTo(M.PropertyExpression, K);
-      Emit(Ins(opGetElem, Base, Base + 1, K));
-      FreeTo(Base + 2);
-    end
-    else
-      Emit(Ins(opGetProp, Base, Base + 1, NewIC(M.PropertyName)));
-  end
+  if CompileMethodRef(E.Tag, Base) then
+    { obj.tag`...`, obj.#tag`...`, super.tag`...`: the value and its this are loaded }
   else if (E.Tag is TGocciaIdentifierExpression) and (WithCount > 0) then
     { a name a with object holds: that object is this (as for a call, 13.3.6.1 EvaluateCall's reference) }
     LoadIdentThis(TGocciaIdentifierExpression(E.Tag).Name, Base, Base + 1, True, E.Tag)

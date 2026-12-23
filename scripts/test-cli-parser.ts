@@ -12968,6 +12968,13 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       column: 16,
     },
     {
+      desc: "delete private field at the end of a parenthesized optional chain",
+      source: "class C {\n  #x = 1;\n  m() {\n    delete ((this?.a.#x));\n  }\n}\n",
+      messageIncludes: "Private fields can not be deleted",
+      line: 4,
+      column: 21,
+    },
+    {
       desc: "too many arguments in one call",
       source: `const f = () => {};\nf(${Array(65536).fill("0").join(",")});\n`,
       messageIncludes: "Too many arguments in one call: more than 65535",

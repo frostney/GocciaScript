@@ -1,0 +1,38 @@
+/*---
+description: A parenthesized member whose computed key is an optional chain is an ordinary member
+features: [optional-chaining]
+---*/
+
+describe("a parenthesized member whose key is an optional chain", () => {
+  const names = { key: "a" };
+
+  test("can be assigned", () => {
+    const o = { a: 1 };
+    (o[names?.key]) = 2;
+    expect(o.a).toBe(2);
+  });
+
+  test("can be assigned with an operator", () => {
+    const o = { a: 1 };
+    (o[names?.key]) += 2;
+    expect(o.a).toBe(3);
+  });
+
+  test("can be incremented", () => {
+    const o = { a: 1 };
+    (o[names?.key])++;
+    expect(o.a).toBe(2);
+  });
+
+  test("can be a destructuring target", () => {
+    const o = { a: 1 };
+    [(o[names?.key])] = [5];
+    expect(o.a).toBe(5);
+  });
+
+  test("can be deleted", () => {
+    const o = { a: 1 };
+    expect(delete (o[names?.key])).toBe(true);
+    expect("a" in o).toBe(false);
+  });
+});

@@ -4364,8 +4364,6 @@ begin
   end;
 end;
 
-function ExpressionContainsOptionalChain(
-  const AExpr: TGocciaExpression): Boolean; forward;
 function ExpressionIsOptionalChainTag(
   const AExpr: TGocciaExpression): Boolean; forward;
 
@@ -4947,52 +4945,6 @@ begin
     SourceSpanFromToken(AToken));
 end;
 
-function ExpressionContainsOptionalChain(const AExpr: TGocciaExpression): Boolean;
-var
-  CallExpr: TGocciaCallExpression;
-  MemberExpr: TGocciaMemberExpression;
-  PrivateExpr: TGocciaPrivateMemberExpression;
-  I: Integer;
-begin
-  if not Assigned(AExpr) then
-    Exit(False);
-
-  if AExpr is TGocciaMemberExpression then
-  begin
-    MemberExpr := TGocciaMemberExpression(AExpr);
-    if MemberExpr.Optional or
-       ExpressionContainsOptionalChain(MemberExpr.ObjectExpr) or
-       (MemberExpr.Computed and
-        ExpressionContainsOptionalChain(MemberExpr.PropertyExpression)) then
-      Exit(True);
-  end
-  else if AExpr is TGocciaPrivateMemberExpression then
-  begin
-    PrivateExpr := TGocciaPrivateMemberExpression(AExpr);
-    if PrivateExpr.Optional or
-       ExpressionContainsOptionalChain(PrivateExpr.ObjectExpr) then
-      Exit(True);
-  end
-  else if AExpr is TGocciaCallExpression then
-  begin
-    CallExpr := TGocciaCallExpression(AExpr);
-    if CallExpr.Optional or ExpressionContainsOptionalChain(CallExpr.Callee) then
-      Exit(True);
-    for I := 0 to CallExpr.Arguments.Count - 1 do
-      if ExpressionContainsOptionalChain(CallExpr.Arguments[I]) then
-        Exit(True);
-  end
-  else if AExpr is TGocciaSequenceExpression then
-  begin
-    for I := 0 to TGocciaSequenceExpression(AExpr).Expressions.Count - 1 do
-      if ExpressionContainsOptionalChain(
-        TGocciaSequenceExpression(AExpr).Expressions[I]) then
-        Exit(True);
-  end;
-
-  Result := False;
-end;
-
 function ExpressionIsOptionalChainTag(
   const AExpr: TGocciaExpression): Boolean;
 var
@@ -5516,7 +5468,7 @@ begin
             SSuggestCloseParenExpression);
           Expr.MarkParenthesized(Token.Span.StartOffset,
             Previous.Span.EndOffset);
-          if ExpressionContainsOptionalChain(Expr) then
+          if ExpressionIsOptionalChainTag(Expr) then
             Result := WrapOptionalChainParentheses(Expr)
           else
             Result := Expr;
