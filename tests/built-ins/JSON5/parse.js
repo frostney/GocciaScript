@@ -200,7 +200,7 @@ No \\\\n's!",
     expectParseError("[\u2603]", "JSON5: invalid character '\u2603' at 1:2", 1, 2);
   });
 
-  test("names a refused character outside the Basic Multilingual Plane whole inside an array", () => {
+  test("names a refused character outside the Basic Multilingual Plane whole where an array element is expected", () => {
     expectParseError("[\u{1F600}]", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
   });
 
