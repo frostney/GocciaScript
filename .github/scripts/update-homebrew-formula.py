@@ -36,7 +36,7 @@ def programs(archive):
     """The program names in an archive's one top-level directory."""
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as opened:
-            names = [info.filename for info in opened.infolist() if not info.is_dir()]
+            names = opened.namelist()  # a directory's name ends in a slash
     else:
         with tarfile.open(archive) as opened:
             names = [member.name for member in opened if member.isfile()]

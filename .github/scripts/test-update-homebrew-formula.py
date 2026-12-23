@@ -39,14 +39,22 @@ class UpdateHomebrewFormula(unittest.TestCase):
         path = self.dir / f"gocciascript-{version}-{platform}"
         root = f"gocciascript-{version}-{platform.split('.')[0]}"
         files = [f"{root}/{name}" for name in names]
-        # Neither a file that is no program nor one below the top level counts.
+        # Neither a file that is no program, one below the top level nor a
+        # directory counts.
         files += [f"{root}/README.md", f"{root}/GocciaDirectory/GocciaNested"]
+        directories = [root, f"{root}/GocciaDirectory", f"{root}/GocciaEmpty"]
         if platform.endswith(".zip"):
             with zipfile.ZipFile(path, "w") as opened:
+                for name in directories:
+                    opened.writestr(f"{name}/", "")
                 for name in files:
                     opened.writestr(name, name)
         else:
             with tarfile.open(path, "w:gz") as opened:
+                for name in directories:
+                    info = tarfile.TarInfo(name)
+                    info.type = tarfile.DIRTYPE
+                    opened.addfile(info)
                 for name in files:
                     info = tarfile.TarInfo(name)
                     info.size = len(name)
