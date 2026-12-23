@@ -17,8 +17,8 @@
 # (a few of the scripts serve other workflows only; the whole directory errs towards
 # running), this plan and its planner; .gitattributes, which changes what a checkout writes;
 # and the .gitignore files, which git and the site's tools read.
-# The rest of .github/ (other workflows, templates, settings) is read only by the docs and
-# test-structure checks.
+# The rest of .github/ (other workflows, templates, settings) is read only by the docs check,
+# and the other workflows also by test-structure.
 run-all:
   - .github/workflows/pr.yml
   - .github/workflows/engine.yml

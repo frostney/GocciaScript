@@ -830,7 +830,7 @@ The plan errs towards running. A change to `pr.yml` or `engine.yml`, to `.github
 
 A changed path that no job reads, and that the plan's `read-by-none` list does not name, runs every job too. A new kind of file is never left out unseen.
 
-The rest of `.github/` (the other workflows, the templates, the settings) is read only by the `docs` and `test-structure` checks, so a change to it runs those two. The `read-by-none` list holds what no job reads: editor and agent settings, the release-notes settings, the git hooks, the logo sources, the APT packaging files and `vitest.config.js`.
+The rest of `.github/` (the other workflows, the templates, the settings) is read only by the `docs` check, and the other workflows also by `test-structure`, so a change to it runs those. The `read-by-none` list holds what no job reads: editor and agent settings, the release-notes settings, the git hooks, the logo sources, the APT packaging files and `vitest.config.js`.
 
 The changed files are those between the merge base of the pull request's base and head commits and its head (`git diff --name-only --no-renames`). A renamed file counts under both names, and a deleted file counts too.
 
@@ -846,7 +846,7 @@ A skipped comment job posts nothing, so the pull request keeps its earlier comme
 
 `bun .github/scripts/job-plan.ts check` holds the plan to the workflows. It fails when a workflow gains a job the plan does not name, when the plan names a job that is gone, when a job's `if:` no longer asks the plan or no longer needs `plan`, and when a path in the plan matches no tracked file.
 
-It also fails on a plan it cannot read (an unknown key, a list where a map belongs), an unknown or self-including group, a `read-by-none` path that a job reads, and a `plan` job that no longer plans: one with a condition, a need, another output, or a step that may continue on error or runs the planner only in a comment.
+It also fails on a plan it cannot read (an unknown key, a list where a map belongs), an unknown or self-including group, a `read-by-none` path that a job reads, and a `plan` job that no longer plans: one with a condition, a need, another output, or a step that may continue on error or runs the planner only in a comment, or a step given other commits to compare than the pull request's base and head, which would compare a commit with itself and skip every job.
 
 The `plan` job runs that check, and the planner's own tests (`--self-test`), on every run of both workflows, so they are never left out. On a pull request a failure fails the run. On any other event it warns and every job runs, so a push to `main` never loses its jobs to a broken plan. `replay --workflow <file>` prints the plan for a list of changed paths on its input.
 

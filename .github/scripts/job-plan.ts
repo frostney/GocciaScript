@@ -43,7 +43,7 @@ type Plan = {
   groups?: Record<string, string[]>;
   workflows: Record<string, Record<string, JobEntry | null>>;
 };
-type WorkflowStep = { id?: string; run?: string; "continue-on-error"?: unknown };
+type WorkflowStep = { id?: string; run?: string; env?: Record<string, unknown>; "continue-on-error"?: unknown };
 type WorkflowJob = {
   needs?: string | string[];
   if?: string | boolean;
@@ -209,6 +209,14 @@ const topLevel = (expression: string): { terms: string[]; hasOr: boolean } => {
 
 const askClause = (id: string): string => `!contains(fromJSON(needs.plan.outputs.skip), '${id}')`;
 const PLAN_SUCCEEDED = "needs.plan.result == 'success'";
+// What the plan step must be given. A wrong commit here (the head twice, or
+// the merge commit) would diff a commit against itself, find no change and
+// skip every job.
+const PLAN_ENV: Record<string, string> = {
+  EVENT: "${{github.event_name}}",
+  BASE: "${{github.event.pull_request.base.sha}}",
+  HEAD: "${{github.event.pull_request.head.sha}}",
+};
 
 const checkCondition = (name: string, id: string, job: WorkflowJob, errors: string[]): void => {
   if (!needsOf(job).includes(PLAN_JOB)) errors.push(`${name}: job ${id} does not need the plan job`);
@@ -311,6 +319,13 @@ const checkPlan = (plan: Plan, workflows: Map<string, Workflow>, tracked: string
         errors.push(`${name}: the ${PLAN_JOB} job's step plan does not run ${command}`);
       } else if (step["continue-on-error"] !== undefined) {
         errors.push(`${name}: the ${PLAN_JOB} job's step plan may not continue on error`);
+      } else {
+        for (const [key, want] of Object.entries(PLAN_ENV)) {
+          const got = step.env?.[key];
+          if (typeof got !== "string" || got.replace(/\s+/g, "") !== want) {
+            errors.push(`${name}: the ${PLAN_JOB} job's step plan must set ${key} to ${want}`);
+          }
+        }
       }
     }
     for (const id of plannedJobs(workflow)) {
@@ -427,7 +442,12 @@ const commandPlan = (): number => {
   const { plan } = read;
   const workflows = readWorkflows(plan);
   const workflow = name ? workflows.get(name) : undefined;
-  if (!name || !workflow) return broken([`no workflow ${name ?? "(missing --workflow)"} in ${PLAN_FILE}`]);
+  if (!name || !workflow) {
+    const reason = name ? unreadable.get(name) : undefined;
+    return broken([
+      reason ? `${name}: the workflow cannot be read: ${reason}` : `no workflow ${name ?? "(missing --workflow)"} in ${PLAN_FILE}`,
+    ]);
+  }
   const errors = checkPlan(plan, workflows, trackedFiles());
   if (selfTest() !== 0) errors.push("the planner's self-test failed");
   if (errors.length > 0 && event === "pull_request") return broken(errors);
@@ -506,7 +526,17 @@ const selfTest = (): number => {
     jobs: {
       plan: {
         outputs: { skip: "${{ steps.plan.outputs.skip }}" },
-        steps: [{ id: "plan", run: "bun .github/scripts/job-plan.ts --self-test\nbun .github/scripts/job-plan.ts plan --workflow w.yml" }],
+        steps: [
+          {
+            id: "plan",
+            env: {
+              EVENT: "${{ github.event_name }}",
+              BASE: "${{ github.event.pull_request.base.sha }}",
+              HEAD: "${{ github.event.pull_request.head.sha }}",
+            },
+            run: "bun .github/scripts/job-plan.ts plan --workflow w.yml",
+          },
+        ],
       },
       build: { needs: "plan", if: ask("build") },
       test: { needs: ["plan", "build"], if: ask("test") },
@@ -622,6 +652,17 @@ const selfTest = (): number => {
   const stepSoft = workflow();
   (stepSoft.jobs.plan.steps as WorkflowStep[])[0]["continue-on-error"] = true;
   failsWith("a plan step that may continue on error", check(plan(), stepSoft), "step plan may not continue on error");
+  const headTwice = workflow();
+  (headTwice.jobs.plan.steps as WorkflowStep[])[0].env = {
+    EVENT: "${{ github.event_name }}",
+    BASE: "${{ github.event.pull_request.head.sha }}",
+    HEAD: "${{ github.event.pull_request.head.sha }}",
+  };
+  failsWith("a plan step whose base is the head", check(plan(), headTwice), "must set BASE to");
+  const noEnv = workflow();
+  delete (noEnv.jobs.plan.steps as WorkflowStep[])[0].env;
+  const noEnvErrors = check(plan(), noEnv);
+  expect("a plan step without its env", noEnvErrors.length === 3 && noEnvErrors.every((e) => e.includes("must set")), noEnvErrors);
   const badRunAll = plan() as unknown as Record<string, unknown>;
   badRunAll["run-all"] = ".github/**";
   failsWith("run-all that is not a list", check(badRunAll as unknown as Plan, workflow()), "run-all is not a list of paths");
