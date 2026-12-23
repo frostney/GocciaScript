@@ -9,6 +9,7 @@ uses
   Classes,
   SysUtils,
 
+  CriticalSections,
   HPACK,
   HTTP2Connection,
   HTTPClient,
@@ -69,6 +70,7 @@ type
     procedure TestLostHTTP2Connection;
     procedure TestHTTP2ServerThatGoesAway;
     procedure TestHTTP2RequestThatEndsEarly;
+    procedure TestHTTP2ReaderEndsEarly;
     procedure TestSharedHTTP2ConnectionIsChecked;
     procedure TestHTTP2StreamLimit;
     procedure TestWaitingForAnotherConnection;
@@ -1277,6 +1279,8 @@ begin
     TestHTTP2ServerThatGoesAway);
   Test('A request that ends early leaves its HTTP/2 connection to others',
     TestHTTP2RequestThatEndsEarly);
+  Test('A request that reads for another one may end first',
+    TestHTTP2ReaderEndsEarly);
   Test('A request on a shared HTTP/2 connection has its address checked',
     TestSharedHTTP2ConnectionIsChecked);
   Test('An HTTP/2 connection takes as many requests as the server allows',
@@ -2474,10 +2478,12 @@ type
   { An HTTP/2 server over TLS that serves one connection after another until
     Stop. What it does with a request depends on the path: "/together" is
     answered once TogetherCount of them are open, the last one first; "/echo"
-    with its body; "/moved" with a redirect to "/ok"; "/refused" is refused
-    and "/lost" loses the connection, the first time each; "/away" is answered
-    by a server that goes away; "/silent" is not answered; anything else is
-    answered with "ok". }
+    with its body; "/moved" with a redirect to "/ok"; "/refused" is refused,
+    "/excluded" is left out by a server that goes away and "/lost" loses the
+    connection, the first time each; "/refusing" and "/losing" do so every
+    time; "/away" is answered by a server that goes away; "/late" is answered
+    when the client resets another request; "/silent" is not answered; anything
+    else is answered with "ok". }
   THTTP2TestServer = class(TThread)
   private
     FListener: cint;
@@ -2486,7 +2492,8 @@ type
     FIsStopping: Boolean;
     FSession: PSSL;
     FTogether: array of Integer;
-    FHasRefused, FHasLost: Boolean;
+    FHasRefused, FHasExcluded, FHasLost: Boolean;
+    FLateStream: Integer;
     FEchoStream: Integer;
     FEchoBody: TBytes;
     function ReadBytes(const ALength: Integer; out ABytes: TBytes): Boolean;
@@ -2503,6 +2510,8 @@ type
   public
     Port: Word;
     TogetherCount: Integer;
+    { The requests that arrived so far. }
+    RequestCount: Integer;
     { What happened, once the server has stopped: the connections made, the
       requests as "<method> <path>;" and the error codes of the client's
       resets. }
@@ -2636,6 +2645,7 @@ begin
   Path := FindHeader(AHeaders, ':path');
   Requests := Requests + FindHeader(AHeaders, ':method') + ' ' + Path +
     ';';
+  AtomicIncrementInt32(RequestCount);
   if Path = '/together' then
   begin
     SetLength(FTogether, Length(FTogether) + 1);
@@ -2651,17 +2661,26 @@ begin
   end
   else if Path = '/moved' then
     Answer(AIdentifier, nil, '302', '/ok')
-  else if (Path = '/refused') and not FHasRefused then
+  else if (Path = '/refusing') or
+    ((Path = '/refused') and not FHasRefused) then
   begin
     FHasRefused := True;
     WriteFrame(HTTP2_RESET, 0, AIdentifier,
       BigEndianBytes(HTTP2_REFUSED_STREAM));
   end
-  else if (Path = '/lost') and not FHasLost then
+  else if (Path = '/excluded') and not FHasExcluded then
+  begin
+    FHasExcluded := True;
+    WriteFrame(HTTP2_GOAWAY, 0, 0, Concat(BigEndianBytes(AIdentifier - 2),
+      BigEndianBytes(0)));
+  end
+  else if (Path = '/losing') or ((Path = '/lost') and not FHasLost) then
   begin
     FHasLost := True;
     Result := False;
   end
+  else if Path = '/late' then
+    FLateStream := AIdentifier
   else if Path <> '/silent' then
     Answer(AIdentifier, OK);
   if Path = '/away' then
@@ -2676,6 +2695,7 @@ const
 var
   Decoder: THPACKDecoder;
   Head, Payload: TBytes;
+  Headers: THTTPHeaders;
   Identifier: Integer;
 begin
   Decoder := THPACKDecoder.Create;
@@ -2697,8 +2717,8 @@ begin
           if Head[4] and HTTP2_ACKNOWLEDGED = 0 then
             WriteFrame(HTTP2_SETTINGS, HTTP2_ACKNOWLEDGED, 0, nil);
         HTTP2_HEADERS:
-          if not ServeRequest(Identifier,
-            Decoder.Decode(Payload, HEADERS_MAXIMUM)) then
+          if not Decoder.Decode(Payload, HEADERS_MAXIMUM, Headers) or
+            not ServeRequest(Identifier, Headers) then
             Exit;
         HTTP2_DATA:
           if Identifier = FEchoStream then
@@ -2708,7 +2728,12 @@ begin
               Answer(Identifier, FEchoBody);
           end;
         HTTP2_RESET:
-          Resets := Resets + IntToStr(BigEndianValue(Payload, 0)) + ';';
+          begin
+            Resets := Resets + IntToStr(BigEndianValue(Payload, 0)) + ';';
+            if FLateStream <> 0 then
+              Answer(FLateStream, TEncoding.UTF8.GetBytes('ok'));
+            FLateStream := 0;
+          end;
       end;
     end;
   finally
@@ -2767,7 +2792,10 @@ type
   public
     URL: string;
     Policy: THTTPRequestPolicy;
+    TimeoutMilliseconds: Integer;
     Outcome: string;
+    constructor Create(const AURL: string; const APolicy: THTTPRequestPolicy;
+      const ATimeoutMilliseconds: Integer = TEST_TIMEOUT_MILLISECONDS);
   end;
 
 { The status and the body of a response, or the error. }
@@ -2788,9 +2816,18 @@ begin
   end;
 end;
 
+constructor TConcurrentRequest.Create(const AURL: string;
+  const APolicy: THTTPRequestPolicy; const ATimeoutMilliseconds: Integer);
+begin
+  URL := AURL;
+  Policy := APolicy;
+  TimeoutMilliseconds := ATimeoutMilliseconds;
+  inherited Create(False);
+end;
+
 procedure TConcurrentRequest.Execute;
 begin
-  Outcome := RequestOutcome('GET', URL, nil, Policy);
+  Outcome := RequestOutcome('GET', URL, nil, Policy, TimeoutMilliseconds);
 end;
 
 { The outcomes of ACount requests to AURL made at the same time. }
@@ -2804,12 +2841,7 @@ begin
   Threads := nil;
   SetLength(Threads, ACount);
   for Index := 0 to High(Threads) do
-  begin
-    Threads[Index] := TConcurrentRequest.Create(True);
-    Threads[Index].URL := AURL;
-    Threads[Index].Policy := APolicy;
-    Threads[Index].Start;
-  end;
+    Threads[Index] := TConcurrentRequest.Create(AURL, APolicy);
   for Index := 0 to High(Threads) do
   begin
     Threads[Index].WaitFor;
@@ -2985,6 +3017,17 @@ begin
   finally
     Fixture.Free;
   end;
+
+  { It asks a server that refuses every time six times in all. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/refusing'))
+      .ToBe('error: HTTP/2 stream reset by the server: REFUSED_STREAM');
+    Expect<string>(Fixture.Finish).ToBe('1 GET /refusing;GET /refusing;' +
+      'GET /refusing;GET /refusing;GET /refusing;GET /refusing;');
+  finally
+    Fixture.Free;
+  end;
 end;
 
 procedure THTTPClientTests.TestLostHTTP2Connection;
@@ -3009,6 +3052,18 @@ begin
   finally
     Fixture.Free;
   end;
+
+  { Not on a connection that never answered, and only once. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Copy(Fixture.Fetch('/lost'), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Copy(Fixture.Fetch('/losing'), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Finish)
+      .ToBe('3 GET /lost;GET /ok;GET /losing;GET /losing;');
+  finally
+    Fixture.Free;
+  end;
 end;
 
 procedure THTTPClientTests.TestHTTP2ServerThatGoesAway;
@@ -3021,6 +3076,46 @@ begin
     Expect<string>(Fixture.Fetch('/ok', 'POST')).ToBe('200 ok');
     Expect<string>(Fixture.Finish).ToBe('2 GET /away;POST /ok;');
   finally
+    Fixture.Free;
+  end;
+
+  { A request it did nothing with, as it went away. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/excluded', 'POST')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish)
+      .ToBe('2 GET /ok;POST /excluded;POST /excluded;');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+{ The request that times out reads for both until then, and the server answers
+  the other one only once it has told it so. }
+procedure THTTPClientTests.TestHTTP2ReaderEndsEarly;
+const
+  SHORT_TIMEOUT_MILLISECONDS = 300;
+var
+  Fixture: THTTP2Fixture;
+  Reader: TConcurrentRequest;
+begin
+  Fixture := THTTP2Fixture.Create;
+  Reader := nil;
+  try
+    Fixture.Policy.OnExchange := nil;
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Reader := TConcurrentRequest.Create(Fixture.URL('/silent'),
+      Fixture.Policy, SHORT_TIMEOUT_MILLISECONDS);
+    while not Reader.Finished and
+      (AtomicLoadInt32(Fixture.Server.RequestCount) < 2) do
+      Sleep(1);
+    Expect<string>(Fixture.Fetch('/late')).ToBe('200 ok');
+    Reader.WaitFor;
+    Expect<string>(Reader.Outcome).ToBe('error: HTTP request timed out');
+    Expect<string>(Fixture.Finish).ToBe('1 GET /ok;GET /silent;GET /late;');
+  finally
+    Reader.Free;
     Fixture.Free;
   end;
 end;
@@ -3141,10 +3236,12 @@ var
   IsOpener: Boolean;
   Pool: THTTPConnectionPool;
 
-  { How a second request fares while the first one opens a connection. }
-  function Outcome(const ADeadline: Int64;
-    const AHasOwnConnections: Boolean): string;
+  { How a second request fares while the first one opens a connection. It
+    waits when it has not returned within AMilliseconds. }
+  function Outcome(const ADeadline: Int64; const AHasOwnConnections: Boolean;
+    const AMilliseconds: Integer = WAIT_MILLISECONDS): string;
   var
+    Limit: Int64;
     Waiting: TConcurrentShare;
   begin
     Pool.Share('https://localhost', 0, nil, IsOpener);
@@ -3156,7 +3253,10 @@ var
       Waiting.Start;
       if ADeadline = 0 then
       begin
-        Sleep(WAIT_MILLISECONDS);
+        Limit := GetNanoseconds +
+          Int64(AMilliseconds) * NANOSECONDS_PER_MILLISECOND;
+        while not Waiting.HasReturned and (GetNanoseconds < Limit) do
+          Sleep(1);
         Result := Result + BoolToStr(Waiting.HasReturned, ', does not wait',
           ', waits');
         Pool.Opened('https://localhost', AHasOwnConnections);
@@ -3184,7 +3284,7 @@ begin
       .ToBe('opens, opens its own');
     { the first one's connection is its own, and so is each later one's }
     Expect<string>(Outcome(0, True)).ToBe('opens, waits, opens its own');
-    Expect<string>(Outcome(0, True))
+    Expect<string>(Outcome(0, True, TEST_TIMEOUT_MILLISECONDS))
       .ToBe('opens its own, does not wait, opens its own');
   finally
     Pool.Free;

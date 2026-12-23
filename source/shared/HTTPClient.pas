@@ -1435,17 +1435,11 @@ begin
 end;
 
 const
-  TRUNCATED_BODY_ERROR = 'HTTP response body ended before its declared length';
-  BODY_LIMIT_ERROR = 'HTTP response body exceeds %d byte limit';
   MALFORMED_CHUNK_ERROR = 'Invalid HTTP response: malformed chunked body';
   NO_HEADER_TERMINATOR_ERROR = 'Invalid HTTP response: no header terminator';
 
-const
-  { What a size larger than any Integer body limit parses to. }
-  OVERSIZED_LENGTH = Int64(High(Integer)) + 1;
-
 { A chunk-size line's size: one or more hexadecimal digits and nothing else.
-  A size larger than any Integer parses to OVERSIZED_LENGTH, which every body
+  A size larger than any Integer parses to HTTP_LENGTH_OVERSIZED, which every body
   limit refuses. }
 function TryParseChunkSize(const AText: string; out ASize: Int64): Boolean;
 var
@@ -1462,31 +1456,10 @@ begin
     else
       Exit(False);
     end;
-    if ASize < OVERSIZED_LENGTH then
+    if ASize < HTTP_LENGTH_OVERSIZED then
       ASize := ASize * 16 + Digit;
-    if ASize > OVERSIZED_LENGTH then
-      ASize := OVERSIZED_LENGTH;
-  end;
-end;
-
-{ A Content-Length value: decimal digits and nothing else. A value larger
-  than any Integer parses to OVERSIZED_LENGTH, which every body limit
-  refuses. }
-function TryParseContentLength(const AText: string;
-  out ALength: Int64): Boolean;
-var
-  I: Integer;
-begin
-  ALength := 0;
-  Result := AText <> '';
-  for I := 1 to Length(AText) do
-  begin
-    if not (AText[I] in ['0'..'9']) then
-      Exit(False);
-    if ALength < OVERSIZED_LENGTH then
-      ALength := ALength * 10 + Ord(AText[I]) - Ord('0');
-    if ALength > OVERSIZED_LENGTH then
-      ALength := OVERSIZED_LENGTH;
+    if ASize > HTTP_LENGTH_OVERSIZED then
+      ASize := HTTP_LENGTH_OVERSIZED;
   end;
 end;
 
@@ -1598,7 +1571,7 @@ begin
         AResponse.Body, AMaximumBytes, Check.Check);
     except
       on ECompressedDataTooLarge do
-        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaximumBytes]);
+        raise EHTTPError.CreateFmt(HTTP_BODY_LIMIT_MESSAGE, [AMaximumBytes]);
       on E: ECompressedData do
         raise EHTTPError.Create('HTTP response body could not be decoded: ' +
           E.Message);
@@ -1892,7 +1865,7 @@ begin
       begin
         N := Receive(Buf, RECV_BUF_SIZE);
         if N <= 0 then
-          raise EHTTPError.Create(TRUNCATED_BODY_ERROR);
+          raise EHTTPError.Create(HTTP_BODY_CUT_SHORT_MESSAGE);
         AppendBytes(ChunkBuf, @Buf[0], N, ChunkBufLimit);
       end;
 
@@ -1907,7 +1880,7 @@ begin
       if not TryParseChunkSize(Trim(Line), DeclaredLength) then
         raise EHTTPError.Create(MALFORMED_CHUNK_ERROR);
       if DeclaredLength > AMaxBodyBytes - Length(Result.Body) then
-        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
+        raise EHTTPError.CreateFmt(HTTP_BODY_LIMIT_MESSAGE, [AMaxBodyBytes]);
       ChunkSize := Integer(DeclaredLength);
       if ChunkSize = 0 then
       begin
@@ -1922,7 +1895,7 @@ begin
               raise EHTTPError.Create(MALFORMED_CHUNK_ERROR);
             N := Receive(Buf, RECV_BUF_SIZE);
             if N <= 0 then
-              raise EHTTPError.Create(TRUNCATED_BODY_ERROR);
+              raise EHTTPError.Create(HTTP_BODY_CUT_SHORT_MESSAGE);
             AppendBytes(ChunkBuf, @Buf[0], N, ChunkBufLimit);
           end;
           I := FindCRLF(ChunkBuf);
@@ -1940,7 +1913,7 @@ begin
       begin
         N := Receive(Buf, RECV_BUF_SIZE);
         if N <= 0 then
-          raise EHTTPError.Create(TRUNCATED_BODY_ERROR);
+          raise EHTTPError.Create(HTTP_BODY_CUT_SHORT_MESSAGE);
         AppendBytes(ChunkBuf, @Buf[0], N, ChunkBufLimit);
       end;
       if (ChunkBuf[ChunkSize] <> 13) or (ChunkBuf[ChunkSize + 1] <> 10) then
@@ -1969,7 +1942,7 @@ begin
       for I := 0 to High(Result.Headers) do
         if Result.Headers[I].Name = 'content-length' then
         begin
-          if not TryParseContentLength(Result.Headers[I].Value,
+          if not TryParseHTTPContentLength(Result.Headers[I].Value,
              FieldLength) or
              ((DeclaredLength >= 0) and (FieldLength <> DeclaredLength)) then
             raise EHTTPError.Create(
@@ -1977,14 +1950,14 @@ begin
           DeclaredLength := FieldLength;
         end;
       if DeclaredLength > AMaxBodyBytes then
-        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
+        raise EHTTPError.CreateFmt(HTTP_BODY_LIMIT_MESSAGE, [AMaxBodyBytes]);
       ContentLen := Integer(DeclaredLength);
     end;
 
     if ContentLen >= 0 then
     begin
       if ContentLen > AMaxBodyBytes then
-        raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
+        raise EHTTPError.CreateFmt(HTTP_BODY_LIMIT_MESSAGE, [AMaxBodyBytes]);
       SetLength(Result.Body, ContentLen);
       BodyLen := 0;
 
@@ -2014,7 +1987,7 @@ begin
       begin
         N := Receive(Buf, RECV_BUF_SIZE);
         if N <= 0 then
-          raise EHTTPError.Create(TRUNCATED_BODY_ERROR);
+          raise EHTTPError.Create(HTTP_BODY_CUT_SHORT_MESSAGE);
         Remaining := ContentLen - BodyLen;
         if N > Remaining then
         begin
@@ -2034,7 +2007,7 @@ begin
         if N <= 0 then Break;
         BodyLen := Length(Result.Body);
         if BodyLen > AMaxBodyBytes - N then
-          raise EHTTPError.CreateFmt(BODY_LIMIT_ERROR, [AMaxBodyBytes]);
+          raise EHTTPError.CreateFmt(HTTP_BODY_LIMIT_MESSAGE, [AMaxBodyBytes]);
         SetLength(Result.Body, BodyLen + N);
         Move(Buf[0], Result.Body[BodyLen], N);
       until False;
@@ -2348,15 +2321,12 @@ var
   end;
 
   function RemainingTimeoutMilliseconds: Integer;
-  var
-    RemainingNs: Int64;
   begin
     if DeadlineNs = 0 then
       Exit(0);
-    RemainingNs := DeadlineNs - GetNanoseconds;
-    if RemainingNs <= 0 then
+    Result := Integer(MillisecondsBefore(DeadlineNs));
+    if Result = 0 then
       raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
-    Result := Integer((RemainingNs + 999999) div 1000000);
   end;
 
   { The checks of a destination, in the order they run. The name check runs
@@ -2521,8 +2491,8 @@ var
   end;
 
   { Performs the hop on Shared. False when it is to be made again: the server
-    did nothing with the request, or it has not answered a GET or HEAD before
-    a connection that carried earlier requests ended. }
+    did nothing with the request, or a connection that had answered earlier
+    requests ended before it answered this GET or HEAD. }
   function PerformShared: Boolean;
   var
     Request: THTTP2Request;
@@ -2555,8 +2525,8 @@ var
       ARecorder.EndHop(Length(Raw.Body))
     else if not (((Response.Outcome = hoRefused) and
         (Retries < REFUSED_RETRIES_MAXIMUM)) or
-       ((Response.Outcome = hoLost) and Reused and (Retries = 0) and
-        IsReadOnlyHTTPMethod(Method))) then
+       ((Response.Outcome = hoLost) and Response.FollowedAnother and
+        (Retries = 0) and IsReadOnlyHTTPMethod(Method))) then
       raise EHTTPError.Create(Response.Error);
   end;
 
@@ -2818,9 +2788,7 @@ begin
            (HeaderNameLower = 'content-length') or
            (HeaderNameLower = 'transfer-encoding') then Continue;
         if not SendCredentials and
-           ((HeaderNameLower = 'authorization') or
-            (HeaderNameLower = 'cookie') or
-            (HeaderNameLower = 'proxy-authorization')) then Continue;
+           IsCredentialHTTPHeader(HeaderNameLower) then Continue;
         if DropBodyHeaders and
            ((HeaderNameLower = 'content-encoding') or
             (HeaderNameLower = 'content-language') or

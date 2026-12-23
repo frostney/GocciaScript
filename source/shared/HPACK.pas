@@ -22,8 +22,8 @@ const
   HPACK_ENTRY_OVERHEAD = 32;
 
 type
-  { The block breaks the format, or decodes to more than the caller allows.
-    What it did to the table is unknown, so the connection cannot go on. }
+  { The block breaks the format. What it did to the table is unknown, so the
+    connection cannot go on. }
   EHPACKError = class(Exception);
 
   { Undoes one connection's header blocks, in the order they came. }
@@ -46,10 +46,11 @@ type
   public
     constructor Create;
 
-    { The block's fields in order. AMaximumBytes bounds the sum of every
-      field's name, value and HPACK_ENTRY_OVERHEAD. }
-    function Decode(const ABlock: TBytes;
-      const AMaximumBytes: Integer): THTTPHeaders;
+    { AHeaders: the block's fields in order. False, and no fields, when the
+      sum of every field's name, value and HPACK_ENTRY_OVERHEAD is more than
+      AMaximumBytes; the table is right for the next block all the same. }
+    function Decode(const ABlock: TBytes; const AMaximumBytes: Integer;
+      out AHeaders: THTTPHeaders): Boolean;
   end;
 
 { AHeaders, whose names are lower case, as one block that adds nothing to the
@@ -59,6 +60,24 @@ type
 function EncodeHPACK(const AHeaders: THTTPHeaders): TBytes;
 
 implementation
+
+const
+  // RFC 7541 section 6: how a field's first byte starts, and the bits of the
+  // number it holds
+  INDEXED_FLAG = $80;
+  INDEXED_PREFIX_BITS = 7;
+  ADDED_FLAG = $40;
+  ADDED_PREFIX_BITS = 6;
+  TABLE_SIZE_FLAG = $20;
+  TABLE_SIZE_PREFIX_BITS = 5;
+  NEVER_INDEXED_FLAG = $10;
+  LITERAL_PREFIX_BITS = 4;
+  // section 5
+  HUFFMAN_FLAG = $80;
+  LENGTH_PREFIX_BITS = 7;
+  CONTINUATION_FLAG = $80;
+  CONTINUATION_BITS = 7;
+  CONTINUATION_MASK = $7F;
 
 type
   TStaticEntry = record
@@ -323,15 +342,12 @@ begin
       Fail(INTEGER_MALFORMED_ERROR);
     Value := FBlock[FPosition];
     Inc(FPosition);
-    Inc(Result, (Value and $7F) shl Shift);
-    Inc(Shift, 7);
-  until Value < $80;
+    Inc(Result, (Value and CONTINUATION_MASK) shl Shift);
+    Inc(Shift, CONTINUATION_BITS);
+  until Value and CONTINUATION_FLAG = 0;
 end;
 
 function THPACKDecoder.ReadString: string;
-const
-  HUFFMAN_FLAG = $80;
-  LENGTH_PREFIX_BITS = 7;
 var
   Index, Size: Integer;
   IsHuffman: Boolean;
@@ -367,34 +383,33 @@ end;
 
 // RFC 7541 section 6
 function THPACKDecoder.Decode(const ABlock: TBytes;
-  const AMaximumBytes: Integer): THTTPHeaders;
+  const AMaximumBytes: Integer; out AHeaders: THTTPHeaders): Boolean;
 const
-  INDEXED = $80;
-  LITERAL_ADDED = $40;
-  TABLE_SIZE = $20;
+  FIRST_CAPACITY = 16;
 var
   Count, First, Limit, Total: Integer;
   Header: THTTPHeader;
 begin
   FBlock := ABlock;
   FPosition := 0;
-  Result := nil;
+  AHeaders := nil;
+  Result := True;
   Count := 0;
   Total := 0;
   while FPosition < Length(FBlock) do
   begin
     First := FBlock[FPosition];
-    if First and INDEXED <> 0 then
-      Header := Entry(ReadInteger(7))
-    else if First and LITERAL_ADDED <> 0 then
+    if First and INDEXED_FLAG <> 0 then
+      Header := Entry(ReadInteger(INDEXED_PREFIX_BITS))
+    else if First and ADDED_FLAG <> 0 then
     begin
-      Header := ReadLiteral(6);
+      Header := ReadLiteral(ADDED_PREFIX_BITS);
       Add(Header);
     end
-    else if First and TABLE_SIZE <> 0 then
+    else if First and TABLE_SIZE_FLAG <> 0 then
     begin
       { A change of size comes before the block's first field (section 4.2). }
-      Limit := ReadInteger(5);
+      Limit := ReadInteger(TABLE_SIZE_PREFIX_BITS);
       if (Count > 0) or (Limit > HPACK_TABLE_BYTES) then
         Fail('a change of the table size is not allowed there');
       FLimit := Limit;
@@ -402,16 +417,21 @@ begin
       Continue;
     end
     else
-      Header := ReadLiteral(4);
-    if EntrySize(Header) > AMaximumBytes - Total then
-      Fail('the response headers are too large');
-    Inc(Total, EntrySize(Header));
-    if Count = Length(Result) then
-      SetLength(Result, Count * 2 + 16);
-    Result[Count] := Header;
+      Header := ReadLiteral(LITERAL_PREFIX_BITS);
     Inc(Count);
+    Result := Result and (EntrySize(Header) <= AMaximumBytes - Total);
+    if not Result then
+    begin
+      AHeaders := nil;
+      Continue;
+    end;
+    Inc(Total, EntrySize(Header));
+    if Count > Length(AHeaders) then
+      SetLength(AHeaders, Count * 2 + FIRST_CAPACITY);
+    AHeaders[Count - 1] := Header;
   end;
-  SetLength(Result, Count);
+  if Result then
+    SetLength(AHeaders, Count);
 end;
 
 { Encoding }
@@ -435,10 +455,10 @@ begin
   end;
   AppendByte(ABytes, AFlags or Mask);
   Rest := AValue - Mask;
-  while Rest >= $80 do
+  while Rest > CONTINUATION_MASK do
   begin
-    AppendByte(ABytes, $80 or (Rest and $7F));
-    Rest := Rest shr 7;
+    AppendByte(ABytes, CONTINUATION_FLAG or (Rest and CONTINUATION_MASK));
+    Rest := Rest shr CONTINUATION_BITS;
   end;
   AppendByte(ABytes, Rest);
 end;
@@ -447,23 +467,14 @@ procedure AppendString(var ABytes: TBytes; const AText: string);
 var
   Index, Start: Integer;
 begin
-  AppendInteger(ABytes, 0, 7, Length(AText));
+  AppendInteger(ABytes, 0, LENGTH_PREFIX_BITS, Length(AText));
   Start := Length(ABytes);
   SetLength(ABytes, Start + Length(AText));
   for Index := 1 to Length(AText) do
     ABytes[Start + Index - 1] := Byte(Ord(AText[Index]));
 end;
 
-function IsCredentialHeader(const AName: string): Boolean;
-begin
-  Result := (AName = 'authorization') or (AName = 'cookie') or
-    (AName = 'proxy-authorization');
-end;
-
 function EncodeHPACK(const AHeaders: THTTPHeaders): TBytes;
-const
-  INDEXED = $80;
-  NEVER_INDEXED = $10;
 var
   Flags, Index, NameIndex: Integer;
   Header: THTTPHeader;
@@ -489,13 +500,13 @@ begin
       end;
     if IsWhole then
     begin
-      AppendInteger(Result, INDEXED, 7, NameIndex);
+      AppendInteger(Result, INDEXED_FLAG, INDEXED_PREFIX_BITS, NameIndex);
       Continue;
     end;
     Flags := 0;
-    if IsCredentialHeader(Header.Name) then
-      Flags := NEVER_INDEXED;
-    AppendInteger(Result, Flags, 4, NameIndex);
+    if IsCredentialHTTPHeader(Header.Name) then
+      Flags := NEVER_INDEXED_FLAG;
+    AppendInteger(Result, Flags, LITERAL_PREFIX_BITS, NameIndex);
     if NameIndex = 0 then
       AppendString(Result, Header.Name);
     AppendString(Result, Header.Value);

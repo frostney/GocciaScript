@@ -411,19 +411,6 @@ begin
   {$ENDIF}
 end;
 
-{ Milliseconds left before ADeadlineNanoseconds, rounded up; 0 when it has
-  passed. Only called with a deadline set. }
-function MillisecondsBefore(const ADeadlineNanoseconds: Int64): Int64;
-var
-  Remaining: Int64;
-begin
-  Remaining := ADeadlineNanoseconds - GetNanoseconds;
-  if Remaining <= 0 then
-    Result := 0
-  else
-    Result := (Remaining + 999999) div 1000000;
-end;
-
 {$IF DEFINED(DARWIN) OR DEFINED(MSWINDOWS)}
 { Sets option AOption (SO_RCVTIMEO or SO_SNDTIMEO) of ASock to AMilliseconds,
   which is above 0: a timeout of 0 means none. }
@@ -914,6 +901,8 @@ type
   TSSLMethodGetter = function: Pointer; cdecl;
   TSSLSetProtocols = function(ASSL: PSSL; AProtocols: PByte;
     ALength: cuint): cint; cdecl;
+  TSSLGetProtocol = procedure(ASSL: PSSL; AProtocol: PPByte;
+    ALength: pcuint); cdecl;
 
 const
   OPENSSL_VERSION_THREE = '.3';
@@ -1219,6 +1208,9 @@ begin
   end;
 end;
 
+{ Both ALPN calls are looked up in the library: FPC 3.2's openssl unit does
+  not declare them. }
+
 { Offers AProtocols, each a length byte and its name (RFC 7301). A library
   without ALPN offers none. }
 procedure OfferOpenSSLProtocols(const ASSL: PSSL;
@@ -1247,13 +1239,18 @@ end;
 
 function ChosenOpenSSLProtocol(const ASSL: PSSL): string;
 var
+  GetProtocol: TSSLGetProtocol;
   Name: AnsiString;
   NameLength: cuint;
   Protocol: PByte;
 begin
+  GetProtocol := TSSLGetProtocol(GetProcedureAddress(SSLLibHandle,
+    'SSL_get0_alpn_selected'));
+  if not Assigned(GetProtocol) then
+    Exit('');
   Protocol := nil;
   NameLength := 0;
-  SslGet0AlpnSelected(ASSL, @Protocol, @NameLength);
+  GetProtocol(ASSL, @Protocol, @NameLength);
   SetString(Name, PAnsiChar(Protocol), NameLength);
   Result := string(Name);
 end;
@@ -1352,14 +1349,15 @@ begin
   end;
 end;
 
-{ OpenSSL asked to be called again once the socket is ready for AEvents.
-  Waits for that; past the deadline, reports False with the socket timeout's
+{ OpenSSL asked to be called again once the socket is ready for AState, a
+  TRANSPORT_WANTS_ constant. Waits for that; past the deadline, reports False with the socket timeout's
   error in errno, as a plain receive that timed out leaves it. }
 function AwaitOpenSSLSocket(const AConnection: TTransportSecurityConnection;
-  const AEvents: cshort): Boolean;
+  const AState: Integer): Boolean;
 begin
-  Result := WaitForSocketBefore(AConnection.Socket, AEvents = POLLOUT,
-    AConnection.DeadlineNanoseconds, AConnection.Cancellation);
+  Result := WaitForSocketBefore(AConnection.Socket,
+    AState = TRANSPORT_WANTS_WRITE, AConnection.DeadlineNanoseconds,
+    AConnection.Cancellation);
   if not Result then
     FpSetErrNo(ESysEAGAIN);
 end;
@@ -1388,39 +1386,17 @@ function ReadOpenSSL(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;
 var
   Data: TOpenSSLData;
-  ErrorCode: Integer;
-  Events: cshort;
 begin
   Data := TOpenSSLData(AConnection.BackendData);
   repeat
     Result := GuardedSslRead(Data.SSL, @ABuffer[0], ALength);
     if Result > 0 then
       Exit;
-
-    ErrorCode := SslGetError(Data.SSL, Result);
-    case ErrorCode of
-      SSL_ERROR_ZERO_RETURN:
-        begin
-          Result := 0;
-          Exit;
-        end;
-      SSL_ERROR_WANT_READ,
-      SSL_ERROR_WANT_WRITE:
-        begin
-          if ErrorCode = SSL_ERROR_WANT_READ then
-            Events := POLLIN
-          else
-            Events := POLLOUT;
-          if not AwaitOpenSSLSocket(AConnection, Events) then
-          begin
-            Result := -1;
-            Exit;
-          end;
-        end;
-    else
-      raise ETransportSecurityError.CreateFmt('%s: %d',
-        [TLS_READ_ERROR, ErrorCode]);
-    end;
+    Result := OpenSSLStateAfter(Data.SSL, Result, TLS_READ_ERROR);
+    if Result = 0 then
+      Exit;
+    if not AwaitOpenSSLSocket(AConnection, Result) then
+      Exit(-1);
   until False;
 end;
 
@@ -1428,39 +1404,17 @@ function WriteOpenSSL(var AConnection: TTransportSecurityConnection;
   const ABuffer: Pointer; const ALength: Integer): Integer;
 var
   Data: TOpenSSLData;
-  ErrorCode: Integer;
-  Events: cshort;
 begin
   Data := TOpenSSLData(AConnection.BackendData);
   repeat
     Result := GuardedSslWrite(Data.SSL, ABuffer, ALength);
     if Result > 0 then
       Exit;
-
-    ErrorCode := SslGetError(Data.SSL, Result);
-    case ErrorCode of
-      SSL_ERROR_ZERO_RETURN:
-        begin
-          Result := 0;
-          Exit;
-        end;
-      SSL_ERROR_WANT_READ,
-      SSL_ERROR_WANT_WRITE:
-        begin
-          if ErrorCode = SSL_ERROR_WANT_READ then
-            Events := POLLIN
-          else
-            Events := POLLOUT;
-          if not AwaitOpenSSLSocket(AConnection, Events) then
-          begin
-            Result := -1;
-            Exit;
-          end;
-        end;
-    else
-      raise ETransportSecurityError.CreateFmt('%s: %d',
-        [TLS_WRITE_ERROR, ErrorCode]);
-    end;
+    Result := OpenSSLStateAfter(Data.SSL, Result, TLS_WRITE_ERROR);
+    if Result = 0 then
+      Exit;
+    if not AwaitOpenSSLSocket(AConnection, Result) then
+      Exit(-1);
   until False;
 end;
 {$ENDIF}

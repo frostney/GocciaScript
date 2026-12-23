@@ -24,7 +24,9 @@ a server did nothing with, and most public servers speak it.
   method.** While the first request opens it, others to the origin wait for it.
   When it turns out to be HTTP/1.1, or fails, each of them opens its own; the
   engine remembers an HTTP/1.1 origin, whose requests do not wait again. A
-  server that limits the requests at once gets another connection for more.
+  server that limits the requests at once gets another connection for more; the
+  engine remembers the limit, because a server refuses what goes beyond it before
+  its settings have arrived.
 - **A request is sent again only when that is safe:** any method when the server
   said it did nothing with it (`REFUSED_STREAM`, or a `GOAWAY` that does not
   include it), up to five times; `GET` and `HEAD` also once when a connection
@@ -51,6 +53,8 @@ a server did nothing with, and most public servers speak it.
 - `THTTPExchange` has `HTTP/2` as the response's protocol, the pseudo-header
   fields (`:method`, `:path` and so on) among the request's, and no time for the
   wait for another request's connection in any step.
-- A server that breaks the protocol ends every request on the connection.
+- A server that breaks the protocol, or sends a header block of more than
+  64 KiB, ends every request on the connection. Fields that decode to more than
+  that end only their own request.
 - Requests to different origins never share a connection, also when one
   certificate names them all.

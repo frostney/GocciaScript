@@ -143,8 +143,9 @@ type
       const APayload: TBytes);
     procedure CompleteResponse(const AStream: THTTP2Stream);
   public
-    { AMaximumHeaderBytes bounds a response's header block and what it decodes
-      to, as HPACK counts it. }
+    { AMaximumHeaderBytes bounds a response's header block, which ends the
+      connection when it is larger, and what it decodes to, as HPACK counts
+      it, which ends only the response. }
     constructor Create(const AMaximumHeaderBytes: Integer);
     destructor Destroy; override;
 
@@ -169,8 +170,10 @@ type
     { No new stream will ever be opened: the server said so, the connection
       broke, or its stream numbers are used up. }
     function IsEnding: Boolean;
-    { No stream is open. }
-    function IsIdle: Boolean;
+    { ACount is what the server allowed on an earlier connection: until its
+      settings arrive, no more streams than that are opened, and one at
+      least. }
+    procedure ExpectStreamsMaximum(const ACount: Int64);
     { The streams the server lets the client have open at once. }
     property StreamsMaximum: Int64 read FPeerStreamsMaximum;
     { How much TakeOutput has to return, request bodies aside. }
@@ -189,6 +192,10 @@ const
   CONNECTION_PREFACE = 'PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10;
 
   FRAME_HEADER_BYTES = 9;
+  { Where a frame's header has its kind, flags and stream. }
+  FRAME_KIND_OFFSET = 3;
+  FRAME_FLAGS_OFFSET = 4;
+  FRAME_IDENTIFIER_OFFSET = 5;
   { SETTINGS_MAX_FRAME_SIZE's initial value, which the client keeps for what it
     receives and stays within for what it sends. }
   FRAME_PAYLOAD_MAXIMUM = 16384;
@@ -232,7 +239,6 @@ const
   CODE_NO_ERROR = 0;
   CODE_PROTOCOL_ERROR = 1;
   CODE_FLOW_CONTROL_ERROR = 3;
-  CODE_STREAM_CLOSED = 5;
   CODE_FRAME_SIZE_ERROR = 6;
   CODE_REFUSED_STREAM = 7;
   CODE_CANCEL = 8;
@@ -259,8 +265,8 @@ const
     to the server's table, so no size the server asks for needs an answer. }
   EMPTY_HPACK_TABLE = $20;
 
-  BODY_LIMIT_ERROR = 'HTTP response body exceeds %d byte limit';
-  TRUNCATED_BODY_ERROR = 'HTTP response body ended before its declared length';
+  HEADER_LIMIT_ERROR = 'HTTP response headers exceed %d byte limit';
+  LONG_BODY_ERROR = 'HTTP response body is longer than its declared length';
   MALFORMED_RESPONSE_ERROR = 'Invalid HTTP response: %s';
 
 type
@@ -350,33 +356,18 @@ begin
   Result := True;
 end;
 
-{ -1 when AText is not a number a body's length can be. }
-function ParseLength(const AText: string): Int64;
-const
-  DIGITS_MAXIMUM = 18;
-var
-  Character: Char;
-begin
-  if (AText = '') or (Length(AText) > DIGITS_MAXIMUM) then
-    Exit(-1);
-  Result := 0;
-  for Character in AText do
-  begin
-    if not CharInSet(Character, ['0'..'9']) then
-      Exit(-1);
-    Result := Result * 10 + Ord(Character) - Ord('0');
-  end;
-end;
-
-{ -1 when AText is not three digits. }
+{ 0 when AText is not three digits. }
 function ParseStatus(const AText: string): Integer;
 const
   STATUS_DIGITS = 3;
+var
+  Status: Int64;
 begin
-  if Length(AText) = STATUS_DIGITS then
-    Result := Integer(ParseLength(AText))
+  if (Length(AText) = STATUS_DIGITS) and
+     TryParseHTTPContentLength(AText, Status) then
+    Result := Integer(Status)
   else
-    Result := -1;
+    Result := 0;
 end;
 
 { THTTP2Stream }
@@ -450,8 +441,8 @@ begin
   SetLength(Header, FRAME_HEADER_BYTES);
   { a length of 24 bits, then the kind in the number's last byte }
   WriteNumber(Header, 0, Cardinal(Length(APayload)) shl 8 or AKind);
-  Header[4] := AFlags;
-  WriteNumber(Header, 5, AIdentifier);
+  Header[FRAME_FLAGS_OFFSET] := AFlags;
+  WriteNumber(Header, FRAME_IDENTIFIER_OFFSET, AIdentifier);
   AppendOutput(@Header[0], FRAME_HEADER_BYTES);
   if Length(APayload) > 0 then
     AppendOutput(@APayload[0], Length(APayload));
@@ -566,9 +557,10 @@ begin
   Result := not IsEnding and (OpenStreamCount < FPeerStreamsMaximum);
 end;
 
-function THTTP2Session.IsIdle: Boolean;
+procedure THTTP2Session.ExpectStreamsMaximum(const ACount: Int64);
 begin
-  Result := Length(FStreams) = 0;
+  if not FHasPeerSettings then
+    FPeerStreamsMaximum := EnsureRange(ACount, 1, STREAMS_BEFORE_SETTINGS);
 end;
 
 function THTTP2Session.OpenStream(
@@ -619,7 +611,7 @@ var
   Index, Kept: Integer;
 begin
   if not AStream.FIsFinished then
-    ResetStream(AStream, CODE_CANCEL, 'HTTP request cancelled');
+    AppendNumberFrame(FRAME_RST_STREAM, AStream.FIdentifier, CODE_CANCEL);
   Kept := 0;
   for Index := 0 to High(FStreams) do
     if FStreams[Index] <> AStream then
@@ -753,9 +745,10 @@ var
   Identifier: Integer;
   Payload: TBytes;
 begin
-  Kind := FFrame[3];
-  Flags := FFrame[4];
-  Identifier := Integer(ReadNumber(FFrame, 5) and IDENTIFIER_MASK);
+  Kind := FFrame[FRAME_KIND_OFFSET];
+  Flags := FFrame[FRAME_FLAGS_OFFSET];
+  Identifier := Integer(ReadNumber(FFrame, FRAME_IDENTIFIER_OFFSET) and
+    IDENTIFIER_MASK);
   Payload := Copy(FFrame, FRAME_HEADER_BYTES,
     FFrameLength - FRAME_HEADER_BYTES);
 
@@ -771,8 +764,13 @@ begin
       ReadData(Identifier, Flags, Payload);
     FRAME_HEADERS:
       ReadHeaders(Identifier, Flags, Payload);
+    { What it says is not needed, and it may name a stream not yet open. }
     FRAME_PRIORITY:
-      CheckLength(Payload, PRIORITY_BYTES);
+      begin
+        if Identifier = 0 then
+          Fail(CODE_PROTOCOL_ERROR, 'a priority names no stream');
+        CheckLength(Payload, PRIORITY_BYTES);
+      end;
     FRAME_RST_STREAM:
       ReadReset(Identifier, Payload);
     FRAME_SETTINGS:
@@ -838,7 +836,13 @@ begin
   if Length(Data) > Stream.FMaximumBodyBytes - Stream.FBodyLength then
   begin
     ResetStream(Stream, CODE_CANCEL,
-      Format(BODY_LIMIT_ERROR, [Stream.FMaximumBodyBytes]));
+      Format(HTTP_BODY_LIMIT_MESSAGE, [Stream.FMaximumBodyBytes]));
+    Exit;
+  end;
+  if (Stream.FDeclaredLength >= 0) and
+     (Length(Data) > Stream.FDeclaredLength - Stream.FBodyLength) then
+  begin
+    ResetStream(Stream, CODE_PROTOCOL_ERROR, LONG_BODY_ERROR);
     Exit;
   end;
   if Length(Data) > 0 then
@@ -883,6 +887,7 @@ procedure THTTP2Session.ReadBlockFragment(const AFlags: Byte;
   const AFragment: TBytes);
 var
   Headers: THTTPHeaders;
+  IsWithinLimit: Boolean;
   Size: Integer;
   Stream: THTTP2Stream;
 begin
@@ -898,13 +903,18 @@ begin
     Exit;
 
   { Every block changes the table, a closed stream's too. }
-  Headers := FDecoder.Decode(FBlock, FMaximumHeaderBytes);
+  IsWithinLimit := FDecoder.Decode(FBlock, FMaximumHeaderBytes, Headers);
   Size := Length(FBlock);
   FBlock := nil;
   Stream := FindOpenStream(FBlockIdentifier);
   FBlockIdentifier := 0;
-  if Assigned(Stream) then
-    ReadFields(Stream, Headers, Size, FBlockEndsStream);
+  if not Assigned(Stream) then
+    Exit;
+  if IsWithinLimit then
+    ReadFields(Stream, Headers, Size, FBlockEndsStream)
+  else
+    ResetStream(Stream, CODE_CANCEL,
+      Format(HEADER_LIMIT_ERROR, [FMaximumHeaderBytes]));
 end;
 
 // RFC 9113 sections 8.1 to 8.3
@@ -912,6 +922,7 @@ procedure THTTP2Session.ReadFields(const AStream: THTTP2Stream;
   const AHeaders: THTTPHeaders; const ABlockBytes: Integer;
   const AEndsStream: Boolean);
 const
+  FIRST_STATUS = 100;
   FIRST_FINAL_STATUS = 200;
   STATUS_SWITCHING_PROTOCOLS = 101;
   STATUS_NO_CONTENT = 204;
@@ -941,7 +952,7 @@ begin
       Exit;
     end;
     Status := ParseStatus(AHeaders[0].Value);
-    if (Status < 100) or (Status = STATUS_SWITCHING_PROTOCOLS) then
+    if (Status < FIRST_STATUS) or (Status = STATUS_SWITCHING_PROTOCOLS) then
     begin
       Refuse('a status that is none');
       Exit;
@@ -961,8 +972,8 @@ begin
     Fields[Index].Value := Trim(Fields[Index].Value);
     if (Status > 0) and (Fields[Index].Name = 'content-length') then
     begin
-      Size := ParseLength(Fields[Index].Value);
-      if (Size < 0) or ((Declared >= 0) and (Declared <> Size)) then
+      if not TryParseHTTPContentLength(Fields[Index].Value, Size) or
+         ((Declared >= 0) and (Declared <> Size)) then
       begin
         Refuse('malformed Content-Length');
         Exit;
@@ -996,7 +1007,7 @@ begin
     AStream.FDeclaredLength := Declared;
   if AStream.FDeclaredLength > AStream.FMaximumBodyBytes then
     ResetStream(AStream, CODE_CANCEL,
-      Format(BODY_LIMIT_ERROR, [AStream.FMaximumBodyBytes]))
+      Format(HTTP_BODY_LIMIT_MESSAGE, [AStream.FMaximumBodyBytes]))
   else if AEndsStream then
     CompleteResponse(AStream);
 end;
@@ -1006,7 +1017,7 @@ begin
   if (AStream.FDeclaredLength >= 0) and
      (AStream.FDeclaredLength <> AStream.FBodyLength) then
   begin
-    ResetStream(AStream, CODE_PROTOCOL_ERROR, TRUNCATED_BODY_ERROR);
+    ResetStream(AStream, CODE_PROTOCOL_ERROR, HTTP_BODY_CUT_SHORT_MESSAGE);
     Exit;
   end;
   { The server answered without the rest of the request (section 8.1). }
@@ -1069,6 +1080,8 @@ begin
             below zero (section 6.9.2). }
           for Stream in FStreams do
           begin
+            if Stream.FIsFinished then
+              Continue;
             Inc(Stream.FSendWindow, Int64(Value) - FPeerStreamWindow);
             if Stream.FSendWindow > WINDOW_MAXIMUM then
               Fail(CODE_FLOW_CONTROL_ERROR,

@@ -64,6 +64,7 @@ type
     procedure TestTableSizes;
     procedure TestLargeEntryEmptiesTheTable;
     procedure TestTableHoldsManySmallEntries;
+    procedure TestTableOrder;
     procedure TestWrongIndexes;
     procedure TestLongNumbers;
     procedure TestTruncation;
@@ -109,12 +110,17 @@ begin
     Result := Result + Header.Name + ': ' + Header.Value + '|';
 end;
 
-{ The decoded fields, or 'refused' for an EHPACKError. }
+{ The decoded fields, 'too large' or, for an EHPACKError, 'refused'. }
 function Outcome(const ADecoder: THPACKDecoder; const ABlock: string;
   const AMaximumBytes: Integer = MAXIMUM): string;
+var
+  Headers: THTTPHeaders;
 begin
   try
-    Result := AsText(ADecoder.Decode(FromHex(ABlock), AMaximumBytes));
+    if ADecoder.Decode(FromHex(ABlock), AMaximumBytes, Headers) then
+      Result := AsText(Headers)
+    else
+      Result := AsText(Headers) + 'too large';
   except
     on EHPACKError do
       Result := 'refused';
@@ -151,11 +157,12 @@ begin
     TestLargeEntryEmptiesTheTable);
   Test('the table holds as many of the smallest entries as fit',
     TestTableHoldsManySmallEntries);
+  Test('the table keeps its entries in order', TestTableOrder);
   Test('an index outside the tables is refused', TestWrongIndexes);
   Test('a number that never ends is refused', TestLongNumbers);
   Test('a block that ends early is refused, wherever it ends',
     TestTruncation);
-  Test('fields past the size limit are refused', TestSizeLimit);
+  Test('fields past the size limit are left out', TestSizeLimit);
   Test('a block with any one bit changed decodes or is refused', TestDamage);
 end;
 
@@ -332,6 +339,29 @@ begin
   Expect<string>(OutcomeAlone(Block + 'ff3f')).ToBe('refused');
 end;
 
+{ 200 entries of 33 bytes, whose values count up from 1. }
+procedure TDecoderTests.TestTableOrder;
+var
+  Block: string;
+  Decoder: THPACKDecoder;
+  Index: Integer;
+begin
+  Block := '';
+  for Index := 1 to 200 do
+    Block := Block + '400001' + LowerCase(IntToHex(Index, 2));
+  Decoder := THPACKDecoder.Create;
+  try
+    Outcome(Decoder, Block);
+    { the 124 that fit are entries 62, the last one, to 185 }
+    Expect<string>(Outcome(Decoder, 'be')).ToBe(': ' + Char(200) + '|');
+    Expect<string>(Outcome(Decoder, 'ff00')).ToBe(': ' + Char(135) + '|');
+    Expect<string>(Outcome(Decoder, 'ff3a')).ToBe(': ' + Char(77) + '|');
+    Expect<string>(Outcome(Decoder, 'ff3b')).ToBe('refused');
+  finally
+    Decoder.Free;
+  end;
+end;
+
 procedure TDecoderTests.TestWrongIndexes;
 begin
   Expect<string>(OutcomeAlone('80')).ToBe('refused');
@@ -344,6 +374,9 @@ end;
 
 procedure TDecoderTests.TestLongNumbers;
 begin
+  { a table size of 31 with four bytes after the first, and with five }
+  Expect<string>(OutcomeAlone('3f8080800082')).ToBe(':method: GET|');
+  Expect<string>(OutcomeAlone('3f808080800082')).ToBe('refused');
   Expect<string>(OutcomeAlone('ff8080808080808000')).ToBe('refused');
   Expect<string>(OutcomeAlone('ffffffffffffffffffff7f')).ToBe('refused');
   { a string longer than the block }
@@ -361,11 +394,23 @@ begin
 end;
 
 procedure TDecoderTests.TestSizeLimit;
+var
+  Decoder: THPACKDecoder;
 begin
   { :method: GET counts 42 }
   Expect<string>(OutcomeAlone('8282', 84))
     .ToBe(':method: GET|:method: GET|');
-  Expect<string>(OutcomeAlone('8282', 83)).ToBe('refused');
+  Expect<string>(OutcomeAlone('8282', 83)).ToBe('too large');
+  { what comes after it is still read: entries, and what breaks the format }
+  Decoder := THPACKDecoder.Create;
+  try
+    Expect<string>(Outcome(Decoder, '828240016101624001630164', 83))
+      .ToBe('too large');
+    Expect<string>(Outcome(Decoder, 'bebf')).ToBe('c: d|a: b|');
+    Expect<string>(Outcome(Decoder, '828280', 83)).ToBe('refused');
+  finally
+    Decoder.Free;
+  end;
 end;
 
 procedure TDecoderTests.TestDamage;

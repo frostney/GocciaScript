@@ -1,29 +1,31 @@
-// The HTTP/2 server of scripts/fetch-e2e.sh, on Node.js's own implementation.
+// The HTTP/2 servers of scripts/fetch-e2e.sh, on Node.js's own implementation.
 // Usage: node scripts/fetch-http2-test-server.mjs <port file> <certificate> <key>
+// The port file holds the port of a server without a limit on the requests at once, and of one that allows one.
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createSecureServer } from "node:http2";
 import { gzipSync } from "node:zlib";
 
 const [portFile, certificateFile, keyFile] = process.argv.slice(2);
 const LARGE_BYTES = 3 * 1024 * 1024;
-
-const server = createSecureServer({
-  cert: readFileSync(certificateFile),
-  key: readFileSync(keyFile),
-  allowHTTP1: true,
-});
+const SLOW_MILLISECONDS = 20;
 
 let waiting = [];
 
-server.on("request", (request, response) => {
+function serve(request, response) {
   const url = new URL(request.url, "https://localhost");
+  const port = String(request.socket.remotePort);
+  response.setHeader("x-version", request.httpVersion);
   if (url.pathname === "/together") {
     // Answers once as many requests as ?count= are open, the last one first.
-    waiting.push(response);
+    waiting.push(() => response.end(port));
     if (waiting.length === Number(url.searchParams.get("count"))) {
-      for (const each of waiting.reverse()) each.end(String(request.socket.remotePort));
+      for (const answer of waiting.reverse()) answer();
       waiting = [];
     }
+    return;
+  }
+  if (url.pathname === "/slow") {
+    setTimeout(() => response.end("slow"), SLOW_MILLISECONDS);
     return;
   }
   if (url.pathname === "/large") {
@@ -43,21 +45,26 @@ server.on("request", (request, response) => {
   const body = [];
   request.on("data", (chunk) => body.push(chunk));
   request.on("end", () => {
-    response.setHeader("x-server", "http2");
     response.end(
       JSON.stringify({
-        version: request.httpVersion,
         method: request.method,
         name: request.headers["x-name"],
         bytes: Buffer.concat(body).length,
-        port: request.socket.remotePort,
+        port,
       }),
     );
   });
-});
+}
 
-server.listen(0, "127.0.0.1", () => {
-  // Renamed, so that whoever waits for the file finds the port in it.
-  writeFileSync(`${portFile}.new`, String(server.address().port));
-  renameSync(`${portFile}.new`, portFile);
-});
+function listen(settings) {
+  const server = createSecureServer(
+    { cert: readFileSync(certificateFile), key: readFileSync(keyFile), allowHTTP1: true, settings },
+    serve,
+  );
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+}
+
+const ports = [await listen({}), await listen({ maxConcurrentStreams: 1 })];
+// Renamed, so that whoever waits for the file finds the ports in it.
+writeFileSync(`${portFile}.new`, `${ports.join(" ")}\n`);
+renameSync(`${portFile}.new`, portFile);

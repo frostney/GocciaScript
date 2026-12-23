@@ -45,11 +45,22 @@ function NetworkCancelled(
 function CancellableWaitMilliseconds(
   const ACancellation: TNetworkCancellation;
   const AMilliseconds: Int64): Int64;
+{ Milliseconds left before ADeadlineNanoseconds (GetNanoseconds), rounded up;
+  0 when it has passed. Only called with a deadline set. }
+function MillisecondsBefore(const ADeadlineNanoseconds: Int64): Int64;
+{ The time a wait may block before a request with ADeadlineNanoseconds (0:
+  none) and ACancellation has to look at both again; -1: no limit. }
+function RequestWaitMilliseconds(const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation): Int64;
 
 implementation
 
 uses
-  CriticalSections;
+  CriticalSections,
+  TimingUtils;
+
+const
+  NANOSECONDS_PER_MILLISECOND = 1000000;
 
 constructor TNetworkCancellation.Create;
 begin
@@ -100,6 +111,28 @@ begin
   if Assigned(ACancellation) and
      ((Result < 0) or (Result > NETWORK_CANCELLATION_POLL_MILLISECONDS)) then
     Result := NETWORK_CANCELLATION_POLL_MILLISECONDS;
+end;
+
+function MillisecondsBefore(const ADeadlineNanoseconds: Int64): Int64;
+var
+  Remaining: Int64;
+begin
+  Remaining := ADeadlineNanoseconds - GetNanoseconds;
+  if Remaining <= 0 then
+    Result := 0
+  else
+    Result := (Remaining + NANOSECONDS_PER_MILLISECOND - 1) div
+      NANOSECONDS_PER_MILLISECOND;
+end;
+
+function RequestWaitMilliseconds(const ADeadlineNanoseconds: Int64;
+  const ACancellation: TNetworkCancellation): Int64;
+begin
+  if ADeadlineNanoseconds = 0 then
+    Result := -1
+  else
+    Result := MillisecondsBefore(ADeadlineNanoseconds);
+  Result := CancellableWaitMilliseconds(ACancellation, Result);
 end;
 
 end.

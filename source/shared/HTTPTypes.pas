@@ -202,6 +202,11 @@ const
   HTTP_REQUEST_CANCELLED_MESSAGE = 'HTTP request cancelled';
   { The error of a request that took longer than it may. }
   HTTP_REQUEST_TIMED_OUT_MESSAGE = 'HTTP request timed out';
+  HTTP_BODY_LIMIT_MESSAGE = 'HTTP response body exceeds %d byte limit';
+  HTTP_BODY_CUT_SHORT_MESSAGE =
+    'HTTP response body ended before its declared length';
+  { What a length larger than any body limit parses to. }
+  HTTP_LENGTH_OVERSIZED = Int64(High(Integer)) + 1;
   { The most a response's header fields may take. }
   MAX_HTTP_RESPONSE_HEADER_BYTES = 64 * 1024;
   { WHATWG Fetch's redirect statuses. }
@@ -230,6 +235,13 @@ function HTTPURLAuditHost(const AURL: string): string;
   without a body. }
 function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
 function IsRedirectStatus(const AStatus: Integer): Boolean;
+{ A field, its name in lower case, that signs a request in. }
+function IsCredentialHTTPHeader(const AName: string): Boolean;
+{ A Content-Length value: decimal digits and nothing else. A value larger
+  than any Integer parses to HTTP_LENGTH_OVERSIZED, which every body limit
+  refuses. }
+function TryParseHTTPContentLength(const AText: string;
+  out ALength: Int64): Boolean;
 { A destination as a request names it, for a net refusal's scope and the Host
   header: the host (an IPv6 literal in brackets), plus the port when it is
   not the scheme's default. Never a resolved address. }
@@ -499,6 +511,30 @@ begin
     (AStatus = HTTP_STATUS_FOUND) or (AStatus = HTTP_STATUS_SEE_OTHER) or
     (AStatus = HTTP_STATUS_TEMPORARY_REDIRECT) or
     (AStatus = HTTP_STATUS_PERMANENT_REDIRECT);
+end;
+
+function IsCredentialHTTPHeader(const AName: string): Boolean;
+begin
+  Result := (AName = 'authorization') or (AName = 'cookie') or
+    (AName = 'proxy-authorization');
+end;
+
+function TryParseHTTPContentLength(const AText: string;
+  out ALength: Int64): Boolean;
+var
+  I: Integer;
+begin
+  ALength := 0;
+  Result := AText <> '';
+  for I := 1 to Length(AText) do
+  begin
+    if not (AText[I] in ['0'..'9']) then
+      Exit(False);
+    if ALength < HTTP_LENGTH_OVERSIZED then
+      ALength := ALength * 10 + Ord(AText[I]) - Ord('0');
+    if ALength > HTTP_LENGTH_OVERSIZED then
+      ALength := HTTP_LENGTH_OVERSIZED;
+  end;
 end;
 
 procedure ValidateHTTPRequestText(const AValue, AKind: string;

@@ -47,6 +47,9 @@ type
 
 { The socket is closed whatever its state. }
 procedure CloseHTTPSocket(const ASocket: TSocket);
+{ Ends both directions of a socket that stays open: every wait on it, on any
+  thread, returns. }
+procedure ShutDownHTTPSocket(const ASocket: TSocket);
 { Frees a connection no request uses, without waiting long for the server. }
 procedure CloseIdleConnection(const AConnection: THTTPConnection);
 {$ENDIF}
@@ -61,6 +64,8 @@ const
   { How long the close of an idle TLS connection may wait to tell the
     server. }
   CLOSE_LIMIT_NANOSECONDS = Int64(1000000000);
+  { shutdown's how, which POSIX calls SHUT_RDWR and WinSock SD_BOTH. }
+  BOTH_DIRECTIONS = 2;
 
 procedure CloseHTTPSocket(const ASocket: TSocket);
 begin
@@ -69,6 +74,16 @@ begin
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   WinSock2.closesocket(ASocket);
+  {$ENDIF}
+end;
+
+procedure ShutDownHTTPSocket(const ASocket: TSocket);
+begin
+  {$IFDEF UNIX}
+  fpShutdown(ASocket, BOTH_DIRECTIONS);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  WinSock2.shutdown(ASocket, BOTH_DIRECTIONS);
   {$ENDIF}
 end;
 

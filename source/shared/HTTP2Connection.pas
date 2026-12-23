@@ -44,6 +44,8 @@ type
     HeaderBytes: Integer;
     Body: TBytes;
     SentNanoseconds, AnsweredNanoseconds, FinishedNanoseconds: Int64;
+    { The connection had answered another request before this one began. }
+    FollowedAnother: Boolean;
   end;
 
   { A thread that waits for its response. }
@@ -77,6 +79,7 @@ type
     FConnection: THTTPConnection;
     FSession: THTTP2Session;
     FUses: Integer;
+    FHasAnswered: Boolean;
     FIdleSinceNanoseconds: Int64;
     FWaiters: array of THTTP2Waiter;
     { A thread waits for the socket, without the lock, and will read. }
@@ -103,6 +106,10 @@ type
 
     { Reads what arrived since the last use, and asks for another one. }
     function TryUse: THTTP2Use;
+    { The requests at once that the server allows, as far as it is known, and
+      what an earlier connection to it says about that before it is. }
+    function StreamsMaximum: Int64;
+    procedure ExpectStreamsMaximum(const ACount: Int64);
     { Ends a use and releases its reference. }
     procedure EndUse;
     { Performs one request of a use. AStopsAtRedirect: a redirect status is
@@ -122,8 +129,6 @@ implementation
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
 uses
-  Math,
-
   TimingUtils,
   TransportSecurity;
 
@@ -135,7 +140,6 @@ const
   { While the server takes no bytes, this many are kept for it before nothing
     more is read from it: it could ask for an answer to every frame. }
   UNSENT_OUTPUT_MAXIMUM = 1024 * 1024;
-  NANOSECONDS_PER_MILLISECOND = 1000000;
 
   { A thread that waits only to send looks this often whether it has to read,
     because no other one is left to. }
@@ -196,25 +200,20 @@ begin
   AtomicIncrementInt32(FReferenceCount);
 end;
 
-{ As TNetworkCancellation.Release: the compare-exchange orders the last use
-  before the free. }
 procedure THTTP2Connection.Release;
-var
-  Count: Integer;
 begin
-  repeat
-    Count := AtomicLoadInt32(FReferenceCount);
-  until AtomicCompareExchangeInt32(FReferenceCount, Count - 1, Count) = Count;
-  if Count = 1 then
+  if AtomicDecrementInt32(FReferenceCount) = 0 then
     Free;
 end;
 
-{ The socket is of no more use. }
+{ The socket is of no more use. Shutting it down ends the wait of the thread
+  that reads, when this is another one. }
 procedure THTTP2Connection.Lose(const AError: string);
 begin
   FOutput := nil;
   FOutputOffset := 0;
   FSession.EndConnection(AError);
+  ShutDownHTTPSocket(FConnection.Socket);
   WakeWaiters;
 end;
 
@@ -360,6 +359,20 @@ begin
   end;
 end;
 
+function THTTP2Connection.StreamsMaximum: Int64;
+begin
+  CriticalSectionEnter(FLock);
+  Result := FSession.StreamsMaximum;
+  CriticalSectionLeave(FLock);
+end;
+
+procedure THTTP2Connection.ExpectStreamsMaximum(const ACount: Int64);
+begin
+  CriticalSectionEnter(FLock);
+  FSession.ExpectStreamsMaximum(ACount);
+  CriticalSectionLeave(FLock);
+end;
+
 procedure THTTP2Connection.EndUse;
 begin
   CriticalSectionEnter(FLock);
@@ -391,18 +404,6 @@ var
       Result := HTTP_REQUEST_TIMED_OUT_MESSAGE;
   end;
 
-  function LongestWait: Integer;
-  var
-    Milliseconds: Int64;
-  begin
-    Milliseconds := -1;
-    if ADeadlineNanoseconds <> 0 then
-      Milliseconds := Max(0, (ADeadlineNanoseconds - GetNanoseconds +
-        NANOSECONDS_PER_MILLISECOND - 1) div NANOSECONDS_PER_MILLISECOND);
-    Result := Integer(CancellableWaitMilliseconds(ACancellation,
-      Milliseconds));
-  end;
-
   procedure DropWaiter;
   var
     Index: Integer;
@@ -423,6 +424,7 @@ begin
       Result.Error := NO_STREAM_ERROR;
       Exit;
     end;
+    Result.FollowedAnother := FHasAnswered;
     Stream := FSession.OpenStream(ARequest);
     Waiter := THTTP2Waiter.Create(Stream, AStopsAtRedirect);
     try
@@ -435,12 +437,14 @@ begin
         if Result.Error <> '' then
           Break;
         if FIsAwaited or not ReadInput then
-          Await(Waiter, LongestWait);
+          Await(Waiter, Integer(RequestWaitMilliseconds(ADeadlineNanoseconds,
+            ACancellation)));
       until Waiter.IsDone;
 
       Result.RequestHeaders := Stream.RequestHeaders;
       Result.RequestHeaderBytes := Stream.RequestHeaderBytes;
       Result.StatusCode := Stream.StatusCode;
+      FHasAnswered := FHasAnswered or (Stream.StatusCode <> 0);
       Result.Headers := Stream.ResponseHeaders;
       Result.HeaderBytes := Stream.ResponseHeaderBytes;
       Result.SentNanoseconds := Stream.SentNanoseconds;

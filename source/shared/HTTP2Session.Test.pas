@@ -301,7 +301,6 @@ begin
   Expect<Integer>(Length(FSession.TakeOutput)).ToBe(0);
   Expect<string>(Exchange(Frame(FRAME_SETTINGS, 0, 0))).ToBe('SETTINGS 0 1 ;');
   Expect<Boolean>(FSession.CanOpenStream).ToBe(True);
-  Expect<Boolean>(FSession.IsIdle).ToBe(True);
 end;
 
 procedure TSessionTests.TestRequest;
@@ -309,6 +308,7 @@ var
   Asked: THTTP2Request;
   Bytes: TBytes;
   Decoder: THPACKDecoder;
+  Decoded: THTTPHeaders;
   Stream: THTTP2Stream;
 
   procedure AddHeader(const AName, AValue: string);
@@ -341,8 +341,9 @@ begin
   Bytes := Copy(Bytes, FRAME_HEADER_BYTES, Stream.RequestHeaderBytes);
   Decoder := THPACKDecoder.Create;
   try
-    Expect<string>(Fields(Decoder.Decode(Bytes, HEADER_MAXIMUM)))
-      .ToBe(Fields(Stream.RequestHeaders));
+    Expect<Boolean>(Decoder.Decode(Bytes, HEADER_MAXIMUM, Decoded))
+      .ToBe(True);
+    Expect<string>(Fields(Decoded)).ToBe(Fields(Stream.RequestHeaders));
   finally
     Decoder.Free;
   end;
@@ -383,7 +384,6 @@ begin
   Expect<Boolean>(Stream.FinishedNanoseconds >= Stream.AnsweredNanoseconds)
     .ToBe(True);
   FSession.CloseStream(Stream);
-  Expect<Boolean>(FSession.IsIdle).ToBe(True);
   Expect<string>(Exchange('')).ToBe('');
 end;
 
@@ -524,6 +524,14 @@ begin
     .ToBe('DATA 1 0 00;');
   Expect<string>(Exchange(Frame(FRAME_SETTINGS, 0, 0, Setting(4, 5))))
     .ToBe('SETTINGS 0 1 ;DATA 1 1 00;');
+
+  { a finished stream has no window that could grow too large }
+  Stream := StartRequest;
+  Exchange(Frame(FRAME_WINDOW, 0, 1, Number(1)) +
+    Frame(FRAME_HEADERS, END_HEADERS or END_STREAM, 1, STATUS_200));
+  Expect<string>(Exchange(Frame(FRAME_SETTINGS, 0, 0,
+    Setting(4, $7FFFFFFF)))).ToBe('SETTINGS 0 1 ;');
+  Expect<string>(Outcome(Stream)).ToBe('200 ');
 end;
 
 procedure TSessionTests.TestResponseWindowsGrow;
@@ -560,6 +568,7 @@ const
   FIELD_ERROR = 'Invalid HTTP response: a header field HTTP/2 does not allow';
   LENGTH_ERROR = 'Invalid HTTP response: malformed Content-Length';
   SHORT_ERROR = 'HTTP response body ended before its declared length';
+  LONG_ERROR = 'HTTP response body is longer than its declared length';
 
   function Head(const AFields: string): string;
   begin
@@ -591,15 +600,18 @@ begin
   Expect<string>(Head(':status: 200|content-length: -1')).ToBe(LENGTH_ERROR);
   Expect<string>(Head(':status: 200|content-length: ')).ToBe(LENGTH_ERROR);
   Expect<string>(Head(':status: 200|content-length: 9999999999999999999'))
-    .ToBe(LENGTH_ERROR);
+    .ToBe(Format('HTTP response body exceeds %d byte limit',
+      [BODY_MAXIMUM]));
   Expect<string>(Head(':status: 200|content-length: 0|content-length: 1'))
     .ToBe(LENGTH_ERROR);
   Expect<string>(Head(':status: 200|content-length: 0|content-length: 0'))
     .ToBe('200 content-length: 0|content-length: 0|');
   Expect<string>(Head(':status: 200|content-length: 1')).ToBe(SHORT_ERROR);
+  { it ends as soon as it is too long }
   Expect<string>(OutcomeOf(Frame(FRAME_HEADERS, END_HEADERS, 1,
-    Block(':status: 200|content-length: 1')) +
-    Frame(FRAME_DATA, END_STREAM, 1, OK_HEX))).ToBe(SHORT_ERROR);
+    Block(':status: 200|content-length: 3')) +
+    Frame(FRAME_DATA, 0, 1, OK_HEX) + Frame(FRAME_DATA, 0, 1, OK_HEX)))
+    .ToBe(LONG_ERROR);
   Expect<string>(OutcomeOf(Frame(FRAME_DATA, END_STREAM, 1, OK_HEX)))
     .ToBe('Invalid HTTP response: data without a place in it');
   { the server hears about it, and the connection goes on }
@@ -610,8 +622,11 @@ begin
 end;
 
 procedure TSessionTests.TestLimits;
+const
+  ADDED_FIELD = '4003782d610162';
 var
   Limited: THTTP2Request;
+  Stream: THTTP2Stream;
 
   function LimitedOutcome(const AFrames: string): string;
   var
@@ -638,11 +653,20 @@ begin
     Block(':status: 200|content-length: 4'))))
     .ToBe('HTTP response body exceeds 3 byte limit');
 
-  { a header block as it arrives, and what a small one decodes to }
+  { a header block, whose size as it arrives also ends the connection }
   Expect<string>(RefusalOf(Frame(FRAME_HEADERS, 0, 1, Zeros(4000)) +
     Frame(FRAME_CONTINUATION, 0, 1, Zeros(97)))).ToBe('11');
-  Expect<string>(RefusalOf(Frame(FRAME_HEADERS, END_HEADERS, 1,
-    Block(':status: 200|x-long: ' + StringOfChar('v', 4060))))).ToBe('9');
+  Stream := StartRequest;
+  Expect<string>(Exchange(Frame(FRAME_HEADERS, END_HEADERS, 1,
+    Block(':status: 200|x-long: ' + StringOfChar('v', 4000)) + ADDED_FIELD)))
+    .ToBe('RESET 1 0 00000008;');
+  Expect<string>(Outcome(Stream)).ToBe(
+    Format('HTTP response headers exceed %d byte limit', [HEADER_MAXIMUM]));
+  { the next response names a field it added }
+  Stream := FSession.OpenStream(Request);
+  Exchange(Frame(FRAME_HEADERS, END_HEADERS or END_STREAM, 3,
+    STATUS_200 + 'be'));
+  Expect<string>(Outcome(Stream)).ToBe('200 x-a: b|');
 end;
 
 procedure TSessionTests.TestResets;
@@ -690,6 +714,19 @@ begin
   FSession.CloseStream(Stream);
   Exchange(Frame(FRAME_SETTINGS, 0, 0, Setting(3, 0)));
   Expect<Boolean>(FSession.CanOpenStream).ToBe(False);
+
+  { what an earlier connection said holds until the settings arrive }
+  FreeAndNil(FSession);
+  FSession := THTTP2Session.Create(HEADER_MAXIMUM);
+  FSession.ExpectStreamsMaximum(0);
+  Expect<Boolean>(FSession.CanOpenStream).ToBe(True);
+  FSession.OpenStream(Request);
+  Expect<Boolean>(FSession.CanOpenStream).ToBe(False);
+  FSession.TakeOutput;
+  Exchange(Frame(FRAME_SETTINGS, 0, 0));
+  Expect<Boolean>(FSession.CanOpenStream).ToBe(True);
+  FSession.ExpectStreamsMaximum(1);
+  Expect<Boolean>(FSession.CanOpenStream).ToBe(True);
 end;
 
 procedure TSessionTests.TestClosedStream;
@@ -749,6 +786,7 @@ begin
     STATUS_200));
   ExpectRefusal(PROTOCOL_ERROR, Frame(FRAME_RESET, 0, 3, Number(0)));
   ExpectRefusal(PROTOCOL_ERROR, Frame(FRAME_WINDOW, 0, 3, Number(1)));
+  ExpectRefusal(PROTOCOL_ERROR, Frame(FRAME_PRIORITY, 0, 0, Zeros(5)));
   { frames about the connection with a stream }
   ExpectRefusal(PROTOCOL_ERROR, Frame(FRAME_SETTINGS, 0, 1));
   ExpectRefusal(PROTOCOL_ERROR, Frame(FRAME_PING, 0, 1, Zeros(8)));
