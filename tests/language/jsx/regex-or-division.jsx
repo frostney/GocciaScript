@@ -86,4 +86,13 @@ describe("a / in a JSX source", () => {
     const el = <p>{new Box < b > /<b>/.test("x")}</p>;
     expect(el.children).toEqual([true]);
   });
+
+  test("a call of a function named as after a block keeps the regular expression", () => {
+    const calls = [];
+    const as = (n) => calls.push(n);
+    const y = 0;
+    // prettier-ignore
+    if (y === 1) {} as(<p />) < y > /<b>/.exec("x");
+    expect(calls[0].tag).toBe("p");
+  });
 });

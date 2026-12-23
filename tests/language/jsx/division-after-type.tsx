@@ -92,3 +92,25 @@ test("a name spelled as leaves a regular expression after its comparison", () =>
   const el = <p>{as < b > /<b>/.exec("x")}{o.as < b > /<b>/.exec("x")}</p>;
   expect(el.children).toEqual([false, false]);
 });
+
+test("a comparison after a type that takes no arguments keeps its regular expression", () => {
+  const a = 1;
+  const b = 0;
+  // prettier-ignore
+  const el = <p>{a as number < b > /<b>/.exec("x")}{a as 1 < b > /<b>/.exec("x")}{a as const < b > /<b>/.exec("x")}{a as Set<number> < b > /<b>/.exec("x")}{a as number[] < b > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([false, false, false, false, false]);
+});
+
+test("division after an import type's arguments", () => {
+  const n = 10;
+  // prettier-ignore
+  const el = <p>{n as import("m").Box<number>/5}{n as import("m")<number>/5}</p>;
+  expect(el.children).toEqual([2, 2]);
+});
+
+test("a shift after a typeof query is not a list", () => {
+  const n = 1;
+  // prettier-ignore
+  const el = <p>{n as typeof n << 2 > /<b>/.exec("x")}</p>;
+  expect(el.children).toEqual([true]);
+});

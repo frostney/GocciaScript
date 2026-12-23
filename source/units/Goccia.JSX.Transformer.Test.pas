@@ -19,6 +19,7 @@ type
     procedure TestEscapeDecodedSpecialCharactersInEmittedJS;
     procedure TestKeepRawLineSeparatorsInEmittedJS;
     procedure TestDivisionAfterConstructorTypeArguments;
+    procedure TestExportedCallNamedAs;
   public
     procedure SetupTests; override;
   end;
@@ -73,6 +74,8 @@ begin
     TestKeepRawLineSeparatorsInEmittedJS);
   Test('a / divides after a new expression''s type arguments in TypeScript only',
     TestDivisionAfterConstructorTypeArguments);
+  Test('an exported call of a function named as keeps its regular expression',
+    TestExportedCallNamedAs);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -176,7 +179,7 @@ begin
 end;
 
 { In a TypeScript file `<b>` below is an element, since the `/` before it
-  divides. In a JavaScript file `new Box < a.b > /2, <b>x</` compares with a
+  divides. In a JavaScript file `new ns.Box < a.b > /2, <b>x</` compares with a
   regular expression, which is copied as it is. }
 procedure TJSXTransformerTests.TestDivisionAfterConstructorTypeArguments;
 const
@@ -195,6 +198,14 @@ begin
   end;
   TransformResult := TGocciaJSXTransformer.Transform(JS_SOURCE, 'input.jsx');
   Expect<string>(TransformResult.Source).ToBe(JS_SOURCE);
+end;
+
+procedure TJSXTransformerTests.TestExportedCallNamedAs;
+const
+  SOURCE = 'export default as(x) < y > /<b>/.exec(s);';
+begin
+  Expect<string>(TGocciaJSXTransformer.Transform(SOURCE, 'input.jsx').Source)
+    .ToBe(SOURCE);
 end;
 
 begin

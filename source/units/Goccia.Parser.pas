@@ -13654,15 +13654,6 @@ begin
   end;
 end;
 
-// The predefined types spelled as names, which take no type arguments.
-function IsPrimitiveTypeName(const AName: string): Boolean;
-begin
-  Result := (AName = 'any') or (AName = 'unknown') or (AName = 'never') or
-    (AName = 'number') or (AName = 'bigint') or (AName = 'boolean') or
-    (AName = 'string') or (AName = 'symbol') or (AName = 'object') or
-    (AName = 'undefined') or (AName = 'intrinsic');
-end;
-
 // Whether a preceding token in a type can take a '<...>' type argument list
 // (as opposed to starting a relational '<' comparison).
 function TokenTakesTypeArguments(const AToken: TGocciaToken;
