@@ -254,7 +254,8 @@ WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
-arithmetic, and that a directory run in one instance fails a file that times out alone. With `--icu-data` it checks
+arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, and that a directory run in one
+instance fails a file that times out alone. With `--icu-data` it checks
 that `GocciaRunner` formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name

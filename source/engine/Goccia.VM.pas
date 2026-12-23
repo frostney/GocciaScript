@@ -10519,7 +10519,7 @@ LReload:
   begin
     if Counted then
     begin
-      {$IFDEF GOCCIA_NO_THREADS}
+      {$IF defined(GOCCIA_NO_THREADS) and not defined(GOCCIA_OPSTATS)}
       if CountedFast and FastOp[Code[PC] and $FF] then
       begin
         PC := FastLoopCounted(Code, PC, R, K, ICB, Fr, StopFrame);

@@ -73,7 +73,8 @@ function checkTimeout(runner, name, source) {
   });
 }
 
-// Loops, calls, accessors, constructors, generators, callbacks from built-ins and a caught throw
+// Loops, calls, accessors, constructors, generators, callbacks from built-ins, and caught throws
+// from a plain instruction, an accessor, a built-in, its callback and a constructor
 const COUNTED_SCRIPT = `
 const add = (a, b) => a + b;
 class Base { constructor(x) { this.x = x; } get double() { return this.x * 2; } }
@@ -85,7 +86,10 @@ while (i < 9000) { n = add(n, i) | 0; i = i + 1; if (i % 7 === 0) continue; n = 
 for (const v of upTo(500)) n = n + v;
 for (const v of [3, 1, 2]) n = n + new Derived(v).double;
 n = n + [5, 4, 9, 1].sort((a, b) => a - b).map((x) => x + 1)[0];
-try { null.x; } catch { n = n + 1; }
+class Refuses { constructor() { throw 1; } get x() { throw 1; } }
+const throwers = [() => null.x, () => Refuses.prototype.x, () => [].reduce(add), () => [1].map(() => { throw 1; }),
+  () => new Refuses(), () => new Derived(1n).double];
+for (const v of upTo(60)) try { throwers[v % 6](); } catch { n = n + 1; }
 console.log("ran to its end");
 `;
 
