@@ -87,6 +87,16 @@ describe("non-callable callee messages", () => {
     const o = { a: {} };
     expect(messageOf(() => (o?.a).b())).toBe("(o?.a).b is not a function");
     expect(messageOf(() => ((o?.a).b)())).toBe("(o?.a).b is not a function");
+    expect(messageOf(() => ((o?.a)).b())).toBe("((o?.a)).b is not a function");
+    expect(messageOf(() => (((o?.a)))["b"]())).toBe(
+      '(((o?.a)))["b"] is not a function',
+    );
+  });
+
+  test("names a parenthesised optional chain as the callee", () => {
+    const o = { a: 1 };
+    expect(messageOf(() => (o?.a)())).toBe("o?.a is not a function");
+    expect(messageOf(() => ((o?.["a"]))())).toBe('o?.["a"] is not a function');
   });
 
   test("names a non-callable tag in a tagged template", () => {

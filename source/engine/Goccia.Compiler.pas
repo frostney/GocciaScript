@@ -8677,7 +8677,7 @@ begin
 end;
 
 { the object or callee E of a chain node is a link of its chain when it is a member, call or private member
-  expression (a parenthesized one is a sequence: it ends its own chain) }
+  expression (a parenthesized chain is a sequence: it ends its own chain) }
 procedure TCompiler.ChainObject(E: TGocciaExpression);
 begin
   ChainLink := (E is TGocciaMemberExpression) or (E is TGocciaCallExpression) or (E is TGocciaPrivateMemberExpression);

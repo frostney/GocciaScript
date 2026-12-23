@@ -1062,20 +1062,35 @@ end;
   span includes those. }
 function FullCalleeSpan(const AExpression: TGocciaExpression): TGocciaSourceSpan;
 
-  function ObjectSpan(AObject: TGocciaExpression): TGocciaSourceSpan;
+  // A parenthesized optional chain is in a one-element sequence. The chain has
+  // the inner parentheses, and the sequence those around them.
+  function ParenthesizedChain(const ACandidate: TGocciaExpression;
+    out AChain: TGocciaExpression): Boolean;
   begin
-    // A parenthesized optional chain is in a one-element sequence; the chain
-    // itself has the parentheses.
-    if (AObject is TGocciaSequenceExpression) and
-       (TGocciaSequenceExpression(AObject).Expressions.Count = 1) then
-      AObject := TGocciaSequenceExpression(AObject).Expressions[0];
-    Result := FullCalleeSpan(AObject);
+    Result := (ACandidate is TGocciaSequenceExpression) and
+      (TGocciaSequenceExpression(ACandidate).Expressions.Count = 1);
+    if Result then
+      AChain := TGocciaSequenceExpression(ACandidate).Expressions[0];
+  end;
+
+  function ObjectSpan(const AObject: TGocciaExpression): TGocciaSourceSpan;
+  var
+    Chain: TGocciaExpression;
+  begin
+    if ParenthesizedChain(AObject, Chain) then
+      Result := ObjectSpan(Chain)
+    else
+      Result := FullCalleeSpan(AObject);
     if AObject.HasParenRange then
       Result := Result.Cover(Result.InSameSource(AObject.ParenStartOffset,
         AObject.ParenEndOffset));
   end;
 
+var
+  Chain: TGocciaExpression;
 begin
+  if ParenthesizedChain(AExpression, Chain) then
+    Exit(FullCalleeSpan(Chain));
   Result := AExpression.Span;
   if AExpression is TGocciaMemberExpression then
     Result := ObjectSpan(
