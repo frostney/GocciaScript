@@ -121,7 +121,10 @@ two characters, such as `js`, stays `/host/cwd/js` for the same reason: there `.
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
-`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`.
+`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
+a preopened directory's own name, only below it. Code that may be handed that directory therefore calls
+`HostDirectoryExists` and `ForceHostDirectories` (`FileUtils`), not `DirectoryExists` and `ForceDirectories`
+([#3289](https://github.com/frostney/GocciaScript/issues/3289)).
 
 ## Fetch through the host
 
@@ -289,9 +292,10 @@ that traps or faults counts as listed only when its reason names the host stack.
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
 arithmetic, that a directory run in one instance fails a file that times out alone, and that programs from stdin run,
 and fail, as elsewhere when the host preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks
-that a script's imports, data files included, load from a directory preopened under a relative name. With
-`--icu-data` it checks that `GocciaRunner` formats with ICU's data when its host offers the file and without locale
-data when it does not.
+that a script's imports, data files included, load from a directory preopened under a relative name, and that `--copy`,
+`--copy-rw`, `--config`, a config's `log` file and a snapshot work with the preopened directory itself.
+With `--icu-data` it checks that `GocciaRunner` formats with ICU's data when its host offers the file and without
+locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
 only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
