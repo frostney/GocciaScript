@@ -6,11 +6,11 @@ import { LinkProvider } from "@astryxdesign/core/Link";
 import { MobileNav } from "@astryxdesign/core/MobileNav";
 import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
 import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
+import { LogoMark } from "@/components/logo-mark";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { test262FigureText } from "@/lib/test262-counts";
 import { chooseTheme, followThemeChanges } from "@/lib/theme";
@@ -118,13 +118,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                   as={Link}
                   logo={
                     <span className="astryx-brand">
-                      <Image
-                        src="/logo.png"
-                        alt=""
-                        width={36}
-                        height={36}
-                        priority
-                      />
+                      <LogoMark size={36} />
                       <span>
                         Goccia<em>Script</em>
                       </span>
@@ -189,7 +183,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           <div className="container footer-inner">
             <div className="footer-brand-row">
               <div className="footer-brand">
-                <Image src="/logo.png" alt="" width={28} height={28} />
+                <LogoMark size={28} />
                 <span>
                   Goccia<em className="text-accent italic">Script</em>
                 </span>

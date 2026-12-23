@@ -203,7 +203,8 @@ export function gitEnvironment(
   };
 }
 
-function git(cwd: string, args: string[]): string {
+/** What a git command prints when run in `cwd`. */
+export function git(cwd: string, args: string[]): string {
   const env = gitEnvironment();
   const result = spawnSync("git", args, { cwd, encoding: "utf8", env });
   if (result.status !== 0) {

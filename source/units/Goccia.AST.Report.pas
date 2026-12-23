@@ -870,8 +870,8 @@ begin
 end;
 
 { True when AExpression is in parentheses that a preprocessor wrote, as the JSX
-  transformer does around an element after `new`: their `(` is no copy of the
-  file's text. }
+  transformer does around an element after `new` and around a container's
+  comparison: their `(` is no copy of the file's text. }
 function TASTFlattener.HasWrittenParentheses(
   const AExpression: TGocciaExpression): Boolean;
 var

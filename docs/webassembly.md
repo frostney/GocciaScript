@@ -134,8 +134,9 @@ The request is one UTF-8 JSON object (followed, when the request has a non-empty
 refuses a method it does not know. `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs`
 is the time left before the run's deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms,
 so that the engine's deadline ends the run or aborts the signal first (0: neither applies). `net` is the run's net
-rules, one object per capability layer. The answer is one line of UTF-8 JSON ended by a line feed, then the body's
-bytes:
+rules, one object per capability layer. A deny the host cannot read, such as one that lists a method it does not know,
+denies every request, so a host is updated before its module's rules name a new method. The answer is one line of
+UTF-8 JSON ended by a line feed, then the body's bytes:
 
 ```text
 {"ok":true,"status":200,"statusText":"OK","url":"https://icanhazdadjoke.com/","redirected":false,"headers":[["content-type","application/json"]],"bodyLength":106}
