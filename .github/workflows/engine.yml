@@ -61,11 +61,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        # The planner's own tests run first, and the plan mode checks this plan
-        # against the workflows, so neither is ever left out.
-        run: |
-          bun .github/scripts/job-plan.ts --self-test
-          bun .github/scripts/job-plan.ts plan --workflow engine.yml
+        # The plan mode runs the planner's own tests and checks this plan against
+        # the workflows first, so neither is ever left out. On a pull request a
+        # failure fails this job and the run; on any other event it warns and
+        # every job runs.
+        run: bun .github/scripts/job-plan.ts plan --workflow engine.yml
 
   suite:
     name: JavaScript suite

@@ -1,9 +1,9 @@
 # What each job of pr.yml and engine.yml reads, so a pull request runs only the jobs that
 # read a file it changed (docs/build-system.md, "Which jobs a pull request runs").
 #
-# .github/scripts/job-plan.ts reads this file in each workflow's `plan` job. Paths are globs
-# over the repository's paths: `**` crosses directories, `*` and `?` stay inside one name,
-# and `@name` stands for the group of that name.
+# .github/scripts/job-plan.ts reads this file in each workflow's `plan` job. Paths are Bun's
+# globs over the repository's paths: `**` crosses directories, `*` and `?` stay inside one
+# name, and `[`, `{` and `!` are glob syntax. `@name` stands for the group of that name.
 #
 # A job's `reads` are the files it, or what it builds or measures, depends on; every job that
 # needs it reads them too, since it runs that job's output. Its `checks` are files only its own
@@ -13,11 +13,20 @@
 # each job opened in a run (#3191). When a job starts to read something new, add it here; the
 # plan job fails a run whose workflows and plan disagree (`bun .github/scripts/job-plan.ts check`).
 
-# A change here runs every job: the workflows and everything under .github/ they use (actions,
-# scripts, this plan and its planner), and .gitattributes, which changes what a checkout writes.
+# A change here runs every job: the two workflows, the actions and scripts under .github/
+# (a few of the scripts serve other workflows only; the whole directory errs towards
+# running), this plan and its planner; .gitattributes, which changes what a checkout writes;
+# and the .gitignore files, which git and the site's tools read.
+# The rest of .github/ (other workflows, templates, settings) is read only by the docs check,
+# and the other workflows also by test-structure.
 run-all:
-  - .github/**
+  - .github/workflows/pr.yml
+  - .github/workflows/engine.yml
+  - .github/actions/**
+  - .github/scripts/**
+  - .github/job-plan.yml
   - .gitattributes
+  - "**/.gitignore"
 
 # Paths no job of either workflow reads. A changed path that no job reads and that is not
 # listed here runs every job, so a new kind of file is never left out unseen.
@@ -26,8 +35,9 @@ read-by-none:
   - .coderabbit.config.ts
   - .vscode/**
   - .mcp.example.json
-  # Read on GitHub's runners by something other than the jobs' steps: they show up in some
-  # jobs and not others with the same steps, and nothing in the repository reads them.
+  # Tracked symlinks (to .agents/mcp/mcp.json and skills-lock.json) and the files below: no
+  # step of either workflow reads them. In the instrumented run the links showed up in some
+  # jobs only, as git reads a link itself when it checks the index.
   - .mcp.json
   - skills-lock.json
   - skills-lock.yaml
@@ -91,9 +101,9 @@ workflows:
       reads:
         - "@markdown"
         - .markdownlint-cli2.jsonc
-        - .gitignore
         - .agents/**
         - .claude/**
+        - .github/**
         - docs/**
         - scripts/**
         - source/**
@@ -106,6 +116,7 @@ workflows:
         - logo.png
     test-structure:
       reads:
+        - .github/workflows/**
         - tests/**
         - source/**
         - scripts/check-test-structure.ts
@@ -151,15 +162,29 @@ workflows:
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/fetch-device-xhr.ts
     test:
-      reads: ["@suite", scripts/run-unit-tests.sh]
+      # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
+      reads: ["@suite", scripts/run-unit-tests.sh, scripts/lib/net-capability-vectors.tsv]
     benchmark:
-      reads: [benchmarks/**, scripts/benchmark-ab.js]
+      reads: [benchmarks/**, scripts/benchmark-ab.js, scripts/cross-engine-report.js, scripts/lib/**]
     awfy-report:
-      reads: [perf/awfy/**, scripts/awfy-ci-report.js, scripts/awfy-driver.js, scripts/cross-engine-report.js]
-      checks: [scripts/test-awfy-driver.js]
+      reads:
+        - perf/awfy/**
+        - perf/jetstream/manifest.json
+        - perf/probes/**
+        - scripts/awfy-ci-report.js
+        - scripts/awfy-driver.js
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+      checks: [scripts/test-awfy-driver.js, scripts/awfy-comment.js]
     jetstream-report:
-      reads: [perf/jetstream/**, scripts/jetstream-ci-report.js, scripts/jetstream-driver.js, scripts/cross-engine-report.js]
-      checks: [scripts/test-jetstream-driver.js]
+      reads:
+        - perf/jetstream/**
+        - scripts/jetstream-ci-report.js
+        - scripts/jetstream-driver.js
+        - scripts/jetstream-merge-reports.js
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+      checks: [scripts/test-jetstream-driver.js, scripts/jetstream-comment.js]
     web-tooling-plan:
       reads: [perf/web-tooling/**, scripts/web-tooling-ci-report.js, scripts/web-tooling-driver.js, scripts/cross-engine-report.js, scripts/lib/**]
       checks: [scripts/test-web-tooling-driver.js, scripts/web-tooling-merge-reports.js, scripts/web-tooling-comment.js]
@@ -186,7 +211,8 @@ workflows:
       reads: [scripts/jetstream-comment.js, scripts/cross-engine-report.js]
     web-tooling-comment:
       reads: [scripts/web-tooling-comment.js, scripts/cross-engine-report.js]
-    # Reads only the reports of the jobs it needs.
+    # Reads only the reports of the jobs it needs. It needs benchmark and boot-timing too, so a
+    # change that runs test (tests/**, say) runs the benchmark jobs with it, for one comment.
     timing-comment:
     test262-comment:
       reads: [scripts/run_test262_suite.ts]
@@ -203,7 +229,8 @@ workflows:
     test262:
       reads: ["@engine", scripts/test262-suite-sha.txt]
     engine:
-      reads: ["@engine", scripts/engine/**]
+      # the fetch tests start scripts/fetch_test_server.py through scripts/engine/run-with-fetch-server.sh
+      reads: ["@engine", scripts/engine/**, scripts/fetch_test_server.py]
     platform-build:
       reads: ["@engine"]
     platform-test:

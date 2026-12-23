@@ -90,7 +90,8 @@ JavaScript end-to-end tests are the **primary** way of testing GocciaScript. Whe
 - Add JavaScript tests under the `tests/` directory, following the existing directory structure.
 - For real-network fetch behavior that needs a live listener, use the existing
   `scripts/fetch-e2e.sh` JavaScript runner and `scripts/fetch_test_server.py`
-  loopback fixture instead. PR CI and non-Windows main CI run this check; the
+  loopback fixture instead. The `cli` job runs this check on main (not on
+  Windows) and on every pull request that changes a file it reads; the
   ordinary `tests/` suite has no server fixture. Add native HTTP client tests
   for the shared transport boundary as well.
 - **One method per file** — each test file focuses on a single method or operation.
