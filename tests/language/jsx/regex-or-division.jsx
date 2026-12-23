@@ -74,4 +74,16 @@ describe("a / in a JSX source", () => {
     const el = <p>{(4) / 2}</p>;
     expect(el.children).toEqual([2]);
   });
+
+  test("a regular expression after a new expression's comparison stays one", () => {
+    class Box {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    // prettier-ignore
+    const el = <p>{new Box < b > /<b>/.test("x")}</p>;
+    expect(el.children).toEqual([true]);
+  });
 });
