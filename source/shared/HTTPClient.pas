@@ -1715,13 +1715,19 @@ var
   { The status of the head in RawHeader when it is an interim response's (RFC
     9110 section 15.2), or 0. }
   function InterimStatus: Integer;
+  const
+    { where IsStatusLine finds the code }
+    CODE_START = 10;
+    CODE_LENGTH = 3;
   var
     StatusLine: string;
   begin
     StatusLine := IsomorphicDecode(RawHeader, 0, FindCRLF(RawHeader));
-    if not IsStatusLine(StatusLine) or (StatusLine[10] <> '1') then
+    if not IsStatusLine(StatusLine) then
       Exit(0);
-    Result := StrToInt(Copy(StatusLine, 10, 3));
+    Result := StrToInt(Copy(StatusLine, CODE_START, CODE_LENGTH));
+    if (Result < HTTP_STATUS_FIRST) or (Result >= HTTP_STATUS_FIRST_FINAL) then
+      Result := 0;
   end;
 
 begin

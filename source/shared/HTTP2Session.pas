@@ -950,9 +950,6 @@ end;
 procedure THTTP2Session.ReadFields(const AStream: THTTP2Stream;
   const AHeaders: THTTPHeaders; const ABlockBytes: Integer;
   const AEndsStream: Boolean);
-const
-  FIRST_STATUS = 100;
-  FIRST_FINAL_STATUS = 200;
 var
   Declared: Int64;
   Fields: THTTPHeaders;
@@ -978,7 +975,7 @@ begin
       Exit;
     end;
     Status := ParseStatus(AHeaders[0].Value);
-    if (Status < FIRST_STATUS) or (Status = HTTP_STATUS_SWITCHING_PROTOCOLS) then
+    if (Status < HTTP_STATUS_FIRST) or (Status = HTTP_STATUS_SWITCHING_PROTOCOLS) then
     begin
       Refuse('a status that is none');
       Exit;
@@ -1006,7 +1003,7 @@ begin
     Exit;
   end;
   { An interim response: the final one follows. }
-  if Status < FIRST_FINAL_STATUS then
+  if Status < HTTP_STATUS_FIRST_FINAL then
   begin
     if AEndsStream then
       Refuse('no final status');

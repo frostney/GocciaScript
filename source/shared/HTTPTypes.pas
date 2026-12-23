@@ -212,6 +212,10 @@ const
   HTTP_LENGTH_OVERSIZED = Int64(High(Integer)) + 1;
   { The most a response's header fields may take. }
   MAX_HTTP_RESPONSE_HEADER_BYTES = 64 * 1024;
+  { The first status there is, an interim response's, and the first one of a
+    final response (RFC 9110 section 15). }
+  HTTP_STATUS_FIRST = 100;
+  HTTP_STATUS_FIRST_FINAL = 200;
   HTTP_STATUS_SWITCHING_PROTOCOLS = 101;
   HTTP_STATUS_NO_CONTENT = 204;
   HTTP_STATUS_RESET_CONTENT = 205;
