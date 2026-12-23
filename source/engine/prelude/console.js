@@ -330,7 +330,7 @@
   const format = (args) => ArrayPrototypeJoin(mapList(args, inspect), ' ');
   const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? StringCtor(args[0]) : 'default');
   const elapsed = (start) => {
-    const ms = n.hrNow() - start;
+    const ms = n.monotonicNow() - start;
     return StringCtor(MathRound(ms * 1000) / 1000);
   };
   const console = {
@@ -351,7 +351,7 @@
       emit('count', prefix() + label + ': ' + c);
     },
     countReset(...args) { MapPrototypeSet(counters, labelOf(args), 0); },
-    time(...args) { MapPrototypeSet(timers, labelOf(args), n.hrNow()); },
+    time(...args) { MapPrototypeSet(timers, labelOf(args), n.monotonicNow()); },
     timeEnd(...args) {
       const label = labelOf(args);
       if (MapPrototypeHas(timers, label)) { emit('timeEnd', prefix() + label + ': ' + elapsed(MapPrototypeGet(timers, label)) + 'ms'); MapPrototypeDelete(timers, label); }

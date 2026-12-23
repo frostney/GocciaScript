@@ -1912,7 +1912,23 @@ begin
   Result := True;
 end;
 
-{ hrNow(): a monotonic time in milliseconds (an event's timeStamp) }
+{ performanceNow(): what performance.now() answers (an event's timeStamp) }
+function Host_PerformanceNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ms: Double;
+begin
+  Result := PerformanceNowMs(Ms);
+  if Result then Res := MkNumber(Ms);
+end;
+
+{ monotonicNow(): the engine's own monotonic time in milliseconds, whatever is mocked (console.time) }
+function Host_MonotonicNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ns: Int64;
+begin
+  Result := HostMonoNs(Ns);
+  if Result then Res := MkNumber(Ns / 1e6);
+end;
+
+{ hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
 function Host_HrNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkNumber(GetTickCount64);
@@ -3865,6 +3881,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
+  DefineNative(RootAt(TempTop - 1), 'performanceNow', Host_PerformanceNow, 0);
+  DefineNative(RootAt(TempTop - 1), 'monotonicNow', Host_MonotonicNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);

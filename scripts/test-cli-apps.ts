@@ -5067,11 +5067,14 @@ await section("Loader: --host-environment module controls time, zone, and random
       "  child.evaluate(\"Math.random()\"),",
       "  performance.timeOrigin,",
       "  performance.now(),",
+      '  new Event("x").timeStamp,',
+      '  console.time("wait"),',
+      '  console.timeEnd("wait"),',
       '].join("|");',
       "",
     ].join("\n");
     const expected =
-      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.5";
+      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.5|2.5||";
 
     const result = runLoaderJson(source, [
       `--host-environment=${providerPath}`,
@@ -5080,6 +5083,10 @@ await section("Loader: --host-environment module controls time, zone, and random
     if (result.exitCode !== 0 || result.json.files?.[0]?.result !== expected)
       throw new Error(
         `Loader host environment expected ${expected}, got ${result.json.files?.[0]?.result}${result.stderr}`,
+      );
+    if (JSON.stringify(result.json.output) !== '["wait: 1ms"]')
+      throw new Error(
+        `console.time should measure on the host environment's clock, got ${JSON.stringify(result.json.output)}`,
       );
 
     const conflict = runLoaderJson("0;\n", [
