@@ -1428,7 +1428,8 @@
     // the received value with the matcher's property shape put over it, for printing, as Vitest's deepMergeSnapshot
     // puts it: at the top or under a key, a received value that is not an object other than an array keeps its place
     // below such an object shape (a shape without keys matches a primitive, a shape with index keys an array; its
-    // isObject excludes arrays), while an array element takes the shape's place (its deepMergeArray)
+    // isObject excludes arrays), while an array element takes the shape's place (its deepMergeArray; an element that is
+    // itself an array below an object shape makes Vitest throw, and the shape is stored)
     function mergePropertyShape(actual, shape, element) {
       if (isAsym(shape)) return shape;
       if (isArray(actual) && isArray(shape)) {
