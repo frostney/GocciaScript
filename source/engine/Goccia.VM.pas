@@ -5759,12 +5759,20 @@ begin
   if HintString then Result := ToPrimitiveHint(V, phString, Res) else Result := ToPrimitiveHint(V, phNumber, Res);
 end;
 
+{ out of ToStringV, as its RTL string would give every conversion an exception frame. The conversion stops at a
+  spent limit (TBigInteger's abort check) }
+function BigIntToStringV(V: TValue; var Res: TValue): Boolean; noinline;
+begin
+  Res := StrFromUnicode(BigToString(V));
+  Result := PollInterrupt;
+end;
+
 { 7.1.17 ToString }
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 var P: TValue;
 begin
   if IsString(V) then begin Res := V; Exit(True); end;
-  if IsInt(V) then begin Res := StrFromUnicode(IntToStr(IntOf(V))); Exit(True); end;
+  if IsInt(V) then begin Res := IntToStrValue(IntOf(V)); Exit(True); end;
   if IsDouble(V) then begin Res := NumberToStr(DoubleOf(V)); Exit(True); end;
   case V of
     VUndefined, VHole: begin Res := MkPtr(AtomOf('undefined')); Exit(True); end;
@@ -5774,8 +5782,7 @@ begin
   end;
   if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
     Exit(ThrowTypeError('Cannot convert a Symbol value to a string'));
-  { the conversion stops at a spent limit (TBigInteger's abort check) }
-  if IsBigInt(V) then begin Res := StrFromUnicode(BigToString(V)); Exit(PollInterrupt); end;
+  if IsBigInt(V) then Exit(BigIntToStringV(V, Res));
   { a value that is no script value (an internal cell or marker, which only a malformed heap could hold) is not
     an object: ToPrimitive would return it unchanged and converting it again would not end }
   if not IsObject(V) then Exit(ThrowTypeError('Cannot convert value to a string'));
@@ -7897,9 +7904,28 @@ begin
   end;
 end;
 
+{ out of AddNumbersSlow, as its managed temporaries would give every "a" + i an exception frame }
+function AddBigIntsV(A, B: TValue; var Res: TValue): Boolean; noinline;
+begin
+  if not (IsBigInt(A) and IsBigInt(B)) then
+    Exit(ThrowTypeError('Cannot mix BigInt and other types, use explicit conversions'));
+  Res := BigToValue(ValueToBig(A).Add(ValueToBig(B)));
+  Result := True;
+end;
+
 function AddNumbersSlow(A, B: TValue; var Res: TValue): Boolean;
 var PA, PB, SA, SB: TValue; DA, DB: Double;
 begin
+  { a string and an integer: neither has a conversion a script can see }
+  if IsString(A) and IsInt(B) then
+  begin
+    PushRoot(A);
+    SB := IntToStrValue(IntOf(B));
+    A := RootAt(TempTop - 1);
+    PopRoots(1);
+    Res := ConcatStrings(StrOf(A), StrOf(SB));
+    Exit(True);
+  end;
   PushRoot(B);
   if not ToPrimitiveHint(A, phDefault, PA) then begin PopRoots(1); Exit(False); end;
   PushRoot(PA);
@@ -7907,11 +7933,7 @@ begin
   PA := RootAt(TempTop - 1);
   PopRoots(2);
   if (IsBigInt(PA) or IsBigInt(PB)) and not (IsString(PA) or IsString(PB)) then
-  begin
-    if not (IsBigInt(PA) and IsBigInt(PB)) then Exit(ThrowTypeError('Cannot mix BigInt and other types, use explicit conversions'));
-    Res := BigToValue(ValueToBig(PA).Add(ValueToBig(PB)));
-    Exit(True);
-  end;
+    Exit(AddBigIntsV(PA, PB, Res));
   if IsString(PA) or IsString(PB) then
   begin
     PushRoot(PB);
