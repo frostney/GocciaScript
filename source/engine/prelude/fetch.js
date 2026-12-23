@@ -963,11 +963,12 @@
         if (isObject(init)) {
           const m = init.method;
           // WHATWG Fetch, normalize a method: PATCH is not among the methods whose case is changed, so 'patch' stays
-          // as written, a method no server knows, and is refused below
+          // as written, a method no server knows, and is refused below. The case changes for ASCII letters only: a
+          // letter such as U+017F, whose upper case is S, does not come back from its upper case
           if (m !== undefined) {
             method = String(m);
             const upper = StringPrototypeToUpperCase(method);
-            if (upper !== 'PATCH') method = upper;
+            if (upper !== 'PATCH' && StringPrototypeToLowerCase(upper) === StringPrototypeToLowerCase(method)) method = upper;
           }
           const h = init.headers;
           // HeadersInit (WHATWG Fetch, a Request's headers), filled as new Headers(init) fills it: a Headers object's
@@ -991,7 +992,7 @@
         }
         if (method !== 'GET' && method !== 'HEAD' && method !== 'POST' && method !== 'PUT' && method !== 'PATCH'
             && method !== 'DELETE')
-          throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, POST, PUT, PATCH, and DELETE are allowed`);
+          throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed`);
         if (dataURL === null) n.fetchCheck(url, method);
         if (bodyInit !== null) {
           if (method === 'GET' || method === 'HEAD')

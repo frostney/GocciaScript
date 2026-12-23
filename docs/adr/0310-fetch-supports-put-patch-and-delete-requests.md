@@ -1,8 +1,11 @@
 # fetch supports PUT, PATCH and DELETE requests
 
 **Date:** 2026-12-23
-**Area:** `runtime`, `embedding`
-**Related:** [ADR 0122](0122-unified-capability-model.md), [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md), [ADR 0237](0237-webassembly-fetch-goes-through-a-host-device-file.md), [ADR 0251](0251-fetch-supports-post-requests-with-bodies.md)
+**Area:** `runtime`, `embedding`, `permissions`
+**Supersedes in part:** [ADR 0251](0251-fetch-supports-post-requests-with-bodies.md)'s "rejects all other methods
+(such as `PUT`, `PATCH`, `DELETE`, `OPTIONS`)" and "Accept `options.body` on `POST` only"; ADR 0251's other decisions
+stand.
+**Related:** [ADR 0122](0122-unified-capability-model.md), [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md), [ADR 0237](0237-webassembly-fetch-goes-through-a-host-device-file.md)
 
 ## Context
 
@@ -23,7 +26,10 @@ it. Userland cannot fill the gap, as `fetch` is the only way to the network.
   with the message that lists the methods it takes.
 - **The length a request without a body states follows RFC 9110, section
   8.6:** `Content-Length: 0` on `POST`, `PUT` and `PATCH`, which define a
-  meaning for content, and none on `DELETE`, which does not.
+  meaning for content, and none on `DELETE`, which does not. WHATWG Fetch
+  states no length on a `PATCH` without a body, and `Content-Length: 0` on a
+  `DELETE` whose body is an empty string. An empty body and none reach the
+  client alike, so the method alone decides here.
 - **Redirects follow WHATWG Fetch:** a 303 makes any of the three a `GET`
   without its body, and 301, 302, 307 and 308 keep the method and the body.
   Only a `POST` becomes a `GET` on 301 and 302.

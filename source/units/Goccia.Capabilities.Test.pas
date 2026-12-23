@@ -1764,6 +1764,7 @@ var
   BadScope: string;
 begin
   for BadScope in ['OPTIONS api.example.com', 'GET+GET api.example.com',
+      'PUT+PUT api.example.com', 'DELETE+delete api.example.com',
       'GET+ api.example.com', '+GET api.example.com', 'GET,HEAD api.example.com'] do
   begin
     Rejected := False;

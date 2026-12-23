@@ -74,6 +74,11 @@ describe("fetch", () => {
     await rejectsWith(fetch("http://example.com", { method: "Patch" }), TypeError, /does not support method 'Patch'/);
   });
 
+  // U+017F, the long s, is S in upper case; a method's case changes for ASCII letters only
+  test("rejects with TypeError for a method that is POST only in Unicode's upper case", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "po\u017Ft" }), TypeError, /does not support method 'po\u017Ft'/);
+  });
+
   test("rejects with TypeError for OPTIONS method", async () => {
     await rejectsWith(fetch("http://example.com", { method: "OPTIONS" }), TypeError, /does not support method 'OPTIONS'/);
   });

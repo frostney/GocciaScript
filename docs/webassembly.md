@@ -107,11 +107,12 @@ The request is one UTF-8 JSON object (followed, when the request has a non-empty
  "net":[{"allowAll":false,"allow":["icanhazdadjoke.com"],"denyAll":false,"deny":[]}]}
 ```
 
-`headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs` is the time left before the run's
-deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms, so that the engine's deadline
-ends the run or aborts the signal first (0: neither applies). `net` is the run's net rules, one object per capability
-layer. The answer is one line of UTF-8 JSON ended by a line feed,
-then the body's bytes:
+`method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`; only the last four can come with a body, and a host
+refuses a method it does not know. `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs`
+is the time left before the run's deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms,
+so that the engine's deadline ends the run or aborts the signal first (0: neither applies). `net` is the run's net
+rules, one object per capability layer. The answer is one line of UTF-8 JSON ended by a line feed, then the body's
+bytes:
 
 ```text
 {"ok":true,"status":200,"statusText":"OK","url":"https://icanhazdadjoke.com/","redirected":false,"headers":[["content-type","application/json"]],"bodyLength":106}
@@ -145,7 +146,8 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 - It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
 - CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
   it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and
-  exposes none beyond the CORS-safelisted ones.
+  exposes none beyond the CORS-safelisted ones. A `PUT`, `PATCH` or `DELETE` to another origin is always preflighted: the
+  server must allow the method in `Access-Control-Allow-Methods`.
 - It drops request headers it forbids, such as `Host` and `Connection`.
 - A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
   speaks HTTP/1.1, reports one such as `OK`.

@@ -234,6 +234,8 @@ describe("method-scoped net rules", () => {
   test("parseNetScope rejects malformed method prefixes", () => {
     expect(parseNetScope("OPTIONS api.example.com")).toBeNull();
     expect(parseNetScope("GET+GET api.example.com")).toBeNull();
+    expect(parseNetScope("PUT+PUT api.example.com")).toBeNull();
+    expect(parseNetScope("DELETE+delete api.example.com")).toBeNull();
     expect(parseNetScope("GET+ api.example.com")).toBeNull();
     expect(parseNetScope("POST bad host")).toBeNull();
   });

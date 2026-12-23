@@ -1183,7 +1183,7 @@ begin
     TestPostRedirectPreservesBodyOn307_308);
   Test('PUT, PATCH and DELETE send their body, and state a length without one but for DELETE',
     TestPutPatchDeleteFraming);
-  Test('PUT, PATCH and DELETE keep method and body across a redirect but a 303, on a new connection',
+  Test('PUT, PATCH and DELETE keep method and body across a redirect but a 303',
     TestPutPatchDeleteRedirects);
   Test('HTTPRequest refuses a method it does not send',
     TestRequestRefusesOtherMethods);

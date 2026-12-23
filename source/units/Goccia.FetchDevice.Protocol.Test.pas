@@ -350,15 +350,19 @@ end;
 procedure TFetchDeviceProtocolTests.TestDecodeParsesAndValidatesFinalMethod;
 var
   Answer: TGocciaFetchDeviceAnswer;
+  Method: string;
 begin
   Answer := DecodeFetchDeviceAnswer(Bytes(
     '{"ok":true,"status":200,"statusText":"OK","url":"https://b.example/",' +
     '"redirected":true,"finalMethod":"GET","headers":[],"bodyLength":0}' + #10));
   Expect<string>(Answer.FinalMethod).ToBe('GET');
-  Answer := DecodeFetchDeviceAnswer(Bytes(
-    '{"ok":true,"status":200,"finalMethod":"PATCH","headers":[],' +
-    '"bodyLength":0}' + #10));
-  Expect<string>(Answer.FinalMethod).ToBe('PATCH');
+  for Method in ['PUT', 'PATCH', 'DELETE'] do
+  begin
+    Answer := DecodeFetchDeviceAnswer(Bytes(
+      '{"ok":true,"status":200,"finalMethod":"' + Method + '","headers":[],' +
+      '"bodyLength":0}' + #10));
+    Expect<string>(Answer.FinalMethod).ToBe(Method);
+  end;
   Expect<Boolean>(DecodeRaises(
     '{"ok":true,"status":200,"finalMethod":"OPTIONS","headers":[],"bodyLength":0}' +
     #10)).ToBe(True);

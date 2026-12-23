@@ -56,11 +56,10 @@ type
     const AResolvedAddress: string; out AReason: string): Boolean of object;
 
   { Method-aware destination policy consulted on every hop, including after a
-    redirect changes the method to GET (a POST's 301/302, any method's 303
-    but HEAD's) or keeps it. When
-    returning False, setting AMethodDenied to True marks the denial scope with
-    AMethod (e.g. `POST api.example.com`) because the host itself is permitted
-    only for other methods. }
+    redirect changes the method to GET (a POST's 301/302, a 303 of any method
+    but GET and HEAD) or keeps it. When returning False, setting AMethodDenied
+    to True marks the denial scope with AMethod (e.g. `POST api.example.com`)
+    because the host itself is permitted only for other methods. }
   THTTPMethodHostCheck = function(const AMethod, AHost: string;
     const APort: Integer; const AResolvedAddress: string;
     out AReason: string; out AMethodDenied: Boolean): Boolean of object;

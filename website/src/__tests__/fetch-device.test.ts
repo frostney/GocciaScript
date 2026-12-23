@@ -390,6 +390,31 @@ describe("the XMLHttpRequest device", () => {
     expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
   });
 
+  test("Node WASI host states the length of an empty body on PUT and PATCH, and none on DELETE", async () => {
+    const lengths: Record<string, string | undefined> = {};
+    const answering = makeNodeRedirectTransport(200);
+    const transport = {
+      request(opts: Parameters<typeof answering.request>[0]) {
+        lengths[opts.method] = opts.headers["content-length"];
+        return answering.request(opts);
+      },
+    };
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      await performNodeFetch(
+        {
+          ...nodeRedirectBaseRequest(),
+          method,
+          url: "http://93.184.216.35/target",
+          headers: [],
+          net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+          body: new Uint8Array(0),
+        },
+        { transports: { http: transport, https: transport } },
+      );
+    }
+    expect(lengths).toEqual({ PUT: "0", PATCH: "0", DELETE: undefined });
+  });
+
   test("browser XHR device refuses a same-URL DELETE response when GET is disallowed", () => {
     const d = device({
       "https://jokes.example/1": { status: 200, statusText: "OK", body: "" },
