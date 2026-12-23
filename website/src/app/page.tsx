@@ -5,6 +5,7 @@ import { fetchLatestRelease } from "@/lib/github";
 import { parseAcceptLanguage } from "@/lib/locale";
 import { buildHomeStructuredData } from "@/lib/positioning";
 import { getSiteUrl } from "@/lib/site-url";
+import { test262SummaryCount } from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
@@ -24,13 +25,10 @@ export default async function HomePage() {
   ]);
   const locale = parseAcceptLanguage(hdrs.get("accept-language"));
   const summary = latestTest262Summary(compatibilityData);
-  // Only the counts, the per-mode figures and the Annex B scope cross into the
-  // client component.
+  // Only the count and the Annex B scope cross into the client component.
   const compatibility = summary
     ? {
-        passed: summary.passed,
-        totalRun: summary.totalRun,
-        byMode: summary.byMode,
+        count: test262SummaryCount(summary),
         annexBIncluded: test262RunIncludesAnnexB(summary),
       }
     : null;

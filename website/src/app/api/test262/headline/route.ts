@@ -1,3 +1,4 @@
+import { test262SummaryCount } from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
@@ -14,14 +15,19 @@ export async function GET() {
   if (!summary) {
     return Response.json({ error: "unavailable" }, { status: 503, headers });
   }
-  const { passed, totalRun, byMode } = summary;
-  // `totalRun` counts runs (a test in both modes counts twice). `byMode` is
-  // null for a report that predates per-mode results.
+  const { byMode } = summary;
+  const count = test262SummaryCount(summary);
+  // `unit` says what `passed` and `total` count: tests, or runs when the
+  // report has no test counts. `runs` always counts runs, where a test that
+  // runs in both modes counts twice, and so does `byMode`, which is null for a
+  // report that predates per-mode results.
   return Response.json(
     {
-      passed,
-      totalRun,
-      percent: compatibilityPercent(passed, totalRun),
+      unit: count.unit,
+      passed: count.passed,
+      total: count.total,
+      percent: compatibilityPercent(count.passed, count.total),
+      runs: { passed: summary.passed, total: summary.totalRun },
       byMode: byMode
         ? Object.fromEntries(
             TEST262_MODES.map((mode) => [
