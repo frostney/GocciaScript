@@ -12621,6 +12621,15 @@ console.log("An arrow function after await needs parentheses...");
       { message: "await is not allowed in a class static block", line: 1, column: 20 });
   }
 
+  // `await x` is a whole operand here, so the "=>" after it is what does not
+  // fit, as in `void x => x`.
+  refused("an arrow function with a bare parameter after await",
+    "const f = async () => await x => x;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 31 });
+  // An async arrow function in a static block has an await of its own.
+  refused("an arrow function after await in an async arrow function in a class static block",
+    "class C { static { const f = async () => await (x) => x; } }\n", [], { message, line: 1, column: 48 });
+
   // A file whose goal is still being detected: await with an operand makes it a
   // module, except before "<", where await can also be a name that is compared.
   refused("an arrow function after await in a file read by detection",

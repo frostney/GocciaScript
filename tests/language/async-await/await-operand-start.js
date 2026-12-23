@@ -57,6 +57,25 @@ describe("await of an operand that starts with a token of its own", () => {
     expect(plain(1)).toBe(2);
   });
 
+  test("awaits an arrow function without parameters in parentheses", async () => {
+    const one = await (() => 1);
+
+    expect(one()).toBe(1);
+  });
+
+  test("awaits an async arrow function in parentheses", async () => {
+    const plain = await (async (x) => x);
+
+    expect(await plain(2)).toBe(2);
+  });
+
+  test("awaits an async arrow function with a bare parameter in parentheses", async () => {
+    // prettier-ignore
+    const bare = await (async x => x);
+
+    expect(await bare(3)).toBe(3);
+  });
+
   test("awaits a generic arrow function in parentheses", async () => {
     const generic = await (<T,>(x: T): T => x);
 

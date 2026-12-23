@@ -2472,7 +2472,8 @@ begin
   // `let` is the asymmetric one: Primary refuses it as a name outright in
   // strict code, so it counts as a start only where Primary takes it.
   // `<` starts one only as a generic arrow function's type parameters, which
-  // UnarySlow then refuses as it refuses every arrow without parentheses.
+  // UnarySlow then refuses as it refuses every arrow without parentheses
+  // (in a class static block the compiler refuses the `await` itself).
   if NextType = gttLess then
     Exit(IsGenericArrowFunctionAfterAwait);
   Result := IsIdentifierBindingToken(NextType) or (NextType in [
