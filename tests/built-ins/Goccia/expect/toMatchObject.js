@@ -186,6 +186,160 @@ describe("toMatchObject", () => {
   });
 });
 
+// Vitest is the oracle: its subsetEquality requires every key of an expected
+// object with every(), which holds for no keys whatever the received value is,
+// and looks a key up on an object only (hasPropertyInObject). Arrays, Sets,
+// Maps, Dates and errors are not such shapes there.
+describe("toMatchObject with a shape without keys and a value that is not an object", () => {
+  class Empty {}
+
+  test("a number matches {}", () => {
+    expect(0).toMatchObject({});
+  });
+
+  test("a string matches {}", () => {
+    expect("x").toMatchObject({});
+  });
+
+  test("a boolean matches {}", () => {
+    expect(true).toMatchObject({});
+  });
+
+  test("a bigint matches {}", () => {
+    expect(1n).toMatchObject({});
+  });
+
+  test("a symbol matches {}", () => {
+    expect(Symbol("s")).toMatchObject({});
+  });
+
+  test("null matches {}", () => {
+    expect(null).toMatchObject({});
+  });
+
+  test("undefined matches {}", () => {
+    expect(undefined).toMatchObject({});
+  });
+
+  test("the negated form fails for a primitive", () => {
+    expect(() => expect(0).not.toMatchObject({})).toThrow(Error);
+  });
+
+  test("a string matches {} under a key", () => {
+    expect({ a: "x" }).toMatchObject({ a: {} });
+  });
+
+  test("null matches {} under a key", () => {
+    expect({ a: null }).toMatchObject({ a: {} });
+  });
+
+  test("undefined held by a key matches {}", () => {
+    expect({ a: undefined }).toMatchObject({ a: {} });
+  });
+
+  test("a number matches {} as an array element", () => {
+    expect([1]).toMatchObject([{}]);
+  });
+
+  test("null matches {} as an array element", () => {
+    expect([null]).toMatchObject([{}]);
+  });
+
+  test("a primitive matches {} as a Set member", () => {
+    expect(new Set([1])).toMatchObject(new Set([{}]));
+  });
+
+  test("a primitive matches {} as a Map value", () => {
+    expect(new Map([["k", "x"]])).toMatchObject(new Map([["k", {}]]));
+  });
+
+  test("a class instance without own keys matches a primitive", () => {
+    expect(0).toMatchObject(new Empty());
+  });
+
+  test("an object with only symbol keys matches a primitive", () => {
+    expect(0).toMatchObject({ [Symbol("s")]: 1 });
+  });
+
+  test("a null-prototype object without keys matches a primitive", () => {
+    expect("x").toMatchObject(Object.create(null));
+  });
+
+  test("an object with only inherited keys matches a primitive", () => {
+    expect(0).toMatchObject(Object.create({ x: 1 }));
+  });
+
+  test("an object with only non-enumerable keys matches a primitive", () => {
+    expect(0).toMatchObject(Object.defineProperty({}, "x", { value: 1 }));
+  });
+
+  test("a RegExp matches a primitive under a key", () => {
+    expect({ a: 0 }).toMatchObject({ a: /x/ });
+  });
+
+  test("a Number object matches a primitive under a key", () => {
+    expect({ a: "x" }).toMatchObject({ a: new Number(1) });
+  });
+
+  test("an empty typed array matches a primitive under a key", () => {
+    expect({ a: null }).toMatchObject({ a: new Uint8Array(0) });
+  });
+
+  test("an empty array does not match a primitive", () => {
+    expect(0).not.toMatchObject([]);
+  });
+
+  test("an empty Set does not match a primitive", () => {
+    expect({ a: 0 }).not.toMatchObject({ a: new Set() });
+  });
+
+  test("an empty Map does not match a primitive", () => {
+    expect({ a: 0 }).not.toMatchObject({ a: new Map() });
+  });
+
+  test("an expected Date does not match a primitive", () => {
+    expect({ a: 0 }).not.toMatchObject({ a: new Date(0) });
+  });
+
+  test("an expected error does not match a primitive", () => {
+    expect({ a: "x" }).not.toMatchObject({ a: new Error("x") });
+  });
+
+  test("a key the shape names is not looked up on a string", () => {
+    expect("x").not.toMatchObject({ length: 1 });
+  });
+
+  test("a primitive fails a shape with keys with the matcher's message", () => {
+    const mismatch = () => expect(0).toMatchObject({ a: 1 });
+    expect(mismatch).toThrow(Error);
+    expect(mismatch).toThrow("Expected 0 to match object { a: 1 }");
+  });
+
+  test("an undefined array element does not match {}", () => {
+    expect([undefined]).not.toMatchObject([{}]);
+  });
+
+  test("an array hole does not match {}", () => {
+    expect([, 1]).not.toMatchObject([{}, 1]);
+  });
+
+  test("an undefined array element does not match an asymmetric matcher that accepts undefined", () => {
+    expect([undefined]).not.toMatchObject([expect.toBeOneOf([undefined, 1])]);
+  });
+
+  test("an undefined array element matches an undefined one", () => {
+    expect([undefined, 1]).toMatchObject([undefined, 1]);
+  });
+
+  test("a String object's own key holding undefined does not match {}", () => {
+    const received = new String("a");
+    received.k = undefined;
+    const expected = new String("a");
+    expected.k = {};
+    expect(received).not.toMatchObject(expected);
+  });
+});
+
 // Vitest is the oracle: its subsetEquality takes an object for a shape, and its
 // hasPropertyInObject finds no key on a function. So a function, at the top or
 // inside objects and arrays, is matched by itself, by a shape without keys or
