@@ -1,0 +1,195 @@
+name: Download artifact with retry
+description: >-
+  Download workflow artifacts with a pinned actions/download-artifact, and try
+  once more after a pause when the first try fails. The first try runs whenever
+  the calling step runs, so an always() step in a job that was already
+  cancelled or timed out still downloads; a cancel that arrives during a try
+  stops it. A cancelled job starts neither the pause nor the second try; a
+  cancel during the pause waits out its 10 seconds.
+  A first try that failed is followed by a warning that names what was
+  downloaded when the second try downloaded it; when both fail, or the one try
+  of a job cancelled before the step fails, the step fails with an error that
+  names it.
+
+inputs:
+  name:
+    description: Name of the artifact to download. If unspecified, all artifacts of the run are downloaded, or those that pattern matches.
+    required: false
+    default: ''
+  artifact-ids:
+    description: IDs of the artifacts to download, comma-separated. Either artifact-ids or name can be used, not both.
+    required: false
+    default: ''
+  path:
+    description: Destination path. Defaults to $GITHUB_WORKSPACE.
+    required: false
+    default: ''
+  pattern:
+    description: A glob pattern matching the artifacts to download. Ignored if name is specified.
+    required: false
+    default: ''
+  merge-multiple:
+    description: When several artifacts are matched, put them all in path rather than in a directory of their own each.
+    required: false
+    default: 'false'
+  github-token:
+    description: The token to download with from another repository or another workflow run.
+    required: false
+    default: ''
+  repository:
+    description: The repository (owner/name) to download from when github-token is set.
+    required: false
+    default: ${{ github.repository }}
+  run-id:
+    description: The workflow run to download from when github-token is set.
+    required: false
+    default: ${{ github.run_id }}
+  skip-decompress:
+    description: Keep a downloaded artifact as it is, without extracting it (actions/download-artifact v8 only).
+    required: false
+    default: 'false'
+  digest-mismatch:
+    description: What a digest that does not match does (ignore, info, warn or error; actions/download-artifact v8 only).
+    required: false
+    default: 'error'
+  action-version:
+    description: Pinned actions/download-artifact version to run (v8 or v7).
+    required: false
+    default: 'v8'
+
+outputs:
+  download-path:
+    description: Path the artifacts were downloaded to.
+    value: ${{ steps.retry-v8.outputs.download-path || steps.retry-v7.outputs.download-path || steps.first-v8.outputs.download-path || steps.first-v7.outputs.download-path }}
+
+runs:
+  using: composite
+  steps:
+    # Runs only when the job was already cancelled (or timed out) as the calling
+    # step started, which only a step under always() or cancelled() does.
+    - name: Note a job cancelled before the download
+      id: cancelled-at-start
+      if: cancelled()
+      shell: bash
+      run: 'true'
+
+    # v7 has neither skip-decompress nor digest-mismatch: a step that sets one
+    # for v7 would otherwise run as if it had not.
+    - name: Validate action version
+      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && ((inputs.action-version != 'v8' && inputs.action-version != 'v7') || (inputs.action-version == 'v7' && (inputs.skip-decompress != 'false' || inputs.digest-mismatch != 'error'))) }}
+      shell: bash
+      env:
+        ACTION_VERSION: ${{ inputs.action-version }}
+      run: |
+        echo "::error::Unsupported action-version '$ACTION_VERSION' (expected 'v8', or 'v7' without skip-decompress and digest-mismatch)"
+        exit 1
+
+    - name: Download artifact (v8)
+      id: first-v8
+      # The runner checks a running step's if: again when the job is cancelled
+      # and stops the step when it is false. So the first try runs in a job
+      # cancelled before the calling step started (an always() step), and a
+      # cancel during the try stops it.
+      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && inputs.action-version == 'v8' }}
+      continue-on-error: true
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      with:
+        name: ${{ inputs.name }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        github-token: ${{ inputs.github-token }}
+        repository: ${{ inputs.repository }}
+        run-id: ${{ inputs.run-id }}
+        skip-decompress: ${{ inputs.skip-decompress }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+
+    - name: Download artifact (v7)
+      id: first-v7
+      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && inputs.action-version == 'v7' && inputs.skip-decompress == 'false' && inputs.digest-mismatch == 'error' }}
+      continue-on-error: true
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      with:
+        name: ${{ inputs.name }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        github-token: ${{ inputs.github-token }}
+        repository: ${{ inputs.repository }}
+        run-id: ${{ inputs.run-id }}
+
+    - name: Wait before retrying download
+      if: ${{ !cancelled() && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}
+      shell: bash
+      run: sleep 10
+
+    # The client writes each file of an artifact as it reads it, so a first try
+    # that failed part-way can leave some of the artifact's files, a last one
+    # cut short. The second try writes every file of the artifact again, and
+    # replaces each one.
+    - name: Retry artifact download (v8)
+      id: retry-v8
+      if: ${{ !cancelled() && steps.first-v8.outcome == 'failure' }}
+      continue-on-error: true
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      with:
+        name: ${{ inputs.name }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        github-token: ${{ inputs.github-token }}
+        repository: ${{ inputs.repository }}
+        run-id: ${{ inputs.run-id }}
+        skip-decompress: ${{ inputs.skip-decompress }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+
+    - name: Retry artifact download (v7)
+      id: retry-v7
+      if: ${{ !cancelled() && steps.first-v7.outcome == 'failure' }}
+      continue-on-error: true
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      with:
+        name: ${{ inputs.name }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        github-token: ${{ inputs.github-token }}
+        repository: ${{ inputs.repository }}
+        run-id: ${{ inputs.run-id }}
+
+    # The second try's result, as an annotation that names what was downloaded,
+    # so a recovered download can be counted later and a job that failed after
+    # both tries says so. In a job cancelled before the step, a failed first
+    # try fails the step, as a direct download did.
+    - name: Report a retried download
+      if: ${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}
+      shell: bash
+      env:
+        ARTIFACT_NAME: ${{ inputs.name }}
+        ARTIFACT_IDS: ${{ inputs.artifact-ids }}
+        ARTIFACT_PATTERN: ${{ inputs.pattern }}
+        RECOVERED: ${{ steps.retry-v8.outcome == 'success' || steps.retry-v7.outcome == 'success' }}
+        ONE_TRY: ${{ steps.cancelled-at-start.outcome == 'success' }}
+      run: |
+        if [ -n "$ARTIFACT_NAME" ]; then
+          what="artifact $ARTIFACT_NAME"
+        elif [ -n "$ARTIFACT_IDS" ]; then
+          what="the artifacts with IDs $ARTIFACT_IDS"
+        elif [ -n "$ARTIFACT_PATTERN" ]; then
+          what="the artifacts matching $ARTIFACT_PATTERN"
+        else
+          what="every artifact of the run"
+        fi
+        if [ "$RECOVERED" = true ]; then
+          echo "::warning title=Artifact download retried::The first try to download $what failed; the second try downloaded it."
+        elif [ "$ONE_TRY" = true ]; then
+          echo "::error title=Artifact download failed::The try to download $what failed; the job was cancelled, so there was no second try."
+          exit 1
+        else
+          echo "::error title=Artifact download failed::Both tries to download $what failed; see the errors above."
+          exit 1
+        fi

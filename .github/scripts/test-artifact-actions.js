@@ -6,10 +6,14 @@ const { join, resolve } = require('node:path');
 const REPO_ROOT = resolve(__dirname, '../..');
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github/workflows');
 const ACTION_PATH = join(REPO_ROOT, '.github/actions/upload-artifact/action.yml');
+const DOWNLOAD_ACTION_PATH = join(REPO_ROOT, '.github/actions/download-artifact/action.yml');
 
 const V7_USES = 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a';
 const V4_USES = 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02';
 const SHARED_USES = './.github/actions/upload-artifact';
+const DOWNLOAD_V8_USES = 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c';
+const DOWNLOAD_V7_USES = 'actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131';
+const SHARED_DOWNLOAD_USES = './.github/actions/download-artifact';
 
 function stripComment(value) {
   let inSingle = false;
@@ -423,7 +427,7 @@ test('the report step warns on a recovered upload and fails the step after two f
   }
 });
 
-test('jobs checking out base.sha restore the PR upload action before uploading', () => {
+test('jobs checking out base.sha restore the PR artifact actions before using them', () => {
   const workflows = loadWorkflows();
   let checkedBaseJobs = 0;
   for (const [file, jobs] of workflows) {
@@ -431,23 +435,58 @@ test('jobs checking out base.sha restore the PR upload action before uploading',
       const baseIdx = steps.findIndex(
         s => (s.uses || '').startsWith('actions/checkout@') && /base\.sha/.test(s.with.ref || ''),
       );
-      const checksOutBase = baseIdx !== -1;
-      const uploadIdx = steps.findIndex(s => s.uses === SHARED_USES);
-      if (!checksOutBase || uploadIdx === -1) continue;
-      checkedBaseJobs += 1;
-      const restoreIdx = steps.findIndex(
-        s =>
-          s.run &&
-          /^\s*git fetch --no-tags origin "\$GITHUB_SHA"\s*$/m.test(s.run) &&
-          /^\s*git checkout "\$GITHUB_SHA" -- \.github\/actions\/upload-artifact\s*$/m.test(s.run),
-      );
-      assert.ok(
-        restoreIdx !== -1 && baseIdx < restoreIdx && restoreIdx < uploadIdx,
-        `${file} job ${jobId} checks out base.sha and calls ${SHARED_USES} without first restoring action.yml from $GITHUB_SHA`,
-      );
+      if (baseIdx === -1) continue;
+      for (const [uses, dir] of [
+        [SHARED_USES, 'upload-artifact'],
+        [SHARED_DOWNLOAD_USES, 'download-artifact'],
+      ]) {
+        const useIdx = steps.findIndex(s => s.uses === uses);
+        if (useIdx === -1) continue;
+        if (uses === SHARED_USES) checkedBaseJobs += 1;
+        const restoreIdx = steps.findIndex(
+          s =>
+            s.run &&
+            /^\s*git fetch --no-tags origin "\$GITHUB_SHA"\s*$/m.test(s.run) &&
+            new RegExp(`^\\s*git checkout "\\$GITHUB_SHA" -- \\.github/actions/${dir}\\s*$`, 'm').test(s.run),
+        );
+        assert.ok(
+          restoreIdx !== -1 && baseIdx < restoreIdx && restoreIdx < useIdx,
+          `${file} job ${jobId} checks out base.sha and calls ${uses} without first restoring action.yml from $GITHUB_SHA`,
+        );
+      }
     }
   }
   assert.equal(checkedBaseJobs, 2, 'expected pr.yml build-main and benchmark-layouts to be checked');
+});
+
+// A local action is read from the workspace when its step starts, so every job
+// that runs one checks this repository out into the workspace root first, and
+// no checkout between that one and the step puts another repository there.
+test('every job checks the repository out at the workspace root before its first artifact action', () => {
+  const workflows = loadWorkflows();
+  let checkedJobs = 0;
+  for (const [file, jobs] of workflows) {
+    for (const [jobId, { steps }] of jobs) {
+      const first = steps.findIndex(s => s.uses === SHARED_USES || s.uses === SHARED_DOWNLOAD_USES);
+      if (first === -1) continue;
+      checkedJobs += 1;
+      const atRoot = s =>
+        (s.uses || '').startsWith('actions/checkout@') && !s.with.path && !s.with.repository;
+      const checkout = steps.findIndex(atRoot);
+      assert.ok(
+        checkout !== -1 && checkout < first,
+        `${file} job ${jobId} runs an artifact action before it checks the repository out at the workspace root`,
+      );
+      for (let i = checkout + 1; i < first; i += 1) {
+        const s = steps[i];
+        assert.ok(
+          !((s.uses || '').startsWith('actions/checkout@') && !s.with.path),
+          `${file} job ${jobId} checks out over the workspace root before its first artifact action`,
+        );
+      }
+    }
+  }
+  assert.ok(checkedJobs >= 30, `expected at least 30 jobs with an artifact action, found ${checkedJobs}`);
 });
 
 function artifactPatternToRegex(pattern) {
@@ -482,7 +521,7 @@ test('every download-artifact reader matches an upload artifact name', () => {
     const producerUploads = uploadsByWorkflow.get(producerFile) || [];
     for (const [jobId, { steps }] of jobs) {
       for (const step of steps) {
-        if (!(step.uses || '').startsWith('actions/download-artifact@')) continue;
+        if (step.uses !== SHARED_DOWNLOAD_USES) continue;
         const target = step.with.name || step.with.pattern;
         if (!target) continue; // download-all (e.g. ci.yml release)
         const targetRe = uploadNameToRegex(target);
@@ -496,4 +535,231 @@ test('every download-artifact reader matches an upload artifact name', () => {
       }
     }
   }
+});
+
+// The download half (#3233): the same rule as the uploads, for every
+// actions/download-artifact step.
+
+test('every workflow artifact download uses the shared composite action', () => {
+  const workflows = loadWorkflows();
+  const actionInputs = new Set(
+    [...readFileSync(DOWNLOAD_ACTION_PATH, 'utf8').split('runs:')[0].split('outputs:')[0].matchAll(/^ {2}([\w-]+):\s*$/gm)].map(m => m[1]),
+  );
+  assert.ok(actionInputs.has('run-id') && actionInputs.has('action-version'), 'the action\'s inputs must be read');
+  let sharedCount = 0;
+  for (const [file, jobs] of workflows) {
+    for (const [jobId, { steps }] of jobs) {
+      for (const step of steps) {
+        const uses = step.uses || '';
+        assert.doesNotMatch(
+          uses,
+          /^actions\/download-artifact@/,
+          `${file} job ${jobId} step "${step.name}" calls ${uses} directly; use ${SHARED_DOWNLOAD_USES}`,
+        );
+        if (uses !== SHARED_DOWNLOAD_USES) continue;
+        sharedCount += 1;
+        for (const key of Object.keys(step.with)) {
+          assert.ok(actionInputs.has(key), `${file} job ${jobId} step "${step.name}" passes ${key}, which the action does not declare`);
+        }
+      }
+    }
+  }
+  assert.ok(sharedCount >= 42, `expected at least 42 shared download steps, found ${sharedCount}`);
+  let rawCount = 0;
+  for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/i.test(name))) {
+    const text = readFileSync(join(WORKFLOWS_DIR, file), 'utf8');
+    rawCount += (text.match(/uses:\s*['"]?\.\/\.github\/actions\/download-artifact\b/g) || []).length;
+  }
+  assert.equal(sharedCount, rawCount, 'every use of the shared download action must be a step this test reads');
+});
+
+test('no workflow or other action names actions/download-artifact, whatever its YAML style', () => {
+  for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/i.test(name))) {
+    assert.doesNotMatch(
+      readFileSync(join(WORKFLOWS_DIR, file), 'utf8'),
+      /actions\/download-artifact@/i,
+      `${file} names actions/download-artifact; download through ${SHARED_DOWNLOAD_USES}`,
+    );
+  }
+  const actionsDir = join(REPO_ROOT, '.github/actions');
+  for (const dir of readdirSync(actionsDir)) {
+    if (dir === 'download-artifact') continue;
+    for (const name of ['action.yml', 'action.yaml']) {
+      let text;
+      try {
+        text = readFileSync(join(actionsDir, dir, name), 'utf8');
+      } catch {
+        continue;
+      }
+      assert.doesNotMatch(text, /actions\/download-artifact@/i, `.github/actions/${dir}/${name} names actions/download-artifact`);
+    }
+  }
+});
+
+test('pr.yml downloads keep action-version v7 and all other workflows default to v8', () => {
+  const workflows = loadWorkflows();
+  for (const [file, jobs] of workflows) {
+    for (const [jobId, { steps }] of jobs) {
+      for (const step of steps) {
+        if (step.uses !== SHARED_DOWNLOAD_USES) continue;
+        if (file === 'pr.yml') {
+          assert.equal(step.with['action-version'], 'v7', `pr.yml job ${jobId} step "${step.name}" must keep action-version: v7`);
+        } else {
+          assert.equal(step.with['action-version'], undefined, `${file} job ${jobId} step "${step.name}" must use the default v8 pin`);
+        }
+      }
+    }
+  }
+});
+
+// Every input of the pinned actions/download-artifact action.yml, with its
+// default there; v7 has all but skip-decompress and digest-mismatch.
+const DOWNLOAD_INPUT_DEFAULTS = {
+  name: '',
+  'artifact-ids': '',
+  path: '',
+  pattern: '',
+  'merge-multiple': 'false',
+  'github-token': '',
+  repository: '${{ github.repository }}',
+  'run-id': '${{ github.run_id }}',
+  'skip-decompress': 'false',
+  'digest-mismatch': 'error',
+};
+const DOWNLOAD_V8_ONLY = ['skip-decompress', 'digest-mismatch'];
+
+test('download action pins both download-artifact SHAs, forwards every input to every try, and retries once fatally', () => {
+  const text = readFileSync(DOWNLOAD_ACTION_PATH, 'utf8');
+  const inputs = parseActionSection(text, 'inputs');
+  const outputs = parseActionSection(text, 'outputs');
+  const steps = parseActionSteps(text);
+
+  assert.deepEqual(
+    [...inputs.keys()].sort(),
+    [...Object.keys(DOWNLOAD_INPUT_DEFAULTS), 'action-version'].sort(),
+    'the action must declare every input of actions/download-artifact and action-version',
+  );
+  for (const [key, def] of Object.entries({ ...DOWNLOAD_INPUT_DEFAULTS, 'action-version': 'v8' })) {
+    assert.equal(inputs.get(key).default, def, `input ${key} default must be ${JSON.stringify(def)}`);
+    assert.notEqual(inputs.get(key).required, 'true', `input ${key} must not be required`);
+  }
+  assert.equal(
+    outputs.get('download-path')?.value,
+    `\${{ ${['retry-v8', 'retry-v7', 'first-v8', 'first-v7'].map(id => `steps.${id}.outputs.download-path`).join(' || ')} }}`,
+    'download-path must come from the try that downloaded',
+  );
+
+  const byId = new Map(steps.filter(s => s.id).map(s => [s.id, s]));
+  const marker = byId.get('cancelled-at-start');
+  assert.ok(marker, 'action.yml must note a job cancelled before the download');
+  assert.equal(marker.if, 'cancelled()', 'the marker must run only in a job already cancelled');
+  assert.equal(marker.shell, 'bash');
+
+  const validateStep = steps.find(s => /Validate action version/.test(s.name || ''));
+  assert.ok(validateStep, 'action.yml must refuse an unsupported action-version');
+  assert.equal(
+    validateStep.if,
+    "${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && ((inputs.action-version != 'v8' && inputs.action-version != 'v7') || (inputs.action-version == 'v7' && (inputs.skip-decompress != 'false' || inputs.digest-mismatch != 'error'))) }}",
+  );
+  assert.match(validateStep.run || '', /exit 1/);
+
+  const waitStep = steps.find(s => /sleep \d+/.test(s.run || ''));
+  assert.ok(waitStep, 'action.yml must pause before retrying');
+  assert.equal(waitStep.shell, 'bash', 'pause step must use bash for Linux/macOS/Windows portability');
+  assert.equal(waitStep.run.trim(), 'sleep 10', 'the pause must be 10 seconds');
+  assert.equal(waitStep.if, "${{ !cancelled() && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}");
+
+  for (const [ver, uses] of [
+    ['v8', DOWNLOAD_V8_USES],
+    ['v7', DOWNLOAD_V7_USES],
+  ]) {
+    const first = byId.get(`first-${ver}`);
+    const retry = byId.get(`retry-${ver}`);
+    assert.ok(first, `missing first-${ver} step`);
+    assert.ok(retry, `missing retry-${ver} step`);
+    assert.equal(first.uses, uses);
+    assert.equal(retry.uses, uses);
+    assert.equal(first['continue-on-error'], 'true', `first-${ver} must set continue-on-error: true`);
+    assert.equal(retry['continue-on-error'], 'true', `retry-${ver} hands its failure to the report step`);
+    const v7Guard = ver === 'v7' ? " && inputs.skip-decompress == 'false' && inputs.digest-mismatch == 'error'" : '';
+    assert.equal(
+      first.if,
+      `\${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && inputs.action-version == '${ver}'${v7Guard} }}`,
+      `first-${ver} must run for its own version unless the job was cancelled after the calling step started`,
+    );
+    assert.equal(retry.if, `\${{ !cancelled() && steps.first-${ver}.outcome == 'failure' }}`);
+    const forwarded = Object.keys(DOWNLOAD_INPUT_DEFAULTS).filter(key => ver === 'v8' || !DOWNLOAD_V8_ONLY.includes(key));
+    for (const step of [first, retry]) {
+      assert.deepEqual(Object.keys(step.with).sort(), [...forwarded].sort(), `${step.id} must pass exactly the inputs ${ver} has`);
+      for (const key of forwarded) {
+        assert.equal(step.with[key], `\${{ inputs.${key} }}`, `${step.id} must forward ${key}`);
+      }
+    }
+  }
+});
+
+test('the download steps run marker, version check, first tries, pause, second tries, report', () => {
+  const steps = parseActionSteps(readFileSync(DOWNLOAD_ACTION_PATH, 'utf8'));
+  const at = id => steps.findIndex(s => s.id === id);
+  const validate = steps.findIndex(s => /Validate action version/.test(s.name || ''));
+  const pause = steps.findIndex(s => /sleep \d+/.test(s.run || ''));
+  const report = steps.findIndex(s => /Report a retried download/.test(s.name || ''));
+  assert.equal(at('cancelled-at-start'), 0, 'the marker must come first');
+  assert.ok(at('cancelled-at-start') < validate, 'the version check must follow the marker');
+  for (const ver of ['v8', 'v7']) {
+    assert.ok(validate < at(`first-${ver}`), `the version check must precede first-${ver}`);
+    assert.ok(at(`first-${ver}`) < pause, `first-${ver} must precede the pause`);
+    assert.ok(pause < at(`retry-${ver}`), `the pause must precede retry-${ver}`);
+    assert.ok(at(`retry-${ver}`) < report, `retry-${ver} must precede the report`);
+  }
+  assert.equal(report, steps.length - 1, 'the report step must come last');
+  assert.equal(steps.length, 8, 'marker, version check, two first tries, pause, two second tries, report');
+});
+
+test('the download report warns on a recovered download and fails the step after two failed tries', () => {
+  const steps = parseActionSteps(readFileSync(DOWNLOAD_ACTION_PATH, 'utf8'));
+  const report = steps.find(s => /Report a retried download/.test(s.name || ''));
+  assert.ok(report, 'action.yml must report the second try');
+  assert.equal(report.shell, 'bash');
+  assert.equal(report.if, "${{ (!cancelled() || steps.cancelled-at-start.outcome == 'success') && (steps.first-v8.outcome == 'failure' || steps.first-v7.outcome == 'failure') }}");
+  assert.equal(report['continue-on-error'], undefined, 'the report step must fail the download step');
+  assert.equal(report.env?.ARTIFACT_NAME, '${{ inputs.name }}');
+  assert.equal(report.env?.ARTIFACT_IDS, '${{ inputs.artifact-ids }}');
+  assert.equal(report.env?.ARTIFACT_PATTERN, '${{ inputs.pattern }}');
+  assert.equal(report.env?.RECOVERED, "${{ steps.retry-v8.outcome == 'success' || steps.retry-v7.outcome == 'success' }}");
+  assert.equal(report.env?.ONE_TRY, "${{ steps.cancelled-at-start.outcome == 'success' }}");
+  const lines = (report.run || '').split('\n').map(line => line.trim()).filter(Boolean);
+  const ifAt = lines.indexOf('if [ "$RECOVERED" = true ]; then');
+  assert.ok(ifAt > 0, 'the report must name what it downloaded before it decides');
+  assert.match(lines.slice(0, ifAt).join('\n'), /what="artifact \$ARTIFACT_NAME"[\s\S]*\$ARTIFACT_IDS[\s\S]*\$ARTIFACT_PATTERN[\s\S]*every artifact of the run/);
+  const tail = lines.slice(ifAt);
+  assert.match(tail[1], /^echo "::warning title=Artifact download retried::.*\$what/);
+  assert.equal(tail[2], 'elif [ "$ONE_TRY" = true ]; then', 'a job cancelled before the step gets one try');
+  assert.match(tail[3], /^echo "::error title=Artifact download failed::.*\$what.*no second try/);
+  assert.equal(tail[4], 'exit 1', 'a failed single try must fail the step');
+  assert.equal(tail[5], 'else');
+  assert.match(tail[6], /^echo "::error title=Artifact download failed::Both tries to download \$what failed/);
+  assert.equal(tail[7], 'exit 1', 'two failed tries must fail the step');
+  assert.equal(tail[8], 'fi');
+  assert.equal(tail.length, 9);
+  for (const step of steps) {
+    if (/^(first-v[78]|cancelled-at-start)$/.test(step.id || '') || step === report || /Validate action version/.test(step.name || '')) continue;
+    assert.doesNotMatch(step.if || '', /always\(\)/, `step "${step.name}" must not run in a cancelled job`);
+    assert.match(step.if || '', /^\$\{\{ !cancelled\(\) && /, `step "${step.name}" must skip in a cancelled job`);
+  }
+});
+
+test('ci.yml readers of steps.download-build.outcome still name a shared download step', () => {
+  const jobs = loadWorkflows().get('ci.yml');
+  let readers = 0;
+  for (const [jobId, { steps }] of jobs) {
+    const readersHere = steps.filter(s => /steps\.download-build\.outcome == 'success'/.test(s.if || ''));
+    if (!readersHere.length) continue;
+    readers += readersHere.length;
+    const download = steps.find(s => s.id === 'download-build');
+    assert.ok(download, `ci.yml job ${jobId} reads steps.download-build without such a step`);
+    assert.equal(download.uses, SHARED_DOWNLOAD_USES, `ci.yml job ${jobId} step download-build must use the shared action`);
+    assert.equal(download['continue-on-error'], undefined, 'download-build must fail its job when both tries fail');
+  }
+  assert.equal(readers, 4, 'expected four readers of steps.download-build.outcome');
 });
