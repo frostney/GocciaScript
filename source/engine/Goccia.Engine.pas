@@ -42,6 +42,9 @@ procedure EngineDone;
   masks, the stacks and stack guard, the JIT's state, the engine's lazy set-up number and the time origin; EngineAttachedVars lists the threadvars it
   sets, which an engine image leaves out }
 procedure EngineAttachClone;
+{ the deterministic profile's clocks and time zone for this thread's engine, and performance's time origin under them
+  (Goccia.HostEnvironment) }
+procedure UseDeterministicClocks;
 function EngineAttachedVars: TArray<Pointer>;
 { parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
   message }
@@ -60,6 +63,7 @@ uses
   Goccia.Date,
   Goccia.Disposal,
   Goccia.Eval,
+  Goccia.HostEnvironment,
   Goccia.Intl,
   Goccia.IterHelpers,
   Goccia.JSON,
@@ -99,6 +103,13 @@ begin
   HeapAttachClone;
   VMAttachClone;
   LazyAttachClone;
+  TimeOriginInit;
+end;
+
+procedure UseDeterministicClocks;
+begin
+  HostClock := TGocciaHostEnvironment.DeterministicTime;
+  TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
   TimeOriginInit;
 end;
 
