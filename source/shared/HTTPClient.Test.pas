@@ -84,6 +84,7 @@ type
     procedure TestResponseBodyIsDecoded;
     procedure TestUndecodableBodyIsAnError;
     procedure TestDecodedBodyKeepsTheResponseLimit;
+    procedure TestCancelEndsTheDecoding;
     procedure TestAcceptEncoding;
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
@@ -1241,6 +1242,7 @@ begin
     TestUndecodableBodyIsAnError);
   Test('A decoded body keeps the response limit',
     TestDecodedBodyKeepsTheResponseLimit);
+  Test('A cancel ends the decoding of a body', TestCancelEndsTheDecoding);
   Test('Accept-Encoding is the client''s, the caller''s, or identity for a Range',
     TestAcceptEncoding);
   Test('HTTPPost sends body bytes and owns Content-Length',
@@ -3118,6 +3120,46 @@ begin
     Server.WaitFor;
   finally
     Server.Free;
+  end;
+end;
+
+type
+  { Cancels a request once its response has arrived, before it is decoded. }
+  TCancelOnExchange = class
+  public
+    Cancellation: TNetworkCancellation;
+    procedure Cancel(const AExchange: THTTPExchange);
+  end;
+
+procedure TCancelOnExchange.Cancel(const AExchange: THTTPExchange);
+begin
+  Cancellation.Cancel;
+end;
+
+procedure THTTPClientTests.TestCancelEndsTheDecoding;
+const
+  { 8,000,000 zero bytes }
+  ZEROS_BROTLI = '9bff117af82700e2b1402037410f';
+var
+  Canceller: TCancelOnExchange;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Canceller := TCancelOnExchange.Create;
+  Canceller.Cancellation := TNetworkCancellation.Create;
+  Policy := DefaultHTTPPolicy;
+  Policy.Cancellation := Canceller.Cancellation;
+  Policy.OnExchange := Canceller.Cancel;
+  Server := TCannedResponseServer.Create([CodedResponse('br', ZEROS_BROTLI)]);
+  try
+    Expect<string>(FetchStart(Server, Policy, Response))
+      .ToBe('error: HTTP request cancelled');
+    Server.WaitFor;
+  finally
+    Server.Free;
+    Canceller.Cancellation.Release;
+    Canceller.Free;
   end;
 end;
 
