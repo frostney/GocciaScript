@@ -8279,22 +8279,43 @@ end;
 
 { ForInKeys for a chain with a proxy on it: the chain is walked once, a proxy asked for its keys and then for its
   prototype. All of a proxy's own string keys are listed, enumerable or not: ForInVisit asks for each when its turn
-  comes. What hides a later object's key is looked up in Chain: the ordinary objects, and for a proxy an object with
-  the keys it gave that nothing hid, so no trap runs again for them }
+  comes. Seen has the own keys of the objects walked so far, as they were then: a trap can change those objects, and
+  a chain closed through a proxy comes back to them }
 function ForInKeysProxy(V: TValue; var It, Obj: TValue): Boolean;
-var K, P: TValue; I, J, D, Steps: Integer; Key: PStr; IsProxy, Shadow: Boolean;
+var P: TValue; Steps: Integer; IsProxy: Boolean;
+
+  { the own string keys of the object on top of the roots, below it Seen and the result: those not in Seen go to the
+    result (AList) or into Seen (AMark) }
+  function TakeKeys(AEnumerable, AList, AMark: Boolean): Boolean;
+  var K: TValue; I: Integer; Key: PStr;
+  begin
+    Result := False;
+    if not OwnKeys(ObjOf(RootAt(TempTop - 1)), AEnumerable, K) then Exit;
+    PushRoot(K);
+    for I := 0 to ArrayLen(ObjOf(K)) - 1 do
+    begin
+      if not PollInterrupt then begin PopRoots(1); Exit; end;
+      Key := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
+      if ForInOwnHas(ObjOf(RootAt(TempTop - 3)), Key) then Continue;
+      if AList then ArrayPush(ObjOf(RootAt(TempTop - 4)), ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+      if AMark and not DefineOwn(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
+    end;
+    PopRoots(1);
+    Result := True;
+  end;
+
 begin
   PushRoot(V);
   PushRoot(MkPtr(NewArray(0, 8)));
-  PushRoot(MkPtr(NewArray(0, 8)));
+  PushRoot(MkPtr(NewObject(RootShapeFor(VNull), 0, okPlain)));
   P := RootAt(TempTop - 3);
   Steps := 0;
+  { roots, from the top: P, Seen, the result, V }
   while IsObject(P) do
   begin
     PushRoot(P);
     if not PollInterrupt then begin PopRoots(4); Exit(False); end;
-    P := RootAt(TempTop - 1);
-    IsProxy := ObjOf(P)^.OKind = okProxy;
+    IsProxy := ObjOf(RootAt(TempTop - 1))^.OKind = okProxy;
     if IsProxy then
     begin
       Inc(Steps);
@@ -8303,43 +8324,13 @@ begin
         PopRoots(4);
         Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
       end;
-    end;
-    if not OwnKeys(ObjOf(P), not IsProxy, K) then begin PopRoots(4); Exit(False); end;
-    PushRoot(K);
-    PushRoot(VUndefined);
-    { roots, from the top: a proxy's object for Chain, P's keys, P, Chain, the result, V }
-    D := ArrayLen(ObjOf(RootAt(TempTop - 4)));
-    for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 2))) - 1 do
-    begin
-      if not PollInterrupt then begin PopRoots(6); Exit(False); end;
-      Key := Atomize(StrOf(ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]));
-      Shadow := False;
-      for J := 0 to D - 1 do
-        if ForInOwnHas(ObjOf(ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J]), Key) then
-        begin
-          Shadow := True;
-          Break;
-        end;
-      if Shadow then Continue;
-      ArrayPush(ObjOf(RootAt(TempTop - 5)), ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I]);
-      if not IsProxy then Continue;
-      if not IsObject(RootAt(TempTop - 1)) then
-      begin
-        P := MkPtr(NewObject(RootShapeFor(VNull), 0, okPlain));
-        PopRoots(1);
-        PushRoot(P);
-        ArrayPush(ObjOf(RootAt(TempTop - 4)), P);
-      end;
-      if not DefineOwn(RootAt(TempTop - 1), Key, VUndefined, pfDefault) then begin PopRoots(6); Exit(False); end;
-    end;
-    PopRoots(2);
-    if IsProxy then
-    begin
-      if not GetProtoHook(RootAt(TempTop - 1), P) then begin PopRoots(4); Exit(False); end;
+      if not TakeKeys(False, True, True) or not GetProtoHook(RootAt(TempTop - 1), P) then
+      begin PopRoots(4); Exit(False); end;
     end
     else
     begin
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+      { an ordinary object's keys that are not enumerable are only marked: they hide a later object's }
+      if not TakeKeys(True, True, False) or not TakeKeys(False, False, True) then begin PopRoots(4); Exit(False); end;
       P := ObjOf(RootAt(TempTop - 1))^.Shape^.Proto;
     end;
     PopRoots(1);

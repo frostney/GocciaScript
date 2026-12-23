@@ -68,8 +68,25 @@ describe("for...in with a proxy", () => {
     ]);
   });
 
+  test("goes by the keys an object had when it was walked, whatever a trap adds to it later", () => {
+    const object = {};
+    Object.setPrototypeOf(object, new Proxy({ x: 1 }, {
+      ownKeys: (target) => { object.x = 1; return Reflect.ownKeys(target); },
+    }));
+    expect(keysOf(object)).toEqual(["x"]);
+  });
+
+  test("lets the own properties of a function and an array hide a proxy's", () => {
+    const proto = new Proxy({ name: 1, length: 2, 0: 3, 5: 4, other: 5 }, {});
+    expect(keysOf(Object.setPrototypeOf(() => 1, proto))).toEqual(["0", "5", "other"]);
+    expect(keysOf(Object.setPrototypeOf(["a"], proto))).toEqual(["0", "5", "name", "other"]);
+  });
+
   test("ends a chain of proxies that never ends with a RangeError", () => {
     const loop = new Proxy({ a: 1 }, { getPrototypeOf: () => loop });
     expect(() => keysOf(loop)).toThrow(RangeError);
+    let count = 0;
+    const growing = new Proxy({}, { ownKeys: () => [`k${count++}`], getPrototypeOf: () => growing });
+    expect(() => keysOf(growing)).toThrow(RangeError);
   });
 });
