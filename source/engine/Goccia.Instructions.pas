@@ -62,7 +62,7 @@ type
   TOp = (
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
     opGetUpv, opSetUpv, opClose,
-    opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 0 resolves and stores; B = 1 is SetMutableBinding after opHasGlobalRef/opGetGlobal }
+    opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 1 when an earlier instruction resolved the reference }
     opGetProp, opSetProp, opGetElem, opSetElem, opDelProp, opDelElem, opIn, opInstanceof,
     opGetSuper, opSetSuper, opLoadHome, opLoadNewTarget,
     opAdd, opSub, opMul, opDiv, opMod, opPow,

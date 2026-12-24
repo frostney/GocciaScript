@@ -2,7 +2,8 @@
 description: >
   Global identifier lookups see own properties of objects on globalThis's prototype chain per
   ES2026 §9.1.1.4.1 HasBinding, and a bare assignment to such a name is the global object's [[Set]]
-  (§9.1.1.2.5 SetMutableBinding), which the object that owns the property decides.
+  (§9.1.1.2.5 SetMutableBinding), which the object that owns the property decides. Where the first
+  question runs code, the second one (§9.1.1.2.5, §9.1.1.2.6) can answer differently, and strict code throws.
 ---*/
 
 import * as ns from "./helpers/exported-value.js";
@@ -106,373 +107,265 @@ test("bare assignment to a module namespace export on globalThis prototype chain
   }
 });
 
-describe("strict global prototype-chain second HasProperty", () => {
-  const iterations = Array.from({ length: 40 }, (_, i) => i);
+/* A compiled function reaches the JIT's own global helpers after 20 calls, so each case runs 40 times. */
+const iterations = Array.from({ length: 40 }, (_, i) => i);
 
-  test("read throws ReferenceError when a Proxy leaves globalThis's prototype chain during the first has", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    const readLeaving = () => __strictLeavingRead;
-    try {
-      for (const _ of iterations) {
-        Object.setPrototypeOf(globalThis, new Proxy({}, {
-          has(_target, key) {
-            if (key === "__strictLeavingRead") {
-              Object.setPrototypeOf(globalThis, saved);
-              return true;
-            }
-            return false;
-          },
-        }));
-        expect(readLeaving).toThrow(ReferenceError);
-      }
-    } finally {
+const withGlobalPrototype = (proto, body) => {
+  const saved = Object.getPrototypeOf(globalThis);
+  Object.setPrototypeOf(globalThis, proto);
+  try {
+    return body();
+  } finally {
+    Object.setPrototypeOf(globalThis, saved);
+  }
+};
+
+/* a Proxy that says yes to the first question for name and is off the prototype chain by the second */
+const leavingProxy = (name) => {
+  const saved = Object.getPrototypeOf(globalThis);
+  return new Proxy({}, {
+    has(_target, key) {
+      if (key !== name) return false;
       Object.setPrototypeOf(globalThis, saved);
+      return true;
+    },
+  });
+};
+
+describe("strict global name whose owner leaves globalThis's prototype chain during the first has", () => {
+  test("throws a ReferenceError on a read", () => {
+    const read = () => __strictLeaving;
+    for (const _ of iterations) {
+      withGlobalPrototype(leavingProxy("__strictLeaving"), () => {
+        expect(read).toThrow(ReferenceError);
+      });
     }
   });
 
-  test("typeof throws ReferenceError when a Proxy leaves globalThis's prototype chain during the first has", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    const typeofLeaving = () => typeof __strictLeavingTypeof;
-    try {
-      for (const _ of iterations) {
-        Object.setPrototypeOf(globalThis, new Proxy({}, {
-          has(_target, key) {
-            if (key === "__strictLeavingTypeof") {
-              Object.setPrototypeOf(globalThis, saved);
-              return true;
-            }
-            return false;
-          },
-        }));
-        expect(typeofLeaving).toThrow(ReferenceError);
-      }
-    } finally {
-      Object.setPrototypeOf(globalThis, saved);
+  test("throws a ReferenceError on typeof", () => {
+    const read = () => typeof __strictLeaving;
+    for (const _ of iterations) {
+      withGlobalPrototype(leavingProxy("__strictLeaving"), () => {
+        expect(read).toThrow(ReferenceError);
+      });
     }
   });
 
-  test("assignment throws ReferenceError without creating a global when a Proxy leaves globalThis's prototype chain during the first has", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    const assignLeaving = (value) => {
-      __strictLeavingSet = value;
+  test("throws a ReferenceError on an assignment and creates no global", () => {
+    const assign = () => {
+      __strictLeaving = 1;
     };
     try {
-      for (const i of iterations) {
-        delete globalThis.__strictLeavingSet;
-        Object.setPrototypeOf(globalThis, new Proxy({}, {
-          has(_target, key) {
-            if (key === "__strictLeavingSet") {
-              Object.setPrototypeOf(globalThis, saved);
-              return true;
-            }
-            return false;
-          },
-        }));
-        expect(() => assignLeaving(i)).toThrow(ReferenceError);
-        expect(Object.hasOwn(globalThis, "__strictLeavingSet")).toBe(false);
+      for (const _ of iterations) {
+        withGlobalPrototype(leavingProxy("__strictLeaving"), () => {
+          expect(assign).toThrow(ReferenceError);
+        });
+        expect(Object.hasOwn(globalThis, "__strictLeaving")).toBe(false);
       }
     } finally {
-      delete globalThis.__strictLeavingSet;
-      Object.setPrototypeOf(globalThis, saved);
+      delete globalThis.__strictLeaving;
     }
   });
+});
 
-  test("Proxy on globalThis's prototype chain observes ES2026 trap order, arguments, and receiver for read, typeof, and assignment", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    const target = {};
-    const calls = [];
-    const staying = new Proxy(target, {
-      has(t, key) {
-        if (key === "__strictStaying") {
-          calls.push(["has", t === target, key]);
-          return true;
-        }
-        return false;
+describe("strict global name a Proxy on globalThis's prototype chain owns", () => {
+  const calls = [];
+  const target = {};
+  const staying = new Proxy(target, {
+    has(t, key) {
+      if (key !== "__strictStaying") return false;
+      calls.push(["has", t === target]);
+      return true;
+    },
+    get(t, key, receiver) {
+      if (key !== "__strictStaying") return undefined;
+      calls.push(["get", t === target, receiver === globalThis]);
+      return 1;
+    },
+    set(t, key, value, receiver) {
+      if (key === "__strictStaying") calls.push(["set", t === target, value, receiver === globalThis]);
+      return true;
+    },
+  });
+  const has = ["has", true];
+  const get = ["get", true, true];
+  const set = (value) => ["set", true, value, true];
+
+  test.each([
+    ["a read", () => __strictStaying, [has, has, get]],
+    ["typeof", () => typeof __strictStaying, [has, has, get]],
+    ["an assignment", () => { __strictStaying = 2; }, [has, has, set(2)]],
+    [
+      "an assignment whose right-hand side runs code",
+      () => { __strictStaying = (calls.push(["rhs"]), 3); },
+      [has, ["rhs"], has, set(3)],
+    ],
+    ["a compound assignment", () => { __strictStaying += 4; }, [has, has, get, has, set(5)]],
+    ["a logical assignment", () => { __strictStaying &&= 5; }, [has, has, get, has, set(5)]],
+    ["an increment", () => __strictStaying++, [has, has, get, has, set(2)]],
+    ["a destructuring assignment", () => { [__strictStaying] = [6]; }, [has, has, set(6)]],
+  ])("sees the trap calls of %s in the standard's order", (_name, run, expected) => {
+    withGlobalPrototype(staying, () => {
+      for (const _ of iterations) {
+        run();
+        expect(calls.splice(0)).toEqual(expected);
+      }
+    });
+  });
+
+  test("gives its value to a read and to typeof", () => {
+    withGlobalPrototype(staying, () => {
+      expect(__strictStaying).toBe(1);
+      expect(typeof __strictStaying).toBe("number");
+    });
+    calls.length = 0;
+  });
+
+  test.each([
+    ["a read", 1, () => __strictThrowing],
+    ["a read", 2, () => __strictThrowing],
+    ["typeof", 1, () => typeof __strictThrowing],
+    ["typeof", 2, () => typeof __strictThrowing],
+    ["an assignment", 1, () => { __strictThrowing = 1; }],
+    ["an assignment", 2, () => { __strictThrowing = 1; }],
+  ])("passes on what its has trap throws: %s, question %d", (_name, question, run) => {
+    const boom = new RangeError("has");
+    let asked = 0;
+    let answered = 0;
+    const throwing = new Proxy({}, {
+      has(_target, key) {
+        if (key !== "__strictThrowing") return false;
+        asked += 1;
+        if (asked === question) throw boom;
+        return true;
       },
-      get(t, key, receiver) {
-        if (key === "__strictStaying") {
-          calls.push(["get", t === target, key, receiver === globalThis]);
-          return 1;
-        }
+      get() { answered += 1; },
+      set() { answered += 1; return true; },
+    });
+    let caught = null;
+    withGlobalPrototype(throwing, () => {
+      try {
+        run();
+      } catch (e) {
+        caught = e;
+      }
+    });
+    expect(caught).toBe(boom);
+    expect(asked).toBe(question);
+    expect(answered).toBe(0);
+  });
+
+  test("has its handler's has looked up for each question", () => {
+    const events = [];
+    const handler = {
+      get has() {
+        events.push("has");
         return undefined;
       },
-      set(t, key, value, receiver) {
-        if (key === "__strictStaying") {
-          calls.push(["set", t === target, key, value, receiver === globalThis]);
-          return true;
-        }
+      get(t, key, receiver) {
+        if (key === "__strictGetter") events.push("get");
+        return Reflect.get(t, key, receiver);
+      },
+    };
+    withGlobalPrototype(new Proxy({ __strictGetter: 12 }, handler), () => {
+      events.length = 0;
+      const value = __strictGetter;
+      const seen = events.splice(0);
+      expect(value).toBe(12);
+      expect(seen).toEqual(["has", "has", "get"]);
+    });
+  });
+
+  test("is asked once for the typeof of a name it does not have", () => {
+    let asked = 0;
+    const missing = new Proxy({}, {
+      has(_target, key) {
+        if (key === "__strictMissing") asked += 1;
+        return false;
+      },
+    });
+    withGlobalPrototype(missing, () => {
+      expect(typeof __strictMissing).toBe("undefined");
+    });
+    expect(asked).toBe(1);
+  });
+
+  test("is asked once when its has trap defines the name on the global object", () => {
+    let asked = 0;
+    const defining = new Proxy({}, {
+      has(_target, key) {
+        if (key !== "__strictDefined") return false;
+        asked += 1;
+        globalThis.__strictDefined = 77;
         return true;
       },
     });
-    const doRead = () => __strictStaying;
-    const doTypeof = () => typeof __strictStaying;
-    const doAssign = () => {
-      __strictStaying = 2;
-    };
-    const doAssignWithSideEffect = () => {
-      __strictStaying = (calls.push(["rhs"]), 3);
-    };
-    const doCompound = () => {
-      __strictStaying += 4;
-    };
-    const doLogical = () => {
-      __strictStaying &&= 5;
-    };
-    const doIncrement = () => __strictStaying++;
-    const doDestructure = () => {
-      [__strictStaying] = [6];
-    };
-
-    Object.setPrototypeOf(globalThis, staying);
     try {
-      for (const _ of iterations) {
-        expect(doRead()).toBe(1);
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["get", true, "__strictStaying", true],
-        ]);
-
-        expect(doTypeof()).toBe("number");
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["get", true, "__strictStaying", true],
-        ]);
-
-        doAssign();
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["set", true, "__strictStaying", 2, true],
-        ]);
-
-        doAssignWithSideEffect();
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["rhs"],
-          ["has", true, "__strictStaying"],
-          ["set", true, "__strictStaying", 3, true],
-        ]);
-
-        doCompound();
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["get", true, "__strictStaying", true],
-          ["has", true, "__strictStaying"],
-          ["set", true, "__strictStaying", 5, true],
-        ]);
-
-        doLogical();
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["get", true, "__strictStaying", true],
-          ["has", true, "__strictStaying"],
-          ["set", true, "__strictStaying", 5, true],
-        ]);
-
-        expect(doIncrement()).toBe(1);
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["get", true, "__strictStaying", true],
-          ["has", true, "__strictStaying"],
-          ["set", true, "__strictStaying", 2, true],
-        ]);
-
-        doDestructure();
-        expect(calls.splice(0)).toEqual([
-          ["has", true, "__strictStaying"],
-          ["has", true, "__strictStaying"],
-          ["set", true, "__strictStaying", 6, true],
-        ]);
-      }
+      withGlobalPrototype(defining, () => {
+        expect(__strictDefined).toBe(77);
+      });
+      expect(asked).toBe(1);
     } finally {
-      delete globalThis.__strictStaying;
-      Object.setPrototypeOf(globalThis, saved);
+      delete globalThis.__strictDefined;
     }
   });
+});
 
-  test("Proxy without a has trap still runs a handler has getter twice", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    const events = [];
-    const proxy = new Proxy({ __handlerGetterProp: 12 }, {
-      get has() {
-        events.push("get-has");
-        return undefined;
-      },
-      get(target, key, receiver) {
-        if (key === "__handlerGetterProp") {
-          events.push("get:" + (receiver === globalThis));
-        }
-        return target[key];
-      },
-    });
-    const doRead = () => __handlerGetterProp;
-
-    Object.setPrototypeOf(globalThis, proxy);
-    try {
-      expect(doRead()).toBe(12);
-      expect(events).toEqual(["get-has", "get-has", "get:true"]);
-    } finally {
-      Object.setPrototypeOf(globalThis, saved);
-    }
-  });
-
-  test("exceptions thrown by either has trap pass through for read, typeof, and assignment", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    const firstErr = new RangeError("first has");
-    const secondErr = new RangeError("second has");
-
-    const catchError = (fn) => {
-      try {
-        fn();
-      } catch (e) {
-        return e;
-      }
-      return null;
-    };
-
-    try {
-      let getOrSetCalls = 0;
-      const makeThrowingProxy = (name, throwOnCall, err) => {
-        let count = 0;
-        return new Proxy({}, {
-          has(_target, key) {
-            if (key === name) {
-              count += 1;
-              if (count === throwOnCall) {
-                throw err;
-              }
-              return true;
-            }
-            return false;
-          },
-          get() {
-            getOrSetCalls += 1;
-            return 1;
-          },
-          set() {
-            getOrSetCalls += 1;
-            return true;
-          },
-        });
-      };
-
-      Object.setPrototypeOf(globalThis, makeThrowingProxy("__throwRead1", 1, firstErr));
-      expect(catchError(() => __throwRead1)).toBe(firstErr);
-
-      Object.setPrototypeOf(globalThis, makeThrowingProxy("__throwRead2", 2, secondErr));
-      expect(catchError(() => __throwRead2)).toBe(secondErr);
-
-      Object.setPrototypeOf(globalThis, makeThrowingProxy("__throwType1", 1, firstErr));
-      expect(catchError(() => typeof __throwType1)).toBe(firstErr);
-
-      Object.setPrototypeOf(globalThis, makeThrowingProxy("__throwType2", 2, secondErr));
-      expect(catchError(() => typeof __throwType2)).toBe(secondErr);
-
-      Object.setPrototypeOf(globalThis, makeThrowingProxy("__throwSet1", 1, firstErr));
-      expect(catchError(() => { __throwSet1 = 1; })).toBe(firstErr);
-
-      Object.setPrototypeOf(globalThis, makeThrowingProxy("__throwSet2", 2, secondErr));
-      expect(catchError(() => { __throwSet2 = 1; })).toBe(secondErr);
-
-      expect(getOrSetCalls).toBe(0);
-    } finally {
-      delete globalThis.__throwSet1;
-      delete globalThis.__throwSet2;
-      Object.setPrototypeOf(globalThis, saved);
-    }
-  });
-
-  test("unresolvable typeof invokes has once and returns undefined", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    let hasCalls = 0;
-    const missing = new Proxy({}, {
-      has(_target, key) {
-        if (key === "__strictMissingTypeof") {
-          hasCalls += 1;
-        }
-        return false;
-      },
-    });
-    const doTypeof = () => typeof __strictMissingTypeof;
-
-    Object.setPrototypeOf(globalThis, missing);
-    try {
-      expect(doTypeof()).toBe("undefined");
-      expect(hasCalls).toBe(1);
-    } finally {
-      Object.setPrototypeOf(globalThis, saved);
-    }
-  });
-
-  test("defining an own global property during the first has satisfies the second HasProperty without re-entering the Proxy", () => {
-    const saved = Object.getPrototypeOf(globalThis);
-    let hasCalls = 0;
-    const defining = new Proxy({}, {
-      has(_target, key) {
-        if (key === "__definedInFirstHas") {
-          hasCalls += 1;
-          globalThis.__definedInFirstHas = 77;
-          return true;
-        }
-        return false;
-      },
-    });
-    Object.setPrototypeOf(globalThis, defining);
-    try {
-      expect(__definedInFirstHas).toBe(77);
-      expect(hasCalls).toBe(1);
-    } finally {
-      delete globalThis.__definedInFirstHas;
-      Object.setPrototypeOf(globalThis, saved);
-    }
-  });
-
-  test("strict assignment to a name that disappears or appears while the right-hand side runs throws ReferenceError", () => {
-    globalThis.__strictDisappear = 1;
+describe("strict assignment to a global name its right-hand side changes", () => {
+  test("throws a ReferenceError when the right-hand side deletes the name", () => {
+    globalThis.__strictDisappears = 1;
     try {
       expect(() => {
-        __strictDisappear = (delete globalThis.__strictDisappear, 2);
+        __strictDisappears = (delete globalThis.__strictDisappears, 2);
       }).toThrow(ReferenceError);
-      expect(Object.hasOwn(globalThis, "__strictDisappear")).toBe(false);
-
-      delete globalThis.__strictAppear;
-      expect(() => {
-        __strictAppear = (globalThis.__strictAppear = 1, 2);
-      }).toThrow(ReferenceError);
-      expect(globalThis.__strictAppear).toBe(1);
+      expect(Object.hasOwn(globalThis, "__strictDisappears")).toBe(false);
     } finally {
-      delete globalThis.__strictDisappear;
-      delete globalThis.__strictAppear;
+      delete globalThis.__strictDisappears;
     }
   });
 
-  test("deferred module namespace that removes itself from globalThis's prototype chain during evaluation throws ReferenceError on read, typeof, and assignment", () => {
-    const saved = Object.getPrototypeOf(globalThis);
+  test("throws a ReferenceError when the right-hand side creates the name", () => {
     try {
-      Object.setPrototypeOf(globalThis, deferredRemovingRead);
+      expect(() => {
+        __strictAppears = (globalThis.__strictAppears = 1, 2);
+      }).toThrow(ReferenceError);
+      expect(globalThis.__strictAppears).toBe(1);
+    } finally {
+      delete globalThis.__strictAppears;
+    }
+  });
+});
+
+describe("strict global name a deferred module namespace on globalThis's prototype chain owns", () => {
+  test("throws a ReferenceError on a read when evaluating the module takes the namespace off the chain", () => {
+    withGlobalPrototype(deferredRemovingRead, () => {
       expect(() => deferredRemovedRead).toThrow(ReferenceError);
+    });
+  });
 
-      Object.setPrototypeOf(globalThis, deferredRemovingTypeof);
+  test("throws a ReferenceError on typeof when evaluating the module takes the namespace off the chain", () => {
+    withGlobalPrototype(deferredRemovingTypeof, () => {
       expect(() => typeof deferredRemovedTypeof).toThrow(ReferenceError);
+    });
+  });
 
-      Object.setPrototypeOf(globalThis, deferredRemovingSet);
-      expect(() => {
-        deferredRemovedSet = 99;
-      }).toThrow(ReferenceError);
+  test("throws a ReferenceError on an assignment when evaluating the module takes the namespace off the chain", () => {
+    try {
+      withGlobalPrototype(deferredRemovingSet, () => {
+        expect(() => {
+          deferredRemovedSet = 99;
+        }).toThrow(ReferenceError);
+      });
       expect(Object.hasOwn(globalThis, "deferredRemovedSet")).toBe(false);
-
-      Object.setPrototypeOf(globalThis, deferredStaying);
-      expect(deferredStayingValue).toBe(44);
-      expect(typeof deferredStayingValue).toBe("number");
-      expect(deferredStayingValue).toBe(44);
     } finally {
       delete globalThis.deferredRemovedSet;
-      Object.setPrototypeOf(globalThis, saved);
     }
+  });
+
+  test("gives the export's value when the namespace stays", () => {
+    withGlobalPrototype(deferredStaying, () => {
+      expect(deferredStayingValue).toBe(44);
+      expect(typeof deferredStayingValue).toBe("number");
+    });
   });
 });

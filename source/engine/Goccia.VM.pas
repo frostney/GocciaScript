@@ -6822,10 +6822,8 @@ begin
   PopRoots(1);
 end;
 
-{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P).
-  Observable is set when the walk reaches an exotic whose check can run script code or be observed
-  (a Proxy or an unevaluated deferred module namespace), so global binding lookups know when the
-  second HasProperty of §9.1.1.2.5 / §9.1.1.2.6 cannot be elided. }
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P). Observable: the walk reached a Proxy or a
+  deferred module namespace that is not evaluated yet, so it may have run script code }
 function HasPropertyTracked(Obj: TValue; Key: PStr; var Found, Observable: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
@@ -7808,8 +7806,9 @@ begin
 end;
 
 { ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
-  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen;
-  Observable reports whether the walk reached a Proxy or an unevaluated deferred module namespace. }
+  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen.
+  With Observable (see HasPropertyTracked) a caller asks HasProperty once more, as the standard does; without it the
+  second answer is the first one }
 function InheritedHasV(O: PObj; Key: PStr; var Found, Observable: Boolean): Boolean;
 begin
   Result := HasPropertyTracked(O^.Shape^.Proto, Key, Found, Observable);
@@ -9450,10 +9449,8 @@ begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
 end;
 
-{ ES2026 §9.1.1.4.6 GetBindingValue -> §9.1.1.2.6 GetBindingValue, §13.5.3.1 typeof:
-  called after the first HasProperty walked an observable exotic (Proxy or unevaluated deferred
-  module namespace) and returned true. Re-checks the declarative record, then asks GlobalObj
-  HasProperty a second time before reading. }
+{ ES2026 §9.1.1.4.6 GetBindingValue, for a name whose HasBinding found it and may have run script code: a global
+  lexical binding if there is one by now, else §9.1.1.2.6 with its HasProperty of its own }
 function XGlobalGetObservable(Key: PStr; IsTypeof, Strict: Boolean; var Res: TValue): Boolean; noinline;
 var CI: Integer; Found: Boolean;
 begin
@@ -9476,11 +9473,8 @@ begin
   Result := True;
 end;
 
-{ ES2026 §9.1.1.4.5 SetMutableBinding -> §9.1.1.2.5 SetMutableBinding:
-  called after the first HasProperty walked an observable exotic (Proxy or unevaluated deferred
-  module namespace) and returned true. Re-checks the declarative record, asks GlobalObj HasProperty
-  a second time, and reads the RHS from its rooted register slot VStack[ValSlot] after each call
-  that can trigger GC. }
+{ ES2026 §9.1.1.4.5 SetMutableBinding, the same way, else §9.1.1.2.5. The value stays in its register, VStack[ValSlot],
+  because the question can collect }
 function XGlobalSetObservable(Key: PStr; ValSlot: Integer; Strict: Boolean): Boolean; noinline;
 var CI: Integer; Found: Boolean;
 begin
@@ -10926,7 +10920,7 @@ LReload:
                 if TOp(I and $FF) = opTypeofGlobal then R[A] := TypeofValue(R[A]);
                 Continue;
               end;
-              if TOp(I and $FF) = opTypeofGlobal then begin R[A] := TypeofValue(VUndefined); Continue; end;
+              if TOp(I and $FF) = opTypeofGlobal then begin R[A] := MkPtr(AtomOf('undefined')); Continue; end;
               Fr^.PC := PC;
               XThrowNotDefined(IC^.Key);
               goto LThrow;
@@ -10970,36 +10964,21 @@ LReload:
               SetSlot(O, CI, R[A]);
               Continue;
             end;
-            { ES2026 §9.1.1.4.1 HasBinding, §6.2.5.6 PutValue, §9.1.1.4.5 -> §9.1.1.2.5 SetMutableBinding:
-              B = 1 already resolved the reference (opHasGlobalRef / opGetGlobal), so ask once here;
-              B = 0 resolves here and asks a second time when resolvable through an observable exotic. }
             if CI < 0 then
             begin
-              if ((I shr 24) and $FFFF) <> 0 then
+              { B = 1: the reference is resolved already, so this is the question of §9.1.1.2.5 SetMutableBinding.
+                B = 0: it is the one of §9.1.1.4.1 HasBinding, and SetMutableBinding's follows where script can tell }
+              if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
+              { §6.2.5.6 PutValue step 3.a, §9.1.1.2.5 step 2: a missing binding throws in strict code }
+              if not Bool and Tpl^.IsStrict then
               begin
-                if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
-                if not Bool and Tpl^.IsStrict then
-                begin
-                  XThrowNotDefined(IC^.Key);
-                  goto LThrow;
-                end;
-              end
-              else
+                XThrowNotDefined(IC^.Key);
+                goto LThrow;
+              end;
+              if Bool and Obs and ((I shr 24) and $FFFF = 0) then
               begin
-                if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
-                if not Bool then
-                begin
-                  if Tpl^.IsStrict then
-                  begin
-                    XThrowNotDefined(IC^.Key);
-                    goto LThrow;
-                  end;
-                end
-                else if Obs then
-                begin
-                  if not XGlobalSetObservable(IC^.Key, Fr^.Base + A, Tpl^.IsStrict) then goto LThrow;
-                  Continue;
-                end;
+                if not XGlobalSetObservable(IC^.Key, Fr^.Base + A, Tpl^.IsStrict) then goto LThrow;
+                Continue;
               end;
             end;
             if not SetVS(GlobalObj, IC^.Key, R[A], Tpl^.IsStrict) then goto LThrow;

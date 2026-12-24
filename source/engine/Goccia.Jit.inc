@@ -2258,7 +2258,7 @@ begin
         if TOp(I and $FF) = opTypeofGlobal then VStack[Fr^.Base + A] := TypeofValue(VStack[Fr^.Base + A]);
         Exit(True);
       end;
-      if TOp(I and $FF) = opTypeofGlobal then begin VStack[Fr^.Base + A] := TypeofValue(VUndefined); Exit(True); end;
+      if TOp(I and $FF) = opTypeofGlobal then begin VStack[Fr^.Base + A] := MkPtr(AtomOf('undefined')); Exit(True); end;
       XThrowNotDefined(IC^.Key);
       Exit(False);
     end;
@@ -2310,34 +2310,17 @@ begin
     SetSlot(O, CI, VStack[Fr^.Base + A]);
     Exit(True);
   end;
-  { ES2026 §9.1.1.4.1 HasBinding, §6.2.5.6 PutValue, §9.1.1.4.5 -> §9.1.1.2.5 SetMutableBinding:
-    B = 1 already resolved the reference (opHasGlobalRef / opGetGlobal), so ask once here;
-    B = 0 resolves here and asks a second time when resolvable through an observable exotic. }
   if CI < 0 then
   begin
-    if ((I shr 24) and $FFFF) <> 0 then
+    { the interpreter's opSetGlobal says which of the two questions this is }
+    if not InheritedHasV(O, IC^.Key, Bool, Obs) then Exit(False);
+    if not Bool and Fr^.Tpl^.IsStrict then
     begin
-      if not InheritedHasV(O, IC^.Key, Bool, Obs) then Exit(False);
-      if not Bool and Fr^.Tpl^.IsStrict then
-      begin
-        XThrowNotDefined(IC^.Key);
-        Exit(False);
-      end;
-    end
-    else
-    begin
-      if not InheritedHasV(O, IC^.Key, Bool, Obs) then Exit(False);
-      if not Bool then
-      begin
-        if Fr^.Tpl^.IsStrict then
-        begin
-          XThrowNotDefined(IC^.Key);
-          Exit(False);
-        end;
-      end
-      else if Obs then
-        Exit(XGlobalSetObservable(IC^.Key, Fr^.Base + A, Fr^.Tpl^.IsStrict));
+      XThrowNotDefined(IC^.Key);
+      Exit(False);
     end;
+    if Bool and Obs and ((I shr 24) and $FFFF = 0) then
+      Exit(XGlobalSetObservable(IC^.Key, Fr^.Base + A, Fr^.Tpl^.IsStrict));
   end;
   { InheritedHasV can run script code and collect, so read the rooted register directly }
   Result := SetVS(GlobalObj, IC^.Key, VStack[Fr^.Base + A], Fr^.Tpl^.IsStrict);
