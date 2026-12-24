@@ -24540,7 +24540,16 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       // exec: the writer is cat itself, so killing it leaves no child blocked opening the FIFO
       const writerCmd = ["sh", "-c", 'exec cat "$2" > "$1"', "_", fifoPath, payloadFile];
       const writer = Bun.spawn(writerCmd, { stdout: "pipe", stderr: "pipe" });
-      const proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
+      let proc: ReturnType<typeof Bun.spawn>;
+      try {
+        proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
+      } catch (error) {
+        // the writer would stay blocked opening the FIFO
+        writer.kill();
+        await writer.exited.catch(() => {});
+        rmSync(payloadFile, { force: true });
+        throw error;
+      }
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -24623,7 +24632,8 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
         { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
       );
       const out = normalizeLineEndings(proc.stdout.toString());
-      if (proc.exitCode !== 0 || !out.includes("1/1 (100.0%)") || !out.includes("No line listing for"))
+      if (proc.exitCode !== 0 || !out.includes("1/1 (100.0%)") ||
+          !/No line listing for \/dev\/fd\/\d+: it is not a regular file, and it was read once\./.test(out))
         throw new Error(`--coverage of a pipe (exit ${proc.exitCode}): ${out}${proc.stderr.toString()}`);
     }
 
@@ -24639,9 +24649,24 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
         [resolve(RUNNER), `--globals=${globalsPipe}`, one], tmp);
       if (single.timedOut || single.exitCode !== 0 || !containsLine(normalizeLineEndings(single.stdout), "number"))
         throw new Error(`--globals pipe with one file (exit ${single.exitCode}, timedOut=${single.timedOut}): ${single.stdout}${single.stderr}`);
+      // a globals module from a process substitution (no extension: read as a module)
+      const substituted = spawnSync(
+        ["bash", "-c", '"$1" --globals=<(printf "%s\n" "export const answer = 42;") "$2"', "_", resolve(RUNNER), one],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      if (substituted.exitCode !== 0 || !containsLine(normalizeLineEndings(substituted.stdout.toString()), "number"))
+        throw new Error(`--globals module from a process substitution (exit ${substituted.exitCode}): ${substituted.stdout.toString()}${substituted.stderr.toString()}`);
+      const oneDir = join(tmp, "one-file-dir");
+      mkdirSync(oneDir, { recursive: true });
+      writeFileSync(join(oneDir, "only.js"), "console.log(1);\n");
       const refusals: [string, string[]][] = [
         ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, one, two]],
+        ["--host-environment", [resolve(RUNNER), `--host-environment=${globalsPipe}`, one, two]],
+        ["--modules", [resolve(RUNNER), `--modules=${globalsPipe}`, one, two]],
         ["--import-map", [resolve(TESTRUNNER), `--import-map=${globalsPipe}`, "--no-progress", one, two]],
+        // a directory or --multifile can run more than one file
+        ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, oneDir]],
+        ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, "--multifile", one]],
       ];
       for (const [flag, command] of refusals) {
         // nothing opens the pipe, so no writer is needed: a hang here is the failure
@@ -24650,6 +24675,52 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
         if (proc.exitedDueToTimeout || proc.exitCode === 0 ||
             !out.includes(`${flag}: "${globalsPipe}" is not a regular file`))
           throw new Error(`${flag} pipe with two files was not refused by name (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): ${out}`);
+      }
+    }
+
+    // 3e. A config's globals path is checked where the engines read it, against the config's directory.
+    {
+      const proj = join(tmp, "proj");
+      mkdirSync(proj, { recursive: true });
+      writeFileSync(join(proj, "goccia.json"), '{"globals": ["g.json"]}\n');
+      writeFileSync(join(proj, "a.js"), "console.log(typeof answer);\n");
+      writeFileSync(join(proj, "b.js"), "console.log(typeof answer);\n");
+      const projGlobals = join(proj, "g.json");
+      mkfifo(projGlobals);
+      // nothing opens the pipe, so no writer is needed: a hang here is the failure
+      const refused = spawnSync([resolve(RUNNER), "proj"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      const refusedOut = refused.stdout.toString() + refused.stderr.toString();
+      if (refused.exitedDueToTimeout || refused.exitCode === 0 ||
+          !refusedOut.includes(`--globals: "${projGlobals}" is not a regular file`))
+        throw new Error(`A config's piped globals with two files was not refused (exit ${refused.exitCode}, timeout=${refused.exitedDueToTimeout}): ${refusedOut}`);
+      // a pipe of the same name in the working directory is not the config's file
+      rmSync(projGlobals, { force: true });
+      writeFileSync(projGlobals, '{"answer": 42}\n');
+      const cwdGlobals = join(tmp, "g.json");
+      mkfifo(cwdGlobals);
+      const ran = spawnSync([resolve(RUNNER), "proj"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      const ranOut = normalizeLineEndings(ran.stdout.toString());
+      rmSync(cwdGlobals, { force: true });
+      if (ran.exitedDueToTimeout || ran.exitCode !== 0 || ranOut.split("\n").filter((line) => line === "number").length !== 2)
+        throw new Error(`A config's regular globals was refused for a pipe in the working directory (exit ${ran.exitCode}, timeout=${ran.exitedDueToTimeout}): ${ranOut}${ran.stderr.toString()}`);
+    }
+
+    // 3f. A piped config reached through a linked directory, or named by its directory, is read once.
+    {
+      const real = join(tmp, "real-cfg");
+      mkdirSync(real, { recursive: true });
+      const viaLink = join(tmp, "link-cfg");
+      symlinkSync(real, viaLink, "dir");
+      writeFileSync(join(real, "asi.js"), "const x = 41\nconsole.log(x + 1)\n");
+      mkfifo(join(real, "goccia.json"));
+      const runs: [string, string[]][] = [
+        ["through a linked directory", [resolve(RUNNER), `--config=${join(viaLink, "goccia.json")}`, join(viaLink, "asi.js")]],
+        ["named by its directory", [resolve(RUNNER), `--config=${real}`, join(real, "asi.js")]],
+      ];
+      for (const [how, command] of runs) {
+        const res = await runWithFifoPayload(join(real, "goccia.json"), '{"compat-asi": true}\n', command, tmp);
+        if (res.timedOut || res.exitCode !== 0 || !containsLine(normalizeLineEndings(res.stdout), "42"))
+          throw new Error(`--config pipe ${how} failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${res.stdout} stderr=${res.stderr}`);
       }
     }
 

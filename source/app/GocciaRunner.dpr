@@ -644,8 +644,7 @@ procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
   AddEngineOptionInputs(AInputs);
   AddOptionInputs(AInputs, FGlobalFiles);
-  if FHostEnvironmentModule.Present then
-    AInputs.Add(FHostEnvironmentModule.LongName + '=' + FHostEnvironmentModule.Value);
+  AddOptionInputs(AInputs, FHostEnvironmentModule);
 end;
 
 procedure TGocciaRunnerApp.Validate;
@@ -1816,7 +1815,8 @@ begin
           if HostDirectoryExists(Candidate) then
           begin
             for J := 0 to High(CONFIG_FILE_EXTENSIONS) do
-              if HostPathNamesRegularFile(IncludeTrailingPathDelimiter(Candidate) +
+              { as ResolveExplicitConfigPath finds it; a pipe is not parsed here (below) }
+              if FileExists(IncludeTrailingPathDelimiter(Candidate) +
                  CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[J]) then
               begin
                 ConfigPath := IncludeTrailingPathDelimiter(Candidate) +

@@ -50,6 +50,7 @@ type
     FAllOptions: TOptionArray;
     FSourceRegistry: TGocciaSourceRegistry;
     FRootConfigPath: string;
+    FRootConfigKey: string;
     FRootConfigExplicit: Boolean;
     FRootConfigEntries: TConfigEntryArray;
     FRootConfigHeld: Boolean;
@@ -265,8 +266,11 @@ type
       it (AddEngineOptionInputs adds --import-map and --modules). }
     procedure AddPerFileInputs(const AInputs: TStrings); virtual;
     procedure AddEngineOptionInputs(const AInputs: TStrings);
-    { each value of AOption as an "option=path" line }
-    procedure AddOptionInputs(const AInputs: TStrings; const AOption: TRepeatableOption);
+    { each value of AOption as an "option=path" line: a command-line value
+      as written, a root config's against the directory of the config that
+      names it, where the engines read --globals, --modules and
+      --host-environment }
+    procedure AddOptionInputs(const AInputs: TStrings; const AOption: TOptionBase);
     { A pipe can be read once: a per-file input that is not a regular file
       is refused, naming its option and path, when APaths can run more than
       one file (more than one path, a directory, or --multifile). }
@@ -564,6 +568,7 @@ begin
   FMultifile := nil;
   FConfig := nil;
   FRootConfigPath := '';
+  FRootConfigKey := '';
   // Created eagerly on the main thread so worker threads that read
   // through SourceRegistry.Load never race on first-access creation.
   FSourceRegistry := TGocciaSourceRegistry.Create;
@@ -886,7 +891,11 @@ end;
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
 begin
-  if (FRootConfigPath <> '') and (ExpandFileName(APath) = FRootConfigPath) then
+  { the trust gate asks by its key, whose directory has its links resolved:
+    the root config however its path is spelled }
+  if (FRootConfigPath <> '') and
+     ((ExpandFileName(APath) = FRootConfigPath) or
+      (TrustKeyForPath(APath) = FRootConfigKey)) then
   begin
     Result := FRootConfigEntries;
     ValidateConfigEntries(Result, FAllOptions);
@@ -1703,16 +1712,40 @@ begin
 end;
 
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
-  const AOption: TRepeatableOption);
+  const AOption: TOptionBase);
 var
+  Entries: TConfigEntryArray;
   I: Integer;
+  Path: string;
 begin
-  for I := 0 to AOption.Values.Count - 1 do
-    AInputs.Add(AOption.LongName + '=' + AOption.Values[I]);
+  if not AOption.Present then
+    Exit;
+  if AOption.FromCommandLine then
+  begin
+    if AOption is TRepeatableOption then
+      for I := 0 to TRepeatableOption(AOption).Values.Count - 1 do
+        AInputs.Add(AOption.LongName + '=' +
+          TRepeatableOption(AOption).Values[I])
+    else if AOption is TStringOption then
+      AInputs.Add(AOption.LongName + '=' + TStringOption(AOption).Value);
+    Exit;
+  end;
+  Entries := ConfigNamedEntries(AOption);
+  for I := 0 to High(Entries) do
+  begin
+    if IsAbsoluteFilePath(Entries[I].Value) then
+      Path := ExpandFileName(Entries[I].Value)
+    else
+      Path := ExpandFileName(IncludeTrailingPathDelimiter(
+        ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
+    AInputs.Add(AOption.LongName + '=' + Path);
+  end;
 end;
 
 procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
 begin
+  { an import map is read against the working directory wherever it is named
+    (ConfigureModuleResolver) }
   if FEngineOptions.ImportMap.Present then
     AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
       FEngineOptions.ImportMap.Value);
@@ -1743,7 +1776,7 @@ begin
         raise TCLIUsageError.CreateFmt(
           '--%s: "%s" is not a regular file, which can be read only once, ' +
           'and this run can run more than one file, each reading it',
-          [Inputs.Names[I], InputPath]);
+          [Inputs.Names[I], ShownPath(InputPath)]);
     end;
   finally
     Inputs.Free;
@@ -1963,7 +1996,8 @@ begin
     begin
       Candidate := IncludeTrailingPathDelimiter(Expanded) +
         CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[E];
-      if HostPathNamesRegularFile(Candidate) then
+      { a pipe too: its text is read once and held (RootConfigText) }
+      if FileExists(Candidate) then
         Exit(Candidate);
     end;
     raise Exception.CreateFmt(
@@ -2114,6 +2148,7 @@ begin
        ShouldApplyRootConfig(Paths, ConfigPath, FConfig.Present) then
     begin
       FRootConfigPath := ConfigPath;
+      FRootConfigKey := TrustKeyForPath(ConfigPath);
       { a pipe can be read once: its text is held for the engines' virtual
         modules (RootConfigText) }
       FRootConfigHeld := not HostPathNamesRegularFile(ConfigPath);
@@ -2133,7 +2168,10 @@ begin
       ReadConfigPermissionRequest(RootConfigEntries, ConfigPath);
     end
     else
+    begin
       FRootConfigPath := '';
+      FRootConfigKey := '';
+    end;
     { the root --hide-paths shows files relative to: the root config's
       directory, else the working directory (ADR 0225). Whether a file's paths
       are hidden resolves per file (ADR 0229); the main thread's messages,

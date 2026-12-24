@@ -78,6 +78,7 @@ type
     procedure TestReadFileBytesReadsNamedPipe;
     procedure TestReadStreamHandleBytesEnforcesLimitOnPipe;
     procedure TestReadFileBytesRefusesDirectoryWithPathAndReason;
+    procedure TestReadStreamHandleBytesSizedPathLimitAndPosition;
     procedure TestEmbeddedNulPathIsRefusedByHostFileCalls;
   public
     procedure SetupTests; override;
@@ -167,6 +168,9 @@ begin
   {$ENDIF}
   Test('ReadFileBytes refuses a directory with its path and reason',
     TestReadFileBytesRefusesDirectoryWithPathAndReason);
+  Test('ReadStreamHandleBytes reads a regular file past a chunk, at its ' +
+    'limit and from its handle''s position',
+    TestReadStreamHandleBytesSizedPathLimitAndPosition);
   Test('RemoveHostTreeBeneath removes a tree and refuses to climb',
     TestRemoveHostTreeBeneathRemovesATree);
   Test('RemoveHostTreeBeneath refuses a path ending in ..',
@@ -1940,7 +1944,62 @@ begin
   end;
   Expect<Boolean>(Raised).ToBe(True);
   Expect<Boolean>(HasPath).ToBe(True);
+  Expect<Boolean>(Pos('Is a directory', MessageText) > 0).ToBe(True);
   Expect<Boolean>(HasRangeCheck).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestReadStreamHandleBytesSizedPathLimitAndPosition;
+const
+  { one byte past a 64 KiB chunk }
+  FILE_SIZE = 65537;
+  START_OFFSET = 100;
+var
+  FilePath: string;
+  Payload, Bytes: TBytes;
+  Stream: TFileStream;
+  ExceededLimit, ReadOk: Boolean;
+  I: Integer;
+begin
+  FilePath := FTempDir + PathDelim + 'sized.bin';
+  SetLength(Payload, FILE_SIZE);
+  for I := 0 to FILE_SIZE - 1 do
+    Payload[I] := Byte(I mod 251);
+  Stream := TFileStream.Create(FilePath, fmCreate);
+  try
+    Stream.WriteBuffer(Payload[0], FILE_SIZE);
+  finally
+    Stream.Free;
+  end;
+
+  Stream := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyNone);
+  try
+    { a file of exactly the limit's size is read whole }
+    ReadOk := ReadStreamHandleBytes(Stream.Handle, FilePath, FILE_SIZE,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(True);
+    Expect<Boolean>(ExceededLimit).ToBe(False);
+    Expect<Integer>(Length(Bytes)).ToBe(FILE_SIZE);
+    Expect<Boolean>(CompareMem(@Bytes[0], @Payload[0], FILE_SIZE)).ToBe(True);
+
+    { one byte under its size is refused, with nothing buffered }
+    Stream.Position := 0;
+    ReadOk := ReadStreamHandleBytes(Stream.Handle, FilePath, FILE_SIZE - 1,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(False);
+    Expect<Boolean>(ExceededLimit).ToBe(True);
+    Expect<Integer>(Length(Bytes)).ToBe(0);
+
+    { a handle past its start is read from where it stands }
+    Stream.Position := START_OFFSET;
+    ReadOk := ReadStreamHandleBytes(Stream.Handle, FilePath, -1,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(True);
+    Expect<Integer>(Length(Bytes)).ToBe(FILE_SIZE - START_OFFSET);
+    Expect<Boolean>(CompareMem(@Bytes[0], @Payload[START_OFFSET],
+      FILE_SIZE - START_OFFSET)).ToBe(True);
+  finally
+    Stream.Free;
+  end;
 end;
 
 procedure TFileUtilsTests.TestEmbeddedNulPathIsRefusedByHostFileCalls;

@@ -402,8 +402,10 @@ function ReadFileBytes(const APath: string): TBytes;
   single sized allocation; unseekable handles (pipes, FIFOs, /dev/stdin,
   character devices) and zero-sized pseudo-files are read in chunks to end of
   file, waiting on EAGAIN/EWOULDBLOCK and retrying EINTR. Raises EReadError
-  naming APath and the OS reason on read failure, on a POSIX directory, or
-  when the input exceeds the host's native allocation bound. }
+  naming APath and the OS reason on read failure or on a directory. When
+  AMaxBytes < 0 nothing bounds the read: a stream that never ends grows until
+  memory runs out, as standard input does, and a failed allocation raises
+  EOutOfMemory. }
 function ReadStreamHandleBytes(const AHandle: THandle; const APath: string;
   const AMaxBytes: Int64; out ABytes: TBytes;
   out AExceededLimit: Boolean): Boolean;
