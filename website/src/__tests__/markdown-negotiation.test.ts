@@ -358,7 +358,7 @@ describe("createSiteMarkdown", () => {
     );
 
     expect(markdown).toContain(
-      "# GocciaScript's speed next to QuickJS\n\nEach figure is the time GocciaScript takes for the same work, with QuickJS as 1.00×.",
+      "# GocciaScript's speed next to QuickJS\n\nEach figure is the time taken for the same work, with QuickJS as 1.00×.",
     );
     expect(markdown).toContain(
       "### Are We Fast Yet on each CPU since 20 December",
@@ -392,7 +392,7 @@ describe("createSiteMarkdown", () => {
       ),
     );
     // The medians are from the last complete run, the workloads from this one.
-    expect(markdown).toContain("median of the runs since 17 December.");
+    expect(markdown).toContain("median of the runs from 17 to 20 December.");
     expect(markdown).toContain("1 of 1 has no complete result.");
     // JetStream's run has no workloads, so no table of them either.
     expect(markdown.match(/### Workloads/g)).toHaveLength(1);

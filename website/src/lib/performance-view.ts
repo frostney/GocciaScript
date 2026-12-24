@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { unstable_cache } from "next/cache";
 import {
   loadUncachedPerformanceDashboardData,
@@ -14,6 +15,8 @@ import {
   isRecordedSingleHardware,
   shortCpuName,
 } from "@/lib/performance-hardware";
+import { isFaster } from "@/lib/ratio";
+import { DAY_MS, isoDay } from "@/lib/utc-date";
 
 // What the Performance page and its Markdown alternate show, worked out from
 // the whole history once and cached on its own. The history itself is some
@@ -39,7 +42,8 @@ export type TrendPoint = {
 
 export type PerformanceCpu = {
   name: string;
-  /** The CPU's name in the page's address. */
+  /** Names the CPU in the page's address. It depends on that CPU alone, so a
+   *  link keeps its meaning when another CPU turns up. */
   slug: string;
   runs: number;
   /** The median of each ratio over those runs. */
@@ -56,8 +60,9 @@ export type PerformanceWorkload = {
 export type PerformanceSuiteView = {
   /** The CPUs with a complete run since `since`, fastest interpreter first. */
   cpus: PerformanceCpu[];
-  /** The first day the medians cover, as YYYY-MM-DD. */
+  /** The first and the last day the medians cover, as YYYY-MM-DD. */
   since: string;
+  until: string;
   /** The first day any CPU was recorded, as YYYY-MM-DD. */
   trendSince: string;
   latest: {
@@ -79,12 +84,9 @@ export type PerformanceView = {
   suites: Record<PerformanceSuite, PerformanceSuiteView | null>;
 };
 
-// The medians cover the latest run's day and the three before it: long enough
+// The medians cover the latest complete run's day and the three before it: long enough
 // for every hosted CPU to come up, short enough to follow the engine.
 const WINDOW_DAYS = 3;
-const DAY_MS = 86_400_000;
-
-const day = (at: string | number) => new Date(at).toISOString().slice(0, 10);
 
 function median(values: (number | null)[]): number | null {
   const sorted = values
@@ -131,9 +133,8 @@ function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
   const { latest, timeline } = data;
   const newest = data.latestComplete ?? latest;
   if (!latest || !newest) return null;
-  const since = day(
-    Date.parse(`${day(newest.createdAt)}T00:00:00Z`) - WINDOW_DAYS * DAY_MS,
-  );
+  const until = isoDay(newest.createdAt);
+  const since = isoDay(Date.parse(until) - WINDOW_DAYS * DAY_MS);
 
   // Only runs on one recorded CPU are grouped, so no figure mixes two.
   const byCpu = new Map<string, PerformanceTimelinePoint[]>();
@@ -147,7 +148,7 @@ function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
   const cpus = [...byCpu.values()]
     .flatMap((points): PerformanceCpu[] => {
       const inWindow = points.filter(
-        (point) => point.complete && day(point.createdAt) >= since,
+        (point) => point.complete && isoDay(point.createdAt) >= since,
       );
       const last = inWindow.at(-1);
       if (!last) return [];
@@ -167,11 +168,10 @@ function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
             )
             .map((point) => point[field]),
         );
-      const name = nameAmong(classes, points[0]);
       return [
         {
-          name,
-          slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+          name: nameAmong(classes, last),
+          slug: slugOf(last),
           runs: recent.length,
           ratios: {
             jit: of("gocciaJitOverQuickjs"),
@@ -193,7 +193,8 @@ function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
   return {
     cpus,
     since,
-    trendSince: day((recorded ?? newest).createdAt),
+    until,
+    trendSince: isoDay((recorded ?? newest).createdAt),
     latest: {
       at: latest.createdAt,
       commit: latest.shortSha,
@@ -224,8 +225,25 @@ function cpuName(point: PerformanceTimelinePoint): string {
   return point.hardware?.cpuModel ? shortCpuName(point.hardware.cpuModel) : "";
 }
 
-const modelName = (point: PerformanceTimelinePoint) =>
-  `${hardwareClassLabel(point.hardware)} · family ${point.hardware?.cpuFamily}, model ${point.hardware?.cpuModelId}`;
+const slugOf = (point: PerformanceTimelinePoint) =>
+  [
+    cpuName(point)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-"),
+    createHash("sha256")
+      .update(point.hardwareClassKey)
+      .digest("hex")
+      .slice(0, 6),
+  ].join("-");
+
+const modelName = ({ hardware }: PerformanceTimelinePoint) =>
+  [
+    hardwareClassLabel(hardware),
+    hardware?.cpuFamily != null && `family ${hardware.cpuFamily}`,
+    hardware?.cpuModelId != null && `model ${hardware.cpuModelId}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 const NAMES: ((point: PerformanceTimelinePoint) => string)[] = [
   cpuName,
@@ -272,10 +290,6 @@ export function selectedCpu(
     )
   );
 }
-
-/** Faster than QuickJS as the page prints it, so 0.996 (1.00×) is not. */
-export const isFaster = (ratio: number | null) =>
-  ratio !== null && Number(ratio.toFixed(2)) < 1;
 
 /** Whether GocciaScript is faster on every CPU, in both suites, with and
  *  without its JIT. Without a figure for any of them there is no answer. */
