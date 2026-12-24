@@ -973,24 +973,32 @@ begin
   end;
 end;
 
+{ appends the symbol keys of the object rooted at TempTop - 2, in shape order, to the array rooted at TempTop - 1 }
+function PushShapeSymbols: Boolean;
+var KV: TValue; I: Integer; A: PObj;
+begin
+  A := ObjOf(RootAt(TempTop - 2));
+  for I := 0 to A^.Shape^.Count - 1 do
+    if (A^.Shape^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then
+    begin
+      if not PollInterrupt then Exit(False);
+      A := ObjOf(RootAt(TempTop - 2));
+      KV := KeyToValue(A^.Shape^.Keys[I]);
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
+      A := ObjOf(RootAt(TempTop - 2));
+    end;
+  Result := True;
+end;
+
 function OwnPropertyKeysV(O: TValue; var Res: TValue): Boolean;
-var Keys, Syms: TValue; I, N: Integer; A: PObj;
+var Keys: TValue;
 begin
   if ObjOf(O)^.OKind = okProxy then Exit(ProxyOwnKeys(O, Res));
   PushRoot(O);
   if not OwnKeys(ObjOf(O), False, Keys) then begin PopRoots(1); Exit(False); end;
   PushRoot(Keys);
   { the symbol keys after the strings }
-  A := ObjOf(RootAt(TempTop - 2));
-  for I := 0 to A^.Shape^.Count - 1 do
-    if (A^.Shape^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then
-    begin
-      if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      A := ObjOf(RootAt(TempTop - 2));
-      Syms := KeyToValue(A^.Shape^.Keys[I]);
-      ArrayPush(ObjOf(RootAt(TempTop - 1)), Syms);
-      A := ObjOf(RootAt(TempTop - 2));
-    end;
+  if not PushShapeSymbols then begin PopRoots(2); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(2);
   Result := True;
@@ -1869,27 +1877,19 @@ end;
 
 { 20.1.2.11.1 GetOwnPropertyKeys: Data 0 strings, 1 symbols }
 function Obj_OwnKeysOfType(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O, Keys, KV: TValue; I, N: Integer; Sym: Boolean; A: PObj;
+var O, Keys, KV: TValue; I, N: Integer; Sym: Boolean;
 begin
   if not ToObjectV(Arg(Args, Argc, 1), O) then Exit(False);
   Sym := NativeData = 1;
   if (ObjOf(O)^.OKind <> okProxy) and not Sym then Exit(OwnKeys(ObjOf(O), False, Res));
-  if ObjOf(O)^.OKind <> okProxy then
+  { the symbols OwnPropertyKeysV lists after the strings, which are the shape's symbol keys: read from the shape,
+    so an array's or typed array's elements are not listed as strings only to be dropped. A module namespace keeps
+    the full listing, whose OwnKeys evaluates a deferred module first }
+  if not (ObjOf(O)^.OKind in [okProxy, okModuleNS]) then
   begin
-    { the symbols OwnPropertyKeysV lists after the strings, which are the shape's symbol keys: read from the shape,
-      so an array's or typed array's elements are not listed as strings only to be dropped }
     PushRoot(O);
     PushRoot(MkPtr(NewArray(0, 4)));
-    A := ObjOf(RootAt(TempTop - 2));
-    for I := 0 to A^.Shape^.Count - 1 do
-      if (A^.Shape^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then
-      begin
-        if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-        A := ObjOf(RootAt(TempTop - 2));
-        KV := KeyToValue(A^.Shape^.Keys[I]);
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), KV);
-        A := ObjOf(RootAt(TempTop - 2));
-      end;
+    if not PushShapeSymbols then begin PopRoots(2); Exit(False); end;
     Res := RootAt(TempTop - 1);
     PopRoots(2);
     Exit(True);

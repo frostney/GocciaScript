@@ -1418,7 +1418,8 @@
     function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {
       // two errors that are not both iterables meet Vitest's isErrorEqual, which compares their copies as a shape
       const bError = isError(b);
-      if (bError && isError(a) && !(hasIterator(a) && hasIterator(b))) return partialError(a, b, iterablePairs, activeShapes);
+      if (bError && isError(a) && !(hasIterator(a) && hasIterator(b)))
+        return partialError(a, b, iterablePairs, arrayPairs, activeShapes);
       // outside a member, two typed arrays with an iterator meet Vitest's iterableEquality as two String objects do:
       // any two of them, the same kind and constructor, the same elements, then each entry's value compared as a
       // member, so an expected entry's object describes a subset of the received one's
@@ -1475,16 +1476,25 @@
     // when the expected error's is not undefined, two AggregateErrors' errors, then { ...a } against { ...b }, which its
     // subsetEquality matches as a shape: each of the expected copy's own enumerable string keys must be the received
     // copy's, its value matched as a shape, so the received error may hold keys, symbols among them, that the expected
-    // one does not. The expected error and its cause join no path of shapes, as they are no shape's key values
-    function partialError(a, b, iterablePairs, activeShapes) {
+    // one does not. The expected error and its cause join no path of shapes, as they are no shape's key values. The
+    // pair joins the path arrays are on (arrayPairs), as Vitest's eq puts two errors on its stacks before isErrorEqual
+    // compares their causes and errors: an error met again there equals only the partner it was paired with, so a
+    // cause or an AggregateError's errors that hold the error itself end the walk
+    function partialError(a, b, iterablePairs, arrayPairs, activeShapes) {
+      const paired = pathPair(arrayPairs, a, b);
+      if (paired !== undefined) {
+        shapeHits++;
+        return paired;
+      }
       if (ObjectPrototypeToString(a) !== ObjectPrototypeToString(b) || a.name !== b.name || a.message !== b.message)
         return false;
-      if (b.cause !== undefined && !partialEqual(a.cause, b.cause, iterablePairs, null, activeShapes, false)) return false;
+      const next = { a, b, next: arrayPairs };
+      if (b.cause !== undefined && !partialEqual(a.cause, b.cause, iterablePairs, next, activeShapes, false)) return false;
       if (AggregateErrorPrototype !== null && hasPrototype(a, AggregateErrorPrototype) &&
-          hasPrototype(b, AggregateErrorPrototype) && !partialEqual(a.errors, b.errors, iterablePairs, null, activeShapes, false))
+          hasPrototype(b, AggregateErrorPrototype) && !partialEqual(a.errors, b.errors, iterablePairs, next, activeShapes, false))
         return false;
       const copy = ownCopy(a);
-      return partialEqual(copy, ownCopy(b), iterablePairs, null, activeShapes, false);
+      return partialEqual(copy, ownCopy(b), iterablePairs, next, activeShapes, false);
     }
     function partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member) {
       // a member's shape walk is its own once the walk it is in began at a member (see above)

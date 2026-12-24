@@ -2193,6 +2193,13 @@ describe("toEqual compares an object's own enumerable symbol keys, as Vitest doe
     );
   });
 
+  test("a failure message prints no symbol key of a Date, a RegExp, a Promise, a WeakMap or a WeakSet", () => {
+    for (const value of [new Date(0), /x/, Promise.resolve(1), new WeakMap(), new WeakSet()]) {
+      const plain = messageOf(() => expect(Object.assign(value, { k: 2 })).toEqual(1));
+      expect(messageOf(() => expect(Object.assign(value, { [s]: 1 })).toEqual(1))).toBe(plain);
+    }
+  });
+
   test("building the message runs no symbol getter of a String object", () => {
     const received = Object.defineProperty(new String("a"), s, {
       get() {
@@ -2252,6 +2259,24 @@ describe("toEqual lists the expected object's keys after it reads the received o
     expect(a).not.toEqual(b);
   });
 
+  test("a received typed array's getter that adds an entry to the expected one makes them differ, below an array too", () => {
+    const pair = () => {
+      const b = Object.assign(new Uint8Array([1]), { x: 1 });
+      const a = Object.defineProperty(new Uint8Array([1]), "x", {
+        get() {
+          b.y = 1;
+          return 1;
+        },
+        enumerable: true,
+      });
+      return { a, b };
+    };
+    const top = pair();
+    expect(top.a).not.toEqual(top.b);
+    const below = pair();
+    expect([below.a]).not.toEqual([below.b]);
+  });
+
   test("toStrictEqual reads no value before it lists the expected keys, so the same getter changes nothing there", () => {
     const b = { x: 1 };
     const a = {
@@ -2264,9 +2289,12 @@ describe("toEqual lists the expected object's keys after it reads the received o
   });
 });
 
+// an array prototype that holds index 0
+const indexedPrototype = () => Object.assign(Object.create(Array.prototype), { 0: 1 });
+
 describe("toEqual counts only an array's own indices, as Vitest does", () => {
   // an array with a hole at 0 whose prototype holds index 0
-  const holeOverIndex = () => Object.setPrototypeOf([, 2], Object.assign(Object.create(Array.prototype), { 0: 1 }));
+  const holeOverIndex = () => Object.setPrototypeOf([, 2], indexedPrototype());
 
   test("a hole whose index the prototype holds stays a hole", () => {
     expect(holeOverIndex()).not.toEqual([1, 2]);
@@ -2301,11 +2329,6 @@ describe("toEqual counts only an array's own indices, as Vitest does", () => {
   test("a Proxy's hole stays a hole when its target's prototype holds the index", () => {
     expect(new Proxy(holeOverIndex(), {})).not.toEqual([1, 2]);
   });
-
-  test("an array without holes compares by its elements whatever its prototype holds", () => {
-    const full = Object.setPrototypeOf([1, 2], Object.assign(Object.create(Array.prototype), { 0: 9 }));
-    expect(full).toEqual([1, 2]);
-  });
 });
 
 describe("toContainEqual compares symbol keys and own indices as toEqual does", () => {
@@ -2318,30 +2341,38 @@ describe("toContainEqual compares symbol keys and own indices as toEqual does", 
   });
 
   test("a member's hole stays a hole when the prototype holds its index", () => {
-    const proto = Object.assign(Object.create(Array.prototype), { 0: 1 });
-    const holey = Object.setPrototypeOf([, 2], proto);
+    const holey = Object.setPrototypeOf([, 2], indexedPrototype());
     expect([holey]).not.toContainEqual([1, 2]);
   });
 });
 
 describe("toEqual counts only an array's own indices whatever its length and other keys", () => {
-  const indexed = () => Object.assign(Object.create(Array.prototype), { 0: 1 });
-
-  test("a hole in a long array stays a hole when the prototype holds its index", () => {
+  // twenty elements, more than the short-array check covers, with index 0 a hole over the prototype's 1
+  const longPair = () => {
     const long = Array.from({ length: 20 }, (_, i) => i);
-    const holey = long.slice();
+    const holey = Object.setPrototypeOf(long.slice(), indexedPrototype());
     delete holey[0];
     long[0] = 1;
-    expect(Object.setPrototypeOf(holey, indexed())).not.toEqual(long);
+    return { long, holey };
+  };
+
+  test("a hole in a long array stays a hole when the prototype holds its index", () => {
+    const { long, holey } = longPair();
+    expect(holey).not.toEqual(long);
+  });
+
+  test("a hole in a long expected array stays a hole when the prototype holds its index", () => {
+    const { long, holey } = longPair();
+    expect(long).not.toEqual(holey);
   });
 
   test("a hole stays a hole in an array that also holds a named key", () => {
-    const holey = Object.assign(Object.setPrototypeOf([, 2], indexed()), { x: 1 });
+    const holey = Object.assign(Object.setPrototypeOf([, 2], indexedPrototype()), { x: 1 });
     expect(holey).not.toEqual(Object.assign([1, 2], { x: 1 }));
   });
 
   test("an array that holds every index compares its elements whatever its prototype holds", () => {
-    expect(Object.setPrototypeOf([1, 2], indexed())).toEqual([1, 2]);
-    expect(Object.setPrototypeOf([5, 2], indexed())).not.toEqual([1, 2]);
+    expect(Object.setPrototypeOf([1, 2], indexedPrototype())).toEqual([1, 2]);
+    expect(Object.setPrototypeOf([5, 2], indexedPrototype())).not.toEqual([1, 2]);
   });
 });

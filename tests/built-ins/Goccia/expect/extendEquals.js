@@ -628,6 +628,7 @@ describe("the equals an expect.extend matcher is given, on matchers whose sample
   });
 });
 
+// this.equals compared symbol keys and own indices before toEqual did: these guard the code they now share
 describe("the equals an expect.extend matcher is given compares symbol keys and own indices as Vitest's does", () => {
   const s = Symbol("s");
 
@@ -644,7 +645,7 @@ describe("the equals an expect.extend matcher is given compares symbol keys and 
   });
 
   test("a hole stays a hole when the prototype holds its index", () => {
-    const proto = Object.assign(Object.create(Array.prototype), { 0: 1 });
-    expect(equals(Object.setPrototypeOf([, 2], proto), [1, 2])).toBe(false);
+    const indexedPrototype = Object.assign(Object.create(Array.prototype), { 0: 1 });
+    expect(equals(Object.setPrototypeOf([, 2], indexedPrototype), [1, 2])).toBe(false);
   });
 });

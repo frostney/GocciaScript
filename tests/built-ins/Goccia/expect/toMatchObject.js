@@ -1627,6 +1627,57 @@ describe("toMatchObject with an expected error matches the received error's keys
     expect({ k: withKeys("e", { x: 1 }) }).toMatchObject({ k: new Error("e") });
     expect([withKeys("e", { x: 1 })]).toMatchObject([new Error("e")]);
   });
+
+  test("a DOMException does not match an Error of the same name and message", () => {
+    expect(new DOMException("e", "Error")).not.toMatchObject(new Error("e"));
+    expect(new Error("e")).not.toMatchObject(new DOMException("e", "Error"));
+  });
+});
+
+describe("toMatchObject with errors whose cause or errors hold themselves, as Vitest compares them", () => {
+  const selfCaused = (message) => {
+    const e = new Error(message);
+    e.cause = e;
+    return e;
+  };
+
+  test("an error that is its own cause matches itself and a twin", () => {
+    const a = selfCaused("e");
+    expect(a).toMatchObject(a);
+    expect(a).toMatchObject(selfCaused("e"));
+    expect(a).not.toMatchObject(selfCaused("f"));
+  });
+
+  test("two errors that are each other's cause match a twin pair", () => {
+    const pair = () => {
+      const first = new Error("m");
+      const second = new Error("m");
+      first.cause = second;
+      second.cause = first;
+      return first;
+    };
+    expect(pair()).toMatchObject(pair());
+  });
+
+  test("an AggregateError that lists itself matches a twin", () => {
+    const listed = () => {
+      const e = new AggregateError([], "g");
+      e.errors.push(e);
+      return e;
+    };
+    expect(listed()).toMatchObject(listed());
+  });
+
+  test("a self-caused error below a key or in an array matches a twin", () => {
+    expect({ e: selfCaused("e") }).toMatchObject({ e: selfCaused("e") });
+    expect([selfCaused("e")]).toMatchObject([selfCaused("e")]);
+  });
+
+  test("a self-caused error with a key of its own does not match a twin without it, either way", () => {
+    const keyed = Object.assign(selfCaused("e"), { x: 1 });
+    expect(keyed).not.toMatchObject(selfCaused("e"));
+    expect(selfCaused("e")).not.toMatchObject(keyed);
+  });
 });
 
 describe("toMatchObject with two typed arrays matches their entries as shapes, as Vitest does", () => {
@@ -1647,5 +1698,11 @@ describe("toMatchObject with two typed arrays matches their entries as shapes, a
   test("the elements must still be equal", () => {
     expect(new Uint8Array([1, 2])).not.toMatchObject(new Uint8Array([1, 3]));
     expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
+  });
+
+  test("a typed array subclass does not match its base class", () => {
+    class Bytes extends Uint8Array {}
+    expect(new Bytes([1])).not.toMatchObject(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toMatchObject(new Bytes([1]));
   });
 });

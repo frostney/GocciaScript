@@ -891,4 +891,49 @@ describe("toStrictEqual compares the own entries of an iterable below an array l
     }
     expect([str(new Box(1))]).not.toStrictEqual([str({ k: 1 })]);
   });
+
+  test("the ArrayBuffer and typed array checks stay below the array", () => {
+    const buffer = (bytes) => new Uint8Array(bytes).buffer;
+    expect([buffer([1, 2])]).toStrictEqual([buffer([1, 2])]);
+    expect([buffer([1, 2])]).not.toStrictEqual([buffer([1, 3])]);
+    expect([buffer([1])]).not.toStrictEqual([buffer([1, 0])]);
+    expect([new Uint8Array([1])]).not.toStrictEqual([new Int8Array([1])]);
+  });
+});
+
+describe("toStrictEqual lists the expected keys of an error, String object or typed array late, as Vitest does", () => {
+  // a received value whose getter for x adds y to the expected value, which Vitest's eq lists after it reads x
+  const pair = (make) => {
+    const b = Object.assign(make(), { x: 1 });
+    const a = Object.defineProperty(make(), "x", {
+      get() {
+        b.y = 1;
+        return 1;
+      },
+      enumerable: true,
+    });
+    return { a, b };
+  };
+
+  test("an error", () => {
+    const { a, b } = pair(() => new Error("e"));
+    expect(a).not.toStrictEqual(b);
+  });
+
+  test("a String object", () => {
+    const { a, b } = pair(() => new String("a"));
+    expect(a).not.toStrictEqual(b);
+  });
+
+  test("a typed array", () => {
+    const { a, b } = pair(() => new Uint8Array([1]));
+    expect(a).not.toStrictEqual(b);
+  });
+
+  test("a String object or typed array below an array", () => {
+    const str = pair(() => new String("a"));
+    expect([str.a]).not.toStrictEqual([str.b]);
+    const typed = pair(() => new Uint8Array([1]));
+    expect([typed.a]).not.toStrictEqual([typed.b]);
+  });
 });
