@@ -8,7 +8,8 @@ import {
   fetchDeployedBrowserEngine,
   runWithRedeployRetry,
 } from "@/lib/browser-engine";
-import { killedRunBody, ModuleLoadError } from "@/lib/wasm-worker-protocol";
+import { killedRunBody } from "@/lib/wasm-worker-protocol";
+import { ModuleNotLoaded } from "../../../packages/gocciascript/src/load-module";
 import { FakeWorker } from "./fake-worker";
 
 const REQUEST = {
@@ -175,7 +176,7 @@ describe("BrowserEngine", () => {
     const error = await pending.catch((e) => e);
     expect(error).toBeInstanceOf(BrowserRunError);
     expect(error.started).toBe(false);
-    expect(error.cause).toBeInstanceOf(ModuleLoadError);
+    expect(error.cause).toBeInstanceOf(ModuleNotLoaded);
     expect(error.cause.status).toBe(404);
     expect(error.message).toContain("HTTP 404");
     expect(workers[0].terminated).toBe(false);
@@ -194,7 +195,7 @@ describe("BrowserEngine", () => {
     const error = await pending.catch((e) => e);
     expect(error).toBeInstanceOf(BrowserRunError);
     expect(error.started).toBe(true);
-    expect(error.cause).not.toBeInstanceOf(ModuleLoadError);
+    expect(error.cause).not.toBeInstanceOf(ModuleNotLoaded);
 
     const crashed = engine.run("/m.wasm", REQUEST);
     workers[0].reply({ type: "started", id: workers[0].id });
@@ -347,7 +348,7 @@ describe("ICU's data for a browser run", () => {
         runs.push(module);
         return runs.length === 1
           ? Promise.reject(
-              new BrowserRunError(new ModuleLoadError("HTTP 404", 404), false),
+              new BrowserRunError(new ModuleNotLoaded("HTTP 404", 404), false),
             )
           : Promise.resolve({ ok: true });
       },
@@ -373,7 +374,7 @@ describe("ICU's data for a browser run", () => {
 describe("runWithRedeployRetry", () => {
   const gone = () =>
     Promise.reject(
-      new BrowserRunError(new ModuleLoadError("HTTP 404", 404), false),
+      new BrowserRunError(new ModuleNotLoaded("HTTP 404", 404), false),
     );
 
   test("runs once more on the module the deployment serves now", async () => {

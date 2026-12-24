@@ -112,7 +112,7 @@ test("the time a worker needs to start is not the run's", async () => {
 
 test("a worker that never starts fails its run", async () => {
   const { running, worker } = await unstarted(30_000);
-  expect(running).rejects.toThrow("the worker did not start in 30 s");
+  await expect(running).rejects.toThrow("the worker did not start in 30 s");
   expect(worker.ended).toBe(true);
 });
 

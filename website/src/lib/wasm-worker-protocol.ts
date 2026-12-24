@@ -70,20 +70,9 @@ export type WasmWorkerResponse =
   /** The host is loading a file for the module (ICU's data) and the run's
    *  time stands still until `waiting` is false again. */
   | { type: "waiting"; id: number; waiting: boolean }
+  /** `status` is the server's answer to the request for the module. A 404
+   *  usually means a newer deployment replaced the module the page has. */
   | { type: "failed"; id: number; message: string; status?: number };
-
-/** A module that could not be fetched; `status` is the HTTP status when the
- *  server answered. A 404 usually means a newer deployment replaced the
- *  module the page was built with. */
-export class ModuleLoadError extends Error {
-  constructor(
-    message: string,
-    readonly status?: number,
-  ) {
-    super(message);
-    this.name = "ModuleLoadError";
-  }
-}
 
 /** The preopened directory a test run's file lives in. Like the API's
  *  temporary directory, the response shows it as `<tmp>`. */

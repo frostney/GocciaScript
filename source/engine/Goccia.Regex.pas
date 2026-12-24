@@ -85,6 +85,9 @@ type
     FLen: Integer;
     FStepLimit: Int64;
     FMatchIndex, FMatchEnd: Integer;
+    { the steps left before the next look at the thread's Interrupt when a run of the matcher ended: the next run of
+      the same search goes on from it, so the lookarounds of a search share one countdown however short each is }
+    FPollLeft: Int64;
     FErr: Integer;                   { 0, or why the last Exec stopped (step limit, backtrack cap, stack, bytecode) }
     FGrowthWanted: Int64;            { the bytes a growth the last Exec was refused asked for (FErr 6) }
     { ^(?:lit|lit|...)$ (no capture, no m flag, literal code units only): a match is the whole subject equal to
@@ -1360,21 +1363,31 @@ begin
     FillChar(C^.Bits[0], Length(C^.Bits) * SizeOf(UInt64), 0);
   end;
   ScanPos := StartPos;
+  StepCount := 0;
+  NextPoll := FPollLeft;
 
 LAttempt:
-  if Scan then FillChar(Slots^, SlotCount * SizeOf(Integer), $FF);
+  if Scan then
+  begin
+    FillChar(Slots^, SlotCount * SizeOf(Integer), $FF);
+    Dec(NextPoll, SlotCount shr 2);
+  end;
   PC := StartPC;
   InputPos := ScanPos;
   Top := 0;
   Entries := 0;
   RepeatDepth := 0;
+  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before. Each write of
+    all the capture slots (an attempt's clearing above, a choice point's save and restore, a lookaround's copy in and
+    out) brings the look closer by a step per four slots, so that a pattern of thousands of groups looks as often as
+    one of a few }
+  Dec(NextPoll, StepCount);
   StepCount := 0;
-  NextPoll := REGEX_POLL_STEPS;
   if UseBits then BitsReset(C) else MemoReset(C);
 
   while True do
   begin
-    if PC >= CodeLen then Exit(False);
+    if PC >= CodeLen then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
     Inc(StepCount);
     if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
     { the run's deadline (or a host abort) interrupts a long match: Interrupted }
@@ -1476,6 +1489,7 @@ LAttempt:
                 if K > Cap then begin GrowStack(C, K); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
                 for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
                 Inc(Top, SlotCount);
+                Dec(NextPoll, SlotCount shr 2);
                 for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
                 Inc(Top, RepeatDepth);
                 Stk[Top] := RepeatDepth;
@@ -1497,6 +1511,7 @@ LAttempt:
             if K > Cap then begin GrowStack(C, K); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
             for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
             Inc(Top, SlotCount);
+            Dec(NextPoll, SlotCount shr 2);
             for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
             Inc(Top, RepeatDepth);
             Stk[Top] := RepeatDepth;
@@ -1518,6 +1533,7 @@ LAttempt:
             if K > Cap then begin GrowStack(C, K); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
             for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
             Inc(Top, SlotCount);
+            Dec(NextPoll, SlotCount shr 2);
             for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
             Inc(Top, RepeatDepth);
             Stk[Top] := RepeatDepth;
@@ -1539,6 +1555,7 @@ LAttempt:
             PC := Integer(Code[Bx] shr 8);
             RD := Stk[Top - 4];
             for J := 0 to SlotCount - 1 do Slots[J] := Stk[Top - 4 - RD - SlotCount + J];
+            Dec(NextPoll, SlotCount shr 2);
             RepeatDepth := RD;
             Top := Top - 4 - RD - SlotCount;
             Dec(Entries);
@@ -1635,6 +1652,7 @@ LAttempt:
             if H > Cap then begin GrowStack(C, H); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
             for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
             Inc(Top, SlotCount);
+            Dec(NextPoll, SlotCount shr 2);
             for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
             Inc(Top, RepeatDepth);
             Stk[Top] := RepeatDepth;
@@ -1700,6 +1718,9 @@ LAttempt:
             Inc(RefPos, RefW);
             Inc(ComparePos, InW);
           end;
+          { one step compares the whole group, which can be the whole input: the next look at the Interrupt comes
+            sooner by 3 steps a code unit, as a simple loop's run counts them, and the step limit stays as it was }
+          Dec(NextPoll, 3 * Int64(RefPos - RefStart));
           if not Matched then goto LFail;
           if Backward then InputPos := InputPos - (RefEnd - RefStart) else InputPos := ComparePos;
           Inc(PC);
@@ -1761,18 +1782,27 @@ LAttempt:
             SetLength(NC^.Slots, SlotCount);
           end;
           for J := 0 to SlotCount - 1 do NC^.Slots[J] := Slots[J];
+          Dec(NextPoll, SlotCount shr 2);
           if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted then begin FErr := 3; Exit(False); end;
+          { the lookaround goes on with this run's countdown, and this run with what the lookaround left of it, so a
+            lookaround inside a lookaround counts its steps too }
+          FPollLeft := NextPoll - StepCount;
           Matched := Run(Depth + 1, @NC^.Slots[0], InputPos, PC + 1, nil, Op = RX_LOOKBEHIND, False);
           if FErr <> 0 then Exit(False);
+          NextPoll := StepCount + FPollLeft;
           if Negated = Matched then goto LFail;
           if not Negated then
+          begin
             for J := 0 to SlotCount - 1 do Slots[J] := NC^.Slots[J];
+            Dec(NextPoll, SlotCount shr 2);
+          end;
           PC := LookEnd;
         end;
 
       RX_MATCH:
         begin
           if EndPos <> nil then EndPos^ := InputPos;
+          FPollLeft := NextPoll - StepCount;
           Exit(True);
         end;
 
@@ -1789,7 +1819,7 @@ LAttempt:
   LPop:
     if Top = 0 then
     begin
-      if not Scan then Exit(False);
+      if not Scan then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       { the next start position }
       if ScanPos >= Len then Exit(False);
       if Uni and IsHigh(Ord(Inp[ScanPos])) and (ScanPos + 1 < Len) and IsLow(Ord(Inp[ScanPos + 1])) then Inc(ScanPos, 2)
@@ -1809,6 +1839,7 @@ LAttempt:
       for J := 0 to RD - 1 do Rep[J] := Stk[H - RD + J];
     end;
     for J := 0 to SlotCount - 1 do Slots[J] := Stk[H - RD - SlotCount + J];
+    Dec(NextPoll, SlotCount shr 2);
     if PC >= 0 then
     begin
       Top := H - RD - SlotCount;
@@ -1924,6 +1955,7 @@ begin
   FUseBits := Int64(FCodeLen + 1) * FStride <= 1 shl 24;   { at most 2 MB of bits per depth }
   FStepLimit := Int64(Len) * STEPS_PER_INPUT_UNIT;
   if FStepLimit < MIN_STEP_LIMIT then FStepLimit := MIN_STEP_LIMIT;
+  FPollLeft := REGEX_POLL_STEPS;
   Result := False;
   if RequireStart or (FAnchor = 1) then
   begin

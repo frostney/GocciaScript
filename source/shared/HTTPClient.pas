@@ -1,7 +1,7 @@
 unit HTTPClient;
 
 // Minimal HTTP/1.1 client built on raw BSD sockets.
-// Supports GET, HEAD, POST, PUT, PATCH and DELETE over HTTP and HTTPS.
+// Supports GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS over HTTP and HTTPS.
 // Cross-platform: Unix (macOS, Linux) and Windows.
 // Designed for synchronous use today with a path to non-blocking I/O later.
 
@@ -58,9 +58,10 @@ function HTTPPost(const AURL: string;
   const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse; overload;
-{ One request with any method the client sends: GET, HEAD, POST, PUT, PATCH or
-  DELETE, in upper case; EHTTPError for another. A GET or HEAD request sends
-  no body, whatever ABody holds. }
+{ One request with any method the client sends: GET, HEAD, POST, PUT, PATCH,
+  DELETE or OPTIONS, in upper case; EHTTPError for another. A GET or HEAD
+  request sends no body, whatever ABody holds. OPTIONS is for a host that asks
+  a server what it allows, such as a CORS preflight; fetch() refuses it. }
 function HTTPRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ABody: TBytes;
   const AAllowedHosts: TStrings;
@@ -2289,6 +2290,14 @@ end;
 // ---------------------------------------------------------------------------
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
+{ Whether a request with AMethod may be sent again when the connection it was
+  on closed without an answer: the methods that ask and change nothing (RFC
+  9110, section 9.2.1). }
+function MayRepeatHTTPMethod(const AMethod: string): Boolean;
+begin
+  Result := IsReadOnlyHTTPMethod(AMethod) or (AMethod = 'OPTIONS');
+end;
+
 { The request and every redirect it follows, each a hop ARecorder is told of. }
 function RequestWithRedirects(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ABody: TBytes;
@@ -2520,7 +2529,7 @@ var
 
   { Performs the hop on Shared. False when it is to be made again: the server
     did nothing with the request, or a connection that had answered earlier
-    requests ended before it answered this GET or HEAD. }
+    requests ended before it answered this request, which may be repeated. }
   function PerformShared: Boolean;
   var
     Request: THTTP2Request;
@@ -2554,13 +2563,14 @@ var
     else if not (((Response.Outcome = hoRefused) and
         (Retries < REFUSED_RETRIES_MAXIMUM)) or
        ((Response.Outcome = hoLost) and Response.FollowedAnother and
-        not HasLost and IsReadOnlyHTTPMethod(Method))) then
+        not HasLost and MayRepeatHTTPMethod(Method))) then
       raise EHTTPError.Create(Response.Error);
     HasLost := HasLost or (Response.Outcome = hoLost);
   end;
 
   { Performs the hop on Connection. False when it is to be made again, as
-    PerformShared; only GET and HEAD are sent on a reused connection. }
+    PerformShared; only a method that may be repeated is sent on a reused
+    connection. }
   function PerformAlone: Boolean;
   var
     BodyStart, Index: Integer;
@@ -2613,9 +2623,9 @@ var
         if DeadlinePassed(DeadlineNs) then
           raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         { A reused connection the server closed between two hops, before
-          any response arrived, or with a 408: the hop (a GET or HEAD) is
-          made again, once, on a connection of its own. Any other response
-          that did arrive is never requested twice. }
+          any response arrived, or with a 408: the hop (a GET, HEAD or
+          OPTIONS) is made again, once, on a connection of its own. Any
+          other response that did arrive is never requested twice. }
         if Reused and (E is EHTTPNoResponse) then
           Exit(False);
         raise;
@@ -2635,9 +2645,9 @@ var
     Result := AddressDenial(Parsed, AAddress, Reason, MethodDenied) = adNone;
   end;
 
-  { Finds a connection to share, or an idle one to take. Only GET and HEAD
-    take an HTTP/1.1 connection: it may turn out dead, and a request that
-    changes something is never sent twice. }
+  { Finds a connection to share, or an idle one to take. Only GET, HEAD and
+    OPTIONS take an HTTP/1.1 connection: it may turn out dead, and a request
+    that changes something is never sent twice. }
   procedure ChooseConnection;
   begin
     if (Parsed.Scheme = 'https') and TransportSecurityOffersProtocols then
@@ -2650,7 +2660,7 @@ var
         EndSharedUse;
     end;
     if Assigned(Shared) or (Retries > 0) or
-       not IsReadOnlyHTTPMethod(Method) then
+       not MayRepeatHTTPMethod(Method) then
       Exit;
     Connection := Pool.Take(Origin);
     if not Assigned(Connection) then
@@ -2827,10 +2837,10 @@ begin
         AddSentHeader(AHeaders[I].Name, AHeaders[I].Value);
       end;
       { RFC 9110 section 8.6: a method that defines a meaning for content
-        states its length, 0 included; DELETE defines none, so it states only
-        the length of a body it has. }
+        states its length, 0 included; DELETE and OPTIONS define none, so
+        they state only the length of a body they have. }
       if (Length(Body) > 0) or ((Method <> 'DELETE') and
-         not IsReadOnlyHTTPMethod(Method)) then
+         (Method <> 'OPTIONS') and not IsReadOnlyHTTPMethod(Method)) then
         AddSentHeader('Content-Length', IntToStr(Length(Body)));
 
       if Assigned(Shared) then
@@ -2897,10 +2907,11 @@ begin
 
           { The next hop reuses this connection only within the origin
             (scheme, host and port), on a message that ended cleanly, and
-            only for GET or HEAD, so a closed keep-alive socket never makes
-            the client send a request that changes something twice. }
+            only for GET, HEAD or OPTIONS, so a closed keep-alive socket
+            never makes the client send a request that changes something
+            twice. }
           if not Raw.Reusable or not SameHTTPOrigin(Parsed, NextParsed) or
-             not IsReadOnlyHTTPMethod(Method) then
+             not MayRepeatHTTPMethod(Method) then
             ReleaseConnection;
           ARecorder.ReportHop;
           Continue;
@@ -3118,7 +3129,7 @@ function HTTPRequest(const AMethod, AURL: string;
 begin
   if not IsReadOnlyHTTPMethod(AMethod) and (AMethod <> 'POST') and
      (AMethod <> 'PUT') and (AMethod <> 'PATCH') and
-     (AMethod <> 'DELETE') then
+     (AMethod <> 'DELETE') and (AMethod <> 'OPTIONS') then
     raise EHTTPError.Create('Unsupported HTTP method');
   Result := DoRequest(AMethod, AURL, AHeaders, ABody, MAX_REDIRECTS,
     AAllowedHosts, ATimeoutMilliseconds, APolicy);

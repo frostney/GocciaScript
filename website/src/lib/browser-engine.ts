@@ -23,13 +23,15 @@ import type { BrowserEngineEntry } from "@/lib/vendor-manifest";
 import {
   type BrowserModule,
   killedRunBody,
-  ModuleLoadError,
   type WasmRunRequest,
   type WasmWorkerRequest,
   type WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
 import { ICU_DATA_TIMEOUT_MS } from "../../../packages/gocciascript/src/icu-data";
-import { STALL_LIMIT_MS } from "../../../packages/gocciascript/src/load-module";
+import {
+  ModuleNotLoaded,
+  STALL_LIMIT_MS,
+} from "../../../packages/gocciascript/src/load-module";
 
 /** The part of a DOM `Worker` the engine uses, so tests can supply one. */
 export type WorkerLike = {
@@ -44,6 +46,9 @@ export type WorkerLike = {
 export const SILENCE_LIMIT_MS = STALL_LIMIT_MS + 10_000;
 /** The same while it reads a file for the module. */
 const WAIT_LIMIT_MS = ICU_DATA_TIMEOUT_MS + 10_000;
+
+/** How long the page may wait for the list of the site's engines. */
+const LOOKUP_LIMIT_MS = 20_000;
 
 export type BrowserEngineLimits = {
   wallClockMs?: number;
@@ -136,7 +141,7 @@ export class BrowserEngine {
    *  response body the API route would send; `onStarted` fires once the
    *  module is loaded and running. Rejects with a `BrowserRunError` when the
    *  worker cannot be created, the module cannot be loaded, or the worker
-   *  fails, its `cause` a `ModuleLoadError` for a module the server did not
+   *  fails, its `cause` a `ModuleNotLoaded` for a module the server did not
    *  deliver; and with `BrowserEngineStopped` when the engine is
    *  disposed. One run at a time. */
   run(
@@ -258,7 +263,7 @@ export class BrowserEngine {
               new BrowserRunError(
                 started
                   ? new Error(message.message)
-                  : new ModuleLoadError(message.message, message.status),
+                  : new ModuleNotLoaded(message.message, message.status),
                 started,
               ),
             );
@@ -335,7 +340,7 @@ export async function runWithRedeployRetry(
   } catch (error) {
     const gone =
       error instanceof BrowserRunError &&
-      error.cause instanceof ModuleLoadError &&
+      error.cause instanceof ModuleNotLoaded &&
       error.cause.status === 404;
     if (!gone) throw error;
     const current = await moduleAfterRedeploy(
@@ -355,7 +360,7 @@ export async function fetchDeployedBrowserEngine(
 ): Promise<BrowserEngineEntry | null> {
   const response = await fetch("/api/versions", {
     cache: "no-store",
-    signal: AbortSignal.timeout(STALL_LIMIT_MS),
+    signal: AbortSignal.timeout(LOOKUP_LIMIT_MS),
   });
   if (!response.ok) return null;
   const data = (await response.json()) as {

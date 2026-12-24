@@ -7,6 +7,7 @@ import { Text } from "@astryxdesign/core/Text";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { PanelCode, PanelFrame, PanelOutput } from "@/components/code-panel";
+import { codeLoaded } from "@/lib/code-loaded";
 import type { OutputLine } from "@/lib/home";
 import {
   outputLines,
@@ -29,27 +30,6 @@ type Run =
   | { state: "failed"; reason: string };
 
 const NONE: Run = { state: "none" };
-
-/** How long the code that runs a panel's scripts may take, a few kilobytes. */
-const CODE_LIMIT_MS = 20_000;
-
-/** Waits for that code. A browser that waits for a script cannot be told to
- *  ask for it again. */
-async function codeLoaded(code: () => Promise<unknown>) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise((_, reject) => {
-    timer = setTimeout(reject, CODE_LIMIT_MS);
-  });
-  try {
-    await Promise.race([code(), late]);
-  } catch {
-    throw new Error(
-      "the code of this page did not load; reload the page to run the script",
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /** What runs a panel's scripts, and how the page writes that down. */
 export type PanelHost<Option extends RunOption> = {
@@ -117,7 +97,7 @@ export function RunPanel<Option extends RunOption>({
     };
     show({ state: "loading" });
     try {
-      if (code) await codeLoaded(code);
+      if (code) await codeLoaded(code());
       if (controller.signal.aborted) return;
       let startedAt = performance.now();
       const output = await host.run(

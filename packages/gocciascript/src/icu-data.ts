@@ -13,7 +13,7 @@ import type { XhrConstructor } from "./fetch-device";
 /** How long the read may take before the run goes on without ICU, while the
  *  run's own time stands still. It is a limit on the whole read in Chrome and
  *  Firefox, as a synchronous request tells nothing of its progress, so it
- *  leaves a slow connection time for the 3 MB. */
+ *  leaves a slow connection time for the file. */
 export const ICU_DATA_TIMEOUT_MS = 120_000;
 
 /** Reads ICU's data file at a URL and keeps it for the loader's lifetime;
