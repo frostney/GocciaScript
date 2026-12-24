@@ -25,7 +25,8 @@ type
     gckImportProviderInstall,
     gckFunctionConstructor,
     gckShadowRealm,
-    { A call of a realm's %eval% (EnableEval), direct or indirect. }
+    { A call of a realm's %eval%, direct or indirect. PrepareHost removes
+      the global eval, so only an engine without a host has one. }
     gckEval,
     gckSandboxFileSystem,
     gckCapabilitiesEffective,
