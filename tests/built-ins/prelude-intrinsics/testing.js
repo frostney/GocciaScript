@@ -220,6 +220,78 @@ test("a script's changes to the prototypes and to a matcher leave expect.extend'
   }
 });
 
+// failure messages that print asymmetric matchers inside their values: the values first, then every case in one
+// function, so that running them looks up nothing but what the messages print (the messages are joined with a
+// template, which looks up nothing either)
+const nestedMatcherCases = () => {
+  const sample = {};
+  const selfHolding = expect.toBeEvenValue(sample);
+  sample.m = selfHolding;
+  const v = {
+    obj: { n: expect.any(NumberCtor) }, objActual: { n: "a" },
+    list: [expect.stringContaining("x"), expect.closeTo(1)], listActual: ["a", 5],
+    set: new Set([expect.toBeEvenValue(2)]), setActual: new Set([3]),
+    map: new Map([[expect.anything(), expect.not.toBeEvenValue()]]), mapActual: new Map([[null, 4]]),
+    err: Object.assign(new ErrorCtor("e"), { v: expect.objectContaining({ k: 1 }) }),
+    errActual: Object.assign(new ErrorCtor("e"), { v: 1 }),
+    self: { m: selfHolding }, selfActual: { m: 1 },
+  };
+  return () => {
+    let obj = "", list = "", set = "", map = "", err = "", self = "";
+    try { expect(v.objActual).toEqual(v.obj); } catch (e) { obj = e.message; }
+    try { expect(v.listActual).toEqual(v.list); } catch (e) { list = e.message; }
+    try { expect(v.setActual).toStrictEqual(v.set); } catch (e) { set = e.message; }
+    try { expect(v.mapActual).toEqual(v.map); } catch (e) { map = e.message; }
+    try { expect(v.errActual).toEqual(v.err); } catch (e) { err = e.message; }
+    try { expect(v.selfActual).toMatchObject(v.self); } catch (e) { self = e.message; }
+    return `${obj}\n${list}\n${set}\n${map}\n${err}\n${self}`;
+  };
+};
+const NESTED_MATCHER_MESSAGES = [
+  "Expected { n: 'a' } to equal { n: Any<Number> }",
+  "Expected [ 'a', 5 ] to equal [ StringContaining, NumberCloseTo 1 (2 digits) ]",
+  "Expected Set(1) { 3 } to strictly equal Set(1) { toBeEvenValue<2> }",
+  "Expected Map(1) { null => 4 } to equal Map(1) { Anything => not.toBeEvenValue<> }",
+  "Expected Error: e { v: 1 } to equal Error: e { v: ObjectContaining }",
+  'Expected { m: 1 } to match object { m: toBeEvenValue<Object {\n  "m": [Circular],\n}> }',
+].join("\n");
+
+test("a failure message prints a matcher inside a value looking up nothing a script can replace", () => {
+  const r = wire.watch(nestedMatcherCases());
+  if (r.threw) throw r.error;
+  // each failure throws an AssertionError, whose constructor assigns its name
+  expect(r.hits.filter((h) => !VALUE_READS.test(h) && h !== "Error.prototype.name set")).toEqual([]);
+  expect(r.value).toBe(NESTED_MATCHER_MESSAGES);
+});
+
+test("a failure message prints a matcher inside a value alike with fields on the prototypes", () => {
+  const r = withPrototypeAdditions(nestedMatcherCases(),
+    ["display", "text", "name", "sample", "inverse", "hasSample", "kind", "match", "precision", "printing", "spec"]);
+  if (r.threw) throw r.error;
+  expect(r.hits).toEqual([]);
+  expect(r.value).toBe(NESTED_MATCHER_MESSAGES);
+});
+
+test("a script's changes to a matcher's class leave how a matcher inside a value prints alone", () => {
+  // the class is a matcher's constructor, so a script can replace its static members
+  const MatcherClass = expect.any(NumberCtor).constructor;
+  const is = MatcherClass.is, spec = MatcherClass.spec;
+  MatcherClass.is = () => false;
+  // the comparison reads the spec too, so only its text is replaced
+  const ObjectCreate = Object.create;
+  MatcherClass.spec = (m) => ObjectCreate(spec(m), { display: { value: () => "Replaced" } });
+  let message = "";
+  try {
+    expect({ n: "a" }).toEqual({ n: expect.any(NumberCtor) });
+  } catch (e) {
+    message = e.message;
+  } finally {
+    MatcherClass.is = is;
+    MatcherClass.spec = spec;
+  }
+  expect(message).toBe("Expected { n: 'a' } to equal { n: Any<Number> }");
+});
+
 // an async matcher and a sync one whose result is an object: the prelude settles the first inside a Promise of its own
 // and looks for a then on the second only where the result or a prototype below Object.prototype has one. The tripwire
 // leaves every Promise built-in an accessor, as a script could, so here the first is settled through the then the
