@@ -22,8 +22,11 @@ import {
   type ReleaseInfo,
 } from "@/lib/github";
 import {
+  FPC_TOOLCHAIN_INSTALL_URL,
   HOMEBREW_INSTALL_COMMAND,
   runnerBinaryForRelease,
+  SOURCE_BUILD_COMMANDS,
+  SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
 
 /** Once GocciaScript ships through JavaScript package managers, flip this
@@ -181,16 +184,11 @@ function buildPrebuiltCommands(arch: ArchKey, tag: string) {
   } as const;
 }
 
-/** Build-from-source commands per OS. Identical structure across
- *  platforms — the only difference is the executable name on Windows
- *  (`.exe`). FreePascal must already be installed. */
+/** Build-from-source commands per OS. They install the compiler too. */
 const SOURCE_COMMANDS = {
-  macos:
-    "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n./build/GocciaRunner --help",
-  linux:
-    "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n./build/GocciaRunner --help",
-  windows:
-    "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n.\\build\\GocciaRunner.exe --help",
+  macos: SOURCE_BUILD_COMMANDS,
+  linux: SOURCE_BUILD_COMMANDS,
+  windows: SOURCE_BUILD_COMMANDS_WINDOWS,
 } as const;
 
 export function Install({
@@ -409,15 +407,17 @@ export function Install({
           <section id="from-source" className="install-method">
             <AnchorH2 id="from-source">Build from source</AnchorH2>
             <p>
+              This needs FreePascal 3.3.1 from{" "}
               <a
-                href="https://www.freepascal.org"
+                href={FPC_TOOLCHAIN_INSTALL_URL}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                FreePascal compiler
-              </a>{" "}
-              required. Clone, run the build script, then point your{" "}
-              <code>$PATH</code> at <code>./build</code>.
+                fpc-toolchain
+              </a>
+              . The version that package managers have cannot build the engine.
+              The commands install it beside any other. After the build, point
+              your <code>$PATH</code> at <code>./build</code>.
             </p>
             <CommandTabs
               tabs={OS_TABS}

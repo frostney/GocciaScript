@@ -1447,6 +1447,8 @@ begin
     WriteLn(TargetOutput, ' built successfully');
     Exit;
   end;
+  { -o takes the name as it is: Windows starts no program without its .exe }
+  Program_ := GocciaExecutable(Program_, False);
   if not CompileEngineProgram(ASource, UnitDir, Program_, ATarget, Output) then
   begin
     { a broken threadvar reference can be why the link failed (ld refuses a TLS mismatch): named first }
@@ -2051,16 +2053,24 @@ begin
   BuildComplianceRunner('GocciaYAMLComplianceRunner', 'yamlcompliancerunner');
 end;
 
+{ The library that the goccia:ffi tests load. Its script needs a Unix shell and a C compiler, which Windows does not
+  have by itself: there, a build without them goes on, since no program needs the library. }
 procedure BuildFFIFixture;
 var
   Output: string;
 begin
   WriteLn('Building FFI fixture library...');
-  if not RunCommand('./fixtures/ffi/build.sh', [], Output, [poRunIdle, poStderrToOutPut]) then
+  if not RunCommand({$IFDEF MSWINDOWS}'sh', ['./fixtures/ffi/build.sh']{$ELSE}'./fixtures/ffi/build.sh', []{$ENDIF},
+    Output, [poRunIdle, poStderrToOutPut]) then
   begin
     WriteLn(Output);
+    {$IFDEF MSWINDOWS}
+    WriteLn('FFI fixture not built: it needs sh and gcc on the PATH. Only the FFI tests load it');
+    Exit;
+    {$ELSE}
     WriteLn('FFI fixture build failed');
     Halt(1);
+    {$ENDIF}
   end;
   WriteLn(Output);
 end;
