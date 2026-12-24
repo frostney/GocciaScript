@@ -2,8 +2,11 @@
 
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { Heading } from "@astryxdesign/core/Heading";
+import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
+import { Text } from "@astryxdesign/core/Text";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { AnchorH2 } from "@/components/anchor-heading";
+import { AnchorH1, AnchorH2 } from "@/components/anchor-heading";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
@@ -38,6 +41,21 @@ import { DEFAULT_EXECUTION_MODE } from "@/lib/vendor-manifest";
  *  Hidden until the runtime is mature enough to expose a stable
  *  embedding API. */
 const SHOW_INTEGRATION = false;
+
+/** The code of a `.code-card`. */
+function CodeCardBody({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <ScrollableArea axis="both" label={label} className="code-card-body">
+      <pre>{children}</pre>
+    </ScrollableArea>
+  );
+}
 
 function ToolCallComparison() {
   const ref = useRef<HTMLDivElement>(null);
@@ -105,14 +123,14 @@ function ToolCallComparison() {
                 <div className="tcc-head">
                   <div>
                     <div className="tcc-label">{flow.label}</div>
-                    <h4 className="tcc-title">
+                    <Heading level={3} className="tcc-title">
                       {flow.steps.length} tool call
                       {flow.steps.length === 1 ? "" : "s"}{" "}
                       <span className="tcc-tokens-pair">
                         <span className="tcc-tokens-in">↓ {totalIn} in</span>{" "}
                         <span className="tcc-tokens-out">↑ {totalOut} out</span>
                       </span>
-                    </h4>
+                    </Heading>
                   </div>
                 </div>
                 <ol className="tcc-steps">
@@ -136,9 +154,10 @@ function ToolCallComparison() {
                             </span>
                           </span>
                         </div>
-                        <pre
+                        <ScrollableArea
                           className="tcc-call"
                           data-payload={showPayload ? "true" : "false"}
+                          label={`${showPayload ? "Request body" : "Call"} ${i + 1}, ${flow.label}`}
                         >
                           <code>
                             {showPayload ? (
@@ -155,7 +174,7 @@ function ToolCallComparison() {
                               <HighlightedShell code={s.call} />
                             )}
                           </code>
-                        </pre>
+                        </ScrollableArea>
                       </div>
                     </li>
                   ))}
@@ -687,10 +706,10 @@ export function Sandbox({
       <div className="container">
         <div className="section-head">
           <div className="section-kicker">Sandbox · AI agents</div>
-          <AnchorH2 id="overview">
+          <AnchorH1 id="overview" className="sb-title">
             Agent execution,{" "}
             <span className="wave-under">under host control</span>.
-          </AnchorH2>
+          </AnchorH1>
           <p>
             GocciaRunner&apos;s sandbox mode is a reference host built on the
             engine&apos;s capability model. Provide AI-agent scripts with
@@ -707,7 +726,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <BotIcon size={20} />
               </div>
-              <h4>AI agent</h4>
+              <Text display="block">AI agent</Text>
               <p>LLM emits GocciaScript via a tool call</p>
             </div>
             <div className="sb-arrow">
@@ -717,7 +736,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <ShieldIcon size={20} />
               </div>
-              <h4>Goccia sandbox</h4>
+              <Text display="block">Goccia sandbox</Text>
               <p>
                 copied inputs · command-line modules · capability gates · limits
               </p>
@@ -729,7 +748,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <SparkleIcon size={20} />
               </div>
-              <h4>Structured result</h4>
+              <Text display="block">Structured result</Text>
               <p>JSON</p>
             </div>
           </div>
@@ -777,11 +796,11 @@ export function Sandbox({
                 <TerminalIcon size={14} />
                 <span>run sandbox</span>
               </div>
-              <pre className="code-card-body">
+              <CodeCardBody label="run sandbox">
                 <code>
                   <HighlightedShell code={RUNNER_COMMAND} />
                 </code>
-              </pre>
+              </CodeCardBody>
             </div>
 
             <div className="code-card">
@@ -789,11 +808,11 @@ export function Sandbox({
                 <TerminalIcon size={14} />
                 <span>goccia.json</span>
               </div>
-              <pre className="code-card-body">
+              <CodeCardBody label="goccia.json">
                 <code>
                   <HighlightedJson code={SANDBOX_CONFIG} />
                 </code>
-              </pre>
+              </CodeCardBody>
             </div>
 
             <div className="code-card">
@@ -801,11 +820,11 @@ export function Sandbox({
                 <TerminalIcon size={14} />
                 <span>main.js</span>
               </div>
-              <pre className="code-card-body">
+              <CodeCardBody label="main.js">
                 <code>
                   <HighlightedCode code={VFS_SCRIPT} />
                 </code>
-              </pre>
+              </CodeCardBody>
             </div>
           </div>
         </div>
@@ -831,7 +850,7 @@ export function Sandbox({
         <div className="sb-demo mt-12">
           <div className="sb-demo-head">
             <div>
-              <h4>Sandbox preview</h4>
+              <Heading level={2}>Sandbox preview</Heading>
               <p className="m-0 text-ink-2 text-[0.88rem]">
                 Edit the script or globals and hit <strong>Run</strong> — the
                 code runs in the same sandboxed runtime used by the server
@@ -876,6 +895,7 @@ export function Sandbox({
                 className="sb-textarea-hl"
                 value={code}
                 onChange={setCode}
+                label="Sandboxed script, script.js"
                 language="goccia"
                 lineNumbers
                 onSubmit={execute}
@@ -912,6 +932,7 @@ export function Sandbox({
                 className="sb-textarea-hl"
                 value={globalsText}
                 onChange={setGlobalsText}
+                label="Globals, context.json"
                 language="json"
                 lineNumbers
                 onSubmit={execute}
@@ -941,7 +962,10 @@ export function Sandbox({
             />
             <div className="sb-field">
               <div className="sb-field-label">host result</div>
-              <ConsolePanel className="flex-1 rounded-t-none">
+              <ConsolePanel
+                label="Host result"
+                className="flex-1 rounded-t-none"
+              >
                 <AnimatedOutput
                   runKey={runId}
                   lines={output.map((l) => ({

@@ -36,7 +36,7 @@ mock.module("@vercel/blob", () => ({
   },
 }));
 
-describe("Performance Barometer data", () => {
+describe("performance data", () => {
   test("normalizes lower-is-better AWFY ratios", async () => {
     const { performanceDashboardTestApi } = await import(
       "@/lib/performance-dashboard"
@@ -354,7 +354,7 @@ describe("Performance Barometer data", () => {
     });
   });
 
-  test("breaks the compatibility key when the JSC version changes", async () => {
+  test("breaks the compatibility key when QuickJS changes, not another engine", async () => {
     const { performanceDashboardTestApi } = await import(
       "@/lib/performance-dashboard"
     );
@@ -381,12 +381,19 @@ describe("Performance Barometer data", () => {
     expect(
       point({
         ...summary,
-        engineVersions: { ...summary.engineVersions, jsc: "2.52.7" },
+        engineVersions: { ...summary.engineVersions, qjs: "2026-12-01" },
       }).compatibilityKey,
     ).not.toBe(point(summary).compatibilityKey);
-    expect(point(summary).compatibilityKey).toBe(
-      point(summary).compatibilityKey,
-    );
+    expect(
+      point({
+        ...summary,
+        engineVersions: {
+          ...summary.engineVersions,
+          node: "v25",
+          jsc: "2.52.7",
+        },
+      }).compatibilityKey,
+    ).toBe(point(summary).compatibilityKey);
   });
 
   test("breaks the compatibility key when the protocol changes", async () => {
@@ -1127,14 +1134,9 @@ describe("Runner hardware classes and AWFY per-run pointers", () => {
     const { performanceDashboardTestApi } = await import(
       "@/lib/performance-dashboard"
     );
-    const {
-      ALL_HARDWARE_KEY,
-      UNRECORDED_HARDWARE_KEY,
-      UNRECORDED_HARDWARE_LABEL,
-      defaultHardwareClassKey,
-      filterPointsByHardwareClass,
-      summarizeHardwareClasses,
-    } = await import("@/lib/performance-hardware");
+    const { UNRECORDED_HARDWARE_KEY, UNRECORDED_HARDWARE_LABEL } = await import(
+      "@/lib/performance-hardware"
+    );
 
     const epyc7763 = {
       os: "linux",
@@ -1273,32 +1275,6 @@ describe("Runner hardware classes and AWFY per-run pointers", () => {
     expect(point9v74.compatibilityKey).not.toBe(point7763a.compatibilityKey);
     expect(pointAws.compatibilityKey).not.toBe(point9v74.compatibilityKey);
     expect(legacyPoint.compatibilityKey).not.toBe(point7763a.compatibilityKey);
-
-    // Day-0 (legacy only) and single-recorded-run transitions fall back to "all".
-    expect(defaultHardwareClassKey([legacyPoint])).toBe(ALL_HARDWARE_KEY);
-    expect(defaultHardwareClassKey([legacyPoint, point9v74])).toBe(
-      ALL_HARDWARE_KEY,
-    );
-
-    // Once a recorded CPU class has >= 2 complete runs, default picks the most frequent class.
-    const allPoints = [
-      legacyPoint,
-      point7763a,
-      point7763b,
-      point9v74,
-      pointAws,
-    ];
-    const classes = summarizeHardwareClasses(allPoints);
-    expect(classes[0]?.key).toBe(point7763a.hardwareClassKey);
-    expect(classes[0]?.completeRuns).toBe(2);
-    expect(defaultHardwareClassKey(allPoints)).toBe(
-      point7763a.hardwareClassKey,
-    );
-    expect(
-      filterPointsByHardwareClass(allPoints, point7763a.hardwareClassKey).map(
-        (point) => point.runId,
-      ),
-    ).toEqual([2, 3]);
   });
 
   test("publishes same-day AWFY reports to distinct per-run pointers without overwriting", async () => {
@@ -1359,16 +1335,11 @@ describe("Runner hardware classes and AWFY per-run pointers", () => {
     expect(runs.map((run) => run.runId)).toEqual([201, 202]);
   });
 
-  test("extracts JetStream single and mixed hardware, deduplicates runs, disambiguates short labels, and matches cross-engine-report signatures", async () => {
+  test("extracts JetStream single and mixed hardware, deduplicates runs, and matches cross-engine-report signatures", async () => {
     const { performanceDashboardTestApi } = await import(
       "@/lib/performance-dashboard"
     );
-    const {
-      ALL_HARDWARE_KEY,
-      hardwareClassKey,
-      resolveHardwareSelection,
-      summarizeHardwareClasses,
-    } = await import("@/lib/performance-hardware");
+    const { hardwareClassKey } = await import("@/lib/performance-hardware");
     const crossEngine = (await import(
       "../../../scripts/cross-engine-report.js"
     )) as {
@@ -1457,7 +1428,6 @@ describe("Runner hardware classes and AWFY per-run pointers", () => {
       "AMD EPYC 9V74 80-Core Processor",
     ]);
 
-    // Disambiguate colliding short labels (e.g. 4 vCPU vs 8 vCPU on same CPU/cloud)
     const makeRun = (runId: number, createdAt: string, hardware: unknown) => ({
       runId,
       runNumber: runId,
@@ -1479,18 +1449,5 @@ describe("Runner hardware classes and AWFY per-run pointers", () => {
       async () => null,
     );
     expect(suiteData.timeline.map((point) => point.runId)).toEqual([1, 2]);
-    const options = summarizeHardwareClasses(suiteData.timeline);
-    expect(options).toHaveLength(2);
-    expect(options[0]?.shortLabel).not.toBe(options[1]?.shortLabel);
-    expect(options.map((option) => option.shortLabel).sort()).toEqual([
-      "AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
-      "AMD EPYC 7763 64-Core Processor · 8 vCPU · Azure",
-    ]);
-
-    // Single-class slice coerces explicit ALL_HARDWARE_KEY to the sole option.
-    const singleSlice = suiteData.timeline.slice(0, 1);
-    const resolved = resolveHardwareSelection(singleSlice, ALL_HARDWARE_KEY);
-    expect(resolved.selectedKey).toBe(singleSlice[0]?.hardwareClassKey ?? "");
-    expect(resolved.selectedOption?.key).toBe(singleSlice[0]?.hardwareClassKey);
   });
 });

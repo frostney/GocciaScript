@@ -48,6 +48,8 @@ Over HTTPS, where TLS comes from OpenSSL (on Linux, not on macOS or Windows), th
 
 The built-in client asks no server to close the connection for `fetch`, so one that answers with neither `Content-Length` nor `chunked` and keeps the connection open holds the fetch until its timeout.
 
+Interim responses (100, 103 and any other 1xx but 101) are read past, and `fetch` answers with the final response alone ([RFC 9110, section 15.2](https://www.rfc-editor.org/rfc/rfc9110#section-15.2)). The request's timeout and its signal hold for all of them together, over HTTP/1.1 the 64 KiB limit on a response's headers too, and a request that got one is not sent again. A 101 rejects with a `TypeError`, since the client never asks for an upgrade.
+
 ### Compressed responses
 
 A request asks for a compressed response with `Accept-Encoding: gzip, deflate, br`, or `gzip, deflate` over plain http, and the script reads the body decoded ([WHATWG Fetch, HTTP-network fetch](https://fetch.spec.whatwg.org/#http-network-fetch); [ADR 0311](adr/0311-fetch-decodes-compressed-responses.md)). A script's own `Accept-Encoding` replaces the client's, and a request with a `Range` header asks for `identity`.

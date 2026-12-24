@@ -193,7 +193,7 @@ Prefer modern JavaScript forms that GocciaScript supports by default. Compatibil
 - Use arrow functions, method shorthand, async methods, and class methods; the \`function\` keyword requires \`compatFunction\`.
 - Use \`===\` and \`!==\`, not \`==\` or \`!=\`.
 - Use \`for...of\`, \`for await...of\`, array methods, and iterators by default; traditional \`for\`, \`while\`, and \`do...while\` loops require compatibility flags.
-- Avoid dynamic code and scope-changing forms. The website API never installs \`eval\` (only an embedder can, through the engine's \`EnableEval\` option); \`Function()\` requires \`--unsafe-function-constructor\`; \`arguments\` and \`with\` require compatibility flags.
+- Avoid dynamic code and scope-changing forms. There is no \`eval\`: the host removes it, and no setting installs it; \`Function()\` requires \`--unsafe-function-constructor\`; \`arguments\` and \`with\` require compatibility flags.
 - Prefer named ES module imports/exports for internal examples. Default imports/exports, side-effect-only imports, and wildcard re-exports are also supported.
 
 ## Limits
