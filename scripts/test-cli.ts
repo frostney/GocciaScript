@@ -6296,11 +6296,9 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // 24 prints them (#3432), wherever its own properties are printed; an
     // array's other own keys follow its elements. The expected lines follow
     // Node's, without the class name Node puts in front of an instance and of
-    // an object without a prototype. Three differ from Node: it breaks the long
-    // line of escaped descriptions over several lines, it reads a proxy's
-    // target without calling the ownKeys trap (called once here), and it lists
-    // a proxied array's named and symbol keys, left out here so that printing
-    // the array calls no trap.
+    // an object without a prototype, and on one line where Node breaks the long
+    // line of escaped descriptions over several. A proxy prints as its target,
+    // read without calling a trap, as Node prints it (#2834).
     const symbols = join(tmp, "symbol-keys.js");
     writeFileSync(
       symbols,
@@ -6323,8 +6321,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         'console.log({ [Symbol("a\\ud83db")]: 1, [Symbol("\\ude00")]: 2, [Symbol("\\ud83d\\ude00")]: 3 });',
         // an index a frozen, sealed or redefined array keeps in its shape is printed once, as an element
         "console.log(Object.freeze([1, 2]), Object.seal([1, 2]), Object.defineProperty([1, 2], 0, { writable: false }));",
-        // a proxy's keys come from one call of its ownKeys trap, and a proxied array's are left out, so printing it
-        // calls no trap; the elements are read through the proxy, as before
+        // a proxy prints as its target, so printing it calls no trap
         "let ownKeysCalls = 0;",
         "const counted = new Proxy({ a: 1, [s]: 2 }, { ownKeys(t) { ownKeysCalls++; return Reflect.ownKeys(t); } });",
         "console.log(counted);",
@@ -6350,8 +6347,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
       "[ 1, 2 ] [ 1, 2 ] [ 1, 2 ]",
       "{ a: 1, Symbol(s): 2 }",
-      "1",
-      "[ 1, 2 ]",
+      "0",
+      "[ 1, 2, x: 3, Symbol(s): 4 ]",
       "",
     ].join("\n");
     const symbolsRun = await $`${RUNNER} ${symbols}`.nothrow().quiet();
@@ -6366,6 +6363,81 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedSymbolDepth = "{ a: [Object], Symbol(s): [Object] }";
     if (symbolDepthRun.exitCode !== 0 || symbolDepthOut !== expectedSymbolDepth)
       throw new Error(`Symbol keys under --inspect-depth=1 should render ${expectedSymbolDepth}, got (exit ${symbolDepthRun.exitCode}): ${symbolDepthOut}${symbolDepthRun.stderr.toString()}`);
+
+    // A Date, a RegExp and a boxed primitive print as Node 24 prints them, by
+    // their internal slot (#3448); a hole and a run of holes as <N empty
+    // items>, a key that is not an identifier in quotes, and an object met
+    // again inside itself as [Circular *N] with the outer one marked <ref *N>
+    // (#3449); an accessor as [Getter], [Setter] or [Getter/Setter], and a
+    // proxy as its target, without calling a getter or a trap (#2834). The
+    // expected lines are Node's util.inspect output for the same script,
+    // without the class name Node puts in front of Object.create(Date.prototype)
+    // (Date {}) and on one line where Node breaks the last one over several.
+    const forms = join(tmp, "node-forms.js");
+    writeFileSync(
+      forms,
+      [
+        'console.log(new Date(0), new Date(NaN), /x/g, Object(1), Object(-0), Object("ab"), Object(true), Object(1n), Object(Symbol("s")));',
+        "console.log({ d: new Date(0), r: /a/m, n: Object(1) });",
+        'const d = new Date(0); d.x = 1; const r = /x/g; r.lastIndex = 3; r.y = 1; const s = Object("ab"); s.k = 1; console.log(d, r, s);',
+        "console.log(Object.create(Date.prototype), Object.create(RegExp.prototype));",
+        "console.log([1, , 3]); const a = [1]; a[10] = 2; console.log(a);",
+        "const h = [, 1, , ]; h.k = 1; console.log(h, [, ], { a: [, 1] });",
+        'console.log({ "a b": 1, c: 2, "": 3, "q\'": 4, "l\\nb": 5, "1": 6, "ñ": 7, "$x": 8, class: 9 });',
+        'console.log(Object.defineProperty({}, "__proto__", { value: 1, enumerable: true }));',
+        'const ix = {}; ix[5] = "e"; ix.b = 1; console.log(ix);',
+        'console.log(["a\\nb", "it\'s", "b\'\\"`"]);',
+        "const o = { a: 1 }; o.self = o; console.log(o);",
+        'const l = [1]; l.push(l); const m = new Map(); m.set("k", m); const st = new Set(); st.add(st); console.log(l, m, st);',
+        "const two = {}; two.a = two; two.b = {}; two.b.c = two.b; two.b.d = two; console.log(two);",
+        'const e = new Error("e"); e.stack = "Error: e"; e.cause = e; const sy = {}; sy[Symbol("s")] = sy; console.log(e, sy);',
+        "const shared = { z: 1 }; console.log({ p: shared, q: shared });",
+        "console.log({ get g() { return 1; }, set s(v) {}, get gs() { return 1; }, set gs(v) {} });",
+        'console.log(new Proxy({ a: 1 }, { ownKeys() { throw new Error("trap"); } }));',
+        "const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); console.log(proxy, { p: proxy });",
+        // a cycle is found before the depth stops printing, as in Node
+        "const deep = { a: { b: { c: { d: {} } } } }; deep.a.b.c.d.back = deep; console.log(deep);",
+        "",
+      ].join("\n"),
+    );
+    const expectedForms = [
+      "1970-01-01T00:00:00.000Z Invalid Date /x/g [Number: 1] [Number: -0] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
+      "{ d: 1970-01-01T00:00:00.000Z, r: /a/m, n: [Number: 1] }",
+      "1970-01-01T00:00:00.000Z { x: 1 } /x/g { y: 1 } [String: 'ab'] { k: 1 }",
+      "{} {}",
+      "[ 1, <1 empty item>, 3 ]",
+      "[ 1, <9 empty items>, 2 ]",
+      "[ <1 empty item>, 1, <1 empty item>, k: 1 ] [ <1 empty item> ] { a: [ <1 empty item>, 1 ] }",
+      `{ '1': 6, 'a b': 1, c: 2, '': 3, "q'": 4, 'l\\nb': 5, 'ñ': 7, '$x': 8, class: 9 }`,
+      "{ ['__proto__']: 1 }",
+      "{ '5': 'e', b: 1 }",
+      `[ 'a\\nb', "it's", 'b\\'"\`' ]`,
+      "<ref *1> { a: 1, self: [Circular *1] }",
+      "<ref *1> [ 1, [Circular *1] ] <ref *1> Map(1) { 'k' => [Circular *1] } <ref *1> Set(1) { [Circular *1] }",
+      "<ref *1> { a: [Circular *1], b: <ref *2> { c: [Circular *2], d: [Circular *1] } }",
+      "<ref *1> [Error: e] { cause: [Circular *1] } <ref *1> { Symbol(s): [Circular *1] }",
+      "{ p: { z: 1 }, q: { z: 1 } }",
+      "{ g: [Getter], s: [Setter], gs: [Getter/Setter] }",
+      "{ a: 1 }",
+      "<Revoked Proxy> { p: <Revoked Proxy> }",
+      "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
+      "",
+    ].join("\n");
+    const formsRun = await $`${RUNNER} ${forms}`.nothrow().quiet();
+    const formsOut = scriptStdout(formsRun.stdout.toString());
+    if (formsRun.exitCode !== 0 || formsOut !== expectedForms)
+      throw new Error(`Node's printed forms should be:\n${expectedForms}\ngot (exit ${formsRun.exitCode}):\n${formsOut}${formsRun.stderr.toString()}`);
+    // past the depth, a Date or a boxed primitive with own keys prints as [Date] or [Number], a RegExp as its pattern
+    const slotDepth = join(tmp, "slot-depth.js");
+    writeFileSync(
+      slotDepth,
+      "const d = new Date(0); d.x = 1; const r = /x/; r.y = 1; const n = Object(1); n.k = 1;\nconsole.log({ a: { b: new Date(0), c: d, e: /x/, f: r, g: Object(1), h: n } });\n",
+    );
+    const slotDepthRun = await $`${RUNNER} --inspect-depth=2 ${slotDepth}`.nothrow().quiet();
+    const slotDepthOut = scriptStdout(slotDepthRun.stdout.toString()).trim();
+    const expectedSlotDepth = "{ a: { b: 1970-01-01T00:00:00.000Z, c: [Date], e: /x/, f: /x/, g: [Number: 1], h: [Number] } }";
+    if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
+      throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
