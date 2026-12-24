@@ -331,6 +331,11 @@ check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack 
 # the reviver walk meets a deep value only when the reviver puts one in: the parser refuses deep text before the walk starts
 check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
   'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+# a pattern with many choices compiles without native stack for each of them (#2824)
+for item in 'a?' 'a*' '(?:a)?' '[ab]?' 'a{0,1}' 'a??' 'ab|' '(?=a)?'; do
+  check_small_stack regexp-many-choices 'compiled' \
+    "new RegExp('$item'.repeat(300000) + 'b'); console.log('compiled');"
+done
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?
