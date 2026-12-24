@@ -4298,9 +4298,10 @@ begin
       Exit(False);
     end;
     { nor do the fetch tasks it queued (ADR 0284) and the imports it left waiting run in the next test; the ones before
-      it stay }
+      it stay, and those imports try again: their modules may have come as the deadline passed (PumpEmbedderWork) }
     DiscardFetchTasksFrom(TaskMark);
     DiscardWaitingImportsFrom(ImportsMade);
+    ResumeWaitingImports;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4672,22 +4673,28 @@ begin
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
-var Work: TEmbedderWork; Queued: Integer;
+var Work: TEmbedderWork; Queued: Integer; Waiting: TValue; Stops: Boolean;
 begin
   Work := EmbedderWork;
   { the deadline is read here too, not only from the timer thread's flag, which it sets once it is scheduled }
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
   Queued := PendingJobCount;
+  Waiting := WaitingImportList;
+  PushRoot(Waiting);
   Result := Work.Pump(TimeoutMs);
+  Waiting := RootAt(TempTop - 1);
+  PopRoots(1);
   { a pump that failed, or during which the deadline passed, delivered nothing the run goes on with: the reactions
     its results queued do not run, as a job taken after an abort does not (a timed-out test's continuation stays
     stopped, and the next run on the engine does not see them) }
-  if not Result then DiscardJobsAfter(Queued);
-  if (Interrupt <> 0) or LimitDeadlinePassed then
+  Stops := (Interrupt <> 0) or LimitDeadlinePassed;
+  if not Result or Stops then
   begin
     DiscardJobsAfter(Queued);
-    Result := AbortInterrupted;
+    { an import the pump resumed lost its job: it waits as before, for the timeout to take only the test's own }
+    PutBackWaitingImports(Waiting);
   end;
+  if Stops then Result := AbortInterrupted;
 end;
 
 function EmbedderWorkWait: Cardinal;

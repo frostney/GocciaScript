@@ -100,6 +100,9 @@ procedure DiscardWaitingImports;
 { the count of import() calls so far: DiscardWaitingImportsFrom(ImportMark) later drops the waiting ones made since }
 function ImportMark: Integer;
 procedure DiscardWaitingImportsFrom(Mark: Integer);
+{ the waiting import()s as a list to put back once their jobs are dropped unrun: the caller roots it }
+function WaitingImportList: TValue;
+procedure PutBackWaitingImports(List: TValue);
 { this thread's host module hook (nil: none) }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
   NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
@@ -3054,6 +3057,17 @@ begin
     Inc(Kept);
   end;
   ArraySetLength(ObjOf(WaitingImports), Kept * 3);
+end;
+
+{ ResumeWaitingImports starts a new list and leaves this one as it was }
+function WaitingImportList: TValue;
+begin
+  Result := WaitingImports;
+end;
+
+procedure PutBackWaitingImports(List: TValue);
+begin
+  WaitingImports := List;
 end;
 
 procedure ResumeWaitingImports;

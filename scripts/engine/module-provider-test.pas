@@ -711,6 +711,8 @@ type
     FirstWave: string;
     { collect garbage before the imports try again }
     Serves, Collects: Boolean;
+    { how long a pump goes on after it resumed them }
+    LingersMs: Cardinal;
     { a module answered as this bytecode file }
     PackedKey: UnicodeString;
     PackedBytes: TBytes;
@@ -844,6 +846,7 @@ begin
   end;
   Check(Engine.ImportsWaiting, 'no import waits for ' + UnicodeString(Arrived[Arrived.Count - 1]));
   Engine.ResumeImports;
+  if LingersMs > 0 then Sleep(LingersMs);
 end;
 
 procedure TLaterWork.Discard;
@@ -1120,6 +1123,43 @@ begin
   end;
 end;
 
+{ a module that comes in the very wait in which a test's time passes: the imports made before the test get it in the next
+  one, and the test's own do not }
+procedure CheckModuleAtTheTimeout;
+var
+  Engine: TGocciaEngine;
+  Work: TLaterWork;
+  R: TGocciaRunResult;
+  ErrorText, Report: UnicodeString;
+  Aborted: TGocciaAbort;
+begin
+  Engine := TGocciaEngine.Create;
+  Work := TLaterWork.Create(Engine);
+  try
+    Engine.SourceKind := gskModule;
+    Engine.TestMode := True;
+    Engine.SetHostWork(Work);
+    TestTimeoutMs := 100;
+    Work.LingersMs := 150;
+    Work.Define('host:slow', '');
+    Check(Engine.PrepareHost(ErrorText), ErrorText);
+    Check(InstallTestingAPI(ErrorText), ErrorText);
+    R := Engine.Run('/late.test.mjs', 'globalThis.waiting = import("host:slow").then(() => { globalThis.came = true; }); ' +
+      'test("ends", async () => { import("host:slow").then(() => { globalThis.wrong = true; }); await new Promise(() => {}); }); ' +
+      'test("goes on", async () => { await waiting; for (const _ of Array(20).keys()) await null; ' +
+      'expect(came).toBe(true); expect(globalThis.wrong).toBe(undefined); });');
+    Check(R.Ok and Engine.ImportsWaiting, 'the test file: ' + R.ErrorMessage);
+    Work.Bring(['host:slow']);
+    Check(Engine.RunTests(Report, ErrorText, Aborted), 'the tests: ' + ErrorText);
+    Check((Work.Rounds = 1) and (Pos('TIMEOUT after 100ms', Report) > 0) and (Pos('"passed":1', Report) > 0) and
+      (Pos('"failed":1', Report) > 0), 'a module that came as a test timed out: ' + Report);
+  finally
+    TestTimeoutMs := 0;
+    Engine.Free;
+    Work.Free;
+  end;
+end;
+
 { a cycle whose one member failed to load: an import of the other fails with the same cause, not with a claim that the
   first is still loading }
 procedure CheckFailedCycle;
@@ -1182,5 +1222,6 @@ begin
   CheckFailedCycle;
   CheckLater;
   CheckTestFiles;
+  CheckModuleAtTheTimeout;
   WriteLn('Module providers: passed');
 end.
