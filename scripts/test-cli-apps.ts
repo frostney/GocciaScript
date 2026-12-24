@@ -12697,9 +12697,12 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * quarter of the way into the parse. The limited run ends in an error, which
  * reports only its end-to-end time, so that time is held against the script's
  * fastest end-to-end time: the limited run must end with the timeout error at
- * least half a parse earlier than the script ever ended. It must also have
- * printed "parsing", since a stop before the parse says nothing about it, and
- * not "finished". A parse too short to hold a limit, even at the largest
+ * least a quarter of a parse earlier than the script ever ended. That leaves
+ * half a parse for the stop itself: Linux takes 85 to 120 ms to take back the
+ * memory of the longest white space text, a quarter to two fifths of its
+ * parse. A parse that runs on to its end ends no earlier than the script. The
+ * limited run must also have printed "parsing", since a stop before the parse
+ * says nothing about it, and not "finished". A parse too short to hold a limit, even at the largest
  * size, fails the case instead of passing it, unless the section checked the
  * span with no time window first (`windowFree`), which then decides. A limited run that a busy
  * machine delayed gets two more attempts, each timed anew.
@@ -12756,7 +12759,7 @@ function expectParseEndsNearDeadline(
     }
     const parseMs = full.runMs - control.runMs;
     const limit = Math.ceil(control.runMs + parseMs / 4);
-    const boundMs = full.totalMs - parseMs / 2;
+    const boundMs = full.totalMs - parseMs / 4;
     const limited = parseTimedRun([files.script, ...files.args, `--timeout=${limit}ms`]);
     const out = String(limited.json.stdout ?? "");
     const stoppedInParse = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
