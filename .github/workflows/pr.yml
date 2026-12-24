@@ -548,6 +548,89 @@ jobs:
           GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
             bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts
 
+      # what the npm package is built from, for the npm-package job
+      - name: Package the modules as a release does
+        if: matrix.shard == 1
+        run: bash .github/scripts/package-release-archive.sh wasm32-wasip1 build pr
+
+      - name: Upload the archive
+        if: matrix.shard == 1
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: wasm-archive
+          retention-days: 1
+          path: gocciascript-pr-wasm32-wasip1.tar.gz
+          if-no-files-found: error
+
+  # The npm package (docs/webassembly.md#the-npm-package): built from the wasm
+  # job's archive, packed, installed in fresh projects and used there. The
+  # oldest Node it supports, the current one, Bun, an eve agent and the
+  # browsers on Linux; Node alone on Windows.
+  npm-package:
+    needs: [plan, wasm]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'npm-package') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/gocciascript
+    env:
+      PACKAGE: ${{ github.workspace }}/gocciascript-0.0.0-pr.tgz
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint, check formatting and type-check
+        if: runner.os == 'Linux'
+        run: bun run lint && bun run typecheck
+
+      - name: Run the unit tests
+        run: bun test ./tests/*.test.ts
+
+      - name: Download the WebAssembly archive
+        uses: ./.github/actions/download-artifact
+        with:
+          name: wasm-archive
+          action-version: v7
+
+      - name: Build the package
+        run: |
+          archive=gocciascript-pr-wasm32-wasip1
+          tar -xzf "../../$archive.tar.gz" "$archive/GocciaRunner.wasm" "$archive/icu" "$archive/ICU-LICENSE.txt"
+          bun scripts/build.ts --version 0.0.0-pr --wasm "$archive" --out "$GITHUB_WORKSPACE/package"
+          npm pack "$GITHUB_WORKSPACE/package" --pack-destination "$GITHUB_WORKSPACE"
+
+      - name: Set up the oldest Node.js the package supports
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.12.0
+          package-manager-cache: false
+
+      - name: Use the package on it
+        run: bun scripts/test.ts --package "$PACKAGE" node
+
+      - name: Set up the current Node.js
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+
+      - name: Use the package on it, on Bun, in an eve agent and in browsers
+        if: runner.os == 'Linux'
+        run: bun scripts/test.ts --package "$PACKAGE" node bun eve browser
+
   test:
     needs: [plan, build]
     if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test') }}

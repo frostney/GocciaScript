@@ -1,9 +1,6 @@
-import {
-  SideNav,
-  SideNavHeading,
-  SideNavItem,
-  SideNavSection,
-} from "@astryxdesign/core/SideNav";
+import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
+
+import { VStack } from "@astryxdesign/core/VStack";
 
 export type DocsNavPage = {
   href: string;
@@ -27,6 +24,8 @@ const GROUPS = [
   },
 ] as const;
 
+/** The list of docs pages. Its frame is not Astryx's `SideNav`, which brings
+ *  the code to resize and collapse a panel, and the site does neither. */
 export function DocsNav({
   pages,
   activeHref,
@@ -35,16 +34,7 @@ export function DocsNav({
   activeHref: string;
 }) {
   return (
-    <SideNav
-      aria-label="Documentation"
-      header={
-        <SideNavHeading
-          heading="Documentation"
-          headingHref="/docs"
-          subheading="From the repository"
-        />
-      }
-    >
+    <VStack as="nav" aria-label="Documentation">
       {GROUPS.map((group) => {
         const items = pages.filter((page) => group.matches(page.path));
         if (items.length === 0) return null;
@@ -61,6 +51,6 @@ export function DocsNav({
           </SideNavSection>
         );
       })}
-    </SideNav>
+    </VStack>
   );
 }

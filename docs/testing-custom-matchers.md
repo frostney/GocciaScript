@@ -32,7 +32,38 @@ test("divisibility", () => {
 
 Return `pass` as if the assertion were not negated. The runner inverts it for `.not`, and it calls `message` only when the assertion fails.
 
-`expect.extend` takes any number of matchers in one object. A name that is already a matcher or a member of `expect` is replaced, and so is a matcher added earlier under the same name: the last one added wins. An async matcher is not awaited yet when it is called as an assertion, `expect(value).name()` ([#3264](https://github.com/frostney/GocciaScript/issues/3264)).
+`expect.extend` takes any number of matchers in one object. A name that is already a matcher or a member of `expect` is replaced, and so is a matcher added earlier under the same name: the last one added wins.
+
+## Async matchers
+
+A matcher can be `async`, for example when it has to wait for a file or a timer before it knows the answer. Call it the same way, and `await` the assertion:
+
+```javascript
+expect.extend({
+  async toBeEvenLater(received) {
+    await Promise.resolve();
+    return {
+      pass: received % 2 === 0,
+      message: () => `expected ${received} to be even`,
+    };
+  },
+});
+
+test("waits for the answer", async () => {
+  await expect(4).toBeEvenLater();
+  await expect(3).not.toBeEvenLater();
+});
+```
+
+The assertion returns a Promise. It resolves when the matcher's answer passes, and rejects with the matcher's `message` when it fails, so the `await` fails the test. `.not`, `.resolves` and `.rejects` work too: `await expect(Promise.resolve(4)).resolves.toBeEvenLater()`. If the async matcher throws, the assertion rejects with that error.
+
+Always `await` it. The assertion counts for `expect.assertions()` and `expect.hasAssertions()` when you make it, so one you forget to await still counts for its own test, and never for a later one. If it then fails, the failure is an unhandled rejection: it fails that test, or the file when the test has already ended.
+
+This works for any object with a `then` method, not only a Promise. The assertion calls `then` with a function that checks the answer, and returns what `then` returned; for a Promise whose `then` is the built-in one, it returns a Promise of its own that settles the same way. A function with a `then` is not settled this way, in Vitest either.
+
+A script that changes the built-ins cannot change the verdict this way. A `then` it adds to `Object.prototype` does not make a result a thenable. A Promise whose `then` is the built-in one, such as an async matcher's, is awaited, or settled through the `then` the engine started with when its constructor might not be the engine's `Promise`, so a script's `Promise.prototype.then`, `Promise[Symbol.species]` or `Promise.prototype.constructor` does not reach the verdict. Vitest uses them ([Differences from Vitest](#differences-from-vitest)).
+
+The asymmetric form, `expect.name(...)` inside another value, is not awaited ([Using a matcher inside another value](#using-a-matcher-inside-another-value)).
 
 ## Using a matcher inside another value
 
@@ -54,9 +85,11 @@ It works wherever the matchers compare by deep equality. That includes `.toEqual
 
 The matcher is called with the value found there, then the arguments you gave it. Only `pass` is read from what it returns, and only whether it is truthy. A result without `pass` does not match, and neither does an async matcher's Promise, so its `expect.not` form matches any value, as in Vitest. An error the matcher throws fails the assertion with that error.
 
-In messages it prints with its arguments, as `toBeDivisibleBy<10>`, or `not.toBeDivisibleBy<10>` for the `expect.not` form. Its `toAsymmetricMatcher()` returns that text, and its `toString()` returns the name alone, `not.` included. Nested inside another value, a failure message prints it as `{}` for now ([#3265](https://github.com/frostney/GocciaScript/issues/3265)).
+In messages it prints with its arguments, as `toBeDivisibleBy<10>`, or `not.toBeDivisibleBy<10>` for the `expect.not` form, inside another value too: `Expected { n: 3 } to equal { n: toBeDivisibleBy<10> }`. Its `toAsymmetricMatcher()` returns that text, and its `toString()` returns the name alone, `not.` included. An argument that holds the matcher itself prints it there as `[Circular]`.
 
 Two of these matchers compared with each other are equal when one `expect.extend` call added them under the same name, they have the same polarity and they have equal arguments. Under `.toEqual()`, two matchers with different names but equal arguments are equal too, because Vitest compares them as plain objects. `.toStrictEqual()` tells them apart.
+
+A matcher's arguments can hold the matcher itself, directly or through objects, arrays, `Set`s, `Map`s or other matchers. Two such matchers are compared as Vitest compares two objects that hold themselves: when the comparison meets the same two matchers again inside their own arguments, that pair counts as equal, and meeting one of them beside a different partner makes the two unequal. `.toStrictEqual()` starts that path again at the first array it meets, as it does for any value ([Testing API](testing-api.md)), so a matcher met again below that array is compared afresh. That is what `.toEqual()`, `.toStrictEqual()`, the call matchers and `this.equals` do in Vitest too; `.toMatchObject()` differs ([Differences from Vitest](#differences-from-vitest)).
 
 ## The matcher's context
 
@@ -112,6 +145,12 @@ The fourth argument, `strictCheck`, makes the comparison count a key that holds 
 - **`Set`s and `Map`s are read through the engine's own methods.** When a `Set` or `Map` has the built-in prototype and none of its own `has`, `get`, `size`, `constructor` or iterator, `iterableEquality` reads it through the methods the engine started with. A script that replaces `Set.prototype.has` therefore changes nothing. Its `Symbol.toStringTag` is still read, as Vitest reads it. A subclass, or one with methods of its own, is read through its methods, as in Vitest.
 - **`pass` counts by its truthiness.** In Vitest the asymmetric form returns `pass` as the matcher gave it, so `this.equals(4, expect.name())` can return `1`, and a `pass` of `1` does not match inside a `Set`. Here the asymmetric form always answers `true` or `false`.
 - **`expect.toBeOneOf()` compares through `.toEqual()`'s comparison** inside `this.equals` too, as it does everywhere ([Test Framework API](testing-api.md#deep-equality)).
+- **`message` is read more freely.** Vitest calls `message` and throws a `TypeError` when it is a string or missing. Here a string is used as the message, and a missing one gives the matcher's name. On a failure `message` is read twice, where Vitest reads it once.
+- **Built-ins a script changed are not used.** For a Promise the matcher returns, Vitest calls the `then` it finds, a script's `Promise.prototype.then` included, and it takes a `then` on `Object.prototype` as making any result a thenable. Here neither changes the verdict.
+- **A `then` is found through own properties.** A `Proxy` whose `then` comes only from its `get` trap is not a thenable here; Vitest calls that `then`.
+- **Assertions return less.** A matcher whose result has no `then` returns `undefined` from the assertion, where Vitest returns its chai assertion; so does a thenable whose `then` returns `undefined`. With `.resolves` and `.rejects` the assertion returns a Promise, where Vitest returns a thenable of its own. A failed assertion throws an `AssertionError`, where Vitest throws an `Error`.
+- **An unawaited failure fails the test or the file.** It fails the test when it comes before the test ends, and the file when it comes later. In Vitest the test passes and the run fails with an unhandled rejection.
+- **Two matchers under `.toMatchObject()` compare their arguments in full.** Vitest compares them as a subset, so `expect({ k: expect.objectContaining({ a: 1, b: 2 }) }).toMatchObject({ k: expect.objectContaining({ a: 1 }) })` passes there and fails here. When the arguments lead back to the matchers, a pair met again beside a different partner is unequal here, as under `.toEqual()`, where Vitest's subset comparison can still pass it.
 - **Some shapes are not special-cased.** An object of your own with an `asymmetricMatch` method is compared as a plain object ([#3044](https://github.com/frostney/GocciaScript/issues/3044)). Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
 
 ## Related documents

@@ -42,8 +42,8 @@ describe("this repository", () => {
   test("the list before #2875 misses the files the playground bundles from scripts/lib/", () => {
     expect(sitePathViolations(SITE, LIST_BEFORE_2875)).toEqual(
       expect.arrayContaining([
-        "scripts/lib/fetch-device-codec.mjs (referenced by website/src/lib/fetch-device.ts): the site is built from it, but no site_paths entry covers it",
-        "scripts/lib/fetch-device-net.mjs (referenced by website/src/lib/fetch-device.ts): the site is built from it, but no site_paths entry covers it",
+        "scripts/lib/fetch-device-codec.mjs (referenced by packages/gocciascript/src/fetch-device.ts): the site is built from it, but no site_paths entry covers it",
+        "scripts/lib/fetch-device-net.mjs (referenced by website/src/lib/wasm-runner.ts): the site is built from it, but no site_paths entry covers it",
         "logo.svg (referenced by README.md): the site is built from it, but no site_paths entry covers it",
       ]),
     );

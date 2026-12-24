@@ -31,7 +31,9 @@ Today the host is a FreePascal application; see
   the current result by area, rendered from the published reports.
 - **Tested beyond the spec.** 40,000+ JavaScript tests run on every pull
   request that changes the engine, and on six targets on main, with
-  differential suites checked against Bun and Vitest.
+  differential suites checked against Bun and Vitest. The
+  [results page](https://www.gocciascript.dev/results) shows how the latest
+  runs went.
 - **Fuzzed and memory-checked.** Every night the engine and its heap snapshot
   reader are [fuzzed](https://github.com/frostney/GocciaScript/actions/workflows/fuzz.yml),
   and the full test suite runs under FreePascal's heap checker and under
@@ -137,7 +139,7 @@ These are the goals [VISION.md](VISION.md) sets. The stable C ABI and
 - **Performance.** Excellent performance matters in an engine people embed.
   `.gcbundle` bytecode artifacts, a baseline JIT on every target (today only
   Linux x86-64 has one) and a compiled executable are planned. The
-  [Performance Barometer](https://www.gocciascript.dev/performance) shows the
+  [Performance page](https://www.gocciascript.dev/performance) shows the
   current measurements, and [Benchmarks](docs/benchmarks.md) explains them.
 - **1.0.** A stable C ABI and public API, all of test262, and `.gcbundle`.
 
@@ -485,7 +487,7 @@ See [Testing](docs/testing.md) for test organization and [Build System](docs/bui
 ./build/GocciaBenchmarkRunner benchmarks/fibonacci.js
 ```
 
-The benchmark runner auto-calibrates iterations per benchmark, reports ops/sec with variance (CV%) and engine-level timing breakdown (lex/parse/compile/execute). Output formats: `console` (default), `text`, `csv`, `json`, `compact-json` (the same envelope as `json` without `build`, `memory`, `stdout`, or `stderr`). Calibration and measurement parameters are configurable via [environment variables](docs/benchmarks.md#configuring-benchmark-parameters). Retained AWFY and JetStream reference measurements are published through the [Performance Barometer](https://gocciascript.dev/performance).
+The benchmark runner auto-calibrates iterations per benchmark, reports ops/sec with variance (CV%) and engine-level timing breakdown (lex/parse/compile/execute). Output formats: `console` (default), `text`, `csv`, `json`, `compact-json` (the same envelope as `json` without `build`, `memory`, `stdout`, or `stderr`). Calibration and measurement parameters are configurable via [environment variables](docs/benchmarks.md#configuring-benchmark-parameters). Retained AWFY and JetStream reference measurements are published through the [Performance page](https://www.gocciascript.dev/performance).
 
 ## Recommended-profile quick tour
 

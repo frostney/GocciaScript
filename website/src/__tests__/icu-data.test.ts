@@ -3,7 +3,7 @@ import {
   createIcuDataLoader,
   ICU_DATA_TIMEOUT_MS,
   icuDataOption,
-} from "@/lib/icu-data";
+} from "../../../packages/gocciascript/src/icu-data";
 import { stubXhr } from "./fetch-device-xhr";
 
 const DATA_URL = "/engines/nightly/0123456789abcdef/icu/icudt79l.dat";

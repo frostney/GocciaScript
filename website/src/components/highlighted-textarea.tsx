@@ -1,11 +1,13 @@
 "use client";
 
 import { useRef } from "react";
+import { useEditorExit } from "@/components/editor-exit";
 import { highlightGoccia, highlightJson, type Token } from "@/lib/highlight";
 
 type Language = "goccia" | "json";
 
 export function HighlightedTextarea({
+  label,
   value,
   onChange,
   language = "goccia",
@@ -13,6 +15,8 @@ export function HighlightedTextarea({
   lineNumbers = false,
   onSubmit,
 }: {
+  /** What the editor holds, for a screen reader. */
+  label: string;
   value: string;
   onChange: (next: string) => void;
   language?: Language;
@@ -27,6 +31,25 @@ export function HighlightedTextarea({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const hlRef = useRef<HTMLPreElement>(null);
   const gutterRef = useRef<HTMLPreElement>(null);
+
+  const exit = useEditorExit((e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const target = e.currentTarget;
+      const { selectionStart: s, selectionEnd: en, value: v } = target;
+      const next = `${v.slice(0, s)}  ${v.slice(en)}`;
+      onChange(next);
+      requestAnimationFrame(() => {
+        target.selectionStart = target.selectionEnd = s + 2;
+      });
+    } else if (onSubmit && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      // ⌘/Ctrl+Enter fires the caller's primary action (e.g. Execute).
+      // preventDefault stops the newline from being inserted into the
+      // editor before submission.
+      e.preventDefault();
+      onSubmit();
+    }
+  });
 
   const sync = () => {
     if (taRef.current && hlRef.current) {
@@ -77,33 +100,14 @@ export function HighlightedTextarea({
         <textarea
           ref={taRef}
           className="hta-ta"
+          aria-label={label}
+          {...exit.field}
           spellCheck={false}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onScroll={sync}
-          onKeyDown={(e) => {
-            if (e.key === "Tab") {
-              e.preventDefault();
-              const target = e.currentTarget;
-              const { selectionStart: s, selectionEnd: en, value: v } = target;
-              const next = `${v.slice(0, s)}  ${v.slice(en)}`;
-              onChange(next);
-              requestAnimationFrame(() => {
-                target.selectionStart = target.selectionEnd = s + 2;
-              });
-            } else if (
-              onSubmit &&
-              e.key === "Enter" &&
-              (e.metaKey || e.ctrlKey)
-            ) {
-              // ⌘/Ctrl+Enter fires the caller's primary action (e.g. Execute).
-              // preventDefault stops the newline from being inserted into the
-              // editor before submission.
-              e.preventDefault();
-              onSubmit();
-            }
-          }}
         />
+        {exit.hint}
       </div>
     </div>
   );

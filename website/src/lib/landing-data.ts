@@ -209,9 +209,9 @@ export const PROFILE_DISABLED_FEATURES: ProfileDisabledFeature[] = [
     name: "eval",
     implemented: true,
     defaultProfile: "Not installed",
-    enablement: "engine option EnableEval only (no CLI flag)",
+    enablement: "none: the host removes it",
     standardsSource: "ECMA-262 core",
-    why: "normal hosts do not expose dynamic source evaluation",
+    why: "it runs any text a script builds as code",
   },
   {
     name: "Function()",

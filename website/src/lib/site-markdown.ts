@@ -1,3 +1,11 @@
+import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
+import {
+  compatibilityReading,
+  modesReading,
+  NOT_COVERED,
+  NOT_COVERED_TITLE,
+} from "@/lib/compatibility-text";
+import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import {
   docsPageDescription,
@@ -21,18 +29,20 @@ import {
   FEATURES,
   PROFILE_DISABLED_FEATURES,
 } from "@/lib/landing-data";
+import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
-  loadPerformanceDashboardData,
-  type PerformanceDashboardData,
-  type PerformanceSuite,
-  type PerformanceSuiteData,
-} from "@/lib/performance-dashboard";
+  HOW_MEASURED,
+  HOW_TO_READ,
+  performanceClaim,
+  performanceFigures,
+  whatIsShown,
+  workloadsReading,
+} from "@/lib/performance-text";
 import {
-  GOCCIA_JIT_DEFAULT_SINCE_LABEL,
-  PERFORMANCE_ENGINE_LABELS,
-  PERFORMANCE_SUITE_LABELS,
-} from "@/lib/performance-engines";
-import { performanceHeadline } from "@/lib/performance-headline";
+  loadPerformanceView,
+  type PerformanceView,
+  selectedCpu,
+} from "@/lib/performance-view";
 import {
   ECMASCRIPT_SCOPE_ANSWER,
   GOCCIASCRIPT_SUMMARY,
@@ -43,28 +53,35 @@ import {
   TYPE_ANNOTATIONS_ANSWER,
 } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
-import { SITE_DESCRIPTION } from "@/lib/site-url";
 import {
+  ABOUT_TEST262,
+  CHECKS_TITLE,
+  checkState,
+  checksSummary,
+  conformanceClaim,
+  conformanceDay,
+  linkText,
+  performanceRange,
+  RESULT_UNREADABLE,
+  RESULTS_READING,
+  RESULTS_TITLE,
+} from "@/lib/results-text";
+import { SITE_DESCRIPTION } from "@/lib/site-url";
+import type { Figures } from "@/lib/tables";
+import {
+  countShare,
   TEST262_COUNT_NOTE,
-  test262CategoryCount,
   test262CountText,
   test262SummaryCount,
 } from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
-  type Test262CategorySummary,
   type Test262DashboardData,
-  type Test262SuiteSummary,
   test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
-import {
-  TEST262_MODE_LABELS,
-  TEST262_MODES,
-  test262ModeRate,
-} from "@/lib/test262-modes";
-import { compatibilityPercent } from "@/lib/test262-percent";
 import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
+import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
@@ -72,6 +89,7 @@ export type MarkdownRoute =
   | { kind: "installation" }
   | { kind: "compatibility" }
   | { kind: "performance" }
+  | { kind: "results" }
   | { kind: "playground" }
   | { kind: "sandbox" };
 
@@ -152,6 +170,7 @@ export function resolveMarkdownRoute(
   if (section === "installation") return { kind: "installation" };
   if (section === "compatibility") return { kind: "compatibility" };
   if (section === "performance") return { kind: "performance" };
+  if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
   return null;
@@ -249,7 +268,7 @@ export function renderHomeMarkdown(
     "",
     "## Recommended language profile",
     "",
-    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure remains a separate host decision: `eval` is installed only when an embedder opts in through the engine's `EnableEval` option, with no CLI flag or config key, while `Function()` requires an explicit unsafe opt-in.",
+    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure is separate: the host removes `eval`, and no setting installs it, while `Function()` requires an explicit unsafe opt-in.",
     "",
     "| Form | Implemented | Default profile | Enablement / exposure | Standards source |",
     "|------|-------------|-----------------|-----------------------|------------------|",
@@ -349,235 +368,188 @@ async function installationMarkdown(): Promise<string> {
   ].join("\n");
 }
 
-function compatibilityNumber(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
-/** Per-mode section. A report from before the runner recorded modes gets an
- *  explicit "not available" line instead of a guessed split. */
-function modeBreakdownLines(summary: Test262SuiteSummary): string[] {
-  if (!summary.byMode) {
-    return [
-      "### Strict and non-strict",
-      "",
-      "Per-mode figures are not available for this report: it predates the runner recording the mode of each run.",
-    ];
-  }
-  const byMode = summary.byMode;
-  return [
-    "### Strict and non-strict",
-    "",
-    "These figures count runs: a test that allows both modes runs once non-strict and once strict. Flagged tests run once and count under the mode they run in: `noStrict` and `raw` non-strict, `onlyStrict` strict, and module code counts as strict.",
-    "",
-    "| Mode | Pass rate | Passing runs | Failed | Timeouts |",
-    "|------|-----------|--------------|--------|----------|",
-    ...TEST262_MODES.map((mode) => {
-      const counts = byMode[mode];
-      return `| ${TEST262_MODE_LABELS[mode]} | ${test262ModeRate(
-        byMode,
-        mode,
-      )} | ${compatibilityNumber(counts.passed)} / ${compatibilityNumber(
-        counts.run,
-      )} | ${compatibilityNumber(counts.failed)} | ${compatibilityNumber(
-        counts.timeouts,
-      )} |`;
-    }),
-  ];
-}
-
-function categoryModeCells(category: Test262CategorySummary): string {
-  if (!category.byMode) return "n/a | n/a";
-  return TEST262_MODES.map((mode) =>
-    test262ModeRate(category.byMode, mode),
-  ).join(" | ");
-}
-
-function compatibilityDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toISOString().slice(0, 10);
-}
-
 export function renderCompatibilityMarkdown(
   data: Test262DashboardData,
 ): string {
-  const summary = latestTest262Summary(data);
-  const count = summary && test262SummaryCount(summary);
-  const latest = data.latest;
-  const currentResult =
-    summary && count && latest
-      ? [
-          "## Latest main-branch result",
-          "",
-          `- test262 ${count.unit} passing: **${test262CountText(count)}** (${compatibilityPercent(count.passed, count.total)})`,
-          ...(count.unit === "tests"
-            ? [
-                `- Runs passing: ${test262CountText({ passed: summary.passed, total: summary.totalRun })}`,
-              ]
-            : []),
-          `- Failed runs: ${compatibilityNumber(summary.failed)}`,
-          `- Timed-out runs: ${compatibilityNumber(summary.timeouts)}`,
-          `- Runs with a wrapper infrastructure failure: ${compatibilityNumber(
-            summary.wrapperInfraFailures,
-          )}`,
-          `- Commit: \`${latest.shortSha}\``,
-          `- CI run: [#${latest.runNumber}](${latest.runUrl})`,
-          `- Run date: ${compatibilityDate(latest.createdAt)}`,
-          "",
-          ...modeBreakdownLines(summary),
-          "",
-          "### Top-level test262 groups",
-          "",
-          `| Group | Pass rate | Passing ${count.unit} | Non-strict runs | Strict runs |`,
-          "|-------|-----------|---------------|-----------------|-------------|",
-          ...summary.byCategory.map((category) => {
-            const { passed, total } = test262CategoryCount(category);
-            return `| ${category.category} | ${compatibilityPercent(
-              passed,
-              total,
-            )} | ${compatibilityNumber(passed)} / ${compatibilityNumber(
-              total,
-            )} | ${categoryModeCells(category)} |`;
-          }),
-        ]
-      : [
-          "## Latest main-branch result",
-          "",
-          // The HTML dashboard shows the loader's diagnosis; carry the same one.
-          data.message ??
-            "The current test262 result is temporarily unavailable.",
-          "",
-          "Open the HTML dashboard or CI workflow for status.",
-        ];
-
+  const latest = latestTest262Summary(data) && data.latest;
+  const [areas, lowest] = latest
+    ? compatibilityFigures(data, latest, [], [], "")
+    : [];
   return [
     frontmatter(
-      "ECMAScript Compatibility - GocciaScript",
-      "Live test262 compatibility summary generated from the same data as the GocciaScript compatibility dashboard.",
+      "Compatibility - GocciaScript",
+      "The latest test262 result of GocciaScript, area by area, and what it does not cover, from the same data as the Compatibility page.",
     ),
     "",
-    "# ECMAScript Compatibility",
+    `# ${conformanceClaim(latest?.summary ?? null)}`,
     "",
-    "This is the concise Markdown representation of the authoritative GocciaScript compatibility page. It is generated from the same published main-branch test262 data as the HTML dashboard; it is not a second scorecard.",
+    ...(latest && areas && lowest
+      ? [
+          compatibilityReading(latest),
+          "",
+          ...figureTable(areas),
+          ...(lowest.rows.length > 0 ? figureTable(lowest) : []),
+          list([
+            `Share of ${test262SummaryCount(latest.summary).unit} passing: ${countShare(test262SummaryCount(latest.summary))}`,
+            `Runs passing: ${test262CountText({ passed: latest.summary.passed, total: latest.summary.totalRun })}`,
+            `Failed runs: ${latest.summary.failed.toLocaleString("en-US")}`,
+            `Timed-out runs: ${latest.summary.timeouts.toLocaleString("en-US")}`,
+            `Runs with a wrapper infrastructure failure: ${latest.summary.wrapperInfraFailures.toLocaleString("en-US")}`,
+            `Commit: \`${latest.shortSha}\``,
+            `CI run: [#${latest.runNumber}](${latest.runUrl}), ${dayAndTime(latest.createdAt)}`,
+          ]),
+        ]
+      : // The page shows the loader's diagnosis; carry the same one.
+        [data.message ?? RESULT_UNREADABLE]),
     "",
-    "The overall count describes this pinned test262 run. Read the top-level groups separately when evaluating core language, built-ins, Annex B, ECMA-402, or staging coverage.",
+    `## ${NOT_COVERED_TITLE}`,
     "",
-    `${TEST262_COUNT_NOTE} Reports published before the runner recorded the mode ran each test once and carry no strict or non-strict split.`,
+    list(
+      NOT_COVERED.map(
+        ({ title, text, link }) =>
+          `**${title}.** ${text} [${link.label}](${link.href})`,
+      ),
+    ),
     "",
-    ...currentResult,
+    "## How it is counted",
     "",
+    TEST262_COUNT_NOTE,
+    "",
+    ...(latest ? [modesReading(latest), ""] : []),
     "## Links",
     "",
     list([
-      "[Open the dashboard](/compatibility)",
-      "[test262 harness docs](/docs/test262)",
+      "[Compatibility page, with charts](/compatibility)",
+      "[How test262 is run](/docs/test262)",
+      ...(latest ? [`[The latest result as JSON](${latest.jsonUrl})`] : []),
       `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
     ]),
-    "",
-    "The dashboard and this Markdown alternate build the view from published Vercel Blob reports with CDN caching. The dashboard remains the canonical human-facing page.",
   ].join("\n");
 }
 
-const PERFORMANCE_ENGINE_KEYS = Object.keys(PERFORMANCE_ENGINE_LABELS) as Array<
-  keyof typeof PERFORMANCE_ENGINE_LABELS
->;
-
-function performanceRatio(value: number | null): string {
-  return value === null ? "n/a" : `${value.toFixed(2)}x`;
-}
-
-function performanceSuiteLabel(suite: PerformanceSuite): string {
-  return PERFORMANCE_SUITE_LABELS[suite];
-}
-
-function performanceSuiteMarkdown(
-  suite: PerformanceSuite,
-  data: PerformanceSuiteData,
-): string[] {
-  const point = data.latestComplete;
-  const heading = `## ${performanceSuiteLabel(suite)}`;
-  if (!point) return [heading, "", "No complete report has been retained yet."];
-  const degraded = data.targets.filter(
-    (target) => target.status === "degraded",
-  );
+function figureTable({ title, columns, rows }: Figures): string[] {
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
   return [
-    heading,
+    `### ${title}`,
     "",
-    "Each engine relative to QuickJS (1.00x is QuickJS; above it the engine was proportionally slower):",
+    line(columns),
+    line(columns.map((_, index) => (index === 0 ? "---" : "---:"))),
+    ...rows.map(line),
     "",
-    ...PERFORMANCE_ENGINE_KEYS.map(
-      (key) =>
-        `- ${PERFORMANCE_ENGINE_LABELS[key]}: **${performanceRatio(point[key])}**`,
-    ),
-    `- Workloads: ${compatibilityNumber(point.workloadCount)} (${compatibilityNumber(point.failedWorkloadCount)} failed)`,
-    `- Runner: ${point.hardwareLabel}`,
-    `- Commit: \`${point.shortSha}\``,
-    `- CI run: [#${point.runNumber}](${point.runUrl})`,
-    `- Run date: ${compatibilityDate(point.createdAt)}${point.stale ? " (last complete report)" : ""}`,
-    ...(degraded.length > 0
-      ? [
-          // Targets come from the latest run, which differs from `point`
-          // when that run is incomplete: name the run they belong to.
-          `- Degraded workloads in the latest report${
-            point.stale && data.latest
-              ? ` ([#${data.latest.runNumber}](${data.latest.runUrl}), ${compatibilityDate(data.latest.createdAt)})`
-              : ""
-          }: ${degraded.map((target) => target.name).join(", ")}`,
-        ]
-      : []),
   ];
 }
 
-export function renderPerformanceMarkdown(
-  data: PerformanceDashboardData,
-): string {
-  const body =
-    data.status === "ready"
-      ? [
-          ...performanceSuiteMarkdown("awfy", data.awfy),
-          "",
-          ...performanceSuiteMarkdown("jetstream", data.jetstream),
-        ]
-      : [
-          "## Latest main-branch result",
-          "",
-          // The HTML dashboard shows the loader's diagnosis; carry the same one.
-          data.message ??
-            "The current performance reports are temporarily unavailable.",
-          "",
-          "Open the HTML dashboard or CI workflow for status.",
-        ];
+export function renderPerformanceMarkdown(view: PerformanceView): string {
+  const suites = Object.entries(PERFORMANCE_SUITE_LABELS).flatMap(
+    ([key, label]) => {
+      const suite = view.suites[key as keyof PerformanceView["suites"]];
+      const cpu = suite && selectedCpu(suite, undefined);
+      if (!suite || !cpu) {
+        return [`## ${label}`, "", "There is no complete result yet.", ""];
+      }
+      // Every run on every CPU is in the JSON.
+      const [cpus, workloads] = performanceFigures(
+        suite,
+        key as keyof PerformanceView["suites"],
+        cpu,
+      );
+      return [
+        `## ${label}`,
+        "",
+        whatIsShown(suite),
+        "",
+        ...figureTable(cpus),
+        ...(suite.workloads.length > 0
+          ? [...figureTable(workloads), workloadsReading(suite), ""]
+          : []),
+        `[CI run #${suite.latest.runNumber}](${suite.latest.runUrl}), commit \`${suite.latest.commit}\`.`,
+        "",
+      ];
+    },
+  );
 
   return [
     frontmatter(
-      "Performance Barometer - GocciaScript",
-      "How fast GocciaScript's interpreter and its JIT run beside QuickJS, Node.js and JSC, generated from the same data as the Performance Barometer page.",
+      "Performance - GocciaScript",
+      "How fast GocciaScript runs next to QuickJS, Node.js and JavaScriptCore, from the same data as the Performance page.",
     ),
     "",
-    "# Performance Barometer",
+    `# ${performanceClaim(view)}`,
     "",
-    ...(data.status === "ready"
-      ? [
-          performanceHeadline(data, {
-            ratio: performanceRatio,
-            date: compatibilityDate,
-          }),
+    HOW_TO_READ,
+    "",
+    ...(view.status === "ready"
+      ? suites
+      : [
+          // The page shows the loader's diagnosis; carry the same one.
+          view.message ??
+            "The current performance reports are temporarily unavailable.",
           "",
-        ]
-      : []),
-    "This is the concise Markdown representation of the GocciaScript Performance Barometer page. It is generated from the same retained main-branch AWFY and JetStream 3 reports as the HTML dashboard.",
+        ]),
+    "## How it is measured",
     "",
-    `A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. On Linux x64 the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before ${GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a build without a JIT, so they count as the interpreter. JSC is JavaScriptCore. Because hosted CI runners span multiple CPU models and cross-engine ratios shift across hardware, the dashboard tracks each run's runner hardware class and compares trends within one CPU class while keeping older unrecorded reports readable.`,
-    "",
-    ...body,
-    "",
+    ...HOW_MEASURED.flatMap((text) => [text, ""]),
     "## Links",
     "",
     list([
-      "[Open the dashboard](/performance)",
-      "[Benchmark docs](/docs/benchmarks)",
-      `[CI workflow](${data.source.workflowUrl})`,
+      "[Performance page, with charts](/performance)",
+      "[Method and commands](/docs/benchmarks)",
+      "[Every run as JSON](/api/performance/dashboard)",
+      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
     ]),
+  ].join("\n");
+}
+
+export function renderResultsMarkdown(
+  test262: Test262DashboardData,
+  performance: PerformanceView,
+  checks: CheckResult[],
+): string {
+  const summary = latestTest262Summary(test262);
+  const run = summary && test262.latest;
+  const { awfy } = performance.suites;
+  const summaryOfChecks = checksSummary(checks);
+  return [
+    frontmatter(
+      "Results - GocciaScript",
+      "What GocciaScript is tested on and how the latest runs went, from the same data as the Results page.",
+    ),
+    "",
+    `# ${RESULTS_TITLE}`,
+    "",
+    RESULTS_READING,
+    "",
+    `## ${conformanceClaim(summary)}`,
+    "",
+    ABOUT_TEST262,
+    "",
+    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
+    "",
+    list([
+      "[Results by area](/compatibility)",
+      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
+    ]),
+    "",
+    `## ${performanceClaim(performance)}`,
+    "",
+    (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
+    "",
+    list([
+      "[Every CPU, workload and engine](/performance)",
+      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
+    ]),
+    "",
+    `## ${CHECKS_TITLE}`,
+    "",
+    ...(summaryOfChecks ? [summaryOfChecks, ""] : []),
+    list(
+      checks.map(
+        (check) =>
+          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+      ),
+    ),
+    "",
+    "[How GocciaScript is tested](/docs/testing)",
   ].join("\n");
 }
 
@@ -711,8 +683,15 @@ export async function createSiteMarkdown(
       return renderCompatibilityMarkdown(data);
     }
     case "performance": {
-      const data = await loadPerformanceDashboardData();
-      return renderPerformanceMarkdown(data);
+      return renderPerformanceMarkdown(await loadPerformanceView());
+    }
+    case "results": {
+      const [test262, performance, checks] = await Promise.all([
+        loadTest262DashboardData(),
+        loadPerformanceView(),
+        loadCheckResults(),
+      ]);
+      return renderResultsMarkdown(test262, performance, checks);
     }
     case "playground":
       return playgroundMarkdown(searchParams);

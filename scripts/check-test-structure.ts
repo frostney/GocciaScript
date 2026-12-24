@@ -160,6 +160,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/expect/asymmetricMatcherMessages.js",
+    {
+      reason:
+        "one display contract that a failure message prints an asymmetric matcher inside a value as it prints one on its own, across every assertion that prints a value",
+    },
+  ],
+  [
     "tests/built-ins/Temporal/removed-methods.js",
     {
       reason:

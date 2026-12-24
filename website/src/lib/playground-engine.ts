@@ -18,7 +18,7 @@ import {
   browserSupportsWasmExceptions,
   WASM_EXNREF_MIN_BROWSERS,
   WASM_EXNREF_PROBE,
-} from "@/lib/wasm-capabilities";
+} from "../../../packages/gocciascript/src/wasm-capabilities";
 
 export {
   browserSupportsWasmExceptions,

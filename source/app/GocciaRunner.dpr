@@ -1727,11 +1727,11 @@ var
 begin
   if not ARequest.DiffRequested then
     Exit;
-  DiffText := AHost.DiffText(ARequest.DiffFormat = sdfUnified);
+  DiffText := AHost.DiffText(ARequest.DiffFormat);
   if ARequest.DiffFile = '' then
   begin
     { the JSON diff is for a program to read, so UTF-8 under every locale; the unified diff is console text }
-    if ARequest.DiffFormat = sdfJson then
+    if ARequest.DiffFormat <> sdfUnified then
       WriteUTF8(Output, DiffText)
     else
       Write(DiffText);
@@ -1957,6 +1957,7 @@ begin
       Host.CopyIn(ARequest.Inputs[I].HostPath, ARequest.Inputs[I].SandboxPath,
         ARequest.Inputs[I].ReadWrite, ARequest.Inputs[I].Pin);
     EntryPath := ResolveSandboxEntry(Host, ARequest);
+    Host.SetWorkingDirectory(ARequest.Cwd);
     Host.CaptureBaseline;
 
     RunResult := Host.Run(EntryPath);

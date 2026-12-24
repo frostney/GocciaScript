@@ -8,7 +8,7 @@
   const TypeErrorC = TypeError, PromiseC = Promise, DateC = Date, Uint8ArrayC = Uint8Array;
   const isArray = Array.isArray, defineProperty = Object.defineProperty, create = Object.create;
   const ownKeys = Reflect.ownKeys, apply = Reflect.apply, getOwnDescriptor = Object.getOwnPropertyDescriptor;
-  const queue = G.queueMicrotask, parseJSON = JSON.parse, StringC = String;
+  const queue = G.queueMicrotask, parseJSON = JSON.parse, StringC = String, promiseThen = Promise.prototype.then;
   const lower = String.prototype.toLowerCase;
   const statsMap = new WeakMap(), statsGet = WeakMap.prototype.get, statsSet = WeakMap.prototype.set;
   const asyncIterator = Symbol.asyncIterator;
@@ -508,12 +508,13 @@
   };
   const shellCommand = (line) => {
     const cmd = {};
-    let executed = false, result, quiet = false, noThrow = false;
+    let executed = false, result, noThrow = false;
     let hasCwd = false, cwdPath = '', hasEnv = false, envPairs = [];
     const ensure = () => {
-      if (executed) return;
-      result = (hasCwd || hasEnv) ? n.sbShell(line, hasCwd, cwdPath, hasEnv, envPairs) : n.sbShell(line);
-      executed = true;
+      if (!executed) {
+        result = (hasCwd || hasEnv) ? n.sbShell(line, hasCwd, cwdPath, hasEnv, envPairs) : n.sbShell(line);
+        executed = true;
+      }
       if (result[0] !== 0 && !noThrow)
         throw new TypeErrorC('Shell command failed with exit code ' + result[0] + ': ' + trim(result[2]));
     };
@@ -525,14 +526,17 @@
         return new PromiseC((resolve, reject) => reject(e));
       }
     };
-    def(cmd, 'run', 0, () => settle(() => {
+    const run = () => settle(() => {
       ensure();
-      return { exitCode: result[0], stdout: quiet ? '' : result[1], stderr: quiet ? '' : result[2],
-        ok: result[0] === 0 };
-    }));
-    def(cmd, 'text', 0, () => settle(() => { ensure(); return quiet ? '' : result[1]; }));
+      return { exitCode: result[0], stdout: result[1], stderr: result[2], ok: result[0] === 0 };
+    });
+    def(cmd, 'run', 0, run);
+    // so that `await` runs the command, as it does Bun's
+    def(cmd, 'then', 2, (a) => apply(promiseThen, run(), [a[0], a[1]]));
+    def(cmd, 'text', 0, () => settle(() => { ensure(); return result[1]; }));
     def(cmd, 'json', 0, () => settle(() => { ensure(); return parseJSON(result[1]); }));
-    def(cmd, 'quiet', 0, () => { quiet = true; return cmd; });
+    // Bun's stops the echo to the terminal and keeps the output; this shell never echoes
+    def(cmd, 'quiet', 0, () => cmd);
     def(cmd, 'nothrow', 0, () => { noThrow = true; return cmd; });
     def(cmd, 'cwd', 1, (a) => {
       if (typeof a[0] !== 'string') throw new TypeErrorC('$.cwd path must be a string');

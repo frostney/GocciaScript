@@ -65,7 +65,7 @@
   const setForEach = Set.prototype.forEach, setHas = Set.prototype.has;
   const mapForEach = Map.prototype.forEach, mapHas = Map.prototype.has, mapGet = Map.prototype.get;
   const promiseThen = Promise.prototype.then;
-  const PromisePrototype = Promise.prototype;
+  const PromiseIntrinsic = Promise, PromisePrototype = Promise.prototype;
   const DatePrototype = global.Date.prototype;
   const RegExpPrototype = RegExp.prototype;
   const BooleanPrototype = Boolean.prototype;
@@ -362,10 +362,15 @@
 
     // ---------------- display ----------------
     // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
-    // depth by its name and message and what else the equality compares of it (console.js, displayError)
+    // depth by its name and message and what else the equality compares of it (console.js, displayError), and an
+    // asymmetric matcher by the text show prints for it on its own, at any depth the display prints an object at
+    // (beyond that depth, as [Object]). matcherName is the namer show hands the display for that: a matcher's text,
+    // or undefined for any other object. console.js calls it for each object it meets, so it is a single call, which
+    // AsymmetricMatcher's static block makes
+    let matcherName;
     function show(v) {
       if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
-      if (shared && shared.display) return shared.display(v);
+      if (shared && shared.display) return shared.display(v, undefined, matcherName);
       try { return String(v); } catch { return typeof v; }
     }
     // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
@@ -375,12 +380,12 @@
     // read) the first texts stand
     function unequal(a, e, n, relation) {
       const seen = { hidden: 0 };
-      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen));
+      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen, matcherName));
       let x = side(a), y = side(e);
       if (n === '' && x === y && seen.hidden > 0) {
         try {
-          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a);
-          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e);
+          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a, matcherName);
+          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e, matcherName);
           x = fx; y = fy;
         } catch { /* the first texts stand */ }
       }
@@ -389,21 +394,28 @@
     // a thrown value in a report: an error as show prints it, any other object that carries a string name and
     // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
-      if (isObject(v) && !isError(v)) {
-        let name, message;
-        try { name = v.name; message = v.message; } catch { return show(v); }
-        if (typeof name === 'string' && typeof message === 'string') return name + ': ' + message;
-      }
-      return show(v);
+      const named = nameAndMessage(v);
+      return named !== undefined ? named : show(v);
+    }
+    // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
+    // value or when reading them throws
+    function nameAndMessage(v) {
+      if (!isObject(v) || isError(v)) return undefined;
+      let name, message;
+      try { name = v.name; message = v.message; } catch { return undefined; }
+      return typeof name === 'string' && typeof message === 'string' ? name + ': ' + message : undefined;
     }
     function describeConstructor(c) {
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name
+    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name. It is
+    // printed once, so a getter in it, or in a matcher's sample inside it, runs once
     function describeInstance(v) {
-      const rendered = describeThrown(v);
-      if (!isObject(v) || isError(v) || rendered !== show(v)) return rendered;
+      const named = nameAndMessage(v);
+      if (named !== undefined) return named;
+      const rendered = show(v);
+      if (!isObject(v) || isError(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
@@ -422,6 +434,9 @@
       constructor(spec) { this.#spec = spec; }
       static is(v) { return v !== null && typeof v === 'object' && #spec in v; }
       static spec(v) { return v.#spec; }
+      // matcherName, made here so it can read the field (and is no member of the class, which a script reaches
+      // through a matcher's constructor)
+      static { matcherName = (o) => (#spec in o ? o.#spec.display() : undefined); }
       asymmetricMatch(other) { return this.#spec.match(other, looseEquals); }
       toString() { return this.#spec.text(); }
       toAsymmetricMatcher() { return this.#spec.display(); }
@@ -950,21 +965,33 @@
         // compares strictly while sparseArrayEquality is among the testers. toBeOneOf takes none of the testers, as
         // Vitest's, an expect.extend matcher, reads only the custom testers registered globally. Two matchers compare
         // their samples with the key check of the place where they meet (strict outside a matcher or below an array,
-        // loose inside a matcher), as Vitest compares them there as objects.
-        const keyStrict = am && bm ? strict : false;
-        const own = !(am && bm) && AsymmetricMatcher.spec(am ? a : b).ownEquality;
-        const loose = own || (!keyStrict && run.iters === null && !run.sparse && !run.types);
+        // loose inside a matcher), as Vitest compares them there as objects: on this comparison's path, so a pair of
+        // matchers met again in their own samples is a cycle (#3276), and the memo keeps no pair above them. Under
+        // toMatchObject, Vitest compares two matchers as a subset, each key in a fresh equals; here they compare in
+        // full, so a cycle through their samples is decided on this path there as well. The samples compare without
+        // the shape walk's run.sub, as two matchers that partialEqual meets compare through equalsFresh.
+        if (am && bm) {
+          equalTaint++;
+          // Vitest's Object.is comes before its cycle check
+          if (a === b) return true;
+          const paired = pathPair(path, a, b);
+          if (paired !== undefined) return paired;
+          const below = { a, b, next: path };
+          const inner = { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined };
+          return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) => deepEqual(x, y, strict, below, inner));
+        }
+        const own = AsymmetricMatcher.spec(am ? a : b).ownEquality;
+        const loose = own || (run.iters === null && !run.sparse && !run.types);
         let compared = false;
         const eq = (x, y) => {
           compared = true;
           return loose ? looseEquals(x, y) :
-            equalsFresh(x, y, keyStrict, { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined });
+            equalsFresh(x, y, false, { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined });
         };
-        const result = am && bm ? AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq) :
-          am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
+        const result = am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
         // the memo keeps the pair only for a matcher that compared nothing, runs no script's code and took a
         // primitive: an object it took is not walked, so a cycle through that object would go unseen
-        if (compared || am === bm || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
+        if (compared || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
         return result;
       }
       // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
@@ -1408,11 +1435,16 @@
       }
       // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
       // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
-      // comparison, which has none, takes any two families as equal and never shows them to a tester
+      // comparison, which has none, takes any two families as equal and never shows them to a tester. The pair goes
+      // on the stack as two objects do, so two matchers met again in their own samples are a cycle (#3276)
       if (am) {
+        if (a === b) return true;
+        const paired = pathPair(stack, a, b);
+        if (paired !== undefined) return paired;
+        const below = { a, b, next: stack };
         return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) =>
           (WeakMapPrototypeGet(matcherFamilies, x) === true && WeakMapPrototypeGet(matcherFamilies, y) === true) ||
-          testerEq(x, y, stack, testers, strict));
+          testerEq(x, y, below, testers, strict));
       }
       if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
       if (ObjectIs(a, b)) return true;
@@ -2374,13 +2406,72 @@
           (n) => `Expected ${show(a)}${n} to satisfy the predicate`);
       }
 
-      // custom matchers (expect.extend) run with the actual value and the polarity
+      // custom matchers (expect.extend) run with the actual value and the polarity. A result that is an object with
+      // a then method, such as an async matcher's Promise, is settled as Vitest's JestExtendPlugin settles it: the
+      // assertion returns what result.then(settle) returns, and settle reads pass and message from the value it is
+      // given, throwing the matcher's message when that fails. The then is the first one found on the result or its
+      // prototypes below Object.prototype, so a then a script puts on Object.prototype makes no result a thenable.
+      // When that is Promise.prototype's (an async matcher's Promise, or a subclass's that keeps it), the then is not
+      // looked up, and the assertion returns a Promise of the library's own that settles in the turn
+      // result.then(settle) would. A Promise whose prototype is Promise.prototype, with no constructor of its own, is
+      // awaited while Promise.prototype.constructor is still the realm's Promise as a data property: for a Promise,
+      // Await then asks no species and no then, so no script's built-in reaches the verdict (no script runs between
+      // that check and the await). An object that only inherits Promise.prototype is no Promise: Await looks up its
+      // then, as Vitest calls it. Any other is settled through the then the realm started with, whose species (another
+      // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
+      // throws fails the assertion, but none can make a failing matcher pass. Such an assertion counts when it is
+      // made, as Vitest counts an expect call, so one nobody awaits counts for its own test and never for a later one,
+      // and so does one whose then getter throws
       static custom(name, fn) {
+        // the first object on o's chain below Object.prototype that has an own then, or null
+        const thenHolder = (o) => {
+          for (let p = o; p !== null && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+            if (ObjectPrototypeHasOwnProperty(p, 'then')) return p;
+          return null;
+        };
+        const awaited = async (p, settle) => settle(await p);
+        const constructorIntact = () => {
+          const d = getOwnPropertyDescriptor(PromisePrototype, 'constructor');
+          return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && d.value === PromiseIntrinsic;
+        };
+        const settledThroughRealm = (p, settle) => new PromiseIntrinsic((resolve, reject) => {
+          apply(promiseThen, p, [(v) => {
+            try {
+              resolve(settle(v));
+            } catch (e) {
+              reject(e);
+            }
+          }, reject]);
+        });
         put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
           const r = apply(fn, extendContext(this.#not), callArgs);
-          this.#check(!!r.pass, () => (typeof r.message === 'function' ? r.message() : String(r.message || name)));
+          const message = (v) => (typeof v.message === 'function' ? v.message() : String(v.message || name));
+          const holder = r !== null && typeof r === 'object' ? thenHolder(r) : null;
+          if (holder !== null) {
+            const realm = holder === PromisePrototype;
+            let thenable = realm;
+            if (!realm) {
+              try {
+                thenable = typeof r.then === 'function';
+              } catch (e) {
+                assertionCount++;
+                throw e;
+              }
+            }
+            if (thenable) {
+              const negated = this.#not;
+              const settle = (v) => {
+                if (!!v.pass === negated) throw new AssertionError(message(v));
+              };
+              assertionCount++;
+              if (!realm) return r.then(settle);
+              return ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'constructor') &&
+                constructorIntact() ? awaited(r, settle) : settledThroughRealm(r, settle);
+            }
+          }
+          this.#check(!!r.pass, () => message(r));
         });
         PromiseExpectation.forward(name);
       }
@@ -2483,13 +2574,23 @@
     // this as in the assertion, with isNot set for expect.not.name, which matches a value the matcher fails for.
     // Vitest reads only pass from what it returns, so a result without one, or a matcher's Promise, does not match.
     // It prints as name<sample> in a message and toAsymmetricMatcher, its toString as name (not.name for expect.not).
+    // A sample that holds the matcher prints it there as [Circular], as pretty-format prints a value it is inside of
+    // (stringify starts afresh for each sample, so its own check for that cannot see the matcher). The guard belongs to
+    // the matcher, not to one printing: a message that a getter in the sample prints while the matcher is printed shows
+    // the matcher there as [Circular] too
     function customMatcher(name, fn, family, sample, inverse) {
+      let printing = false;
       return matcher('custom', [name, 'not.' + name], sample, inverse, function match(v) {
         const callArgs = [v];
         for (let i = 0; i < sample.length; i++) append(callArgs, sample[i]);
         return not(this, !!apply(fn, extendContext(this.inverse), callArgs).pass);
       }, (spec) => ({
-        display: () => spec.name + '<' + ArrayPrototypeJoin(mapList(sample, stringify), ', ') + '>',
+        display: () => {
+          if (printing) return '[Circular]';
+          printing = true;
+          try { return spec.name + '<' + ArrayPrototypeJoin(mapList(sample, stringify), ', ') + '>'; }
+          finally { printing = false; }
+        },
         text: () => spec.name,
         family,
         // Vitest compares two of them as objects: their polarity and sample, and under toStrictEqual their class

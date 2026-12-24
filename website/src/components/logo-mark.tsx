@@ -15,7 +15,7 @@ export const LOGO_LIGHT_COLORS = { cup: "#2d4a2b", drop: "#b8651b" };
 export function LogoMark({
   size,
   cup = "var(--forest)",
-  drop = "var(--amber)",
+  drop = "var(--logo-drop)",
 }: {
   size: number;
   cup?: string;

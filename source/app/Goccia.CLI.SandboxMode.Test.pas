@@ -355,6 +355,8 @@ var
 begin
   Expect<Boolean>(TryParseDiffFormat('json', Format)).ToBe(True);
   Expect<Boolean>(Format = sdfJson).ToBe(True);
+  Expect<Boolean>(TryParseDiffFormat('json-contents', Format)).ToBe(True);
+  Expect<Boolean>(Format = sdfJsonContents).ToBe(True);
   Expect<Boolean>(TryParseDiffFormat('unified', Format)).ToBe(True);
   Expect<Boolean>(Format = sdfUnified).ToBe(True);
   Expect<Boolean>(TryParseDiffFormat('patch', Format)).ToBe(False);
@@ -470,6 +472,7 @@ begin
   try
     Request := ResolveSandboxMode(Options, Empty, True, CommandLine);
     Expect<string>(Request.EntrySandbox).ToBe('/tools/run.js');
+    Expect<string>(Request.Cwd).ToBe('/');
     Expect<string>(Request.EntryHost).ToBe('');
   finally
     Options.Free;
@@ -742,13 +745,14 @@ begin
   Expect<string>(ResolveError(['main.js', '--sandbox',
     '--diff-file=changes.patch'], Empty, CommandLine)).ToBe('TParseError: ' +
     'Cannot tell the diff format from "changes.patch": name the file .json ' +
-    'or .diff, or pass --diff=json or --diff=unified');
+    'or .diff, or pass --diff=json, --diff=json-contents or --diff=unified');
   Expect<string>(ResolveError(['main.js', '--sandbox', '--diff=patch'],
     Empty, CommandLine)).ToBe('TParseError: Invalid value for --diff: ' +
-    'patch (use --diff=json or --diff=unified)');
+    'patch (use --diff=json, --diff=json-contents or --diff=unified)');
   Expect<string>(ResolveError(['main.js', '--sandbox', '--diff='], Empty,
     CommandLine)).ToBe('TParseError: --diff= needs a format: use ' +
-    '--diff=json or --diff=unified, or --diff alone for json');
+    '--diff=json, --diff=json-contents or --diff=unified, or --diff ' +
+    'alone for json');
 end;
 
 procedure TSandboxModeTests.TestLimits;
