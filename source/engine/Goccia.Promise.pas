@@ -80,6 +80,8 @@ procedure EnqueueCallbackIn(F, Ctx: TValue);
 { 27.2.5.4.1 PerformPromiseThen(P, OnF, OnR, Cap) for a promise P of this engine; Cap a pending promise
   (Goccia.ShadowRealm's importValue) }
 procedure PromiseThenNative(P, OnF, OnR, Cap: TValue);
+{ %AsyncGeneratorPrototype%.next as the engine made it, whatever a script put in its place }
+function AsyncGeneratorNext: TValue;
 { the async context (the AsyncContext proposal's snapshot, a host's value: node:async_hooks' store map): a
   promise reaction made by then or await keeps the one current when it was made and runs in it }
 function GetAsyncContext: TValue;
@@ -88,7 +90,7 @@ procedure SetAsyncContext(V: TValue);
 implementation
 
 uses
-  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Weak,
+  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Weak,
   Goccia.ThreadState;
 
 const
@@ -103,7 +105,7 @@ type
   TArgs = PValue;
 
 threadvar
-  PromiseProto, PromiseCtor, ThenFn, Jobs, Scratch: TValue;
+  PromiseProto, PromiseCtor, ThenFn, AsyncGenNextFn, Jobs, Scratch: TValue;
   AsyncCtx: TValue;
   AsyncCtxRootedGen: Integer;
   JobHead, JobCount: Integer;
@@ -1576,16 +1578,6 @@ end;
 const
   ckAll = 0; ckAllSettled = 1; ckAny = 2;
 
-{ the shared intrinsic %AggregateError.prototype% (made by Goccia.Builtins4) }
-function AggregateErrorProto: TValue;
-var C, P: TValue;
-begin
-  Result := ErrorProto;
-  if GetV(GlobalObj, AtomOf('AggregateError'), C) and IsObject(C) and GetV(C, AtomPrototype, P) and IsObject(P) then
-    Result := P;
-  Pending := VUndefined;
-end;
-
 function FinishCombinator(St: TValue): Boolean;
 var E: TValue; O: PObj;
 begin
@@ -1828,7 +1820,7 @@ var Q: PValueArray; I: Integer; F: TValue;
     DefineOwn(Target, Key, Fun, pfHidden);
   end;
 begin
-  AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@Jobs); AddRoot(@Scratch);
+  AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@Scratch);
   if FirstInEngine(AsyncCtxRootedGen) then
   begin
     AddRoot(@AsyncCtx);
@@ -1836,7 +1828,7 @@ begin
   end;
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
-  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn]);
+  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn]);
   { the agent's job queue (9.5): all realms share it }
   if not RealmInit then
   begin
@@ -1857,6 +1849,7 @@ begin
   AsyncFromSyncHook := @AsyncFromSync;
   if not RealmInit then AtomAGQueue := NewKeyAtom('asyncGeneratorQueue', kfInternal);   { one per agent }
   Def(AsyncGeneratorProto, AtomNext, AsyncGen_Method, 'next', 0);
+  GetV(AsyncGeneratorProto, AtomNext, AsyncGenNextFn);
   Def(AsyncGeneratorProto, AtomOf('return'), AsyncGen_Method, 'return', 2);
   Def(AsyncGeneratorProto, AtomOf('throw'), AsyncGen_Method, 'throw', 1);
   Def(AsyncFromSyncIterProto, AtomNext, ASMethod, 'next', 0);
@@ -1884,6 +1877,11 @@ begin
   { HTML §8.2 WindowOrWorkerGlobalScope / Web IDL §3.7.7: global operation is enumerable }
   F := NewNativeFunction(QueueMicrotask, 'queueMicrotask', 1);
   DefineOwn(GlobalObj, AtomOf('queueMicrotask'), F, pfDefault);
+end;
+
+function AsyncGeneratorNext: TValue;
+begin
+  Result := AsyncGenNextFn;
 end;
 
 function NewPendingPromise: TValue;
