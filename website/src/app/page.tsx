@@ -15,10 +15,10 @@ export const metadata: Metadata = {
   openGraph: { url: "/" },
 };
 
-/** The page is built once and renewed in the background after this many
- *  seconds, which is how long its test262 and benchmark data is kept too. Its
- *  text does not depend on the request, so no visitor waits for the data. */
-export const revalidate = 900;
+/** Rendered per request, as the other pages with results are: their data is
+ *  cached between requests, and reading it while the site is built takes longer
+ *  than the minute a page has there. */
+export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
   const [release, test262, performance] = await Promise.all([
