@@ -126,17 +126,7 @@
     // prototype.
 
     // ---------------- 9.2 locale and parameter negotiation ----------------
-    var available = null;
-    var availableCount = 0;
-    function availableLocales() {
-      if (available === null) {
-        var a = intlOp(2), set = ObjectCreate(null);
-        for (var i = 0; i < a.length; i++) set[a[i]] = true;
-        availableCount = a.length;
-        available = set;
-      }
-      return available;
-    }
+    function isAvailableLocale(tag) { return intlOp(2, tag); }
     function DefaultLocale() { return intlOp(3); }
     // (a NUL would end the tag at the native boundary)
     function IsStructurallyValidLanguageTag(t) { for (var i = 0; i < t.length; i++) if (t[i] === "\0") return false; return intlOp(0, t); }
@@ -186,12 +176,12 @@
       return r === null ? locale : StringPrototypeSlice(locale, 0, r[0]) + StringPrototypeSlice(locale, r[1]);
     }
     // 9.2.2 LookupMatchingLocaleByPrefix (BestFit matches the same way)
-    function LookupMatchingLocale(availableSet, requested) {
+    function LookupMatchingLocale(requested) {
       for (var i = 0; i < requested.length; i++) {
         var locale = requested[i], r = unicodeExtensionRange(locale), extension = r === null ? "" : StringPrototypeSlice(locale, r[0], r[1]);
         var prefix = removeUnicodeExtension(locale);
         while (prefix !== "") {
-          if (availableSet[prefix] === true) return { locale: prefix, extension: extension };
+          if (isAvailableLocale(prefix)) return { locale: prefix, extension: extension };
           var pos = StringPrototypeLastIndexOf(prefix, "-");
           if (pos < 0) break;
           if (pos >= 2 && prefix[pos - 2] === "-") pos -= 2;
@@ -241,8 +231,8 @@
       return "";
     }
     // 9.2.7 ResolveLocale; localeData(locale, key) gives the supported values, the default first
-    function ResolveLocale(availableSet, requested, options, relevantKeys, localeData) {
-      var r = LookupMatchingLocale(availableSet, requested);
+    function ResolveLocale(requested, options, relevantKeys, localeData) {
+      var r = LookupMatchingLocale(requested);
       if (r === undefined) r = { locale: DefaultLocale(), extension: "" };
       var foundLocale = r.locale, result = rec();
       result.dataLocale = foundLocale;
@@ -273,6 +263,19 @@
       if (supported.length > 0) foundLocale = InsertUnicodeExtensionAndCanonicalize(foundLocale, [], supported);
       result.locale = foundLocale;
       return result;
+    }
+    // make(locales, options), its last result kept for a call with no options whose locales is a string or undefined:
+    // such a call runs no script code and resolves the same way every time, and a sort calls localeCompare per pair
+    function keepingLast(make) {
+      var last = null, lastLocales;
+      return function (locales, options) {
+        if (options !== undefined || locales !== undefined && typeof locales !== "string") return make(locales, options);
+        if (last === null || lastLocales !== locales) {
+          last = make(locales, options);
+          lastLocales = locales;
+        }
+        return last;
+      };
     }
     // 9.2.13 GetOption
     function GetOption(options, property, type, values, fallback) {
@@ -332,7 +335,7 @@
       return true;
     }
     // 9.2.8 ResolveOptions; descriptors: [property, key, type, values]
-    function ResolveOptions(availableSet, localeData, relevantKeys, descriptors, locales, options, coerce, requireOptions, modify) {
+    function ResolveOptions(localeData, relevantKeys, descriptors, locales, options, coerce, requireOptions, modify) {
       var requested = CanonicalizeLocaleList(locales);
       if (requireOptions && options === undefined) throw typeError("options are required");
       options = coerce ? CoerceOptionsToObject(options) : GetOptionsObject(options);
@@ -349,22 +352,22 @@
         opt[d[1]] = value;
       }
       if (modify !== undefined) modify(opt);
-      var r = ResolveLocale(availableSet, requested, opt, relevantKeys, localeData);
+      var r = ResolveLocale(requested, opt, relevantKeys, localeData);
       return { options: options, resolved: r, resolution: opt };
     }
     // 9.2.10 FilterLocales (SupportedLocales)
-    function FilterLocales(availableSet, requested, options) {
+    function FilterLocales(requested, options) {
       options = CoerceOptionsToObject(options);
       GetOption(options, "localeMatcher", "string", ["lookup", "best fit"], "best fit");
       var subset = [];
       for (var i = 0; i < requested.length; i++) {
-        if (LookupMatchingLocale(availableSet, [removeUnicodeExtension(requested[i])]) !== undefined) append(subset, requested[i]);
+        if (LookupMatchingLocale([removeUnicodeExtension(requested[i])]) !== undefined) append(subset, requested[i]);
       }
       return subset;
     }
     function supportedLocalesOf(locales, options) {
       var requested = CanonicalizeLocaleList(locales);
-      return FilterLocales(availableLocales(), requested, options);
+      return FilterLocales(requested, options);
     }
     function noData() { return [null]; }
 
@@ -539,7 +542,7 @@
     function PluralRules(locales = undefined, options = undefined) {
       if (new.target === undefined) throw typeError("Constructor Intl.PluralRules requires 'new'");
       var o = this;
-      var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, true);
+      var res = ResolveOptions(noData, [], [], locales, options, true);
       options = res.options;
       var s = rec();
       s.kind = "PluralRules"; s.locale = res.resolved.locale;
@@ -596,7 +599,7 @@
     function ListFormat(locales = undefined, options = undefined) {
       if (new.target === undefined) throw typeError("Constructor Intl.ListFormat requires 'new'");
       var o = this;
-      var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, false);
+      var res = ResolveOptions(noData, [], [], locales, options, false);
       options = res.options;
       var s = rec();
       s.kind = "ListFormat"; s.locale = res.resolved.locale;
@@ -777,7 +780,7 @@
       return o;
     }
     function initNumberFormat(locales, options) {
-      var res = ResolveOptions(availableLocales(), nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]],
+      var res = ResolveOptions(nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]],
         locales, options, true);
       options = res.options;
       var s = rec();
@@ -803,13 +806,14 @@
       return s;
     }
     makeService(NumberFormat, "NumberFormat", 0, NumberFormatProto);
-    // the locale ICU formats with: the numbering system as its nu keyword
+    // the locale ICU formats with: the numbering system as its numbers keyword, ICU's own spelling of -u-nu-. For an
+    // extension ICU first loads its table of every key and value, about 10 ms of the first number format in a process
     function icuLocale(s) {
       if (s.icuLocale === undefined) {
         var l = removeUnicodeExtension(s.locale);
         var px = StringPrototypeIndexOf(l, "-x-");
         if (px >= 0) l = StringPrototypeSlice(l, 0, px);
-        s.icuLocale = s.numberingSystem ? l + "-u-nu-" + s.numberingSystem : l;
+        s.icuLocale = s.numberingSystem ? l + "@numbers=" + s.numberingSystem : l;
       }
       return s.icuLocale;
     }
@@ -938,13 +942,14 @@
       return r;
     } }.resolvedOptions);
     // 21.1.3.4 Number.prototype.toLocaleString, 21.2.3.2 BigInt.prototype.toLocaleString
-      lazy.resolve(NumberProto, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
+    var localeNumberFormat = keepingLast(initNumberFormat);
+    lazy.resolve(NumberProto, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
       var x = NumberPrototypeValueOf(this);
-      return FormatNumeric(initNumberFormat(locales, options), x);
+      return FormatNumeric(localeNumberFormat(locales, options), x);
     } }.toLocaleString);
     lazy.resolve(BigIntProto, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
       var x = BigIntPrototypeValueOf(this);
-      return FormatNumeric(initNumberFormat(locales, options), { d: "" + x });
+      return FormatNumeric(localeNumberFormat(locales, options), { d: "" + x });
     } }.toLocaleString);
 
 
@@ -1161,9 +1166,9 @@
       // the tag matches by prefix, most used first, that Intl.NumberFormat supports there; CLDR lists them as the
       // default, native, traditional and finance systems. Without ICU no locale is available, and the embedded CLDR
       // answers for the tag itself.
-      var found = s.locale, set = availableLocales();
-      if (availableCount > 0) {
-        var m = LookupMatchingLocale(set, [s.locale]);
+      var found = s.locale;
+      if (intlOp(29)) {
+        var m = LookupMatchingLocale([s.locale]);
         if (m === undefined) return ["latn"];
         found = m.locale;
       }
@@ -1311,7 +1316,7 @@
     // 11.1.2 CreateDateTimeFormat (Temporal's required and defaults)
     function CreateDateTimeFormat(locales, options, required, defaults, toLocaleStringTimeZone) {
       var hour12;
-      var res = ResolveOptions(availableLocales(), dtfData, ["ca", "hc", "nu"],
+      var res = ResolveOptions(dtfData, ["ca", "hc", "nu"],
         [["calendar", "ca", "string", undefined], ["numberingSystem", "nu", "string", undefined],
          ["hour12", "hour12", "boolean", undefined], ["hourCycle", "hc", "string", ["h11", "h12", "h23", "h24"]]],
         locales, options, true, false, function (opt) {
@@ -1662,7 +1667,7 @@
       var s = rec();
       s.kind = "Collator";
       s.usage = GetOption(options, "usage", "string", ["sort", "search"], "sort");
-      var res = ResolveOptions(availableLocales(), coData, ["co", "kf", "kn"],
+      var res = ResolveOptions(coData, ["co", "kf", "kn"],
         [["collation", "co", "string", undefined], ["numeric", "kn", "boolean", undefined], ["caseFirst", "kf", "string", ["upper", "lower", "false"]]],
         listCopy(requested), options, false);
       var r = res.resolved;
@@ -1728,11 +1733,11 @@
     } }.toLocaleUpperCase);
 
     // 22.1.3.12 String.prototype.localeCompare (ECMA-402 19.1.1)
+    var localeCollator = keepingLast(function (locales, options) { return Slots.get(new Collator(locales, options)); });
     lazy.resolve(StringProto, "localeCompare", { localeCompare(that, locales = undefined, options = undefined) {
       if (this === null || this === undefined) throw typeError("String.prototype.localeCompare called on null or undefined");
       var S = ToString(this), T = ToString(that);
-      var c = new Collator(locales, options);
-      return CompareStrings(Slots.get(c), S, T);
+      return CompareStrings(localeCollator(locales, options), S, T);
     } }.localeCompare);
 
     // ---------------- 18 RelativeTimeFormat ----------------
@@ -1740,7 +1745,7 @@
     function RelativeTimeFormat(locales = undefined, options = undefined) {
       if (new.target === undefined) throw typeError("Constructor Intl.RelativeTimeFormat requires 'new'");
       var o = this;
-      var res = ResolveOptions(availableLocales(), nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]], locales, options, true);
+      var res = ResolveOptions(nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]], locales, options, true);
       options = res.options;
       var s = rec();
       s.kind = "RelativeTimeFormat";
@@ -1870,7 +1875,7 @@
     function DisplayNames(locales, options) {
       if (new.target === undefined) throw typeError("Constructor Intl.DisplayNames requires 'new'");
       var o = this;
-      var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, false, true);
+      var res = ResolveOptions(noData, [], [], locales, options, false, true);
       options = res.options;
       var s = rec();
       s.kind = "DisplayNames";
@@ -1939,7 +1944,7 @@
     function Segmenter(locales = undefined, options = undefined) {
       if (new.target === undefined) throw typeError("Constructor Intl.Segmenter requires 'new'");
       var o = this;
-      var res = ResolveOptions(availableLocales(), noData, [], [], locales, options, false);
+      var res = ResolveOptions(noData, [], [], locales, options, false);
       options = res.options;
       var s = rec();
       s.kind = "Segmenter";
@@ -2071,7 +2076,7 @@
     function DurationFormat(locales = undefined, options = undefined) {
       if (new.target === undefined) throw typeError("Constructor Intl.DurationFormat requires 'new'");
       var o = this;
-      var res = ResolveOptions(availableLocales(), nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]], locales, options, false);
+      var res = ResolveOptions(nuData, ["nu"], [["numberingSystem", "nu", "string", undefined]], locales, options, false);
       options = res.options;
       var s = rec();
       s.kind = "DurationFormat";

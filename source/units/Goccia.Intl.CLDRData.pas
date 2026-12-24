@@ -151,6 +151,24 @@ begin
   until Result;
 end;
 
+{ AKey against the ALength UTF-8 bytes of a key at AOffset, in the order the sections are sorted in: their keys are
+  ASCII, so a byte is a UTF-16 code unit. Negative, 0 or positive. }
+function CompareKeyBytes(const AKey: string; const ABuffer: TBytes; AOffset, ALength: Integer): Integer;
+var
+  Index, Shared: Integer;
+begin
+  Shared := Length(AKey);
+  if ALength < Shared then
+    Shared := ALength;
+  for Index := 0 to Shared - 1 do
+  begin
+    Result := Ord(AKey[Index + 1]) - ABuffer[AOffset + Index];
+    if Result <> 0 then
+      Exit;
+  end;
+  Result := Length(AKey) - ALength;
+end;
+
 function TryGetKeyValue(const ABuffer: TBytes; ADataOffset, ADataLength: Integer;
   const AKey: string; out AValue: string): Boolean;
 var
@@ -160,7 +178,6 @@ var
   EntryOffset: Integer;
   KeyOffset, KeyLength, ValueOffset, ValueLength: Integer;
   AbsoluteKeyOffset: Int64;
-  EntryKey: string;
   CompareResult: Integer;
 begin
   Result := False;
@@ -209,8 +226,7 @@ begin
     if not HasBytesAvailable(ABuffer, Integer(AbsoluteKeyOffset), KeyLength) then
       Exit;
 
-    EntryKey := CopyStringFromBytes(ABuffer, Integer(AbsoluteKeyOffset), KeyLength);
-    CompareResult := CompareStr(AKey, EntryKey);
+    CompareResult := CompareKeyBytes(AKey, ABuffer, Integer(AbsoluteKeyOffset), KeyLength);
 
     if CompareResult = 0 then
     begin

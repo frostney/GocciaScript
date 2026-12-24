@@ -5,7 +5,7 @@ unit Goccia.Intl;
   embedded in the binary), through one native, intlOp(op, ...), given to the prelude.
     0 isValidTag(tag)                       -> Boolean (IsStructurallyValidLanguageTag)
     1 canonicalize(tag)                     -> String, or null for a tag that is not valid
-    2 availableLocales()                    -> Array of Strings
+    2 isAvailableLocale(tag)                -> Boolean (a canonical tag without a Unicode extension)
     3 defaultLocale()                       -> String
     4 calendars(locale)                     -> Array (the locale's preferred first)
     5 collations(locale)                    -> Array
@@ -27,6 +27,7 @@ unit Goccia.Intl;
     26 timeZoneId(tz)                       -> the identifier in its case from the time zone database, or null
     27 systemTimeZone()                     -> String
     28 selectPluralDecimal(locale, opts, decimalString, ordinal) -> category as opts round it, or undefined
+    29 hasAvailableLocales()                -> Boolean, false without ICU
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
     41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1
@@ -356,7 +357,7 @@ begin
     begin
       if (NS = '') or (DateTimeZeroDigit(UnicodeString(NS)) = '') then Exit;
       Opts.NumberingSystem := '';
-      Loc := StringReplace(Loc, '-u-nu-' + NS, '', []);
+      Loc := StringReplace(Loc, '@numbers=' + NS, '', []);
     end;
     if Parts then
     begin
@@ -402,7 +403,7 @@ begin
         S := CanonicalizeUnicodeLocaleId(SArg(Args, Argc, 2));
         if S = '' then Res := VNull else Res := UStr(S);
       end;
-    2: Res := StrArray(AvailableLocaleList);
+    2: Res := MkBool(IsAvailableLocale(SArg(Args, Argc, 2)));
     3: Res := UStr(DefaultLocale);
     4:
       if TryICUGetLocaleCalendars(SArg(Args, Argc, 2), A) then Res := StrArray(A)
@@ -571,6 +572,7 @@ begin
         if TryICUSelectPluralDecimal(SArg(Args, Argc, 2), SArg(Args, Argc, 4), NumOpts(Args[3]), PluralType, S) then
           Res := UStr(S);
       end;
+    29: Res := MkBool(HasAvailableLocales);
     30:
       if (Argc >= 5) and ToBool(Args[5]) then
       begin
