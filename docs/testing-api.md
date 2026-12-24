@@ -230,7 +230,7 @@ Where this differs from Vitest:
 
 A mock function's `name` is `Mock` and a spy's is the name of the function it replaces, as in Vitest. The sample of a matcher in a failure message prints them as `[Function Mock]` and `[Function save]`.
 
-A snapshot prints a mock as `[MockFunction]`, with its calls and results, and a spy as `[MockFunction save]`: `getMockName()` of a spy is the name of the function it replaces. `mockName()` gives either another name, and `mockReset()` takes that name away again.
+A snapshot prints a mock as `[MockFunction]`, with its calls and results once it was called, and a spy as `[MockFunction save]`: `getMockName()` of a spy is the name of the function it replaces. `mockName()` gives either another name, and `mockReset()` takes that name away again.
 
 ```javascript
 // Create a mock function

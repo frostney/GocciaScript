@@ -455,8 +455,9 @@ A snapshot names an object by its constructor's `name`, so an instance of `class
 Where Vitest throws, a snapshot still prints these:
 
 - An array, typed array, buffer or `DataView` whose `constructor` is `null` or `undefined` has its type's name.
-- An object that only inherits from `ArrayBuffer.prototype`, `DataView.prototype`, `Map.prototype` or `Set.prototype` is
-  empty: `DataView []`, `Map {}`.
+- An object that only inherits from `ArrayBuffer.prototype`, `DataView.prototype`, `Map.prototype` or `Set.prototype`
+  has no bytes or entries, so `Object.create(Map.prototype)` prints as `Map {}` and a `DataView` one as `DataView []`.
+- An object whose `constructor` getter throws prints under a serializer's `min` setting, which leaves names out.
 - A matcher whose sample holds the matcher itself prints `[Circular]` there.
 
 Local runs create missing snapshots. Existing mismatches fail until the runner

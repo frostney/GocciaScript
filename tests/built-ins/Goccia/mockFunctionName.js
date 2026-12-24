@@ -3,7 +3,8 @@ description: A mock function is named Mock and a spy after the function it repla
 features: [Goccia]
 ---*/
 
-// The names are Vitest 4.1.10's; its failure message cuts the sample.
+// The names are Vitest 4.1.10's, except a mock's own mock name, which Vitest calls vi.fn(); its failure message cuts
+// the sample.
 const messageOf = (f) => {
   try {
     f();
