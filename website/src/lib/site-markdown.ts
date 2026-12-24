@@ -249,7 +249,7 @@ export function renderHomeMarkdown(
     "",
     "## Recommended language profile",
     "",
-    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure remains a separate host decision: `eval` is installed only when an embedder opts in through the engine's `EnableEval` option, with no CLI flag or config key, while `Function()` requires an explicit unsafe opt-in.",
+    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure is separate: the host removes `eval`, and no setting installs it, while `Function()` requires an explicit unsafe opt-in.",
     "",
     "| Form | Implemented | Default profile | Enablement / exposure | Standards source |",
     "|------|-------------|-----------------|-----------------------|------------------|",
