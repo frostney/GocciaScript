@@ -244,7 +244,7 @@ describe("text contrast", () => {
     const links = declaring(
       "--accent: light-dark(var(--amber-2), var(--amber))",
     );
-    for (const box of [".prestable-banner", ".docs-prose th"])
+    for (const box of [".docs-prose blockquote", ".docs-prose th"])
       expect(links).toContain(box);
   });
 });

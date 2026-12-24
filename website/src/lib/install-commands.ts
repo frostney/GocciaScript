@@ -1,4 +1,4 @@
-import { GITHUB_REPO_URL, parseSemverTag } from "@/lib/github";
+import { GITHUB_REPO_URL } from "@/lib/github";
 import { CANONICAL_SITE_URL } from "@/lib/site-url";
 
 // Resolved against the canonical URL rather than appended to it: the canonical
@@ -42,21 +42,23 @@ $env:INSTANTFPCOPTIONS = "-Fu./source/shared"
 instantfpc build.pas runner testrunner repl
 .\\build\\GocciaRunner.exe --help`;
 
-export const FPC_TOOLCHAIN_INSTALL_URL =
-  "https://github.com/frostney/fpc-toolchain#install-locally";
-
 export const HOMEBREW_INSTALL_COMMAND =
   "brew install frostney/tap/gocciascript";
 
-/** The runner binary a release archive carries. 0.14 renamed
- *  `GocciaScriptLoader` to `GocciaRunner`; the install page renders
- *  commands for the latest release, which may still predate the rename.
- *  Tags that are not semver (the rolling `nightly`) and the `v0.0.0`
- *  placeholder use the current name. */
-export function runnerBinaryForRelease(tag: string): string {
-  const semver = parseSemverTag(tag);
-  if (semver && semver.major === 0 && semver.minor > 0 && semver.minor < 14) {
-    return "GocciaScriptLoader";
-  }
-  return "GocciaRunner";
+/** The same command for one version and another directory. */
+export const pinnedInstallCommands = (version: string) => ({
+  unix: `curl -fsSL ${installScriptUrl("/install")} |
+  GOCCIA_VERSION=${version} INSTALL_DIR=~/bin sh`,
+  windows: `$env:GOCCIA_VERSION = "${version}"
+$env:GOCCIA_INSTALL_DIR = "$HOME\\goccia"
+irm ${installScriptUrl("/install.ps1")} | iex`,
+});
+
+/** Gets the WebAssembly modules of a release into a directory of its name. */
+export function wasmDownload(tag: string) {
+  const directory = `gocciascript-${tag.replace(/^v/, "")}-wasm32-wasip1`;
+  return {
+    directory,
+    command: `curl -L ${GITHUB_REPO_URL}/releases/download/${tag}/${directory}.tar.gz | tar xz`,
+  };
 }

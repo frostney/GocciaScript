@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { ChoiceRows } from "@/components/choice-rows";
 import { CodePanel } from "@/components/code-panel";
 import { Prose, TextLink } from "@/components/page-section";
+import { useVisitorOs } from "@/components/visitor-system";
 import {
   CONTROLS,
   CONTROLS_LINK,
@@ -17,22 +18,11 @@ import {
   MOVED_SECTIONS,
 } from "@/lib/home";
 import { QUICK_INSTALL_COMMANDS } from "@/lib/install-commands";
-import { detectOs } from "@/lib/os";
 
 const byId = <Item extends { id: string }>(
   items: readonly Item[],
   id: string,
 ) => items.find((item) => item.id === id) ?? items[0];
-
-/** False until the page knows, so that the first render is the server's. */
-function useIsWindows() {
-  const [isWindows, setIsWindows] = useState(false);
-  useEffect(
-    () => setIsWindows(detectOs(navigator.userAgent) === "windows"),
-    [],
-  );
-  return isWindows;
-}
 
 /** The same script, run by three hosts. */
 export function HostTabs() {
@@ -47,7 +37,7 @@ export function HostTabs() {
 
 /** The one line that installs GocciaScript on the visitor's machine. */
 export function InstallCommand() {
-  const command = QUICK_INSTALL_COMMANDS[useIsWindows() ? "windows" : "macos"];
+  const command = QUICK_INSTALL_COMMANDS[useVisitorOs()];
   return (
     <CodeBlock
       code={command}
@@ -89,7 +79,7 @@ export function InstallMethods({
   children: ReactNode;
 }) {
   const [chosen, setChosen] = useState<string | null>(null);
-  const isWindows = useIsWindows();
+  const isWindows = useVisitorOs() === "windows";
   const method = byId(methods, chosen ?? (isWindows ? "windows" : "unix"));
   return (
     <>

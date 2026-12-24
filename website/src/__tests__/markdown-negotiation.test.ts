@@ -210,6 +210,7 @@ describe("createSiteMarkdown", () => {
           "https://github.com/frostney/GocciaScript/releases/tag/v0.15.0",
         publishedAt: "2026-10-01T00:00:00Z",
         name: "GocciaScript 0.15.0",
+        assets: [],
       },
       [
         {

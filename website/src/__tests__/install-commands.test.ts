@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
-  runnerBinaryForRelease,
   SOURCE_BUILD_COMMANDS,
   SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
@@ -47,14 +46,5 @@ describe("install commands", () => {
       "instantfpc build.pas runner testrunner repl",
       ".\\build\\GocciaRunner.exe --help",
     ]);
-  });
-
-  test("names the runner each release archive carries", () => {
-    expect(runnerBinaryForRelease("v0.13.2")).toBe("GocciaScriptLoader");
-    expect(runnerBinaryForRelease("0.7.0")).toBe("GocciaScriptLoader");
-    expect(runnerBinaryForRelease("v0.14.0")).toBe("GocciaRunner");
-    expect(runnerBinaryForRelease("v1.0.0")).toBe("GocciaRunner");
-    expect(runnerBinaryForRelease("nightly")).toBe("GocciaRunner");
-    expect(runnerBinaryForRelease("v0.0.0")).toBe("GocciaRunner");
   });
 });
