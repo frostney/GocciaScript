@@ -1321,52 +1321,63 @@ begin
   Result := True;
 end;
 
-{ 23.1.3.13.1 FlattenIntoArray: Target, Source, the mapper's this and the mapper are roots at Base .. Base + 3 }
-function FlattenInto(Base: Integer; SourceLen, Start: Int64; Depth: Double; var TargetIdx: Int64): Boolean;
+{ 23.1.3.13.1 FlattenIntoArray: Target is rooted at TargetRoot, Source at SourceRoot; when MapperRoot >= 0,
+  the mapper's this is at MapperRoot - 1 and the mapper at MapperRoot }
+function FlattenInto(TargetRoot, SourceRoot, MapperRoot, Nesting: Integer; SourceLen, Start: Int64; Depth: Double;
+  var TargetIdx: Int64): Boolean;
 var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue; CB: array[0..2] of TValue; SB: Integer;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting: Integer; Ok: Boolean;{$ENDIF}
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}SavedNesting: Integer; Ok: Boolean;{$ENDIF}
 begin
   TargetIdx := Start;
   SI := 0;
   while SI < SourceLen do
   begin
-    if not HasIdx(RootAt(Base + 1), SI, Has) then Exit(False);
+    if not HasIdx(RootAt(SourceRoot), SI, Has) then Exit(False);
     if Has then
     begin
-      if not GetIdx(RootAt(Base + 1), SI, V) then Exit(False);
-      if RootAt(Base + 3) <> VUndefined then
+      if not GetIdx(RootAt(SourceRoot), SI, V) then Exit(False);
+      if MapperRoot >= 0 then
       begin
-        CB[0] := V; CB[1] := IdxVal(SI); CB[2] := RootAt(Base + 1);
-        if not CallValue(RootAt(Base + 3), RootAt(Base + 2), @CB[0], 3, V) then Exit(False);
+        CB[0] := V; CB[1] := IdxVal(SI); CB[2] := RootAt(SourceRoot);
+        if not CallValue(RootAt(MapperRoot), RootAt(MapperRoot - 1), @CB[0], 3, V) then Exit(False);
       end;
       IsArr := False;
       if Depth > 0 then
         if not IsArrayV(V, IsArr) then Exit(False);
       if IsArr then
       begin
+        { check the native stack every 16 levels (~2 KiB against the 512 KiB margin), keeping shallow flat() free of
+          the noinline NativeStackLow call while catching deep or cyclic arrays well before the stack ends }
+        if ((Nesting and 15) = 15) and (NativeStackLow or (TempTop >= TEMP_ROOTS_MAX - 64)) then
+          Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         SB := TempTop;
-        PushRoot(RootAt(Base)); PushRoot(V); PushRoot(VUndefined); PushRoot(VUndefined);
+        PushRoot(V);
         {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-        Nesting := FlattenNesting;
-        if Nesting >= FLATTEN_NESTING_MAX then
+        SavedNesting := FlattenNesting;
+        if SavedNesting >= FLATTEN_NESTING_MAX then
         begin
-          PopRoots(4);
+          PopRoots(1);
           Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         end;
-        FlattenNesting := Nesting + 1;
-        Ok := LengthOfArrayLike(RootAt(SB + 1), ELen) and FlattenInto(SB, ELen, TargetIdx, Depth - 1, TargetIdx);
-        FlattenNesting := Nesting;
-        if not Ok then begin PopRoots(4); Exit(False); end;
+        FlattenNesting := SavedNesting + 1;
+        Ok := LengthOfArrayLike(RootAt(SB), ELen) and
+              FlattenInto(TargetRoot, SB, -1, Nesting + 1, ELen, TargetIdx, Depth - 1, TargetIdx);
+        FlattenNesting := SavedNesting;
+        if not Ok then begin PopRoots(1); Exit(False); end;
         {$ELSE}
-        if not LengthOfArrayLike(RootAt(SB + 1), ELen) or
-           not FlattenInto(SB, ELen, TargetIdx, Depth - 1, TargetIdx) then begin PopRoots(4); Exit(False); end;
+        if not LengthOfArrayLike(RootAt(SB), ELen) or
+           not FlattenInto(TargetRoot, SB, -1, Nesting + 1, ELen, TargetIdx, Depth - 1, TargetIdx) then
+        begin
+          PopRoots(1);
+          Exit(False);
+        end;
         {$ENDIF}
-        PopRoots(4);
+        PopRoots(1);
       end
       else
       begin
         if TargetIdx >= MAX_SAFE then Exit(ThrowTypeError('Flattened array exceeds the maximum array-like length'));
-        if not CreateIdx(RootAt(Base), TargetIdx, V) then Exit(False);
+        if not CreateIdx(RootAt(TargetRoot), TargetIdx, V) then Exit(False);
         Inc(TargetIdx);
       end;
     end;
@@ -1389,10 +1400,10 @@ begin
   end;
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
   Base := TempTop;
-  PushRoot(A); PushRoot(Args[0]); PushRoot(VUndefined); PushRoot(VUndefined);
-  if not FlattenInto(Base, Len, 0, D, T) then begin PopRoots(4); Exit(False); end;
+  PushRoot(A); PushRoot(Args[0]);
+  if not FlattenInto(Base, Base + 1, -1, 0, Len, 0, D, T) then begin PopRoots(2); Exit(False); end;
   Res := RootAt(Base);
-  PopRoots(4);
+  PopRoots(2);
   Result := True;
 end;
 
@@ -1406,7 +1417,7 @@ begin
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
   Base := TempTop;
   PushRoot(A); PushRoot(Args[0]); PushRoot(Arg(Args, Argc, 2)); PushRoot(Args[1]);
-  if not FlattenInto(Base, Len, 0, 1, T) then begin PopRoots(4); Exit(False); end;
+  if not FlattenInto(Base, Base + 1, Base + 3, 0, Len, 0, 1, T) then begin PopRoots(4); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(4);
   Result := True;
