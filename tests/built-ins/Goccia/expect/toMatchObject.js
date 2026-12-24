@@ -1628,6 +1628,17 @@ describe("toMatchObject with an expected error matches the received error's keys
     expect([withKeys("e", { x: 1 })]).toMatchObject([new Error("e")]);
   });
 
+  test("an error matches itself, whatever its name, message or getters", () => {
+    const named = Object.defineProperty(new Error("m"), "name", { value: NaN });
+    const told = Object.defineProperty(new Error("m"), "message", { value: NaN });
+    let n = 0;
+    const counting = Object.defineProperty(new Error("m"), "count", { get: () => ++n, enumerable: true });
+    expect(named).toMatchObject(named);
+    expect(told).toMatchObject(told);
+    expect(counting).toMatchObject(counting);
+    expect({ e: counting }).toMatchObject({ e: counting });
+  });
+
   test("the name and the message are compared by ===", () => {
     const named = (name) => Object.defineProperty(new Error("e"), "name", { value: name });
     const told = (message) => Object.defineProperty(new Error("e"), "message", { value: message });
@@ -1684,6 +1695,29 @@ describe("toMatchObject with errors whose cause or errors hold themselves, as Vi
     const keyed = Object.assign(selfCaused("e"), { x: 1 });
     expect(keyed).not.toMatchObject(selfCaused("e"));
     expect(selfCaused("e")).not.toMatchObject(keyed);
+  });
+});
+
+describe("toMatchObject counts only an array's own indices, as Vitest does", () => {
+  test("a hole stays a hole when the prototype holds its index", () => {
+    const indexedPrototype = Object.assign(Object.create(Array.prototype), { 0: 1 });
+    expect(Object.setPrototypeOf([, 2], indexedPrototype)).not.toMatchObject([1, 2]);
+  });
+
+  test("an index on Object.prototype is no element, even after a comparison that found none there", () => {
+    // twenty elements, past the short-array check, so the prototype walk decides
+    const long = Array.from({ length: 20 }, (_, i) => i);
+    const holey = long.slice();
+    delete holey[0];
+    long[0] = 1;
+    expect(long).toEqual(long.slice());
+    // the prototype's value is the element's, so only counting the hole as no element tells them apart
+    Object.prototype[0] = 1;
+    try {
+      expect(holey).not.toMatchObject(long);
+    } finally {
+      delete Object.prototype[0];
+    }
   });
 });
 

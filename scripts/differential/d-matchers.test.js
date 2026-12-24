@@ -2944,6 +2944,18 @@ describe("the keys deep equality lists", () => {
     expect(named({ a: 1 })).not.toMatchObject(named({ a: 1 }));
   });
 
+  test("toMatchObject matches an error with itself", () => {
+    const named = Object.defineProperty(new Error("m"), "name", { value: NaN });
+    let n = 0;
+    const counting = Object.defineProperty(new Error("m"), "count", { get: () => ++n, enumerable: true });
+    expect(named).toMatchObject(named);
+    expect({ e: counting }).toMatchObject({ e: counting });
+  });
+
+  test("toMatchObject counts only an array's own indices", () => {
+    expect(Object.setPrototypeOf([, 2], Object.assign(Object.create(Array.prototype), { 0: 1 }))).not.toMatchObject([1, 2]);
+  });
+
   test("toMatchObject ends at an error that is its own cause or lists itself", () => {
     const selfCaused = () => {
       const e = new Error("e");

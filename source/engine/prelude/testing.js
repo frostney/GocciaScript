@@ -1495,6 +1495,12 @@
     // compares their causes and errors: an error met again there equals only the partner it was paired with, so a
     // cause or an AggregateError's errors that hold the error itself end the walk
     function partialError(a, b, iterablePairs, arrayPairs, activeShapes) {
+      // Vitest's testers leave an error to eq, whose Object.is comes first: an error matches itself, whatever its
+      // name, message or getters
+      if (a === b) {
+        shapeHits++;
+        return true;
+      }
       const paired = pathPair(arrayPairs, a, b);
       if (paired !== undefined) {
         shapeHits++;
