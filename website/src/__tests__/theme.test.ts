@@ -206,6 +206,7 @@ describe("text contrast", () => {
   test.each([
     ["amber", "paper"],
     ["amber-2", "paper-2"],
+    ["amber-2", "paper-3"],
     ["ink-2", "paper-3"],
     ["ink-3", "paper"],
   ])("%s reads on %s in both themes", (text, ground) => {
@@ -222,5 +223,7 @@ describe("text contrast", () => {
     expect(contrast(color("code-dim")[0], color("paper-3")[1])).toBeGreaterThan(
       4.5,
     );
+    for (const token of ["comment", "punctuation"])
+      expect(theme).toContain(`--color-syntax-${token}: var(--code-dim);`);
   });
 });

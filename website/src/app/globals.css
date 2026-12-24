@@ -182,12 +182,17 @@ a[aria-current="page"] {
 .prestable-note,
 .prestable-banner,
 .install-next,
-.install-version,
 .feature-card,
 .arch-card,
 .content-section.border-y,
 .tcc-toggle-note,
-.tcc-flow-goccia {
+.tcc-flow-goccia,
+.docs-main blockquote,
+.docs-main th {
+  --accent: light-dark(var(--amber-2), var(--amber));
+}
+/* A component's link gets a grey ground under the pointer. */
+a[class*="astryx-"]:is(:hover, :active) {
   --accent: light-dark(var(--amber-2), var(--amber));
 }
 a:hover {
@@ -552,27 +557,6 @@ p {
 .install-line .dollar {
   color: var(--ink-3);
   user-select: none;
-}
-.install-version {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.55rem;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 8%, var(--paper-2));
-  border: 1px solid color-mix(in oklab, var(--accent) 30%, var(--rule-soft));
-  border-radius: 999px;
-  text-decoration: none;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-.install-version:hover {
-  text-decoration: none;
-  background: color-mix(in oklab, var(--accent) 14%, var(--paper-2));
-  border-color: var(--accent);
 }
 
 /* Pre-1.0 stability note */
@@ -4141,7 +4125,7 @@ a.info-term {
   font-family: var(--mono);
   font-size: 0.78rem;
   line-height: 1.55;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .mermaid-block-loading pre,
 .mermaid-block-error pre {
@@ -4185,7 +4169,7 @@ a.info-term {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  color: var(--accent);
+  color: light-dark(var(--amber-2), var(--amber));
   font-size: 0.78rem;
   font-weight: 600;
   animation: copiedPop 0.32s ease-out both;
@@ -4372,7 +4356,7 @@ a.info-term {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ink-3);
+  color: var(--ink-2);
   margin-top: 0.15rem;
 }
 .tcc-flow-goccia .tcc-step-num {
@@ -4473,7 +4457,7 @@ a.info-term {
 .tcc-role {
   font-family: var(--body);
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-style: italic;
 }
 .tcc-call {
