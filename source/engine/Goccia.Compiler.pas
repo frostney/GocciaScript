@@ -6662,6 +6662,7 @@ begin
           MarkInitialized(LocalName);
         end;
     end
+    { below the top level: the parser refuses these there, export default (compiled above) included }
     else if KindOf(ModuleDeclKinds, ModuleDeclClasses, S) < Length(ModuleDeclClasses) then
       RaiseEarlyError('An import or export declaration may only appear at the top level of a module', S)
     else RaiseUnsupported('statement', S);
@@ -10999,6 +11000,62 @@ begin
   end;
 end;
 
+type
+  { 16.2.1.? top-level await: an await (or for await, await using) outside every function }
+  TTLAScan = class(TGocciaASTChildVisitor)
+  public
+    Found: Boolean;
+    procedure VisitChild(const ANode: TGocciaASTNode); override;
+    procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
+      const AFlags: TGocciaASTPartFlags); override;
+    procedure LeavePart; override;
+  end;
+
+procedure TTLAScan.EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
+  const AFlags: TGocciaASTPartFlags);
+begin
+end;
+
+procedure TTLAScan.LeavePart;
+begin
+end;
+
+procedure TTLAScan.VisitChild(const ANode: TGocciaASTNode);
+var Def: TGocciaClassDefinition; I, J: Integer;
+begin
+  if (ANode = nil) or Found then Exit;
+  CountStep;
+  { 15.7.14 ClassDefinitionEvaluation: a class's heritage, decorators and computed keys are evaluated in the
+    enclosing context, so an await there is the module's own; its bodies, initializers and static blocks are
+    functions of their own }
+  if (ANode is TGocciaClassExpression) or (ANode is TGocciaClassDeclaration) then
+  begin
+    if ANode is TGocciaClassExpression then Def := TGocciaClassExpression(ANode).ClassDefinition
+    else Def := TGocciaClassDeclaration(ANode).ClassDefinition;
+    if Def = nil then Exit;
+    for I := 0 to High(Def.Decorators) do VisitChild(Def.Decorators[I]);
+    VisitChild(Def.SuperClassExpression);
+    for I := 0 to High(Def.FElements) do
+    begin
+      for J := 0 to High(Def.FElements[I].Decorators) do VisitChild(Def.FElements[I].Decorators[J]);
+      if Def.FElements[I].IsComputed then VisitChild(Def.FElements[I].ComputedKeyExpression);
+    end;
+    Exit;
+  end;
+  if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
+     (ANode is TGocciaFunctionDeclaration) or (ANode is TGocciaObjectMethodDefinition) or
+     (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) then Exit;
+  { a for (await using x of ...) head disposes each value with an await (14.7.5.7 ForIn/OfBodyEvaluation) }
+  if (ANode is TGocciaAwaitExpression) or (ANode is TGocciaForAwaitOfStatement) or
+     ((ANode is TGocciaUsingDeclaration) and TGocciaUsingDeclaration(ANode).IsAwait) or
+     ((ANode is TGocciaForOfStatement) and TGocciaForOfStatement(ANode).IsAwaitUsing) then
+  begin
+    Found := True;
+    Exit;
+  end;
+  ANode.ForEachChild(Self);
+end;
+
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList);
 var I, Steps: Integer;
 begin
@@ -11035,7 +11092,7 @@ end;
 procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGocciaASTNode>; C: TCompiler);
 var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
-  E: TModEntry; ReqKey: UnicodeString;
+  E: TModEntry; Scan: TTLAScan; ReqKey: UnicodeString;
   ExpIndex, PublishIndex: TNameIndex; Probes: Integer;
   ImportCount, IndirectCount, LocalCount, StarCount: Integer;
   { AddImport, AddExport and AddIndirect run once for each name, one statement's names included: each looks at the
@@ -11272,10 +11329,25 @@ begin
       if MI.LocalExports[I].Slot < 0 then MI.LocalExports[I].Slot := C.ModImportNames.Count - 1 - MI.LocalExports[I].Slot;
     end;
     MI.SlotCount := C.ModImportNames.Count + C.ModPublish.Count;
-    { The parser already rejects nested import/export declarations (RefuseNestedModuleDeclaration) and records
-      whether the module has a top-level await, for-await, await-using or for-(await using) outside every function
-      (TGocciaProgram.HasTopLevelAwait). }
+    { The parser refuses a nested import or export declaration (RefuseNestedModuleDeclaration). It also notes every
+      await outside all functions, those in code it then drops included (a loop skipped with a warning, an abstract
+      member), so a module it noted one in is looked through once more; most modules have none. }
     MI.HasTLA := Prog.HasTopLevelAwait;
+    if MI.HasTLA then
+    begin
+      Scan := TTLAScan.Create;
+      try
+        I := 0;
+        while (I < Nodes.Count) and not Scan.Found do
+        begin
+          Scan.VisitChild(Nodes[I]);
+          Inc(I);
+        end;
+        MI.HasTLA := Scan.Found;
+      finally
+        Scan.Free;
+      end;
+    end;
   finally
     ExpIndex.Free; PublishIndex.Free;
     Names.Free; ExpNames.Free; ExpLocals.Free;

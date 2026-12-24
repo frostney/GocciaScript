@@ -341,8 +341,6 @@ type
     FInGeneratorFunction: Integer;
     FFunctionDepth: Integer;
     FHasTopLevelAwait: Boolean;
-    // The token at which FHasTopLevelAwait was set; no meaning while it is not.
-    FTopLevelAwaitAt: Integer;
     FTopLevelAwaitExpression: Boolean;
     FTopLevelAwaitStatement: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
@@ -579,7 +577,6 @@ type
     procedure RaiseDecoratorsBothSidesOfExport;
     procedure RaiseModuleWithStatementError(const ALine, AColumn: Integer);
     function ScriptRefusesTopLevelAwait: Boolean;
-    procedure NoteTopLevelAwait;
     procedure CheckAwaitStatement(const AConstruct: string);
     procedure RefuseAwaitExpressionWithoutAwaitContext;
     procedure RefuseAwaitUsingInSyncFunction;
@@ -4470,7 +4467,7 @@ begin
     RefuseAwaitInClassStaticBlock;
     if FFunctionDepth = 0 then
     begin
-      NoteTopLevelAwait;
+      FHasTopLevelAwait := True;
       FTopLevelAwaitExpression := True;
     end;
     Operator := Advance; // consume 'await'
@@ -9792,9 +9789,6 @@ function TGocciaParser.SkipUnsupportedLoop(const AMessage, ASuggestion: string;
 begin
   AddUnsupportedFeatureWarning(AMessage, ASuggestion, ALine, AColumn);
   RewindTo(AHeadStart);
-  // An await read in the skipped head never runs.
-  if FHasTopLevelAwait and (FTopLevelAwaitAt >= AHeadStart) then
-    FHasTopLevelAwait := False;
   SkipBalancedParens;
   SkipStatementOrBlock;
   Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn));
@@ -13161,16 +13155,6 @@ begin
     not FDetectModuleGoal;
 end;
 
-{ The token at the cursor makes the program one with a top-level await. The
-  first such token is kept, so that SkipUnsupportedLoop can take one back. }
-procedure TGocciaParser.NoteTopLevelAwait;
-begin
-  if FHasTopLevelAwait then
-    Exit;
-  FHasTopLevelAwait := True;
-  FTopLevelAwaitAt := FCurrent;
-end;
-
 { At a for await head, a for (await using …) head or an await using
   declaration (AConstruct names it): a class static block refuses it
   (ES2026 §15.7.1), explicit Script code refuses it outside functions
@@ -13186,7 +13170,7 @@ begin
   // the static block check above leaves only depth 0 outside static blocks
   if FFunctionDepth = 0 then
   begin
-    NoteTopLevelAwait;
+    FHasTopLevelAwait := True;
     FTopLevelAwaitStatement := True;
   end;
 end;
