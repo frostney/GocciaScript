@@ -273,7 +273,9 @@ type
     procedure UnsetEnvironmentVariable(const AName: string);
 
     property Fs: TSandboxVirtualFileSystem read FFs;
-    property WorkingDirectory: string read FCwd;
+    { Where a relative path starts: `/`, or where the last `cd` led. A path
+      set here is absolute and names a directory. }
+    property WorkingDirectory: string read FCwd write FCwd;
     property LastExitCode: Integer read FLastExitCode;
     property MaxOutputBytes: Int64 read FMaxOutputBytes write FMaxOutputBytes;
     property ActiveMaxOutputBytes: Int64 read FActiveMaxOutputBytes;

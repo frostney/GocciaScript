@@ -380,6 +380,9 @@ type
     FAmbiguousTopLevelAwait: Boolean;
     FDeferredAwaitIdentifier: TGocciaToken;
     FStaticBlockFunctionDepth: Integer;
+    // FFunctionDepth inside the namespace body being parsed, -1 outside one:
+    // return is refused at its top level, as in a class static block
+    FNamespaceBodyFunctionDepth: Integer;
     FPlainArrowParamFunctionDepth: Integer;
     FInClassFieldInitializer: Boolean;
     // The FFunctionDepth of the innermost class field initializer and of the
@@ -928,6 +931,10 @@ type
     procedure WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
       const ALastIndex: Integer);
     function StartsInterfaceStatement: Boolean;
+    function StartsNamespaceStatement: Boolean;
+    function NamespaceDeclaration: TGocciaNamespaceDeclaration;
+    procedure NamespaceBodyStatement(const AWritten,
+      ABody: TObjectList<TGocciaASTNode>);
     function IsAmbientDeclarationStart: Boolean;
     procedure RequireAmbientDeclarationName(const ANameIndex: Integer;
       const AMessage, ASuggestion: string);
@@ -1376,6 +1383,7 @@ begin
   FWarningCount := 0;
   FInAsyncFunction := 0;
   FStaticBlockFunctionDepth := -1;
+  FNamespaceBodyFunctionDepth := -1;
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
   FClassFieldInitializerFunctionDepth := -1;
@@ -1416,6 +1424,7 @@ begin
   FWarningCount := 0;
   FInAsyncFunction := 0;
   FStaticBlockFunctionDepth := -1;
+  FNamespaceBodyFunctionDepth := -1;
   FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
   FClassFieldInitializerFunctionDepth := -1;
@@ -1859,9 +1868,11 @@ procedure ValidateStatementListDeclarations(
   const AFileName: string; const ASourceLines: TGocciaSourceLinesFunc);
 var
   Profile: TGocciaCompileProfiler;
-  LexicalNames, VarNames, FunctionNames, StatementNames: TUnicodeStringList;
+  LexicalNames, VarNames, FunctionNames, StatementNames,
+    MergeableNames, EnumNames: TUnicodeStringList;
   Node: TGocciaASTNode;
   Declaration: TGocciaFunctionDeclaration;
+  Namespace: TGocciaNamespaceDeclaration;
   IsLexicalFunction, AllowRepeatedFunction: Boolean;
   I, J, Steps: Integer;
   DeclMask: Cardinal;
@@ -1881,6 +1892,8 @@ begin
   VarNames := TUnicodeStringList.Create;
   FunctionNames := TUnicodeStringList.Create;
   StatementNames := TUnicodeStringList.Create;
+  MergeableNames := TUnicodeStringList.Create;
+  EnumNames := TUnicodeStringList.Create;
   try
     // A long statement list, a program's top level among them, looks at the
     // run's limits as it goes (Goccia.NativeLimits CheckCompileLimits).
@@ -1891,6 +1904,39 @@ begin
       if Steps <= 0 then
         CheckCompileLimits(Steps);
       Node := ANodes[I];
+      // A namespace (#1551) merges with a function, class, enum or namespace
+      // of its name declared before it in the list, as TypeScript's
+      // declaration merging allows: it then binds nothing of its own. Any
+      // other declaration of its name, before or after it, is one too many,
+      // and so is a function or class after it (TS2434). A namespace that is
+      // not instantiated declares no value at all.
+      Namespace := nil;
+      if Node is TGocciaNamespaceDeclaration then
+        Namespace := TGocciaNamespaceDeclaration(Node)
+      else if Node is TGocciaExportNamespaceDeclaration then
+        Namespace := TGocciaExportNamespaceDeclaration(Node).Declaration;
+      if Assigned(Namespace) then
+      begin
+        // An enum is frozen when its declaration ends (proposal-enum), so a
+        // namespace that would add values to it has nowhere to put them.
+        if Namespace.IsInstantiated and
+           BindingNameSeen(EnumNames, Namespace.Name, Profile) then
+          raise TGocciaSyntaxError.Create(
+            Format(SErrorNamespaceMergesEnum, [Namespace.Name]), Node.Line,
+            Node.Column, AFileName, ASourceLines(), SSuggestNamespaceMergesEnum);
+        if Namespace.IsInstantiated and
+           not BindingNameSeen(MergeableNames, Namespace.Name, Profile) then
+        begin
+          if BindingNameSeen(LexicalNames, Namespace.Name, Profile) or
+             BindingNameSeen(VarNames, Namespace.Name, Profile) or
+             (Assigned(AParameterNames) and
+              BindingNameSeen(AParameterNames, Namespace.Name, Profile)) then
+            RaiseAlreadyDeclared(Namespace.Name);
+          LexicalNames.Add(Namespace.Name);
+          MergeableNames.Add(Namespace.Name);
+        end;
+        Continue;
+      end;
 DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       Declaration := nil;
       if ((DeclMask and Cardinal(1)) <> 0) then
@@ -1926,6 +1972,30 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
         if AllowRepeatedFunction then
           FunctionNames.Add(StatementNames[J]);
       end;
+      // what a namespace after it may merge with
+      if Assigned(Declaration) then
+        MergeableNames.Add(Declaration.Name)
+      else if Node is TGocciaClassDeclaration then
+        MergeableNames.Add(TGocciaClassDeclaration(Node).ClassDefinition.Name)
+      else if Node is TGocciaExportClassDeclaration then
+        MergeableNames.Add(
+          TGocciaExportClassDeclaration(Node).Declaration.ClassDefinition.Name)
+      else if (Node is TGocciaExportDefaultDeclaration) and
+              TGocciaExportDefaultDeclaration(Node).IsDirectDeclaration and
+              (TGocciaExportDefaultDeclaration(Node).LocalName <>
+               GOCCIA_DEFAULT_EXPORT_BINDING) then
+        // export default function f() {} and export default class C {}
+        MergeableNames.Add(TGocciaExportDefaultDeclaration(Node).LocalName)
+      else if Node is TGocciaEnumDeclaration then
+      begin
+        MergeableNames.Add(TGocciaEnumDeclaration(Node).Name);
+        EnumNames.Add(TGocciaEnumDeclaration(Node).Name);
+      end
+      else if Node is TGocciaExportEnumDeclaration then
+      begin
+        MergeableNames.Add(TGocciaExportEnumDeclaration(Node).Declaration.Name);
+        EnumNames.Add(TGocciaExportEnumDeclaration(Node).Declaration.Name);
+      end;
       if IsLexicalFunction then
         Continue;
       StatementNames.Clear;
@@ -1943,6 +2013,8 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       end;
     end;
   finally
+    EnumNames.Free;
+    MergeableNames.Free;
     StatementNames.Free;
     FunctionNames.Free;
     VarNames.Free;
@@ -8117,6 +8189,8 @@ begin
     TGocciaEmptyStatement(Result).SetTypeRanges(
       TypeRangesBetween(tsInterface, TypeStart, FCurrent));
   end
+  else if StartsNamespaceStatement then
+    Result := NamespaceDeclaration
   else if IsAmbientDeclarationStart then
   begin
     Line := Peek.StartLine;
@@ -8397,7 +8471,10 @@ var
       (AStatement is TGocciaExportFunctionDeclaration) or
       (AStatement is TGocciaExportEnumDeclaration) or
       (AStatement is TGocciaReExportDeclaration) or
-      (AStatement is TGocciaUsingDeclaration);
+      (AStatement is TGocciaUsingDeclaration) or
+      // a namespace that runs binds its name as let does
+      ((AStatement is TGocciaNamespaceDeclaration) and
+       TGocciaNamespaceDeclaration(AStatement).IsInstantiated);
   end;
 begin
   LabelToken := Advance;
@@ -10586,7 +10663,9 @@ begin
   Column := Previous.Column;
   // ES2026 15.1.1 / 15.7.1: return is only valid in a function body, not in global or module code or a class
   // static block
-  if (FFunctionDepth = 0) or (FStaticBlockFunctionDepth = FFunctionDepth) then
+  // or a namespace body (TypeScript's TS1108)
+  if (FFunctionDepth = 0) or (FStaticBlockFunctionDepth = FFunctionDepth) or
+     (FNamespaceBodyFunctionDepth = FFunctionDepth) then
     raise TGocciaSyntaxError.Create('Illegal return statement', Line, Column, FFileName, FSourceLines, '');
 
   // ES2026 §12.10.1 restricted production: return [no LineTerminator here] Expression
@@ -11749,6 +11828,15 @@ begin
   begin
     InnerDecl := EnumDeclaration;
     Result := TGocciaExportEnumDeclaration.Create(TGocciaEnumDeclaration(InnerDecl), SourceSpanAtPosition(Line, Column));
+    Exit;
+  end;
+
+  // `export namespace N { ... }` (#1551): the module exports the binding N
+  if StartsNamespaceStatement then
+  begin
+    InnerDecl := NamespaceDeclaration;
+    Result := TGocciaExportNamespaceDeclaration.Create(
+      TGocciaNamespaceDeclaration(InnerDecl), SourceSpanAtPosition(Line, Column));
     Exit;
   end;
 
@@ -20955,6 +21043,309 @@ begin
   Result := CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier],
       AFTER_INTERFACE_NAME_TOKENS);
+end;
+
+// At the start of a statement: whether a namespace declaration starts here,
+// as `interface` starts one: `namespace` and a name, on its line under ASI,
+// and after a name that is `as`, `from`, `let` or `static`, the '{' of the
+// body or the '.' of a dotted name.
+function TGocciaParser.StartsNamespaceStatement: Boolean;
+begin
+  Result := CheckUnescapedIdentifierKeyword(KEYWORD_NAMESPACE) and
+    IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier],
+      [gttLeftBrace, gttDot]);
+end;
+
+// `namespace N { ... }` or `namespace A.B.C { ... }` from its `namespace`
+// (#1551, ADR 0305). The body is parsed as a function's is, since it runs as
+// one: its var and function declarations are its own, and `return` at its
+// top level, `yield` and `await` as operators, `super` and the labels around
+// it are refused there. A dotted name is a namespace of each part, each
+// later part exported from the one before (TypeScript's emit nests them so).
+function TGocciaParser.NamespaceDeclaration: TGocciaNamespaceDeclaration;
+var
+  Line, Column, I: Integer;
+  Names: array of string;
+  Offsets: array of Integer;
+  DisplayName: string;
+  Written, Body, OuterBody: TObjectList<TGocciaASTNode>;
+  Instantiated: Boolean;
+  Fn: TGocciaFunctionExpression;
+  Inner: TGocciaNamespaceDeclaration;
+  Span: TGocciaSourceSpan;
+  SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
+  SavedDirectLabelStart, SavedNamespaceBodyFunctionDepth: Integer;
+  SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
+  SavedSuperPropertyAllowed, SavedInClassFieldInitializer: Boolean;
+  OuterDirectEvalUsage, BodyDirectEvalUsage: TGocciaDirectEvalUsage;
+  Node: TGocciaASTNode;
+begin
+  Line := Peek.StartLine;
+  Column := Peek.Column;
+  Advance; // `namespace`
+  SetLength(Names, 1);
+  SetLength(Offsets, 1);
+  Names[0] := ConsumeIdentifierBinding('Expected namespace name',
+    SSuggestNamespaceName).Lexeme;
+  Offsets[0] := Previous.Span.StartOffset;
+  DisplayName := Names[0];
+  while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
+  begin
+    if not IsIdentifierNameToken(
+       PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+      RaiseSyntaxErrorAtCursor('Expected namespace name after "."',
+        SSuggestQualifiedNamespaceName);
+    SetLength(Names, Length(Names) + 1);
+    SetLength(Offsets, Length(Offsets) + 1);
+    Names[High(Names)] := ConsumeIdentifierBinding(
+      'Expected namespace name after "."', SSuggestQualifiedNamespaceName).Lexeme;
+    Offsets[High(Offsets)] := Previous.Span.StartOffset;
+    DisplayName := DisplayName + '.' + Names[High(Names)];
+  end;
+  if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+    RaiseSyntaxErrorAtCursor('Expected "{" after namespace name',
+      SSuggestOpenBraceNamespaceBody);
+  Advance;
+
+  Written := TObjectList<TGocciaASTNode>.Create(False);
+  Body := TObjectList<TGocciaASTNode>.Create(False);
+  OuterBody := nil;
+  try
+    SavedInAsyncFunction := FInAsyncFunction;
+    SavedInGeneratorFunction := FInGeneratorFunction;
+    SavedSuperPropertyAllowed := FSuperPropertyAllowed;
+    SavedInClassFieldInitializer := FInClassFieldInitializer;
+    SavedNamespaceBodyFunctionDepth := FNamespaceBodyFunctionDepth;
+    Inc(FFunctionDepth);
+    FInAsyncFunction := 0;
+    FInGeneratorFunction := 0;
+    FSuperPropertyAllowed := False;
+    FInClassFieldInitializer := False;
+    FNamespaceBodyFunctionDepth := FFunctionDepth;
+    OuterDirectEvalUsage := EnterDirectEvalScope;
+    try
+      EnterFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
+        SavedDirectLabelStart);
+      try
+        while not Check(gttRightBrace) and not IsAtEnd do
+          NamespaceBodyStatement(Written, Body);
+        Consume(gttRightBrace, 'Expected "}" after namespace body',
+          SSuggestCloseBlock);
+        if not FEarlyErrorsChecked and (Written.Count > 0) then
+          ValidateStatementListDeclarations(Written.ToArray, True,
+            EffectiveNonStrictModeEnabled, nil, FFileName,
+            GetSourceLinesLazily);
+      finally
+        LeaveFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
+          SavedDirectLabelStart);
+      end;
+      BodyDirectEvalUsage := FDirectEvalUsage;
+    finally
+      LeaveDirectEvalScope(OuterDirectEvalUsage);
+      FNamespaceBodyFunctionDepth := SavedNamespaceBodyFunctionDepth;
+      FInClassFieldInitializer := SavedInClassFieldInitializer;
+      FSuperPropertyAllowed := SavedSuperPropertyAllowed;
+      FInGeneratorFunction := SavedInGeneratorFunction;
+      FInAsyncFunction := SavedInAsyncFunction;
+      Dec(FFunctionDepth);
+    end;
+  except
+    Written.Free;
+    Body.Free;
+    raise;
+  end;
+
+  // from `namespace` to the body's '}'
+  Span := SourceSpanAtPosition(Line, Column);
+
+  // TypeScript's getModuleInstanceState: a body of interfaces, type aliases
+  // and namespaces that are not instantiated, or no body at all, makes
+  // nothing at run time. Any other statement, `;` and `declare` included,
+  // instantiates the namespace.
+  Instantiated := False;
+  for I := 0 to Body.Count - 1 do
+  begin
+    Node := Body[I];
+    if Node is TGocciaNamespaceDeclaration then
+    begin
+      if TGocciaNamespaceDeclaration(Node).IsInstantiated then
+        Instantiated := True;
+    end
+    else if not ((Node is TGocciaEmptyStatement) and
+       (TGocciaEmptyStatement(Node).ErasedTypeKind in [etkTypeAlias,
+         etkInterface, etkExportTypeAlias, etkExportInterface])) then
+      Instantiated := True;
+    if Instantiated then
+      Break;
+  end;
+
+  // The innermost part holds the body; each part before it holds the next,
+  // exported.
+  Inner := nil;
+  for I := High(Names) downto 0 do
+  begin
+    if I < High(Names) then
+    begin
+      OuterBody := TObjectList<TGocciaASTNode>.Create(False);
+      OuterBody.Add(Inner);
+      Body := OuterBody;
+    end;
+    Fn := TGocciaFunctionExpression.Create(nil,
+      TGocciaBlockStatement.Create(Body, Span), Span);
+    Fn.ParsedInStrictMode := FStrictModeActive;
+    Fn.DirectEvalUsage := BodyDirectEvalUsage;
+    if I = 0 then
+      Result := TGocciaNamespaceDeclaration.Create(Names[I], Fn, Written, Span)
+    else
+      Result := TGocciaNamespaceDeclaration.Create(Names[I], Fn,
+        TObjectList<TGocciaASTNode>.Create(False), Span);
+    Result.NameOffset := Offsets[I];
+    Result.IsInstantiated := Instantiated;
+    Result.IsExported := I > 0;
+    Inner := Result;
+  end;
+  Result.DisplayName := DisplayName;
+end;
+
+// One statement of a namespace body: AWritten gets it as written, ABody what
+// runs. `export` before a declaration makes what it declares a property of
+// the namespace's object, as TypeScript's emit does: an exported variable is
+// written to the property (TGocciaNamespaceExportVariables), and an exported
+// function, class or enum is copied to it where its declaration stands
+// (TGocciaNamespaceExportBinding). Export lists, defaults, re-exports and
+// `export =` are module syntax, refused as TypeScript refuses them (TS1194,
+// TS1063).
+procedure TGocciaParser.NamespaceBodyStatement(const AWritten,
+  ABody: TObjectList<TGocciaASTNode>);
+var
+  ExportToken, DecoratorStart: TGocciaToken;
+  Decorators: TGocciaDecoratorList;
+  S: TGocciaStatement;
+  Nested: TGocciaNamespaceDeclaration;
+  Span: TGocciaSourceSpan;
+  HasDecorators: Boolean;
+  AmbientStart, I, Depth: Integer;
+  AmbientConst, AtName: Boolean;
+  Token: TGocciaToken;
+  Binding: TGocciaNamespaceExportBinding;
+begin
+  HasDecorators := False;
+  Decorators := nil;
+  DecoratorStart := nil;
+  if Check(gttAt) then
+  begin
+    // proposal-decorators: `DecoratorList? export ClassDeclaration`
+    DecoratorStart := Peek;
+    Decorators := ParseDecorators;
+    if not Check(gttExport) then
+    begin
+      S := DecoratedClassDeclaration(Decorators, DecoratorStart);
+      AWritten.Add(S);
+      ABody.Add(S);
+      Exit;
+    end;
+    HasDecorators := True;
+  end;
+  if not Check(gttExport) then
+  begin
+    S := StatementWithoutDirectLabels;
+    AWritten.Add(S);
+    ABody.Add(S);
+    Exit;
+  end;
+  ExportToken := Advance;
+  if Check(gttDefault) or Check(gttLeftBrace) or Check(gttStar) or
+     Check(gttAssign) or Check(gttImport) or
+     (CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
+      (CheckNext(gttLeftBrace) or CheckNext(gttStar))) then
+    raise TGocciaSyntaxError.Create(SErrorNamespaceExportForm,
+      ExportToken.StartLine, ExportToken.Column, FFileName, FSourceLines,
+      SSuggestNamespaceExportForm);
+  if not HasDecorators and StartsNamespaceStatement then
+  begin
+    Nested := NamespaceDeclaration;
+    Nested.IsExported := True;
+    Span := SourceSpanAtPosition(ExportToken.StartLine, ExportToken.Column);
+    AWritten.Add(TGocciaExportNamespaceDeclaration.Create(Nested, Span));
+    ABody.Add(Nested);
+    Exit;
+  end;
+  // `export declare let x: T, y: U;`: the names, read back from the tokens
+  // the erased declaration covered
+  AmbientStart := -1;
+  AmbientConst := False;
+  if not HasDecorators and CheckUnescapedIdentifierKeyword(KEYWORD_DECLARE) and
+     (CheckNext(gttLet) or CheckNext(gttConst) or CheckNext(gttVar)) then
+  begin
+    AmbientStart := FCurrent + 2;
+    AmbientConst := CheckNext(gttConst);
+  end;
+  S := ExportDeclaration(Decorators, DecoratorStart);
+  AWritten.Add(S);
+  if (AmbientStart >= 0) and (S is TGocciaEmptyStatement) then
+  begin
+    ABody.Add(S);
+    // A name is the first word at bracket depth 0 and each word after a ','
+    // there; a type's brackets, generic arguments included, nest.
+    Depth := 0;
+    AtName := True;
+    for I := AmbientStart to FCurrent - 1 do
+    begin
+      Token := FTokens.At(I);
+      case Token.TokenType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttLess:
+          Inc(Depth);
+        gttRightParen, gttRightBracket, gttRightBrace, gttGreater:
+          Dec(Depth);
+        gttRightShift:
+          Dec(Depth, 2);
+        gttUnsignedRightShift:
+          Dec(Depth, 3);
+        gttComma:
+          if Depth = 0 then
+          begin
+            AtName := True;
+            Continue;
+          end;
+      end;
+      if AtName and (Depth = 0) and (Token.TokenType <> gttComma) then
+      begin
+        Binding := TGocciaNamespaceExportBinding.Create(Token.Lexeme, S.Span);
+        Binding.Ambient := True;
+        Binding.IsConst := AmbientConst;
+        ABody.Add(Binding);
+      end;
+      AtName := False;
+    end;
+    Exit;
+  end;
+  if S is TGocciaExportVariableDeclaration then
+    ABody.Add(TGocciaNamespaceExportVariables.Create(
+      TGocciaExportVariableDeclaration(S).Declaration, S.Span))
+  else if S is TGocciaExportDestructuringDeclaration then
+    ABody.Add(TGocciaNamespaceExportVariables.Create(
+      TGocciaExportDestructuringDeclaration(S).Declaration, S.Span))
+  else if S is TGocciaExportFunctionDeclaration then
+  begin
+    ABody.Add(TGocciaExportFunctionDeclaration(S).Declaration);
+    ABody.Add(TGocciaNamespaceExportBinding.Create(
+      TGocciaExportFunctionDeclaration(S).Declaration.Name, S.Span));
+  end
+  else if S is TGocciaExportClassDeclaration then
+  begin
+    ABody.Add(TGocciaExportClassDeclaration(S).Declaration);
+    ABody.Add(TGocciaNamespaceExportBinding.Create(
+      TGocciaExportClassDeclaration(S).Declaration.ClassDefinition.Name, S.Span));
+  end
+  else if S is TGocciaExportEnumDeclaration then
+  begin
+    ABody.Add(TGocciaExportEnumDeclaration(S).Declaration);
+    ABody.Add(TGocciaNamespaceExportBinding.Create(
+      TGocciaExportEnumDeclaration(S).Declaration.Name, S.Span));
+  end
+  else
+    // an erased type, ambient declaration or overload signature
+    ABody.Add(S);
 end;
 
 function TGocciaParser.BitwiseOr: TGocciaExpression;

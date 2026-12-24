@@ -9,16 +9,25 @@ const palette = {
   "paper-3": ["#e5d8b4", "#2c241b"],
   ink: ["#2a2419", "#ede3c8"],
   "ink-2": ["#4d4330", "#c7b896"],
-  "ink-3": ["#7a6b4f", "#8f8160"],
+  "ink-3": ["#72644a", "#8f8160"],
   rule: ["#c9b98e", "#3a2f22"],
   "rule-soft": ["#ddc9a0", "#2c241b"],
   forest: ["#2d4a2b", "#7ea77a"],
   "forest-2": ["#1f3620", "#a5c9a1"],
   "forest-light": ["#4a6b47", "#9bc196"],
-  amber: ["#b8651b", "#e6a25c"],
+  // Reads at just over 4.5:1 on `paper`, and under `paper` text on a filled
+  // button. The logo's brighter amber does not.
+  amber: ["#a55616", "#e6a25c"],
   "amber-2": ["#8f4a13", "#f0b57a"],
+  // The logo's drop.
+  "logo-drop": ["#b8651b", "#e6a25c"],
   espresso: ["#3a2515", "#d4a074"],
   violet: ["#8a4a9c", "#c79ad6"],
+  // The two series a chart compares, and everything it shows beside them. The
+  // two are told apart with every kind of colour vision, on either paper.
+  "series-1": ["#2a5fb0", "#5a8fd8"],
+  "series-2": ["#8a5a14", "#b8763a"],
+  "series-other": ["#958360", "#74664f"],
 } satisfies Record<string, [light: string, dark: string]>;
 
 const mix = (color: string, percent: number) =>
@@ -40,10 +49,21 @@ const syntax = defineSyntaxTheme({
     function: "var(--espresso)",
     type: "var(--espresso)",
     operator: "var(--ink-2)",
-    punctuation: "var(--ink-3)",
-    comment: "var(--ink-3)",
+    punctuation: "var(--code-dim)",
+    comment: "var(--code-dim)",
   },
 });
+
+/** A page is 1160px of content, or the window with a gutter on each side. */
+const page = {
+  backgroundColor: "transparent",
+  paddingInline: "max(24px, calc((100% - 1160px) / 2))",
+};
+
+const display = {
+  fontFamily: "var(--font-family-heading)",
+  letterSpacing: "-0.012em",
+};
 
 export const gocciaTheme = defineTheme({
   name: "goccia",
@@ -54,6 +74,8 @@ export const gocciaTheme = defineTheme({
     ) as Record<`--${string}`, [string, string]>),
     // A console is a shade darker than the dark panel around it.
     "--console-bg": "#13100b",
+    // The grey of comments and labels on a code panel, where `ink-3` is too dark.
+    "--code-dim": "#a08f6d",
   },
   tokens: {
     // Amber is what can be clicked.
@@ -95,6 +117,20 @@ export const gocciaTheme = defineTheme({
       'var(--font-instrument-serif, "Instrument Serif"), Georgia, serif',
     "--font-family-code":
       'var(--font-jetbrains-mono, "JetBrains Mono"), ui-monospace, SFMono-Regular, Menlo, monospace',
+    // The headings of a page: display-1 on Home, display-2 on every other page,
+    // display-3 for a section.
+    "--text-display-1-size": "clamp(46px, 8.2vw, 96px)",
+    "--text-display-1-leading": "0.98",
+    "--text-display-1-weight": "400",
+    "--text-display-2-size": "clamp(42px, 6.4vw, 74px)",
+    "--text-display-2-leading": "0.98",
+    "--text-display-2-weight": "400",
+    "--text-display-3-size": "clamp(32px, 4.4vw, 50px)",
+    "--text-display-3-leading": "1.06",
+    "--text-display-3-weight": "400",
+    "--text-heading-3-size": "1.1875rem",
+    "--text-heading-4-size": "1.15rem",
+    "--text-heading-4-leading": "1.2",
     "--radius-element": "6px",
     "--radius-container": "12px",
   },
@@ -102,12 +138,47 @@ export const gocciaTheme = defineTheme({
     card: {
       base: { borderColor: "var(--rule-soft)", borderRadius: "14px" },
     },
+    // The parts a page is made of, one below the other, each with a hairline
+    // above it but the first. `PageSection` uses them.
+    section: {
+      "variant:page": {
+        ...page,
+        borderBlockStart: "1px solid var(--rule)",
+        paddingBlock: "clamp(64px, 7vw, 88px)",
+      },
+      "variant:page-top": { ...page, paddingBlock: "44px 64px" },
+    },
+    // Two or three links of which one is the page on show, in a ButtonGroup.
+    button: {
+      "variant:choice": {
+        backgroundColor: "transparent",
+        color: "var(--ink-2)",
+        border: "1px solid var(--rule)",
+      },
+      "variant:choice-on": {
+        backgroundColor: "var(--ink)",
+        color: "var(--paper)",
+        border: "1px solid var(--ink)",
+      },
+    },
+    // A link in the colour of the text around it is known by its line.
+    link: { base: { textDecorationColor: "var(--amber)" } },
+    // Page and section headings are in the serif, the smaller ones in the text
+    // face.
+    heading: {
+      "type:display-1": display,
+      // The title of a page is set in short lines.
+      "type:display-2": { ...display, maxWidth: "15ch" },
+      "type:display-3": display,
+    },
     // Code is on a dark panel in both themes.
     "code-block": {
       base: { colorScheme: "dark", color: "var(--ink)" },
     },
     "collapsible-trigger": {
       base: { minHeight: "3.25rem", padding: "0.85rem 1rem" },
+      // In running text, in line with it.
+      "chevronPosition:start": { paddingInline: "0" },
     },
     "collapsible-content": {
       base: { padding: "0 1rem 1rem" },

@@ -5,10 +5,7 @@ import {
   MARKDOWN_CONTENT_TYPE,
   markdownResponseHeaders,
 } from "@/lib/markdown-negotiation";
-import type {
-  PerformanceDashboardData,
-  PerformanceSuiteData,
-} from "@/lib/performance-dashboard";
+import { performanceView } from "@/lib/performance-view";
 import {
   NATIVE_PLATFORM_DESCRIPTION,
   PRODUCTION_READY_ANSWER,
@@ -22,87 +19,16 @@ import {
   yamlScalar,
 } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
+import {
+  EPYC,
+  performanceData,
+  run,
+  suite,
+  workload,
+} from "./performance-fixture";
+import { onTheDayOfTheFixtures } from "./today-fixture";
 
-const emptyPerformanceSuite: PerformanceSuiteData = {
-  latest: null,
-  latestComplete: null,
-  timeline: [],
-  targets: [],
-};
-
-const awfyPoint = {
-  suite: "awfy" as const,
-  runId: 200,
-  runNumber: 912,
-  artifactId: 200,
-  runUrl: "https://github.com/frostney/GocciaScript/actions/runs/200",
-  headSha: "1234567890abcdef1234567890abcdef12345678",
-  shortSha: "12345678",
-  createdAt: "2026-09-20T04:00:00.000Z",
-  complete: true,
-  stale: false,
-  gocciaJitOverQuickjs: 0.25,
-  gocciaInterpreterOverQuickjs: 1.5,
-  nodeJitlessOverQuickjs: 0.6,
-  jscOverQuickjs: 0.7,
-  nodeOverQuickjs: 0.08,
-  jscJitOverQuickjs: 0.05,
-  failedWorkloadCount: 0,
-  workloadCount: 14,
-  repetitions: 3,
-  engineVersions: {},
-  corpusCommit: "abc",
-  driverVersion: 1,
-  hardware: {
-    os: "linux",
-    arch: "x64",
-    cpus: 4,
-    cpuModel: "AMD EPYC 7763 64-Core Processor",
-    cloud: "azure",
-  },
-  hardwareClassKey: "epyc-7763",
-  hardwareLabel: "AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
-  compatibilityKey: "k",
-};
-
-const performanceSource = {
-  repositoryUrl: "https://github.com/frostney/GocciaScript",
-  workflowUrl:
-    "https://github.com/frostney/GocciaScript/actions/workflows/ci.yml",
-};
-
-const performanceData: PerformanceDashboardData = {
-  status: "ready",
-  generatedAt: "2026-09-20T05:00:00.000Z",
-  source: performanceSource,
-  awfy: {
-    latest: awfyPoint,
-    latestComplete: awfyPoint,
-    timeline: [awfyPoint],
-    targets: [
-      {
-        name: "Richards",
-        status: "degraded",
-        failure: "goccia: timeout",
-        unit: "microseconds",
-        goccia: null,
-        gocciaInterpreter: null,
-        quickjs: 10,
-        node: 1,
-        nodeJitless: null,
-        jsc: null,
-        jscJit: null,
-        quickjsRatio: null,
-        nodeRatio: null,
-        nodeJitlessRatio: null,
-        jscRatio: null,
-        jscJitRatio: null,
-        gocciaInterpreterQuickjsRatio: null,
-      },
-    ],
-  },
-  jetstream: emptyPerformanceSuite,
-};
+onTheDayOfTheFixtures();
 
 const compatibilityData = {
   status: "ready",
@@ -156,7 +82,14 @@ const compatibilityData = {
     },
   },
   timeline: [],
-  leastCovered: [],
+  leastCovered: [
+    {
+      key: "staging/set",
+      passed: 24,
+      tests: 25,
+      passRate: 0.96,
+    },
+  ],
   mostCovered: [],
 } satisfies Test262DashboardData;
 
@@ -223,6 +156,7 @@ describe("resolveMarkdownRoute", () => {
     expect(resolveMarkdownRoute(["performance"])).toEqual({
       kind: "performance",
     });
+    expect(resolveMarkdownRoute(["results"])).toEqual({ kind: "results" });
     expect(resolveMarkdownRoute(["playground"])).toEqual({
       kind: "playground",
     });
@@ -353,26 +287,34 @@ describe("createSiteMarkdown", () => {
   test("renders a concise live compatibility alternate from dashboard data", () => {
     const markdown = renderCompatibilityMarkdown(compatibilityData);
 
+    expect(markdown).toContain("# 99 of 100 tests of test262 pass");
     expect(markdown).toContain(
-      "concise Markdown representation of the authoritative GocciaScript compatibility page",
+      "1 test did not pass, and the JSON result names every run that failed.",
     );
     expect(markdown).toContain(
-      "- test262 tests passing: **99 of 100** (99.0%)\n- Runs passing: 99 of 100\n",
+      "| Area | Passing | Share | Non-strict runs | Strict runs |",
     );
-    expect(markdown).toContain("| language | 100.0% | 50 / 50 | n/a | n/a |");
+    expect(markdown).toContain("| Language | 50 of 50 tests | 100.0% | n/a |");
     expect(markdown).toContain(
-      "| Group | Pass rate | Passing tests | Non-strict runs | Strict runs |",
+      "The five path groups with the lowest share, of those with at least 25 tests",
+    );
+    expect(markdown).toContain(
+      "| staging/set | 24 of 25 tests | 96.0% | n/a | n/a |",
+    );
+    expect(markdown).toContain("- Failed runs: 1\n- Timed-out runs: 0\n");
+    expect(markdown).toContain(
+      "- Share of tests passing: 99.0%\n- Runs passing: 99 of 100\n",
     );
     expect(markdown).toContain(
       "a test passes when every run it had passed. Nothing is skipped",
     );
     // A report without modes must not show a guessed split.
-    expect(markdown).toContain("Per-mode figures are not available");
-    expect(markdown).not.toContain("| Mode |");
+    expect(markdown).toContain("does not say which mode each test ran in");
     expect(markdown).toContain("- Commit: `0466e9bc`");
     expect(markdown).toContain(
-      "- CI run: [#829](https://github.com/frostney/GocciaScript/actions/runs/100)",
+      "- CI run: [#829](https://github.com/frostney/GocciaScript/actions/runs/100), 16 July, 05:48 UTC",
     );
+    expect(markdown).toContain("## What the count does not tell you");
     expect(markdown).not.toContain("/api/test262/latest");
   });
 
@@ -403,112 +345,86 @@ describe("createSiteMarkdown", () => {
     };
     const markdown = renderCompatibilityMarkdown(withModes);
 
-    expect(markdown).toContain("| Non-strict | 100.0% | 60 / 60 | 0 | 0 |");
-    expect(markdown).toContain("| Strict | 97.5% | 39 / 40 | 1 | 0 |");
     expect(markdown).toContain(
-      "| language | 100.0% | 25 / 25 | 100.0% | 100.0% |",
+      "Counted as runs, 60 of 60 non-strict and 39 of 40 strict runs pass.",
     );
     expect(markdown).toContain(
-      "| staging | 96.0% | 24 / 25 | 100.0% | 96.0% |",
+      "| Language | 25 of 25 tests | 100.0% | 100.0% | 100.0% |",
     );
-    expect(markdown).not.toContain("Per-mode figures are not available");
     expect(markdown).toContain(
-      "- test262 tests passing: **3,999 of 4,000** (>99.9%)\n- Runs passing: 99 of 100\n",
+      "| Staging | 24 of 25 tests | 96.0% | 100.0% | 96.0% |",
     );
+    expect(markdown).toContain("# 3,999 of 4,000 tests of test262 pass");
+    expect(markdown).toContain("- Share of tests passing: >99.9%\n");
     expect(renderHomeMarkdown(null, withModes)).toContain(
       "has 3,999 of 4,000 tests passing; see results",
     );
   });
 
-  test("renders a performance alternate from dashboard data", () => {
-    const markdown = renderPerformanceMarkdown(performanceData);
+  test("renders the performance page's figures", () => {
+    const markdown = renderPerformanceMarkdown(
+      performanceView(
+        performanceData(
+          suite(
+            [run("2026-12-23T14:00:00Z", EPYC, 0.25, 0.76)],
+            [workload("Richards", 0.15, 0.87)],
+          ),
+          suite([]),
+        ),
+      ),
+    );
 
-    expect(markdown).toContain("# Performance Barometer");
-    expect(markdown).toContain("## Are We Fast Yet");
-    expect(markdown).toContain("- Goccia interpreter: **1.50x**");
-    expect(markdown).toContain("- Goccia with JIT: **0.25x**");
-    expect(markdown).toContain("- Node.js --jitless (no JIT): **0.60x**");
-    expect(markdown).toContain("- JSC (no JIT): **0.70x**");
-    expect(markdown).toContain("- Node.js with JIT: **0.08x**");
-    expect(markdown).toContain("- JSC with JIT: **0.05x**");
     expect(markdown).toContain(
-      "# Performance Barometer\n\nGoccia relative to QuickJS (below 1.00x is faster): interpreter 1.50x and JIT 0.25x on Are We Fast Yet. Measured on Linux x64 CI runners",
+      "# GocciaScript's speed next to QuickJS\n\nEach figure is the time taken for the same work, with QuickJS as 1.00×.",
+    );
+    expect(markdown).toContain(
+      "### Are We Fast Yet on each CPU since 20 December",
+    );
+    expect(markdown).toContain(
+      "| AMD EPYC 7763 | 0.25× | 0.76× | 0.06× | 0.59× | 0.11× | 0.71× | 1 |",
+    );
+    expect(markdown).toContain("| Richards | 0.15× | 0.87× |");
+    expect(markdown).toContain(
+      "[CI run #912](https://example.test/runs/2026-12-23T14:00:00Z), commit `12345678`.",
+    );
+    expect(markdown).toContain(
+      "## JetStream 3\n\nThere is no complete result yet.",
     );
     expect(markdown).not.toMatch(/\btarget\b/i);
-    expect(markdown).toContain("- Workloads: 14 (0 failed)");
-    expect(markdown).toContain(
-      "- Runner: AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
-    );
-    expect(markdown).toContain(
-      "- CI run: [#912](https://github.com/frostney/GocciaScript/actions/runs/200)",
-    );
-    expect(markdown).toContain(
-      "- Degraded workloads in the latest report: Richards",
-    );
-    expect(markdown).toContain("## JetStream 3");
-    expect(markdown).toContain("No complete report has been retained yet.");
   });
 
-  test("names the run degraded workloads come from when it is incomplete", () => {
-    const incomplete = {
-      ...awfyPoint,
-      runId: 201,
-      runNumber: 913,
-      runUrl: "https://github.com/frostney/GocciaScript/actions/runs/201",
-      createdAt: "2026-09-21T04:00:00.000Z",
-      complete: false,
-    };
-    const markdown = renderPerformanceMarkdown({
-      ...performanceData,
-      awfy: {
-        ...performanceData.awfy,
-        latest: incomplete,
-        latestComplete: { ...awfyPoint, stale: true },
-      },
-    });
-
-    expect(markdown).toContain(
-      "- CI run: [#912](https://github.com/frostney/GocciaScript/actions/runs/200)",
+  test("names the workloads the newest run has no result for", () => {
+    const markdown = renderPerformanceMarkdown(
+      performanceView(
+        performanceData(
+          suite(
+            [
+              run("2026-12-20T14:00:00Z", EPYC, 0.25, 0.76),
+              run("2026-12-23T14:00:00Z", EPYC, 0, 0, { complete: false }),
+            ],
+            [workload("Richards", null, null)],
+          ),
+          suite([run("2026-12-23T14:00:00Z", EPYC, 0.1, 0.6)]),
+        ),
+      ),
     );
-    expect(markdown).toContain(
-      "- Degraded workloads in the latest report ([#913](https://github.com/frostney/GocciaScript/actions/runs/201),",
-    );
-    expect(markdown).toContain("): Richards");
+    // The medians are from the last complete run, the workloads from this one.
+    expect(markdown).toContain("median of the runs from 17 to 20 December.");
+    expect(markdown).toContain("1 of 1 has no complete result.");
+    // JetStream's run has no workloads, so no table of them either.
+    expect(markdown.match(/### Workloads/g)).toHaveLength(1);
   });
 
-  test.each([
-    [
-      "needs-blob-credentials",
-      "Failed to read performance reports: No blob credentials found.",
-    ],
-    ["empty", "No performance barometer reports were found."],
-    ["error", "Failed to read performance reports: fetch failed"],
-  ] as const)("keeps the performance alternate and the dashboard's diagnosis when %s", (status, message) => {
-    const markdown = renderPerformanceMarkdown({
-      status,
-      message,
-      generatedAt: "2026-09-20T05:00:00.000Z",
-      source: performanceSource,
-      awfy: emptyPerformanceSuite,
-      jetstream: emptyPerformanceSuite,
-    });
-
-    // The HTML dashboard shows the loader's message; so does the Markdown.
-    expect(markdown).toContain(message);
-    expect(markdown).toContain("[Open the dashboard](/performance)");
-  });
-
-  test("keeps a generic diagnosis when the unavailable data has no message", () => {
-    const markdown = renderPerformanceMarkdown({
-      status: "error",
-      generatedAt: "2026-09-20T05:00:00.000Z",
-      source: performanceSource,
-      awfy: emptyPerformanceSuite,
-      jetstream: emptyPerformanceSuite,
-    });
-
+  test("keeps the performance page's diagnosis when there is no data", () => {
+    const suites = { awfy: null, jetstream: null };
+    const message = "Failed to read performance reports: fetch failed";
+    expect(
+      renderPerformanceMarkdown({ status: "error", message, suites }),
+    ).toContain(message);
+    const markdown = renderPerformanceMarkdown({ status: "error", suites });
     expect(markdown).toContain("temporarily unavailable");
     expect(markdown).not.toContain("undefined");
+    expect(markdown).toContain("(/performance)");
   });
 
   test("carries the test262 dashboard's diagnosis when no result is available", () => {
@@ -522,7 +438,7 @@ describe("createSiteMarkdown", () => {
     } as Parameters<typeof renderCompatibilityMarkdown>[0]);
 
     expect(markdown).toContain(message);
-    expect(markdown).toContain("Open the HTML dashboard or CI workflow");
+    expect(markdown).toContain("actions/workflows/ci.yml");
   });
 
   test("keeps a generic test262 diagnosis when there is no message", () => {
@@ -532,7 +448,7 @@ describe("createSiteMarkdown", () => {
       latest: null,
     } as Parameters<typeof renderCompatibilityMarkdown>[0]);
 
-    expect(markdown).toContain("temporarily unavailable");
+    expect(markdown).toContain("cannot be read right now");
     expect(markdown).not.toContain("undefined");
   });
 });

@@ -29,6 +29,7 @@ uses
   UnicodeStringList,
 
   Goccia.Capabilities,
+  Goccia.CLI.SandboxMode,
   Goccia.Embed,
   Goccia.Packages.Address,
   Goccia.Sandbox.Context;
@@ -124,7 +125,10 @@ type
       returned, classified; only a capability audit the sink could not take
       is raised (EGocciaCapabilityAuditDeliveryError). }
     function Run(const AEntryPath: string): TGocciaSandboxRunResult;
-    function DiffText(const AUnified: Boolean): string;
+    { Where the root run's relative paths start. Raises TCLIUsageError when
+      the copied inputs have no such directory. }
+    procedure SetWorkingDirectory(const APath: string);
+    function DiffText(const AFormat: TGocciaSandboxDiffFormat): string;
     { the resolver's import map and aliases, for a run's module resolver }
     procedure ConfigureResolver(const AResolver: TObject);
     { sandbox mode never grants a provider package: the refusal is the PermissionDenied a missing import
@@ -164,6 +168,7 @@ type
 implementation
 
 uses
+  CLI.Options,
   TextSemantics,
 
   Goccia.CapabilityAudit,
@@ -576,17 +581,29 @@ begin
   Result := FInputs.CopyIn(AHostPath, ASandboxPath, AReadWrite, APin);
 end;
 
+procedure TGocciaSandboxHost.SetWorkingDirectory(const APath: string);
+var
+  Path: string;
+begin
+  Path := FContext.Fs.Normalize(APath);
+  if not FContext.Fs.IsDirectory(Path) then
+    raise TCLIUsageError.CreateFmt('--cwd %s: the sandbox has no such ' +
+      'directory; copy one there with --copy <host>=%s', [APath, APath]);
+  FContext.Shell.WorkingDirectory := Path;
+end;
+
 procedure TGocciaSandboxHost.CaptureBaseline;
 begin
   FContext.CaptureBaseline;
 end;
 
-function TGocciaSandboxHost.DiffText(const AUnified: Boolean): string;
+function TGocciaSandboxHost.DiffText(
+  const AFormat: TGocciaSandboxDiffFormat): string;
 begin
-  if AUnified then
+  if AFormat = sdfUnified then
     Result := FContext.DiffUnified(False)
   else
-    Result := FContext.DiffJson(True);
+    Result := FContext.DiffJson(True, AFormat = sdfJsonContents);
 end;
 
 procedure TGocciaSandboxHost.RefuseProvider(const ASpecifier: string; const AAddress: TGocciaProviderAddress);

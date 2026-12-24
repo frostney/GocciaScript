@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { unstable_cache } from "next/cache";
 import {
   type AwfyBlobRun,
@@ -342,6 +343,15 @@ function targetsFromReport(
   });
 }
 
+// A short stand-in for a value that is only ever compared: in full it would be
+// more than half of every point.
+function digest(value: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(value))
+    .digest("hex")
+    .slice(0, 16);
+}
+
 function measuredJitBuild(createdAt: string): boolean {
   const created = Date.parse(createdAt);
   return (
@@ -408,7 +418,7 @@ function timelinePoint(
   const hardware = extractRunnerHardware(summary?.hardware);
   const hardwareKey = hardwareClassKey(hardware);
   const hardwareLabel = hardwareClassLabel(hardware);
-  const compatibilityKey = JSON.stringify({
+  const compatibilityKey = digest({
     suite,
     corpus:
       typeof summary?.corpusCommit === "string"
@@ -416,9 +426,9 @@ function timelinePoint(
         : "unknown",
     driver:
       typeof summary?.driverVersion === "number" ? summary.driverVersion : null,
+    // The page's lines are GocciaScript over QuickJS, which a new Node.js or
+    // JSC does not move.
     quickjs: engineVersions.qjs ?? "unknown",
-    node: engineVersions.node ?? "unknown",
-    jsc: engineVersions.jsc ?? "unknown",
     // A change to the measured engines changes the alternating order every
     // engine runs in, so every line breaks there, as where the Goccia
     // interpreter engine joined. Where the default build gained the JIT, the
@@ -540,7 +550,7 @@ function fallback(
   };
 }
 
-async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashboardData> {
+export async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashboardData> {
   const [awfyRuns, jetStreamRuns] = await Promise.all([
     listAwfyBlobDailyRuns(),
     listJetStreamBlobDailyRuns(),
@@ -550,7 +560,7 @@ async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashbo
     buildSuiteData("jetstream", jetStreamRuns, readJetStreamBlobReportJson),
   ]);
   if (awfy.timeline.length === 0 && jetstream.timeline.length === 0) {
-    return fallback("empty", "No performance barometer reports were found.");
+    return fallback("empty", "No performance reports were found.");
   }
   return {
     status: "ready",
@@ -568,7 +578,7 @@ async function loadUncachedPerformanceDashboardData(): Promise<PerformanceDashbo
 // deploy, and the page reads every field it renders, so a deploy that adds or
 // changes a field (as ADR 0234 added JSC with its JIT) bumps this: an entry
 // cached under the old shape is then never read.
-const PERFORMANCE_DASHBOARD_DATA_VERSION = "3";
+const PERFORMANCE_DASHBOARD_DATA_VERSION = "4";
 
 // A failed read throws out of the cached function so the cache never keeps
 // it: the previous good entry keeps being served while revalidation retries.
@@ -585,12 +595,19 @@ export async function loadPerformanceDashboardData(): Promise<PerformanceDashboa
   try {
     return await loadCachedPerformanceDashboardData();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const status = /No blob credentials|No read-write token/i.test(message)
-      ? "needs-blob-credentials"
-      : "error";
-    return fallback(status, `Failed to read performance reports: ${message}`);
+    return performanceLoadFailure(error);
   }
+}
+
+/** What stands in for the data when the reports could not be read. */
+export function performanceLoadFailure(
+  error: unknown,
+): PerformanceDashboardData {
+  const message = error instanceof Error ? error.message : String(error);
+  const status = /No blob credentials|No read-write token/i.test(message)
+    ? "needs-blob-credentials"
+    : "error";
+  return fallback(status, `Failed to read performance reports: ${message}`);
 }
 
 export const performanceDashboardTestApi = {

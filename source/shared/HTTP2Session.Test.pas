@@ -890,6 +890,9 @@ begin
     .ToBe(ENHANCE_YOUR_CALM);
   Expect<string>(RefusalOf(Many(TOO_MANY, Frame(FRAME_SETTINGS, 0, 0))))
     .ToBe(ENHANCE_YOUR_CALM);
+  { interim responses the final one never follows }
+  Expect<string>(RefusalOf(Many(TOO_MANY, Frame(FRAME_HEADERS, END_HEADERS, 1,
+    Block(':status: 103'))))).ToBe(ENHANCE_YOUR_CALM);
   { data for a request that has its response brings nothing any further }
   Expect<string>(RefusalOf(Frame(FRAME_HEADERS, END_HEADERS or END_STREAM, 1,
     STATUS_200) + Many(TOO_MANY div 2 + 1, Frame(FRAME_DATA, 0, 1, OK_HEX) +

@@ -1962,9 +1962,30 @@ jobs:
               ;;
           esac
 
-  # Proposes the release to frostney/homebrew-tap. When this fails, or is skipped
-  # because `release` failed after publishing, the tag's CI run is red;
-  # homebrew.yml can then be run by hand.
+  # Starts the workflow that publishes the npm package with the release's
+  # module. A run of its own, because npm trusts one workflow file, and a trial
+  # version is published from the same one. When that run fails, or this job is
+  # skipped because `release` failed after publishing, start it by hand
+  # (docs/webassembly.md#publishing-the-npm-package).
+  npm:
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      # Start the workflow.
+      actions: write
+    steps:
+      - name: Publish the npm package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh workflow run npm-publish.yml --repo "$GITHUB_REPOSITORY"
+          --ref "$GITHUB_REF_NAME" -f release="$GITHUB_REF_NAME"
+
+  # Moves the formula in frostney/homebrew-tap to the release: opens a pull
+  # request there and merges it once its checks pass. When this fails, the tag's
+  # CI run is red, and docs/build-system.md (CI Integration) says how to go on.
+  # When it is skipped because `release` failed after publishing, run
+  # homebrew.yml by hand.
   homebrew:
     needs: [release]
     uses: ./.github/workflows/homebrew.yml

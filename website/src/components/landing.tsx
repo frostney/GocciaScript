@@ -298,7 +298,7 @@ function HeroRunnableCard({ code }: { code: string }) {
           />
         </div>
       </div>
-      <ConsolePanel className="hero-console">
+      <ConsolePanel label="Output" className="hero-console">
         <AnimatedOutput
           runKey={runTick}
           lines={
@@ -721,7 +721,10 @@ console.log("total:", total);`;
                   id={panelConsoleId}
                   aria-labelledby={tabConsoleId}
                 >
-                  <ConsolePanel className="arch-console">
+                  <ConsolePanel
+                    label="Output of the bundle"
+                    className="arch-console"
+                  >
                     <AnimatedOutput
                       runKey={`console-${active}`}
                       showCaret={false}
@@ -1124,10 +1127,9 @@ export function Landing({
             <p>
               GocciaScript implements core ECMAScript. Modern, explicit forms
               are enabled by default; every standard core form disabled by the
-              recommended profile has an explicit compatibility path. Normal
-              hosts do not install <code className={inlineCodeClass}>eval</code>
-              ; an embedder opts in through the engine&apos;s{" "}
-              <code className={inlineCodeClass}>EnableEval</code> option.
+              recommended profile has an explicit compatibility path. There is
+              no <code className={inlineCodeClass}>eval</code>: the host removes
+              it, and no setting installs it.
             </p>
             <p className="compat-note">
               <Link href="/compatibility" className="link-button">
@@ -1212,10 +1214,9 @@ export function Landing({
               <p className="compat-note">
                 Compatibility flags are supported customization: each turns on
                 an implemented form the recommended profile leaves out. Dynamic
-                source exposure is separate:{" "}
-                <code className={inlineCodeClass}>eval</code> is installed only
-                when an embedder opts in through the engine&apos;s{" "}
-                <code className={inlineCodeClass}>EnableEval</code> option, and{" "}
+                source exposure is separate: the host removes{" "}
+                <code className={inlineCodeClass}>eval</code>, and no setting
+                installs it, while{" "}
                 <code className={inlineCodeClass}>Function()</code> requires the
                 explicit{" "}
                 <code className={inlineCodeClass}>

@@ -134,6 +134,9 @@ workflows:
         - logo-dark.svg
         - scripts/cross-engine-report.js
         - scripts/lib/**
+        # the WebAssembly host the site shares with the npm package
+        - packages/gocciascript/src/**
+        - packages/gocciascript/tsconfig.json
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
         - source/shared/ContentCoding.pas
@@ -164,6 +167,18 @@ workflows:
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/fetch-device-xhr.ts
+        - packages/gocciascript/src/**
+        - packages/gocciascript/tsconfig.json
+    npm-package:
+      reads:
+        # not its README, which the docs job checks
+        - packages/gocciascript/*.json
+        - packages/gocciascript/bun.lock
+        - packages/gocciascript/scripts/**
+        - packages/gocciascript/src/**
+        - packages/gocciascript/tests/**
+        - scripts/lib/**
+        - LICENSE
     test:
       # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
       reads: ["@suite", scripts/run-unit-tests.sh, scripts/lib/net-capability-vectors.tsv]
