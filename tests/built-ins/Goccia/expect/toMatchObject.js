@@ -1750,3 +1750,78 @@ describe("toMatchObject with two typed arrays matches their entries as shapes, a
     expect(new Uint8Array([1])).not.toMatchObject(new Bytes([1]));
   });
 });
+
+// Vitest's objectContaining and arrayContaining compare with the testers they are handed, and toMatchObject hands
+// them subsetEquality: equals(sample, received, [iterableEquality, subsetEquality]) takes the received value as the
+// subset of the sample's
+describe("toMatchObject hands objectContaining and arrayContaining its subset rule, as Vitest does", () => {
+  const s = Symbol("s");
+
+  test("an arrayContaining sample item may hold keys the received element lacks", () => {
+    expect({ p: [{ a: 1 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1, b: 2 }]) });
+    expect([{ a: 1 }]).toMatchObject(expect.arrayContaining([{ a: 1, b: 2 }]));
+  });
+
+  test("a received element with a key the sample item lacks does not match", () => {
+    expect({ p: [{ a: 1, b: 2 }] }).not.toMatchObject({ p: expect.arrayContaining([{ a: 1 }]) });
+    expect([{ a: 1, b: 2 }]).not.toMatchObject(expect.arrayContaining([{ a: 1 }]));
+  });
+
+  test("an objectContaining sample value may hold keys the received value lacks", () => {
+    expect({ p: { q: { a: 1 } } }).toMatchObject({ p: expect.objectContaining({ q: { a: 1, b: 2 } }) });
+    expect({ p: { q: { a: 1, b: 2 } } }).not.toMatchObject({ p: expect.objectContaining({ q: { a: 1 } }) });
+  });
+
+  test("the received value's symbol keys are not compared there", () => {
+    expect({ p: [{ a: 1, [s]: 2 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1 }]) });
+    expect({ p: [{ a: 1, [s]: 2 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1, [s]: 3 }]) });
+    expect({ p: { q: { a: 1, [s]: 2 } } }).toMatchObject({ p: expect.objectContaining({ q: { a: 1 } }) });
+    expect({ p: { q: { [s]: 1 } } }).toMatchObject({ p: expect.objectContaining({ q: { [s]: 2 } }) });
+  });
+
+  test("objectContaining's own keys, symbols among them, still compare", () => {
+    expect({ p: { q: 1, [s]: 1 } }).not.toMatchObject({ p: expect.objectContaining({ q: 1, [s]: 2 }) });
+  });
+
+  test("the inverse matchers invert the subset rule's answer", () => {
+    expect({ p: [{ a: 1 }] }).not.toMatchObject({ p: expect.not.arrayContaining([{ a: 1, b: 2 }]) });
+    expect({ p: { q: { a: 1 } } }).not.toMatchObject({ p: expect.not.objectContaining({ q: { a: 1, b: 2 } }) });
+    expect({ p: [{ a: 1, [s]: 2 }] }).not.toMatchObject({ p: expect.not.arrayContaining([{ a: 1 }]) });
+  });
+
+  test("an error in a sample matches the received error's keys as a shape", () => {
+    expect({ p: [new Error("e")] }).toMatchObject({ p: expect.arrayContaining([Object.assign(new Error("e"), { a: 1 })]) });
+  });
+
+  test("a matcher that is a Set member keeps the subset rule", () => {
+    expect({ p: new Set([[{ a: 1 }]]) }).toMatchObject({ p: new Set([expect.arrayContaining([{ a: 1, b: 2 }])]) });
+  });
+
+  test("toBeOneOf keeps its fresh .toEqual() comparison", () => {
+    expect({ p: { a: 1 } }).not.toMatchObject({ p: expect.toBeOneOf([{ a: 1, b: 2 }]) });
+    expect({ p: { a: 1, b: 2 } }).not.toMatchObject({ p: expect.toBeOneOf([{ a: 1 }]) });
+  });
+
+  test("under .toEqual() the matchers keep the full comparison", () => {
+    expect([{ a: 1 }]).not.toEqual(expect.arrayContaining([{ a: 1, b: 2 }]));
+    expect([{ a: 1, [s]: 2 }]).not.toEqual(expect.arrayContaining([{ a: 1 }]));
+  });
+
+  // Vitest's comparison starts again at the matcher each time and overflows its stack on these
+  test("a sample that leads back to its matcher ends the walk", () => {
+    const o = {};
+    const received = [o];
+    o.p = received;
+    const item = {};
+    const m = expect.arrayContaining([item]);
+    item.p = m;
+    expect(received).toMatchObject(m);
+    expect({ x: received }).toMatchObject({ x: m });
+    const self = {};
+    self.p = self;
+    const value = {};
+    const n = expect.objectContaining({ p: value });
+    value.p = n;
+    expect(self).toMatchObject(n);
+  });
+});

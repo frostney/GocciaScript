@@ -1441,9 +1441,28 @@
       const typedIterables = typed && hasIterator(a) && hasIterator(b);
       if (typedIterables)
         return partialTyped(a, b, iterablePairs, activeShapes !== null && activeShapes.root !== null ? null : activeShapes);
-      // what a shape cannot describe a subset of compares in full: matchers, errors, Dates and, outside a member, two
-      // typed arrays that are not both iterable, with the iterables under comparison on iterableEquality's stack
-      if (isAsym(a) || isAsym(b) || bError || isDateProto(b) || typed)
+      // a matcher on one side compares as Vitest's asymmetricMatch(other, customTesters) does with toMatchObject's
+      // testers: objectContaining and arrayContaining call equals(sample, other, [iterableEquality, subsetEquality]),
+      // so each sample value is the received side there and the value it meets the shape (an expected matcher's
+      // sample may hold keys its received value lacks, and not the reverse); toBeOneOf, which reads no tester,
+      // compares in full below
+      const am = isAsym(a), bm = isAsym(b);
+      if (am !== bm) {
+        const m = am ? a : b;
+        if (!specOf(m).ownEquality) {
+          let compared = false;
+          const result = asymMatch(m, am ? b : a, (x, y) => {
+            compared = true;
+            return matcherSubset(x, y, iterablePairs, activeShapes, member);
+          });
+          if (compared) shapeHits++;
+          return result;
+        }
+      }
+      // what a shape cannot describe a subset of compares in full: two matchers, toBeOneOf, errors, Dates and,
+      // outside a member, two typed arrays that are not both iterable, with the iterables under comparison on
+      // iterableEquality's stack
+      if (am || bm || bError || isDateProto(b) || typed)
         return iterablePairs === null ? looseEquals(a, b) :
           equalsFresh(a, b, false, { iters: iterablePairs, sparse: false, types: false, sub: undefined });
       if (member || shapeMemo === null || !isObject(a) || !isObject(b))
@@ -1455,6 +1474,24 @@
       const matched = partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member);
       if (matched && hits === shapeHits) WeakMapPrototypeSet(memo, a, { b, pairs: iterablePairs });
       return matched;
+    }
+    // one comparison a matcher in toMatchObject's walk makes: its sample's value x against the value y it meets, x as
+    // the received side, through a fresh equals as Vitest's (no arrays on the path) that keeps the testers it was
+    // handed: the iterables under comparison, the shape objects on the path and whether it sits among a Set's, Map's
+    // or String object's members. matcherPairs lists the pairs such comparisons have under way: a sample that leads
+    // back to its matcher and a value that leads back to the same pair would start that comparison again for ever
+    // (Vitest's overflows its stack), so a pair met again there matches, as a pair met again on a path matches its
+    // partner
+    let matcherPairs = null;
+    function matcherSubset(x, y, iterablePairs, activeShapes, member) {
+      for (let c = matcherPairs; c !== null; c = c.next) if (c.a === x && c.b === y) return true;
+      const saved = matcherPairs;
+      matcherPairs = { a: x, b: y, next: saved };
+      try {
+        return partialEqual(x, y, iterablePairs, null, activeShapes, member);
+      } finally {
+        matcherPairs = saved;
+      }
     }
     // two typed arrays in toMatchObject's walk, by Vitest's iterableEquality with subsetEquality among its testers
     function partialTyped(a, b, iterablePairs, memberShapes) {
