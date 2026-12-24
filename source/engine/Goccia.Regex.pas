@@ -587,8 +587,8 @@ end;
   instruction goes too, unless it lands on a split (the VM's empty-loop exit looks at jumps to splits). }
 procedure TRegexMatcher.Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
 var
-  N, P, X, E, I, K, Head, Tail, S, DestPos, Depth, NewLen, T, Changes: Integer;
-  TotalRanges: Int64;
+  N, P, X, E, I, K, Head, Tail, S, DestPos, Merged, Depth, NewLen, T, Changes: Integer;
+  TotalRanges, Remaining: Int64;
   Dead: array of Boolean;
   Targets: array of Integer;
   Map: array of Integer;
@@ -668,15 +668,14 @@ var
       Root := Swap;
     end;
   end;
-  { sorted, merged ranges in place }
-  procedure Normalize;
-  var M, A, B, OutLen: Integer; Tmp: TRegExpCharRange;
+  { sorted, merged ranges in place within Ranges[0..Count - 1]; returns the merged count }
+  function NormalizeInPlace(Count: Integer): Integer;
+  var A, B, OutLen: Integer; Tmp: TRegExpCharRange;
   begin
-    M := Length(Ranges);
-    if M <= 1 then Exit;
-    if M <= 16 then
+    if Count <= 1 then Exit(Count);
+    if Count <= 16 then
     begin
-      for A := 1 to M - 1 do
+      for A := 1 to Count - 1 do
       begin
         Tmp := Ranges[A];
         B := A - 1;
@@ -686,8 +685,8 @@ var
     end
     else
     begin
-      for A := (M - 2) div 2 downto 0 do SiftDown(A, M - 1);
-      for A := M - 1 downto 1 do
+      for A := (Count - 2) div 2 downto 0 do SiftDown(A, Count - 1);
+      for A := Count - 1 downto 1 do
       begin
         Tmp := Ranges[0];
         Ranges[0] := Ranges[A];
@@ -696,7 +695,7 @@ var
       end;
     end;
     OutLen := 1;
-    for A := 1 to M - 1 do
+    for A := 1 to Count - 1 do
       if Ranges[A].Lo <= Ranges[OutLen - 1].Hi + 1 then
       begin
         if Ranges[A].Hi > Ranges[OutLen - 1].Hi then Ranges[OutLen - 1].Hi := Ranges[A].Hi;
@@ -706,13 +705,35 @@ var
         if OutLen <> A then Ranges[OutLen] := Ranges[A];
         Inc(OutLen);
       end;
-    if OutLen < M then
+    Result := OutLen;
+  end;
+  { append one alternative's ranges into Ranges, normalizing in bounded chunks when a merging run
+    would otherwise grow past max(2 * Merged, 1024) ranges }
+  procedure CollectAlt(AltPC, ClassCount: Integer; var Pos, MergedCount: Integer; var Rem: Int64);
+  var Add: Integer; CurCap, Want: Int64;
+  begin
+    Add := RangeCountAt(AltPC);
+    Dec(Rem, Add);
+    if Add = 0 then Exit;
+    CurCap := Length(Ranges);
+    if (Pos > MergedCount) and (Int64(Pos) + Add > CurCap) then
     begin
-      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
-        Int64(Length(FProg.CharClasses)) * SizeOf(TRegExpCharClass) +
-        (Int64(M) + OutLen) * SizeOf(TRegExpCharRange));
-      SetLength(Ranges, OutLen);
+      Pos := NormalizeInPlace(Pos);
+      MergedCount := Pos;
     end;
+    if Int64(Pos) + Add > CurCap then
+    begin
+      Want := Int64(MergedCount) * 2;
+      if Want < 1024 then Want := 1024;
+      if Want < Int64(Pos) + Add then Want := Int64(Pos) + Add;
+      if Want > Int64(Pos) + Add + Rem then Want := Int64(Pos) + Add + Rem;
+      if Want > High(Integer) div SizeOf(TRegExpCharRange) then RaiseRegExpMemoryLimit;
+      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+        Int64(ClassCount) * SizeOf(TRegExpCharClass) +
+        (CurCap + Want) * SizeOf(TRegExpCharRange));
+      SetLength(Ranges, Integer(Want));
+    end;
+    AppendRangesOf(AltPC, Pos);
   end;
   { the least number of characters any path from From to To consumes; -1 when a path leaves [From, To] }
   function MinConsumed(From, To_: Integer): Integer;
@@ -759,7 +780,8 @@ begin
   SetLength(Targets, N + 1);
   SetLength(Dist, N + 1);
   Changes := 0;
-  { Targets is counted once and updated incrementally by R1; R2 and R3 only kill zero-target instructions. }
+  { Targets is counted once and updated incrementally by R1; R2 and R3 only kill instructions
+    with no jump operand, so the counts stay exact. }
   CountTargets;
   repeat
     Changed := False;
@@ -803,24 +825,27 @@ begin
         Inc(TotalRanges, RangeCountAt(S + 1));
         Inc(S, 3);
       end;
-      if TotalRanges > High(Integer) div SizeOf(TRegExpCharRange) then RaiseRegExpMemoryLimit;
-      { Count retained synthesized ranges, the class table, and the run's range buffer; Normalize
-        checks the transient shrink copy separately once the merged count is known, and the class
-        table resize is checked before growing FProg.CharClasses. }
-      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
-        Int64(K) * SizeOf(TRegExpCharClass) +
-        TotalRanges * SizeOf(TRegExpCharRange));
+      { CollectAlt checks workspace before each Ranges growth, the shrink below checks before trimming
+        Ranges to DestPos, and the class-table check runs before growing FProg.CharClasses. }
       Ranges := nil;
-      SetLength(Ranges, Integer(TotalRanges));
       DestPos := 0;
+      Merged := 0;
+      Remaining := TotalRanges;
       S := Head;
       while S < Tail do
       begin
-        AppendRangesOf(S + 1, DestPos);
+        CollectAlt(S + 1, K, DestPos, Merged, Remaining);
         Inc(S, 3);
       end;
-      AppendRangesOf(Tail, DestPos);
-      Normalize;
+      CollectAlt(Tail, K, DestPos, Merged, Remaining);
+      DestPos := NormalizeInPlace(DestPos);
+      if DestPos < Length(Ranges) then
+      begin
+        CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+          Int64(K) * SizeOf(TRegExpCharClass) +
+          (Int64(Length(Ranges)) + DestPos) * SizeOf(TRegExpCharRange));
+        SetLength(Ranges, DestPos);
+      end;
       Cls.Ranges := Ranges;
       Cls.PageFirstRange := nil;
       Ranges := nil;

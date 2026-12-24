@@ -41,4 +41,28 @@ describe("compiled RegExp patterns under the memory limit", () => {
     expect("xyzabc".search("abc")).toBe(3);
     expect("xyzabc".match("z(a)")[1]).toBe("a");
   });
+
+  test("of 30,000 distinct non-adjacent single-character alternatives stay within the memory limit", () => {
+    let cp = 0x0100;
+    const parts = Array.from({ length: 30000 }, () => {
+      if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xE000;
+      const ch = String.fromCharCode(cp);
+      cp += 2;
+      return ch;
+    });
+    const re = new RegExp(`^(?:${parts.join("|")})$`);
+    expect(re.test(parts[0])).toBe(true);
+    expect(re.test(parts[29999])).toBe(true);
+    expect(re.test(String.fromCharCode(0x0101))).toBe(false);
+  });
+
+  test("of 60 alternating 2,000-range classes that merge stay within the memory limit", () => {
+    const even = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0100 + i * 2)).join("")}]`;
+    const odd = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0101 + i * 2)).join("")}]`;
+    const src = Array.from({ length: 60 }, (_, i) => (i % 2 === 0 ? even : odd)).join("|");
+    const re = new RegExp(`^(?:${src})$`);
+    expect(re.test(String.fromCharCode(0x0100))).toBe(true);
+    expect(re.test(String.fromCharCode(0x0100 + 3999))).toBe(true);
+    expect(re.test(String.fromCharCode(0x0100 + 4000))).toBe(false);
+  });
 });

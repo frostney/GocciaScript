@@ -98,7 +98,7 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
     expect(growth(alternatives, 3000, 30000)).toBeLessThan(30);
   });
 
-  test("6,000 folded single-character alternatives cost at most about 3 times the linear growth over 600", () => {
+  test("a run of 6,000 single-character alternatives costs at most about 3 times the linear growth over 600", () => {
     expect(growth(alternatives, 600, 6000, freshSingle)).toBeLessThan(30);
   });
 
@@ -192,31 +192,55 @@ describe("alternation", () => {
     expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/iv.test("f")).toBe(true);
   });
 
-  test("folded single-character alternatives cover distinct ranges, classes, and broken chains", () => {
+  test("single-character alternatives in ascending order across the surrogate gap match every member and reject gaps", () => {
     let cp = 0xC800;
-    const distinctParts = Array.from({ length: 4000 }, () => {
+    const codes = Array.from({ length: 4000 }, () => {
       if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xE000;
-      const ch = String.fromCharCode(cp);
+      const value = cp;
       cp += 2;
-      return ch;
+      return value;
     });
-    const asc = new RegExp(`^(?:${distinctParts.join("|")})$`);
-    expect(asc.test(String.fromCharCode(0xC800))).toBe(true);
-    expect(asc.test(String.fromCharCode(0xC801))).toBe(false);
-    expect(asc.test(distinctParts[2000])).toBe(true);
-    expect(asc.test(distinctParts[3999])).toBe(true);
+    const asc = new RegExp(`^(?:${codes.map((c) => String.fromCharCode(c)).join("|")})$`);
+    for (const c of codes) {
+      expect(asc.test(String.fromCharCode(c))).toBe(true);
+      expect(asc.test(String.fromCharCode(c + 1))).toBe(false);
+    }
+  });
 
+  test("single-character alternatives in descending order match every member and reject gaps", () => {
     const desc = new RegExp(`^(?:${distinctDescendingAlternatives(2000)})$`);
-    expect(desc.test(String.fromCharCode(0x0100))).toBe(true);
-    expect(desc.test(String.fromCharCode(0x0101))).toBe(false);
-    expect(desc.test(String.fromCharCode(0x0100 + 1999 * 2))).toBe(true);
+    for (const i of Array.from({ length: 2000 }, (_, idx) => idx)) {
+      const c = 0x0100 + i * 2;
+      expect(desc.test(String.fromCharCode(c))).toBe(true);
+      expect(desc.test(String.fromCharCode(c + 1))).toBe(false);
+    }
+  });
 
+  test("single-character alternatives in shuffled order and across 15 to 33 distinct ranges match every member", () => {
+    for (const count of [15, 16, 17, 18, 33, 250]) {
+      const codes = Array.from({ length: count }, (_, i) => 0x0200 + i * 2);
+      // Deterministic permutation so ranges arrive out of order.
+      const shuffled = Array.from(
+        { length: count },
+        (_, i) => codes[(i * 7 + 3) % count],
+      );
+      const re = new RegExp(`^(?:${shuffled.map((c) => String.fromCharCode(c)).join("|")})$`);
+      for (const c of codes) {
+        expect(re.test(String.fromCharCode(c))).toBe(true);
+        expect(re.test(String.fromCharCode(c + 1))).toBe(false);
+      }
+    }
+  });
+
+  test("character-class alternatives merge overlapping ranges and ignore empty classes", () => {
     const classes = /^(?:[0-9]|x|[a-f]|[d-h]|[])$/;
     expect(classes.test("5")).toBe(true);
     expect(classes.test("x")).toBe(true);
     expect(classes.test("h")).toBe(true);
     expect(classes.test("i")).toBe(false);
+  });
 
+  test("alternation chains interrupted by multi-character or negated alternatives keep exact semantics", () => {
     const broken = /^(?:a|b|cd|e|f)$/;
     expect(broken.test("a")).toBe(true);
     expect(broken.test("cd")).toBe(true);
@@ -226,6 +250,9 @@ describe("alternation", () => {
 
     expect(/^(?:a|[^b]|c)$/.test("b")).toBe(false);
     expect(/^(?:a|[^b]|c)$/.test("d")).toBe(true);
+  });
+
+  test("single-character alternations inside loops and lookarounds match as expected", () => {
     expect(/(?=(?:a|b|c)+)./.exec("xxb")[0]).toBe("b");
     expect(/(?<=x|y|z)w/.exec("ayw").index).toBe(2);
     expect(/(?<!x|y|z)w/.exec("xwywzwaw").index).toBe(7);
