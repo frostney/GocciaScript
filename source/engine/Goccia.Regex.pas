@@ -85,8 +85,9 @@ type
     FLen: Integer;
     FStepLimit: Int64;
     FMatchIndex, FMatchEnd: Integer;
-    { the steps left before the next look at the thread's Interrupt when a run of the matcher ended: the next run of
-      the same search goes on from it, so the lookarounds of a search share one countdown however short each is }
+    { the steps left before the next look at the thread's Interrupt when a run of the matcher ended: the next run goes
+      on from it, so the lookarounds of a search, and the matches of a loop such as split's, share one countdown
+      however short each is }
     FPollLeft: Int64;
     FErr: Integer;                   { 0, or why the last Exec stopped (step limit, backtrack cap, stack, bytecode) }
     FGrowthWanted: Int64;            { the bytes a growth the last Exec was refused asked for (FErr 6) }
@@ -1821,11 +1822,11 @@ LAttempt:
     begin
       if not Scan then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       { the next start position }
-      if ScanPos >= Len then Exit(False);
+      if ScanPos >= Len then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       if Uni and IsHigh(Ord(Inp[ScanPos])) and (ScanPos + 1 < Len) and IsLow(Ord(Inp[ScanPos + 1])) then Inc(ScanPos, 2)
       else Inc(ScanPos);
       ScanPos := Candidate(ScanPos);
-      if ScanPos > Len then Exit(False);
+      if ScanPos > Len then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       goto LAttempt;
     end;
     H := Top - 4;
@@ -1955,7 +1956,6 @@ begin
   FUseBits := Int64(FCodeLen + 1) * FStride <= 1 shl 24;   { at most 2 MB of bits per depth }
   FStepLimit := Int64(Len) * STEPS_PER_INPUT_UNIT;
   if FStepLimit < MIN_STEP_LIMIT then FStepLimit := MIN_STEP_LIMIT;
-  FPollLeft := REGEX_POLL_STEPS;
   Result := False;
   if RequireStart or (FAnchor = 1) then
   begin
@@ -1963,6 +1963,7 @@ begin
     if RequireStart or (P = 0) then
     begin
       FillChar(FSlots[0], FSlotCount * SizeOf(Integer), $FF);
+      Dec(FPollLeft, FSlotCount shr 2);
       Result := Run(0, @FSlots[0], P, 0, nil, False, False);
     end;
   end

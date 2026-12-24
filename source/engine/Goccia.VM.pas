@@ -1533,6 +1533,8 @@ begin
   end;
 end;
 
+{ the timer thread's body. Nothing it calls raises, and it catches nothing: a fault in it ends the process, where a
+  TThread would keep it and leave the run without its deadline }
 function RunLimitTimer(Timer: Pointer): PtrInt;
 begin
   TLimitTimer(Timer).Execute;
@@ -2213,8 +2215,8 @@ end;
 
 { the timer thread stopped, joined and freed. The join sleeps until the thread has ended and takes no turns of its
   own: TThread.WaitFor on the main thread looks for the end every 100 ms only (it polls CheckSynchronize), and a loop
-  of ThreadSwitch until the end gave the processor to the machine's other threads, on hosted Intel Mac runners for
-  about 100 ms in 1 to 2 of 100 runs (ADR 0324) }
+  of ThreadSwitch until the end gave the processor to the machine's other threads, on a hosted Intel Mac runner for
+  more than 30 ms in 89 of 5,030 runs (ADR 0324) }
 procedure StopLimitTimer;
 begin
   {$IFNDEF GOCCIA_NO_THREADS}

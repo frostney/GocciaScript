@@ -47,7 +47,7 @@ program TestDeadlineEndTest;
   not make by giving nil, with no error raised. A run under a deadline whose timer's event comes back nil, and one
   whose timer's lock or thread cannot be made (LimitTimerFailsStart 1 to 3), must fail and must come back: an engine that
   takes nil for an event runs with a timer that never sleeps, and one that holds the timer before it is complete
-  waits for ever, as it gives the run's limits up, for a thread that never started. A run on a new engine
+  joins a thread that never started as it gives the run's limits up. A run on a new engine
   afterwards must still be ended by its deadline.
 
   Prints "Test deadline end: passed". }
@@ -325,6 +325,7 @@ var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
   ErrorText: UnicodeString;
+  Failure: string;
 begin
   Result := '';
   Engine := nil;
@@ -336,10 +337,13 @@ begin
     try
       RunResult := Engine.Run('failed-start.js', '1 + 1;');
       if RunResult.Ok then Exit('a run whose deadline could not start should fail: it ran with no deadline');
+      Failure := string(RunResult.ErrorMessage);
     except
       { the failure the run raised: what a host that cannot start a thread for the timer gets too }
-      on E: Exception do ;
+      on E: Exception do Failure := string(E.Message);
     end;
+    if Pos('could not be started', Failure) = 0 then
+      Exit('a run whose deadline could not start should say so: ' + Failure);
   finally
     LimitTimerFailsStart := 0;
     Engine.Free;

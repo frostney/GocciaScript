@@ -9,6 +9,8 @@ uses
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
+  Goccia.RegExp.Compiler,
+  Goccia.Regex,
   Goccia.VM;
 
 type
@@ -159,6 +161,33 @@ begin
   Result := True;
 end;
 
+{ searchesUntilStopped(): the interrupt set after one search of a pattern, how many more searches go through before one
+  sees it (at most 8, the first count for searches that match, the second for searches that find nothing). Each takes
+  20,000 to 40,000 steps of the matcher, less than one look }
+function SearchesUntilStopped(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+
+  function Count(const APattern: UnicodeString; const AText: UnicodeString; AMatches: Boolean): Integer;
+  var Matcher: TRegexMatcher;
+  begin
+    Result := 0;
+    Matcher := TRegexMatcher.Create(CompileRegExp(APattern, ''), APattern);
+    try
+      Check(Matcher.Exec(PWideChar(AText), Length(AText), 0, False) = AMatches, 'the search of ' + APattern + ' went wrong');
+      Interrupt := 1;
+      while (Result < 8) and (Matcher.Exec(PWideChar(AText), Length(AText), 0, False) = AMatches) and
+        not Matcher.Interrupted do Inc(Result);
+    finally
+      Interrupt := 0;
+      Matcher.Free;
+    end;
+  end;
+
+begin
+  AResult := StrFromUnicode(IntToStr(Count('(?:a|x)*b', StringOfChar(WideChar('a'), 10000) + 'b', True)) + ' ' +
+    IntToStr(Count('a[bc]', StringOfChar(WideChar('a'), 10000), False)));
+  Result := True;
+end;
+
 procedure InstallAbortNatives(AEngine: TGocciaEngine);
 var ErrorText: UnicodeString;
 begin
@@ -174,6 +203,21 @@ begin
 end;
 
 { A request while the completion value converts: the run is cancelled and has no value. }
+{ the matches of a loop such as split's share one countdown to the matcher's next look (#3408): with the interrupt set,
+  a few searches go through, each shorter than the 65,536 steps between two looks, and then one stops }
+procedure CheckMatchesShareCountdown(AEngine: TGocciaEngine);
+var RunResult: TGocciaRunResult; Space: Integer;
+begin
+  Check(InjectGlobalBinding('searchesUntilStopped', NewNativeFunction(@SearchesUntilStopped, 'searchesUntilStopped', 0)),
+    'could not install searchesUntilStopped');
+  RunResult := AEngine.Run('shared-countdown.js', 'searchesUntilStopped();');
+  Check(RunResult.Ok, 'the searches failed: ' + RunResult.ErrorMessage);
+  Space := Pos(' ', RunResult.ResultText);
+  Check((StrToIntDef(Copy(RunResult.ResultText, 1, Space - 1), 8) <= 3) and
+    (StrToIntDef(Copy(RunResult.ResultText, Space + 1), 8) <= 3),
+    'searches went on after the interrupt (matching, failing): ' + RunResult.ResultText);
+end;
+
 procedure CheckAbortDuringResult(AEngine: TGocciaEngine);
 var RunResult: TGocciaRunResult;
 begin
@@ -1013,6 +1057,7 @@ begin
     CheckLateAbort(Engine);
     InstallAbortNatives(Engine);
     CheckActiveAbort(Engine, 'console.log("ready"); waitForRunEvent(); markEntered();');
+    CheckMatchesShareCountdown(Engine);
     CheckAbortDuringResult(Engine);
     CheckPreStartKeepsEarlierWork(Engine);
     CheckNativeRequestThenThrow(Engine);
