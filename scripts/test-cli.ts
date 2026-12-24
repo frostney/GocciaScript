@@ -4717,7 +4717,8 @@ console.log("Assertion failure text...");
     // compares of it. A string name or message that is an own enumerable
     // property stays in the heading alone, so the commonest custom error is not
     // named twice; only a failed toEqual or toStrictEqual whose two sides would
-    // print alike lists it. A property that cannot be read or printed while the
+    // print alike lists it, and texts still alike end with "(the difference is
+    // not printed)". A property that cannot be read or printed while the
     // message is built (a getter that throws, a revoked proxy) is left out, so
     // the failure stays the assertion's. Each case is one failing test and the
     // whole message it reports.
@@ -4822,22 +4823,22 @@ console.log("Assertion failure text...");
         [
           "print alike with no error in them: printed once",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1 }));",
-          "Expected { x: 1 } to strictly equal { x: 1 }",
+          "Expected { x: 1 } to strictly equal { x: 1 } (the difference is not printed)",
         ],
         [
           "print alike, the second printing raises",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(Object.assign(new A(), { e: ownName() }), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { e: ownName(), x: 1 }));",
-          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 }",
+          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 } (the difference is not printed)",
         ],
         [
           "print alike, an own name inside a property that cannot be printed: printed once",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = Object.assign(boom(), { omitted: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom } (the difference is not printed)",
         ],
         [
           "print alike, an own name inside a cause that cannot be printed: printed once",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom } (the difference is not printed)",
         ],
         [
           "differ in an own name, a getter prints a pair of its own",
