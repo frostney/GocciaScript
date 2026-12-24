@@ -8035,8 +8035,8 @@ begin
         Res := FunctionPrototypeOf(MkPtr(P));
         Exit(True);
       end;
-      { a non-prototype callable (arrow, method, async) may share its shape and kind (okFunction) with an ordinary
-        function whose prototype has not been materialized yet, so do not cache a walk past it }
+      { a non-prototype callable (such as an arrow or async function) may share its shape and kind (okFunction) with an
+        ordinary function whose prototype has not been materialized yet, so do not cache a walk past it }
       Cacheable := False;
     end;
     Pv := P^.Shape^.Proto;
