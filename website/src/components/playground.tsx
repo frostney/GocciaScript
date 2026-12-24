@@ -3,10 +3,7 @@
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@astryxdesign/core/SegmentedControl";
+import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { captureClientEvent } from "@/components/analytics";
@@ -45,7 +42,8 @@ import {
   type MemoryJson,
 } from "@/lib/format-memory";
 import { GITHUB_REPO_URL } from "@/lib/github";
-import { validateGocciaToolInput } from "@/lib/goccia-tool-schema";
+import { codeProblem } from "@/lib/goccia-code-limit";
+import type { GocciaToolPayload } from "@/lib/goccia-tool-schema";
 import {
   browserCanRunModules,
   type EngineChoice,
@@ -732,21 +730,22 @@ export function Playground({
     setOutput(headLines);
 
     try {
-      const payload = validateGocciaToolInput({
+      const problem = codeProblem(code);
+      if (problem) {
+        setOutput([
+          { kind: "meta", text: runnerBanner },
+          { kind: "err", text: problem },
+        ]);
+        return;
+      }
+      const payload: GocciaToolPayload = {
         code,
-        mode: effectiveMode(backend, modeSelectable),
+        mode: effectiveMode(backend, modeSelectable) ?? DEFAULT_EXECUTION_MODE,
         asi,
         compatVar,
         compatFunction,
         version,
-      });
-      if (!payload.ok) {
-        setOutput([
-          { kind: "meta", text: runnerBanner },
-          { kind: "err", text: payload.error.message },
-        ]);
-        return;
-      }
+      };
 
       // Two error shapes are possible:
       //   • Transport errors (rate limit, bad body, oversize, spawn failed)
@@ -816,12 +815,12 @@ export function Playground({
             choice: engineChoice === null ? "default" : "explicit",
             ...extra,
             ...runtimeTelemetryProperties(
-              payload.value,
-              payload.value.asi,
-              payload.value.compatVar,
-              payload.value.compatFunction,
+              payload,
+              payload.asi,
+              payload.compatVar,
+              payload.compatFunction,
               version,
-              new TextEncoder().encode(payload.value.code).length,
+              new TextEncoder().encode(payload.code).length,
             ),
           });
         try {
@@ -833,12 +832,12 @@ export function Playground({
             },
             {
               kind: runner,
-              code: payload.value.code,
+              code: payload.code,
               options: {
-                mode: payload.value.mode,
-                asi: payload.value.asi,
-                compatVar: payload.value.compatVar,
-                compatFunction: payload.value.compatFunction,
+                mode: payload.mode,
+                asi: payload.asi,
+                compatVar: payload.compatVar,
+                compatFunction: payload.compatFunction,
               },
               features: browserEngineEntry.features,
             },
@@ -908,7 +907,7 @@ export function Playground({
           {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(payload.value),
+            body: JSON.stringify(payload),
           },
         );
         // Server tags repeat-input responses with `X-Cache: HIT` so we can
@@ -1346,17 +1345,18 @@ export function Playground({
         {/* Only versions whose runner advertises `--mode` can switch backend;
             for the rest the toggle is hidden and no mode flag is sent. */}
         {modeSelectable ? (
-          <SegmentedControl
-            className="pg-segmented"
+          <RadioList
             id={backendId}
             label="Execution mode"
+            isLabelHidden
             value={backend}
-            onChange={(value) => setBackend(value as Backend)}
+            onChange={(value: string) => setBackend(value as Backend)}
+            orientation="horizontal"
             size="sm"
           >
-            <SegmentedControlItem value="interpreted" label="Interpreter" />
-            <SegmentedControlItem value="bytecode" label="Bytecode" />
-          </SegmentedControl>
+            <RadioListItem value="interpreted" label="Interpreter" />
+            <RadioListItem value="bytecode" label="Bytecode" />
+          </RadioList>
         ) : null}
 
         <fieldset className="pg-flags">

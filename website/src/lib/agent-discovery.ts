@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 
 export { AGENT_DISCOVERY_LINK_HEADER } from "./agent-discovery-header.mjs";
 
-import {
-  gocciaRunInputSchema,
-  MAX_GOCCIA_CODE_BYTES,
-} from "./goccia-tool-schema";
+import { MAX_GOCCIA_CODE_BYTES } from "./goccia-code-limit";
+import { gocciaRunInputSchema } from "./goccia-tool-schema";
 import {
   COMPILER_SUPPORT_ANSWER,
   ECMASCRIPT_SCOPE_ANSWER,
