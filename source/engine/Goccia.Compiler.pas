@@ -682,6 +682,7 @@ type
     CurCol: Integer;
     VarRegs: array of Integer;   { per register: bindings of the open scopes that use it }
     IsEvalOuter: Boolean;   { goal 4: the stand-in for a direct eval's caller, its bindings the caller's }
+    GlobalVarEnv: Boolean;  { goal 4: the caller's variable environment is the global environment (19.2.1.1) }
     { LocalsPrivate's answer (-1 not yet known) and what it scans: the body and its parameters }
     PrivState: Integer;
     PrivBody: TGocciaASTNode;
@@ -3714,13 +3715,19 @@ begin
             for I := 0 to High(Params) do
               if Params[I].IsPattern then PatternNames(Params[I].Pattern, TopLex)
               else TopLex.Add(Params[I].Name);
+            if (Outer <> nil) and Outer.IsEvalOuter then
+              for I := 0 to Outer.Scopes[0].Count - 1 do
+                if (EvalFlags[Outer.Scopes[0].Bindings[I].Reg] and (efLexical or efSameFunc or efCatch)) =
+                   (efLexical or efSameFunc) then
+                  TopLex.Add(Outer.Scopes[0].Bindings[I].Name);
             CollectAnnexB(Nodes, TopLex, Names);
           finally
             TopLex.Free;
           end;
         end;
         if (Outer <> nil) and Outer.IsEvalOuter then EvalDeclarations(Nodes, Names, T^.IsStrict);
-        if (Outer = nil) and (Goal in [1, 2]) then
+        if ((Outer = nil) and (Goal in [1, 2])) or
+           ((Outer <> nil) and Outer.IsEvalOuter and Outer.GlobalVarEnv and not T^.IsStrict) then
         begin
           GlobalTop := True;
           DeclareGlobals(T, Nodes, Names, VarTypes);
@@ -3823,16 +3830,17 @@ begin
           SetLength(CovDirectives, Length(CovDirectives) + 1);
           CovDirectives[High(CovDirectives)] := Nodes[I];
         end;
-      if GlobalTop and (Outer = nil) then
+      if GlobalTop then
       begin
         GlobalTop := False;
-        { each top-level let, const and class register becomes a global lexical binding's cell }
-        for I := 0 to High(T^.GdiLex) do
-        begin
-          CountStep;
-          ResolveLocal(FS, StrToUnicode(T^.GdiLex[I]), R);
-          Emit(Ins(opMakeGLex, R, 0, I));
-        end;
+        if Outer = nil then
+          { each top-level let, const and class register becomes a global lexical binding's cell }
+          for I := 0 to High(T^.GdiLex) do
+          begin
+            CountStep;
+            ResolveLocal(FS, StrToUnicode(T^.GdiLex[I]), R);
+            Emit(Ins(opMakeGLex, R, 0, I));
+          end;
       end;
       if ReturnLast and ((Outer = nil) or Outer.IsEvalOuter) and (Nodes.Count > 0) then
       begin
@@ -4116,6 +4124,10 @@ begin
         { 10.2.11 web-compat steps: a function named arguments qualifies too unless a parameter has that name (TopLex
           holds the parameter names); it then shares the arguments object's binding, like a var arguments }
         if (Encl.IndexOf(FD.Name) >= 0) or (Lex.IndexOf(FD.Name) >= 0) then Continue;
+        { B.3.2.3: in eval whose variable environment is global, skip block functions shadowing a global lexical }
+        if (((FS.Parent = nil) and (Goal = 2)) or
+            ((FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv)) and
+           (GLexIndex(AtomOf(FD.Name)) >= 0) then Continue;
         if AnnexBFuncs = nil then AnnexBFuncs := TDictionary<Pointer, Boolean>.Create;
         AnnexBFuncs.AddOrSetValue(FD, True);
         if Names.IndexOf(FD.Name) < 0 then Names.AddObject(FD.Name, FD);
@@ -4236,6 +4248,12 @@ begin
     end;
     Exit;
   end;
+  { goal 4 in global code: B.3.2.3 calls SetMutableBinding on the global environment directly }
+  if (FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv and not FS.Tpl^.IsStrict then
+  begin
+    Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
+    Exit;
+  end;
   { goal 4: the var binding is the caller's own (under a catch binding: '%var N'), or one of its eval variable
     environment }
   if (FS.Parent <> nil) and FS.Parent.IsEvalOuter and StoreEvalVarBinding(FD.Name, Src) then Exit;
@@ -4269,14 +4287,17 @@ end;
   local register of this function or one of its upvalues (resolving an outer binding captures it), with what
   EvalDeclarationInstantiation needs to know about it }
 function TCompiler.TopLevelBlockBindings: Boolean;
-var I, J, From: Integer;
+var I, J, From: Integer; N: UnicodeString;
 begin
   Result := False;
   { isolated code (goal 0: a strict direct eval's) and a module's top level keep their vars in registers too }
   if Goal in [0, 3] then From := 0 else From := 1;
   for I := From to FS.ScopeCount - 1 do
     for J := 0 to FS.Scopes[I].Count - 1 do
-      if (FS.Scopes[I].Bindings[J].Name <> '') and (FS.Scopes[I].Bindings[J].Name[1] <> '%') then Exit(True);
+    begin
+      N := FS.Scopes[I].Bindings[J].Name;
+      if (N <> '') and ((N[1] <> '%') or (Copy(N, 1, 5) = '%with')) then Exit(True);
+    end;
 end;
 
 function TCompiler.BuildEvalDescTop: UnicodeString;
@@ -4310,7 +4331,8 @@ begin
       Sc := FS.Scopes[I];
       for J := Sc.Count - 1 downto 0 do
       begin
-        if (Sc.Bindings[J].Name = '') or (Sc.Bindings[J].Name[1] = '%') then Continue;
+        if (Sc.Bindings[J].Name = '') or
+           ((Sc.Bindings[J].Name[1] = '%') and (Copy(Sc.Bindings[J].Name, 1, 5) <> '%with')) then Continue;
         if Seen.IndexOf(Sc.Bindings[J].Name) >= 0 then Continue;
         Seen.Add(Sc.Bindings[J].Name);
         Fl := efSameFunc;
@@ -4332,19 +4354,16 @@ begin
     end;
     { this (register 0): the global object of a Script and of global eval code }
     Add('%this', 0, 0, efSameFunc or efInitialized or efVarLevel);
-    { a non-strict eval declares its vars and functions as the global object's properties (19.2.1.3 step 16) }
-    if not FS.Tpl^.IsStrict then
-    begin
-      Add('%evalenv' + IntToStr(WithSerial), 0, 0, efSameFunc or efInitialized or efVarLevel);
-      Inc(WithSerial);
-    end;
+    { a non-strict eval in global code uses the global environment as its variable environment (19.2.1.1, 19.2.1.3) }
+    if not FS.Tpl^.IsStrict and (Goal in [1, 2]) then
+      Add('%globalvar', 0, 0, 0);
   finally
     Seen.Free;
   end;
 end;
 
 function TCompiler.BuildEvalDesc: UnicodeString;
-var Seen: TStringList; I, J, U, Fl, D, VJ: Integer; F: TFuncState; Sc: TScope;
+var Seen: TStringList; I, J, K, U, Fl, D, VJ: Integer; F: TFuncState; Sc: TScope;
   procedure Add(const N: UnicodeString; Kind, Idx, Flags: Integer; Depth: Integer = 0);
   begin
     if Prof <> nil then Prof.Count(ccDirectEvalRecordProbes);
@@ -4375,6 +4394,11 @@ begin
       Seen.Add('%derivedthis');
       Add('%derivedthis', 0, 0, 0);
     end;
+    { a direct eval inside a non-strict global direct eval shares the global variable environment; a nested
+      function inside it has its own variable environment and must not inherit %globalvar }
+    Seen.Add('%globalvar');
+    if (FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv and not FS.Tpl^.IsStrict then
+      Add('%globalvar', 0, 0, 0);
     if (F <> nil) and not F.IsEvalOuter and (F.Parent <> nil) then
     begin
       if F.HomeReg >= 0 then F.HomeUsed := True;
@@ -4450,8 +4474,10 @@ begin
       for I := F.ScopeCount - 1 downto 0 do
       begin
         Sc := F.Scopes[I];
-        for J := Sc.Count - 1 downto 0 do
+        { F.IsEvalOuter flattened the caller's scopes into Scopes[0] innermost first; keep that order }
+        for K := 0 to Sc.Count - 1 do
         begin
+          if F.IsEvalOuter then J := K else J := Sc.Count - 1 - K;
           if Seen.IndexOf(Sc.Bindings[J].Name) >= 0 then Continue;
           Seen.Add(Sc.Bindings[J].Name);
           if (Sc.Bindings[J].Name = '%home') and not F.IsEvalOuter and not (F.Tpl^.IsMethod or F.Tpl^.IsClassCtor) then Continue;
@@ -4834,20 +4860,31 @@ begin
       T^.SourceRange := FD.FunctionExpression.SourceRange;
       if GlobalTop then
       begin
-        { 16.1.7 step 16: CreateGlobalFunctionBinding, in declaration order (the last one of a name wins) }
+        { 16.1.7 step 16 / 19.2.1.3 step 15: CreateGlobalFunctionBinding, in declaration order (the last one wins) }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
-        Emit(Ins(opDefGlobalFunc, R, Ord(Goal = 2), AtomConst(FD.Name)));
+        Emit(Ins(opDefGlobalFunc, R, Ord(Goal <> 1), AtomConst(FD.Name)));
         FreeTo(R);
         Continue;
       end;
       if not ResolveLocal(FS, FD.Name, R) then
       begin
-        { goal 4: a direct eval's function bound in its caller's variable environment: the caller's var, also
-          under a catch binding of the same name (B.3.4, '%var N'), or the eval variable environment's }
+        { goal 4: a direct eval's function bound in its caller's variable environment (19.2.1.3 step 15.c.ii:
+          SetMutableBinding on varEnv directly, bypassing with objects): the caller's var (also under a catch
+          binding of the same name, B.3.4 '%var N') or its eval variable environment }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
-        if not StoreEvalVarBinding(FD.Name, R) then StoreIdent(FD.Name, R, True, FD);
+        if not StoreEvalVarBinding(FD.Name, R) then
+        begin
+          if (EvalVarEnv <> '') and ((EvalOuterFlags(FD.Name) < 0) or ((EvalOuterFlags(FD.Name) and efVarLevel) = 0)) then
+          begin
+            Tmp := AllocReg;
+            LoadIdentInternal(EvalVarEnv, Tmp);
+            Emit(Ins(opWithSet, Tmp, R, CheckedAtomConst(FD.Name, MAX_WITH_SET_CONST)));
+            FreeTo(Tmp);
+          end
+          else StoreIdentStatic(FD.Name, R, True);
+        end;
         FreeTo(R);
         Continue;
       end;
@@ -4908,7 +4945,7 @@ var I, K: Integer; N: TGocciaASTNode; Funcs, Typed: TStringList; VD: TGocciaVari
         AddPatternLex(TGocciaObjectDestructuringPattern(P).Properties[K].Pattern, IsConst);
   end;
 begin
-  T^.GdiKind := Goal;
+  if Goal = 1 then T^.GdiKind := 1 else T^.GdiKind := 2;
   Typed := nil;
   Funcs := TStringList.Create;
   try
@@ -11524,6 +11561,7 @@ begin
         if Fields[0] = '%noargs' then Outer.NoArguments := True;
         if Fields[0] = '%nonewtarget' then Outer.NoNewTarget := True;
         if Fields[0] = '%derivedthis' then Outer.DerivedThis := True;
+        if Fields[0] = '%globalvar' then Outer.GlobalVarEnv := True;
         if Copy(Fields[0], 1, 11) = '%modimport ' then
         begin
           { the module's import of local name N at slot S ('%modimport S N') }
