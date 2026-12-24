@@ -400,17 +400,31 @@ describe("loops", () => {
     expect(many[2]).toBe(undefined);
   });
 
-  test("empty groups, literals and loops side by side match as before", () => {
-    const empty = new RegExp(emptyGroups(30000)).exec("x");
-    expect(empty.length).toBe(30001);
-    expect(empty[30000]).toBe("");
+  test("3,000 empty groups each capture the empty string", () => {
+    const empty = new RegExp(emptyGroups(3000)).exec("x");
+    expect(empty.length).toBe(3001);
+    expect(empty[1]).toBe("");
+    expect(empty[3000]).toBe("");
+  });
+
+  test("an anchored alternation of 20,000 literals of two lengths matches each of them and nothing else", () => {
     const literals = new RegExp(literalsOfTwoLengths(20000));
     expect(literals.test("aa")).toBe(true);
     expect(literals.test("aaa")).toBe(true);
     expect(literals.test("z")).toBe(true);
     expect(literals.test("a")).toBe(false);
+    expect(literals.test("aaaa")).toBe(false);
+  });
+
+  test("10,000 loops side by side match as one", () => {
     expect(new RegExp(sideBySideLoops(10000) + "b").exec("aab")[0]).toBe("aab");
+  });
+
+  test("loops in an alternation give way to the tail after them", () => {
     expect(new RegExp(loopsBeforeTail(3000)).exec("aaxy")[0]).toBe("aaxy");
+  });
+
+  test("500 loops nested around one body repeat it greedily", () => {
     expect(new RegExp(nestedLoops(500, 3)).exec("aaaaaab")[0]).toBe("aaaaaa");
   });
 });

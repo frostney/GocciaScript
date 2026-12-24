@@ -587,9 +587,11 @@ end;
      when the program never reads a capture while matching (no backreference, no capture guard): the start is
      set by the next instruction and every way out of the body that does not fail passes the end's SAVE, so
      at MATCH the slots are the same.
-  R2 and R3 each decide all their instructions in one pass over the program: what either removes has no jump
-  operand and lies outside every other candidate's body, so no decision changes another. A small program takes
-  its candidates one at a time instead (SCAN_WORK), which decides the same.
+  R2 and R3 each decide all their candidates in one pass over the program as the pass found it. Taken one at a
+  time in program order, as before, each decision would read the instructions of its own body and the program's
+  jumps; what an earlier decision removes is zero-width, has no jump operand and lies outside every later
+  candidate's body (an outer loop is decided before the loops inside it), so the one pass decides the same. A
+  small program takes its candidates one at a time (SCAN_WORK).
   Then the dead instructions are removed and every target is renumbered; a jump to the next live
   instruction goes too, unless it lands on a split (the VM's empty-loop exit looks at jumps to splits). }
 procedure TRegexMatcher.Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
@@ -598,7 +600,7 @@ const
     many instructions in all: below it the passes' tables cost more than they save }
   SCAN_WORK = 4096;
 var
-  N, P, X, E, I, K, Head, Tail, S, DestPos, Merged, NewLen, T, Changes, Count, Sp, MaxGroup, MaxDepth: Integer;
+  N, P, X, E, I, K, Head, Tail, S, DestPos, Merged, NewLen, T, Changes, Count, Sp, MaxGroup, MaxDepth, Cost: Integer;
   TotalRanges, Remaining: Int64;
   Dead: array of Boolean;
   Targets: array of Integer;
@@ -762,8 +764,9 @@ var
   end;
   { the least number of characters any path from From to To consumes; -1 when a path leaves [From, To]. A body R2
     has already measured inside [From, To] is one step from its REPEAT_ENTER to the instruction after its
-    REPEAT_CHECK that consumes what it measured: nothing outside the body jumps into it and no path leaves it, so
-    each instruction is walked for its innermost measured body only }
+    REPEAT_CHECK that consumes what it measured. That is the walk's own answer: nothing outside the body jumps
+    into it, no path leaves it, and the measure starts at the body's first live instruction, as the walk from the
+    REPEAT_ENTER does. So each instruction is walked for its innermost measured body only }
   function MinConsumed(From, To_: Integer): Integer;
   var J, Pass, D, C: Integer; Moved, Leaves, Nested: Boolean;
     { Moved and Leaves are var parameters: FPC 3.3.1 at -O3 and above does not see a nested routine change a
@@ -828,12 +831,16 @@ var
   { the room for a pass's tables, checked as the passes' other tables are; the previous contents are not kept.
     Cands candidates (with CandCost for R2 or CandGroup for R3), a stack of Depth open bodies, the last two end
     SAVEs of Groups groups (R3) and, for R2 when loops nest, a measured body per instruction. }
-  procedure Reserve(Cands, Depth, Groups: Integer; ForR2: Boolean);
-  var Spans: Integer;
+  procedure Release;
   begin
     OpenCand := nil; OpenSrcLo := nil; OpenSrcHi := nil; OpenTgtLo := nil; OpenTgtHi := nil; OpenMatch := nil;
     CandAt := nil; CandEnd := nil; CandGroup := nil; CandCost := nil; GroupLast := nil; GroupPrev := nil;
     SumAt := nil;
+  end;
+  procedure Reserve(Cands, Depth, Groups: Integer; ForR2: Boolean);
+  var Spans: Integer;
+  begin
+    Release;
     if ForR2 and (Depth > 1) then Spans := N + 1 else Spans := 0;
     CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
       Int64(Length(FProg.CharClasses)) * SizeOf(TRegExpCharClass) +
@@ -845,10 +852,6 @@ var
     if ForR2 then SetLength(CandCost, Cands) else SetLength(CandGroup, Cands);
     SetLength(SumAt, Spans);
     SetLength(GroupLast, Groups); SetLength(GroupPrev, Groups);
-  end;
-  procedure Release;
-  begin
-    Reserve(0, 0, 0, False);
   end;
   procedure CountSources;
   var J, T: Integer;
@@ -964,7 +967,7 @@ var
       end;
     end;
   end;
-  { R3 one CLEAR at a time, for a small program or one whose candidate bodies are not nested in each other; the
+  { R3 one CLEAR at a time, for a small program or one where a candidate's body crosses the body around it; the
     CLEARs it removes }
   function ScanClears: Integer;
   var P, X, E, I, K, T: Integer; Escapes: Boolean;
@@ -1167,8 +1170,17 @@ begin
       for X := 0 to K - 1 do
       begin
         T := MinConsumed(CandAt[X] + 1, CandEnd[X]);
-        CandCost[X] := T;
-        if (T >= 0) and (Length(SumAt) > 0) then SumAt[CandAt[X]] := X;
+        { the measure an enclosing walk takes: it enters the body at its first live instruction, where a
+          measure that starts on a dead one (an earlier round's R3) reaches nothing }
+        Cost := T;
+        if Dead[CandAt[X] + 1] then
+        begin
+          I := CandAt[X] + 1;
+          while Dead[I] do Inc(I);   { the REPEAT_CHECK at CandEnd[X] is live }
+          Cost := MinConsumed(I, CandEnd[X]);
+        end;
+        CandCost[X] := Cost;
+        if (Cost >= 0) and (Length(SumAt) > 0) then SumAt[CandAt[X]] := X;
         if (T < 1) or (T = MaxInt) then CandAt[X] := -1;
       end;
       for X := 0 to K - 1 do
@@ -1247,7 +1259,8 @@ begin
           if Sp > 0 then
           begin
             TakeIn(Sp, I);
-            if CandEnd[OpenCand[Sp - 1]] = I then
+            { every open body that ends here, innermost first }
+            while (Sp > 0) and (CandEnd[OpenCand[Sp - 1]] = I) do
             begin
               X := CandAt[OpenCand[Sp - 1]];
               if (OpenSrcLo[Sp - 1] > X) and (OpenSrcHi[Sp - 1] <= I) and (OpenTgtLo[Sp - 1] > X) and
@@ -1529,6 +1542,9 @@ var
   FrameAt: array of Integer;              { the path the search is on, and the next successor of each }
   FrameNext: array of Byte;
   Answers: array of TClassBits;
+  { Enter, Answer and Search change Counter, Top, FrameTop and AnswerCount; no routine here sets one of them to a
+    constant and then reads it in a loop around a call that changes it, the shape frostney/fpc-toolchain#84
+    miscompiles at -O3 }
 
   { the instructions that consume nothing and continue: the search walks them }
   function Walked(At: Integer): Boolean;
