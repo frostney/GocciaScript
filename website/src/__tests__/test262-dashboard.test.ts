@@ -1,14 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { deflateRawSync } from "node:zlib";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import {
-  formatTest262CategoryLabel,
-  formatTest262DurationTooltip,
-  formatTest262TimelineTooltip,
-  showsDate,
-  Test262Dashboard,
-} from "@/components/test262-dashboard";
 import type { Test262BlobRun } from "@/lib/test262-blob-store";
 import { test262FigureText } from "@/lib/test262-counts";
 import {
@@ -21,11 +12,9 @@ import {
   rankGroupCoverage,
   readNewestValidTest262Report,
   type Test262DashboardData,
-  type Test262Record,
   type Test262SuiteSummary,
   test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
-import { test262ModeRates } from "@/lib/test262-modes";
 
 const modeCounts = (run: number, passed: number) => ({
   run,
@@ -426,151 +415,7 @@ describe("test262 dashboard data helpers", () => {
   });
 });
 
-describe("test262 dashboard component helpers", () => {
-  test("formats timeline tooltips from generated category summaries", () => {
-    const point = {
-      runId: 622,
-      runNumber: 622,
-      title: "CI",
-      headSha: "1699f7b7abcdef",
-      shortSha: "1699f7b7",
-      runUrl: "https://example.test/runs/622",
-      createdAt: "2026-06-09T12:00:00.000Z",
-      updatedAt: "2026-06-09T12:21:00.000Z",
-      artifactId: 262622,
-      artifactCreatedAt: "2026-06-09T12:21:00.000Z",
-      jsonUrl: "/api/test262/results/262622",
-      summary: {
-        totalDiscovered: 52_233,
-        totalRun: 52_233,
-        passed: 41_765,
-        failed: 10_460,
-        wrapperInfraFailures: 0,
-        timeouts: 8,
-        durationSeconds: 1_242,
-        byCategory: [
-          {
-            category: "built-ins",
-            run: 20_000,
-            passed: 15_000,
-            failed: 4_997,
-            wrapperInfra: 0,
-            timeouts: 3,
-          },
-          {
-            category: "future-category",
-            run: 25,
-            passed: 5,
-            failed: 20,
-            wrapperInfra: 0,
-            timeouts: 0,
-          },
-        ],
-      },
-    };
-    const tooltip = formatTest262TimelineTooltip(point);
-
-    expect(tooltip).toBe(
-      [
-        "Jun 9, 2026 - CI run #622 - 1699f7b7",
-        "Total: 80.0% (41,765 of 52,233 tests)",
-        "Built-ins: 75.0% (15,000 of 20,000 tests)",
-        "Future-Category: 20.0% (5 of 25 tests)",
-      ].join("\n"),
-    );
-  });
-
-  test("labels a point's figures as runs when it ran both modes and has no test counts", () => {
-    const tooltip = formatTest262TimelineTooltip({
-      runId: 1,
-      runNumber: 1,
-      title: "CI",
-      headSha: "abc",
-      shortSha: "abc",
-      runUrl: "https://example.test/runs/1",
-      createdAt: "2026-12-01T12:00:00.000Z",
-      updatedAt: "2026-12-01T12:21:00.000Z",
-      artifactId: 1,
-      artifactCreatedAt: "2026-12-01T12:21:00.000Z",
-      jsonUrl: "/api/test262/results/1",
-      summary: {
-        totalDiscovered: 2,
-        totalRun: 4,
-        passed: 3,
-        failed: 1,
-        wrapperInfraFailures: 0,
-        timeouts: 0,
-        durationSeconds: 1,
-        byMode: {
-          "non-strict": modeCounts(2, 2),
-          strict: modeCounts(2, 1),
-        },
-        byCategory: [],
-      },
-    });
-    expect(tooltip).toContain("Total: 75.0% (3 of 4 runs)");
-  });
-
-  test("dates the first and last point of a chart, and no more than fit between", () => {
-    const dated = (count: number) =>
-      Array.from({ length: count }, (_, i) => i).filter((i) =>
-        showsDate(i, count),
-      );
-    expect(dated(1)).toEqual([0]);
-    expect(dated(2)).toEqual([0, 1]);
-    expect(dated(7)).toEqual([0, 4, 6]);
-    expect(dated(365)).toEqual([0, 46, 92, 138, 184, 230, 276, 322, 364]);
-  });
-
-  test("the site header's figure names what it counts", () => {
-    const count = { passed: 53998, total: 53999 };
-    expect(test262FigureText({ ...count, unit: "tests" })).toBe(
-      "53,998 of 53,999 tests",
-    );
-    expect(test262FigureText({ ...count, unit: "runs" })).toBe(
-      "53,998 of 53,999 runs",
-    );
-  });
-
-  test("keeps runtime chart tooltip focused on duration", () => {
-    const tooltip = formatTest262DurationTooltip({
-      runId: 622,
-      runNumber: 622,
-      title: "CI",
-      headSha: "1699f7b7abcdef",
-      shortSha: "1699f7b7",
-      runUrl: "https://example.test/runs/622",
-      createdAt: "2026-06-09T12:00:00.000Z",
-      updatedAt: "2026-06-09T12:21:00.000Z",
-      artifactId: 262622,
-      artifactCreatedAt: "2026-06-09T12:21:00.000Z",
-      jsonUrl: "/api/test262/results/262622",
-      summary: {
-        totalDiscovered: 52_233,
-        totalRun: 52_233,
-        passed: 41_765,
-        failed: 10_460,
-        wrapperInfraFailures: 0,
-        timeouts: 8,
-        durationSeconds: 1_242,
-        byCategory: [],
-      },
-    });
-
-    expect(tooltip).toContain("Duration 20.7 min");
-    expect(tooltip).toContain("10,460 failed runs, 8 timeouts");
-  });
-
-  test("humanizes generated top-level test262 category names", () => {
-    expect(formatTest262CategoryLabel("built-ins")).toBe("Built-ins");
-    expect(formatTest262CategoryLabel("intl402")).toBe("Intl402");
-    expect(formatTest262CategoryLabel("future-category")).toBe(
-      "Future-Category",
-    );
-  });
-});
-
-describe("test262 dashboard per-mode rendering", () => {
+describe("test262 dashboard test counts", () => {
   const counts = (run: number, passed: number) => ({
     run,
     passed,
@@ -604,18 +449,16 @@ describe("test262 dashboard per-mode rendering", () => {
     jsonUrl: "/api/test262/results/1",
     summary: s,
   });
-  const html = (s: Test262SuiteSummary, results: Test262Record[] = []) => {
-    const report = { summary: s, results };
-    return renderToStaticMarkup(
-      createElement(Test262Dashboard, {
-        data: createTest262DashboardData({
-          generatedAt: "2026-06-10T02:00:00.000Z",
-          timeline: [point(s)],
-          latestReport: report,
-        }),
-      }),
+
+  test("the site header's figure names what it counts", () => {
+    const count = { passed: 53998, total: 53999 };
+    expect(test262FigureText({ ...count, unit: "tests" })).toBe(
+      "53,998 of 53,999 tests",
     );
-  };
+    expect(test262FigureText({ ...count, unit: "runs" })).toBe(
+      "53,998 of 53,999 runs",
+    );
+  });
 
   test("the newest point takes the test counts of a report whose daily point has none", () => {
     const runsOnly: Test262SuiteSummary = {
@@ -633,145 +476,5 @@ describe("test262 dashboard per-mode rendering", () => {
       undefined,
       tests,
     ]);
-  });
-
-  test("formats per-mode rates, and returns null without modes", () => {
-    expect(test262ModeRates(undefined)).toBeNull();
-    expect(
-      test262ModeRates(
-        { "non-strict": counts(50, 49), strict: counts(50, 41) },
-        " · ",
-      ),
-    ).toBe("non-strict 98.0% · strict 82.0%");
-    expect(
-      test262ModeRates({
-        "non-strict": counts(50, 49),
-        strict: counts(0, 0),
-      }),
-    ).toBe("non-strict 98.0%, strict n/a");
-  });
-
-  test("shows strict and non-strict side by side when the report has modes", () => {
-    const markup = html({
-      ...summary,
-      byMode: { "non-strict": counts(50, 49), strict: counts(50, 41) },
-      byCategory: [
-        {
-          ...summary.byCategory[0],
-          byMode: { "non-strict": counts(50, 49), strict: counts(50, 41) },
-        },
-      ] as Test262SuiteSummary["byCategory"],
-    });
-
-    expect(markup).toContain("Strict and non-strict");
-    expect(markup).toContain("98.0%");
-    expect(markup).toContain("82.0%");
-    expect(markup).toContain("49 of 50 runs passing");
-    expect(markup).toContain("Runs: non-strict 98.0% · strict 82.0%");
-    // This report records modes and has no test counts: runs, named as runs.
-    expect(markup).toContain("<span>Runs passing</span>");
-    expect(markup).toContain("<strong>90 of 100</strong>");
-    expect(markup).not.toContain("Per-mode figures are not available");
-  });
-
-  test("counts tests, with the runs beside them", () => {
-    const markup = html({
-      ...summary,
-      tests: { passed: 3999, total: 4000 },
-      byMode: { "non-strict": counts(50, 49), strict: counts(50, 41) },
-    });
-    expect(markup).toContain("<span>Tests passing</span>");
-    expect(markup).toContain("<strong>3,999 of 4,000</strong>");
-    expect(markup).toContain("&gt;99.9% · 90 of 100 runs");
-    expect(markup).toContain("Total: &gt;99.9% (3,999 of 4,000 tests)");
-  });
-
-  test("renders per-mode group columns, with n/a for a mode a group never ran", () => {
-    const rec = (id: string, mode: Test262Record["mode"], pass: boolean) =>
-      ({ id, mode, status: pass ? "PASS" : "FAIL" }) as Test262Record;
-    // language/both: 25 files in both modes; strict fails 5 of them.
-    // language/strictonly: 25 onlyStrict files, so no non-strict run at all.
-    const results = [
-      ...Array.from({ length: 25 }, (_, i) => [
-        rec(`language/both/t-${i}.js`, "non-strict", true),
-        rec(`language/both/t-${i}.js`, "strict", i >= 5),
-      ]).flat(),
-      ...Array.from({ length: 25 }, (_, i) =>
-        rec(`language/strictonly/t-${i}.js`, "strict", true),
-      ),
-    ];
-    const markup = html(
-      {
-        ...summary,
-        byMode: { "non-strict": counts(25, 25), strict: counts(50, 45) },
-      },
-      results,
-    );
-
-    expect(markup).toContain("<th>Non-strict runs</th>");
-    expect(markup).toContain("<th>Strict runs</th>");
-    expect(markup).toContain("<td>100.0%</td><td>80.0%</td>");
-    expect(markup).toContain("<td>n/a</td><td>100.0%</td>");
-  });
-
-  test("starts a category's timeline line at the first run that covers it", () => {
-    // Runs published before #2069 have no annexB entry. Its line must start
-    // at the first run that has one, not at 0% for every earlier run.
-    const withAnnexB = {
-      ...summary,
-      byCategory: [
-        ...summary.byCategory,
-        { category: "annexB", ...counts(10, 5) },
-      ] as Test262SuiteSummary["byCategory"],
-    };
-    const markup = renderToStaticMarkup(
-      createElement(Test262Dashboard, {
-        data: createTest262DashboardData({
-          generatedAt: "2026-06-12T02:00:00.000Z",
-          timeline: [
-            { ...point(summary), runId: 1 },
-            {
-              ...point(summary),
-              runId: 2,
-              createdAt: "2026-06-11T01:00:00.000Z",
-            },
-            {
-              ...point(withAnnexB),
-              runId: 3,
-              createdAt: "2026-06-12T01:00:00.000Z",
-            },
-          ],
-          latestReport: { summary: withAnnexB, results: [] },
-        }),
-      }),
-    );
-    const annexBPaths = [
-      ...markup.matchAll(
-        /<path d="([^"]*)" class="compat-chart-line" style="--series-color:#2f6f73"/g,
-      ),
-    ].map((match) => match[1]);
-    const languagePaths = [
-      ...markup.matchAll(
-        /<path d="([^"]*)" class="compat-chart-line" style="--series-color:#4d7fb8"/g,
-      ),
-    ].map((match) => match[1]);
-
-    expect(annexBPaths).toHaveLength(1);
-    // One point, so one move and no line segment back to earlier runs.
-    expect(annexBPaths[0]).toMatch(/^M [\d.]+ [\d.]+$/);
-    expect(languagePaths[0].match(/[ML]/g)).toEqual(["M", "L", "L"]);
-    expect(markup).toContain("starts at the first report that covers it");
-  });
-
-  test("shows modes as unavailable, not guessed, for a legacy report", () => {
-    const markup = html(summary);
-
-    expect(markup).toContain("Strict and non-strict");
-    expect(markup).toContain("Per-mode figures are not available");
-    expect(markup).not.toContain("non-strict 9");
-    expect(markup).not.toContain(">Strict<");
-    expect(markup).not.toContain("<th>Strict runs</th>");
-    // The timeline says when tests began to run in both modes.
-    expect(markup).toContain("began to run tests in both modes");
   });
 });

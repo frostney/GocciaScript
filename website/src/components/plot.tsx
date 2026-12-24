@@ -18,6 +18,8 @@ export function Plot({
 export const SERIES = {
   jit: { color: "var(--series-1)", name: "With the JIT" },
   interpreter: { color: "var(--series-2)", name: "Interpreter only" },
+  share: { color: "var(--pass)", name: "Passing" },
+  minutes: { color: "var(--series-1)", name: "Duration" },
 } as const;
 
 /** The dots of a series. The interpreter's are rings, so that the two differ
@@ -33,9 +35,9 @@ export function Dots({
   const { color } = SERIES[series];
   return (
     <g
-      {...(series === "jit"
-        ? { fill: color, stroke: "var(--paper)", strokeWidth: 2 }
-        : { fill: "var(--paper)", stroke: color, strokeWidth: 3 })}
+      {...(series === "interpreter"
+        ? { fill: "var(--paper)", stroke: color, strokeWidth: 3 }
+        : { fill: color, stroke: "var(--paper)", strokeWidth: 2 })}
     >
       {children}
     </g>

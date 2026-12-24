@@ -3,7 +3,7 @@
 import { Heading } from "@astryxdesign/core/Heading";
 import { proportional, Table } from "@astryxdesign/core/Table";
 import { VStack } from "@astryxdesign/core/VStack";
-import type { Figures } from "@/lib/performance-text";
+import type { Figures } from "@/lib/tables";
 
 export default function FigureTables({ figures }: { figures: Figures[] }) {
   return (

@@ -1,28 +1,35 @@
 import type { Metadata } from "next";
-import { Test262Dashboard } from "@/components/test262-dashboard";
+import { Compatibility } from "@/components/compatibility";
 import { loadTest262DashboardData } from "@/lib/test262-dashboard";
 
-export const dynamic = "force-dynamic";
+const title = "Compatibility";
+const description =
+  "How many tests of test262, the official JavaScript test suite, GocciaScript passes, area by area and over time, and what that count does not cover.";
 
 export const metadata: Metadata = {
-  title: "ECMAScript Compatibility",
-  description:
-    "test262 compatibility dashboard for GocciaScript, generated from main-branch CI reports.",
+  title,
+  description,
   alternates: { canonical: "/compatibility" },
   openGraph: {
-    title: "ECMAScript Compatibility · GocciaScript",
-    description:
-      "test262 compatibility dashboard for GocciaScript, generated from main-branch CI reports.",
+    title: `${title} · GocciaScript`,
+    description,
     url: "/compatibility",
   },
-  twitter: {
-    title: "ECMAScript Compatibility · GocciaScript",
-    description:
-      "test262 compatibility dashboard for GocciaScript, generated from main-branch CI reports.",
-  },
+  twitter: { title: `${title} · GocciaScript`, description },
 };
 
-export default async function CompatibilityPage() {
-  const data = await loadTest262DashboardData();
-  return <Test262Dashboard data={data} />;
+const one = (value: string | string[] | undefined) =>
+  typeof value === "string" ? value : undefined;
+
+export default async function CompatibilityPage({
+  searchParams,
+}: PageProps<"/compatibility">) {
+  const { area, range } = await searchParams;
+  return (
+    <Compatibility
+      data={await loadTest262DashboardData()}
+      area={one(area)}
+      range={one(range)}
+    />
+  );
 }

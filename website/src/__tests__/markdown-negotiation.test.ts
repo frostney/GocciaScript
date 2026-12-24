@@ -277,26 +277,27 @@ describe("createSiteMarkdown", () => {
   test("renders a concise live compatibility alternate from dashboard data", () => {
     const markdown = renderCompatibilityMarkdown(compatibilityData);
 
+    expect(markdown).toContain("# 99 of 100 tests of test262 pass");
     expect(markdown).toContain(
-      "concise Markdown representation of the authoritative GocciaScript compatibility page",
+      "1 run did not pass, and the JSON result names each.",
     );
     expect(markdown).toContain(
-      "- test262 tests passing: **99 of 100** (99.0%)\n- Runs passing: 99 of 100\n",
+      "| Area | Passing | Share | Non-strict runs | Strict runs |",
     );
-    expect(markdown).toContain("| language | 100.0% | 50 / 50 | n/a | n/a |");
+    expect(markdown).toContain("| Language | 50 of 50 tests | 100.0% | n/a |");
     expect(markdown).toContain(
-      "| Group | Pass rate | Passing tests | Non-strict runs | Strict runs |",
+      "- Share of tests passing: 99.0%\n- Runs passing: 99 of 100\n",
     );
     expect(markdown).toContain(
       "a test passes when every run it had passed. Nothing is skipped",
     );
     // A report without modes must not show a guessed split.
-    expect(markdown).toContain("Per-mode figures are not available");
-    expect(markdown).not.toContain("| Mode |");
+    expect(markdown).toContain("does not say which mode each test ran in");
     expect(markdown).toContain("- Commit: `0466e9bc`");
     expect(markdown).toContain(
-      "- CI run: [#829](https://github.com/frostney/GocciaScript/actions/runs/100)",
+      "- CI run: [#829](https://github.com/frostney/GocciaScript/actions/runs/100), 16 July, 05:48 UTC",
     );
+    expect(markdown).toContain("## What the count does not tell you");
     expect(markdown).not.toContain("/api/test262/latest");
   });
 
@@ -327,18 +328,17 @@ describe("createSiteMarkdown", () => {
     };
     const markdown = renderCompatibilityMarkdown(withModes);
 
-    expect(markdown).toContain("| Non-strict | 100.0% | 60 / 60 | 0 | 0 |");
-    expect(markdown).toContain("| Strict | 97.5% | 39 / 40 | 1 | 0 |");
     expect(markdown).toContain(
-      "| language | 100.0% | 25 / 25 | 100.0% | 100.0% |",
+      "Counted as runs, 60 of 60 non-strict and 39 of 40 strict runs pass.",
     );
     expect(markdown).toContain(
-      "| staging | 96.0% | 24 / 25 | 100.0% | 96.0% |",
+      "| Language | 25 of 25 tests | 100.0% | 100.0% | 100.0% |",
     );
-    expect(markdown).not.toContain("Per-mode figures are not available");
     expect(markdown).toContain(
-      "- test262 tests passing: **3,999 of 4,000** (>99.9%)\n- Runs passing: 99 of 100\n",
+      "| Staging | 24 of 25 tests | 96.0% | 100.0% | 96.0% |",
     );
+    expect(markdown).toContain("# 3,999 of 4,000 tests of test262 pass");
+    expect(markdown).toContain("- Share of tests passing: >99.9%\n");
     expect(renderHomeMarkdown(null, withModes)).toContain(
       "has 3,999 of 4,000 tests passing; see results",
     );
@@ -421,7 +421,7 @@ describe("createSiteMarkdown", () => {
     } as Parameters<typeof renderCompatibilityMarkdown>[0]);
 
     expect(markdown).toContain(message);
-    expect(markdown).toContain("Open the HTML dashboard or CI workflow");
+    expect(markdown).toContain("actions/workflows/ci.yml");
   });
 
   test("keeps a generic test262 diagnosis when there is no message", () => {
@@ -431,7 +431,7 @@ describe("createSiteMarkdown", () => {
       latest: null,
     } as Parameters<typeof renderCompatibilityMarkdown>[0]);
 
-    expect(markdown).toContain("temporarily unavailable");
+    expect(markdown).toContain("cannot be read right now");
     expect(markdown).not.toContain("undefined");
   });
 });

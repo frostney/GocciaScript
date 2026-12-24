@@ -4,7 +4,7 @@ import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Text } from "@astryxdesign/core/Text";
 import dynamic from "next/dynamic";
 import { useState } from "react";
-import type { Figures } from "@/lib/performance-text";
+import type { Figures } from "@/lib/tables";
 
 const FigureTables = dynamic(() => import("@/components/figure-tables"), {
   loading: () => <Text color="secondary">Loading the tables…</Text>,

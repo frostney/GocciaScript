@@ -8,6 +8,7 @@ import {
   type PerformanceView,
 } from "@/lib/performance-view";
 import { times } from "@/lib/ratio";
+import type { Figures } from "@/lib/tables";
 import { dayAndMonth, dayAndTime } from "@/lib/utc-date";
 
 // The sentences the Performance page and its Markdown alternate share. Each
@@ -69,13 +70,6 @@ export const HOW_MEASURED = [
   "Both suites run on the main branch several times a day, on hosted CI machines. JetStream 3 is six fixed workloads from the full suite. Every engine runs the same programs on the same machine, in alternating order. Are We Fast Yet is timed after warm-up.",
   "Results from different CPUs are never mixed into one figure or one trend.",
 ];
-
-export type Figures = {
-  title: string;
-  columns: string[];
-  /** One text for each column; the first names the row. */
-  rows: string[][];
-};
 
 const cell = (ratio: number | null) => (ratio === null ? "–" : times(ratio));
 
