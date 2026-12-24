@@ -75,3 +75,67 @@ test("with deletes and assigns prototype on an unread function", () => {
   expect(g.prototype).toBe(7);
   expect(Object.hasOwn(globalThis, "prototype")).toBe(false);
 });
+
+test("with resolves inherited prototype on non-prototype callables", () => {
+  const factories = [
+    () => () => {},
+    () => async () => {},
+    () => ({ m() {} }).m,
+    () => async function () {},
+    () => ({ async m() {} }).m,
+    () => Object.getOwnPropertyDescriptor({ get x() {} }, "x").get,
+    () => Object.getOwnPropertyDescriptor({ set x(_v) {} }, "x").set,
+  ];
+
+  for (const makeFn of factories) {
+    const fn = makeFn();
+    Object.setPrototypeOf(fn, { prototype: 42 });
+    let dataVal;
+    with (fn) {
+      dataVal = prototype;
+    }
+    expect(dataVal).toBe(42);
+
+    const child = Object.create(fn);
+    let childVal;
+    with (child) {
+      childVal = prototype;
+    }
+    expect(childVal).toBe(42);
+
+    const fnGetter = makeFn();
+    fnGetter.tag = "with-receiver";
+    let getterThis;
+    Object.setPrototypeOf(fnGetter, {
+      get prototype() {
+        getterThis = this;
+        return this.tag;
+      },
+    });
+    let getterVal;
+    with (fnGetter) {
+      getterVal = prototype;
+    }
+    expect(getterVal).toBe("with-receiver");
+    expect(getterThis).toBe(fnGetter);
+
+    const fnBase = makeFn();
+    const base = function () {};
+    Object.setPrototypeOf(fnBase, base);
+    let baseVal;
+    with (fnBase) {
+      baseVal = prototype;
+    }
+    expect(baseVal).toBe(base.prototype);
+  }
+});
+
+test("with assigns prototype on a function with earlier properties without changing key order", () => {
+  const f = function () {};
+  f.foo = 1;
+  with (f) {
+    prototype = 7;
+  }
+  expect(f.prototype).toBe(7);
+  expect(Reflect.ownKeys(f)).toEqual(["length", "name", "prototype", "foo"]);
+});

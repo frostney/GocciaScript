@@ -48,4 +48,28 @@ describe("Function constructor properties", () => {
     expect("prototype" in f).toBe(true);
     expect(Reflect.has(f, "prototype")).toBe(true);
   });
+
+  test("prototype stays before properties added prior to first use", () => {
+    const f1 = new Function();
+    f1.foo = 1;
+    expect(Object.getOwnPropertyNames(f1)).toEqual(["length", "name", "prototype", "foo"]);
+
+    const f2 = new Function();
+    f2.foo = 1;
+    expect(Reflect.ownKeys(f2)).toEqual(["length", "name", "prototype", "foo"]);
+
+    const f3 = new Function();
+    f3.foo = 1;
+    expect(Object.keys(Object.getOwnPropertyDescriptors(f3))).toEqual(["length", "name", "prototype", "foo"]);
+
+    const f4 = new Function();
+    f4.foo = 1;
+    f4.prototype = { custom: 1 };
+    expect(Reflect.ownKeys(f4)).toEqual(["length", "name", "prototype", "foo"]);
+
+    const f5 = new Function();
+    delete f5.length;
+    Object.defineProperty(f5, "length", { value: 0, configurable: true });
+    expect(Reflect.ownKeys(f5)).toEqual(["name", "prototype", "length"]);
+  });
 });

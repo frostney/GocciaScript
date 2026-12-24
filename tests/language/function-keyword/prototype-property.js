@@ -1080,3 +1080,565 @@ test("a function's read-only prototype refuses an inheriting object's assignment
     expect(child.prototype).toBe(7);
   }
 });
+
+// ES2026 §10.1.8.1 OrdinaryGet: callables without an own `prototype` property
+// must walk their prototype chain when reading `prototype` (#3155).
+
+const nonPrototypeCallableFactories = [
+  ["arrow", () => () => {}],
+  ["asyncArrow", () => async () => {}],
+  ["method", () => ({ m() {} }).m],
+  ["asyncFn", () => async function () {}],
+  [
+    "asyncDecl",
+    () => {
+      async function decl() {}
+      return decl;
+    },
+  ],
+  ["asyncMethod", () => ({ async m() {} }).m],
+  ["getter", () => Object.getOwnPropertyDescriptor({ get x() {} }, "x").get],
+  ["setter", () => Object.getOwnPropertyDescriptor({ set x(_v) {} }, "x").set],
+  [
+    "classInstanceMethod",
+    () => {
+      class C {
+        m() {}
+      }
+      return C.prototype.m;
+    },
+  ],
+  [
+    "classStaticMethod",
+    () => {
+      class C {
+        static m() {}
+      }
+      return C.m;
+    },
+  ],
+  [
+    "classGetter",
+    () => {
+      class C {
+        get x() {
+          return 1;
+        }
+      }
+      return Object.getOwnPropertyDescriptor(C.prototype, "x").get;
+    },
+  ],
+  [
+    "classSetter",
+    () => {
+      class C {
+        set x(_v) {}
+      }
+      return Object.getOwnPropertyDescriptor(C.prototype, "x").set;
+    },
+  ],
+  ["bound", () => (function () {}).bind(null)],
+];
+
+test("non-prototype callables inherit a data prototype property from their prototype chain", () => {
+  for (const [name, makeFn] of nonPrototypeCallableFactories) {
+    const fn = makeFn();
+    Object.setPrototypeOf(fn, { prototype: 42 });
+    expect("prototype" in fn).toBe(true);
+    expect(Reflect.has(fn, "prototype")).toBe(true);
+    expect(fn.prototype).toBe(42);
+    expect(fn["prototype"]).toBe(42);
+    expect(fn?.prototype).toBe(42);
+    const { prototype } = fn;
+    expect(prototype).toBe(42);
+    expect(Reflect.get(fn, "prototype")).toBe(42);
+    expect(Reflect.get(fn, "prototype", { other: true })).toBe(42);
+    expect(Object.hasOwn(fn, "prototype")).toBe(false);
+
+    const child = Object.create(fn);
+    expect(child.prototype).toBe(42);
+    expect(child["prototype"]).toBe(42);
+    expect(Reflect.get(child, "prototype")).toBe(42);
+    expect(name.length > 0).toBe(true);
+  }
+});
+
+test("non-prototype callables invoke an inherited prototype getter with the proper receiver", () => {
+  for (const [, makeFn] of nonPrototypeCallableFactories) {
+    const fn = makeFn();
+    fn.tag = "callable-self";
+    let seenThis;
+    const proto = {
+      get prototype() {
+        seenThis = this;
+        return this.tag;
+      },
+    };
+    Object.setPrototypeOf(fn, proto);
+
+    expect(fn.prototype).toBe("callable-self");
+    expect(seenThis).toBe(fn);
+    seenThis = undefined;
+    expect(fn["prototype"]).toBe("callable-self");
+    expect(seenThis).toBe(fn);
+
+    const customReceiver = { tag: "custom-receiver" };
+    seenThis = undefined;
+    expect(Reflect.get(fn, "prototype", customReceiver)).toBe("custom-receiver");
+    expect(seenThis).toBe(customReceiver);
+
+    const child = Object.create(fn);
+    child.tag = "child-receiver";
+    seenThis = undefined;
+    expect(child.prototype).toBe("child-receiver");
+    expect(seenThis).toBe(child);
+  }
+});
+
+test("non-prototype callables walk through a Proxy prototype and through an unread ordinary function", () => {
+  for (const [, makeFn] of nonPrototypeCallableFactories) {
+    const fn = makeFn();
+    const log = [];
+    const proxyProto = new Proxy(
+      { prototype: "proxied" },
+      {
+        get(target, key, receiver) {
+          log.push([key, receiver === fn]);
+          return target[key];
+        },
+      },
+    );
+    Object.setPrototypeOf(fn, proxyProto);
+    expect(fn.prototype).toBe("proxied");
+    expect(fn["prototype"]).toBe("proxied");
+    expect(log).toEqual([
+      ["prototype", true],
+      ["prototype", true],
+    ]);
+
+    const fn2 = makeFn();
+    const base = function () {};
+    Object.setPrototypeOf(fn2, base);
+    const inherited = fn2.prototype;
+    expect(typeof inherited).toBe("object");
+    expect(inherited).not.toBeNull();
+    expect(inherited).toBe(base.prototype);
+
+    const fn3 = makeFn();
+    const base2 = function () {};
+    Object.setPrototypeOf(fn3, base2);
+    const child = Object.create(fn3);
+    expect(child.prototype).toBe(base2.prototype);
+  }
+});
+
+test("super.prototype and instanceof read an inherited prototype on non-prototype callables", () => {
+  const arrow = () => {};
+  let getterThis;
+  Object.setPrototypeOf(arrow, {
+    get prototype() {
+      getterThis = this;
+      return this.marker;
+    },
+  });
+
+  const obj = {
+    marker: "from-super",
+    readSuperDot() {
+      return super.prototype;
+    },
+    readSuperComputed() {
+      return super["prototype"];
+    },
+  };
+  Object.setPrototypeOf(obj, arrow);
+  expect(obj.readSuperDot()).toBe("from-super");
+  expect(getterThis).toBe(obj);
+  getterThis = undefined;
+  expect(obj.readSuperComputed()).toBe("from-super");
+  expect(getterThis).toBe(obj);
+
+  const markerProto = {};
+  const instance = Object.create(markerProto);
+  for (const [, makeFn] of nonPrototypeCallableFactories) {
+    const fn = makeFn();
+    if (typeof fn !== "function") continue;
+    Object.setPrototypeOf(fn, { prototype: markerProto });
+    // Bound functions delegate instanceof to their target per ES2026 §7.3.21
+    if (fn.name === "bound ") continue;
+    expect(instance instanceof fn).toBe(true);
+    expect(({}) instanceof fn).toBe(false);
+
+    Object.setPrototypeOf(fn, { prototype: 123 });
+    expect(() => instance instanceof fn).toThrow(TypeError);
+  }
+});
+
+test("hot loops and inline caches handle inherited prototype and shape/prototype changes", () => {
+  const readDot = (x) => x.prototype;
+  const readKeyed = (x, k) => x[k];
+
+  const arrow = () => {};
+  const proto1 = { prototype: 10 };
+  const proto2 = { prototype: 20 };
+  Object.setPrototypeOf(arrow, proto1);
+
+  const range = (n) => Array.from({ length: n }, (_, i) => i);
+  let sum = 0;
+  for (const _ of range(3000)) {
+    sum += readDot(arrow) + readKeyed(arrow, "prototype");
+  }
+  expect(sum).toBe(60000);
+
+  proto1.prototype = 11;
+  expect(readDot(arrow)).toBe(11);
+  expect(readKeyed(arrow, "prototype")).toBe(11);
+
+  Object.setPrototypeOf(arrow, proto2);
+  expect(readDot(arrow)).toBe(20);
+  expect(readKeyed(arrow, "prototype")).toBe(20);
+
+  arrow.prototype = 99;
+  expect(readDot(arrow)).toBe(99);
+  expect(readKeyed(arrow, "prototype")).toBe(99);
+
+  delete arrow.prototype;
+  expect(readDot(arrow)).toBe(20);
+  expect(readKeyed(arrow, "prototype")).toBe(20);
+
+  Object.setPrototypeOf(arrow, Function.prototype);
+  expect(readDot(arrow)).toBeUndefined();
+  expect(readKeyed(arrow, "prototype")).toBeUndefined();
+});
+
+test("hot reads of prototype on non-prototype callables do not poison inline or megamorphic caches for ordinary functions", () => {
+  const readDotAbsent = (x) => x.prototype;
+  const readKeyedAbsent = (x, k) => x[k];
+  const arrow = () => {};
+  const method = ({ m() {} }).m;
+
+  const range = (n) => Array.from({ length: n }, (_, i) => i);
+  // Absent prototype on Function.prototype: warm IC and megamorphic cache on arrow/method,
+  // then pass fresh unread ordinary functions that share FunctionShape and okFunction.
+  for (const _ of range(3000)) {
+    expect(readDotAbsent(arrow)).toBeUndefined();
+    expect(readKeyedAbsent(method, "prototype")).toBeUndefined();
+  }
+  const freshFn1 = function () {};
+  const freshFn2 = function () {};
+  expect(typeof readDotAbsent(freshFn1)).toBe("object");
+  expect(readDotAbsent(freshFn1).constructor).toBe(freshFn1);
+  expect(typeof readKeyedAbsent(freshFn2, "prototype")).toBe("object");
+  expect(readKeyedAbsent(freshFn2, "prototype").constructor).toBe(freshFn2);
+
+  // Inherited data property on Function.prototype
+  const readDotData = (x) => x.prototype;
+  const readKeyedData = (x, k) => x[k];
+  try {
+    Function.prototype.prototype = 42;
+    for (const _ of range(3000)) {
+      expect(readDotData(arrow)).toBe(42);
+      expect(readKeyedData(method, "prototype")).toBe(42);
+    }
+    const freshFn3 = function () {};
+    const freshFn4 = function () {};
+    expect(typeof readDotData(freshFn3)).toBe("object");
+    expect(readDotData(freshFn3).constructor).toBe(freshFn3);
+    expect(typeof readKeyedData(freshFn4, "prototype")).toBe("object");
+    expect(readKeyedData(freshFn4, "prototype").constructor).toBe(freshFn4);
+  } finally {
+    delete Function.prototype.prototype;
+  }
+
+  // Inherited getter on Function.prototype
+  const readDotGetter = (x) => x.prototype;
+  let getterCalls = 0;
+  try {
+    Object.defineProperty(Function.prototype, "prototype", {
+      get() {
+        getterCalls += 1;
+        return 77;
+      },
+      configurable: true,
+    });
+    for (const _ of range(200)) {
+      expect(readDotGetter(arrow)).toBe(77);
+    }
+    const callsBefore = getterCalls;
+    const freshFn5 = function () {};
+    const ownProto = readDotGetter(freshFn5);
+    expect(typeof ownProto).toBe("object");
+    expect(ownProto.constructor).toBe(freshFn5);
+    expect(getterCalls).toBe(callsBefore);
+  } finally {
+    delete Function.prototype.prototype;
+  }
+});
+
+test("functions that own prototype still return their own prototype even when their prototype chain defines prototype", () => {
+  const owners = [
+    () => function () {},
+    () => function* () {},
+    () => async function* () {},
+    () => ({ *m() {} }).m,
+    () => ({ async *m() {} }).m,
+    () => class C {},
+  ];
+
+  for (const makeFn of owners) {
+    const f = makeFn();
+    Object.setPrototypeOf(f, { prototype: 42 });
+    expect(typeof f.prototype).toBe("object");
+    expect(f.prototype).not.toBe(42);
+    expect(f["prototype"]).toBe(f.prototype);
+  }
+});
+
+// ES2026 §10.2.5 MakeConstructor & §10.1.11.1 OrdinaryOwnPropertyKeys:
+// a lazily created own `prototype` property stays immediately after `length` and `name` (#3156).
+
+test("every function form that owns prototype lists prototype before properties added prior to first use", () => {
+  const forms = [
+    () => function () {},
+    () => {
+      function decl() {}
+      return decl;
+    },
+    () => function named() {},
+    () => function* () {},
+    () => async function* () {},
+    () => ({ *m() {} }).m,
+    () => ({ async *m() {} }).m,
+    () => {
+      class C {
+        *m() {}
+      }
+      return C.prototype.m;
+    },
+    () => {
+      class C {
+        static async *m() {}
+      }
+      return C.m;
+    },
+    () => class C {},
+  ];
+
+  for (const makeFn of forms) {
+    const f1 = makeFn();
+    f1.foo = 1;
+    expect(Object.getOwnPropertyNames(f1)).toEqual(["length", "name", "prototype", "foo"]);
+
+    const f2 = makeFn();
+    f2.foo = 1;
+    expect(Reflect.ownKeys(f2)).toEqual(["length", "name", "prototype", "foo"]);
+
+    const f3 = makeFn();
+    f3.foo = 1;
+    expect(Object.keys(Object.getOwnPropertyDescriptors(f3))).toEqual(["length", "name", "prototype", "foo"]);
+  }
+});
+
+test("prototype keeps its creation-time key order regardless of how it is first materialized", () => {
+  const expected = ["length", "name", "prototype", "foo"];
+
+  const fRead = function () {};
+  fRead.foo = 1;
+  expect(typeof fRead.prototype).toBe("object");
+  expect(Reflect.ownKeys(fRead)).toEqual(expected);
+  expect(fRead.foo).toBe(1);
+
+  const fWrite = function () {};
+  fWrite.foo = 1;
+  const replacement = { custom: true };
+  fWrite.prototype = replacement;
+  expect(Reflect.ownKeys(fWrite)).toEqual(expected);
+  expect(fWrite.prototype).toBe(replacement);
+  expect(fWrite.foo).toBe(1);
+
+  const fDefine = function () {};
+  fDefine.foo = 1;
+  Object.defineProperty(fDefine, "prototype", { value: replacement, writable: false });
+  expect(Reflect.ownKeys(fDefine)).toEqual(expected);
+  expect(Object.getOwnPropertyDescriptor(fDefine, "prototype")).toEqual({
+    value: replacement,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
+  expect(fDefine.foo).toBe(1);
+
+  const fNew = function () {};
+  fNew.foo = 1;
+  const inst = new fNew();
+  expect(Reflect.ownKeys(fNew)).toEqual(expected);
+  expect(Object.getPrototypeOf(inst)).toBe(fNew.prototype);
+  expect(fNew.foo).toBe(1);
+
+  const fInstOf = function () {};
+  fInstOf.foo = 1;
+  expect(({}) instanceof fInstOf).toBe(false);
+  expect(Reflect.ownKeys(fInstOf)).toEqual(expected);
+  expect(fInstOf.foo).toBe(1);
+
+  const fFreeze = function () {};
+  fFreeze.foo = 1;
+  Object.freeze(fFreeze);
+  expect(Reflect.ownKeys(fFreeze)).toEqual(expected);
+  expect(Object.isFrozen(fFreeze)).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(fFreeze, "prototype").writable).toBe(false);
+  expect(fFreeze.foo).toBe(1);
+
+  const fSeal = function () {};
+  fSeal.foo = 1;
+  Object.seal(fSeal);
+  expect(Reflect.ownKeys(fSeal)).toEqual(expected);
+  expect(Object.isSealed(fSeal)).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(fSeal, "prototype").writable).toBe(true);
+  expect(fSeal.foo).toBe(1);
+
+  const fNonExt = function () {};
+  fNonExt.foo = 1;
+  Object.preventExtensions(fNonExt);
+  expect(Reflect.ownKeys(fNonExt)).toEqual(expected);
+  expect(Object.isExtensible(fNonExt)).toBe(false);
+  expect(fNonExt.foo).toBe(1);
+
+  const fSetProto = function () {};
+  fSetProto.foo = 1;
+  const customProto = { inherited: 7 };
+  Object.setPrototypeOf(fSetProto, customProto);
+  expect(Reflect.ownKeys(fSetProto)).toEqual(expected);
+  expect(Object.getPrototypeOf(fSetProto)).toBe(customProto);
+  expect(fSetProto.foo).toBe(1);
+});
+
+test("prototype keeps its order with indices, symbols, accessors, and dictionary-mode functions", () => {
+  const s1 = Symbol("s1");
+  const s2 = Symbol("s2");
+  const f = function () {};
+  f[2] = "two";
+  f[s1] = "sym1";
+  Object.defineProperty(f, "acc", {
+    get() {
+      return "getter-val";
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  f.foo = "foo-val";
+  f[0] = "zero";
+  f[s2] = "sym2";
+
+  expect(Reflect.ownKeys(f)).toEqual(["0", "2", "length", "name", "prototype", "acc", "foo", s1, s2]);
+  expect(Object.getOwnPropertyNames(f)).toEqual(["0", "2", "length", "name", "prototype", "acc", "foo"]);
+  expect(f[0]).toBe("zero");
+  expect(f[2]).toBe("two");
+  expect(f.acc).toBe("getter-val");
+  expect(f.foo).toBe("foo-val");
+  expect(f[s1]).toBe("sym1");
+  expect(f[s2]).toBe("sym2");
+
+  const range = (n) => Array.from({ length: n }, (_, i) => i);
+  // Dictionary shape (> 64 properties added before prototype is materialized)
+  const wide = function () {};
+  const expectedWide = ["length", "name", "prototype"];
+  for (const i of range(80)) {
+    wide["k" + i] = i;
+    expectedWide.push("k" + i);
+  }
+  expect(Object.getOwnPropertyNames(wide)).toEqual(expectedWide);
+  expect(wide.k0).toBe(0);
+  expect(wide.k79).toBe(79);
+  expect(wide.prototype.constructor).toBe(wide);
+
+  // Boundary at 64 total properties before materialization (transitions to dict on prototype insert)
+  const boundary = function () {};
+  const expectedBoundary = ["length", "name", "prototype"];
+  for (const i of range(62)) {
+    boundary["p" + i] = i;
+    expectedBoundary.push("p" + i);
+  }
+  expect(Object.getOwnPropertyNames(boundary)).toEqual(expectedBoundary);
+  expect(boundary.p0).toBe(0);
+  expect(boundary.p61).toBe(61);
+});
+
+test("deleting and re-adding length or name before prototype is read keeps prototype in creation order", () => {
+  const f1 = function () {};
+  delete f1.length;
+  f1.foo = 1;
+  expect(Reflect.ownKeys(f1)).toEqual(["name", "prototype", "foo"]);
+
+  const f2 = function () {};
+  delete f2.name;
+  f2.foo = 1;
+  expect(Reflect.ownKeys(f2)).toEqual(["length", "prototype", "foo"]);
+
+  const f3 = function () {};
+  delete f3.length;
+  Object.defineProperty(f3, "length", { value: 99, configurable: true });
+  expect(Reflect.ownKeys(f3)).toEqual(["name", "prototype", "length"]);
+  expect(f3.length).toBe(99);
+
+  const f4 = function () {};
+  delete f4.name;
+  f4.foo = 1;
+  Object.defineProperty(f4, "name", { value: "readded", configurable: true });
+  expect(Reflect.ownKeys(f4)).toEqual(["length", "prototype", "foo", "name"]);
+  expect(f4.name).toBe("readded");
+
+  const f5 = function () {};
+  delete f5.length;
+  delete f5.name;
+  Object.defineProperty(f5, "name", { value: "n", configurable: true });
+  Object.defineProperty(f5, "length", { value: 0, configurable: true });
+  expect(Reflect.ownKeys(f5)).toEqual(["prototype", "name", "length"]);
+
+  const f6 = function () {};
+  delete f6.length;
+  delete f6.name;
+  Object.defineProperty(f6, "length", { value: 0, configurable: true });
+  Object.defineProperty(f6, "name", { value: "n", configurable: true });
+  expect(Reflect.ownKeys(f6)).toEqual(["prototype", "length", "name"]);
+
+  // Redefining length or name without deleting preserves their original positions
+  const f7 = function () {};
+  f7.foo = 1;
+  Object.defineProperty(f7, "name", { value: "renamed", enumerable: true });
+  expect(Reflect.ownKeys(f7)).toEqual(["length", "name", "prototype", "foo"]);
+  expect(f7.name).toBe("renamed");
+});
+
+test("non-prototype callables list a manually added prototype property in insertion order", () => {
+  const callables = [() => {}, ({ m() {} }).m, async function () {}];
+  for (const fn of callables) {
+    fn.foo = 1;
+    fn.prototype = 2;
+    expect(Reflect.ownKeys(fn)).toEqual(["length", "name", "foo", "prototype"]);
+    expect(Object.getOwnPropertyNames(fn)).toEqual(["length", "name", "foo", "prototype"]);
+  }
+});
+
+test("materializing prototype after hot reads of existing properties keeps shifted slots accurate", () => {
+  const readFoo = (x) => x.foo;
+  const f = function () {};
+  f.foo = { value: 123 };
+  f.bar = { value: 456 };
+  const child = Object.create(f);
+
+  const range = (n) => Array.from({ length: n }, (_, i) => i);
+  for (const _ of range(3000)) {
+    expect(readFoo(f).value).toBe(123);
+    expect(readFoo(child).value).toBe(123);
+  }
+
+  expect(typeof f.prototype).toBe("object");
+  expect(Reflect.ownKeys(f)).toEqual(["length", "name", "prototype", "foo", "bar"]);
+  if (typeof Goccia !== "undefined" && typeof Goccia.gc === "function") {
+    Goccia.gc();
+  }
+  expect(readFoo(f).value).toBe(123);
+  expect(readFoo(child).value).toBe(123);
+  expect(f.bar.value).toBe(456);
+});
