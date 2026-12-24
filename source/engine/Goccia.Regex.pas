@@ -1373,10 +1373,10 @@ LAttempt:
   Top := 0;
   Entries := 0;
   RepeatDepth := 0;
-  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before, and an
-    attempt's clearing of the capture slots brings the look closer by a step per four slots, so that a pattern of
-    thousands of groups looks as often as one of a few }
-  Dec(NextPoll, StepCount + SlotCount shr 2);
+  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before. Each copy of
+    the capture slots (a choice point's save and restore, a lookaround's copy in and out) brings the look closer by
+    a step per four slots, so that a pattern of thousands of groups looks as often as one of a few }
+  Dec(NextPoll, StepCount);
   StepCount := 0;
   if UseBits then BitsReset(C) else MemoReset(C);
 
@@ -1484,6 +1484,7 @@ LAttempt:
                 if K > Cap then begin GrowStack(C, K); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
                 for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
                 Inc(Top, SlotCount);
+                Dec(NextPoll, SlotCount shr 2);
                 for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
                 Inc(Top, RepeatDepth);
                 Stk[Top] := RepeatDepth;
@@ -1505,6 +1506,7 @@ LAttempt:
             if K > Cap then begin GrowStack(C, K); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
             for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
             Inc(Top, SlotCount);
+            Dec(NextPoll, SlotCount shr 2);
             for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
             Inc(Top, RepeatDepth);
             Stk[Top] := RepeatDepth;
@@ -1526,6 +1528,7 @@ LAttempt:
             if K > Cap then begin GrowStack(C, K); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
             for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
             Inc(Top, SlotCount);
+            Dec(NextPoll, SlotCount shr 2);
             for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
             Inc(Top, RepeatDepth);
             Stk[Top] := RepeatDepth;
@@ -1547,6 +1550,7 @@ LAttempt:
             PC := Integer(Code[Bx] shr 8);
             RD := Stk[Top - 4];
             for J := 0 to SlotCount - 1 do Slots[J] := Stk[Top - 4 - RD - SlotCount + J];
+            Dec(NextPoll, SlotCount shr 2);
             RepeatDepth := RD;
             Top := Top - 4 - RD - SlotCount;
             Dec(Entries);
@@ -1643,6 +1647,7 @@ LAttempt:
             if H > Cap then begin GrowStack(C, H); Stk := @C^.Stack[0]; Cap := Length(C^.Stack); end;
             for J := 0 to SlotCount - 1 do Stk[Top + J] := Slots[J];
             Inc(Top, SlotCount);
+            Dec(NextPoll, SlotCount shr 2);
             for J := 0 to RepeatDepth - 1 do Stk[Top + J] := Rep[J];
             Inc(Top, RepeatDepth);
             Stk[Top] := RepeatDepth;
@@ -1772,6 +1777,7 @@ LAttempt:
             SetLength(NC^.Slots, SlotCount);
           end;
           for J := 0 to SlotCount - 1 do NC^.Slots[J] := Slots[J];
+          Dec(NextPoll, SlotCount shr 2);
           if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted then begin FErr := 3; Exit(False); end;
           { the lookaround goes on with this run's countdown, and this run with what the lookaround left of it, so a
             lookaround inside a lookaround counts its steps too }
@@ -1781,7 +1787,10 @@ LAttempt:
           NextPoll := StepCount + FPollLeft;
           if Negated = Matched then goto LFail;
           if not Negated then
+          begin
             for J := 0 to SlotCount - 1 do Slots[J] := NC^.Slots[J];
+            Dec(NextPoll, SlotCount shr 2);
+          end;
           PC := LookEnd;
         end;
 
@@ -1825,6 +1834,7 @@ LAttempt:
       for J := 0 to RD - 1 do Rep[J] := Stk[H - RD + J];
     end;
     for J := 0 to SlotCount - 1 do Slots[J] := Stk[H - RD - SlotCount + J];
+    Dec(NextPoll, SlotCount shr 2);
     if PC >= 0 then
     begin
       Top := H - RD - SlotCount;

@@ -12831,11 +12831,20 @@ const REGEXP_DEADLINE_CASES: {
   { name: "A nested lookahead", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?=a(?=[a]{0,10000}Z))/.test(text)" },
   // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
   { name: "A back reference", build: (scale) => `"a".repeat(${10_000 * scale})`, call: "/^(a*)\\1b/.test(text)" },
-  // a pattern of 20,000 groups, whose start positions take few steps each but clear 40,002 capture slots
+  // a pattern of 20,000 groups whose every start position takes a few steps, and a choice point that saves all 40,002
+  // capture slots
   {
     name: "A search for a pattern of many groups",
     build: (scale) => `"a".repeat(${2_000 * scale})`,
     setup: () => 'const re = new RegExp("(?:x" + "(a?)".repeat(20000) + ")|ac");',
+    call: "re.test(text)",
+  },
+  // one attempt below one look of the matcher's steps, whose every choice point saves all the capture slots: its work
+  // grows with the square of the groups
+  {
+    name: "A search through the choice points of a pattern of many groups",
+    build: () => '"bbbb"',
+    setup: (scale) => `const re = new RegExp("^b" + "(a?)".repeat(${1_000 * scale}) + "c");`,
     call: "re.test(text)",
   },
   { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
@@ -12848,12 +12857,13 @@ const REGEXP_DEADLINE_CASES: {
     call: 'text.replace(/(?:a|aa)*b/g, "c").length',
   },
   { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
-  // a split at 1,000 positions, below one look of the loop, that pushes every group of a pattern whose groups grow
-  // with the scale, each search below one look of the matcher: only the groups bring a look of the loop before its end
+  // a split into 900 parts, below one look of the loop, that pushes every group of a pattern whose groups grow with
+  // the scale, each search below one look of the matcher and without a choice point: only the groups bring a look of
+  // the loop before its end
   {
     name: "A split at a pattern of many groups",
-    build: () => '"b".repeat(1000)',
-    setup: (scale) => `const re = new RegExp("b" + "(a?)".repeat(${1_000 * scale}));`,
+    build: (scale) => `("b" + "a".repeat(${1_000 * scale})).repeat(900)`,
+    setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_000 * scale}));`,
     call: "text.split(re).length",
   },
   // a needle that nearly matches at every position: finding the positions is most of the call. 10,000 matches or
