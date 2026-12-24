@@ -410,7 +410,10 @@
     // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
       const named = nameAndMessage(v);
-      return named !== undefined ? named : show(v);
+      if (named !== undefined) return named;
+      // a value whose printing throws, as a getter in it may, is named by a fixed text, so a hook's failure is still
+      // recorded and the file goes on, as in Vitest
+      try { return show(v); } catch { return '<unprintable value>'; }
     }
     // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
     // value or when reading them throws
