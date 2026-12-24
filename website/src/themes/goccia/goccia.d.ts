@@ -6,5 +6,6 @@
  * Core: @astryxdesign/core@0.7.33
  */
 
+/// <reference path="./goccia.variants.d.ts" />
 import type { DefinedTheme } from '@astryxdesign/core/theme';
 export declare const gocciaTheme: DefinedTheme;

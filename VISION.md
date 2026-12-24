@@ -56,7 +56,7 @@ GocciaScript also tracks TC39 proposals, including stage 1 and stage 2 proposals
 
 ## Performance
 
-An application that embeds GocciaScript runs its scripts at the engine's speed, so excellent performance is a goal. The [Performance Barometer](https://www.gocciascript.dev/performance) shows what the current builds measure beside other engines, and [Benchmarks](docs/benchmarks.md) explains how. This work is planned:
+An application that embeds GocciaScript runs its scripts at the engine's speed, so excellent performance is a goal. The [Performance page](https://www.gocciascript.dev/performance) shows what the current builds measure beside other engines, and [Benchmarks](docs/benchmarks.md) explains how. This work is planned:
 
 - **`.gcbundle` bytecode artifacts**, so a host can ship compiled code instead of source; they are part of 1.0
 - **A baseline JIT on every target** (1.1.0), with the interpreter as the tier of record; today only Linux x86-64 has one

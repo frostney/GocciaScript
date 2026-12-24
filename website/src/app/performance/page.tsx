@@ -1,28 +1,32 @@
 import type { Metadata } from "next";
-import { PerformanceDashboard } from "@/components/performance-dashboard";
-import { loadPerformanceDashboardData } from "@/lib/performance-dashboard";
+import { Performance } from "@/components/performance";
+import { loadPerformanceView } from "@/lib/performance-view";
 
-export const dynamic = "force-dynamic";
-
+const title = "Performance";
 const description =
-  "How fast GocciaScript's interpreter and its JIT run beside QuickJS, Node.js and JSC on the AWFY and JetStream 3 benchmarks, measured on Linux x64 CI runners.";
+  "How fast GocciaScript runs next to QuickJS, Node.js and JavaScriptCore, with its JIT and with the interpreter alone. Measured on Linux x64 with Are We Fast Yet and JetStream 3.";
 
 export const metadata: Metadata = {
-  title: "Performance Barometer",
+  title,
   description,
   alternates: { canonical: "/performance" },
   openGraph: {
-    title: "Performance Barometer · GocciaScript",
+    title: `${title} · GocciaScript`,
     description,
     url: "/performance",
   },
-  twitter: {
-    title: "Performance Barometer · GocciaScript",
-    description,
-  },
+  twitter: { title: `${title} · GocciaScript`, description },
 };
 
-export default async function PerformancePage() {
-  const data = await loadPerformanceDashboardData();
-  return <PerformanceDashboard data={data} />;
+export default async function PerformancePage({
+  searchParams,
+}: PageProps<"/performance">) {
+  const { suite, cpu } = await searchParams;
+  return (
+    <Performance
+      view={await loadPerformanceView()}
+      suite={suite === "jetstream" ? "jetstream" : "awfy"}
+      cpu={typeof cpu === "string" ? cpu : undefined}
+    />
+  );
 }

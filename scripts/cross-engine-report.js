@@ -332,7 +332,7 @@ function readOptionalText(fileName, readFile) {
 
 // Hardware and host-class metadata recorded on every benchmark report. Keeps
 // hostnames, runner instance names, serial numbers and private paths out of
-// reports so the public Performance Barometer can compare runs within the same
+// reports so the public Performance page can compare runs within the same
 // CPU/machine class without exposing machine identity.
 function collectPlatformMetadata({
   platform = os.platform(),
