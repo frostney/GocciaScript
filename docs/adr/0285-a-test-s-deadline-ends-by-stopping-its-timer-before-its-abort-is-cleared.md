@@ -120,7 +120,7 @@ later collection over the limit asks for nothing.
   thread has fired the deadline it moved to, and at most that many milliseconds; `LimitTimerMoveSawFire` counts the
   moves that waited until that fire, and `LimitTimerMoveGaveUp` those whose time ran out first.
   `LimitTimerFailsStart` makes every timer fail to be made: at 1 its event comes back nil, at 2 its lock cannot be
-  made. They are set as `LimitTimerHoldBackMs` is
+  made, at 3 its thread cannot. They are set as `LimitTimerHoldBackMs` is
   ([ADR 0281](0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md#decision)): by a host's own
   code, and by nothing on a command line or in the process environment. A host without threads has no timer thread
   and ignores them.
