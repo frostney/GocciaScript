@@ -34,7 +34,7 @@ GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./buil
 `build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
 them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
 [ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
-`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` `3.3.1+14` ships `wasm-ld` in its `cross/bin`, matching `exnref`
+`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` ships `wasm-ld` in its `cross/bin`, matching `exnref`
 RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
 links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
 dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
@@ -107,17 +107,12 @@ FreePascal's runtime takes the first preopened directory as the current one, whi
 host preopens none, there is no current directory, and relative paths start from `/`.
 
 A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
-`/host/cwd` in error messages and `import.meta.url`, and `../lib` is `/host/lib`. `app` is `/app`, and beside `.` also
-`/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a directory named
-`app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module loader then
-read an imported data file as JavaScript ([#3282](https://github.com/frostney/GocciaScript/issues/3282)).
-`WASIPreopens` writes the runtime's own tables, as it offers no call for this, so a new toolchain can break it; the
-`wasm` job checks it.
-
-FreePascal does not expand paths directly below `/` correctly on WASI
-([#3281](https://github.com/frostney/GocciaScript/issues/3281)), so a relative import can fail when the directory is
-preopened as `/`, or under a name that climbs above `/host`, such as `../..`. As the current directory, one with a name of
-two characters, such as `js`, stays `/host/cwd/js` for the same reason: there `./x.js` and `/js/x.js` are two modules.
+`/host/cwd` in error messages and `import.meta.url`, `../lib` is `/host/lib`, and `../..` is `/`. `app` is `/app`, and
+beside `.` also `/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a
+directory named `app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module
+loader then read an imported data file as JavaScript
+([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `WASIPreopens` writes the runtime's own tables, as it
+offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
 
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
