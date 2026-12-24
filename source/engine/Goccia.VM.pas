@@ -9489,19 +9489,24 @@ end;
   HasBinding(N) or because Annex B's copy of a block's function asks no such question, so the one question here is
   §9.1.1.2.5 SetMutableBinding(N, V, S)'s; otherwise it is HasBinding's, and SetMutableBinding's follows where script
   can tell. A name that is not found throws in strict code either way (§6.2.5.6 PutValue(V, W) step 2.a, §9.1.1.2.5
-  step 3). The value stays in its register, VStack[ValSlot], because a question can collect }
-function XGlobalSetInherited(Key: PStr; ValSlot: Integer; Resolved, Strict: Boolean): Boolean; noinline;
+  step 3). V is a root of its own here: a question can collect, and it can give the register V came from another value,
+  which for a block's function is the block's own binding }
+function XGlobalSetInherited(Key: PStr; V: TValue; Resolved, Strict: Boolean): Boolean; noinline;
 var CI: Integer; Found, Observable: Boolean;
 begin
-  if not InheritedHasV(ObjOf(GlobalObj), Key, Found, Observable) then Exit(False);
-  if Found and Observable and not Resolved then
+  PushRoot(V);
+  Result := InheritedHasV(ObjOf(GlobalObj), Key, Found, Observable);
+  CI := -1;
+  if Result and Found and Observable and not Resolved then
   begin
     CI := GLexFind(Key);
-    if CI >= 0 then Exit(GLexSet(CI, VStack[ValSlot]));
-    if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+    if CI < 0 then Result := HasPropertyV(GlobalObj, Key, Found);
   end;
-  if not Found and Strict then Exit(XThrowNotDefined(Key));
-  Result := SetVS(GlobalObj, Key, VStack[ValSlot], Strict);
+  if Result then
+    if CI >= 0 then Result := GLexSet(CI, RootAt(TempTop - 1))
+    else if not Found and Strict then Result := XThrowNotDefined(Key)
+    else Result := SetVS(GlobalObj, Key, RootAt(TempTop - 1), Strict);
+  PopRoots(1);
 end;
 
 { a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
@@ -10970,7 +10975,7 @@ LReload:
             if CI < 0 then
             begin
               { B = 1: this store resolves no reference }
-              if not XGlobalSetInherited(IC^.Key, Fr^.Base + A, (I shr 24) and $FFFF = 1, Tpl^.IsStrict) then goto LThrow;
+              if not XGlobalSetInherited(IC^.Key, R[A], (I shr 24) and $FFFF = 1, Tpl^.IsStrict) then goto LThrow;
               Continue;
             end;
             if not SetVS(GlobalObj, IC^.Key, R[A], Tpl^.IsStrict) then goto LThrow;

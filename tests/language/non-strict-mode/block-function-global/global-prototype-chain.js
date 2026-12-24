@@ -28,3 +28,30 @@ test("a block's function asks a Proxy on the global object's prototype chain for
   `);
   expect(calls).toBe("has, set function");
 });
+
+test("a block's function copies the function when the Proxy's has trap assigns to the block's binding", () => {
+  const stored = new ShadowRealm().evaluate(`
+    delete globalThis.copied;
+    let assign = () => {};
+    let stored = "nothing";
+    const saved = Object.getPrototypeOf(globalThis);
+    Object.setPrototypeOf(globalThis, new Proxy({}, {
+      has(_target, key) {
+        if (key !== "copied") return false;
+        assign();
+        return true;
+      },
+      set(_target, key, value) {
+        if (key === "copied") stored = typeof value;
+        return true;
+      },
+    }));
+    {
+      assign = () => { copied = 5; };
+      function copied() {}
+    }
+    Object.setPrototypeOf(globalThis, saved);
+    stored;
+  `);
+  expect(stored).toBe("function");
+});

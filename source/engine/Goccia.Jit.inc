@@ -2297,7 +2297,7 @@ begin
     Exit(True);
   end;
   if CI < 0 then
-    Exit(XGlobalSetInherited(IC^.Key, Fr^.Base + A, (I shr 24) and $FFFF = 1, Fr^.Tpl^.IsStrict));
+    Exit(XGlobalSetInherited(IC^.Key, VStack[Fr^.Base + A], (I shr 24) and $FFFF = 1, Fr^.Tpl^.IsStrict));
   Result := SetVS(GlobalObj, IC^.Key, VStack[Fr^.Base + A], Fr^.Tpl^.IsStrict);
 end;
 
