@@ -709,7 +709,7 @@ bash scripts/run-unit-tests.sh
 
 ### Pascal Test Framework
 
-Pascal tests use `TestingPascalLibrary.pas`, which provides a `TTestSuite` base class and a generic `Expect<T>` fluent assertion API. `TTestSuite`'s `AfterEach` hook runs once after every test whose `BeforeEach` succeeded, even when the test fails an assertion or raises an exception; the test's own failure is reported, while an exception from `AfterEach` after a passing test fails that test, and a failing `BeforeEach` skips both the test and `AfterEach`. An object not derived from `Exception` raised in a test still runs `AfterEach` before stopping the run. A minimal suite looks like this:
+Pascal tests use `TestingPascalLibrary.pas`, which provides a `TTestSuite` base class and a generic `Expect<T>` fluent assertion API. `TTestSuite`'s `AfterEach` hook runs once after every test whose `BeforeEach` succeeded, even when the test fails an assertion or raises an exception; the test's own failure is reported, while an exception from `AfterEach` after a passing test fails that test, and a failing `BeforeEach` skips both the test and `AfterEach`. An object not derived from `Exception` raised in a test still runs `AfterEach` before stopping the run. `AfterAll` runs once after every suite whose `BeforeAll` succeeded, whether the test loop completes normally or raises, and is not called again if `AfterAll` itself raises; a failing `BeforeAll` skips both the suite's tests and `AfterAll`, and an exception from `BeforeAll` or `AfterAll` stops the run. A minimal suite looks like this:
 
 ```pascal
 type
