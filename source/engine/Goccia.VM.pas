@@ -6822,18 +6822,30 @@ begin
   PopRoots(1);
 end;
 
-{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
-function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P).
+  Observable is set when the walk reaches an exotic whose check can run script code or be observed
+  (a Proxy or an unevaluated deferred module namespace), so global binding lookups know when the
+  second HasProperty of §9.1.1.2.5 / §9.1.1.2.6 cannot be elided. }
+function HasPropertyTracked(Obj: TValue; Key: PStr; var Found, Observable: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
   Found := False;
+  Observable := False;
   Result := True;
   if not IsObject(Obj) then Exit;
   O := ObjOf(Obj);
   while True do
   begin
-    if O^.OKind = okProxy then Exit(ProxyHas(MkPtr(O), Key, Found));
-    if (O^.OKind = okModuleNS) and ((Key^.Hdr.Extra and kfSymbol) = 0) then Exit(NSLookup(O, Key, False, V, Found));
+    if O^.OKind = okProxy then
+    begin
+      Observable := True;
+      Exit(ProxyHas(MkPtr(O), Key, Found));
+    end;
+    if (O^.OKind = okModuleNS) and ((Key^.Hdr.Extra and kfSymbol) = 0) then
+    begin
+      if (O^.OFlags and 16) <> 0 then Observable := True;
+      Exit(NSLookup(O, Key, False, V, Found));
+    end;
     { 10.4.5.2: a typed array has an integer index exactly when it is in range, and never looks further }
     if (O^.OKind = okTypedArray) and IndexFromString(Key, Idx) then begin Found := Idx < TALength(O); Exit; end;
     if (O^.OKind = okTypedArray) and CanonicalNumericNonIndex(Key) then Exit;
@@ -6843,6 +6855,13 @@ begin
     if not IsObject(O^.Shape^.Proto) then Exit;
     O := ObjOf(O^.Shape^.Proto);
   end;
+end;
+
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
+function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
+var Obs: Boolean;
+begin
+  Result := HasPropertyTracked(Obj, Key, Found, Obs);
 end;
 
 function ProxyDelete(PV: TValue; Key: PStr; var Ok: Boolean): Boolean;
@@ -7789,10 +7808,11 @@ begin
 end;
 
 { ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
-  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen }
-function InheritedHasV(O: PObj; Key: PStr; var Found: Boolean): Boolean;
+  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen;
+  Observable reports whether the walk reached a Proxy or an unevaluated deferred module namespace. }
+function InheritedHasV(O: PObj; Key: PStr; var Found, Observable: Boolean): Boolean;
 begin
-  Result := HasPropertyV(O^.Shape^.Proto, Key, Found);
+  Result := HasPropertyTracked(O^.Shape^.Proto, Key, Found, Observable);
 end;
 
 const
@@ -9430,6 +9450,47 @@ begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
 end;
 
+{ ES2026 §9.1.1.4.6 GetBindingValue -> §9.1.1.2.6 GetBindingValue, §13.5.3.1 typeof:
+  called after the first HasProperty walked an observable exotic (Proxy or unevaluated deferred
+  module namespace) and returned true. Re-checks the declarative record, then asks GlobalObj
+  HasProperty a second time before reading. }
+function XGlobalGetObservable(Key: PStr; IsTypeof, Strict: Boolean; var Res: TValue): Boolean; noinline;
+var CI: Integer; Found: Boolean;
+begin
+  CI := GLexFind(Key);
+  if CI >= 0 then
+  begin
+    if not GLexGet(CI, Res) then Exit(False);
+    if IsTypeof then Res := TypeofValue(Res);
+    Exit(True);
+  end;
+  if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+  if not Found then
+  begin
+    if Strict then Exit(XThrowNotDefined(Key));
+    if IsTypeof then Res := TypeofValue(VUndefined) else Res := VUndefined;
+    Exit(True);
+  end;
+  if not GetV(GlobalObj, Key, Res) then Exit(False);
+  if IsTypeof then Res := TypeofValue(Res);
+  Result := True;
+end;
+
+{ ES2026 §9.1.1.4.5 SetMutableBinding -> §9.1.1.2.5 SetMutableBinding:
+  called after the first HasProperty walked an observable exotic (Proxy or unevaluated deferred
+  module namespace) and returned true. Re-checks the declarative record, asks GlobalObj HasProperty
+  a second time, and reads the RHS from its rooted register slot VStack[ValSlot] after each call
+  that can trigger GC. }
+function XGlobalSetObservable(Key: PStr; ValSlot: Integer; Strict: Boolean): Boolean; noinline;
+var CI: Integer; Found: Boolean;
+begin
+  CI := GLexFind(Key);
+  if CI >= 0 then Exit(GLexSet(CI, VStack[ValSlot]));
+  if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+  if not Found and Strict then Exit(XThrowNotDefined(Key));
+  Result := SetVS(GlobalObj, Key, VStack[ValSlot], Strict);
+end;
+
 { a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
 function XPrivateKey(Name: PStr; Flags: Word): PStr; noinline;
 begin
@@ -10709,7 +10770,7 @@ var
   Counted: Boolean;
   {$IFDEF GOCCIA_NO_THREADS}CountedFast: Boolean;{$ENDIF}
   Key: PStr;
-  Bool: Boolean;
+  Bool, Obs: Boolean;
   H: ^THandler;
   Done: Boolean;
   Ok: Boolean;
@@ -10850,16 +10911,22 @@ LReload:
             begin
               { the global object inherits from Object.prototype: a bare hasOwnProperty resolves there }
               Fr^.PC := PC;
-              if not InheritedHasV(O, IC^.Key, Bool) then goto LThrow;
+              if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
               if Bool then
               begin
                 Fr^.PC := PC;
+                if Obs then
+                begin
+                  if not XGlobalGetObservable(IC^.Key, TOp(I and $FF) = opTypeofGlobal, Tpl^.IsStrict, V) then goto LThrow;
+                  R[A] := V;
+                  Continue;
+                end;
                 if not GetV(GlobalObj, IC^.Key, V) then goto LThrow;
                 R[A] := V;
                 if TOp(I and $FF) = opTypeofGlobal then R[A] := TypeofValue(R[A]);
                 Continue;
               end;
-              if TOp(I and $FF) = opTypeofGlobal then begin R[A] := MkPtr(AtomOf('undefined')); Continue; end;
+              if TOp(I and $FF) = opTypeofGlobal then begin R[A] := TypeofValue(VUndefined); Continue; end;
               Fr^.PC := PC;
               XThrowNotDefined(IC^.Key);
               goto LThrow;
@@ -10903,14 +10970,36 @@ LReload:
               SetSlot(O, CI, R[A]);
               Continue;
             end;
-            { 6.2.5.6 PutValue: an unresolvable reference in strict code throws }
-            if (CI < 0) and Tpl^.IsStrict then
+            { ES2026 §9.1.1.4.1 HasBinding, §6.2.5.6 PutValue, §9.1.1.4.5 -> §9.1.1.2.5 SetMutableBinding:
+              B = 1 already resolved the reference (opHasGlobalRef / opGetGlobal), so ask once here;
+              B = 0 resolves here and asks a second time when resolvable through an observable exotic. }
+            if CI < 0 then
             begin
-              if not InheritedHasV(O, IC^.Key, Bool) then goto LThrow;
-              if not Bool then
+              if ((I shr 24) and $FFFF) <> 0 then
               begin
-                XThrowNotDefined(IC^.Key);
-                goto LThrow;
+                if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
+                if not Bool and Tpl^.IsStrict then
+                begin
+                  XThrowNotDefined(IC^.Key);
+                  goto LThrow;
+                end;
+              end
+              else
+              begin
+                if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
+                if not Bool then
+                begin
+                  if Tpl^.IsStrict then
+                  begin
+                    XThrowNotDefined(IC^.Key);
+                    goto LThrow;
+                  end;
+                end
+                else if Obs then
+                begin
+                  if not XGlobalSetObservable(IC^.Key, Fr^.Base + A, Tpl^.IsStrict) then goto LThrow;
+                  Continue;
+                end;
               end;
             end;
             if not SetVS(GlobalObj, IC^.Key, R[A], Tpl^.IsStrict) then goto LThrow;
@@ -12787,7 +12876,7 @@ LReload:
           if not Bool then
           begin
             Fr^.PC := PC;
-            if not InheritedHasV(O, IC^.Key, Bool) then goto LThrow;
+            if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
           end;
           R[A] := MkBool(Bool);
         end;

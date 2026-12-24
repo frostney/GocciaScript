@@ -2221,7 +2221,7 @@ begin
 end;
 
 function JH_GetGlobal(Fr: PFrame; I: QWord): Boolean;
-var R: PValue; A, CI: Integer; IC: PPropIC; O: PObj; V: TValue; Bool: Boolean;
+var R: PValue; A, CI: Integer; IC: PPropIC; O: PObj; V: TValue; Bool, Obs: Boolean;
 begin
   R := @VStack[Fr^.Base];
   A := (I shr 8) and $FFFF;
@@ -2244,15 +2244,21 @@ begin
     CI := ShapeLookup(O^.Shape, IC^.Key);
     if CI < 0 then
     begin
-      if not InheritedHasV(O, IC^.Key, Bool) then Exit(False);
+      if not InheritedHasV(O, IC^.Key, Bool, Obs) then Exit(False);
       if Bool then
       begin
+        if Obs then
+        begin
+          if not XGlobalGetObservable(IC^.Key, TOp(I and $FF) = opTypeofGlobal, Fr^.Tpl^.IsStrict, V) then Exit(False);
+          VStack[Fr^.Base + A] := V;
+          Exit(True);
+        end;
         if not GetV(GlobalObj, IC^.Key, V) then Exit(False);
         VStack[Fr^.Base + A] := V;
-        if TOp(I and $FF) = opTypeofGlobal then VStack[Fr^.Base + A] := TypeofValue(V);
+        if TOp(I and $FF) = opTypeofGlobal then VStack[Fr^.Base + A] := TypeofValue(VStack[Fr^.Base + A]);
         Exit(True);
       end;
-      if TOp(I and $FF) = opTypeofGlobal then begin R[A] := MkPtr(AtomOf('undefined')); Exit(True); end;
+      if TOp(I and $FF) = opTypeofGlobal then begin VStack[Fr^.Base + A] := TypeofValue(VUndefined); Exit(True); end;
       XThrowNotDefined(IC^.Key);
       Exit(False);
     end;
@@ -2274,7 +2280,7 @@ end;
 { opSetGlobal (the interpreter's): a global lexical binding that is not const has its index cached in the IC
   (Shape nil, Depth -2 - the index), which the code reads }
 function JH_SetGlobal(Fr: PFrame; I: QWord): Boolean;
-var A, CI: Integer; IC: PPropIC; O: PObj; Bool: Boolean;
+var A, CI: Integer; IC: PPropIC; O: PObj; Bool, Obs: Boolean;
 begin
   A := (I shr 8) and $FFFF;
   IC := @Fr^.Tpl^.ICs[I shr 40];
@@ -2304,14 +2310,33 @@ begin
     SetSlot(O, CI, VStack[Fr^.Base + A]);
     Exit(True);
   end;
-  { 6.2.5.6 PutValue: an unresolvable reference in strict code throws }
-  if (CI < 0) and Fr^.Tpl^.IsStrict then
+  { ES2026 §9.1.1.4.1 HasBinding, §6.2.5.6 PutValue, §9.1.1.4.5 -> §9.1.1.2.5 SetMutableBinding:
+    B = 1 already resolved the reference (opHasGlobalRef / opGetGlobal), so ask once here;
+    B = 0 resolves here and asks a second time when resolvable through an observable exotic. }
+  if CI < 0 then
   begin
-    if not InheritedHasV(O, IC^.Key, Bool) then Exit(False);
-    if not Bool then
+    if ((I shr 24) and $FFFF) <> 0 then
     begin
-      XThrowNotDefined(IC^.Key);
-      Exit(False);
+      if not InheritedHasV(O, IC^.Key, Bool, Obs) then Exit(False);
+      if not Bool and Fr^.Tpl^.IsStrict then
+      begin
+        XThrowNotDefined(IC^.Key);
+        Exit(False);
+      end;
+    end
+    else
+    begin
+      if not InheritedHasV(O, IC^.Key, Bool, Obs) then Exit(False);
+      if not Bool then
+      begin
+        if Fr^.Tpl^.IsStrict then
+        begin
+          XThrowNotDefined(IC^.Key);
+          Exit(False);
+        end;
+      end
+      else if Obs then
+        Exit(XGlobalSetObservable(IC^.Key, Fr^.Base + A, Fr^.Tpl^.IsStrict));
     end;
   end;
   { InheritedHasV can run script code and collect, so read the rooted register directly }

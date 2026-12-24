@@ -403,4 +403,106 @@ describe("with statement", () => {
       }
     }).toThrow(TypeError);
   });
+
+  test("Proxy with-environment asks HasProperty twice and checks Symbol.unscopables between them", () => {
+    const calls = [];
+    const proxy = new Proxy({}, {
+      has(_target, key) {
+        if (key === "x") {
+          calls.push("has");
+          return true;
+        }
+        return false;
+      },
+      get(_target, key) {
+        if (key === Symbol.unscopables) {
+          calls.push("unscopables");
+          return undefined;
+        }
+        if (key === "x") {
+          calls.push("get");
+          return 1;
+        }
+        return undefined;
+      },
+      set(_target, key) {
+        if (key === "x") {
+          calls.push("set");
+        }
+        return true;
+      },
+    });
+
+    with (proxy) {
+      expect(x).toBe(1);
+      expect(calls.splice(0)).toEqual(["has", "unscopables", "has", "get"]);
+      expect(typeof x).toBe("number");
+      expect(calls.splice(0)).toEqual(["has", "unscopables", "has", "get"]);
+      x = 2;
+      expect(calls.splice(0)).toEqual(["has", "unscopables", "has", "set"]);
+    }
+
+    let present = true;
+    const leaving = new Proxy({}, {
+      has(_target, key) {
+        if (key === "y") {
+          const was = present;
+          present = false;
+          return was;
+        }
+        return false;
+      },
+    });
+    with (leaving) {
+      present = true;
+      expect((() => { "use strict"; return y; })).toThrow(ReferenceError);
+      present = true;
+      expect((() => { "use strict"; return typeof y; })).toThrow(ReferenceError);
+      present = true;
+      expect((() => { "use strict"; y = 5; })).toThrow(ReferenceError);
+      present = true;
+      expect(y).toBeUndefined();
+      present = true;
+      expect(typeof y).toBe("undefined");
+    }
+  });
+
+  test("compound assignment and increment falling through with to a global Proxy invoke has three times", () => {
+    const saved = Object.getPrototypeOf(globalThis);
+    const calls = [];
+    const staying = new Proxy({}, {
+      has(_target, key) {
+        if (key === "__withFallbackGlobal") {
+          calls.push("has");
+          return true;
+        }
+        return false;
+      },
+      get(_target, key, receiver) {
+        if (key === "__withFallbackGlobal") {
+          calls.push("get:" + (receiver === globalThis));
+          return 1;
+        }
+        return undefined;
+      },
+      set(_target, key, value, receiver) {
+        if (key === "__withFallbackGlobal") {
+          calls.push("set:" + value + ":" + (receiver === globalThis));
+        }
+        return true;
+      },
+    });
+    Object.setPrototypeOf(globalThis, staying);
+    try {
+      with ({}) {
+        __withFallbackGlobal += 2;
+        expect(calls.splice(0)).toEqual(["has", "has", "get:true", "has", "set:3:true"]);
+        __withFallbackGlobal++;
+        expect(calls.splice(0)).toEqual(["has", "has", "get:true", "has", "set:2:true"]);
+      }
+    } finally {
+      delete globalThis.__withFallbackGlobal;
+      Object.setPrototypeOf(globalThis, saved);
+    }
+  });
 });

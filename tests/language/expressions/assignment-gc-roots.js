@@ -418,4 +418,49 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
       Object.setPrototypeOf(globalThis, orig);
     }
   });
+
+  test("strict global assignment keeps young values live when the second Proxy has trap collects", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+    let hasCount = 0;
+    let received = null;
+    const proxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalSecondHasGC") {
+          hasCount += 1;
+          if (hasCount % 2 === 0) {
+            churn();
+          }
+          return true;
+        }
+        return false;
+      },
+      set(_target, prop, value) {
+        if (prop === "__gocciaGlobalSecondHasGC") {
+          received = value;
+          return true;
+        }
+        return true;
+      },
+    });
+    const store = (x) => {
+      __gocciaGlobalSecondHasGC = x;
+    };
+
+    Object.setPrototypeOf(globalThis, proxy);
+    try {
+      for (const i of indices) {
+        received = null;
+        const obj = { tag: "second-has-gc", n: i };
+        store(obj);
+        expect(received).toBe(obj);
+        expect(received.tag).toBe("second-has-gc");
+        expect(received.n).toBe(i);
+      }
+      expect(hasCount).toBe(indices.length * 2);
+    } finally {
+      delete globalThis.__gocciaGlobalSecondHasGC;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
 });

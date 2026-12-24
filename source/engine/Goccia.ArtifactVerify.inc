@@ -194,7 +194,8 @@ begin
           OneOf(A, 0, T^.MaxRegs, 'first register to close');
           OneOf(B, 0, T^.MaxRegs, 'end of the registers to clear');
         end;
-      opGetGlobal, opSetGlobal, opTypeofGlobal, opHasGlobalRef: begin Reg(A); IC(C); end;
+      opGetGlobal, opTypeofGlobal, opHasGlobalRef: begin Reg(A); IC(C); end;
+      opSetGlobal: begin Reg(A); OneOf(B, 0, 1, 'global store flag'); IC(C); end;
       opGetProp, opGetLength: begin Reg(A); Reg(B); IC(C); end;
       opSetProp: begin Reg(A); Reg(B); IC(C); end;
       opGetMethod: begin Reg(A); Reg(A + 1); Reg(B); IC(C); end;
