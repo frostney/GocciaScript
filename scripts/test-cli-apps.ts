@@ -12698,9 +12698,9 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * reports only its end-to-end time, so that time is held against the script's
  * fastest end-to-end time: the limited run must end with the timeout error at
  * least a quarter of a parse earlier than the script ever ended. That leaves
- * half a parse for the stop itself, which gives back the parser's copy of the
- * text before the run ends: with the longest white space text, 84 to 122 ms on
- * Linux, up to 0.44 of its parse. A parse that runs on to its end ends no earlier than the script. The
+ * half a parse for the stop itself, which may first finish the parser's copy
+ * of the text and gives it back before the run ends: with the longest white
+ * space text, 84 to 122 ms on Linux, up to 0.44 of its parse. A parse that runs on to its end ends no earlier than the script. The
  * limited run must also have printed "parsing", since a stop before the parse
  * says nothing about it, and not "finished". A parse too short to hold a limit, even at the largest
  * size, fails the case instead of passing it, unless the section checked the
