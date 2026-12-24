@@ -21,16 +21,6 @@
   {$FATAL GOCCIA_STATIC_ICU links ICU into a WASI module only}
 {$IFEND}
 
-{ Hosts without a C math library: Lakon's WASM lane and FPC's WASI targets.
-  FPC links no C library there, so a libm function becomes an import from a
-  module "m" that neither a WASI runtime nor a browser provides. The engine's
-  Math functions there use FdLibm, a Pascal port of fdlibm, % uses
-  Goccia.NumberRemainder and ** Goccia.NumberExponentiation, as on macOS
-  (Goccia.CMath and Goccia.Core make the choice). }
-{$IF DEFINED(LAKON) OR DEFINED(WASI)}
-  {$DEFINE GOCCIA_NO_LIBM}
-{$IFEND}
-
 { Hosts without threads: Lakon's WASM lane and FPC's wasm32-wasip1 (only its
   wasip1threads target has them). A thread there runs on the caller's thread
   when it starts (ThreadLaunch), and work that needs one running beside the

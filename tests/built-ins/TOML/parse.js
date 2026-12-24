@@ -185,4 +185,20 @@ items.metadata = true
     expect(caught instanceof SyntaxError).toBe(true);
     expect(caught.message).toContain('"\uFFFF\uFFFE"');
   });
+
+  test("parses long strings and comment runs spanning multiple limit polls", () => {
+    const body = "x".repeat(10000);
+    const comments = "# c\n".repeat(2000);
+    const parsed = TOML.parse(
+      `${comments}basic = "${body}"\nliteral = '${body}'\nmultiBasic = """\n${body}"""\nmultiLiteral = '''\n${body}'''\n`,
+    );
+    expect(parsed.basic).toBe(body);
+    expect(parsed.literal).toBe(body);
+    expect(parsed.multiBasic).toBe(body);
+    expect(parsed.multiLiteral).toBe(body);
+  });
+
+  test("rejects a control character past multiple limit polls", () => {
+    expect(() => TOML.parse(" ".repeat(10000) + "\x01")).toThrow(SyntaxError);
+  });
 });

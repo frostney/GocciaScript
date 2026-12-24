@@ -348,16 +348,19 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     # write a dummy output file instead of invoking real wasm32 cross-compile.
     wasm_wrapper = root / "bin/fpc"
     snap_args_file = root / "snapshot-args.json"
-    # the stub host leaves <goccia:sandbox> out of its snapshot while this file exists
-    no_entry_file = root / "no-sandbox-entry"
+    # the stub host leaves the prelude this file names out of its snapshot
+    no_entry_file = root / "no-entry"
     # Stub host binary: records its arguments and writes a snapshot (Goccia.Snapshot's magic number, then entries)
-    # that names <goccia:sandbox> under --sandbox.
+    # that names <goccia:vitest>, and <goccia:sandbox> under --sandbox.
     stub_host = (f"#!{sys.executable}\n"
         "import json, os, pathlib, struct, sys\n"
         f"pathlib.Path({str(snap_args_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
         "snap = struct.pack('<I', 0x33533247)\n"
-        f"if '--sandbox' in sys.argv[1:] and not pathlib.Path({str(no_entry_file)!r}).exists():\n"
-        "    name = '<goccia:sandbox>'\n"
+        f"left_out = pathlib.Path({str(no_entry_file)!r})\n"
+        "left_out = left_out.read_text() if left_out.exists() else ''\n"
+        "names = ['<goccia:vitest>'] + (['<goccia:sandbox>'] if '--sandbox' in sys.argv[1:] else [])\n"
+        "for name in names:\n"
+        "    if name == left_out: continue\n"
         "    snap += struct.pack('<i', len(name)) + name.encode('utf-16-le') + struct.pack('<Qi', 0, 0)\n"
         "s = os.environ.get('GOCCIA_SNAPSHOT_OUT')\n"
         "if s: pathlib.Path(s).write_bytes(snap)\n")
@@ -415,13 +418,14 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "-k--keep-section=target_features" not in wasm_args, wasm_args
     assert (root / "build/GocciaRunner").read_bytes() == b"raw-wasm-bytes"
 
-    # 3b. A runner snapshot that names no <goccia:sandbox> stops the build before the target is compiled (#2860).
-    clear_trace()
-    no_entry_file.touch()
-    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"}, success=False)
-    no_entry_file.unlink()
-    assert "holds no <goccia:sandbox> entry" in out, out
-    assert not [r for r in traces() if "-Pwasm32" in r["args"]], traces()
+    # 3b. A runner snapshot without a prelude it must hold stops the build before the target is compiled (#2860).
+    for missing in ("<goccia:sandbox>", "<goccia:vitest>"):
+        clear_trace()
+        no_entry_file.write_text(missing)
+        out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"}, success=False)
+        no_entry_file.unlink()
+        assert f"holds no {missing} entry" in out, out
+        assert not [r for r in traces() if "-Pwasm32" in r["args"]], traces()
 
     # 4. Working wasm-opt keeps target_features, runs with capped single-caller
     #    inlining, and replaces the linked output cleanly.

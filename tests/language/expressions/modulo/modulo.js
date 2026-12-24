@@ -57,3 +57,11 @@ describe("modulo operator", () => {
     expect(y).toBe(1.5);
   });
 });
+
+test("a quotient of any size leaves the exact remainder", () => {
+  expect(1e300 % 3.7).toBe(1.765761626199355);
+  expect(-8.123e200 % 1.1e-300).toBe(-2.926511966268501e-301);
+  expect(1.7976931348623157e308 % 0.1).toBe(0.050000000000000044);
+  expect((1e17 + 16) % -7.25).toBe(2);
+  expect((12345 * Number.MIN_VALUE) % (7 * Number.MIN_VALUE)).toBe(4 * Number.MIN_VALUE);
+});

@@ -255,10 +255,6 @@ function MkDouble(D: Double): TValue; inline;
 function MkArith(D: Double): TValue; inline;
 function DoubleOf(V: TValue): Double; inline;
 function MkNumber(D: Double): TValue; inline;
-{ 6.1.6.1.3 Number::exponentiate }
-function NumberExponentiate(B, E: Double): Double;
-{ 6.1.6.1.6 Number::remainder (C fmod: the truncating remainder, sign of the dividend) }
-function NumberRemainder(N, D: Double): Double; inline;
 { ToInt32 of an integer, or of a double below 2^53 in magnitude, else False (the general case) }
 function QuickInt32(V: TValue; out I: Int32): Boolean; inline;
 { floor / ceil / Math.round on doubles over their whole range (FPC's Floor and Ceil return a 32-bit Integer);
@@ -768,8 +764,8 @@ function TimeOriginInit: Boolean;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault, Goccia.CMath,
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry,
+  Goccia.EngineFault,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -1150,35 +1146,6 @@ begin
   if (D < 0) and (D >= -0.5) then Exit(-0.0);
   Result := DFloor(D);
   if D - Result >= 0.5 then Result := Result + 1;
-end;
-
-{ ES2026 6.1.6.1.3 Number::exponentiate. Exponent -1 and, on macOS and hosts without a C math library, every
-  exponent through Goccia.NumberExponentiation, a port of the pow glibc and
-  musl ship (Arm optimized-routines), as macOS's libm rounds a subnormal result differently and fdlibm's pow is not
-  correctly rounded (10 ** -5 is 9.999999999999999e-6); elsewhere the system's
-  pow, which is faster (glibc ships that algorithm), except where ECMAScript differs: a NaN exponent, and |base| 1
-  with an infinite exponent, are NaN }
-function NumberExponentiate(B, E: Double): Double;
-begin
-  if IsNan(E) then Exit(NaN);
-  if IsInfinite(E) and (Abs(B) = 1) then Exit(NaN);
-  { a positive finite base to the power 0.5: its square root, correctly rounded on every target (the Universal
-    CRT's pow is not) }
-  if (E = 0.5) and (B > 0) and not IsInfinite(B) then Exit(Sqrt(B));
-  { exponent -1: the correctly rounded 1 / x, which libm's pow (within an ULP) misses for about one base in a
-    thousand; Goccia.NumberExponentiation divides, or for |x| >= 2^1022 rounds the reciprocal in integer
-    arithmetic }
-  if E = -1 then Exit(NumberExponentiation(B, E));
-  {$IF DEFINED(DARWIN) OR DEFINED(GOCCIA_NO_LIBM)}
-  Result := NumberExponentiation(B, E);
-  {$ELSE}
-  Result := libm_pow(B, E);
-  {$IFEND}
-end;
-
-function NumberRemainder(N, D: Double): Double; inline;
-begin
-  Result := libm_fmod(N, D);
 end;
 
 function QuickInt32(V: TValue; out I: Int32): Boolean; inline;

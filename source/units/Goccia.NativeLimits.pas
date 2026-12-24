@@ -27,6 +27,11 @@ procedure LeaveNativeDataDepth;
   (ENativeWorkStopped). A thread with no VM
   has no run, so there it checks nothing. }
 procedure CheckNativeWork;
+{ CheckNativeWork without a charge: the deadline, a budget another engine
+  spent and a host's abort, for a pass over a whole input or tree that every
+  parse makes, so that the run's instruction count stays what the parse
+  itself charges. }
+procedure CheckNativeLimits;
 function CheckedNativeByteSize(const AElementCount,
   AElementSize: Int64): Int64;
 procedure ReserveNativeBytes(const ABytes: Int64);
@@ -174,14 +179,26 @@ begin
   Result := True;
 end;
 
-procedure CheckNativeWork;
+{ the work hook with AUnits units: CheckNativeWork's and CheckNativeLimits'
+  one body }
+procedure PollNativeWork(const AUnits: QWord);
 var
   H: TNativeWorkHook;
 begin
   { one threadvar read, and the call through the local copy }
   H := NativeWorkHook;
-  if Assigned(H) and not H(1) then
+  if Assigned(H) and not H(AUnits) then
     raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
+end;
+
+procedure CheckNativeWork;
+begin
+  PollNativeWork(1);
+end;
+
+procedure CheckNativeLimits;
+begin
+  PollNativeWork(0);
 end;
 
 procedure CheckCompileLimits(var ACountdown: Integer);

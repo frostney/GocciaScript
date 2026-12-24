@@ -8,6 +8,13 @@ import {
   createCoercedSearch,
   createCollectingPosition,
 } from "./helpers/search-gc-fixtures.js";
+import {
+  buildDifferentialCorpus,
+  periodicSingle,
+  plainIncludes,
+  range,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
 
 describe("String.prototype.includes", () => {
   test("finds substring", () => {
@@ -90,5 +97,28 @@ describe("String.prototype.includes", () => {
     Goccia.gc();
     expect(haystack.includes(search, position)).toBe(true);
     expect(lastSink()).toBe("zzzzzzzz-1");
+  });
+
+  test("matches a plain search over generated repetitive strings and lone surrogates, from positions inside and outside the text", () => {
+    const corpus = buildDifferentialCorpus();
+    for (const [text, search] of corpus) {
+      const positions =
+        text.length <= 25
+          ? [-2, -1, ...range(text.length + 3), NaN, Infinity]
+          : [-5, 0, Math.floor(text.length / 2), text.length - search.length, text.length + 5];
+      for (const pos of positions) {
+        expect(text.includes(search, pos)).toBe(plainIncludes(text, search, pos));
+      }
+      expect(text.includes("", -1)).toBe(true);
+      expect(text.includes("", text.length + 5)).toBe(true);
+    }
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.includes search cost", () => {
+  const run = (h, p) => h.includes(p);
+
+  test("periodic single-character search stays linear", () => {
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
   });
 });

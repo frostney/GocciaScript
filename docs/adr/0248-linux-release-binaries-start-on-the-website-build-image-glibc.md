@@ -4,6 +4,9 @@
 **Area:** `build`, `website`
 **Related:** [#2574](https://github.com/frostney/GocciaScript/issues/2574), [ADR 0182](0182-linux-thread-stack-bounds-come-from-pthread-getattr-np.md), [ADR 0247](0247-playground-runs-in-the-browser-by-default.md)
 
+**Refined by [ADR 0323](0323-every-target-computes-math-with-the-engine-s-own-ports.md):** the engine's own ports compute `Math` on every target, `hypot` included, so no binary
+binds a libm symbol.
+
 ## Context
 
 The website's build runs the `linux-x64` `GocciaRunner` and `GocciaTestRunner` of every version it vendors to read the

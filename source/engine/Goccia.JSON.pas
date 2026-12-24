@@ -34,8 +34,19 @@ const
     JSON_POLL_VALUES values behind a countdown, so a small parse pays a compare (and one charge at its end when the
     run counts instructions) and a long one stops at a spent deadline, budget or host abort }
   JSON_POLL_VALUES = 1024;
-  { the code units of one string's value read between two polls, each poll one unit: a single long string stops too }
+  { the code units of one string's value, whitespace run or number's digits read between two polls, each poll one
+    unit: a single long token stops too }
   JSON_POLL_CHARS = 4096;
+  { the code units of a whitespace run read inline before the loop that polls takes over (JWs) }
+  JSON_WS_INLINE = 32;
+  { a number of at least this many code units is read by JNumberLong, which polls as it scans and hands
+    StringToNumber a short text: its first JSON_MAX_SIGNIFICANT_DIGITS significant digits, a sticky '1' when a later
+    digit is not zero, and the exponent. StringToNumber keeps 768 significant digits and a sticky digit (NumericText),
+    fewer than these, so its cut and its rounding decide the value, as they do for the whole text }
+  JSON_LONG_NUMBER_CHARS = 1024;
+  JSON_MAX_SIGNIFICANT_DIGITS = 800;
+  { exponent clamp for a summarized long number: larger than any string length, safe in Int64 }
+  JSON_EXPONENT_CLAMP = Int64(10000000000);
 
 type
   TArgs = PValue;
@@ -140,9 +151,41 @@ begin
   else Result := ThrowError('SyntaxError', What + ' in JSON at position ' + UnicodeString(IntToStr(J.P - 1)));
 end;
 
-procedure JWs(var J: TJParser); inline;
+{ the rest of a run of white space that began at Start: read in pieces of JSON_POLL_CHARS code units counted from
+  Start, with a poll (one unit) after each whole piece, so the loop over a piece carries no count }
+function JWsSkip(var J: TJParser; Start: Integer): Boolean; noinline;
+var Base, C, TextEnd, Stop: PWideChar; Whole: Boolean;
 begin
-  while (J.P <= J.N) and ((J.S[J.P] = ' ') or (J.S[J.P] = #9) or (J.S[J.P] = #10) or (J.S[J.P] = #13)) do Inc(J.P);
+  Base := PWideChar(J.S);
+  C := Base + (J.P - 1);
+  TextEnd := Base + J.N;
+  Stop := Base + (Start - 1);
+  while True do
+  begin
+    Stop := Stop + JSON_POLL_CHARS;
+    Whole := Stop <= TextEnd;
+    if not Whole then Stop := TextEnd;
+    while (C < Stop) and ((C^ = ' ') or (C^ = #9) or (C^ = #10) or (C^ = #13)) do Inc(C);
+    if (C < Stop) or not Whole then Break;
+    J.P := C - Base + 1;
+    if not PollInstructionUnits(1) then Exit(False);
+  end;
+  J.P := C - Base + 1;
+  Result := True;
+end;
+
+{ white space between tokens. The first JSON_WS_INLINE code units of a run are read here, which covers the
+  indentation of a formatted document; a longer run goes on in JWsSkip }
+function JWs(var J: TJParser): Boolean; inline;
+var Start: Integer;
+begin
+  Start := J.P;
+  while (J.P <= J.N) and ((J.S[J.P] = ' ') or (J.S[J.P] = #9) or (J.S[J.P] = #10) or (J.S[J.P] = #13)) do
+  begin
+    Inc(J.P);
+    if J.P - Start = JSON_WS_INLINE then Exit(JWsSkip(J, Start));
+  end;
+  Result := True;
 end;
 
 function HexDigit(C: WideChar): Integer; inline;
@@ -261,31 +304,222 @@ begin
   Result := True;
 end;
 
+{ converts a JSON number of at least JSON_LONG_NUMBER_CHARS code units from the components JNumberLong already scanned }
+function JNumberLongValue(var J: TJParser; Neg: Boolean; IntStart, IntEnd, FracStart, FracEnd, FirstFracNonZero: Integer;
+  HasSticky, HasExp, ExpNeg: Boolean; ExpVal: Int64; var Res: TValue): Boolean; noinline;
+var
+  IntLen, FracLen, SigLen, TakeFrac: Integer;
+  SignedExp, DecimalExp, LeadingFracZeros: Int64;
+  Compact: UnicodeString;
+begin
+  if HasExp then
+  begin
+    if ExpNeg then SignedExp := -ExpVal else SignedExp := ExpVal;
+  end
+  else SignedExp := 0;
+
+  IntLen := IntEnd - IntStart;
+  FracLen := FracEnd - FracStart;
+
+  if J.S[IntStart] <> '0' then
+  begin
+    SigLen := IntLen;
+    if SigLen > JSON_MAX_SIGNIFICANT_DIGITS then SigLen := JSON_MAX_SIGNIFICANT_DIGITS;
+    TakeFrac := 0;
+    if (SigLen < JSON_MAX_SIGNIFICANT_DIGITS) and (FracLen > 0) then
+    begin
+      TakeFrac := JSON_MAX_SIGNIFICANT_DIGITS - SigLen;
+      if TakeFrac > FracLen then TakeFrac := FracLen;
+    end;
+    DecimalExp := Int64(IntLen) - Int64(SigLen + TakeFrac) + SignedExp;
+    Compact := '';
+    if Neg then Compact := '-';
+    Compact := Compact + Copy(J.S, IntStart, SigLen);
+    if TakeFrac > 0 then Compact := Compact + Copy(J.S, FracStart, TakeFrac);
+    if HasSticky then
+    begin
+      Compact := Compact + '1';
+      Dec(DecimalExp);
+    end;
+    Compact := Compact + 'e' + UnicodeString(IntToStr(DecimalExp));
+    Res := MkNumber(StringToNumber(Compact));
+    Exit(True);
+  end;
+
+  if FirstFracNonZero = 0 then
+  begin
+    if Neg then Res := MkDouble(-0.0) else Res := MkInt(0);
+    Exit(True);
+  end;
+  LeadingFracZeros := FirstFracNonZero - FracStart;
+  SigLen := FracEnd - FirstFracNonZero;
+  if SigLen > JSON_MAX_SIGNIFICANT_DIGITS then SigLen := JSON_MAX_SIGNIFICANT_DIGITS;
+  DecimalExp := -LeadingFracZeros - Int64(SigLen) + SignedExp;
+  Compact := '';
+  if Neg then Compact := '-';
+  Compact := Compact + Copy(J.S, FirstFracNonZero, SigLen);
+  if HasSticky then
+  begin
+    Compact := Compact + '1';
+    Dec(DecimalExp);
+  end;
+  Compact := Compact + 'e' + UnicodeString(IntToStr(DecimalExp));
+  Res := MkNumber(StringToNumber(Compact));
+  Result := True;
+end;
+
+{ long JSON numbers (more than JSON_LONG_NUMBER_CHARS code units): rescans from IntStart, polling one unit per
+  JSON_POLL_CHARS digits across integer, fraction and exponent, and converts from at most JSON_MAX_SIGNIFICANT_DIGITS
+  significant digits plus a sticky digit }
+function JNumberLong(var J: TJParser; Neg: Boolean; IntStart: Integer; var Res: TValue): Boolean; noinline;
+var
+  PollLeft, Stop, Before, IntEnd, FracStart, FracEnd, StickyStart, FirstFracNonZero, IntLen: Integer;
+  HasSticky, HasExp, ExpNeg: Boolean;
+  ExpVal: Int64;
+begin
+  J.P := IntStart;
+  PollLeft := JSON_POLL_CHARS;
+  HasSticky := False;
+  if J.S[J.P] = '0' then
+  begin
+    Inc(J.P);
+    Dec(PollLeft);
+  end
+  else
+  begin
+    StickyStart := IntStart + JSON_MAX_SIGNIFICANT_DIGITS;
+    while True do
+    begin
+      Stop := J.P + PollLeft;
+      if Stop > J.N + 1 then Stop := J.N + 1;
+      Before := J.P;
+      while (J.P < Stop) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do
+      begin
+        if (not HasSticky) and (J.P >= StickyStart) and (J.S[J.P] <> '0') then HasSticky := True;
+        Inc(J.P);
+      end;
+      Dec(PollLeft, J.P - Before);
+      if PollLeft = 0 then
+      begin
+        PollLeft := JSON_POLL_CHARS;
+        if not PollInstructionUnits(1) then Exit(False);
+      end;
+      if (J.P < Stop) or (J.P > J.N) then Break;
+    end;
+  end;
+  IntEnd := J.P;
+  IntLen := IntEnd - IntStart;
+
+  FracStart := J.P;
+  FracEnd := J.P;
+  FirstFracNonZero := 0;
+  if (J.P <= J.N) and (J.S[J.P] = '.') then
+  begin
+    Inc(J.P);
+    if (J.P > J.N) or (J.S[J.P] < '0') or (J.S[J.P] > '9') then Exit(JErr(J, 'Unterminated fractional number'));
+    FracStart := J.P;
+    if J.S[IntStart] <> '0' then
+    begin
+      if IntLen >= JSON_MAX_SIGNIFICANT_DIGITS then StickyStart := FracStart
+      else StickyStart := FracStart + (JSON_MAX_SIGNIFICANT_DIGITS - IntLen);
+    end
+    else StickyStart := J.N + 1;
+    while True do
+    begin
+      Stop := J.P + PollLeft;
+      if Stop > J.N + 1 then Stop := J.N + 1;
+      Before := J.P;
+      while (J.P < Stop) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do
+      begin
+        if J.S[J.P] <> '0' then
+        begin
+          if (J.S[IntStart] = '0') and (FirstFracNonZero = 0) then
+          begin
+            FirstFracNonZero := J.P;
+            StickyStart := FirstFracNonZero + JSON_MAX_SIGNIFICANT_DIGITS;
+          end
+          else if J.P >= StickyStart then HasSticky := True;
+        end;
+        Inc(J.P);
+      end;
+      Dec(PollLeft, J.P - Before);
+      if PollLeft = 0 then
+      begin
+        PollLeft := JSON_POLL_CHARS;
+        if not PollInstructionUnits(1) then Exit(False);
+      end;
+      if (J.P < Stop) or (J.P > J.N) then Break;
+    end;
+    FracEnd := J.P;
+  end;
+
+  HasExp := False;
+  ExpNeg := False;
+  ExpVal := 0;
+  if (J.P <= J.N) and ((J.S[J.P] = 'e') or (J.S[J.P] = 'E')) then
+  begin
+    HasExp := True;
+    Inc(J.P);
+    if (J.P <= J.N) and ((J.S[J.P] = '+') or (J.S[J.P] = '-')) then
+    begin
+      ExpNeg := J.S[J.P] = '-';
+      Inc(J.P);
+    end;
+    if (J.P > J.N) or (J.S[J.P] < '0') or (J.S[J.P] > '9') then Exit(JErr(J, 'Exponent part is missing a number'));
+    while True do
+    begin
+      Stop := J.P + PollLeft;
+      if Stop > J.N + 1 then Stop := J.N + 1;
+      Before := J.P;
+      while (J.P < Stop) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do
+      begin
+        if ExpVal < JSON_EXPONENT_CLAMP then ExpVal := ExpVal * 10 + Ord(J.S[J.P]) - Ord('0');
+        Inc(J.P);
+      end;
+      Dec(PollLeft, J.P - Before);
+      if PollLeft = 0 then
+      begin
+        PollLeft := JSON_POLL_CHARS;
+        if not PollInstructionUnits(1) then Exit(False);
+      end;
+      if (J.P < Stop) or (J.P > J.N) then Break;
+    end;
+  end;
+
+  Result := JNumberLongValue(J, Neg, IntStart, IntEnd, FracStart, FracEnd, FirstFracNonZero, HasSticky, HasExp, ExpNeg,
+    ExpVal, Res);
+end;
+
 function JNumber(var J: TJParser; var Res: TValue): Boolean;
-var Start, IntVal, Digits: Integer; Neg, Simple: Boolean;
+var Start, IntStart, Limit, IntVal, Digits: Integer; Neg, Simple: Boolean;
 begin
   Start := J.P;
+  Limit := Start + JSON_LONG_NUMBER_CHARS;
+  if Limit > J.N + 1 then Limit := J.N + 1;
   Neg := False;
   if J.S[J.P] = '-' then begin Neg := True; Inc(J.P); end;
   if J.P > J.N then Exit(JErr(J, 'No number after minus sign'));
+  IntStart := J.P;
   IntVal := 0;
   Digits := 0;
   Simple := True;
   if J.S[J.P] = '0' then Inc(J.P)
   else if (J.S[J.P] >= '1') and (J.S[J.P] <= '9') then
-    while (J.P <= J.N) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do
+    while (J.P < Limit) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do
     begin
       if Digits < 9 then IntVal := IntVal * 10 + Ord(J.S[J.P]) - Ord('0');
       Inc(Digits);
       Inc(J.P);
     end
   else Exit(JErr(J, 'Unexpected token'));
+  if J.P - Start >= JSON_LONG_NUMBER_CHARS then Exit(JNumberLong(J, Neg, IntStart, Res));
   if (J.P <= J.N) and (J.S[J.P] = '.') then
   begin
     Simple := False;
     Inc(J.P);
     if (J.P > J.N) or (J.S[J.P] < '0') or (J.S[J.P] > '9') then Exit(JErr(J, 'Unterminated fractional number'));
-    while (J.P <= J.N) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do Inc(J.P);
+    while (J.P < Limit) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do Inc(J.P);
+    if J.P - Start >= JSON_LONG_NUMBER_CHARS then Exit(JNumberLong(J, Neg, IntStart, Res));
   end;
   if (J.P <= J.N) and ((J.S[J.P] = 'e') or (J.S[J.P] = 'E')) then
   begin
@@ -293,7 +527,8 @@ begin
     Inc(J.P);
     if (J.P <= J.N) and ((J.S[J.P] = '+') or (J.S[J.P] = '-')) then Inc(J.P);
     if (J.P > J.N) or (J.S[J.P] < '0') or (J.S[J.P] > '9') then Exit(JErr(J, 'Exponent part is missing a number'));
-    while (J.P <= J.N) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do Inc(J.P);
+    while (J.P < Limit) and (J.S[J.P] >= '0') and (J.S[J.P] <= '9') do Inc(J.P);
+    if J.P - Start >= JSON_LONG_NUMBER_CHARS then Exit(JNumberLong(J, Neg, IntStart, Res));
   end;
   if Simple and (Digits <= 9) and not (Neg and (IntVal = 0)) then
   begin
@@ -340,7 +575,7 @@ begin
   { each value one unit, charged at every JSON_POLL_VALUESth (a countdown: see StringToBigIntV in Goccia.VM) }
   Dec(J.PollLeft);
   if (J.PollLeft = 0) and not JPoll(J) then Exit(False);
-  JWs(J);
+  if not JWs(J) then Exit(False);
   if J.P > J.N then Exit(JErr(J, 'Unexpected end'));
   Start := J.P;
   case J.S[J.P] of
@@ -352,15 +587,15 @@ begin
         PushRoot(MkPtr(NewPlainObject(ObjectProto, 4)));
         NE := 0;
         Elems := nil;
-        JWs(J);
+        if not JWs(J) then begin PopRoots(1); Exit(False); end;
         if (J.P <= J.N) and (J.S[J.P] = '}') then Inc(J.P)
         else
           while True do
           begin
-            JWs(J);
+            if not JWs(J) then begin FreeSubs; PopRoots(1); Exit(False); end;
             if (J.P > J.N) or (J.S[J.P] <> '"') then begin FreeSubs; PopRoots(1); Exit(JErr(J, 'Expected property name')); end;
             if not JString(J, T) then begin FreeSubs; PopRoots(1); Exit(False); end;
-            JWs(J);
+            if not JWs(J) then begin FreeSubs; PopRoots(1); Exit(False); end;
             if (J.P > J.N) or (J.S[J.P] <> ':') then begin FreeSubs; PopRoots(1); Exit(JErr(J, 'Expected '':'' after property name')); end;
             Inc(J.P);
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
@@ -373,7 +608,7 @@ begin
               Ents[NE] := Sub; Keys[NE] := T;
               Inc(NE);
             end;
-            JWs(J);
+            if not JWs(J) then begin FreeSubs; PopRoots(1); Exit(False); end;
             if (J.P <= J.N) and (J.S[J.P] = ',') then begin Inc(J.P); Continue; end;
             if (J.P <= J.N) and (J.S[J.P] = '}') then begin Inc(J.P); Break; end;
             FreeSubs;
@@ -400,7 +635,7 @@ begin
         PushRoot(MkPtr(NewArray(0, 4)));
         NE := 0;
         Ents := nil;
-        JWs(J);
+        if not JWs(J) then begin PopRoots(1); Exit(False); end;
         if (J.P <= J.N) and (J.S[J.P] = ']') then Inc(J.P)
         else
           while True do
@@ -413,7 +648,7 @@ begin
               Elems[NE] := Sub;
               Inc(NE);
             end;
-            JWs(J);
+            if not JWs(J) then begin FreeSubs; PopRoots(1); Exit(False); end;
             if (J.P <= J.N) and (J.S[J.P] = ',') then begin Inc(J.P); Continue; end;
             if (J.P <= J.N) and (J.S[J.P] = ']') then begin Inc(J.P); Break; end;
             FreeSubs;
@@ -528,18 +763,52 @@ begin
   PopRoots(4);
 end;
 
+{ copies SV (a string TValue) into S; for long strings, copies in chunks and polls the run's deadline or abort
+  without charging extra instruction units, so a deadline that passes during the copy ends the parse there }
+function JCopySource(SV: TValue; var S: UnicodeString): Boolean; noinline;
+const
+  JSON_COPY_CHUNK = 65536;
+var
+  Len, Off, Chunk: Integer;
+begin
+  Len := StrOf(SV)^.Len;
+  if Len <= JSON_COPY_CHUNK then
+  begin
+    S := StrToUnicode(StrOf(SV));
+    Exit(True);
+  end;
+  PushRoot(SV);
+  SetLength(S, Len);
+  Off := 0;
+  while Off < Len do
+  begin
+    if (Off > 0) and not PollInstructionUnits(0) then
+    begin
+      S := '';
+      PopRoots(1);
+      Exit(False);
+    end;
+    Chunk := Len - Off;
+    if Chunk > JSON_COPY_CHUNK then Chunk := JSON_COPY_CHUNK;
+    Move(StrChars(StrOf(RootAt(TempTop - 1)))[Off], S[Off + 1], Chunk * SizeOf(WideChar));
+    Inc(Off, Chunk);
+  end;
+  PopRoots(1);
+  Result := True;
+end;
+
 { 25.5.1 JSON.parse(text, reviver) }
 function JSON_Parse(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var SV, V: TValue; J: TJParser; Rec: TJRec; Saved: UnicodeString;
 begin
   if not ToStringV(Arg(Args, Argc, 1), SV) then Exit(False);
-  J.S := StrToUnicode(StrOf(SV));
+  PushRoot(Arg(Args, Argc, 2));
+  if not JCopySource(SV, J.S) then begin PopRoots(1); Exit(False); end;
   J.P := 1;
   J.N := Length(J.S);
   J.Depth := 0;
   J.PollLeft := JSON_POLL_VALUES;
-  J.Recs := IsCallable(Arg(Args, Argc, 2));
-  PushRoot(Arg(Args, Argc, 2));
+  J.Recs := IsCallable(RootAt(TempTop - 1));
   { the record array starts with room for four values: tests/built-ins/JSON/gc/parse-record-growth.js and
     scripts/engine/regress/json-parse-reviver-record-gc.js place a collection on its first growth, the fifth value }
   PushRoot(MkPtr(NewArray(0, 4)));
@@ -547,12 +816,13 @@ begin
   Rec := nil;
   try
     if not JValue(J, V, Rec) then begin PopRoots(2); Exit(False); end;
-    JWs(J);
-    if J.P <= J.N then begin PopRoots(2); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;
-    if not JSettle(J, V) then begin PopRoots(2); Exit(False); end;
-    if not J.Recs then begin Res := V; PopRoots(2); Exit(True); end;
-    { 25.5.1 step 11: the root's holder }
     PushRoot(V);
+    if not JWs(J) then begin PopRoots(3); Exit(False); end;
+    if J.P <= J.N then begin PopRoots(3); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;
+    V := RootAt(TempTop - 1);
+    if not JSettle(J, V) then begin PopRoots(3); Exit(False); end;
+    if not J.Recs then begin Res := V; PopRoots(3); Exit(True); end;
+    { 25.5.1 step 11: the root's holder }
     PushRoot(MkPtr(NewPlainObject(ObjectProto, 2)));
     DefineOwn(RootAt(TempTop - 1), AtomOf(''), RootAt(TempTop - 2), pfDefault);
     Saved := JSrc;

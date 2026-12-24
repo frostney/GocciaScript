@@ -6,6 +6,9 @@
 that a Wasm build starts from G2 once Lakon compiles programs; its other decisions stand.
 **Related:** [ADR 0146](0146-embedder-fetch-transport.md)
 
+**Superseded in part by [ADR 0323](0323-every-target-computes-math-with-the-engine-s-own-ports.md):** every target computes `Math`, `**` and `%` with the engine's own ports, and
+`GOCCIA_NO_LIBM` is gone.
+
 ## Context
 
 ADR 0188 expected the first WebAssembly build of G2 to come from Lakon, which compiles no program yet. FreePascal

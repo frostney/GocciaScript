@@ -159,7 +159,13 @@ type
     FPlainWhitespaces: string;
     FPlainLeadingBreak: string;
     FPlainTrailingBreaks: string;
+    FWorkPollLeft: Integer;
+    { the tokens left before the next uncharged poll: never reset, so that a
+      run of tokens that makes no event, such as document markers or
+      directives, still stops at a run's limits }
+    FTokenPollLeft: Integer;
 
+    procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
     procedure RaiseError(const AMark: TGocciaYAMLMarker; const AMessage: string);
     procedure RejectControlCharacters;
     function Peek(const AOffset: Integer = 0): Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -273,7 +279,9 @@ function YAMLMarker(const AIndex, ALine, AColumn: Integer): TGocciaYAMLMarker;
 implementation
 
 uses
-  StringBuffer;
+  StringBuffer,
+
+  Goccia.DataTree;
 
 const
   CHARACTER_NIL = #0;
@@ -390,7 +398,7 @@ end;
   global one, a URI, which starts with a scheme (RFC 3986 3.1) (6.9.1) }
 function IsVerbatimTagName(const AName: string): Boolean;
 var
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   if AName = '' then
     Exit(False);
@@ -399,8 +407,10 @@ begin
   if not (((AName[1] >= 'a') and (AName[1] <= 'z')) or
           ((AName[1] >= 'A') and (AName[1] <= 'Z'))) then
     Exit(False);
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 2 to Length(AName) do
   begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if AName[I] = ':' then
       Exit(True);
     if not (IsAlphaCharacter(AName[I]) and (AName[I] <> '_')) and
@@ -433,7 +443,19 @@ begin
   FSimpleKeyAllowed := True;
   FIndent := -1;
   FLeadingWhitespace := True;
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
+  FTokenPollLeft := DATA_WORK_POLL_NODES;
   RejectControlCharacters;
+end;
+
+procedure TGocciaYAMLScanner.StepWork(const ACount: Integer);
+begin
+  Dec(FWorkPollLeft, ACount);
+  if FWorkPollLeft <= 0 then
+  begin
+    FWorkPollLeft := DATA_WORK_POLL_CHARS;
+    CheckDataWork;
+  end;
 end;
 
 { a YAML stream holds no C0 control character but tab, line feed and
@@ -441,24 +463,36 @@ end;
   NUL ends the scan, which reports it where it stands. }
 procedure TGocciaYAMLScanner.RejectControlCharacters;
 var
-  Column, I, Line: Integer;
+  Column, I, Line, Stop, TextLength: Integer;
   C: Char;
 begin
   Line := 1;
   Column := 0;
-  for I := 1 to Length(FText) do
+  TextLength := Length(FText);
+  I := 1;
+  while I <= TextLength do
   begin
-    C := FText[I];
-    if (C = #10) or ((C = #13) and ((I = Length(FText)) or (FText[I + 1] <> #10))) then
+    Stop := I + DATA_WORK_POLL_CHARS - 1;
+    if Stop > TextLength then
+      Stop := TextLength;
+    while I <= Stop do
     begin
-      Inc(Line);
-      Column := 0;
-      Continue;
+      C := FText[I];
+      if (C = #10) or ((C = #13) and ((I = TextLength) or (FText[I + 1] <> #10))) then
+      begin
+        Inc(Line);
+        Column := 0;
+        Inc(I);
+        Continue;
+      end;
+      if (Ord(C) > 0) and (Ord(C) < Ord(' ')) and (C <> #9) and (C <> #13) then
+        RaiseError(YAMLMarker(I - 1, Line, Column), Format(
+          'found the control character U+%.4X, which YAML text cannot hold', [Ord(C)]));
+      Inc(Column);
+      Inc(I);
     end;
-    if (Ord(C) > 0) and (Ord(C) < Ord(' ')) and (C <> #9) and (C <> #13) then
-      RaiseError(YAMLMarker(I - 1, Line, Column), Format(
-        'found the control character U+%.4X, which YAML text cannot hold', [Ord(C)]));
-    Inc(Column);
+    if I <= TextLength then
+      CheckDataLimits;
   end;
 end;
 
@@ -589,6 +623,7 @@ begin
   Inc(FPosition);
   Inc(FMark.Index);
   Inc(FMark.Column);
+  StepWork;
 end;
 
 procedure TGocciaYAMLScanner.SkipNonBlank;
@@ -598,6 +633,7 @@ begin
   Inc(FMark.Index);
   Inc(FMark.Column);
   FLeadingWhitespace := False;
+  StepWork;
 end;
 
 { ACount ASCII characters }
@@ -608,6 +644,7 @@ begin
   Inc(FMark.Index, ACount);
   Inc(FMark.Column, ACount);
   FLeadingWhitespace := False;
+  StepWork(ACount);
 end;
 
 procedure TGocciaYAMLScanner.SkipNewline;
@@ -618,6 +655,7 @@ begin
   FMark.Column := 0;
   Inc(FMark.Line);
   FLeadingWhitespace := True;
+  StepWork;
 end;
 
 { a line break (CR, LF or CRLF), if one is next }
@@ -1075,6 +1113,10 @@ begin
     FetchStreamStart;
     Exit;
   end;
+  { each token's scan, with the blanks and comments before it, counts its own
+    code units: only a long one is charged (StepWork) }
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
+  StepDataLimits(FTokenPollLeft, DATA_WORK_POLL_NODES);
   SkipToNextToken;
   StaleSimpleKeys;
   UnrollIndent(FMark.Column);
@@ -1690,6 +1732,7 @@ begin
   Inc(FCharacterIndex);
   Inc(FPosition);
   Inc(FMark.Index);
+  StepWork;
   FSimpleKeyAllowed := True;
   PushToken(ytkByteOrderMark, StartMark, FMark);
 end;
