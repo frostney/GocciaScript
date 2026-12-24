@@ -316,7 +316,7 @@ export function Install({
           <section id="homebrew" className="install-method">
             <AnchorH2 id="homebrew">Homebrew</AnchorH2>
             <p>
-              On macOS, install the latest release from the maintained{" "}
+              On macOS or Linux, install the latest release from the maintained{" "}
               <a
                 href="https://github.com/frostney/homebrew-tap"
                 target="_blank"

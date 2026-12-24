@@ -1,15 +1,13 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { Landing } from "@/components/landing";
+import { Home } from "@/components/home";
 import { fetchLatestRelease } from "@/lib/github";
-import { parseAcceptLanguage } from "@/lib/locale";
+import { homeFigures } from "@/lib/home-figures";
+import { loadPerformanceView } from "@/lib/performance-view";
 import { buildHomeStructuredData } from "@/lib/positioning";
 import { getSiteUrl } from "@/lib/site-url";
-import { test262SummaryCount } from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
-  test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
 
 export const metadata: Metadata = {
@@ -18,36 +16,27 @@ export const metadata: Metadata = {
 };
 
 export default async function HomePage() {
-  const [release, hdrs, compatibilityData] = await Promise.all([
+  const [release, test262, performance] = await Promise.all([
     fetchLatestRelease(),
-    headers(),
     loadTest262DashboardData(),
+    loadPerformanceView(),
   ]);
-  const locale = parseAcceptLanguage(hdrs.get("accept-language"));
-  const summary = latestTest262Summary(compatibilityData);
-  // Only the count and the Annex B scope cross into the client component.
-  const compatibility = summary
-    ? {
-        count: test262SummaryCount(summary),
-        annexBIncluded: test262RunIncludesAnnexB(summary),
-      }
-    : null;
-  const structuredData = buildHomeStructuredData(getSiteUrl());
-  const serializedStructuredData = JSON.stringify(structuredData).replace(
-    /</g,
-    "\\u003c",
-  );
+  const structuredData = JSON.stringify(
+    buildHomeStructuredData(getSiteUrl()),
+  ).replace(/</g, "\\u003c");
   return (
     <>
       <script
         type="application/ld+json"
         // biome-ignore lint/security/noDangerouslySetInnerHtml: Next.js recommends this JSON-LD pattern; the server-owned payload escapes "<" above.
-        dangerouslySetInnerHTML={{ __html: serializedStructuredData }}
+        dangerouslySetInnerHTML={{ __html: structuredData }}
       />
-      <Landing
-        compatibility={compatibility}
+      <Home
         release={release}
-        locale={locale}
+        figures={homeFigures(
+          latestTest262Summary(test262),
+          performance.suites.awfy,
+        )}
       />
     </>
   );

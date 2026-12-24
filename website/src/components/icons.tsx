@@ -33,26 +33,6 @@ function Icon({
   );
 }
 
-export function DropIcon({
-  size = 22,
-  fill = "currentColor",
-}: {
-  size?: number;
-  fill?: string;
-}) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill={fill}
-      aria-hidden="true"
-    >
-      <path d="M12 3 C 12 3, 5 11, 5 15.5 A 7 7 0 0 0 19 15.5 C 19 11, 12 3, 12 3 Z" />
-    </svg>
-  );
-}
-
 export const ShieldIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 3 L 19 6 V 12 C 19 16.5 15.5 20 12 21 C 8.5 20 5 16.5 5 12 V 6 Z" />

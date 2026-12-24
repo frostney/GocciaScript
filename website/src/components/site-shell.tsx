@@ -8,35 +8,36 @@ import { VStack } from "@astryxdesign/core/VStack";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ComponentType, useEffect, useId, useState } from "react";
-import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
+import { MoonIcon, SunIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo-mark";
 import type { PhoneMenuProps } from "@/components/phone-menu";
 import { useSiteTheme } from "@/components/site-theme";
 import { GITHUB_REPO_URL } from "@/lib/github";
-import { test262FigureText } from "@/lib/test262-counts";
 import { chooseTheme } from "@/lib/theme";
 
-const TABS = [
-  { label: "Home", href: "/" },
-  { label: "Installation", href: "/installation" },
+const PAGES = [
   { label: "Docs", href: "/docs" },
-  { label: "Compatibility", href: "/compatibility" },
-  { label: "Performance", href: "/performance" },
   { label: "Playground", href: "/playground" },
   { label: "Sandbox", href: "/sandbox" },
+  { label: "Results", href: "/results" },
+  { label: "Install", href: "/installation" },
 ] as const;
 
 /** Where the menu button takes the place of the links, as in `globals.css`. */
-const PHONE_MENU = "(width < 1024px)";
+const PHONE_MENU = "(width < 720px)";
 
-function isActive(pathname: string, href: string): boolean {
-  return href === "/" ? pathname === "/" : pathname.startsWith(href);
-}
+const isActive = (pathname: string, href: string) => pathname.startsWith(href);
 
-/** The header, the page and the footer. Astryx's `AppShell` would frame the
- *  same, but brings the animations of side panels the site does not have. */
-export function SiteShell({ children }: { children: React.ReactNode }) {
-  const [conformance, setConformance] = useState<string | null>(null);
+/** The header, the page and the footer, which the layout renders on the server.
+ *  Astryx's `AppShell` would frame the same, but brings the animations of side
+ *  panels the site does not have. */
+export function SiteShell({
+  children,
+  footer,
+}: {
+  children: React.ReactNode;
+  footer: React.ReactNode;
+}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuId = useId();
   const [PhoneMenu, setPhoneMenu] =
@@ -63,31 +64,6 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     load();
     narrow.addEventListener("change", load);
     return () => narrow.removeEventListener("change", load);
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    async function loadHeadline() {
-      try {
-        const response = await fetch("/api/test262/headline", {
-          signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (
-          !controller.signal.aborted &&
-          typeof data.passed === "number" &&
-          typeof data.total === "number" &&
-          typeof data.unit === "string"
-        ) {
-          setConformance(test262FigureText(data));
-        }
-      } catch {
-        // The live figure is optional; leave navigation unchanged on failure.
-      }
-    }
-    void loadHeadline();
-    return () => controller.abort();
   }, []);
 
   return (
@@ -121,21 +97,20 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                 </span>
               </Link>
             }
-            startContent={
-              <div className="site-desktop-nav">
-                {TABS.map((tab) => (
-                  <TopNavItem
-                    key={tab.href}
-                    as={Link}
-                    href={tab.href}
-                    label={tab.label}
-                    isSelected={isActive(pathname, tab.href)}
-                  />
-                ))}
-              </div>
-            }
             endContent={
               <div className="site-nav-actions">
+                <div className="site-desktop-nav">
+                  {PAGES.map(({ href, label }) => (
+                    <TopNavItem
+                      key={href}
+                      as={Link}
+                      href={href}
+                      label={label}
+                      isSelected={isActive(pathname, href)}
+                    />
+                  ))}
+                  <TopNavItem href={GITHUB_REPO_URL} label="GitHub" />
+                </div>
                 <IconButton
                   label={
                     theme === "dark"
@@ -156,26 +131,6 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                     chooseTheme(theme === "dark" ? "light" : "dark")
                   }
                 />
-                <div className="site-desktop-actions">
-                  {conformance && (
-                    <Link
-                      className="nav-conformance"
-                      href="/compatibility"
-                      aria-label={`test262 ${conformance} passing on main. Open the compatibility dashboard`}
-                    >
-                      test262 {conformance}
-                    </Link>
-                  )}
-                  <a
-                    className="nav-cta"
-                    href={GITHUB_REPO_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <GithubIcon size={14} />
-                    <span>GitHub</span>
-                  </a>
-                </div>
                 <IconButton
                   label="Open navigation"
                   icon={<Icon icon="menu" />}
@@ -197,13 +152,9 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
             id={menuId}
             isOpen={menuOpen}
             onOpenChange={setMenuOpen}
-            links={TABS.map((tab) => ({
-              href: tab.href,
-              label:
-                tab.href === "/compatibility" && conformance
-                  ? `Compatibility · ${conformance}`
-                  : tab.label,
-              isSelected: isActive(pathname, tab.href),
+            links={PAGES.map((page) => ({
+              ...page,
+              isSelected: isActive(pathname, page.href),
             }))}
           />
         )}
@@ -212,28 +163,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
           {children}
         </VStack>
 
-        <footer className="footer">
-          <div className="container footer-inner">
-            <div className="footer-brand-row">
-              <div className="footer-brand">
-                <LogoMark size={28} />
-                <span>
-                  Goccia<em className="text-accent italic">Script</em>
-                </span>
-              </div>
-              <small className="text-ink-3 text-[0.82rem]">
-                — A drop of JavaScript, built for embedding.
-              </small>
-            </div>
-          </div>
-          <div className="mt-16">
-            <div className="container">
-              <div className="border-t border-rule-soft pt-6 text-[0.8rem] text-ink-3">
-                <span>© 2026 GocciaScript contributors</span>
-              </div>
-            </div>
-          </div>
-        </footer>
+        {footer}
       </div>
     </LinkProvider>
   );

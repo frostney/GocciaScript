@@ -1,7 +1,7 @@
-import { GOCCIASCRIPT_META_DESCRIPTION } from "./positioning";
+import { GOCCIASCRIPT_META_DESCRIPTION, HOME_TITLE } from "./positioning";
 
 export const CANONICAL_SITE_URL = "https://www.gocciascript.dev/";
-export const SITE_TITLE = "GocciaScript — A drop of JavaScript";
+export const SITE_TITLE = `GocciaScript: ${HOME_TITLE.replace("A c", "a c")}`;
 export const SITE_DESCRIPTION = GOCCIASCRIPT_META_DESCRIPTION;
 
 export function getSiteUrl(): string {

@@ -345,7 +345,7 @@ curl -fsSL https://www.gocciascript.dev/install | sh
 # a pinned version
 curl -fsSL https://www.gocciascript.dev/install | GOCCIA_VERSION=0.17.0 sh
 
-# macOS with Homebrew
+# macOS and Linux, with Homebrew
 brew install frostney/tap/gocciascript
 ```
 
@@ -595,6 +595,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | Document | Description |
 |----------|-------------|
 | [Vision](VISION.md) | Why GocciaScript exists: an ECMAScript engine for embedding, its conformance and performance goals, and the AI-agent sandbox as a reference host |
+| [Questions and Answers](docs/questions.md) | Short answers on scope, compatibility, TypeScript, Node.js, the sandbox and production use |
 | [Tutorial](docs/tutorial.md) | Your first GocciaScript program — a guided walkthrough for newcomers |
 | [Language](docs/language.md) | ECMAScript support, recommended defaults, compatibility flags, and rationale |
 | [Language Tables](docs/language-tables.md) | Quick-reference: ECMAScript feature matrix and TC39 proposal status |

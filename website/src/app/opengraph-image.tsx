@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ImageResponse } from "next/og";
 import { LOGO_LIGHT_COLORS, LogoMark } from "@/components/logo-mark";
+import { HOME_INTRO } from "@/lib/positioning";
 import { CANONICAL_SITE_URL, SITE_TITLE } from "@/lib/site-url";
 
 export const alt = SITE_TITLE;
@@ -38,7 +39,7 @@ export default async function OpenGraphImage() {
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
-        padding: "80px 96px",
+        padding: "64px 96px",
         background: "#f4ecd8",
         backgroundImage:
           "radial-gradient(circle at 20% 10%, #ede3c8 0%, #f4ecd8 60%)",
@@ -70,29 +71,18 @@ export default async function OpenGraphImage() {
         </div>
       </div>
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 40 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
         <div
           style={{
             display: "flex",
             flexWrap: "wrap",
-            gap: 22,
-            fontSize: 144,
+            columnGap: 24,
+            fontSize: 104,
             lineHeight: 0.98,
-            letterSpacing: "-0.025em",
+            letterSpacing: "-0.012em",
           }}
         >
-          <span style={{ display: "flex" }}>A</span>
-          <span
-            style={{
-              display: "flex",
-              fontFamily: "Instrument Serif Italic",
-              fontStyle: "italic",
-              color: "#b8651b",
-            }}
-          >
-            drop
-          </span>
-          <span style={{ display: "flex" }}>of</span>
+          <span style={{ display: "flex" }}>A configurable</span>
           <span style={{ display: "flex" }}>
             Java
             <span
@@ -100,33 +90,25 @@ export default async function OpenGraphImage() {
                 display: "flex",
                 fontFamily: "Instrument Serif Italic",
                 fontStyle: "italic",
-                color: "#4d4330",
               }}
             >
               Script
             </span>
-            .
           </span>
+          <span style={{ display: "flex" }}>engine to embed</span>
         </div>
         <div
           style={{
             display: "flex",
-            flexDirection: "column",
             fontFamily: "IBM Plex Sans",
-            fontSize: 40,
+            fontSize: 36,
             fontWeight: 600,
             lineHeight: 1.2,
             color: "#3a3021",
             maxWidth: 1000,
-            gap: 8,
           }}
         >
-          <span style={{ display: "flex" }}>
-            ECMAScript engine for embedding.
-          </span>
-          <span style={{ display: "flex", color: "#5f523b" }}>
-            Sensible defaults. Host-controlled.
-          </span>
+          {HOME_INTRO}
         </div>
       </div>
 
