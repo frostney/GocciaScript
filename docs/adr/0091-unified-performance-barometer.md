@@ -48,3 +48,5 @@ Consequences:
 **Superseded in part by [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md):** the dashboard charts each engine relative to QuickJS, with lines for the Goccia interpreter (`GOCCIA_JIT=0`) and Goccia with its JIT, in place of one ratio of Goccia over each reference engine.
 
 **Superseded in part by [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md):** the barometer adds `node-jitless` and `jsc` (JavaScriptCore with its JIT off) ratios beside the QuickJS and Node.js ones, both lanes run six repetitions, and engines alternate their order in both lanes.
+
+**Refined by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** the page shows a median for each CPU, draws only GocciaScript over time, and says when GocciaScript is faster than QuickJS on every CPU.

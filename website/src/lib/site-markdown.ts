@@ -21,18 +21,20 @@ import {
   FEATURES,
   PROFILE_DISABLED_FEATURES,
 } from "@/lib/landing-data";
+import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
-  loadPerformanceDashboardData,
-  type PerformanceDashboardData,
-  type PerformanceSuite,
-  type PerformanceSuiteData,
-} from "@/lib/performance-dashboard";
+  type Figures,
+  HOW_MEASURED,
+  performanceClaim,
+  performanceFigures,
+  performanceReading,
+  workloadsReading,
+} from "@/lib/performance-text";
 import {
-  GOCCIA_JIT_DEFAULT_SINCE_LABEL,
-  PERFORMANCE_ENGINE_LABELS,
-  PERFORMANCE_SUITE_LABELS,
-} from "@/lib/performance-engines";
-import { performanceHeadline } from "@/lib/performance-headline";
+  loadPerformanceView,
+  type PerformanceView,
+  selectedCpu,
+} from "@/lib/performance-view";
 import {
   ECMASCRIPT_SCOPE_ANSWER,
   GOCCIASCRIPT_SUMMARY,
@@ -478,105 +480,73 @@ export function renderCompatibilityMarkdown(
   ].join("\n");
 }
 
-const PERFORMANCE_ENGINE_KEYS = Object.keys(PERFORMANCE_ENGINE_LABELS) as Array<
-  keyof typeof PERFORMANCE_ENGINE_LABELS
->;
-
-function performanceRatio(value: number | null): string {
-  return value === null ? "n/a" : `${value.toFixed(2)}x`;
-}
-
-function performanceSuiteLabel(suite: PerformanceSuite): string {
-  return PERFORMANCE_SUITE_LABELS[suite];
-}
-
-function performanceSuiteMarkdown(
-  suite: PerformanceSuite,
-  data: PerformanceSuiteData,
-): string[] {
-  const point = data.latestComplete;
-  const heading = `## ${performanceSuiteLabel(suite)}`;
-  if (!point) return [heading, "", "No complete report has been retained yet."];
-  const degraded = data.targets.filter(
-    (target) => target.status === "degraded",
-  );
+function figureTable({ title, columns, rows }: Figures): string[] {
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
   return [
-    heading,
+    `### ${title}`,
     "",
-    "Each engine relative to QuickJS (1.00x is QuickJS; above it the engine was proportionally slower):",
+    line(columns),
+    line(columns.map((_, index) => (index === 0 ? "---" : "---:"))),
+    ...rows.map(line),
     "",
-    ...PERFORMANCE_ENGINE_KEYS.map(
-      (key) =>
-        `- ${PERFORMANCE_ENGINE_LABELS[key]}: **${performanceRatio(point[key])}**`,
-    ),
-    `- Workloads: ${compatibilityNumber(point.workloadCount)} (${compatibilityNumber(point.failedWorkloadCount)} failed)`,
-    `- Runner: ${point.hardwareLabel}`,
-    `- Commit: \`${point.shortSha}\``,
-    `- CI run: [#${point.runNumber}](${point.runUrl})`,
-    `- Run date: ${compatibilityDate(point.createdAt)}${point.stale ? " (last complete report)" : ""}`,
-    ...(degraded.length > 0
-      ? [
-          // Targets come from the latest run, which differs from `point`
-          // when that run is incomplete: name the run they belong to.
-          `- Degraded workloads in the latest report${
-            point.stale && data.latest
-              ? ` ([#${data.latest.runNumber}](${data.latest.runUrl}), ${compatibilityDate(data.latest.createdAt)})`
-              : ""
-          }: ${degraded.map((target) => target.name).join(", ")}`,
-        ]
-      : []),
   ];
 }
 
-export function renderPerformanceMarkdown(
-  data: PerformanceDashboardData,
-): string {
-  const body =
-    data.status === "ready"
-      ? [
-          ...performanceSuiteMarkdown("awfy", data.awfy),
-          "",
-          ...performanceSuiteMarkdown("jetstream", data.jetstream),
-        ]
-      : [
-          "## Latest main-branch result",
-          "",
-          // The HTML dashboard shows the loader's diagnosis; carry the same one.
-          data.message ??
-            "The current performance reports are temporarily unavailable.",
-          "",
-          "Open the HTML dashboard or CI workflow for status.",
-        ];
+export function renderPerformanceMarkdown(view: PerformanceView): string {
+  const suites = Object.entries(PERFORMANCE_SUITE_LABELS).flatMap(
+    ([key, label]) => {
+      const suite = view.suites[key as keyof PerformanceView["suites"]];
+      const cpu = suite && selectedCpu(suite, undefined);
+      if (!suite || !cpu) {
+        return [`## ${label}`, "", "There is no complete result yet.", ""];
+      }
+      // Every run on every CPU is in the JSON.
+      const [cpus, workloads] = performanceFigures(
+        suite,
+        key as keyof PerformanceView["suites"],
+        cpu,
+      );
+      return [
+        `## ${label}`,
+        "",
+        ...figureTable(cpus),
+        ...figureTable(workloads),
+        workloadsReading(suite),
+        "",
+        `[CI run #${suite.latest.runNumber}](${suite.latest.runUrl}), commit \`${suite.latest.commit}\`.`,
+        "",
+      ];
+    },
+  );
 
   return [
     frontmatter(
-      "Performance Barometer - GocciaScript",
-      "How fast GocciaScript's interpreter and its JIT run beside QuickJS, Node.js and JSC, generated from the same data as the Performance Barometer page.",
+      "Performance - GocciaScript",
+      "How fast GocciaScript runs next to QuickJS, Node.js and JavaScriptCore, from the same data as the Performance page.",
     ),
     "",
-    "# Performance Barometer",
+    `# ${performanceClaim(view)}`,
     "",
-    ...(data.status === "ready"
-      ? [
-          performanceHeadline(data, {
-            ratio: performanceRatio,
-            date: compatibilityDate,
-          }),
+    performanceReading(view.suites.awfy ?? view.suites.jetstream),
+    "",
+    ...(view.status === "ready"
+      ? suites
+      : [
+          // The page shows the loader's diagnosis; carry the same one.
+          view.message ??
+            "The current performance reports are temporarily unavailable.",
           "",
-        ]
-      : []),
-    "This is the concise Markdown representation of the GocciaScript Performance Barometer page. It is generated from the same retained main-branch AWFY and JetStream 3 reports as the HTML dashboard.",
+        ]),
+    "## How it is measured",
     "",
-    `A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. On Linux x64 the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before ${GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a build without a JIT, so they count as the interpreter. JSC is JavaScriptCore. Because hosted CI runners span multiple CPU models and cross-engine ratios shift across hardware, the dashboard tracks each run's runner hardware class and compares trends within one CPU class while keeping older unrecorded reports readable.`,
-    "",
-    ...body,
-    "",
+    ...HOW_MEASURED.flatMap((text) => [text, ""]),
     "## Links",
     "",
     list([
-      "[Open the dashboard](/performance)",
-      "[Benchmark docs](/docs/benchmarks)",
-      `[CI workflow](${data.source.workflowUrl})`,
+      "[Performance page, with charts](/performance)",
+      "[Method and commands](/docs/benchmarks)",
+      "[Every run as JSON](/api/performance/dashboard)",
+      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
     ]),
   ].join("\n");
 }
@@ -711,8 +681,7 @@ export async function createSiteMarkdown(
       return renderCompatibilityMarkdown(data);
     }
     case "performance": {
-      const data = await loadPerformanceDashboardData();
-      return renderPerformanceMarkdown(data);
+      return renderPerformanceMarkdown(await loadPerformanceView());
     }
     case "playground":
       return playgroundMarkdown(searchParams);

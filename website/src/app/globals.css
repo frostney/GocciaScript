@@ -167,11 +167,13 @@ body[data-grain="true"]::before {
   opacity: 0.12;
 }
 
-a {
+/* These rules are for the site's own elements. An Astryx component has the
+   look the theme gives it, so each leaves its elements alone. */
+a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;
 }
-a:hover {
+a:where(:not([class*="astryx-"])):hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -247,10 +249,10 @@ pre,
   font-feature-settings: "liga" 0;
 }
 
-h1,
-h2,
-h3,
-h4 {
+h1:where(:not([class*="astryx-"])),
+h2:where(:not([class*="astryx-"])),
+h3:where(:not([class*="astryx-"])),
+h4:where(:not([class*="astryx-"])) {
   font-family: var(--display);
   font-weight: 400;
   letter-spacing: -0.01em;
@@ -258,24 +260,24 @@ h4 {
   line-height: 1.08;
   color: var(--ink);
 }
-h1 {
+h1:where(:not([class*="astryx-"])) {
   font-size: clamp(3rem, 7vw, 5.5rem);
 }
-h2 {
+h2:where(:not([class*="astryx-"])) {
   font-size: clamp(2rem, 4vw, 3.25rem);
 }
-h3 {
+h3:where(:not([class*="astryx-"])) {
   font-size: clamp(1.4rem, 2.2vw, 1.85rem);
   letter-spacing: -0.005em;
 }
-h4 {
+h4:where(:not([class*="astryx-"])) {
   font-size: 1.15rem;
   font-family: var(--body);
   font-weight: 600;
   letter-spacing: -0.005em;
 }
 
-p {
+p:where(:not([class*="astryx-"])) {
   margin: 0 0 1em;
   text-wrap: pretty;
 }
@@ -1408,254 +1410,48 @@ p {
   }
 }
 
-/* ---------- performance barometer ---------- */
-.perf-page {
-  --perf-goccia: var(--amber);
-  --perf-goccia-jit: light-dark(#a8324f, #d9506f);
-  --perf-node: light-dark(#4d7fb8, #86b5e5);
-  --perf-node-jitless: light-dark(#3f8a6e, #7fcfae);
-  --perf-jsc: light-dark(#8a5aa8, #c39be0);
-  --perf-jsc-jit: light-dark(#3d5a00, #5a8a10);
-}
-.perf-hero h1 {
-  max-width: 9ch;
-}
-.perf-metrics {
-  align-items: stretch;
-}
-.perf-metric {
-  min-height: 220px;
-}
-.perf-metric strong + small {
-  margin-bottom: 0.45rem;
-}
-.perf-metric p,
-.perf-explainer p {
-  margin: auto 0 0;
-  color: var(--ink-2);
-  font-size: 0.88rem;
-}
-.perf-metric .perf-metric-hardware {
-  margin: 0.25rem 0 0;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--ink-3);
-}
-.perf-hardware-bar {
-  display: grid;
-  gap: 0.55rem;
-  margin-bottom: 0.75rem;
-}
-.perf-hardware-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-inline-size: 0;
-}
-.perf-hardware-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-height: 44px;
-  padding: 0.45rem 0.75rem;
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-  background: var(--paper-2);
-  color: var(--ink-2);
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-.perf-hardware-button:hover {
-  border-color: var(--rule);
-  color: var(--ink);
-}
-.perf-hardware-button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 14%, var(--paper-2));
-  color: var(--ink);
-  font-weight: 600;
-}
-.perf-hardware-button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.perf-hardware-count {
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--rule) 45%, transparent);
-  font-size: 0.72rem;
-}
-.perf-hardware-summary {
-  margin: 0;
-  color: var(--ink-2);
-  font-size: 0.88rem;
-}
-.perf-workload-meta {
-  margin: -0.35rem 0 0.75rem;
-  color: var(--ink-3);
-  font-family: var(--mono);
-  font-size: 0.8rem;
-}
-.perf-page .compat-range-buttons button {
-  min-height: 44px;
-}
-.perf-chart-shell {
-  overflow-x: auto;
-  padding: 0.65rem;
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-  background: var(--paper-2);
-}
-.perf-chart {
+/* ---------- charts (src/components/plot.tsx) ---------- */
+
+/* The room a chart leaves beside it for names and values. A dot plot is drawn
+   in both layouts, and the one that fits is shown. */
+[data-plot] {
   display: block;
-  min-width: 720px;
-  width: 100%;
-  height: auto;
+  font-variant-numeric: tabular-nums;
 }
-.perf-chart-grid {
-  stroke: color-mix(in oklab, var(--rule) 55%, transparent);
-  stroke-width: 1;
+[data-plot="wide"] {
+  width: calc(100% - 234px);
+  margin-inline: 210px 24px;
 }
-.perf-chart-parity {
-  stroke: var(--ink-3);
-  stroke-width: 1.5;
-  stroke-dasharray: 6 5;
+[data-plot="narrow"] {
+  display: none;
+  width: calc(100% - 28px);
 }
-.perf-chart-line {
-  stroke-width: 3;
-  vector-effect: non-scaling-stroke;
+[data-plot="bars"] {
+  width: calc(100% - 204px);
+  margin-inline: 150px 54px;
 }
-.perf-chart-point {
-  stroke: var(--paper-2);
-  stroke-width: 2;
-  vector-effect: non-scaling-stroke;
+[data-plot="trend"] {
+  width: calc(100% - 94px);
+  margin-inline: 38px 56px;
 }
-.perf-chart a:focus-visible .perf-chart-point {
-  stroke: var(--accent);
-  stroke-width: 5;
-}
-.perf-chart-failure {
-  fill: none;
-  stroke: #b45f67;
-  stroke-width: 4;
-  vector-effect: non-scaling-stroke;
-}
-.perf-chart a:focus-visible .perf-chart-failure {
-  stroke: var(--accent);
-  stroke-width: 6;
-}
-.perf-chart-label,
-.perf-chart-date {
-  fill: var(--ink-3);
-  font-family: var(--mono);
-  font-size: 13px;
-}
-.perf-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem 1.25rem;
-  margin: 0.85rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-.perf-legend li {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  color: var(--ink-2);
-  font-family: var(--mono);
-  font-size: 0.8rem;
-}
-.perf-legend li > span {
-  display: inline-grid;
-  place-items: center;
-  width: 0.85rem;
-  height: 0.85rem;
-  border-radius: 999px;
-}
-.perf-legend .perf-legend-line {
-  flex: none;
-  width: 1.75rem;
-  height: 0.65rem;
-  stroke-width: 2.5;
-}
-.perf-legend .perf-legend-parity line {
-  stroke: var(--ink-3);
-  stroke-width: 1.5;
-}
-.perf-legend .perf-legend-failure {
-  border-radius: 0;
-  color: #b45f67;
-  background: transparent;
-  font-size: 1rem;
-  font-weight: 800;
-}
-.perf-empty-chart {
-  padding: 1rem;
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-  color: var(--ink-2);
-  background: var(--paper-2);
-}
-.perf-data-details {
-  margin-top: 0.75rem;
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-  background: var(--paper-2);
-}
-.perf-data-details summary {
-  min-height: 44px;
-  padding: 0.7rem 1rem;
-  cursor: pointer;
-  font-weight: 650;
-}
-.perf-data-details summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.perf-table-scroll {
-  overflow-x: auto;
-}
-.perf-data-details table,
-.perf-workloads table {
-  width: 100%;
-  min-width: 620px;
-  border-collapse: collapse;
-}
-.perf-data-details th,
-.perf-data-details td {
-  padding: 0.65rem 1rem;
-  border-top: 1px solid var(--rule-soft);
-  text-align: left;
-}
-.perf-data-details thead th {
-  color: var(--ink-3);
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  text-transform: uppercase;
-}
-.perf-workload-grid {
-  display: grid;
-  gap: 1rem;
-}
-.perf-workloads {
-  overflow: hidden;
-}
-.perf-workloads table {
-  min-width: 880px;
-}
-@media (max-width: 620px) {
-  .perf-chart-shell {
-    margin-inline: -0.5rem;
-    border-radius: 6px;
+@media (max-width: 640px) {
+  [data-plot="wide"] {
+    display: none;
   }
-  .perf-metric {
-    min-height: 190px;
+  [data-plot="narrow"] {
+    display: block;
   }
+}
+[data-plot] [role="slider"] {
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+[data-plot] [role="slider"]:focus {
+  outline: none;
+}
+[data-plot] [role="slider"]:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 4px;
 }
 
 .info-term {

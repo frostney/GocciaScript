@@ -68,6 +68,18 @@ export const gocciaTheme = {
     "--font-family-body": "var(--font-ibm-plex-sans, \"IBM Plex Sans\"), system-ui, sans-serif",
     "--font-family-heading": "var(--font-instrument-serif, \"Instrument Serif\"), Georgia, serif",
     "--font-family-code": "var(--font-jetbrains-mono, \"JetBrains Mono\"), ui-monospace, SFMono-Regular, Menlo, monospace",
+    "--text-display-1-size": "clamp(46px, 8.2vw, 96px)",
+    "--text-display-1-leading": "0.98",
+    "--text-display-1-weight": "400",
+    "--text-display-2-size": "clamp(42px, 6.4vw, 74px)",
+    "--text-display-2-leading": "0.98",
+    "--text-display-2-weight": "400",
+    "--text-display-3-size": "clamp(32px, 4.4vw, 50px)",
+    "--text-display-3-leading": "1.06",
+    "--text-display-3-weight": "400",
+    "--text-heading-3-size": "1.1875rem",
+    "--text-heading-4-size": "1.15rem",
+    "--text-heading-4-leading": "1.2",
     "--radius-element": "6px",
     "--radius-container": "12px"
   },
@@ -87,6 +99,9 @@ export const gocciaTheme = {
     "--amber-2": "light-dark(#8f4a13, #f0b57a)",
     "--espresso": "light-dark(#3a2515, #d4a074)",
     "--violet": "light-dark(#8a4a9c, #c79ad6)",
+    "--series-1": "light-dark(#2a5fb0, #5a8fd8)",
+    "--series-2": "light-dark(#8a5a14, #b8763a)",
+    "--series-other": "light-dark(#b9a67c, #5f5240)",
     "--console-bg": "#13100b"
   },
   __localTokenOwners: {
@@ -105,6 +120,9 @@ export const gocciaTheme = {
     "--amber-2": "goccia",
     "--espresso": "goccia",
     "--violet": "goccia",
+    "--series-1": "goccia",
+    "--series-2": "goccia",
+    "--series-other": "goccia",
     "--console-bg": "goccia"
   },
   __localTokenLineage: ["goccia"],
@@ -113,6 +131,51 @@ export const gocciaTheme = {
       "base": {
         "borderColor": "var(--rule-soft)",
         "borderRadius": "14px"
+      }
+    },
+    "section": {
+      "variant:page": {
+        "backgroundColor": "transparent",
+        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "borderBlockStart": "1px solid var(--rule)",
+        "paddingBlock": "clamp(64px, 7vw, 88px)"
+      },
+      "variant:page-top": {
+        "backgroundColor": "transparent",
+        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingBlock": "44px 64px"
+      }
+    },
+    "button": {
+      "variant:choice": {
+        "backgroundColor": "transparent",
+        "color": "var(--ink-2)",
+        "border": "1px solid var(--rule)"
+      },
+      "variant:choice-on": {
+        "backgroundColor": "var(--ink)",
+        "color": "var(--paper)",
+        "border": "1px solid var(--ink)"
+      }
+    },
+    "link": {
+      "base": {
+        "textDecorationColor": "var(--amber)"
+      }
+    },
+    "heading": {
+      "type:display-1": {
+        "fontFamily": "var(--font-family-heading)",
+        "letterSpacing": "-0.012em"
+      },
+      "type:display-2": {
+        "fontFamily": "var(--font-family-heading)",
+        "letterSpacing": "-0.012em",
+        "maxWidth": "15ch"
+      },
+      "type:display-3": {
+        "fontFamily": "var(--font-family-heading)",
+        "letterSpacing": "-0.012em"
       }
     },
     "code-block": {
@@ -125,6 +188,9 @@ export const gocciaTheme = {
       "base": {
         "minHeight": "3.25rem",
         "padding": "0.85rem 1rem"
+      },
+      "chevronPosition:start": {
+        "paddingInline": "0"
       }
     },
     "collapsible-content": {
