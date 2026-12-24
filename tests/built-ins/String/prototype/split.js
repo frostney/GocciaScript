@@ -81,6 +81,30 @@ test("String.prototype.split with limits and edge cases", () => {
   expect("a,b,c".split(",", -4294967295)).toEqual(["a"]);
 });
 
+test("String.prototype.split converts large limits modulo 2^32 (ToUint32)", () => {
+  const cases = [
+    [2 ** 32, 0],
+    [-(2 ** 32), 0],
+    [2 ** 53, 0],
+    [-(2 ** 53), 0],
+    [2 ** 53 + 2, 2],
+    [-(2 ** 53) - 2, 2],
+    [2 ** 63, 0],
+    [-(2 ** 63), 0],
+    [2 ** 63 + 2048, 2],
+    [-(2 ** 63) - 4096, 2],
+    [2 ** 64, 0],
+    [-(2 ** 64), 0],
+    [Infinity, 0],
+    [-Infinity, 0],
+    [NaN, 0],
+  ];
+  for (const [limit, expectedLength] of cases) {
+    expect("a,b".split(",", limit).length).toBe(expectedLength);
+    expect(/,/[Symbol.split]("a,b", limit).length).toBe(expectedLength);
+  }
+});
+
 test("String.prototype.split supports regex separators", () => {
   expect("a,b;c".split(/[;,]/)).toEqual(["a", "b", "c"]);
   expect("ab1cd2".split(/(\d)/)).toEqual(["ab", "1", "cd", "2", ""]);

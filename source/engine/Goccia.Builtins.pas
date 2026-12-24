@@ -2376,8 +2376,7 @@ begin
   if Arg(Args, Argc, 2) <> VUndefined then
   begin
     if not ToNumberV(Args[2], LimD) then Exit(False);
-    if IsNaN(LimD) or IsInfinite(LimD) then Lim := 0
-    else Lim := Int64(Trunc(LimD)) and $FFFFFFFF;   { ToUint32 }
+    Lim := DoubleToUint32Mod(LimD);   { ToUint32 }
   end;
   { 22.1.3.23 steps 5-6: ToString(separator) before the limit's early return }
   if Arg(Args, Argc, 1) <> VUndefined then
