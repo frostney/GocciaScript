@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-24
 **Area:** `website`, `performance`
-**Supersedes in part:** [ADR 0091](0091-unified-performance-barometer.md) (the page makes no claim, and a new Node.js version breaks a line), [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md) and [ADR 0234](0234-the-barometer-also-measures-jsc-with-its-jit.md) (a line for each engine)
+**Supersedes in part:** [ADR 0091](0091-unified-performance-barometer.md) (the page makes no claim, the last complete result is labelled stale, and a new Node.js version breaks a line), [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md) and [ADR 0234](0234-the-barometer-also-measures-jsc-with-its-jit.md) (a line for each engine)
 **Related:** refines [ADR 0254](0254-barometer-records-runner-hardware-and-compares-within-cpu-classes.md)
 
 ## Context
@@ -35,10 +35,14 @@ one needed the pointer.
   every CPU we measure" only while that holds for every CPU, in both suites,
   with the JIT and without it, as printed. This replaces ADR 0091's rule that
   the page makes no such claim.
+- **The page names the days its figures cover**, and says when a newer run is
+  not complete. This replaces ADR 0091's stale label.
 - **The server works out the view and sends one.** A compact view is cached on
   its own. The suite and the CPU are in the address (`?suite=`, `?cpu=`), and the
-  HTML holds that choice only. Charts are drawn on the server. The tables of all
-  figures load when a visitor opens them.
+  HTML holds that choice only. A CPU's name in the address
+  comes from that CPU alone, so a link keeps its meaning when another CPU turns
+  up. Charts are drawn on the server. The tables of all figures are drawn when a
+  visitor opens them.
 - **Every run stays public** as JSON at `/api/performance/dashboard`, older runs
   without a recorded CPU included. `compatibilityKey` is a digest there.
 
@@ -52,5 +56,5 @@ one needed the pointer.
   a run uses it again.
 - A median right after a change of workloads or protocol rests on few runs. The
   table gives the number.
-- History from before 3 December 2026, which has no recorded CPU, is no longer
-  drawn.
+- History from before the end of 3 December 2026, which has no recorded CPU, is
+  no longer drawn.

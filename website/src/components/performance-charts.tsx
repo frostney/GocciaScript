@@ -186,7 +186,7 @@ function DotRows({
           }
           // The larger value goes after its dot. The smaller goes before its
           // own where there is room, after it where the next dot is far
-          // enough, and else above the line.
+          // enough, and else in front of the larger one.
           const larger = Math.max(jit ?? 0, interpreter ?? 0);
           const smaller =
             jit !== null && interpreter !== null
@@ -196,18 +196,20 @@ function DotRows({
           const after = smaller !== null && px(larger) - px(smaller) > 68;
           return (
             <Fragment key={name}>
-              {smaller !== null && (
+              {smaller !== null && (before || after) && (
                 <text
                   x={x(smaller)}
-                  y={before || after ? y : y - 16}
-                  dx={before ? -12 : after ? 12 : 0}
+                  y={y}
+                  dx={before ? -12 : 12}
                   textAnchor={before ? "end" : undefined}
                 >
                   {times(smaller)}
                 </text>
               )}
               <text x={x(larger)} dx={12} y={y}>
-                {times(larger)}
+                {smaller !== null && !before && !after
+                  ? `${times(smaller)} · ${times(larger)}`
+                  : times(larger)}
               </text>
             </Fragment>
           );
@@ -264,6 +266,8 @@ export type BarGroup = {
   bars: { name: string; ratio: number; series?: keyof typeof SERIES }[];
 };
 
+/** The room for the names beside the bars, as in globals.css. */
+const ENGINES = 150;
 const BAR_ROW = 30;
 const GROUP_HEAD = 34;
 
@@ -302,7 +306,7 @@ export function BarPlot({
     >
       {marks.map((group) => (
         <g key={group.name}>
-          <text {...TEXT.reference} x={-150} y={group.head + 20}>
+          <text {...TEXT.reference} x={-ENGINES} y={group.head + 20}>
             {group.name}
           </text>
           {group.bars.map((bar) => {
@@ -315,7 +319,7 @@ export function BarPlot({
                 <text
                   {...TEXT.name}
                   fontWeight={bar.series ? 600 : 400}
-                  x={-150}
+                  x={-ENGINES}
                   y={bar.top + 15}
                 >
                   {bar.name}

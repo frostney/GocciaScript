@@ -14,12 +14,11 @@ import {
 } from "@/components/plot";
 import type { TrendPoint } from "@/lib/performance-view";
 import { times } from "@/lib/ratio";
-import { dayAndTime, shortDay } from "@/lib/utc-date";
+import { DAY_MS, dayAndTime, shortDay } from "@/lib/utc-date";
 
 const HEIGHT = 300;
 const TOP = 14;
 const BOTTOM = HEIGHT - 28;
-const DAY_MS = 86_400_000;
 const SERIES_KEYS = ["jit", "interpreter"] as const;
 
 /** GocciaScript over time on one CPU. Any run can be read by pointing at it,

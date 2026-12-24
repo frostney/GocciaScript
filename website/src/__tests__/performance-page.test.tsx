@@ -5,6 +5,7 @@ import {
 } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Performance, performanceHref } from "@/components/performance";
+import { DotPlot } from "@/components/performance-charts";
 import {
   performanceClaim,
   performanceFigures,
@@ -16,6 +17,7 @@ import {
   performanceView,
   selectedCpu,
 } from "@/lib/performance-view";
+import { daysFromTo } from "@/lib/utc-date";
 import {
   cpu,
   EPYC,
@@ -47,22 +49,23 @@ const viewOf = (data: typeof awfy) =>
   performanceView(performanceData(data, jetstream)).suites
     .awfy as PerformanceSuiteView;
 
+const [xeon, epyc] = viewOf(awfy).cpus.map(({ slug }) => slug);
+
 describe("performance view", () => {
-  test("takes each CPU's median over the latest run's day and the three before it", () => {
+  test("takes each CPU's median over the latest complete run's day and the three before it", () => {
     const { cpus, since, trendSince } = viewOf(awfy);
     expect(since).toBe("2026-12-20");
     expect(trendSince).toBe("2026-12-03");
     expect(
-      cpus.map(({ name, slug, runs, ratios }) => [
+      cpus.map(({ name, runs, ratios }) => [
         name,
-        slug,
         runs,
         ratios.jit,
         ratios.interpreter,
       ]),
     ).toEqual([
-      ["Intel Xeon Platinum 8573C", "intel-xeon-platinum-8573c", 1, 0.2, 0.6],
-      ["AMD EPYC 7763", "amd-epyc-7763", 3, 0.19, 0.76],
+      ["Intel Xeon Platinum 8573C", 1, 0.2, 0.6],
+      ["AMD EPYC 7763", 3, 0.19, 0.76],
     ]);
   });
 
@@ -91,10 +94,11 @@ describe("performance view", () => {
       "AMD EPYC 7763 · Azure",
       "AMD EPYC 7763 · AWS m8id.xlarge",
     ]);
-    expect(cpus.map(({ slug }) => slug)).toEqual([
-      "amd-epyc-7763-azure",
-      "amd-epyc-7763-aws-m8id-xlarge",
-    ]);
+    // A link to the first keeps its meaning after the second turns up.
+    const alone = viewOf(suite([run("2026-12-23T13:00:00Z", EPYC, 0.2, 0.6)]));
+    expect(alone.cpus[0].slug).toBe(cpus[0].slug);
+    expect(cpus[0].slug).toMatch(/^amd-epyc-7763-[0-9a-f]{6}$/);
+    expect(cpus[1].slug).not.toBe(cpus[0].slug);
   });
 
   test("adds to a name only what tells it from the others", () => {
@@ -112,27 +116,39 @@ describe("performance view", () => {
       "AMD EPYC 7763 · AWS",
     ]);
     const [first, second] = names({ cpuModelId: 1 }, { cpuModelId: 17 });
-    expect([first.endsWith("model 1"), second.endsWith("model 17")]).toEqual([
-      true,
-      true,
+    expect([first, second].map((name) => name.split(" · ").at(-1))).toEqual([
+      "model 1",
+      "model 17",
     ]);
   });
 
   test("keeps two versions of another engine out of one figure", () => {
+    const others = (version: string, ratio: number) => ({
+      engineVersions: Object.fromEntries(
+        ["node", "node-jitless", "jsc", "jsc-jit"].map((name) => [
+          name,
+          version,
+        ]),
+      ),
+      nodeOverQuickjs: ratio,
+      nodeJitlessOverQuickjs: ratio,
+      jscJitOverQuickjs: ratio,
+      jscOverQuickjs: ratio,
+    });
     const [{ ratios }] = viewOf(
       suite([
-        run("2026-12-22T10:00:00Z", EPYC, 0.4, 0.8, {
-          engineVersions: { node: "v26" },
-          nodeOverQuickjs: 0.1,
-        }),
-        run("2026-12-23T10:00:00Z", EPYC, 0.2, 0.6, {
-          engineVersions: { node: "v27" },
-          nodeOverQuickjs: 0.05,
-        }),
+        run("2026-12-22T10:00:00Z", EPYC, 0.4, 0.8, others("1", 0.1)),
+        run("2026-12-23T10:00:00Z", EPYC, 0.2, 0.6, others("2", 0.05)),
       ]),
     ).cpus;
-    expect(ratios.node).toBe(0.05);
-    expect(ratios.jit).toBeCloseTo(0.3);
+    expect(ratios).toEqual({
+      jit: expect.closeTo(0.3),
+      interpreter: expect.closeTo(0.7),
+      node: 0.05,
+      nodeJitless: 0.05,
+      jsc: 0.05,
+      jscJitless: 0.05,
+    });
   });
 
   test("breaks a line and starts the median again where the method changed", () => {
@@ -157,17 +173,20 @@ describe("performance view", () => {
       run("2026-12-10T10:00:00Z", EPYC, 0.2, 0.6),
       run("2026-12-23T10:00:00Z", EPYC, 0, 0, { complete: false }),
     ]);
-    const { since, cpus, latest } = viewOf(data);
-    expect([since, cpus.length, latest.complete]).toEqual([
+    const old = viewOf(data);
+    expect([old.since, old.until, old.cpus.length]).toEqual([
       "2026-12-07",
+      "2026-12-10",
       1,
-      false,
     ]);
+    expect(whatIsShown(old)).toBe(
+      "Linux x64, median of the runs from 7 to 10 December. The newest run is not complete.",
+    );
   });
 
   test("shows the CPU the address names, or the one with the longest history", () => {
     const data = viewOf(awfy);
-    expect(selectedCpu(data, "intel-xeon-platinum-8573c")?.runs).toBe(1);
+    expect(selectedCpu(data, xeon)?.name).toBe("Intel Xeon Platinum 8573C");
     for (const slug of [undefined, "gone"]) {
       expect(selectedCpu(data, slug)?.name).toBe("AMD EPYC 7763");
     }
@@ -175,12 +194,15 @@ describe("performance view", () => {
 });
 
 describe("performance page texts", () => {
-  const claim = (interpreter: number) =>
+  const claim = (interpreter: number, jit = 0.1) =>
     performanceClaim(
       performanceView(
         performanceData(
           awfy,
-          suite([run("2026-12-23T14:00:00Z", XEON, 0.1, interpreter)]),
+          suite([
+            run("2026-12-23T13:00:00Z", EPYC, 0.1, 0.5),
+            run("2026-12-23T14:00:00Z", XEON, jit, interpreter),
+          ]),
         ),
       ),
     );
@@ -190,6 +212,7 @@ describe("performance page texts", () => {
     // 0.996 is printed as 1.00×.
     for (const ratio of [0.996, 1.2]) {
       expect(claim(ratio)).toBe("GocciaScript's speed next to QuickJS");
+      expect(claim(0.5, ratio)).toBe("GocciaScript's speed next to QuickJS");
     }
     expect(
       performanceClaim(performanceView(performanceData(awfy, suite([])))),
@@ -198,7 +221,10 @@ describe("performance page texts", () => {
 
   test("dates the medians", () => {
     expect(whatIsShown(viewOf(awfy))).toBe(
-      "Linux x64, median of the runs since 20 December.",
+      "Linux x64, median of the runs from 20 to 23 December.",
+    );
+    expect(daysFromTo("2026-11-29", "2026-12-02")).toBe(
+      "29 November to 2 December",
     );
   });
 
@@ -252,8 +278,8 @@ describe("performance page", () => {
     const sent = (cpu: string) =>
       JSON.stringify(Performance({ view, suite: "awfy", cpu }));
     const run = "2026-12-19T23:59:00Z";
-    expect(sent("intel-xeon-platinum-8573c")).toContain(run);
-    expect(sent("amd-epyc-7763")).not.toContain(run);
+    expect(sent(xeon)).toContain(run);
+    expect(sent(epyc)).not.toContain(run);
   });
 
   test("links each suite, and keeps the CPU the visitor chose", () => {
@@ -261,8 +287,8 @@ describe("performance page", () => {
     expect(performanceHref("jetstream", "amd-epyc-7763")).toBe(
       "/performance?suite=jetstream&cpu=amd-epyc-7763",
     );
-    expect(page({ cpu: "amd-epyc-7763" })).toContain(
-      'href="/performance?suite=jetstream&amp;cpu=amd-epyc-7763"',
+    expect(page({ cpu: epyc })).toContain(
+      `href="/performance?suite=jetstream&amp;cpu=${epyc}"`,
     );
   });
 
@@ -292,6 +318,26 @@ describe("performance page", () => {
     expect(workloads.rows[0]).toEqual(["CD", "0.19×", "0.55×"]);
     expect(runs.rows).toHaveLength(chosen.trend.length);
     expect(runs.rows[0][0]).toBe("23 December, 14:00 UTC");
+  });
+
+  test("has the workloads as a table where no run has a recorded CPU", () => {
+    const unrecorded = performanceView(
+      performanceData(
+        suite([run("2026-12-23T14:00:00Z", null, 0.1, 0.6)], awfy.targets),
+        jetstream,
+      ),
+    );
+    const html = page({ view: unrecorded });
+    expect(html).toContain("CD: 0.19× with the JIT");
+    expect(html).toContain("All figures as a table");
+  });
+
+  test("never draws one text over another in a narrow plot", () => {
+    const html = renderToStaticMarkup(
+      <DotPlot label="" rows={[{ name: "a", jit: 0.04, interpreter: 0.1 }]} />,
+    );
+    expect(html.match(/>0\.04× · 0\.10×</g)).toHaveLength(2);
+    expect(html).not.toContain(">0.04×<");
   });
 
   test("says why there is nothing to show", () => {
