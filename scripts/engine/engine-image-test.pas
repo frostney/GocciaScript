@@ -529,7 +529,7 @@ begin
 end;
 
 const
-  { the engine's threadvars together: counters, pointers and small tables }
+  { the registered threadvars an engine image restores, together (docs/core-patterns.md, Thread State) }
   THREADVARS_MOST_BYTES = 128 * 1024;
 
 var
@@ -575,8 +575,6 @@ begin
       WriteLn(Format('image: arena %d bytes, kept %d in %d runs, %d arena and %d threadvar pointers, threadvars %d of %d '
         + 'bytes, captured in %.1f ms', [S.ArenaBytes, S.ImageBytes, S.Runs, S.ArenaPointers, S.ThreadPointers,
         S.ThreadBytes, S.ThreadSpan, S.CaptureNs / 1e6]));
-      { every thread the process starts gets its own zeroed copy of the threadvars: a large table there costs each of
-        them, engine or not }
       if S.ThreadSpan > THREADVARS_MOST_BYTES then
       begin
         Largest := 0;

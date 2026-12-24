@@ -982,7 +982,7 @@ begin
 end;
 
 { the calling thread's caches, empty ones at its first lunisolar date }
-function LunisolarCaches: PLunisolarCaches;
+function LunisolarCaches: PLunisolarCaches; {$IFDEF FPC}inline;{$ENDIF}
 begin
   if LunisolarCachesMade = nil then
     LunisolarCachesMade := AllocMem(SizeOf(TLunisolarCaches));
@@ -3736,7 +3736,8 @@ initialization
   CalendarICULoadAttempted := False;
   CalendarICUAvailable := False;
   { TemporalCalendarCache is a threadvar: each worker closes its own ICU
-    calendars and drops their ids when its runtime shuts down (#1592). }
+    calendars and drops their ids when its runtime shuts down (#1592), and
+    frees its lunisolar caches, with ICU or without. }
   RegisterThreadvarCleanup(@CloseCachedTemporalCalendars);
 
 finalization
