@@ -8,20 +8,23 @@
  */
 
 import { ALLOWED_HOSTS } from "@/lib/engine-args";
-import { createXhrFetchDevice, type XhrConstructor } from "@/lib/fetch-device";
 import {
   buildRunnerArgs,
   MAX_OUTPUT_BYTES,
   TEST_FILE_NAME,
   TEST_RESULT_FILE_NAME,
 } from "@/lib/runner-protocol";
-import { runWasi } from "@/lib/wasi-shim";
 import {
   GUEST_DIRECTORY,
   GUEST_FILES,
   guestRunBody,
   type WasmRunRequest,
 } from "@/lib/wasm-worker-protocol";
+import {
+  createXhrFetchDevice,
+  type XhrConstructor,
+} from "../../../packages/gocciascript/src/fetch-device";
+import { runWasi } from "../../../packages/gocciascript/src/wasi-shim";
 
 /** The most a file the module writes (the test report) may grow to. */
 const MAX_GUEST_FILE_BYTES = 16 * 1024 * 1024;

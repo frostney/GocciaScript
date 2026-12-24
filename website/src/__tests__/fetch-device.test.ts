@@ -19,7 +19,7 @@ import {
   FETCH_DEVICE_DEADLINE_SLACK_MS,
   type FetchDeviceRequest,
   parseFetchDeviceRequest,
-} from "@/lib/fetch-device";
+} from "../../../packages/gocciascript/src/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
 import {
   ACCEPTED_CONTENT_CODINGS_HTTP,
@@ -27,7 +27,7 @@ import {
   CONTENT_CODINGS,
   MAXIMUM_CONTENT_CODINGS,
   perform as performNodeFetch,
-} from "../../../scripts/lib/wasi-fetch-device-request.mjs";
+} from "../../../scripts/lib/fetch-device-perform.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();

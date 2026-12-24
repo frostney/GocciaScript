@@ -1,6 +1,6 @@
 /**
- * The fetch device of the playground's browser runner
- * (docs/webassembly.md#fetch-through-the-host, ADR 0237): how a script's
+ * The fetch device of a browser's worker, in the npm package and the website's
+ * playground (docs/webassembly.md#fetch-through-the-host, ADR 0237): how a script's
  * `fetch()` reaches the network when the WebAssembly module runs in the
  * browser.
  *
@@ -85,7 +85,7 @@ export const DEVICE_MESSAGES = {
     ),
   /** The audit reason of a host the page does not allow; the script sees
    *  PermissionDenied for the denied scope. */
-  notAllowed: "the playground's fetch device does not allow this host",
+  notAllowed: "the browser's fetch device does not allow this host",
 };
 
 /** A URL's host without the brackets an IPv6 literal has in it. */
@@ -113,11 +113,12 @@ function parseHeaders(text: string): [string, string][] {
 }
 
 /** A handler that performs each request with a synchronous
- *  `XMLHttpRequest`, for hosts in `allowedHosts` only: the engine checks
+ *  `XMLHttpRequest`, for the destinations the request's own net rules allow
+ *  and, when `allowedHosts` is given, for those hosts only: the engine checks
  *  them first, and this keeps anything else that writes to the device to
  *  the same hosts. */
 export function createXhrFetchDevice(options: {
-  allowedHosts: readonly string[];
+  allowedHosts?: readonly string[];
   XMLHttpRequest?: XhrConstructor;
 }): FetchDeviceHandler {
   const Xhr =
@@ -125,7 +126,7 @@ export function createXhrFetchDevice(options: {
     (globalThis as { XMLHttpRequest?: XhrConstructor }).XMLHttpRequest;
   const allowed = (url: URL) =>
     (url.protocol === "http:" || url.protocol === "https:") &&
-    options.allowedHosts.includes(url.hostname);
+    options.allowedHosts?.includes(url.hostname) !== false;
 
   const netRefusedScope = (
     request: FetchDeviceRequest,

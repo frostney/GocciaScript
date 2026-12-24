@@ -3,12 +3,12 @@
  * that links ICU opens it at `/.goccia/icu` on its first use of ICU, and the
  * WASI host (`wasi-shim.ts`) asks the loader here for its bytes then. A WASI
  * call must answer before it returns, so the loader reads the file with a
- * synchronous `XMLHttpRequest`, which a worker may make. Its URL carries a
+ * synchronous `XMLHttpRequest`, which a worker may make. The website's URL carries a
  * prefix of the archive's SHA-256, like the modules', so it is long-lived in
  * the HTTP cache. No Node or DOM imports.
  */
 
-import type { XhrConstructor } from "@/lib/fetch-device";
+import type { XhrConstructor } from "./fetch-device";
 
 /** How long the read may take before the run goes on without ICU: within
  *  the page's limit for loading (`LOAD_LIMIT_MS`), while the run's own time
