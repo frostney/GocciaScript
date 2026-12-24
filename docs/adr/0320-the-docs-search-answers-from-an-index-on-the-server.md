@@ -12,7 +12,7 @@ a search they had to guess the page from its title. A search had to come without
 an outside service, and without making a page heavier for people who do not use
 it.
 
-Four ways were tried in December 2026 with 47 queries a reader could type. For
+Three tools were tried, two of them in two ways, in December 2026 with 47 queries a reader could type. For
 each query, the page or section that answers it was written down first.
 
 | | Loaded by the reader | Right first | Right in the first three |

@@ -99,9 +99,9 @@ export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
   const search = (combineWith: "AND" | "OR") =>
     index.search(asked, {
       combineWith,
-      // Only the last word can be half typed.
+      // Only the last word can be half typed, and no operator.
       prefix: (term, position, terms) =>
-        position === terms.length - 1 && term.length > 1,
+        position === terms.length - 1 && /^[^=!<>?&|]./u.test(term),
       fuzzy: (term) => (term.length > 4 ? 0.2 : false),
       weights: { prefix: 0.3, fuzzy: 0.1 },
       boost: { page: 1.5, heading: 3, name: 4, about: 4 },
@@ -140,17 +140,23 @@ export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
 /** The stretch of the text with the most of the matched words, or the line the
  *  groups give the place where that has more of them. */
 function excerpt({ text, about, terms }: SearchResult): string[] {
-  const words = new RegExp(
-    `(?<![\\p{L}\\p{N}_$])(?:${[...terms]
-      .sort((a, b) => b.length - a.length)
-      .map((term) => term.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"))
-      .join("|")})(?:e?s)?(?![\\p{L}\\p{N}_$])`,
-    "giu",
-  );
+  const anyOf = [...terms]
+    .sort((a, b) => b.length - a.length)
+    .map(
+      (term) =>
+        term.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&") +
+        // What `processTerm` took off.
+        (term.length > 2 ? "(?:e?s)?" : ""),
+    )
+    .join("|");
+  const part = "[\\p{L}\\p{N}_$=!<>?&|]";
+  const words = new RegExp(`(?<!${part})(?:${anyOf})(?!${part})`, "giu");
   const [inText, inAbout] = [text, about].map((source) =>
     bestStretch(source, words),
   );
-  return inAbout.variety > inText.variety ? inAbout.pieces : inText.pieces;
+  return !text || inAbout.variety > inText.variety
+    ? inAbout.pieces
+    : inText.pieces;
 }
 
 function bestStretch(

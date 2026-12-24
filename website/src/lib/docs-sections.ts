@@ -71,10 +71,10 @@ function pageSections(
     rank: ((here ?? place)?.part ?? 2) as DocsSection["rank"],
   });
   const page = section(place, url, title, (id) => !id || id === top?.id);
-  // A decision is looked for by its number, not only by its title.
+  // A decision is looked for by its number, with or without the zeros.
   const [, adr] = ADR_FILE_NAME.exec(path.split("/").at(-1) ?? "") ?? [];
   return [
-    adr ? { ...page, name: `ADR ${adr}` } : page,
+    adr ? { ...page, name: `ADR ${adr} ${Number(adr)}` } : page,
     ...rest.map(({ id, content }) =>
       section(
         placeOf(id),

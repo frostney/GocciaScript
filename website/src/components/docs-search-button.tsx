@@ -57,6 +57,7 @@ export function DocsSearchButton({ width }: { width?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [Dialog, setDialog] =
     useState<ComponentType<DocsSearchDialogProps> | null>(null);
+  const [hasFailed, setHasFailed] = useState(false);
 
   const pathname = usePathname();
   useEffect(() => {
@@ -64,12 +65,17 @@ export function DocsSearchButton({ width }: { width?: string }) {
   }, [isOpen, pathname]);
 
   const open = useCallback(() => {
+    // The browser does not ask again for code that did not load.
+    if (hasFailed) return location.reload();
     setIsOpen(true);
     import("@/components/docs-search-dialog").then(
       (search) => setDialog(() => search.DocsSearchDialog),
-      () => setIsOpen(false),
+      () => {
+        setIsOpen(false);
+        setHasFailed(true);
+      },
     );
-  }, []);
+  }, [hasFailed]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -81,16 +87,17 @@ export function DocsSearchButton({ width }: { width?: string }) {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
+  const label = hasFailed ? "Reload the page to search" : "Search the docs";
   return (
     <>
       <Button
-        label="Search the docs"
+        label={label}
         variant="secondary"
         width={width}
         icon={<Icon icon="search" size="sm" />}
-        endContent={<Kbd keys="mod+k" />}
+        endContent={!hasFailed && <Kbd keys="mod+k" />}
         // Without it the keys are part of the name, also where they are hidden.
-        aria-label="Search the docs"
+        aria-label={label}
         aria-haspopup="dialog"
         aria-keyshortcuts="Meta+K Control+K /"
         onClick={open}

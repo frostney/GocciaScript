@@ -28,6 +28,17 @@ const hrefs = (query: string) =>
   searchDocs(index, query).map(({ href }) => href);
 const text = ({ excerpt }: DocsMatch) => excerpt.join("");
 
+const SECTION: DocsSection = {
+  id: 0,
+  href: "/docs/a",
+  page: "A",
+  heading: "A",
+  name: "",
+  about: "",
+  text: "",
+  rank: 0,
+};
+
 describe("what the search of the docs is made of", () => {
   test("every published page, once, and each place in it once", () => {
     const pages = sections.filter(({ href }) => !href.includes("#"));
@@ -113,7 +124,10 @@ describe("the search of the docs", () => {
   });
 
   test("finds a decision record by its number", () => {
-    expect(hrefs("ADR 0236")[0]).toStartWith("/docs/adr-0236-");
+    for (const query of ["ADR 0236", "ADR 236"]) {
+      expect(hrefs(query)[0]).toStartWith("/docs/adr-0236-");
+    }
+    expect(hrefs("ADR")[0]).toBe("/docs/adr");
   });
 
   test("gives at most twelve places, three of one page", () => {
@@ -149,24 +163,32 @@ describe("the search of the docs", () => {
     expect(text(match).length).toBeLessThan(170);
   });
 
+  test("marks an operator only where it stands alone", () => {
+    const text = "Use a === b, a !== b and a == b, as before.";
+    const index = buildDocsIndex([{ ...SECTION, text }]);
+    const marked = (query: string) =>
+      searchDocs(index, query)[0].excerpt.filter((_, at) => at % 2 === 1);
+    expect(marked("==")).toEqual(["=="]);
+    expect(marked("b")).toEqual(["b", "b", "b"]);
+  });
+
+  test("no result is without a line", () => {
+    const about = "Load a file compiled ahead.";
+    const [match] = searchDocs(
+      buildDocsIndex([{ ...SECTION, page: "Bytecode", about }]),
+      "bytecode",
+    );
+    expect(text(match)).toBe(about);
+  });
+
   test("shows the word it found also after a long address", () => {
     const address = `https://example.com/${"a".repeat(60)}`;
-    const section: DocsSection = {
-      id: 0,
-      href: "/docs/a",
-      page: "A",
-      heading: "A",
-      name: "",
-      about: "",
-      text: "",
-      rank: 0,
-    };
     for (const text of [
       `See ${address} plutonium core`,
       `${address}/plutonium/${"b".repeat(200)}`,
     ]) {
       const [match] = searchDocs(
-        buildDocsIndex([{ ...section, text }]),
+        buildDocsIndex([{ ...SECTION, text }]),
         "plutonium",
       );
       expect(match.excerpt[1]).toBe("plutonium");

@@ -352,7 +352,7 @@ const WORK: DocsGroup[] = [
       {
         path: "docs/adr/README.md",
         holds: /^docs\/adr\/\d{4,}-/,
-        text: "Every design decision, with its reasons.",
+        text: "Every design decision (ADR), with its reasons.",
       },
       {
         path: "docs/spikes/heap-snapshot-prototype.md",

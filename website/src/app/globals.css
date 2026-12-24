@@ -206,13 +206,14 @@ html {
   vertical-align: middle;
 }
 .anchor-heading:hover .heading-anchor,
-/* Focused only by the search, which leads to it. */
-  .anchor-heading:focus {
-  outline: none;
-}
 .anchor-heading:focus-within .heading-anchor,
 .anchor-heading .heading-anchor:focus-visible {
   opacity: 1;
+}
+/* A heading the search of the docs leads to has the focus, and nothing to
+   press. */
+main :is(h1, h2, h3, h4, h5, h6):focus {
+  outline: none;
 }
 .anchor-heading .heading-anchor:hover {
   color: var(--accent);
