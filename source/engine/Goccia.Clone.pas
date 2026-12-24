@@ -74,6 +74,10 @@ type
     FTlsData: array of Byte;
     FTlsArenaRel: array of PtrInt;    { threadvar offsets holding a pointer into the arena }
     FTlsTlsRel: array of PtrInt;      { threadvar offsets holding a pointer to a threadvar }
+    FDeadLo, FDeadHi: PtrUInt;        { the nursery's free room, from the arena's base }
+    {$IF DEFINED(UNIX) AND DEFINED(CPU64) AND NOT DEFINED(CPUWASM)}
+    procedure ZeroBetween(S: Integer; Lo, Hi: PtrUInt);
+    {$ENDIF}
     procedure Capture(Build: TEngineImageBuild; Teardown: TEngineImageTeardown; Data: Pointer);
   public
     { captures the image (three builds and a warm-up build, each on a thread of its own; it waits for them) }
@@ -82,6 +86,8 @@ type
     property Available: Boolean read FAvailable;
     property Reason: UnicodeString read FReason;
     property Stats: TEngineImageStats read FStats;
+    { gives back the arenas kept for this image's clones; the clones that still run keep theirs until they end }
+    destructor Destroy; override;
     { makes the calling thread's engine a clone of the image; the thread must have no engine. False (Err why) when the
       image is not available or no arena is free: the caller builds its engine instead }
     function Clone(var Err: UnicodeString): Boolean;
@@ -92,6 +98,11 @@ function EngineCloningSupported: Boolean;
 { the clones made in this process, and the arenas they hold now (for tests and diagnostics) }
 function EngineClonesMade: Int64;
 function EngineCloneArenasHeld: Integer;
+{ the arenas no engine holds that are kept for the next clones of their images }
+function EngineCloneArenasKept: Integer;
+{ for tests: a hash of the arena the calling thread's engine was cloned into, but for the nursery's free room; 0 when
+  that engine is no clone. Right after Clone it is the same for every clone in that arena, fresh or kept }
+function EngineCloneArenaHash: QWord;
 { the arenas left mapped for good because a capture's blocks outlived its teardown }
 function EngineCloneArenasBroken: Integer;
 
@@ -120,13 +131,22 @@ const
   HDR = 16;                             { a block's header: its size, then whether it is live }
   BUCKET_COUNT = 4096;                       { free blocks by size / 16; the last holds the larger ones }
   { a run of the image ends at this many zero bytes }
-  RUN_GAP = 32;
+  RUN_GAP = 512;
+  { zeros between two runs of the image that a kept arena gets from the system (its pages given back) and not from a
+    fill }
+  ZERO_BY_SYSTEM = 65536;
+  { the emptied arenas kept, in the process: a host rarely makes more engines at once, and each holds the pages its
+    clones used, about 2 MB }
+  KEPT_ARENAS_MAX = 8;
+  { of the nursery's free room, what a kept arena holds on to: a short script uses no more }
+  KEPT_NURSERY = 256 * 1024;
 
   SLOT_FREE = 0;
   SLOT_BUSY = 1;      { being taken or released }
   SLOT_CAPTURE = 2;
   SLOT_CLONE = 3;
   SLOT_BROKEN = 4;    { its blocks outlived their engine: left mapped, never reused }
+  SLOT_KEPT = 5;      { emptied, its pages kept for the next clone of its image }
 
 type
   TSlot = record
@@ -134,9 +154,13 @@ type
     Mapped: Boolean;
     Top: PtrUInt;       { the end of what was handed out, from the base }
     Live: LongInt;
+    Image: TEngineImage;  { what a clone's arena was copied from; nil once that image is freed }
   end;
 
 var
+  { KeptArenas, and each slot's Image and SLOT_KEPT, change with KeptLock held }
+  KeptLock: TRTLCriticalSection;
+  KeptArenas: Integer;
   Slots: array[0..MAX_SLOTS - 1] of TSlot;
   OldMM, NewMM: TMemoryManager;
   Installed: Boolean;
@@ -188,6 +212,33 @@ begin
   Result := 0;
   for I := 0 to MAX_SLOTS - 1 do
     if Slots[I].State in [SLOT_CLONE, SLOT_CAPTURE, SLOT_BUSY] then Inc(Result);
+end;
+
+function EngineCloneArenasKept: Integer;
+begin
+  {$IFDEF GOCCIA_CLONE_ARENAS}Result := KeptArenas;{$ELSE}Result := 0;{$ENDIF}
+end;
+
+function EngineCloneArenaHash: QWord;
+{$IFDEF GOCCIA_CLONE_ARENAS}
+var S: Integer; Off: PtrUInt; Image: TEngineImage;
+{$ENDIF}
+begin
+  Result := 0;
+  {$IFDEF GOCCIA_CLONE_ARENAS}
+  S := SlotOf(NurseryStart);
+  if S < 0 then Exit;
+  Image := Slots[S].Image;
+  if Image = nil then Exit;
+  Result := QWord($CBF29CE484222325);
+  Off := 0;
+  while Off < Slots[S].Top do
+  begin
+    if (Off < Image.FDeadLo) or (Off >= Image.FDeadHi) then
+      Result := (Result xor SlotBase(S)[Off]) * QWord($100000001B3);
+    Inc(Off);
+  end;
+  {$ENDIF}
 end;
 
 function EngineCloneArenasBroken: Integer;
@@ -245,8 +296,71 @@ begin
   {$ENDIF}
   Slots[I].Top := 0;
   Slots[I].Live := 0;
+  Slots[I].Image := nil;
   System.WriteBarrier;
   Slots[I].State := SLOT_FREE;
+end;
+
+{ the whole pages of slot I between Lo and Hi given back: they read as zeros afterwards }
+procedure GiveBackPages(I: Integer; Lo, Hi: PtrUInt);
+begin
+  {$IFDEF LINUX}
+  Lo := (Lo + 4095) and not PtrUInt(4095);
+  Hi := Hi and not PtrUInt(4095);
+  if Hi > Lo then madvise(SlotBase(I) + Lo, Hi - Lo, MADV_DONTNEED_ADVICE);
+  {$ENDIF}
+end;
+
+{ a clone's slot whose last block was freed: kept for the next clone of its image, which then finds its pages mapped
+  (a fresh arena faults each one in, about 660 of them for an engine with its host), or released }
+procedure RetireSlot(I: Integer);
+begin
+  EnterCriticalSection(KeptLock);
+  if (Slots[I].Image <> nil) and (KeptArenas < KEPT_ARENAS_MAX) then
+  begin
+    Inc(KeptArenas);
+    GiveBackPages(I, Slots[I].Image.FDeadLo + KEPT_NURSERY, Slots[I].Image.FDeadHi);
+    System.WriteBarrier;
+    Slots[I].State := SLOT_KEPT;
+  end
+  else ReleaseSlot(I);
+  LeaveCriticalSection(KeptLock);
+end;
+
+{ a slot kept for the image's clones, taken; -1 when there is none }
+function TakeKeptSlot(Image: TEngineImage): Integer;
+var I: Integer;
+begin
+  Result := -1;
+  EnterCriticalSection(KeptLock);
+  if KeptArenas > 0 then
+    for I := 0 to MAX_SLOTS - 1 do
+      if (Slots[I].State = SLOT_KEPT) and (Slots[I].Image = Image) then
+      begin
+        Dec(KeptArenas);
+        Slots[I].State := SLOT_BUSY;
+        Result := I;
+        Break;
+      end;
+  LeaveCriticalSection(KeptLock);
+end;
+
+{ the image is being freed: its kept slots released, and its running clones' slots to be released as they empty }
+procedure ForgetImage(Image: TEngineImage);
+var I: Integer;
+begin
+  EnterCriticalSection(KeptLock);
+  for I := 0 to MAX_SLOTS - 1 do
+    if Slots[I].Image = Image then
+    begin
+      Slots[I].Image := nil;
+      if Slots[I].State = SLOT_KEPT then
+      begin
+        Dec(KeptArenas);
+        ReleaseSlot(I);
+      end;
+    end;
+  LeaveCriticalSection(KeptLock);
 end;
 
 { a free slot taken for State, mapped; -1 when none is }
@@ -354,7 +468,7 @@ begin
   PPtrUInt(PByte(P) - 8)^ := 0;
   if (InterLockedDecrement(Slots[S].Live) = 0) and (Slots[S].State = SLOT_CLONE) and
      (InterlockedCompareExchange(Slots[S].State, SLOT_BUSY, SLOT_CLONE) = SLOT_CLONE) then
-    ReleaseSlot(S);
+    RetireSlot(S);
 end;
 
 function WGetMem(Size: PtrUInt): Pointer;
@@ -1004,6 +1118,8 @@ begin
       { the image: the first arena's nonzero runs, the nursery's free room left out; the threadvars' ranges }
       FBase0 := PtrUInt(B0[0]);
       FTls0 := T[0].TlsBase;
+      FDeadLo := T[0].DeadLo;
+      FDeadHi := T[0].DeadHi;
       SetLength(FRunOff, 0);
       SetLength(FRunLen, 0);
       SetLength(FData, 0);
@@ -1123,8 +1239,34 @@ begin
   FAvailable := FReason = '';
 end;
 
+{ a kept arena's bytes from Lo to Hi, which the image has as zeros, as a fresh arena has them. The nursery's free
+  room is left as the last clone left it: no engine reads there before it writes, as none does after a collection
+  has emptied the nursery }
+procedure TEngineImage.ZeroBetween(S: Integer; Lo, Hi: PtrUInt);
+var P: PByte;
+begin
+  if Lo >= Hi then Exit;
+  if (Lo < FDeadHi) and (Hi > FDeadLo) then
+  begin
+    ZeroBetween(S, Lo, FDeadLo);
+    ZeroBetween(S, FDeadHi, Hi);
+    Exit;
+  end;
+  P := SlotBase(S);
+  {$IFDEF LINUX}
+  if Hi - Lo >= ZERO_BY_SYSTEM then
+  begin
+    FillChar((P + Lo)^, (4096 - (Lo and 4095)) and 4095, 0);
+    GiveBackPages(S, Lo, Hi);
+    FillChar((P + (Hi and not PtrUInt(4095)))^, Hi and 4095, 0);
+    Exit;
+  end;
+  {$ENDIF}
+  FillChar((P + Lo)^, Hi - Lo, 0);
+end;
+
 function TEngineImage.Clone(var Err: UnicodeString): Boolean;
-var S, I: Integer; Base, Tb: PByte; D, DT: PtrUInt; Src: PByte; K: PtrUInt; Dirty: Boolean;
+var S, I: Integer; Base, Tb: PByte; D, DT: PtrUInt; Src: PByte; K, Done: PtrUInt; Dirty, Kept: Boolean;
 begin
   Result := False;
   if not FAvailable then
@@ -1145,7 +1287,9 @@ begin
   { what the thread's last engine left in its threadvars goes first: the image overwrites them }
   Dirty := ThreadHadEngine;
   if Dirty then RunThreadvarCleanups;
-  S := TakeSlot(SLOT_BUSY);
+  S := TakeKeptSlot(Self);
+  Kept := S >= 0;
+  if not Kept then S := TakeSlot(SLOT_BUSY);
   if S < 0 then
   begin
     Err := 'engine image: no free arena';
@@ -1154,11 +1298,16 @@ begin
   Base := SlotBase(S);
   Src := @FData[0];
   K := 0;
+  Done := 0;
   for I := 0 to High(FRunOff) do
   begin
+    { a kept arena still holds what its last engine wrote between the runs }
+    if Kept then ZeroBetween(S, Done, FRunOff[I]);
+    Done := FRunOff[I] + FRunLen[I];
     Move(Src[K], Base[FRunOff[I]], FRunLen[I]);
     Inc(K, FRunLen[I]);
   end;
+  if Kept then ZeroBetween(S, Done, FUsed);
   Tb := ThreadStateBase;
   D := PtrUInt(Base) - FBase0;
   DT := PtrUInt(Tb) - FTls0;
@@ -1176,6 +1325,7 @@ begin
   for I := 0 to High(FTlsTlsRel) do Inc(PPtrUInt(Tb + FTlsTlsRel[I])^, DT);
   Slots[S].Top := FUsed;
   Slots[S].Live := FLive;
+  Slots[S].Image := Self;
   System.WriteBarrier;
   Slots[S].State := SLOT_CLONE;
   EngineAttachClone;
@@ -1205,9 +1355,16 @@ begin
   Capture(Build, Teardown, Data);
 end;
 
+destructor TEngineImage.Destroy;
+begin
+  {$IFDEF GOCCIA_CLONE_ARENAS}ForgetImage(Self);{$ENDIF}
+  inherited Destroy;
+end;
+
 initialization
   InitCriticalSection(CaptureLock);
   {$IFDEF GOCCIA_CLONE_ARENAS}
+  InitCriticalSection(KeptLock);
   { the manager the wrappers forward to, taken before any thread can call them (InstallWrapper) }
   GetMemoryManager(OldMM);
   {$ENDIF}

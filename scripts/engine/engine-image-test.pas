@@ -2,7 +2,8 @@ program EngineImageTest;
 
 { Engine images (Goccia.Clone, ADR 0274): an image of a bare engine (EngineInit) is captured, then clones run scripts
   on fresh threads and on threads that already had an engine, and must print what built engines print. Every clone's
-  arena must be given back once its engine and thread end. }
+  arena must be given back once its engine and thread end, or kept for the next clone of its image, which must then
+  start from the bytes a clone in a fresh arena starts from. A freed image keeps no arena. }
 
 {$mode delphiunicode}{$H+}
 
@@ -226,6 +227,80 @@ begin
   finally
     T[False].Free;
     T[True].Free;
+  end;
+end;
+
+type
+  { clones one after another on one thread, each running every script: the first in a fresh arena, the others in the
+    arena it left; then one whose image is freed while it runs }
+  TKeptThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Image: TEngineImage;
+    Err: UnicodeString;
+  end;
+
+procedure TKeptThread.Execute;
+const ROUNDS = 4;
+var R, I: Integer; Hash, First: QWord; Arena: Pointer; Want: array of UnicodeString; Got: UnicodeString;
+begin
+  First := 0;
+  Arena := nil;
+  try
+    for R := 1 to ROUNDS do
+    begin
+      if not Image.Clone(Err) then Exit;
+      Hash := EngineCloneArenaHash;
+      if R = 1 then
+      begin
+        First := Hash;
+        Arena := NurseryStart;
+        if Hash = 0 then Err := 'a clone''s arena has no hash';
+      end
+      else if NurseryStart <> Arena then Err := UnicodeString(Format('clone %d took another arena than the kept one', [R]))
+      else if Hash <> First then
+        Err := UnicodeString(Format('clone %d started from other bytes in the kept arena than the first did in a fresh '
+          + 'one', [R]));
+      if Err <> '' then Exit;
+      if R = ROUNDS then FreeAndNil(Image);
+      for I := 0 to High(SCRIPTS) do
+      begin
+        Got := RunOne(SCRIPTS[I]);
+        if R = 1 then
+        begin
+          SetLength(Want, Length(Want) + 1);
+          Want[I] := Got;
+        end
+        else if Got <> Want[I] then
+          Err := UnicodeString(Format('clone %d in the kept arena, script %d: %s, the first clone: %s', [R, I, Got,
+            Want[I]]));
+      end;
+      EngineDone;
+      RunThreadvarCleanups;
+      if EngineCloneArenasHeld <> 0 then Err := UnicodeString(Format('clone %d ended and holds an arena', [R]));
+      if EngineCloneArenasKept <> Ord(R < ROUNDS) then
+        Err := UnicodeString(Format('%d arena(s) kept after clone %d', [EngineCloneArenasKept, R]));
+      if Err <> '' then Exit;
+    end;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
+  end;
+end;
+
+{ '' or what went wrong; run while no other image has clones }
+function KeptArena: UnicodeString;
+var T: TKeptThread;
+begin
+  T := TKeptThread.Create(True, 64 * 1024 * 1024);
+  try
+    T.Image := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
+    T.Start;
+    T.WaitFor;
+    Result := T.Err;
+    T.Image.Free;
+  finally
+    T.Free;
   end;
 end;
 
@@ -610,6 +685,13 @@ begin
   finally
     Image.Free;
   end;
+  if EngineCloneArenasKept <> 0 then
+    Fail(Format('%d arena(s) still kept after their image was freed', [EngineCloneArenasKept]));
+  if EngineCloningSupported then
+  begin
+    Err := KeptArena;
+    if Err <> '' then Fail('a kept arena: ' + Err);
+  end;
   { a global the builds set to their memory: refused on Linux, the one platform that scans the program's globals }
   {$IFDEF LINUX}
   if EngineCloningSupported then
@@ -785,6 +867,8 @@ begin
   RunThreadvarCleanups;
   if EngineCloneArenasHeld <> 0 then
     Fail(Format('%d arena(s) still held after every template engine ended', [EngineCloneArenasHeld]));
+  if EngineCloneArenasKept <> 0 then
+    Fail(Format('%d arena(s) still kept after every template was freed', [EngineCloneArenasKept]));
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');

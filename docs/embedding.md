@@ -192,6 +192,7 @@ Engine := Template.NewEngine;   // a clone, or built when not Template.Available
 
 - **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or the deterministic stream).
 - **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `ExposeTimers := False` and `Sandbox := True`.
+- **Memory.** A template holds its image. The process also keeps the memory of up to eight ended engines, about 2 MB each, so the next engines of the same template start in it without new pages ([ADR 0328](adr/0328-a-clones-arena-is-kept-for-the-next-clone.md)). Freeing the template gives its share back.
 - **Threads and platforms.** Engines from a template can be made on any thread, one per thread at a time, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
 
 ## Preprocessors and Compatibility
