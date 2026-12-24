@@ -20,13 +20,17 @@ program LimitTimerKeptTest;
   A forked child (on Linux). A child made by a plain fork inherits the list of kept timers and none of their threads:
   its runs must still stop at their deadlines.
 
+  A run that is not stopped would never end, so a thread of the test's own watches those and ends the process with the
+  name of the case.
+
   Prints "Kept deadline timers: passed". }
 
 {$mode delphiunicode}{$H+}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  {$IFDEF LINUX}BaseUnix,{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  {$IFDEF WINDOWS}Windows,{$ENDIF}
   SysUtils,
   Classes,
   Goccia.Core,
@@ -54,6 +58,9 @@ const
 
 var
   GaveUp, Arrived: LongInt;
+  { the case that runs a script without an end, and the number of such cases so far; Watched is 0 between them }
+  WatchedName: string;
+  Watched, WatchedCases: LongInt;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -169,11 +176,50 @@ begin
   Check(R.Ok, Format('%s should run to its end: aborted=%d, %s', [AName, Ord(R.Aborted), string(R.ErrorMessage)]));
 end;
 
+type
+  { ends the process when a case is still going STOPPED_WITHIN_MS after it began }
+  TWatchThread = class(TThread)
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TWatchThread.Execute;
+var Seen, Current: LongInt; Since: QWord;
+begin
+  Seen := 0;
+  Since := 0;
+  while not Terminated do
+  begin
+    Sleep(50);
+    Current := InterLockedExchangeAdd(Watched, 0);
+    if Current <> Seen then
+    begin
+      Seen := Current;
+      Since := GetTickCount64;
+    end
+    else if (Current <> 0) and (GetTickCount64 - Since > STOPPED_WITHIN_MS) then
+    begin
+      WriteLn('Kept deadline timers: ', WatchedName, ' should be stopped at its deadline, and still runs');
+      Flush(Output);
+      { not Halt: it would wait for the run }
+      {$IFDEF WINDOWS}TerminateProcess(GetCurrentProcess, 1);{$ELSE}FpExit(1);{$ENDIF}
+    end;
+  end;
+end;
+
 procedure ExpectStopped(const AName: string; ATimeoutMs: Int64; AElsewhere: Boolean);
 var R: TGocciaRunResult; Started: QWord; Elapsed: Int64;
 begin
   Started := GetTickCount64;
-  R := RunWhere(AElsewhere, ATimeoutMs, ENDLESS);
+  WatchedName := AName;
+  if AElsewhere then WatchedName := WatchedName + ', on another thread';
+  Inc(WatchedCases);
+  InterLockedExchange(Watched, WatchedCases);
+  try
+    R := RunWhere(AElsewhere, ATimeoutMs, ENDLESS);
+  finally
+    InterLockedExchange(Watched, 0);
+  end;
   Elapsed := GetTickCount64 - Started;
   Check(not R.Ok and (R.Aborted = gaTimeout) and (Elapsed >= ATimeoutMs) and (Elapsed <= STOPPED_WITHIN_MS),
     Format('%s should be stopped at its deadline: ok=%s, aborted=%d, after %d ms, %s', [AName, BoolToStr(R.Ok, True),
@@ -268,12 +314,14 @@ end;
 var
   I: Integer;
   Elsewhere: Boolean;
+  Watch: TWatchThread;
 {$IFDEF LINUX}
   Before: Integer;
 {$ENDIF}
 
 begin
   try
+    Watch := TWatchThread.Create(False);
     {$IFDEF LINUX}Before := ThreadCount;{$ENDIF}
     for I := 1 to RUNS_IN_A_ROW do ExpectOk('run ' + IntToStr(I), FAR_MS, '1 + 1;');
     {$IFDEF LINUX}ExpectThreads(Before + 1, 'the timers runs one after another leave');{$ENDIF}
@@ -293,6 +341,9 @@ begin
     ForkedChild;
     ManyAtOnce(Before);
     {$ENDIF}
+    Watch.Terminate;
+    Watch.WaitFor;
+    Watch.Free;
     WriteLn('Kept deadline timers: passed');
   except
     on E: Exception do

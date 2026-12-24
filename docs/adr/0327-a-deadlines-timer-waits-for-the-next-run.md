@@ -6,7 +6,8 @@
 statement that each engine in a process has a timer of its own that ends with the run, and
 [ADR 0285](0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)'s that a file with no
 deadline has the timer thread joined before a timeout's abort is cleared: the stop now takes the deadline under the
-timer's lock instead. Both still hold on macOS, and the two ADRs' other decisions stand.
+timer's lock instead. Both still hold on macOS, for a timer that would be the 33rd to wait, and on a thread that
+captures an engine image, and the two ADRs' other decisions stand.
 **Related:** [ADR 0274](0274-engine-clone-from-a-verified-image.md),
 [#3426](https://github.com/frostney/GocciaScript/issues/3426),
 [Engine: Execution limits](../engine/README.md#execution-limits)
@@ -23,8 +24,8 @@ An embedder's run that prints one line from a cloned engine, one after another o
 
 | Build | Elapsed in the run | Processor time, user and system | Page faults |
 |---|---|---|---|
-| `main` | 5.75 ms | 2.45 + 3.90 ms | 1,031 |
-| `main` with the timers kept | 4.91 ms | 2.18 + 3.22 ms | 889 |
+| `main` | 6.33 ms | 2.71 + 4.45 ms | 1,032 |
+| `main` with the timers kept | 5.37 ms | 2.32 + 3.57 ms | 889 |
 
 ## Decision
 

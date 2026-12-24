@@ -1010,10 +1010,12 @@ type
     Fired: QWord;
     { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
     Lag: QWord;
-    { held by this thread while it makes its stores and by the engine's while it moves the deadline: one of them at
-      a time, and this thread makes its stores only for a deadline it finds unchanged with the lock held. So a
-      deadline that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285). The
-      engine's thread also holds it where it reads the interrupt again after raising its frame bound (RestoreStops) }
+    { held by one thread at a time. This thread holds it while it reads the deadline and writes when it looks next,
+      and while it makes its stores, which it makes only for a deadline it finds unchanged with the lock held. The
+      engine's thread holds it while it takes a kept timer, moves the deadline or takes it away. So a deadline that
+      has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285), and one of an ended
+      run is not either (StopLimitTimer, ADR 0327). The engine's thread also holds it while it sets or clears
+      RunWait (WaitForRunEvent), and where it reads the interrupt again after raising its frame bound (RestoreStops) }
     Lock: TRTLCriticalSection;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
@@ -1735,7 +1737,7 @@ end;
   timer thread makes its stores only with the lock held and only for a deadline it then finds unchanged. So with
   the lock held here, a fire for the old deadline has either landed, and EndsAbort clears it, or will never be made;
   and a fire for the new deadline, which waits for the lock, comes after the clear and is not lost to it (ADR 0285).
-  The timer thread holds the lock for three stores }
+  The timer thread holds the lock only for a few reads and stores }
 procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean);
 {$IFNDEF GOCCIA_NO_THREADS}
 var Since: QWord; Sooner: Boolean;
