@@ -13,8 +13,8 @@ A clone copies its image into an arena, a range of fresh pages, and the pages go
 has ended. The system maps and zeroes a fresh page when it is first written, so each clone paid for every page of its
 copy, and for the nursery its script filled, one fault at a time.
 
-An embedder's run that prints one line from a cloned engine, one after another on an 8-core x86_64 Linux machine
-(medians of seven rounds of three seconds, builds turn about, 24 December 2026):
+The same one-line run, measured the same way as in
+[ADR 0327](0327-a-deadlines-timer-waits-for-the-next-run.md#context):
 
 | Build | Elapsed in the run | Processor time, user and system | Page faults |
 |---|---|---|---|
