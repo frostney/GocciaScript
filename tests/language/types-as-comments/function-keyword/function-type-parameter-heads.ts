@@ -33,4 +33,52 @@ describe("regular expressions around function heads", () => {
     expect(await asyncFn(3)).toBe(3);
     expect((await asyncGen(4).next()).value).toBe(4);
   });
+
+  test("valid nested function type parameter lists ending in >> or >>> still run", async () => {
+    interface Wrap<T> { value: T }
+    function declTwo<T extends Wrap<string>>(v: T): T {
+      return v;
+    }
+    function declThree<T extends Wrap<Wrap<number>>>(v: T): T {
+      return v;
+    }
+    function declDefault<T = Wrap<string>>(v: T): T {
+      return v;
+    }
+    function* genDecl<T extends Wrap<string>>(v: T) {
+      yield v;
+    }
+    async function asyncDecl<T extends Wrap<Wrap<number>>>(v: T): Promise<T> {
+      return v;
+    }
+    async function* asyncGenDecl<T = Wrap<string>>(v: T) {
+      yield v;
+    }
+
+    const exprTwo = function <T extends Wrap<string>>(v: T): T {
+      return v;
+    };
+    const exprGen = function* <T extends Wrap<Wrap<number>>>(v: T) {
+      yield v;
+    };
+    const exprAsync = async function <T = Wrap<string>>(v: T): Promise<T> {
+      return v;
+    };
+    const exprAsyncGen = async function* <T extends Wrap<string>>(v: T) {
+      yield v;
+    };
+
+    const w = { value: "x" };
+    const ww = { value: { value: 9 } };
+    expect(declTwo(w)).toBe(w);
+    expect(declThree(ww)).toBe(ww);
+    expect(declDefault(w)).toBe(w);
+    expect(genDecl(w).next().value).toBe(w);
+    expect(await asyncDecl(ww)).toBe(ww);
+    expect((await asyncGenDecl(w).next()).value).toBe(w);
+    expect(exprTwo(w)).toBe(w);
+    expect(exprGen(ww).next().value).toBe(ww);
+    expect(await exprAsync(w)).toBe(w);
+    expect((await exprAsyncGen(w).next()).value).toBe(w);
+  });
 });

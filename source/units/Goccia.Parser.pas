@@ -496,7 +496,7 @@ type
       const ASavedDirectLabelStart: Integer);
     procedure RewindTo(const AIndex: Integer);
     function SplitGreaterInTypeSyntax(const AOpenAngles: Integer;
-      const AInExpression: Boolean = False): Boolean;
+      const ASplitExcess: Boolean = False): Boolean;
     procedure EnsureToken(const AIndex: Integer;
       const ALexicalGoal: TGocciaLexicalGoal);
     function SourceSpanAtPosition(const ALine,
@@ -2358,16 +2358,20 @@ end;
   A token with more '>' than open lists is left alone, and so is every token
   of a parser built over a token list, which has no lexer to scan again.
 
-  The type of an assertion (AInExpression) is different: an operator can follow
-  it, so the '>' past the last open list are the expression's. There a token
-  with more '>' than open lists is split too, a '>>' or '>>>' included:
-  `v as Array<number>>= 2` is `(v as Array<number>) >= 2`.
+  Two places set ASplitExcess so a token with more '>' than open lists is split
+  too, a '>>' or '>>>' included:
+  - The type of an `as` or `satisfies` assertion, where an operator can follow
+    the type (`v as Array<number>>= 2` is `(v as Array<number>) >= 2`).
+  - A declaration head's type parameter or heritage type argument list
+    (CollectGenericParameters and SkipDeclarationTypeList), so the list closes
+    at its own '>' and the head reports the leftover '>', '>>', '>=' or '>>='
+    instead of an unclosed '<' (#3137).
 
   The collectors also run inside speculative probes over source that turns
   out to be an expression, such as `c ? (a) : b < d >= e`. This never raises,
   and RewindTo undoes the split when the probe backs out. }
 function TGocciaParser.SplitGreaterInTypeSyntax(
-  const AOpenAngles: Integer; const AInExpression: Boolean): Boolean;
+  const AOpenAngles: Integer; const ASplitExcess: Boolean): Boolean;
 var
   Closers: Integer;
   ClosesOnly: Boolean;
@@ -2397,7 +2401,7 @@ begin
   end;
   if AOpenAngles < Closers then
   begin
-    if not AInExpression then
+    if not ASplitExcess then
       Exit;
   end
   else if ClosesOnly then
@@ -18024,8 +18028,9 @@ begin
   // expression that may have no end (#3113).
   while (BracketStack.Count > 0) and not IsAtEnd do
   begin
-    // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`
-    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
+    // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`, and
+    // excess `>` in `class C<T>>= 2 {}` or `class C<T>> {}` (#3137).
+    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun, True);
     case StepTypeScannerToken(BracketStack, StartIndex, ARaiseOnBracketError,
            tlsrGenericFunctionType, SkippedStart) of
       tssrSkipped:
@@ -20271,7 +20276,9 @@ var
   SkippedStart: Integer;
 begin
   repeat
-    SplitGreaterInTypeSyntax(ABracketStack.OpenAngleRun);
+    // Excess `>` in `interface I<T>>= 2 {}` or `interface I<T>> {}` closes
+    // the list so the head reports the leftover token (#3137).
+    SplitGreaterInTypeSyntax(ABracketStack.OpenAngleRun, True);
     if IsAtEnd then
       Break;
     if StepTypeScannerToken(ABracketStack, AStartIndex, True,

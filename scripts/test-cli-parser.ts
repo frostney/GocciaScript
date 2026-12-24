@@ -4188,13 +4188,13 @@ console.log("An interface declaration needs its body...");
     { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1 },
   ];
 
-  // What a list holds between its `<` and its `>` is scanned as before: a
-  // bracket that does not match and a list that the source ends in report
-  // what they did. The messages pin that the new errors do not stand in for
-  // these. A body with no end is in the section on unclosed type brackets.
+  // What a list holds between its `<` and its `>` is scanned as before: a list
+  // that never closes reports at `<`, while an excess `>` after the closing `>`
+  // closes the list and is reported by the head (#3137). A body with no end is
+  // in the section on unclosed type brackets.
   const asBefore = [
     { desc: "type parameters that do not close", source: `interface D<T {}\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 12 },
-    { desc: "one closing bracket too many", source: `interface D<T>> {}\n${after}`, message: 'Unexpected ">>" in type syntax', line: 1, column: 14 },
+    { desc: "one closing bracket too many", source: `interface D<T>> {}\n${after}`, message: noBody, line: 1, column: 15 },
     { desc: "type arguments that do not close", source: `interface D extends A<B\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 22 },
   ];
 
@@ -4829,6 +4829,109 @@ console.log("A slash after a declaration head's name or a function's type parame
   ];
 
   const tmp = mkdtemp("goccia-declaration-head-slash-");
+  try {
+    for (const asi of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column, extraFlags } of rows) {
+        const flags = [...(extraFlags ?? []), ...asi];
+        refused(desc, source, flags, { message, line, column }, tmp);
+        const tsxPath = join(tmp, "case.tsx");
+        writeFileSync(tsxPath, source);
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Excess ">" closing a declaration head's type list (#3137) --
+
+console.log('Excess ">" closing a declaration head\'s type list...');
+{
+  // When the `>` that closes a declaration head's type parameter list or
+  // heritage type argument list is the first character of `>>`, `>>>`, `>>=` or
+  // `>>>=`, the list closes at that `>` and the head reports the leftover token
+  // (`>`, `>>`, `>=` or `>>=`) with its own SyntaxError, in `.js`, `.ts`,
+  // `.tsx` and stdin, with and without `--compat-asi`.
+  const classBody = 'Expected "{" before class body';
+  const interfaceBody = 'Expected "{" before interface body';
+  const afterExtended = 'Expected "," or "{" after extended interface';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const methodParen = 'Expected "(" after a method name';
+  const functionParen = 'Expected "(" before function parameters';
+  const after = 'console.log("after");\n';
+
+  const rows: { desc: string; source: string; message: string; line: number; column: number; extraFlags?: string[] }[] = [
+    // Issue #3137 table rows 1 to 6
+    { desc: "row 1: >>= after class type parameters", source: `class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 2: >> after class type parameters", source: `class C<T>> {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 3: >>> after class type parameters", source: `class C<T>>> {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 4: >>= after interface type parameters", source: `interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: "row 5: >>= after method type parameters", source: `class C { m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: "row 6: >>= after function type parameters", source: `function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+
+    // `>>>=` and nested lists with one excess `>`
+    { desc: ">>>= after class type parameters", source: `class C<T>>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: ">>>= after interface type parameters", source: `interface I<T>>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: ">>>= after method type parameters", source: `class C { m<T>>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>>= after function type parameters", source: `function f<T>>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: "nested class type parameters with excess > in >>>", source: `class C<T extends A<B>>> {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: "nested class type parameters with excess >= in >>>=", source: `class C<T extends A<B>>>= 2 {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: "nested interface type parameters with excess > in >>>", source: `interface I<T extends A<B>>> {}\n${after}`, message: interfaceBody, line: 1, column: 28 },
+    { desc: "nested method type parameters with excess > in >>>", source: `class C { m<T extends A<B>>> () {} }\n${after}`, message: methodParen, line: 1, column: 28 },
+    { desc: "nested function type parameters with excess > in >>>", source: `function f<T extends A<B>>> () {}\n${after}`, message: functionParen, line: 1, column: 27, extraFlags: ["--compat-function"] },
+
+    // Other class and heritage heads
+    { desc: ">>= after anonymous class expression type parameters", source: `const D = class<T>>= 2 {};\n${after}`, message: classBody, line: 1, column: 19 },
+    { desc: ">>= after named class expression type parameters", source: `const D = class C<T>>= 2 {};\n${after}`, message: classBody, line: 1, column: 21 },
+    { desc: ">>= after abstract class type parameters", source: `abstract class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 20 },
+    { desc: ">>= after export default anonymous class type parameters", source: `export default class<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: ">>= after export default named class type parameters", source: `export default class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 26 },
+    { desc: ">>= after decorated class type parameters", source: `const d = (x: any) => x;\n@d class C<T>>= 2 {}\n${after}`, message: classBody, line: 2, column: 14 },
+    { desc: ">>= after ambient class type parameters", source: `declare class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 19 },
+    { desc: ">>= after class extends type arguments", source: `class C extends B<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 21 },
+    { desc: ">>= after ambient class extends type arguments", source: `declare class C extends B<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 29 },
+    { desc: ">>= after class implements type arguments", source: `class C implements I<T>>= 2 {}\n${after}`, message: afterImplemented, line: 1, column: 24 },
+    { desc: ">>= after ambient class implements type arguments", source: `declare class C implements I<T>>= 2 {}\n${after}`, message: afterImplemented, line: 1, column: 32 },
+
+    // Other interface heads
+    { desc: ">>= after export interface type parameters", source: `export interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 22 },
+    { desc: ">>= after declare interface type parameters", source: `declare interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 23 },
+    { desc: ">> after interface type parameters", source: `interface I<T>> {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: ">>> after interface type parameters", source: `interface I<T>>> {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: ">>= after interface extends type arguments", source: `interface I extends J<T>>= 2 {}\n${after}`, message: afterExtended, line: 1, column: 25 },
+    { desc: ">> after interface extends type arguments", source: `interface I extends J<T>> {}\n${after}`, message: afterExtended, line: 1, column: 25 },
+
+    // Other method heads
+    { desc: ">> after method type parameters", source: `class C { m<T>> () {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>> after method type parameters", source: `class C { m<T>>> () {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>= after async method type parameters", source: `class C { async m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 21 },
+    { desc: ">>= after generator method type parameters", source: `class C { *m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: ">>= after async generator method type parameters", source: `class C { async *m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 22 },
+    { desc: ">>= after static method type parameters", source: `class C { static m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 22 },
+    { desc: ">>= after private method type parameters", source: `class C { #m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: ">>= after string method type parameters", source: `class C { "m"<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 17 },
+    { desc: ">>= after numeric method type parameters", source: `class C { 1<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>= after bigint method type parameters", source: `class C { 1n<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: ">>= after computed method type parameters", source: `const k = "m";\nclass C { [k]<T>>= 2() {} }\n${after}`, message: methodParen, line: 2, column: 17 },
+
+    // Function declarations and expressions of all four kinds
+    { desc: ">> after function declaration type parameters", source: `function f<T>> () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: ">>> after function declaration type parameters", source: `function f<T>>> () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: ">>= after generator declaration type parameters", source: `function* f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
+    { desc: ">>= after async function declaration type parameters", source: `async function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 20, extraFlags: ["--compat-function"] },
+    { desc: ">>= after async generator declaration type parameters", source: `async function* f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous function expression type parameters", source: `const g = function<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: ">>= after named function expression type parameters", source: `const g = function f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 24, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous generator expression type parameters", source: `const g = function* <T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 24, extraFlags: ["--compat-function"] },
+    { desc: ">>= after named generator expression type parameters", source: `const g = function* f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 25, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous async function expression type parameters", source: `const g = async function<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 28, extraFlags: ["--compat-function"] },
+    { desc: ">>= after named async function expression type parameters", source: `const g = async function f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 30, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous async generator expression type parameters", source: `const g = async function* <T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 30, extraFlags: ["--compat-function"] },
+    { desc: ">>= after named async generator expression type parameters", source: `const g = async function* f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 31, extraFlags: ["--compat-function"] },
+  ];
+
+  const tmp = mkdtemp("goccia-declaration-head-excess-gt-");
   try {
     for (const asi of [[], ["--compat-asi"]]) {
       for (const { desc, source, message, line, column, extraFlags } of rows) {
@@ -12469,16 +12572,16 @@ console.log("Class implements clause validation...");
       {
         source: "class N implements I<string>> {}\n",
         desc: "extra closing angle bracket after implements type arguments",
-        messageIncludes: 'Unexpected ">>" in type syntax',
+        messageIncludes: 'Expected "," or "{" after implemented interface',
         line: 1,
-        column: 28,
+        column: 29,
       },
       {
         source: "class N implements I<Array<string>>> {}\n",
         desc: "extra closing angle bracket in >>> after nested type arguments",
-        messageIncludes: 'Unexpected ">>>" in type syntax',
+        messageIncludes: 'Expected "," or "{" after implemented interface',
         line: 1,
-        column: 34,
+        column: 36,
       },
       {
         source: "class N implements I<string",

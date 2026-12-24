@@ -275,7 +275,7 @@ const wrap = (a: number): Array<number>=>[a];
 type Pair<T>=[T, T];
 ```
 
-In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
+In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`. In the type parameter list or heritage type argument list of a class, interface, method, or function, a `>>`, `>>>`, `>>=` or `>>>=` with more `>` than open lists closes those lists and leaves the excess token (`>`, `>>`, `>=` or `>>=`) for the declaration head to report.
 
 ## A Generic Function Type as the First Type Argument
 

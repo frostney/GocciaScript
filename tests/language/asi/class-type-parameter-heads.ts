@@ -62,4 +62,26 @@ describe("a line break after the type parameters of a class or a method", () => 
     /x/.test("x") && (hits += 1)
     expect(hits).toBe(3)
   });
+
+  test("nested type parameter lists ending in >> or >>> continue across line breaks under ASI", () => {
+    interface Wrap<T> { value: T }
+    interface Boxed<T extends Wrap<string>>
+    {
+      value: T
+    }
+    class Base<T> {
+      value = 7
+    }
+    class Derived<T extends Wrap<Wrap<number>>>
+    extends Base<Wrap<T>>
+    {
+      echo<U extends Wrap<string>>
+      (v: U): U {
+        return v
+      }
+    }
+    const d = new Derived()
+    expect(d.value).toBe(7)
+    expect(d.echo({ value: "hi" }).value).toBe("hi")
+  });
 });
