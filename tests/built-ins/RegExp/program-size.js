@@ -1,5 +1,5 @@
 /*---
-description: A regular expression whose compiled program does not fit the VM's operands is a SyntaxError
+description: A regular expression whose compiled program does not fit the VM's operands is a SyntaxError, and one with a million choices needs no native stack for them
 features: [RegExp, Goccia]
 ---*/
 
@@ -41,5 +41,44 @@ describe.runIf(is64Bit)("regular expression program size", () => {
 
   test("a quantified lookaround copied past 8,388,607 is a SyntaxError", () => {
     expect(() => new RegExp("(?:(?=a)a{1000}){8400}|b")).toThrow(SyntaxError);
+  });
+});
+
+// Each item compiles to a split, a choice between two ways on. The passes that
+// look for a pattern's possible starts used to recurse at each split, so
+// 1,500,000 of them overflowed the 64 MiB stack a test file runs on (#2824).
+// A 32-bit process has less memory, and WebAssembly a smaller stack too, which
+// 300,000 items overflowed.
+const gcStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
+describe.skipIf(gcStress)("a pattern with a split for each of its items", () => {
+  const ITEMS = is64Bit ? 1500000 : 300000;
+
+  test.each(["a?", "a*", "a??", "(?:a)?", "a{0,1}", "ab|"])("%s repeated, then b", (item) => {
+    const re = new RegExp(item.repeat(ITEMS) + "b");
+    expect(re.exec("cb").index).toBe(1);
+    expect(re.test("c")).toBe(false);
+  });
+
+  // An item with a lookahead takes more instructions: a program holds no 1,400,000 of them.
+  test("an optional lookahead repeated, then b", () => {
+    const re = new RegExp("(?=a)?".repeat(is64Bit ? 1300000 : 300000) + "b");
+    expect(re.exec("cb").index).toBe(1);
+  });
+
+  // Matching this one takes more steps than the engine allows.
+  test("an optional character class repeated compiles", () => {
+    expect(new RegExp("[ab]?".repeat(ITEMS) + "b")).toBeInstanceOf(RegExp);
+  });
+
+  test("^ in each of them still matches at the start only", () => {
+    const re = new RegExp("^a|".repeat(ITEMS) + "^b");
+    expect(re.test("b")).toBe(true);
+    expect(re.test("cb")).toBe(false);
+  });
+
+  test("^ under the m flag in each of them still matches after a line break", () => {
+    const re = new RegExp("^a|".repeat(ITEMS) + "^b", "m");
+    expect(re.exec("c\nb").index).toBe(2);
+    expect(re.test("cb")).toBe(false);
   });
 });
