@@ -81,7 +81,7 @@ procedure EnqueueCallbackIn(F, Ctx: TValue);
   (Goccia.ShadowRealm's importValue) }
 procedure PromiseThenNative(P, OnF, OnR, Cap: TValue);
 { %AsyncGeneratorPrototype%.next as the engine made it, whatever a script put in its place }
-function AsyncGeneratorNext: TValue;
+function AsyncGeneratorNext: TValue; noinline;
 { the async context (the AsyncContext proposal's snapshot, a host's value: node:async_hooks' store map): a
   promise reaction made by then or await keeps the one current when it was made and runs in it }
 function GetAsyncContext: TValue;
@@ -1585,7 +1585,7 @@ begin
   begin
     { 27.2.4.3.1 step 8.c: a new AggregateError whose errors property holds the reasons }
     PushRoot(St);
-    E := AggregateErrorProto;
+    E := AggregateErrorPrototype;
     O := NewObject(RootShapeFor(E), 4, okError);
     PushRoot(MkPtr(O));
     E := StrFromUnicode('All promises were rejected');
@@ -1879,7 +1879,7 @@ begin
   DefineOwn(GlobalObj, AtomOf('queueMicrotask'), F, pfDefault);
 end;
 
-function AsyncGeneratorNext: TValue;
+function AsyncGeneratorNext: TValue; noinline;
 begin
   Result := AsyncGenNextFn;
 end;

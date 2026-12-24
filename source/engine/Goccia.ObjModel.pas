@@ -43,7 +43,7 @@ function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Bool
 { [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 function DefinePropertyOrThrow(O: TValue; Key: PStr; const D: TPropDesc): Boolean;
-{ 20.1.2.3.1 ObjectDefineProperties: roots O and Props itself }
+{ 20.1.2.3.1 ObjectDefineProperties(O, Properties): roots O and ToObject(Properties) itself }
 function ObjectDefineProperties(O, Props: TValue): Boolean;
 { 7.3.15 SetIntegrityLevel (Frozen: frozen, else sealed); Ok False when a proxy refused }
 function SetIntegrityLevel(O: TValue; Frozen: Boolean; var Ok: Boolean): Boolean;

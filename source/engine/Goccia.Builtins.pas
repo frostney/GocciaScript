@@ -26,8 +26,9 @@ function MapCount(M: TValue): Integer; inline;
 threadvar
   { set by an embedder (Goccia.Engine) to take this thread's console output; nil writes to stdout }
   ConsoleSink: procedure(const Line: UnicodeString);
-  { the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any) }
-  AggregateErrorProto: TValue;
+
+{ the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
+function AggregateErrorPrototype: TValue; noinline;
 
 implementation
 
@@ -322,6 +323,7 @@ begin
   Result := True;
 end;
 
+{ 20.1.2.2 Object.create(O, Properties) }
 function Object_Create(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var P: TValue;
 begin
@@ -3214,7 +3216,12 @@ function URIError_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin Result := MakeErrorCtor(URIErrorProto, Args, Argc, Res); end;
 
 threadvar
-  ErrorCtorV: TValue;
+  AggregateErrorProto, ErrorCtorV: TValue;
+
+function AggregateErrorPrototype: TValue; noinline;
+begin
+  Result := AggregateErrorProto;
+end;
 
 { 20.5.7.1.1 AggregateError(errors, message, options): the errors property is the list the iterable yields }
 function AggregateError_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
