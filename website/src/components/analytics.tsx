@@ -1,22 +1,79 @@
 "use client";
 
 import { usePathname, useSearchParams } from "next/navigation";
-import posthog from "posthog-js";
+import type { PostHog } from "posthog-js";
 import { useEffect } from "react";
 
 const POSTHOG_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 const POSTHOG_HOST =
   process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "https://eu.i.posthog.com";
 
+/** Errors from before the client was there. It reports them once it is. */
+const earlyErrors: unknown[] = [];
+const onError = (event: ErrorEvent) =>
+  earlyErrors.push(event.error ?? event.message);
+const onRejection = (event: PromiseRejectionEvent) =>
+  earlyErrors.push(event.reason);
+
+function pageLoaded(): Promise<void> {
+  if (document.readyState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    window.addEventListener("load", () => resolve(), { once: true });
+  });
+}
+
+let client: Promise<PostHog> | null = null;
+
+/** The PostHog client. It is 38 KB that no page needs to work, so it is
+ *  loaded after the page, and what happens until then waits for it. */
+function loadClient(key: string): Promise<PostHog> {
+  if (client) return client;
+  window.addEventListener("error", onError);
+  window.addEventListener("unhandledrejection", onRejection);
+  client = pageLoaded()
+    .then(() => import("posthog-js"))
+    .then(({ default: posthog }) => {
+      posthog.init(key, {
+        api_host: POSTHOG_HOST,
+        // We dispatch `$pageview` manually below.
+        capture_pageview: false,
+        // Privacy policy: no form / click autocapture by default; we
+        // identify users only when explicitly opted in via product
+        // surfaces (we don't have any yet).
+        autocapture: false,
+        person_profiles: "identified_only",
+        // Web Vitals replaces Vercel Speed Insights — PostHog's
+        // `web-vitals` integration measures LCP / FCP / CLS / INP / TTFB
+        // and reports them as `$web_vitals` events.
+        capture_performance: { web_vitals: true },
+        // Error tracking replaces Sentry. PostHog hooks
+        // `window.onerror` and `unhandledrejection` and reports them as
+        // `$exception` events visible in the Error Tracking dashboard.
+        capture_exceptions: true,
+      });
+      for (const error of earlyErrors.splice(0)) {
+        posthog.captureException(error);
+      }
+      return posthog;
+    })
+    .finally(() => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
+    });
+  return client;
+}
+
 /** Send one product event from the browser, through the same client the
- *  page views use. A no-op until PostHog has loaded, and without a key. */
+ *  page views use. A no-op without a key, or where PostHog cannot load. */
 export function captureClientEvent(
   event: string,
   properties: Record<string, unknown>,
 ): void {
   if (!POSTHOG_KEY || typeof window === "undefined") return;
-  if (!posthog.__loaded) return;
-  posthog.capture(event, properties);
+  loadClient(POSTHOG_KEY).then(
+    (posthog) => posthog.capture(event, properties),
+    () => {},
+  );
 }
 
 /** Single PostHog client that covers everything we previously had
@@ -42,35 +99,10 @@ export function Analytics() {
   const searchParams = useSearchParams();
 
   useEffect(() => {
-    if (!POSTHOG_KEY || typeof window === "undefined") return;
-    if (posthog.__loaded) return;
-    posthog.init(POSTHOG_KEY, {
-      api_host: POSTHOG_HOST,
-      // We dispatch `$pageview` manually below.
-      capture_pageview: false,
-      // Privacy policy: no form / click autocapture by default; we
-      // identify users only when explicitly opted in via product
-      // surfaces (we don't have any yet).
-      autocapture: false,
-      person_profiles: "identified_only",
-      // Web Vitals replaces Vercel Speed Insights — PostHog's
-      // `web-vitals` integration measures LCP / FCP / CLS / INP / TTFB
-      // and reports them as `$web_vitals` events.
-      capture_performance: { web_vitals: true },
-      // Error tracking replaces Sentry. PostHog hooks
-      // `window.onerror` and `unhandledrejection` and reports them as
-      // `$exception` events visible in the Error Tracking dashboard.
-      capture_exceptions: true,
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!POSTHOG_KEY || typeof window === "undefined") return;
-    if (!posthog.__loaded) return;
     let url = window.origin + pathname;
     const qs = searchParams?.toString();
     if (qs) url += `?${qs}`;
-    posthog.capture("$pageview", { $current_url: url });
+    captureClientEvent("$pageview", { $current_url: url });
   }, [pathname, searchParams]);
 
   return null;

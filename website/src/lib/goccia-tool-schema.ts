@@ -1,10 +1,10 @@
 import { z } from "zod";
+import { codeProblem, MAX_GOCCIA_CODE_BYTES } from "@/lib/goccia-code-limit";
 import {
   DEFAULT_EXECUTION_MODE,
   type ExecutionMode,
 } from "@/lib/vendor-manifest";
 
-export const MAX_GOCCIA_CODE_BYTES = 8 * 1024;
 /** Upper bound on `version` so the wire-size envelope stays predictable.
  *  Real tags are short (`"v0.7.0"`, `"nightly"`); 64 bytes is comfortably
  *  above any plausible release tag while still bounding the JSON envelope. */
@@ -49,18 +49,12 @@ export type GocciaToolValidationResult =
       };
     };
 
-export function utf8ByteLength(value: string) {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 export const gocciaToolInputZodSchema = z
   .object({
-    code: z
-      .string()
-      .min(1, "code is required")
-      .refine((code) => utf8ByteLength(code) <= MAX_GOCCIA_CODE_BYTES, {
-        message: `code exceeds ${MAX_GOCCIA_CODE_BYTES} bytes`,
-      }),
+    code: z.string().superRefine((code, context) => {
+      const message = codeProblem(code);
+      if (message) context.addIssue({ code: "custom", message });
+    }),
     mode: z.enum(["interpreted", "bytecode"]).default(DEFAULT_EXECUTION_MODE),
     asi: z.boolean().default(true),
     compatVar: z.boolean().default(false),

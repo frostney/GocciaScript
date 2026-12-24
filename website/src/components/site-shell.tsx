@@ -1,17 +1,17 @@
 "use client";
 
-import { AppShell } from "@astryxdesign/core/AppShell";
+import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import { LinkProvider } from "@astryxdesign/core/Link";
-import { MobileNav } from "@astryxdesign/core/MobileNav";
-import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
-import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
-import { useTheme } from "@astryxdesign/core/theme";
+import { LinkProvider, Link as TextLink } from "@astryxdesign/core/Link";
+import { TopNav, TopNavItem } from "@astryxdesign/core/TopNav";
+import { VStack } from "@astryxdesign/core/VStack";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { type ComponentType, useEffect, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo-mark";
+import type { PhoneMenuProps } from "@/components/phone-menu";
+import { useSiteTheme } from "@/components/site-theme";
 import { GITHUB_REPO_URL } from "@/lib/github";
 import { test262FigureText } from "@/lib/test262-counts";
 import { chooseTheme } from "@/lib/theme";
@@ -26,22 +26,43 @@ const TABS = [
   { label: "Sandbox", href: "/sandbox" },
 ] as const;
 
+/** Where the menu button takes the place of the links, as in `globals.css`. */
+const PHONE_MENU = "(width < 1024px)";
+
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
 }
 
+/** The header, the page and the footer. Astryx's `AppShell` would frame the
+ *  same, but brings the animations of side panels the site does not have. */
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const [conformance, setConformance] = useState<string | null>(null);
-  // AppShell closes the menu for the rows it makes itself, not for these. Like
-  // there, a click that opens a new tab or window leaves the menu open.
   const [menuOpen, setMenuOpen] = useState(false);
-  const closeMenu = (event: React.MouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return;
-    setMenuOpen(false);
-  };
-  const { mode: theme } = useTheme();
+  const [PhoneMenu, setPhoneMenu] =
+    useState<ComponentType<PhoneMenuProps> | null>(null);
+  const theme = useSiteTheme();
   const pathname = usePathname() ?? "/";
+
+  // The menu is loaded where its button is on show. A tap that comes first
+  // opens it as soon as it is there, and one after a failed load tries again.
+  const loadPhoneMenu = () => {
+    if (PhoneMenu) return;
+    import("@/components/phone-menu").then(
+      (menu) => setPhoneMenu(() => menu.PhoneMenu),
+      () => setMenuOpen(false),
+    );
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per page, and again when the window becomes narrow
+  useEffect(() => {
+    const narrow = window.matchMedia(PHONE_MENU);
+    const load = () => {
+      if (narrow.matches) loadPhoneMenu();
+      else setMenuOpen(false);
+    };
+    load();
+    narrow.addEventListener("change", load);
+    return () => narrow.removeEventListener("change", load);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -68,129 +89,116 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
     return () => controller.abort();
   }, []);
 
-  const navigation = (
-    <div className="site-desktop-nav">
-      {TABS.map((tab) => (
-        <TopNavItem
-          key={tab.href}
-          as={Link}
-          href={tab.href}
-          label={tab.label}
-          isSelected={isActive(pathname, tab.href)}
-        />
-      ))}
-    </div>
-  );
-
-  const mobileNavigation = (
-    <MobileNav header="GocciaScript" label="Primary navigation" side="end">
-      <SideNavSection title="Explore" isHeaderHidden>
-        {TABS.map((tab) => (
-          <SideNavItem
-            key={tab.href}
-            as={Link}
-            href={tab.href}
-            onClick={closeMenu}
-            label={
-              tab.href === "/compatibility" && conformance
-                ? `Compatibility · ${conformance}`
-                : tab.label
-            }
-            isSelected={isActive(pathname, tab.href)}
-          />
-        ))}
-        <SideNavItem
-          href={GITHUB_REPO_URL}
-          onClick={closeMenu}
-          label="GitHub"
-          icon={<GithubIcon size={16} />}
-        />
-      </SideNavSection>
-    </MobileNav>
-  );
-
   return (
     <LinkProvider component={Link}>
       <div className="shell" data-screen-label="GocciaScript website">
-        <AppShell
-          height="auto"
-          variant="section"
-          contentPadding={0}
-          mobileNav={{
-            content: mobileNavigation,
-            breakpoint: "lg",
-            isOpen: menuOpen,
-            onOpenChange: setMenuOpen,
-          }}
-          topNav={
-            <TopNav
-              className="site-top-nav"
-              label="Primary navigation"
-              heading={
-                <TopNavHeading
-                  as={Link}
-                  logo={
-                    <span className="site-brand">
-                      <LogoMark size={36} />
-                      <span>
-                        Goccia<em>Script</em>
-                      </span>
-                    </span>
-                  }
-                  logoLabel="GocciaScript home"
-                  headingHref="/"
-                />
-              }
-              startContent={navigation}
-              endContent={
-                <div className="site-nav-actions">
-                  <IconButton
-                    label={
-                      theme === "dark"
-                        ? "Switch to light mode"
-                        : "Switch to dark mode"
-                    }
-                    icon={
-                      theme === "dark" ? (
-                        <SunIcon size={14} />
-                      ) : (
-                        <MoonIcon size={14} />
-                      )
-                    }
-                    variant="ghost"
-                    size="sm"
-                    aria-pressed={theme === "dark"}
-                    onClick={() =>
-                      chooseTheme(theme === "dark" ? "light" : "dark")
-                    }
+        <TextLink href="#content" color="inherit">
+          Skip to content
+        </TextLink>
+        <VStack as="header">
+          <TopNav
+            className="site-top-nav"
+            label="Primary navigation"
+            heading={
+              <Link
+                className="site-brand"
+                href="/"
+                aria-label="GocciaScript home"
+              >
+                <LogoMark size={36} />
+                <span>
+                  Goccia<em>Script</em>
+                </span>
+              </Link>
+            }
+            startContent={
+              <div className="site-desktop-nav">
+                {TABS.map((tab) => (
+                  <TopNavItem
+                    key={tab.href}
+                    as={Link}
+                    href={tab.href}
+                    label={tab.label}
+                    isSelected={isActive(pathname, tab.href)}
                   />
-                  <div className="site-desktop-actions">
-                    {conformance && (
-                      <Link
-                        className="nav-conformance"
-                        href="/compatibility"
-                        aria-label={`test262 ${conformance} passing on main. Open the compatibility dashboard`}
-                      >
-                        test262 {conformance}
-                      </Link>
-                    )}
-                    <a
-                      className="nav-cta"
-                      href={GITHUB_REPO_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                ))}
+              </div>
+            }
+            endContent={
+              <div className="site-nav-actions">
+                <IconButton
+                  label={
+                    theme === "dark"
+                      ? "Switch to light mode"
+                      : "Switch to dark mode"
+                  }
+                  icon={
+                    theme === "dark" ? (
+                      <SunIcon size={14} />
+                    ) : (
+                      <MoonIcon size={14} />
+                    )
+                  }
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={theme === "dark"}
+                  onClick={() =>
+                    chooseTheme(theme === "dark" ? "light" : "dark")
+                  }
+                />
+                <div className="site-desktop-actions">
+                  {conformance && (
+                    <Link
+                      className="nav-conformance"
+                      href="/compatibility"
+                      aria-label={`test262 ${conformance} passing on main. Open the compatibility dashboard`}
                     >
-                      <GithubIcon size={14} />
-                      <span>GitHub</span>
-                    </a>
-                  </div>
+                      test262 {conformance}
+                    </Link>
+                  )}
+                  <a
+                    className="nav-cta"
+                    href={GITHUB_REPO_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <GithubIcon size={14} />
+                    <span>GitHub</span>
+                  </a>
                 </div>
-              }
-            />
-          }
-        >
+                <IconButton
+                  label="Open navigation"
+                  icon={<Icon icon="menu" />}
+                  variant="ghost"
+                  aria-haspopup="dialog"
+                  aria-expanded={menuOpen}
+                  onClick={() => {
+                    setMenuOpen(true);
+                    loadPhoneMenu();
+                  }}
+                />
+              </div>
+            }
+          />
+        </VStack>
+        {PhoneMenu && (
+          <PhoneMenu
+            isOpen={menuOpen}
+            onOpenChange={setMenuOpen}
+            links={TABS.map((tab) => ({
+              href: tab.href,
+              label:
+                tab.href === "/compatibility" && conformance
+                  ? `Compatibility · ${conformance}`
+                  : tab.label,
+              isSelected: isActive(pathname, tab.href),
+            }))}
+          />
+        )}
+
+        <VStack as="main" id="content" tabIndex={-1}>
           {children}
-        </AppShell>
+        </VStack>
 
         <footer className="footer">
           <div className="container footer-inner">

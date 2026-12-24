@@ -71,13 +71,6 @@ html:not([data-theme]) {
   color-scheme: light;
 }
 
-/* Until the page's scripts run, Astryx's wrapper has the server's light theme
-   while `<html>` already has the visitor's. `color-scheme: inherit` would say
-   it for both, but Turbopack builds that as `normal`. */
-[data-theme="dark"] > body > [data-astryx-theme] {
-  color-scheme: dark;
-}
-
 /* Code is on a dark panel in both themes. Every palette colour is a
    `light-dark()` pair, so the panel's own scheme picks the dark one of each.
    Astryx's CodeBlock gets the same from the theme. */
@@ -94,13 +87,9 @@ html:not([data-theme]) {
 }
 
 /* ---------- base ---------- */
-/* Astryx's wrapper and the theme give plain text the sizes of Astryx's `Text`
-   and `Heading`. The site's own elements take theirs from what is around them,
-   from `body` down. */
-body > [data-astryx-theme] {
-  font-size: inherit;
-  line-height: inherit;
-}
+/* The theme gives plain text the sizes of Astryx's `Text` and `Heading`. The
+   site's own elements take theirs from what is around them, from `body`
+   down. */
 @layer base {
   h1,
   h2,
@@ -289,12 +278,32 @@ p {
   flex-direction: column;
 }
 
-/* Astryx owns the generic shell behavior; these selectors only carry the
-   project-specific wordmark and paper treatment. */
-.site-top-nav {
+.shell > a[href="#content"] {
+  position: absolute;
+  inset-block-start: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 60;
+  padding: 0.55rem 1rem;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--paper);
+}
+.shell > a[href="#content"]:not(:focus) {
+  clip-path: inset(50%);
+}
+#content {
+  outline: none;
+  overflow-x: clip;
+}
+.shell > header {
   position: sticky;
   top: 0;
   z-index: 50;
+  border-bottom: 1px solid var(--rule-soft);
+}
+/* Astryx owns the generic bar; these selectors only carry the
+   project-specific wordmark and paper treatment. */
+.site-top-nav {
   width: 100%;
   padding-inline: clamp(1.25rem, 3vw, 2.5rem);
   background: color-mix(in oklab, var(--paper) 90%, transparent);
@@ -309,6 +318,10 @@ p {
   font-size: 1.5rem;
   letter-spacing: -0.015em;
   white-space: nowrap;
+  text-decoration: none;
+}
+.site-brand:hover {
+  text-decoration: none;
 }
 .site-brand em {
   color: var(--accent);
@@ -322,6 +335,7 @@ p {
 }
 .site-desktop-nav {
   gap: 0.5rem;
+  margin-inline-start: 0.5rem;
 }
 .site-desktop-actions,
 .site-nav-actions {
@@ -369,8 +383,13 @@ p {
     display: none;
   }
 }
-/* 1024px, here and in the two blocks below, is where AppShell swaps its menu
-   button for the links (`breakpoint: "lg"` in site-shell.tsx). */
+/* 1024px, here and in the two blocks below, is where the menu button takes the
+   place of the links (`PHONE_MENU` in site-shell.tsx). */
+@media (min-width: 1024px) {
+  .site-nav-actions > [aria-haspopup="dialog"] {
+    display: none;
+  }
+}
 @media (min-width: 1024px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
@@ -676,17 +695,6 @@ p {
   border: 1px solid var(--rule-soft);
   border-bottom: 0;
   border-radius: 12px 12px 0 0;
-}
-.cmd-tabs [role="radio"][aria-checked="true"] {
-  color: var(--ink);
-  background: var(--paper);
-  font-weight: 600;
-}
-.cmd-tabs [role="radio"] svg {
-  flex-shrink: 0;
-}
-.cmd-tabs-wrap[data-command-set="os"] .cmd-tabs [role="radio"] {
-  min-width: 6rem;
 }
 .cmd-tabs-wrap [role="tabpanel"] pre {
   border-start-start-radius: 0;
@@ -2216,57 +2224,6 @@ a.info-term {
   color: var(--accent-2);
   border-color: var(--accent-2);
   box-shadow: inset 0 -2px 0 var(--accent-2);
-}
-.pg-segmented {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  margin: 0;
-  padding: 0.18rem;
-  background: var(--paper);
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-  min-inline-size: 13.5rem;
-  position: relative;
-  isolation: isolate;
-}
-.pg-segmented-indicator {
-  position: absolute;
-  inset-block: 0.18rem;
-  inset-inline-start: 0.18rem;
-  z-index: -1;
-  width: calc((100% - 0.36rem) / 2);
-  border-radius: 6px;
-  background: var(--accent);
-  transform: translateX(0);
-  transition: transform 0.18s ease;
-}
-.pg-segmented[data-active="bytecode"] .pg-segmented-indicator {
-  transform: translateX(100%);
-}
-@media (prefers-reduced-motion: reduce) {
-  .pg-segmented-indicator {
-    transition: none;
-  }
-}
-.pg-segmented button {
-  flex: 1 0 0;
-  min-height: 2rem;
-  padding: 0.35rem 0.9rem;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  transition:
-    color 0.14s ease,
-    background 0.14s ease;
-}
-.pg-segmented button[aria-checked="true"] {
-  background: var(--accent);
-  color: var(--accent-ink);
 }
 .pg-flags {
   display: inline-flex;
