@@ -62,20 +62,20 @@ type
   TWaitResult = (wrOk, wrNotEqual, wrTimedOut);
   { evaluated inside the waiter-list critical section: True if the cell still holds the expected value }
   TWaitCheck = function(Data: Pointer): Boolean;
+  TAsyncEventWait = procedure(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
 
 { Atomics.wait: suspends the calling thread on (Block, ByteIndex) if Check holds, until notified or
   TimeoutMs passes. TimeoutMs is +Infinity or >= 0 (25.4.13: NaN is +Infinity, a negative time 0).
-  When InterruptWord is set, end the wait once the engine raises that flag. The caller delivers the abort. }
+  When InterruptWord is set, end the wait once the engine raises that flag, and wait through AWait when it is given
+  (the run's wait, which the deadline's timer ends as it raises the flag). The caller delivers the abort. }
 function SharedWait(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
-  TimeoutMs: Double; InterruptWord: PLongInt): TWaitResult;
+  TimeoutMs: Double; InterruptWord: PLongInt; AWait: TAsyncEventWait = nil): TWaitResult;
 { Atomics.waitAsync: adds an async waiter for this thread with Token if Check holds (wrOk), else wrNotEqual.
   A notify posts Token to this thread's mailbox (SharedAsyncPoll). }
 function SharedWaitAsyncAdd(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
   Token: Integer): TWaitResult;
 { removes this thread's async waiter Token if it is still waiting (its timeout fired first): True if removed }
 function SharedAsyncCancel(Token: Integer): Boolean;
-type
-  TAsyncEventWait = procedure(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
 
 { waits up to TimeoutMs for this thread's async waiters to be notified; returns their tokens }
 function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArray;
@@ -352,7 +352,7 @@ begin
 end;
 
 function SharedWait(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
-  TimeoutMs: Double; InterruptWord: PLongInt): TWaitResult;
+  TimeoutMs: Double; InterruptWord: PLongInt; AWait: TAsyncEventWait): TWaitResult;
 const InterruptCheckMs = 10;
   { the longest one wait for the event: a far deadline is waited for in pieces }
   LongestWaitPieceMs = 1000000;
@@ -388,7 +388,7 @@ begin
     begin
       if Deadline - Now_ > LongestWaitPieceMs then Ms := LongestWaitPieceMs else Ms := Deadline - Now_;
       if (InterruptWord <> nil) and (Ms > InterruptCheckMs) then Ms := InterruptCheckMs;
-      RTLEventWaitFor(W.Event, Ms);
+      if (InterruptWord <> nil) and Assigned(AWait) then AWait(W.Event, Ms) else RTLEventWaitFor(W.Event, Ms);
     end;
     {$ENDIF}
   until False;

@@ -566,6 +566,12 @@ jobs:
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/test-deadline-end-test
           fi
 
+      - name: The deadline's timer ends a wait the engine's thread is in as it fires
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/limit-timer-on-time-test scripts/engine/limit-timer-on-time-test.pas
+          timeout 120 build/limit-timer-on-time-test
+
       - name: A stop published while the engine's thread raises its frame bound is noticed by the next call
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -921,6 +927,21 @@ jobs:
               ;;
           esac
           ./build.pas --prod testrunner
+
+      # macOS delays a plain timed wait by up to 150 ms: the deadline's timer must still fire within 20 ms of each
+      # deadline, because the timer thread sleeps on a critical kqueue timer (ADR 0314).
+      # The ends of a test's own deadline move the timer's deadline, which wakes that timer through its kqueue
+      - name: The deadline's timer wakes on time, and wakes when its deadline moves (macOS)
+        if: matrix.os == 'darwin'
+        run: |
+          set -euo pipefail
+          SDK_ROOT="$(xcrun --show-sdk-path)"
+          for t in limit-timer-on-time-test test-deadline-end-test; do
+            fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
+              -Fubuild/compiled/targets/testrunner -obuild/$t scripts/engine/$t.pas
+          done
+          perl -e 'alarm 180; exec @ARGV or die' build/limit-timer-on-time-test
+          perl -e 'alarm 120; exec @ARGV or die' build/test-deadline-end-test
 
       # For the heap-verification step of the JavaScript suite job below:
       # it runs with --gc-verify, which only the goccia host takes.

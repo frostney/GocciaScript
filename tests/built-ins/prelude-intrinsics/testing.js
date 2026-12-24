@@ -20,7 +20,7 @@ const valueChecked = (f) => {
   if (r.threw) throw r.error;
   return r.hits.filter((h) => !VALUE_READS.test(h));
 };
-const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error;
+const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error, PromiseCtor = Promise;
 
 // the other tests filter RegExp.prototype reads out (a strict comparison reads constructor); toEqual reads none
 test("toEqual compares RegExps without reading a RegExp.prototype member", () => {
@@ -218,6 +218,69 @@ test("a script's changes to the prototypes and to a matcher leave expect.extend'
     Set.prototype[Symbol.iterator] = saved[3];
     delete Object.prototype.pass;
   }
+});
+
+// an async matcher and a sync one whose result is an object: the prelude settles the first inside a Promise of its own
+// and looks for a then on the second only where the result or a prototype below Object.prototype has one. The tripwire
+// leaves every Promise built-in an accessor, as a script could, so here the first is settled through the then the
+// realm started with; the cases that replace a Promise built-in a script can reach are in
+// tests/built-ins/Goccia/expect/extend.js, where they meet the built-ins as the realm made them
+expect.extend({
+  toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
+});
+// what a pending assertion settled with: its message when it rejected, "passed" otherwise
+const outcome = async (assertion) => {
+  try {
+    await assertion;
+    return "passed";
+  } catch (e) {
+    return e.message;
+  }
+};
+
+test("an async expect.extend matcher, awaited, looks up nothing a script can replace but the species then asks for", async () => {
+  const r = await wire.watchAsync(async () => {
+    await expect(4).toBeEvenLater();
+    await expect(3).not.toBeEvenLater();
+    const message = await outcome(expect(3).toBeEvenLater());
+    return message;
+  });
+  if (r.threw) throw r.error;
+  expect(r.value).toBe("odd later");
+  // the tripwire makes Promise.prototype.constructor a getter, which a script could have done too, so the library
+  // does not await the result but settles it through the realm's then, which asks the constructor for the species of
+  // the Promise it makes (ECMA-262 27.2.5.4 step 3, 7.3.22 SpeciesConstructor); that Promise is not the one the
+  // assertion returns, so what it answers changes nothing. The failure names its error as every failing assertion does
+  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual([
+    "Promise[Symbol.species] getter", "Promise[Symbol.species] getter", "Promise[Symbol.species] getter",
+    "Error.prototype.name set",
+  ]);
+});
+
+test("a then on Object.prototype makes no sync expect.extend result a thenable", () => {
+  Object.prototype.then = () => "replaced";
+  let returned, thrown;
+  try {
+    returned = expect(4).toBeEvenValue();
+    try {
+      expect(3).toBeEvenValue();
+    } catch (e) {
+      thrown = e.message;
+    }
+  } finally {
+    delete Object.prototype.then;
+  }
+  expect(returned).toBe(undefined);
+  expect(thrown).toBe("odd");
+});
+
+test("a sync expect.extend matcher reads no then from Object.prototype", () => {
+  const r = withPrototypeAdditions(() => {
+    expect(4).toBeEvenValue();
+    expect(3).not.toBeEvenValue();
+  }, ["then", "pass", "message"]);
+  if (r.threw) throw r.error;
+  expect(r.hits).toEqual([]);
 });
 
 test("expect.stringMatching with a string runs its own pattern", () => {

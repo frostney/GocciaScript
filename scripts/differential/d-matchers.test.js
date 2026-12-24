@@ -2527,3 +2527,266 @@ describe("Set members and Map entries are compared with every candidate", () => 
     expect(keyed()).toEqual(keyed());
   });
 });
+
+// vitest's JestExtendPlugin settles a matcher's result that is an object with
+// a then method: the assertion returns result.then(settle), settle throwing
+// the matcher's message when pass fails its polarity. The assertion counts at
+// the expect call, so an unawaited one counts for its own test.
+const laterTurns = async (n) => {
+  for (const _ of Array.from({ length: n })) await null;
+};
+expect.extend({
+  async toBeAsyncTwo(received) {
+    return { pass: received === 2, message: () => `expected ${received} to be 2` };
+  },
+  async toBeSlowTwo(received) {
+    await laterTurns(50);
+    return { pass: received === 2, message: () => `slow ${received}` };
+  },
+  async toBeTimedTwo(received) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { pass: received === 2, message: () => `timed ${received}` };
+  },
+  async toRejectInside() {
+    throw new RangeError("the matcher failed");
+  },
+  async toResolveNoPass() {
+    return { message: () => "no pass" };
+  },
+  async toSeeIsNot() {
+    return { pass: !this.isNot, message: () => `isNot ${this.isNot}` };
+  },
+  toBeLaterThenable(received) {
+    return {
+      then(resolve) {
+        return Promise.resolve().then(() => resolve({ pass: received === 2, message: () => `later ${received}` }));
+      },
+    };
+  },
+  toBeAtOnceThenable(received) {
+    return {
+      then(resolve) {
+        resolve({ pass: received === 2, message: () => `at once ${received}` });
+        return "what then returned";
+      },
+    };
+  },
+  toHaveThrowingThen() {
+    return {
+      then() {
+        throw new TypeError("then threw");
+      },
+    };
+  },
+  toReturnAFunction() {
+    const result = () => {};
+    result.then = () => {};
+    result.pass = false;
+    result.message = () => "function result";
+    return result;
+  },
+});
+
+describe("an async expect.extend matcher as an assertion", () => {
+  test("a passing one resolves to undefined", async () => {
+    await expect(expect(2).toBeAsyncTwo()).resolves.toBe(undefined);
+  });
+
+  test("a failing one rejects with its message", async () => {
+    await expect(expect(1).toBeAsyncTwo()).rejects.toThrow("expected 1 to be 2");
+  });
+
+  test("negated", async () => {
+    await expect(1).not.toBeAsyncTwo();
+    await expect(expect(2).not.toBeAsyncTwo()).rejects.toThrow("expected 2 to be 2");
+  });
+
+  test("one that settles after many turns", async () => {
+    await expect(2).toBeSlowTwo();
+    await expect(expect(1).toBeSlowTwo()).rejects.toThrow("slow 1");
+  });
+
+  test("a matcher that rejects rejects the assertion with its error", async () => {
+    await expect(expect(1).toRejectInside()).rejects.toThrow(RangeError);
+    await expect(expect(1).not.toRejectInside()).rejects.toThrow("the matcher failed");
+  });
+
+  test("a result without pass fails, and passes negated", async () => {
+    await expect(expect(1).toResolveNoPass()).rejects.toThrow("no pass");
+    await expect(1).not.toResolveNoPass();
+  });
+
+  test("the matcher sees the polarity", async () => {
+    await expect(1).toSeeIsNot();
+    await expect(1).not.toSeeIsNot();
+  });
+
+  test("a thenable that settles later", async () => {
+    await expect(2).toBeLaterThenable();
+    await expect(expect(1).toBeLaterThenable()).rejects.toThrow("later 1");
+  });
+
+  test("the assertion returns what the thenable's then returned", () => {
+    expect(expect(2).toBeAtOnceThenable()).toBe("what then returned");
+  });
+
+  test("a thenable that settles at once with a failure throws at the call", () => {
+    expect(() => expect(1).toBeAtOnceThenable()).toThrow("at once 1");
+  });
+
+  test("a then that throws throws at the call", () => {
+    expect(() => expect(1).toHaveThrowingThen()).toThrow("then threw");
+  });
+
+  test("a function result is not a thenable", () => {
+    expect(() => expect(1).toReturnAFunction()).toThrow("function result");
+  });
+
+  test("through resolves and rejects", async () => {
+    await expect(Promise.resolve(2)).resolves.toBeAsyncTwo();
+    await expect(Promise.reject(2)).rejects.toBeAsyncTwo();
+    await expect(Promise.resolve(1)).resolves.not.toBeAsyncTwo();
+    await expect(Promise.reject(1)).rejects.not.toBeAsyncTwo();
+    await expect(expect(Promise.resolve(1)).resolves.toBeAsyncTwo()).rejects.toThrow("expected 1 to be 2");
+    await expect(expect(Promise.reject(2)).rejects.not.toBeAsyncTwo()).rejects.toThrow("expected 2 to be 2");
+  });
+
+  test("counts for expect.hasAssertions", async () => {
+    expect.hasAssertions();
+    await expect(2).toBeAsyncTwo();
+  });
+
+  test("an unawaited one counts for its own test", () => {
+    expect.assertions(1);
+    expect(2).toBeSlowTwo();
+  });
+
+  // it settles on a timer while the next test waits on a longer one: Vitest runs the next test meanwhile, so a
+  // count taken at settle would land there; GocciaScript runs a test's timers before the next test
+  test("an unawaited one settling later", () => {
+    expect(2).toBeTimedTwo();
+  });
+
+  test("never counts for the next test", async () => {
+    expect.assertions(1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(1).toBe(1);
+  });
+});
+
+describe("asymmetric matchers whose samples hold themselves", () => {
+  // a matcher whose sample holds the matcher itself
+  const arrayHolding = (ns = expect) => {
+    const sample = [];
+    const m = ns.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+  const objectHolding = (ns = expect) => {
+    const sample = {};
+    const m = ns.objectContaining(sample);
+    sample.self = m;
+    return m;
+  };
+  // m1 -> [m2] -> m2 -> [m1]: a cycle through two matchers
+  const lengthTwo = () => {
+    const s1 = [];
+    const s2 = [];
+    const m1 = expect.arrayContaining(s1);
+    s1.push(expect.arrayContaining(s2));
+    s2.push(m1);
+    return m1;
+  };
+  const holdingThrough = (wrap) => {
+    const sample = [];
+    const m = expect.arrayContaining(sample);
+    sample.push(wrap(m));
+    return m;
+  };
+  const holdingWith = (x) => {
+    const sample = [x];
+    const m = expect.arrayContaining(sample);
+    sample.push(m);
+    return m;
+  };
+
+  test("two arrayContaining matchers are equal", () => {
+    expect(arrayHolding()).toEqual(arrayHolding());
+    expect(arrayHolding()).toStrictEqual(arrayHolding());
+    expect({ k: arrayHolding() }).toMatchObject({ k: arrayHolding() });
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect(objectHolding()).toEqual(objectHolding());
+    expect(objectHolding()).toStrictEqual(objectHolding());
+  });
+
+  test("two expect.not matchers are equal", () => {
+    expect(arrayHolding(expect.not)).toEqual(arrayHolding(expect.not));
+    expect(objectHolding(expect.not)).toEqual(objectHolding(expect.not));
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(arrayHolding()).not.toEqual(arrayHolding(expect.not));
+    expect(arrayHolding()).not.toStrictEqual(arrayHolding(expect.not));
+  });
+
+  test("a cycle through two kinds of matcher", () => {
+    const make = () => {
+      const sample = {};
+      const m = expect.arrayContaining([expect.objectContaining(sample)]);
+      sample.m = m;
+      return m;
+    };
+    expect(make()).toEqual(make());
+  });
+
+  test("a cycle through an object, an array, a Set or a Map", () => {
+    expect(holdingThrough((m) => ({ m }))).toEqual(holdingThrough((m) => ({ m })));
+    expect(holdingThrough((m) => [m])).toEqual(holdingThrough((m) => [m]));
+    expect(holdingThrough((m) => new Set([m]))).toEqual(holdingThrough((m) => new Set([m])));
+    expect(holdingThrough((m) => new Map([["k", m]]))).toEqual(holdingThrough((m) => new Map([["k", m]])));
+  });
+
+  test("cycles of the same length are equal, of different length not", () => {
+    expect(lengthTwo()).toEqual(lengthTwo());
+    expect(arrayHolding()).not.toEqual(lengthTwo());
+  });
+
+  test("samples beside the cycle are compared", () => {
+    expect(holdingWith(1)).toEqual(holdingWith(1));
+    expect(holdingWith(1)).not.toEqual(holdingWith(2));
+  });
+
+  test("a matcher is equal to itself and to one holding it", () => {
+    const m = arrayHolding();
+    expect(m).toEqual(m);
+    expect(m).toEqual(expect.arrayContaining([m]));
+  });
+
+  test("a matcher met again beside another partner is not equal to it", () => {
+    const sample = [];
+    const m1 = expect.arrayContaining(sample);
+    const m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).not.toEqual(expect.arrayContaining([m3]));
+    expect(extendContext.equals(m1, expect.arrayContaining([m3]))).toBe(false);
+  });
+
+  test("under toStrictEqual, a matcher sharing its sample with another equals a matcher that holds the other", () => {
+    const sample = [];
+    const m1 = expect.arrayContaining(sample);
+    const m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).toStrictEqual(expect.arrayContaining([m3]));
+  });
+
+  test("the equals an expect.extend matcher is given", () => {
+    const { equals } = extendContext;
+    const { iterableEquality } = extendContext.utils;
+    expect(equals(arrayHolding(), arrayHolding())).toBe(true);
+    expect(equals(arrayHolding(), arrayHolding(), [iterableEquality])).toBe(true);
+    expect(equals(arrayHolding(), arrayHolding(), [], true)).toBe(true);
+    expect(equals(arrayHolding(), arrayHolding(expect.not))).toBe(false);
+  });
+});

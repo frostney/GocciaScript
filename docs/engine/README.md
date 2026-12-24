@@ -120,6 +120,36 @@ frame bound dropped when it is set. `scripts/engine/frame-bound-stop-test.pas` p
 inside each of the four windows (`FrameBoundWindowHook` in `Goccia.VM`, a hook for tests that only a host's own code
 sets) and checks that the next call ends the run.
 
+**The deadline's timer.** The timer thread fires at the deadline. Its fire also ends a wait the run is in: a fetch,
+`Atomics.wait`, an `Atomics.waitAsync` timeout or a host's work. So a waiting run stops at the deadline too, not at
+the end of its wait. While the engine's thread waits (`WaitForRunEvent` in `Goccia.VM`), it gives its event to the
+timer (`RunWait`), and the timer thread sets it as it fires. Both happen under the timer's lock, so a fire is never
+missed.
+
+A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
+fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
+code makes on its own, such as a plain `RTLEventWaitFor`, is not ended at the deadline.
+
+On macOS the thread sleeps on a kqueue timer marked critical (`NOTE_CRITICAL`), which the system barely delays. The
+plain timed wait it used before woke up to 150 ms late on hosted CI runners, and up to 200 ms at background priority.
+Now a loop or a wait there stops within a few milliseconds of the deadline, though at background priority on Apple
+silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
+27 ms late. A timer naps a day at most, however far off its deadline is.
+
+On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
+child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
+the run goes on as late as that wakes. [ADR
+0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements, and
+[ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
+
+`scripts/engine/limit-timer-on-time-test.pas` checks this. A native wait of 20 s under a deadline of 200 ms must end
+within 2 s, and a run of 300 ms under a deadline of 2e13 ms must leave the timer thread asleep. On macOS the run's
+kqueue must close on exec and be closed when the run ends, and a loop, calls, native work and the waits must each end
+as a timeout, with the timer firing within 20 ms of the deadline in three of five attempts. `LimitTimerPlainWait` and
+`LimitTimerFiredLateMs` (`Goccia.VM`, settings for tests that only a host's own code uses) make the timer use the
+plain timed wait and say how late it fired, so the test can show what the critical timer changes. On a desktop Mac the
+plain wait is late enough for that only at background priority (`taskpolicy -b`).
+
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
 runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
@@ -131,10 +161,9 @@ on an idle machine with sources that each repeat one construct, a run ended with
 100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which
 `VMInit` installs and `VMDone` clears. Under a deadline each look reads the clock and fires a deadline that has
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
-thread, whose timed wait a system may delay: on macOS a wake-up 150 ms late was measured on a hosted CI runner,
-and [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) has the
-kernel's rule. Running code still stops when that thread wakes, except at a compile it starts (the `Function`
-constructor, a dynamic `import()`), which stops by the clock too.
+thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
+code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
+`import()`), which stops by the clock too.
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
@@ -633,6 +662,8 @@ compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Run
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner;
 on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
+On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
+`scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's
