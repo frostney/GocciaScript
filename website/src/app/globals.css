@@ -144,7 +144,8 @@ body {
 }
 
 /* The rules for links, headings and paragraphs are for the site's own. An
-   Astryx component has the look the theme gives it. */
+   Astryx component has the look the theme gives it, but for `AnchorH1` to
+   `AnchorH3`, which stand among the site's own headings. */
 a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;
@@ -251,10 +252,10 @@ pre,
   font-feature-settings: "liga" 0;
 }
 
-h1:where(:not([class*="astryx-"])),
-h2:where(:not([class*="astryx-"])),
-h3:where(:not([class*="astryx-"])),
-h4:where(:not([class*="astryx-"])) {
+h1:where(:not([class*="astryx-"]), .anchor-heading),
+h2:where(:not([class*="astryx-"]), .anchor-heading),
+h3:where(:not([class*="astryx-"]), .anchor-heading),
+h4:where(:not([class*="astryx-"]), .anchor-heading) {
   font-family: var(--display);
   font-weight: 400;
   letter-spacing: -0.01em;
@@ -262,17 +263,17 @@ h4:where(:not([class*="astryx-"])) {
   line-height: 1.08;
   color: var(--ink);
 }
-h1:where(:not([class*="astryx-"])) {
+h1:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: clamp(3rem, 7vw, 5.5rem);
 }
-h2:where(:not([class*="astryx-"])) {
+h2:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: clamp(2rem, 4vw, 3.25rem);
 }
-h3:where(:not([class*="astryx-"])) {
+h3:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: clamp(1.4rem, 2.2vw, 1.85rem);
   letter-spacing: -0.005em;
 }
-h4:where(:not([class*="astryx-"])) {
+h4:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: 1.15rem;
   font-family: var(--body);
   font-weight: 600;
@@ -2674,6 +2675,7 @@ a.info-term {
   font-family: var(--display);
   font-size: 1.25rem;
   font-weight: 400;
+  line-height: 1.08;
   letter-spacing: -0.005em;
   margin-bottom: 0.25rem;
 }
@@ -3462,6 +3464,7 @@ a.info-term {
   font-family: var(--display);
   font-size: 1.25rem;
   font-weight: 400;
+  line-height: 1.08;
   letter-spacing: -0.01em;
   margin: 0;
 }
