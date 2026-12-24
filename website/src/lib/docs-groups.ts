@@ -43,6 +43,10 @@ const USE: DocsGroup[] = [
         text: "The engine, its defaults, how to install it and a tour of the language.",
       },
       {
+        path: "docs/installation.md",
+        text: "What the install commands do, how to install from an archive, and which systems it runs on.",
+      },
+      {
         path: "docs/questions.md",
         text: "Short answers on compatibility, TypeScript, Node.js, the sandbox and production use.",
       },

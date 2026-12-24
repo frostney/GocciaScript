@@ -18,11 +18,15 @@ export function fetchFromGitHub(
   return fetch(`${GITHUB_API_URL}/${path}`, { ...init, headers });
 }
 
+/** The version a release's tag names: older tags begin with a `v`. */
+export const versionOfTag = (tag: string) => tag.replace(/^v/i, "");
+
 export type ReleaseInfo = {
   tagName: string;
   name: string | null;
   htmlUrl: string;
   publishedAt: string | null;
+  assets: readonly { name: string; url: string; bytes: number }[];
 };
 
 // Pre-1.0 = the major version is 0. While in 0.x.y the public API is not
@@ -45,6 +49,7 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       name?: string | null;
       html_url?: string;
       published_at?: string | null;
+      assets?: { name: string; browser_download_url: string; size: number }[];
     };
     if (
       typeof data.tag_name !== "string" ||
@@ -57,6 +62,13 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       name: data.name ?? null,
       htmlUrl: data.html_url,
       publishedAt: data.published_at ?? null,
+      assets: (data.assets ?? []).map(
+        ({ name, browser_download_url, size }) => ({
+          name,
+          url: browser_download_url,
+          bytes: size,
+        }),
+      ),
     };
   } catch {
     return null;
@@ -70,7 +82,7 @@ export type Semver = {
   tag: string;
 };
 
-export function parseSemverTag(t: string): Semver | null {
+function parseSemverTag(t: string): Semver | null {
   const s = t.replace(/^v/, "");
   const m = s.match(/^(\d+)\.(\d+)\.(\d+)/);
   if (!m) return null;

@@ -1,7 +1,7 @@
 import {
   BrowserEngine,
   createWasmRunnerWorker,
-  fetchDeployedBrowserEngine,
+  fetchDeployedBrowserModule,
   runWithRedeployRetry,
 } from "@/lib/browser-engine";
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
@@ -54,13 +54,9 @@ export async function runSandbox(
       onStarted,
       currentModuleUrl: async () => {
         if (!isLatest()) return null;
-        const deployed = await fetchDeployedBrowserEngine(version);
+        const deployed = await fetchDeployedBrowserModule(version);
         // `stop()` reaches no run while this one waits here.
-        if (!deployed || !isLatest()) return null;
-        return {
-          url: deployed.modules.loader,
-          icuDataUrl: deployed.modules.icuData,
-        };
+        return isLatest() ? deployed : null;
       },
     })) as RunOutput & { exitCode: number | null; signal: string | null };
     const stderr =

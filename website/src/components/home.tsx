@@ -18,6 +18,7 @@ import {
   CodeText,
   PageSection,
   Prose,
+  SectionHeading,
   TextLink,
 } from "@/components/page-section";
 import type { ReleaseInfo } from "@/lib/github";
@@ -35,14 +36,6 @@ import {
 } from "@/lib/home";
 import type { Figure } from "@/lib/home-figures";
 import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
-
-function SectionHeading({ children }: { children: string }) {
-  return (
-    <Heading level={2} type="display-3" textWrap="balance">
-      {children}
-    </Heading>
-  );
-}
 
 function EvidenceFigure({ value, text, link, hasPassed }: Figure) {
   return (

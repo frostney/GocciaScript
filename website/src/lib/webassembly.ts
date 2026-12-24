@@ -3,8 +3,10 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
   type ReleaseInfo,
+  versionOfTag,
 } from "@/lib/github";
 import type { CodeSample, OutputLine } from "@/lib/home";
+import { wasmDownload } from "@/lib/install-commands";
 import {
   BATCH,
   failed,
@@ -20,8 +22,10 @@ import type { RunOptions } from "../../../packages/gocciascript/src/types";
 // page and its Markdown alternate. Each output is what the version named beside
 // it printed. Tests run the code again on the module of the current source:
 // `webassembly-samples.test.ts` the scripts that the page can run, and the npm
-// package's `tests/node/page.test.mjs` the just-bash and Node.js code and the
-// session. Wasmtime, Wasmer and the AI SDK are checked by hand.
+// package's `tests/node/page.test.mjs` the just-bash and Node.js code, and the
+// session in just-bash. The rest is checked by hand: the versions named, the
+// session in an eve agent, the browser code, `npx`, Wasmtime, Wasmer and the
+// AI SDK.
 
 export const WASM_TITLE = {
   before: "JavaScript in a sandbox, in one",
@@ -31,7 +35,7 @@ export const WASM_TITLE = {
 export const WASM_INTRO =
   "Give your agent its own JavaScript, or run scripts in a browser, in Node or in a WebAssembly runtime. A script reaches only the files its host shares.";
 export const WASM_DESCRIPTION =
-  "GocciaScript as WebAssembly: a JavaScript sandbox for eve and just-bash agents, Node.js, Bun, browsers and WebAssembly runtimes.";
+  "GocciaScript as one WebAssembly file: a JavaScript sandbox for browsers, Node.js, Bun, WebAssembly runtimes, and agents with eve or just-bash.";
 
 export const npmVersionText = (version: string) =>
   `Version ${version}.${/^0\./.test(version) ? " It is pre-1.0 and can still change, so pin a version." : ""}`;
@@ -40,10 +44,9 @@ export const npmVersionText = (version: string) =>
 export function moduleDownload(release: ReleaseInfo | null) {
   if (!release)
     return { href: GITHUB_RELEASES_URL, label: "Download the module" };
-  const version = release.tagName.replace(/^v/, "");
   return {
-    href: `${GITHUB_REPO_URL}/releases/download/${release.tagName}/gocciascript-${version}-wasm32-wasip1.tar.gz`,
-    label: `Download the module, ${version}`,
+    href: wasmDownload(release.tagName).url,
+    label: `Download the module, ${versionOfTag(release.tagName)}`,
   };
 }
 
@@ -376,7 +379,7 @@ console.log(stdout);`,
     language: "ts",
     code: `import { runFile } from "gocciascript";
 
-const text = (path) => fetch(path).then((res) => res.text());
+const text = (path: string) => fetch(path).then((res) => res.text());
 const files = {
   "outliers.ts": await text("/outliers.ts"),
   "batch.json": await text("/batch.json"),
@@ -647,7 +650,7 @@ export const DIFFERENCES: readonly {
 }[] = [
   {
     title: "Speed",
-    text: "Scripts run in the interpreter. The JIT compiler is in the native build for Linux on x64 only. A time limit slows a script by little. The Are We Fast Yet benchmarks took 1.07 times as long with one as without, in December 2026 on Node.js 24.18 and a Mac with Apple silicon.",
+    text: "Scripts run in the interpreter. The JIT compiler is in the native build for Linux on x64 only. A time limit slows a script only a little. The Are We Fast Yet benchmarks took 1.07 times as long with one as without, in December 2026 on Node.js 24.18 and a Mac with Apple silicon.",
     link: {
       href: `${GITHUB_REPO_URL}/blob/main/docs/adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md`,
       label: "The measurement",

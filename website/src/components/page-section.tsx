@@ -1,3 +1,4 @@
+import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Link } from "@astryxdesign/core/Link";
 import { Section } from "@astryxdesign/core/Section";
@@ -40,6 +41,21 @@ export function PageHead({
       </VStack>
       {children}
     </HStack>
+  );
+}
+
+/** The heading of a part of a page. With an `id`, a link can open the part. */
+export function SectionHeading({
+  id,
+  children,
+}: {
+  id?: string;
+  children: string;
+}) {
+  return (
+    <Heading id={id} level={2} type="display-3" textWrap="balance">
+      {children}
+    </Heading>
   );
 }
 
@@ -88,8 +104,8 @@ export function Prose({ children }: { children: ReactNode }) {
 }
 
 /** A link in a page's text. Next.js loads a page before it is asked for. A file,
- *  such as the JSON of all runs, is a plain link, so that only a visitor who
- *  wants it loads it. */
+ *  such as the JSON of all runs or an install script, is a plain link, so that
+ *  only a visitor who wants it loads it. */
 export function TextLink({
   href,
   children,
@@ -99,7 +115,7 @@ export function TextLink({
 }) {
   return (
     <Link
-      as={/^\/api\/|\.md$/.test(href) ? "a" : undefined}
+      as={/^\/(api\/|install(\.ps1)?$)|\.md$/.test(href) ? "a" : undefined}
       href={href}
       type="large"
       weight="normal"

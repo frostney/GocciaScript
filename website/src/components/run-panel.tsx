@@ -186,7 +186,9 @@ export function RunPanel<Option extends RunOption>({
             setIsEditing(!isEditing);
           }}
         />
-        <Text color="dimmed">{status()}</Text>
+        <Text color="dimmed" role="status">
+          {status()}
+        </Text>
       </HStack>
       <Divider />
     </>
@@ -205,6 +207,7 @@ export function RunPanel<Option extends RunOption>({
           {choices}
           {controls}
           <PanelOutput
+            isLive
             lines={[
               { text: host.call(sample, option), tone: "dimmed" },
               ...output(),

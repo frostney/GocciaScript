@@ -65,11 +65,16 @@ export function FrameworkTabs({ children }: { children: ReactNode }) {
         onChange={setId}
         label={framework.label}
       >
-        {framework.steps.map((step, index) => (
-          <Fragment key={step.title}>
-            {index > 0 && <Divider />}
-            <PanelCode {...step} hasCopyButton />
-          </Fragment>
+        {/* The page's HTML holds the others too, as in CodePanel. */}
+        {FRAMEWORKS.map(({ id, steps }) => (
+          <VStack key={id} hidden={id !== framework.id}>
+            {steps.map((step, index) => (
+              <Fragment key={step.title}>
+                {index > 0 && <Divider />}
+                <PanelCode {...step} hasCopyButton />
+              </Fragment>
+            ))}
+          </VStack>
         ))}
       </PanelFrame>
     </>

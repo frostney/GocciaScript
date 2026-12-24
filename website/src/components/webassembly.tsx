@@ -11,6 +11,7 @@ import {
   PageHead,
   PageSection,
   Prose,
+  SectionHeading,
   TextLink,
 } from "@/components/page-section";
 import {
@@ -42,14 +43,6 @@ import {
   WASM_INTRO,
   WASM_TITLE,
 } from "@/lib/webassembly";
-
-function SectionHeading({ id, children }: { id: string; children: string }) {
-  return (
-    <Heading id={id} level={2} type="display-3" textWrap="balance">
-      {children}
-    </Heading>
-  );
-}
 
 export function WebAssemblyPage({
   engine,

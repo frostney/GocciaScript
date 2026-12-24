@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 export { AGENT_DISCOVERY_LINK_HEADER } from "./agent-discovery-header.mjs";
 
+import { versionOfTag } from "./github";
 import { MAX_GOCCIA_CODE_BYTES } from "./goccia-code-limit";
 import { gocciaRunInputSchema } from "./goccia-tool-schema";
 import { FACTS, GOCCIASCRIPT_SUMMARY } from "./positioning";
@@ -123,7 +124,7 @@ export function buildMcpServerCard(origin: string, version = "nightly") {
 
 export function versionFromReleaseTag(tagName: string | null | undefined) {
   if (!tagName) return "nightly";
-  return tagName.replace(/^v/i, "");
+  return versionOfTag(tagName);
 }
 
 const facts = (origin: string) =>
@@ -209,7 +210,7 @@ ${facts(origin)}
 - What is tested, with the latest results: ${absoluteUrl(origin, "/results")}
 - Live ECMAScript compatibility dashboard: ${absoluteUrl(origin, "/compatibility")}
 - Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN_PATH)}
-- npm package and WebAssembly module, for agents, Node.js, Bun, browsers and WebAssembly runtimes: ${absoluteUrl(origin, "/webassembly")}
+- WebAssembly module and npm package, for browsers, Node.js, Bun, WebAssembly runtimes and agents: ${absoluteUrl(origin, "/webassembly")}
 - FreePascal embedding API: ${absoluteUrl(origin, "/docs/embedding")}
 - Source repository: https://github.com/frostney/GocciaScript
 

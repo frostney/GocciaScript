@@ -9,7 +9,6 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { captureClientEvent } from "@/components/analytics";
 import { AnimatedOutput } from "@/components/animated-output";
-import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
 import { useEditorExit } from "@/components/editor-exit";
 import { HighlightedCode } from "@/components/highlighted-code";
@@ -23,6 +22,7 @@ import {
   SparkleIcon,
   TerminalIcon,
 } from "@/components/icons";
+import { useRunShortcut } from "@/components/visitor-system";
 import {
   BrowserEngine,
   type BrowserRunOutcome,
