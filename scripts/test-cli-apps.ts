@@ -4033,6 +4033,69 @@ await section("Test262 Runner: sloppy eval declarations reuse, skip or conflict 
   ]);
 });
 
+// #3458: ES2026 §19.2.1.3 step 3.d — a var or function of a non-strict direct
+// eval conflicts with a declaration of any block between the eval and its
+// variable environment. §B.3.4 skips a catch clause's parameter, not its
+// block, and the walk goes on past the clause.
+await section("Test262 Runner: a direct eval's var conflicts with the blocks around it...", async () => {
+  const blocks = {
+    "block function": ["{ function b() {} CODE }", "SyntaxError"],
+    "let outside a catch clause": ["{ let b; try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "function outside a catch clause": ["{ function b() {} try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "let outside two catch clauses": [
+      "{ let b; try { throw 1; } catch (b) { try { throw 2; } catch (b) { CODE } } }", "SyntaxError"],
+    "let of a switch outside a catch clause": [
+      "switch (1) { case 1: let b; try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "let in a catch clause's block": ["try { throw 1; } catch (e) { let b; CODE }", "SyntaxError"],
+    "function in a catch clause's block": ["try { throw 1; } catch (e) { function b() {} CODE }", "SyntaxError"],
+    "catch parameter": ["try { throw 1; } catch (b) { CODE }", "none"],
+    "two catch parameters": ["try { throw 1; } catch (b) { try { throw 2; } catch (b) { CODE } }", "none"],
+    "let of another function": ["{ let b; (() => { try { throw 1; } catch (b) { CODE } })(); }", "none"],
+  };
+  const evals = ["eval('var b');", "eval('function b() {}');", "eval(\"eval('var b')\");"];
+  const cases = Object.entries(blocks).flatMap(([name, [code, result]]) =>
+    evals.map((call) => ({ label: `${name}: ${call}`, code: code.replace("CODE", () => call), result })));
+  // the eval in the caller's own scope, and in eval code that shares the caller's variable environment
+  const wraps = [(code: string) => code, (code: string) => `eval(${JSON.stringify(code)});`];
+  const lines = wraps.flatMap((wrap) => cases.flatMap(({ label, code, result }) => {
+    const report = (where: string) => `print(${JSON.stringify(`${where}, ${label}`)}, error);`;
+    const run = `var error = 'none'; try { ${wrap(code)} } catch (e) { error = e.name; }`;
+    return [
+      { line: `(function () { ${run} ${report("function")} })();`, expected: `function, ${label} ${result}` },
+      { line: `${run} ${report("global")}`, expected: `global, ${label} ${result}` },
+    ];
+  }));
+  expectEvalHostProbe("eval var against the blocks around it", lines.map(({ line }) => line),
+    lines.map(({ expected }) => expected));
+
+  // §B.3.2.3: a function in a block of the eval code gets no var where one would conflict, and does not throw
+  expectEvalHostProbe("eval block function against the blocks around it", [
+    "(function () {",
+    "  { let b = 'let'; try { throw 1; } catch (b) { eval('{ function b() {} }'); } }",
+    "  print(typeof b);",
+    "  { function c() {} eval('{ function c() { return 1; } } print(typeof c())'); }",
+    "  try { throw 1; } catch (d) { eval('{ function d() {} }'); }",
+    "  print(typeof d);",
+    "})();",
+  ], ["undefined", "undefined", "function"]);
+});
+
+// #3459: ES2026 §19.2.1.1 — a direct eval of strict code is strict code, and
+// so is a direct eval in it.
+await section("Test262 Runner: a direct eval in strict eval code is strict at every depth...", async () => {
+  const nest = (depth: number, code: string): string =>
+    depth === 0 ? code : `eval(${JSON.stringify(nest(depth - 1, code))})`;
+  const lines = [1, 2, 3, 4].flatMap((depth) => {
+    const strict = `eval(${JSON.stringify(`'use strict'; ${nest(depth, "(function () { return this; })() === undefined")}`)})`;
+    const early = `eval(${JSON.stringify(`'use strict'; ${nest(depth, "delete depthGlobal")}`)})`;
+    const sloppy = nest(depth, "(function () { return this; })() === undefined");
+    const run = `print(${depth}, ${strict}, ${sloppy}); try { print(${early}); } catch (e) { print(e.name); }`;
+    return [run, `{ let block; ${run} }`, `(function () { ${run} })();`];
+  });
+  expectEvalHostProbe("strict eval depth", ["var depthGlobal = 1;", ...lines],
+    [1, 2, 3, 4].flatMap((depth) => Array.from({ length: 3 }, () => [`${depth} true false`, "SyntaxError"]).flat()));
+});
+
 // Block Static Semantics: Early Errors (sec-block-static-semantics-early-errors,
 // §14.2.1): a block may not declare a name twice, except that non-strict code
 // may declare a function twice (B.3.2). Eval code gets its early errors before

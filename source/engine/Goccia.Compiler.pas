@@ -553,6 +553,9 @@ const
   { a parameter under the body's own variable environment (10.2.11 step 28): an eval var of its name is a new
     binding of that environment, which the body then reads instead }
   efParamBinding = 256;
+  { a function declared in a block of the caller's: a lexical binding (14.2.3), though never uninitialized; or a catch
+    clause's binding that hides one an eval var conflicts with (CatchHidesEvalConflict) }
+  efBlockFunc = 512;
   RESERVED_HOME = 1;   { offsets after the parameters for non-arrow functions }
   { the offsets a jump's C field holds (InsC reads it as a signed 24-bit number) }
   JUMP_OFFSET_MIN = -(1 shl 23);
@@ -596,7 +599,9 @@ type
     Captured: Boolean;
     IsFunctionTop: Boolean;
     IsSwitch: Boolean;   { a switch's case block: its declarations may be skipped, so reads are always checked }
-    IsCatch: Boolean;    { a catch clause's environment: its bindings do not conflict with an eval's vars (B.3.4) }
+    { a catch clause's scope: how many of its first bindings are the parameter's (MaxInt while they are declared). Those
+      do not conflict with an eval's vars (B.3.4); the ones after them, the block's own declarations, do }
+    CatchBindings: Integer;
     { past 8 bindings, Find uses a hash index: slot -> binding index + 1 (bundles have scopes of thousands) }
     Index: array of Integer;
     function Find(const N: UnicodeString): Integer;
@@ -961,6 +966,7 @@ type
     function LastChildUsesHome: Boolean;
     procedure CompileDeleteIdent(const N: UnicodeString; Dest: Integer);
     function BuildEvalDesc: UnicodeString;
+    function CatchHidesEvalConflict(const N: UnicodeString; At, From: Integer): Boolean;
     { a direct eval at a Script's (or global eval code's) top level inside blocks: the block bindings and this, and
       in non-strict code the global object as the eval's variable environment }
     function BuildEvalDescTop: UnicodeString;
@@ -3240,6 +3246,13 @@ begin
   T^.Lazy := Stub;
 end;
 
+{ goal 4: a caller's binding with these flags stands between the eval and its variable environment, so a var or function
+  of its name is a SyntaxError (19.2.1.3 step 3.d); a catch clause's is not (B.3.4) }
+function ConflictsWithEvalVar(Fl: Integer): Boolean;
+begin
+  Result := (Fl and efSameFunc <> 0) and (Fl and efCatch = 0) and (Fl and (efLexical or efBlockFunc) <> 0);
+end;
+
 { where a parameter starts for Istanbul's default-arg branch: the parser's record of it, else -1 }
 function ParamStart(const P: TGocciaParameter): Integer;
 begin
@@ -3756,8 +3769,7 @@ begin
               else TopLex.Add(Params[I].Name);
             if (Outer <> nil) and Outer.IsEvalOuter then
               for I := 0 to Outer.Scopes[0].Count - 1 do
-                if (EvalFlags[Outer.Scopes[0].Bindings[I].Reg] and (efLexical or efSameFunc or efCatch)) =
-                   (efLexical or efSameFunc) then
+                if ConflictsWithEvalVar(EvalFlags[Outer.Scopes[0].Bindings[I].Reg]) then
                   TopLex.Add(Outer.Scopes[0].Bindings[I].Name);
             CollectAnnexB(Nodes, TopLex, Names);
           finally
@@ -4339,6 +4351,32 @@ begin
     end;
 end;
 
+{ binding J of the block scope Sc is a function declaration's (HoistBlock declares it initialized) }
+function IsBlockFunc(Sc: TScope; J: Integer): Boolean;
+begin
+  Result := (J >= Sc.CatchBindings) and not Sc.Bindings[J].IsLexical and not Sc.Bindings[J].IsFnName and not Sc.Bindings[J].IsParam and
+    (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%');
+end;
+
+{ the binding N of the current function's catch clause at block scope At hides one that an eval's var of the name
+  conflicts with: a block's of the same function, or, in eval code that shares its caller's variable environment, the
+  caller's. EvalDeclarationInstantiation goes on past the catch clause (B.3.4), so it meets that one }
+function TCompiler.CatchHidesEvalConflict(const N: UnicodeString; At, From: Integer): Boolean;
+var I, J: Integer; Sc: TScope;
+begin
+  for I := At - 1 downto From do
+  begin
+    Sc := FS.Scopes[I];
+    J := Sc.Find(N);
+    if (J >= Sc.CatchBindings) and (J >= 0) and (Sc.Bindings[J].IsLexical or ((I > 0) and IsBlockFunc(Sc, J))) then Exit(True);
+  end;
+  Result := False;
+  if (FS.Parent = nil) or not FS.Parent.IsEvalOuter or FS.Tpl^.IsStrict then Exit;
+  Sc := FS.Parent.Scopes[0];
+  J := Sc.Find(N);
+  if J >= 0 then Result := (EvalDepth[Sc.Bindings[J].Reg] = 0) and ConflictsWithEvalVar(EvalFlags[Sc.Bindings[J].Reg]);
+end;
+
 function TCompiler.BuildEvalDescTop: UnicodeString;
 var Seen: TStringList; I, J, Fl, From: Integer; Sc: TScope;
   procedure Add(const N: UnicodeString; Kind, Idx, Flags: Integer);
@@ -4385,8 +4423,12 @@ begin
             FS.Tpl^.Code[Sc.Bindings[J].HoleNop] := Ins(opLoadHole, Sc.Bindings[J].Reg, 0, 0);
         end
         else Fl := Fl or efInitialized;
-        if Sc.IsCatch then Fl := Fl or efCatch;
-        if (I = 0) and not Sc.Bindings[J].IsLexical then Fl := Fl or efVarLevel;
+        if J < Sc.CatchBindings then
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I, From) then Fl := Fl or efBlockFunc
+          else Fl := Fl or efCatch;
+        if not Sc.Bindings[J].IsLexical then
+          if I = 0 then Fl := Fl or efVarLevel
+          else if IsBlockFunc(Sc, J) then Fl := Fl or efBlockFunc;
         MarkCaptured(FS, Sc.Bindings[J].Reg);
         Add(Sc.Bindings[J].Name, 0, Sc.Bindings[J].Reg, Fl);
       end;
@@ -4481,19 +4523,22 @@ begin
             FS.Tpl^.Code[Sc.Bindings[J].HoleNop] := Ins(opLoadHole, Sc.Bindings[J].Reg, 0, 0);
         end
         else Fl := Fl or efInitialized;
-        if Sc.IsCatch then Fl := Fl or efCatch;
+        if J < Sc.CatchBindings then
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I, 0) then Fl := Fl or efBlockFunc
+          else Fl := Fl or efCatch;
         if (I = 0) and not Sc.Bindings[J].IsLexical then
         begin
           Fl := Fl or efVarLevel;
           { the parameters, while their initializers run: a var of the eval may not share their names }
           if InParamInit and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then Fl := Fl or efParamEnv;
-        end;
+        end
+        else if (I > 0) and IsBlockFunc(Sc, J) then Fl := Fl or efBlockFunc;
         { a parameter under the body's own variable environment: an eval in the body declares a new binding }
         if Sc.Bindings[J].IsParam and not InParamInit then Fl := (Fl and not efVarLevel) or efParamBinding;
         MarkCaptured(FS, Sc.Bindings[J].Reg);
         Add(Sc.Bindings[J].Name, 0, Sc.Bindings[J].Reg, Fl);
         { a catch binding over a var of the function (B.3.4): the eval's functions are that var's, as '%var N' }
-        if Sc.IsCatch and (I > 0) and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then
+        if (J < Sc.CatchBindings) and (I > 0) and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then
         begin
           VJ := FS.Scopes[0].Find(Sc.Bindings[J].Name);
           if (VJ >= 0) and not FS.Scopes[0].Bindings[VJ].IsLexical and (Seen.IndexOf('%var ' + Sc.Bindings[J].Name) < 0) then
@@ -4629,7 +4674,7 @@ begin
         EvalSkipLocal.Add(N);
         Continue;
       end;
-      if ((Fl and efLexical) <> 0) and ((Fl and efSameFunc) <> 0) and ((Fl and efCatch) = 0) then
+      if ConflictsWithEvalVar(Fl) then
       begin
         { a B.3.2 function name only stays unhoisted }
         if (AnnexBFuncs <> nil) and (Names.IndexOf(N) >= 0) and (VarOnly.IndexOf(N) < 0) then
@@ -7408,7 +7453,7 @@ begin
     { 14.15.3: the statement's value is the catch block's, UpdateEmpty(C, undefined) }
     if FS.CplP1 <> 0 then Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
     PushScope;
-    FS.Scopes[FS.ScopeCount - 1].IsCatch := True;
+    FS.Scopes[FS.ScopeCount - 1].CatchBindings := MaxInt;
     if S.CatchParam <> '' then
     begin
       R := DeclareLocal(S.CatchParam, False, S.CatchParamLine, S.CatchParamColumn);
@@ -7463,6 +7508,7 @@ begin
       DeclareMatchBindings(S.CatchPattern);
       MatchTest(ExcReg, S.CatchPattern, MissL);
     end;
+    FS.Scopes[FS.ScopeCount - 1].CatchBindings := FS.Scopes[FS.ScopeCount - 1].Count;
     { the binding has its copy and the pattern matched (a miss jumps past the block and rethrows from ExcReg):
       nothing reads ExcReg again, so it is cleared, and an exception the block drops, or never bound, is
       reclaimable while the block runs (a finally handler writes ExcReg again when it catches) }
@@ -11536,17 +11582,11 @@ begin
   end;
   Done := False;
   Result := nil;
-  C.PendingStrict := -1;
   C.ReturnLast := ReturnLast;
-  { a restricted profile without compat-non-strict-mode: all code is strict }
-  if not ProfileNonStrict then C.PendingStrict := 1;
-  if Goal > 0 then
-  begin
-    Strict := HasUseStrictDirective(Prog) or not ProfileNonStrict;
-    C.PendingStrict := Ord(Strict);
-    if Strict and (Goal = 2) then Goal := 0;   { strict eval code: its declarations stay its own }
-    if Goal = 4 then C.PendingStrict := Ord(Strict);
-  end;
+  { goal 0 included: a direct eval's from strict code, whose own direct evals are strict code too }
+  Strict := HasUseStrictDirective(Prog) or not ProfileNonStrict;
+  C.PendingStrict := Ord(Strict);
+  if Strict and (Goal = 2) then Goal := 0;   { strict eval code: its declarations stay its own }
   C.Goal := Goal;
   C.IsEvalCode := SourceName = '<eval>';
   C.EvalContext := (SourceName = '<eval>') or (SourceName = '<shadow-realm-eval>');
