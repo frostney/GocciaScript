@@ -25,3 +25,13 @@ describe("expect.arrayContaining", () => {
     );
   });
 });
+
+describe("expect.arrayContaining compares symbol keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("a member's symbol key counts", () => {
+    expect([{ [s]: 1 }]).toEqual(expect.arrayContaining([{ [s]: 1 }]));
+    expect([{ [s]: 1 }]).not.toEqual(expect.arrayContaining([{ [s]: 2 }]));
+    expect([{ [s]: 1 }]).not.toEqual(expect.arrayContaining([{}]));
+  });
+});
