@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -89,6 +90,7 @@ function runInstaller(
     cwd: root,
     env: {
       ...process.env,
+      HOME: root,
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
       INSTALL_DIR: installDir,
       GOCCIA_VERSION: `v${version}`,
@@ -171,11 +173,16 @@ describe.skipIf(isWindows)("install.sh", () => {
     expect(run.output).not.toContain("Removed");
   });
 
-  test("a missing install directory is created, a relative one where the script was started", () => {
-    const root = makeRoot();
-    const run = runInstaller(root, "0.14.0", "GocciaRunner", "new/bin");
-    const installDir = join(root, "new", "bin");
-    expect(run.output).toContain("/new/bin");
+  test.each([
+    ["new/bin", ["new", "bin"]],
+    ["./new/bin", ["new", "bin"]],
+    // Quoted, so the shell does not expand it. The home directory is `root`.
+    ["~/.local/bin", [".local", "bin"]],
+  ])("creates the directory %s names and says where it is", (name, parts) => {
+    const root = realpathSync(makeRoot());
+    const run = runInstaller(root, "0.14.0", "GocciaRunner", name);
+    const installDir = join(root, ...parts);
+    expect(run.output).toContain(`installed to ${installDir}\n`);
     expect(run.exitCode).toBe(0);
     expect(readFileSync(join(installDir, "GocciaRunner"), "utf8")).toContain(
       "0.14.0",

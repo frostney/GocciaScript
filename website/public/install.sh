@@ -30,10 +30,13 @@ while [ "$INSTALL_DIR" != "/" ] && [ "$INSTALL_DIR" != "${INSTALL_DIR%/}" ]; do
 done
 
 # The script changes into a temp dir before it installs, so a relative path is
-# read from the directory it was started in.
+# read from the directory it was started in. The shell leaves a quoted "~" as
+# it is.
 case "$INSTALL_DIR" in
   /*) ;;
-  *) INSTALL_DIR="${PWD}/${INSTALL_DIR}" ;;
+  \~ | \~/*) INSTALL_DIR="${HOME}${INSTALL_DIR#?}" ;;
+  .) INSTALL_DIR="$PWD" ;;
+  *) INSTALL_DIR="${PWD}/${INSTALL_DIR#./}" ;;
 esac
 
 err() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -88,7 +91,7 @@ if [ ! -w "$INSTALL_DIR" ]; then
   if command -v sudo >/dev/null 2>&1; then
     SUDO="sudo"
   else
-    err "$INSTALL_DIR is not writable and sudo is not available — set INSTALL_DIR to a writable location"
+    err "cannot write to $INSTALL_DIR, or cannot create it, and sudo is not available — set INSTALL_DIR to a writable location"
   fi
   $SUDO mkdir -p "$INSTALL_DIR"
 fi
