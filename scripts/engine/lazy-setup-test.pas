@@ -724,6 +724,7 @@ const
   FIRST_USE = 'console.log("before"); const f = new Intl.NumberFormat("en"); ' +
     'console.log(f.format(1234.5), Temporal.PlainDate.from("2020-01-02").day);';
 
+  INTL_BUILT = 'typeof Intl.NumberFormat; ';
   NESTED_USE = 'console.log("before"); const P = Temporal.PlainDate.prototype; arm(); const f = P.toLocaleString; ' +
     'console.log(typeof f);';
 
@@ -764,7 +765,7 @@ begin
 end;
 
 procedure CheckLimits;
-var L, Eg: TLimitOutcome; Whole, AbortIn: Integer;
+var L, Eg: TLimitOutcome; Whole, Outer, AbortIn: Integer;
 begin
   SavedProtoHook := ProtoChangeHook;
   ProtoChangeHook := @ProtoHook;
@@ -787,11 +788,16 @@ begin
     if L.After <> AFTER_LINE then Fail('abort in a build: the engine after the run printed ' + L.After);
     { the same inside a build that another build runs: held until the outer one ends }
     Whole := RunLimited(True, NESTED_USE, 0, 0, 0).Calls;
-    { the hook's first call is in the outer build, before it runs Intl's, and the middle one in Intl's }
+    { the outer build's own calls, Intl's build done before it: fewer than half of all, so that the middle call, with
+      as many before it as after, is in Intl's }
+    Outer := RunLimited(True, INTL_BUILT + NESTED_USE, 0, 0, 0).Calls;
+    if (Outer < 1) or (Outer >= Whole div 2) then
+      Fail('abort in a nested build: the outer build makes ' + IntToStr(Outer) + ' of the ' + IntToStr(Whole) +
+        ' hook calls, so the middle one may not be in the build it runs');
     for AbortIn in TArray<Integer>.Create(1, Whole div 2) do
     begin
       L := RunLimited(True, NESTED_USE, 0, 0, AbortIn);
-      if (Whole < 10) or (L.Calls <> Whole) then
+      if L.Calls <> Whole then
         Fail('abort in a nested build, at hook call ' + IntToStr(AbortIn) + ': the builds made ' + IntToStr(L.Calls) +
           ' calls, ' + IntToStr(Whole) + ' without an abort')
       else if (L.Aborted <> gaHostAbort) or (L.Output <> 'log: before' + LineEnding) then
