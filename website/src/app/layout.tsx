@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Analytics } from "@/components/analytics";
+import { SiteFooter } from "@/components/site-footer";
 import { SiteShell } from "@/components/site-shell";
 import { SiteTheme } from "@/components/site-theme";
 import { WebMcpTools } from "@/components/webmcp-tools";
@@ -70,7 +71,7 @@ export default function RootLayout({
       </head>
       <body>
         <SiteTheme />
-        <SiteShell>{children}</SiteShell>
+        <SiteShell footer={<SiteFooter />}>{children}</SiteShell>
         {/* `<Analytics>` reads `useSearchParams()` for page-view URLs,
             which Next requires inside `<Suspense>` for a stable SSR
             boundary. Covers page views, web vitals, and uncaught

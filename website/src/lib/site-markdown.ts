@@ -24,17 +24,29 @@ import {
   type ReleaseInfo,
 } from "@/lib/github";
 import {
+  ALL_DOWNLOADS,
+  CONTROLS,
+  CONTROLS_LINK,
+  CONTROLS_TITLE,
+  type CodeSample,
+  EMBED,
+  EVIDENCE_TITLE,
+  HOSTS,
+  INSTALL_TITLE,
+  installMethods,
+  LANGUAGE,
+  SANDBOX,
+  TRY,
+  versionText,
+} from "@/lib/home";
+import { type Figure, homeFigures } from "@/lib/home-figures";
+import {
   FPC_TOOLCHAIN_INSTALL_URL,
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
   SOURCE_BUILD_COMMANDS,
   SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
-import {
-  BUILTINS,
-  FEATURES,
-  PROFILE_DISABLED_FEATURES,
-} from "@/lib/landing-data";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
@@ -49,15 +61,7 @@ import {
   type PerformanceView,
   selectedCpu,
 } from "@/lib/performance-view";
-import {
-  ECMASCRIPT_SCOPE_ANSWER,
-  GOCCIASCRIPT_SUMMARY,
-  NATIVE_PLATFORM_DESCRIPTION,
-  NODE_COMPATIBILITY_ANSWER,
-  PRODUCTION_READY_ANSWER,
-  PRODUCTION_READY_QUESTION,
-  TYPE_ANNOTATIONS_ANSWER,
-} from "@/lib/positioning";
+import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
   ABOUT_TEST262,
@@ -84,7 +88,6 @@ import {
   latestTest262Summary,
   loadTest262DashboardData,
   type Test262DashboardData,
-  test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
 import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
 import { dayAndTime } from "@/lib/utc-date";
@@ -230,111 +233,93 @@ async function docsMarkdown(id: string): Promise<string | null> {
 }
 
 async function homeMarkdown(): Promise<string> {
-  const [release, compatibility] = await Promise.all([
+  const [release, test262, performance] = await Promise.all([
     fetchLatestRelease(),
     loadTest262DashboardData(),
+    loadPerformanceView(),
   ]);
-  return renderHomeMarkdown(release, compatibility);
+  return renderHomeMarkdown(
+    release,
+    homeFigures(latestTest262Summary(test262), performance.suites.awfy),
+  );
 }
+
+/** A code sample, and what it printed. */
+function sampleLines({ code, language, output }: CodeSample): string[] {
+  const lines = [fence(code, language === "bash" ? "sh" : language)];
+  if (output) {
+    lines.push("", fence(output.map(({ text }) => text).join("\n"), "text"));
+  }
+  return lines;
+}
+
+const link = ({ href, label }: { href: string; label: string }) =>
+  `[${label}](${href})`;
 
 export function renderHomeMarkdown(
   release: ReleaseInfo | null,
-  compatibility: Test262DashboardData,
+  figures: readonly Figure[],
 ): string {
-  const summary = latestTest262Summary(compatibility);
-  const count = summary && test262SummaryCount(summary);
-  const conformanceFigure = count
-    ? `The latest published report${test262RunIncludesAnnexB(summary) ? "" : ", Annex B excluded,"} has ${test262CountText(count)} ${count.unit} passing; see results `
-    : "See results ";
-  const heroExample = pickExample("coffee-typed");
-
   return [
     frontmatter("GocciaScript", SITE_DESCRIPTION),
     "",
-    "# GocciaScript",
+    `# ${HOME_TITLE}`,
     "",
-    SITE_DESCRIPTION,
+    HOME_INTRO,
     "",
-    GOCCIASCRIPT_SUMMARY,
+    list([link(EMBED), link(TRY), "[Questions and answers](/docs/questions)"]),
     "",
-    releaseSummary(release),
-    "",
-    "## Evidence",
-    "",
-    list([
-      `**Conformance.** test262, the official ECMAScript conformance suite, runs on every pull request that changes the engine and on main, and a regression against main fails the pull request. ${conformanceFigure}[by area on the compatibility dashboard](/compatibility).`,
-      "**Tested on every engine change.** 40,000+ JavaScript tests run on every pull request that changes the engine, on Linux x64, and on six targets on main, plus differential suites checked against Bun and Vitest.",
-      `**Fuzzing and memory checks.** Every night, AFL++ fuzzes the engine and heap snapshot reader, and the full test suite runs under FreePascal's heap checker (heaptrc) and Valgrind memcheck; see the [nightly workflow](${GITHUB_REPO_URL}/actions/workflows/fuzz.yml). The [weekly GC-stress run](${GITHUB_REPO_URL}/actions/workflows/gc-stress.yml) collects garbage every 8 instructions across the whole test suite and the GC-sensitive part of test262.`,
-      "**In production.** GocciaScript is the engine behind [Shotcup's hosted sandboxes](https://shotcup.dev), where every run gets a fresh engine with hard limits.",
-      "**Prebuilt for six targets.** Every release and nightly provides binaries for macOS and Linux (x64 and arm64) and Windows (x64 and x86). [Install with the one-line installer or Homebrew on macOS](/installation).",
+    ...HOSTS.flatMap((host) => [
+      `${host.label}:`,
+      "",
+      ...sampleLines(host),
+      "",
     ]),
+    `## ${SANDBOX.title}`,
     "",
-    "## Quick install",
+    SANDBOX.text,
     "",
-    "macOS / Linux:",
+    ...sampleLines(SANDBOX.sample),
     "",
-    fence(QUICK_INSTALL_COMMANDS.macos, "sh"),
+    `${SANDBOX.usedBy} ${link(SANDBOX.user)}.`,
     "",
-    "Windows PowerShell:",
+    link(SANDBOX.link),
     "",
-    fence(QUICK_INSTALL_COMMANDS.windows, "powershell"),
+    `## ${CONTROLS_TITLE}`,
     "",
-    "## Start here",
-    "",
-    list([
-      "[Open the Playground](/playground?example=coffee-typed)",
-      "[Read the docs](/docs)",
-      "[Check ECMAScript compatibility](/compatibility)",
-      "[Installation options](/installation)",
-      `[Source on GitHub](${GITHUB_REPO_URL})`,
+    ...CONTROLS.flatMap((control) => [
+      `**${control.label}** (${control.flag}): ${control.text}`,
+      "",
+      ...sampleLines(control),
+      "",
     ]),
+    link(CONTROLS_LINK),
     "",
-    "## Design principles",
+    `## ${EVIDENCE_TITLE}`,
     "",
-    list(FEATURES.map((feature) => `**${feature.title}** - ${feature.body}`)),
-    "",
-    "## ECMAScript scope",
-    "",
-    ECMASCRIPT_SCOPE_ANSWER,
-    "",
-    "Use the [live compatibility dashboard](/compatibility) or its [concise Markdown alternate](/compatibility.md) for current generated test262 evidence.",
-    "",
-    "## Recommended language profile",
-    "",
-    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure is separate: the host removes `eval`, and no setting installs it, while `Function()` requires an explicit unsafe opt-in.",
-    "",
-    "| Form | Implemented | Default profile | Enablement / exposure | Standards source |",
-    "|------|-------------|-----------------|-----------------------|------------------|",
-    ...PROFILE_DISABLED_FEATURES.map(
-      (item) =>
-        `| \`${item.name}\` | ${item.implemented ? "Yes" : "No"} | ${item.defaultProfile} | \`${item.enablement}\` | ${item.standardsSource} |`,
+    list(
+      figures.map(
+        (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
+      ),
     ),
     "",
-    "## Type annotations",
+    `## ${LANGUAGE.title}`,
     "",
-    TYPE_ANNOTATIONS_ANSWER,
+    LANGUAGE.text,
     "",
-    "## Runtime surface",
+    link(LANGUAGE.link),
     "",
-    "GocciaScript includes structured-data imports and parsers, console output, SemVer helpers, import maps, and a built-in test runner with `test`, `describe`, and `expect`. GocciaRunner's sandbox mode adds import-only `fs`, `goccia` and `goccia:search` modules backed by a virtual filesystem of copied inputs, sandbox shell commands, nested execution, file search, and explicit diffs.",
+    `## ${INSTALL_TITLE}`,
     "",
-    NODE_COMPATIBILITY_ANSWER,
+    versionText(release),
     "",
-    list(BUILTINS.map((item) => `\`${item.name}\``)),
-    "",
-    "## Native platform",
-    "",
-    NATIVE_PLATFORM_DESCRIPTION,
-    "",
-    `## ${PRODUCTION_READY_QUESTION}`,
-    "",
-    PRODUCTION_READY_ANSWER,
-    "",
-    "## Example",
-    "",
-    heroExample.desc,
-    "",
-    fence(heroExample.code, heroExample.ext ?? "js"),
+    ...installMethods(release).flatMap((method) => [
+      `**${method.label}.** ${method.text}`,
+      "",
+      ...sampleLines(method),
+      "",
+    ]),
+    link(ALL_DOWNLOADS),
   ].join("\n");
 }
 
@@ -367,7 +352,7 @@ async function installationMarkdown(): Promise<string> {
     "",
     "## Homebrew",
     "",
-    "On macOS, install the latest release from the maintained `frostney/homebrew-tap`:",
+    "On macOS or Linux, install the latest release from the maintained `frostney/homebrew-tap`:",
     "",
     fence(HOMEBREW_INSTALL_COMMAND, "sh"),
     "",

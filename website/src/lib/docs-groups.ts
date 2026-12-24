@@ -42,6 +42,10 @@ const USE: DocsGroup[] = [
         title: "What GocciaScript is",
         text: "The engine, its defaults, how to install it and a tour of the language.",
       },
+      {
+        path: "docs/questions.md",
+        text: "Short answers on compatibility, TypeScript, Node.js, the sandbox and production use.",
+      },
     ],
   },
   {

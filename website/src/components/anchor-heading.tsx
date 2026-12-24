@@ -68,8 +68,4 @@ export function AnchorH2(props: Props) {
   return <AnchorHeading level={2} {...props} />;
 }
 
-export function AnchorH3(props: Props) {
-  return <AnchorHeading level={3} {...props} />;
-}
-
 export { extractText, slugify };

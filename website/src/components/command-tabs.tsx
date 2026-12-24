@@ -13,14 +13,13 @@ import {
   WindowsIcon,
   YarnIcon,
 } from "@/components/icons";
+import { detectOs, type OsKey } from "@/lib/os";
 
 export type TabSpec = {
   key: string;
   label: string;
   Icon?: ComponentType<{ size?: number }>;
 };
-
-export type OsKey = "macos" | "linux" | "windows";
 
 /** Operating-system tabs — used by Quick install, native package
  *  manager, pre-built binaries, and build-from-source sections. */
@@ -41,28 +40,6 @@ export const PM_TABS: readonly TabSpec[] = [
   { key: "yarn", label: "Yarn", Icon: YarnIcon },
   { key: "deno", label: "Deno", Icon: DenoIcon },
 ];
-
-/** Best-guess `OsKey` from a navigator user-agent string. Falls back
- *  to `"macos"` when the UA can't be classified — most likely on
- *  embedded WebViews where the user is heading to a desktop machine
- *  next anyway. */
-export function detectOs(ua: string): OsKey {
-  const s = ua.toLowerCase();
-  if (s.includes("windows")) return "windows";
-  if (s.includes("mac") || s.includes("iphone") || s.includes("ipad")) {
-    return "macos";
-  }
-  if (
-    s.includes("linux") ||
-    s.includes("android") ||
-    s.includes("x11") ||
-    s.includes("freebsd") ||
-    s.includes("openbsd")
-  ) {
-    return "linux";
-  }
-  return "macos";
-}
 
 /** Architecture identifiers — match the suffixes used in the GitHub
  *  release archive names (`gocciascript-{version}-{os}-{arch}.{ext}`):
