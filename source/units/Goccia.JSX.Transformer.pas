@@ -1194,7 +1194,7 @@ end;
 procedure TGocciaJSXTransformer.CopyOperator;
 var
   C, Next: Char;
-  PostfixBang: Boolean;
+  PostfixBang, IsGeneratorStar: Boolean;
 begin
   C := CurrentChar;
   Next := PeekAt(1);
@@ -1255,6 +1255,10 @@ begin
   end;
 
   PostfixBang := (C = '!') and FollowsOperand;
+  // A `*` after `function` is a generator head, never multiplication: neither
+  // a JSX element (`function* <T>() {}`) nor a regex can start after it.
+  IsGeneratorStar := (C = '*') and EndsInKeyword(FLastSignificant,
+    KEYWORD_FUNCTION);
   CopyChar;
 
   if C = '(' then
@@ -1271,7 +1275,7 @@ begin
   end
   else if CharInSet(C, [']', '}']) then
     FLastTokenKind := ltkExpressionEnd
-  else if PostfixBang then
+  else if PostfixBang or IsGeneratorStar then
     FLastTokenKind := ltkExpressionEnd
   else
     FLastTokenKind := ltkOperator;

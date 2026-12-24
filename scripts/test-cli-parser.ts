@@ -4724,6 +4724,126 @@ console.log("A slash after a class's or a method's type parameters...");
   }
 }
 
+// -- A slash after a declaration head's name or a function's type parameters (#3136) --
+
+console.log("A slash after a declaration head's name or a function's type parameters...");
+{
+  // No expression starts in the head of a class, a class member, a function,
+  // an interface or a type alias (after its name, keyword, or type parameters),
+  // so a `/` or `/=` there is lexed as a punctuator and refused at its own
+  // position with the message any other operator gets there, in `.js`, `.ts`,
+  // `.tsx` and stdin, with and without `--compat-asi`.
+  const className = "Expected class name";
+  const classBody = 'Expected "{" before class body';
+  const interfaceBody = 'Expected "{" before interface body';
+  const memberName = "Expected method or property name";
+  const memberTail = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
+  const methodParen = 'Expected "(" after a method name';
+  const getterParen = 'Expected "(" after getter name';
+  const getterName = 'Expected property name after "get"';
+  const setterParen = 'Expected "(" after setter name';
+  const setterName = 'Expected property name after "set"';
+  const accessorSemi = 'Expected ";" after accessor declaration';
+  const functionName = "Expected function name";
+  const functionParen = 'Expected "(" before function parameters';
+  const aliasAssign = 'Expected "=" after type alias name';
+  const aliasListAssign = 'Expected "=" after type alias name or its type parameters';
+  const after = 'console.log("after");\n';
+
+  const rows: { desc: string; source: string; message: string; line: number; column: number; extraFlags?: string[] }[] = [
+    // Issue #3136 table rows 1 to 9, plus `/=` forms
+    { desc: "row 1: slash after class name", source: `class C / 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
+    { desc: "slash-assign after class name", source: `class C /= 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
+    { desc: "row 2: slash after anonymous class expression", source: `const D = class / 2 {};\n${after}`, message: classBody, line: 1, column: 17 },
+    { desc: "slash-assign after anonymous class expression", source: `const D = class /= 2 {};\n${after}`, message: classBody, line: 1, column: 17 },
+    { desc: "row 3: slash after class member name", source: `class C { m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "slash-assign after class member name", source: `class C { m /= 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "row 4: slash after function name", source: `function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
+    { desc: "slash-assign after function name", source: `function f /= 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
+    { desc: "row 5: slash after function type parameters", source: `function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
+    { desc: "slash-assign after function type parameters", source: `function f<T> /= 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
+    { desc: "row 6: slash after named function expression name", source: `const g = function f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "row 7: plus after class name", source: `class C + 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
+    { desc: "row 8: plus after class member name", source: `class C { m + 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "row 9: plus after function name", source: `function f + 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
+
+    // Other class heads
+    { desc: "slash where class declaration name belongs", source: `class / 2 {}\n${after}`, message: className, line: 1, column: 7 },
+    { desc: "slash after named class expression name", source: `const D = class C / 2 {};\n${after}`, message: classBody, line: 1, column: 19 },
+    { desc: "slash after abstract class name", source: `abstract class C / 2 {}\n${after}`, message: classBody, line: 1, column: 18 },
+    { desc: "slash after export default anonymous class", source: `export default class / 2 {}\n${after}`, message: classBody, line: 1, column: 22 },
+    { desc: "slash after export default named class", source: `export default class C / 2 {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: "slash after decorated class name", source: `const d = (x: any) => x;\n@d class C / 2 {}\n${after}`, message: classBody, line: 2, column: 12 },
+    { desc: "slash where decorated class name belongs", source: `const d = (x: any) => x;\n@d class / 2 {}\n${after}`, message: className, line: 2, column: 10 },
+    { desc: "slash after export default decorated anonymous class", source: `const d = (x: any) => x;\nexport default @d class / 2 {}\n${after}`, message: classBody, line: 2, column: 25 },
+
+    // Other class member heads
+    { desc: "slash after getter name", source: `class C { get m / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 17 },
+    { desc: "slash where getter name belongs", source: `class C { get / 2 () {} }\n${after}`, message: getterName, line: 1, column: 15 },
+    { desc: "slash after setter name", source: `class C { set m / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 17 },
+    { desc: "slash where setter name belongs", source: `class C { set / 2 (v) {} }\n${after}`, message: setterName, line: 1, column: 15 },
+    { desc: "slash after async method name", source: `class C { async m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 19 },
+    { desc: "slash after generator method name", source: `class C { *m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 14 },
+    { desc: "slash after async generator method name", source: `class C { async *m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 20 },
+    { desc: "slash where generator method name belongs", source: `class C { * / 2 () {} }\n${after}`, message: memberName, line: 1, column: 13 },
+    { desc: "slash after static member name", source: `class C { static m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 20 },
+    { desc: "slash where static member name belongs", source: `class C { static / 2 () {} }\n${after}`, message: memberName, line: 1, column: 18 },
+    { desc: "slash after private member name", source: `class C { #m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
+    { desc: "slash after string member name", source: `class C { "m" / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 15 },
+    { desc: "slash after numeric member name", source: `class C { 1 / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "slash after computed member name", source: `const k = "m";\nclass C { [k] / 2 () {} }\n${after}`, message: memberTail, line: 2, column: 15 },
+    { desc: "slash after optional member marker", source: `class C { m? / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
+    { desc: "slash after accessor member name", source: `class C { accessor m / 2 }\n${after}`, message: accessorSemi, line: 1, column: 22 },
+    { desc: "slash at start of class member", source: `class C { / 2 () {} }\n${after}`, message: memberName, line: 1, column: 11 },
+
+    // Function declarations and expressions of all four kinds
+    { desc: "slash where function name belongs", source: `function / 2 () {}\n${after}`, message: functionName, line: 1, column: 10, extraFlags: ["--compat-function"] },
+    { desc: "slash where generator name belongs", source: `function* / 2 () {}\n${after}`, message: functionName, line: 1, column: 11, extraFlags: ["--compat-function"] },
+    { desc: "slash where async function name belongs", source: `async function / 2 () {}\n${after}`, message: functionName, line: 1, column: 16, extraFlags: ["--compat-function"] },
+    { desc: "slash where async generator name belongs", source: `async function* / 2 () {}\n${after}`, message: functionName, line: 1, column: 17, extraFlags: ["--compat-function"] },
+    { desc: "slash after generator declaration name", source: `function* f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 13, extraFlags: ["--compat-function"] },
+    { desc: "slash after async function declaration name", source: `async function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 18, extraFlags: ["--compat-function"] },
+    { desc: "slash after async generator declaration name", source: `async function* f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 19, extraFlags: ["--compat-function"] },
+    { desc: "slash after generator declaration type parameters", source: `function* f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 16, extraFlags: ["--compat-function"] },
+    { desc: "slash after async function declaration type parameters", source: `async function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
+    { desc: "slash after async generator declaration type parameters", source: `async function* f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous function expression", source: `const g = function / 2 () {};\n${after}`, message: functionParen, line: 1, column: 20, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous generator expression", source: `const g = function* / 2 () {};\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
+    { desc: "slash after named generator expression", source: `const g = function* f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 23, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async function expression", source: `const g = async function / 2 () {};\n${after}`, message: functionParen, line: 1, column: 26, extraFlags: ["--compat-function"] },
+    { desc: "slash after named async function expression", source: `const g = async function f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 28, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async generator expression", source: `const g = async function* / 2 () {};\n${after}`, message: functionParen, line: 1, column: 27, extraFlags: ["--compat-function"] },
+    { desc: "slash after named async generator expression", source: `const g = async function* f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 29, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous function expression type parameters", source: `const g = function<T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 23, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous generator expression type parameters", source: `const g = function* <T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 25, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async function expression type parameters", source: `const g = async function<T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 29, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async generator expression type parameters", source: `const g = async function* <T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 31, extraFlags: ["--compat-function"] },
+
+    // Interface and type alias heads
+    { desc: "slash after interface name", source: `interface I / 2 {}\n${after}`, message: interfaceBody, line: 1, column: 13 },
+    { desc: "slash after interface type parameters", source: `interface I<T> / 2 {}\n${after}`, message: interfaceBody, line: 1, column: 16 },
+    { desc: "slash after type alias name", source: `type T / 2 = number;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "slash-assign after type alias name", source: `type T /= 2;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "slash after type alias type parameters", source: `type T<U> / 2 = number;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+    { desc: "slash-assign after type alias type parameters", source: `type T<U> /= 2;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+  ];
+
+  const tmp = mkdtemp("goccia-declaration-head-slash-");
+  try {
+    for (const asi of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column, extraFlags } of rows) {
+        const flags = [...(extraFlags ?? []), ...asi];
+        refused(desc, source, flags, { message, line, column }, tmp);
+        const tsxPath = join(tmp, "case.tsx");
+        writeFileSync(tsxPath, source);
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare and export type before what they declare (#3050) -------------------
 
 console.log("declare and export type before what they declare...");

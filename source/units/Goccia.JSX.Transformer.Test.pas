@@ -22,6 +22,7 @@ type
     procedure TestNameUnpairedSurrogateInAttributeError;
     procedure TestDivisionAfterConstructorTypeArguments;
     procedure TestExportedCallNamedAs;
+    procedure TestAnonymousGenericGeneratorFunction;
   public
     procedure SetupTests; override;
   end;
@@ -80,6 +81,8 @@ begin
     TestDivisionAfterConstructorTypeArguments);
   Test('an exported call of a function named as keeps its regular expression',
     TestExportedCallNamedAs);
+  Test('an anonymous generic generator function keeps its type parameters in tsx',
+    TestAnonymousGenericGeneratorFunction);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -227,6 +230,17 @@ const
 begin
   Expect<string>(TGocciaJSXTransformer.Transform(SOURCE, 'input.jsx').Source)
     .ToBe(SOURCE);
+end;
+
+procedure TJSXTransformerTests.TestAnonymousGenericGeneratorFunction;
+const
+  SOURCE = 'const g = function* <T>(x: T) { yield x; };';
+  ASYNC_SOURCE = 'const g = async function* <T>(x: T) { yield x; };';
+begin
+  Expect<string>(TGocciaJSXTransformer.Transform(SOURCE, 'input.tsx').Source)
+    .ToBe(SOURCE);
+  Expect<string>(TGocciaJSXTransformer.Transform(ASYNC_SOURCE, 'input.tsx').Source)
+    .ToBe(ASYNC_SOURCE);
 end;
 
 begin

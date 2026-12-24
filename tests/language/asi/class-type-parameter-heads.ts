@@ -51,4 +51,15 @@ describe("a line break after the type parameters of a class or a method", () => 
     }
     expect(new Box().echo(4)).toBe(4)
   });
+
+  test("a regular expression on the line after a type alias runs under ASI", () => {
+    let hits = 0
+    type Plain = number
+    /x/.test("x") && (hits += 1)
+    type Generic<T> = T
+    /x/.test("x") && (hits += 1)
+    type Compact<T>= T
+    /x/.test("x") && (hits += 1)
+    expect(hits).toBe(3)
+  });
 });

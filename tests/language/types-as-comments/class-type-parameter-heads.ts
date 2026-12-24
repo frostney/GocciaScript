@@ -39,4 +39,24 @@ describe("the token after the type parameters of a class or a method", () => {
     }
     expect(new Box<number>().value).toBe(6);
   });
+
+  test("regular expressions in field initializers, computed keys, default parameters and decorators stay regular expressions", () => {
+    let decorated = false;
+    const tag = (pattern: RegExp) => (value: unknown) => {
+      decorated = pattern.test("x");
+      return value;
+    };
+    @tag(/x/)
+    class Box {
+      field = /x/;
+      accessor stored = /y/;
+      static shared = /z/;
+      [/x/.source](value: RegExp = /w/) {
+        return this.field.test("x") && this.stored.test("y") && Box.shared.test("z") && value.test("w");
+      }
+    }
+    const box = new Box();
+    expect(decorated).toBe(true);
+    expect(box.x()).toBe(true);
+  });
 });
