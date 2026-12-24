@@ -136,8 +136,12 @@ Now a loop or a wait there stops within a few milliseconds of the deadline, thou
 silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
 27 ms late. A timer naps a day at most, however far off its deadline is.
 
-On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
-child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
+When a run ends, its timer thread stays and waits for the next run in the process, of any engine, instead of ending
+([ADR 0327](../adr/0327-a-deadlines-timer-waits-for-the-next-run.md) has what that saves). At most 32 threads wait like
+that, and they end with the process.
+
+On macOS a timer ends with its run, because each holds one file descriptor, its kqueue. It is closed when the run ends,
+and a child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
 the run goes on as late as that wakes. [ADR
 0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements, and
 [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
@@ -234,24 +238,29 @@ file before that.
 
 Strings that `join`, `JSON.stringify`, `padStart`,
 `padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
-length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
-polls in 100 ms steps: without that every bounded run took at least 100 ms.
+length`.
+
+The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
+(`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
+100 ms on the main thread, and a loop that yields until the end gives the processor away on a busy Mac ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 A regular expression search looks at the deadline and the host's abort while it runs ([ADR
 0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
-countdown for the whole search: across all the start positions it tries and the lookarounds it runs, a lookaround inside
-a lookaround too. Each search starts a countdown of its own. A back reference counts toward it three steps per code unit
-it compares, and each write of all the capture slots (two per group) a step per four slots: an attempt's clearing, a
-choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of groups looks as often as
-one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
+countdown: across all the start positions a search tries, the lookarounds it runs, a lookaround inside a lookaround too,
+and the pattern's next searches ([ADR 0325](../adr/0325-the-searches-of-one-pattern-share-a-countdown.md)).
+So the short searches of a loop over matches look as often as one long search. A back reference counts toward it three
+steps per code unit it compares, and each write of all the capture slots (two per group) a step per four slots: an
+attempt's clearing, a choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of
+groups looks as often as one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
 40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
 18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
 start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
 `match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
-`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 64 groups. Between two
-looks such a loop goes through at most 1,024 searches, each below one look of the matcher: about 0.2 s on a desktop Mac.
+`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 8 groups. The searches
+between two looks of the loop share the matcher's countdown, so together they take at most 65,536 steps without a look.
 Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
 string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
 an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end, and a deadline or the host's
@@ -259,6 +268,11 @@ abort stops it. The loop that builds a replacement looks sooner the longer its t
 script code called for each match, and `matchAll` hands out one match each time script code asks for the next: both stop
 as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
 which does too.
+
+`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, and look at the limits
+after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
+busy or virtual machine the system can take long to hand it out ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
@@ -714,6 +728,7 @@ macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platf
 on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
 On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
 `scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
+For Linux on aarch64 and the two Windows targets it builds `scripts/engine/limit-timer-kept-test.pas`, which `platform-test` runs.
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's

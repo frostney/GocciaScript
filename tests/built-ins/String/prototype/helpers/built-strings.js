@@ -20,3 +20,8 @@ export const builtText = (prefix = "") => {
 
 // the same text as a flat string, joined from its code units
 export const flatText = (prefix = "") => builtText(prefix).split("").join("");
+
+// Length code units with no short period, for the tests of repeat and the pads:
+// a piece copied to the wrong place shows.
+export const pattern = (length) =>
+  Array.from({ length }, (_, i) => String.fromCharCode(33 + ((i * 7 + (i >> 8)) % 90))).join("");

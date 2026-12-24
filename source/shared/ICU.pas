@@ -129,11 +129,12 @@ var
   SearchRec: TSearchRec;
   Major: Integer;
 begin
-  // Scan every entry and let ParseICUSoMajorVersion decide what matches, rather
-  // than rely on FindFirst wildcard semantics (which differ across platforms), so
-  // the helper behaves identically everywhere it is tested.
+  // The pattern only narrows the scan: on Linux FindFirst reads the attributes
+  // of each entry it matches, a system call apiece, and a library directory
+  // holds thousands. Wildcard semantics differ across platforms, so
+  // ParseICUSoMajorVersion still decides what counts.
   Result := 0;
-  if FindFirst(IncludeTrailingPathDelimiter(ADir) + '*',
+  if FindFirst(IncludeTrailingPathDelimiter(ADir) + ABase + '.*',
       faAnyFile, SearchRec) = 0 then
     try
       repeat
