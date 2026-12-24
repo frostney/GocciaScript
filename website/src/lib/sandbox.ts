@@ -4,7 +4,7 @@ import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
 
 // The words, the code and the output of the Sandbox page, shared by the page
 // and its Markdown alternate. Release 0.21.0 printed every output here, in a
-// directory /work. `sandbox-page.test.tsx` runs the scripts again on the
+// directory /work. `sandbox-samples.test.ts` runs the scripts again on the
 // WebAssembly module of the current source.
 
 export const SANDBOX_TITLE = "Run code you don’t trust";
@@ -120,7 +120,7 @@ export const LIMITS: readonly Limit[] = [
     id: "files",
     label: "Files",
     flag: "--copy",
-    text: "It sees copies of the files you name, and no other file of yours.",
+    text: "It sees copies of the files you name, and no other file of yours but the script.",
     choice: "Files to copy in",
     files: [
       {
@@ -151,7 +151,7 @@ console.log(fs.existsSync("/etc/passwd"));
     id: "changes",
     label: "Changes",
     flag: "--diff",
-    text: "Its files, your copies included, stay in memory: 16 MiB at most. You see what it changed as a diff. A file you copy with --copy-rw is written back after a run that succeeds.",
+    text: "Its files, your copies included, stay in memory: 16 MiB, unless you raise it with --max-fs-bytes. You see what it changed as a diff. A file you copy with --copy-rw is written back after a run that succeeds.",
     files: [
       {
         name: "edit.ts",
@@ -240,7 +240,7 @@ console.log(await reach("example.com"));
     id: "memory",
     label: "Memory",
     flag: "--max-memory",
-    text: "Caps the memory for the script's data. Without a limit, that is half of the memory available, and 8 GB at most.",
+    text: "Caps the memory for the script's data. Without a limit, that is half of the memory available, and 8 GB at most (700 MB for a 32-bit build, as in this page).",
     choice: "Memory limit",
     files: [
       {
@@ -313,7 +313,7 @@ export function outputLines({
 
 export const HOSTS_TITLE = "Call it from your program";
 export const HOSTS_TEXT =
-  "Start one GocciaRunner for each script. It exits with 0 when the script finished, and with 1 when the script failed or reached a limit. The reason is then on standard error. GocciaRunner is a reference host, an example of what your own program can do when it embeds the engine.";
+  "Start one GocciaRunner for each script. It exits with 0 when the script finished. Any other code means that it did not: 1 when the script failed, reached a limit or could not have its changes written back. The reason is on standard error. GocciaRunner is a reference host, an example of what your own program can do when it embeds the engine.";
 export const HOSTS_LINK = {
   href: "/docs/sandbox",
   label: "Guide to the sandbox",

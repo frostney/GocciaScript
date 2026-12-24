@@ -91,6 +91,21 @@ describe("BrowserEngine", () => {
     expect(await pending).toEqual({ ok: true });
   });
 
+  test("stop ends a run in progress, and keeps a worker that has none", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers);
+    const first = engine.run("/m.wasm", REQUEST);
+    workers[0].reply({ type: "started", id: workers[0].id });
+    workers[0].reply({ type: "result", id: workers[0].id, body: { ok: true } });
+    await first;
+    engine.stop();
+    const second = engine.run("/m.wasm", REQUEST);
+    expect(workers).toHaveLength(1);
+    engine.stop();
+    await expect(second).rejects.toBeInstanceOf(BrowserEngineStopped);
+    expect(workers[0].terminated).toBe(true);
+  });
+
   test("ends a run past the wall-clock limit as the API's kill timer does, keeping its output", async () => {
     const workers: FakeWorker[] = [];
     const engine = engineWith(workers, 30);

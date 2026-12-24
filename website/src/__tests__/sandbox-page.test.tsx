@@ -3,20 +3,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Sandbox } from "@/components/sandbox";
-import {
-  LIMITS,
-  outputLines,
-  PROGRAMS,
-  type RunSample,
-  sandboxRequest,
-  TASK,
-} from "@/lib/sandbox";
+import { outputLines, PROGRAMS, TASK } from "@/lib/sandbox";
 import { LLM_CALL_TOKENS, TOOL_CALL_FLOWS } from "@/lib/tool-call-comparison";
-import { runWasmRequest } from "@/lib/wasm-runner";
-import { stubXhr } from "./fetch-device-xhr";
-import { WASM_MODULES_AVAILABLE, WASM_RUNNER_PATH } from "./wasm-test-env";
 
-const SAMPLES: readonly RunSample[] = [TASK, ...LIMITS];
 const WEBSITE = path.join(import.meta.dir, "../..");
 
 describe("the page", () => {
@@ -41,6 +30,7 @@ describe("the page", () => {
       "virtual-filesystem",
       "tool-call-comparison",
       "integration",
+      "what-to-add-yourself",
     ])
       expect(html).toContain(`id="${id}"`);
   });
@@ -102,6 +92,18 @@ describe("the guide in the docs", () => {
   });
 });
 
+test("the Pascal program calls what the sandbox host has", () => {
+  const host = readFileSync(
+    path.join(WEBSITE, "../source/app/Goccia.CLI.SandboxHost.pas"),
+    "utf8",
+  );
+  const { code } = PROGRAMS.find(({ id }) => id === "native") ?? PROGRAMS[0];
+  const names = [...code.matchAll(/\b(?:Host|RunResult)\.(\w+)/g)];
+  expect(names.length).toBeGreaterThan(5);
+  for (const [, name] of names)
+    expect(host).toMatch(new RegExp(`\\b${name}\\b`));
+});
+
 test("the counts are those of the calls", () => {
   const { exitCode, stderr } = Bun.spawnSync(
     ["bun", "scripts/compute-llm-call-tokens.ts"],
@@ -110,28 +112,5 @@ test("the counts are those of the calls", () => {
   expect({ exitCode, stderr: stderr.toString() }).toEqual({
     exitCode: 0,
     stderr: "",
-  });
-});
-
-describe.skipIf(!WASM_MODULES_AVAILABLE)("the engine", () => {
-  const module = () =>
-    new WebAssembly.Module(readFileSync(WASM_RUNNER_PATH as string));
-
-  test.each(
-    SAMPLES.flatMap((sample) =>
-      sample.options.map(
-        (option) => [sample.id, option.label, sample, option] as const,
-      ),
-    ),
-  )("prints what the page shows: %s, %s", async (_id, _label, sample, option) => {
-    const { XMLHttpRequest } = stubXhr({
-      "https://icanhazdadjoke.com/": { status: 200 },
-    });
-    const { stdout, stderr, exitCode } = await runWasmRequest(
-      module(),
-      sandboxRequest(sample, option),
-      { XMLHttpRequest },
-    );
-    expect({ stdout, stderr, exitCode }).toEqual(option.output);
   });
 });

@@ -6,7 +6,7 @@ import { Divider } from "@astryxdesign/core/Divider";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import type { CodeSample, OutputLine } from "@/lib/home";
 import { pascal } from "@/lib/pascal-language";
 
@@ -16,6 +16,8 @@ const LANGUAGES = {
   bash: "bash",
   powershell: "bash",
   ts: "ts",
+  json: "json",
+  text: "text",
   python: "python",
   pascal,
 } as const;
@@ -33,13 +35,83 @@ export function PanelOutput({ lines }: { lines: readonly OutputLine[] }) {
   );
 }
 
+/** A dark panel for one of its `tabs`, or for one thing without them. The
+ *  `footer` is the same for every tab. */
+export function PanelFrame({
+  tabs = [],
+  tabsLabel,
+  value,
+  onChange,
+  label,
+  isFirst = false,
+  footer,
+  children,
+}: {
+  tabs?: readonly { id: string; label: string }[];
+  tabsLabel?: string;
+  value?: string;
+  onChange?: (id: string) => void;
+  label: string;
+  /** Before the text beside it, in a section wide enough for both. */
+  isFirst?: boolean;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const hasTabs = tabs.length > 1;
+  return (
+    <Card variant={isFirst ? "code-first" : "code"} padding={0} width="100%">
+      {hasTabs && (
+        <TabList
+          role="tablist"
+          aria-label={tabsLabel}
+          value={value ?? tabs[0].id}
+          onChange={(id) => onChange?.(id)}
+          size="lg"
+          hasDivider
+        >
+          {tabs.map((one) => (
+            <Tab key={one.id} value={one.id} label={one.label} panelId={id} />
+          ))}
+        </TabList>
+      )}
+      <VStack id={id} role={hasTabs ? "tabpanel" : "group"} aria-label={label}>
+        {children}
+      </VStack>
+      {footer}
+    </Card>
+  );
+}
+
+/** The code on a panel. */
+export function PanelCode({
+  code,
+  language,
+  hasCopyButton = false,
+}: {
+  code: string;
+  language: keyof typeof LANGUAGES;
+  hasCopyButton?: boolean;
+}) {
+  return (
+    <CodeBlock
+      code={code}
+      language={LANGUAGES[language]}
+      container="section"
+      width="100%"
+      hasLanguageLabel={false}
+      hasCopyButton={hasCopyButton}
+    />
+  );
+}
+
 /** Code on a dark panel, with what it printed under it. With `tabs`, one of
  *  several samples. */
 export function CodePanel({
   sample,
   tabs,
-  isFirst = false,
-  hasCopyButton = false,
+  isFirst,
+  hasCopyButton,
 }: {
   sample: CodeSample;
   tabs?: {
@@ -47,47 +119,29 @@ export function CodePanel({
     samples: readonly CodeSample[];
     onChange: (id: string) => void;
   };
-  /** Before the text beside it, in a section wide enough for both. */
   isFirst?: boolean;
   hasCopyButton?: boolean;
 }) {
-  const id = useId();
   return (
-    <Card variant={isFirst ? "code-first" : "code"} padding={0} width="100%">
-      {tabs && (
-        <TabList
-          role="tablist"
-          aria-label={tabs.label}
-          value={sample.id}
-          onChange={tabs.onChange}
-          size="lg"
-          hasDivider
-        >
-          {tabs.samples.map((one) => (
-            <Tab key={one.id} value={one.id} label={one.label} panelId={id} />
-          ))}
-        </TabList>
+    <PanelFrame
+      tabs={tabs?.samples}
+      tabsLabel={tabs?.label}
+      value={sample.id}
+      onChange={tabs?.onChange}
+      label={sample.label}
+      isFirst={isFirst}
+    >
+      <PanelCode
+        code={sample.code}
+        language={sample.language}
+        hasCopyButton={hasCopyButton}
+      />
+      {sample.output && (
+        <>
+          <Divider />
+          <PanelOutput lines={sample.output} />
+        </>
       )}
-      <VStack
-        id={id}
-        role={tabs ? "tabpanel" : "group"}
-        aria-label={sample.label}
-      >
-        <CodeBlock
-          code={sample.code}
-          language={LANGUAGES[sample.language]}
-          container="section"
-          width="100%"
-          hasLanguageLabel={false}
-          hasCopyButton={hasCopyButton}
-        />
-        {sample.output && (
-          <>
-            <Divider />
-            <PanelOutput lines={sample.output} />
-          </>
-        )}
-      </VStack>
-    </Card>
+    </PanelFrame>
   );
 }

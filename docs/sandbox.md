@@ -8,7 +8,7 @@
 - **Limits** — No network until you open it; a time limit when you set one; memory has a limit from the start
 - **From a program** — Start one `GocciaRunner` per script; the exit code says whether it succeeded, standard error says why not
 - **One call** — A model sends one script instead of one command after another, so it reads and writes less
-- **Not a wall** — The engine has had no outside audit; put a container or a virtual machine around code from strangers
+- **Not a wall** — The sandbox has had no outside audit; put a container or a virtual machine around code from strangers
 
 ## Run a script on copies of your files
 
@@ -64,14 +64,14 @@ GocciaRunner task.ts --copy batch.json --diff=unified
 | All files of the sandbox, copies included | In memory: 16 MiB, 4,096 files and directories | `--max-fs-bytes`, `--max-fs-nodes` |
 | Network | Nothing | `--allow-net=<host>`; `--allow-net` alone opens every public host |
 | Time | No limit | `--timeout=2s` |
-| Memory for its data | Half of the memory available, at most 8 GB | `--max-memory=64MiB` |
+| Memory for its data | Half of the memory available, at most 8 GB (700 MB for a 32-bit build) | `--max-memory=64MiB` |
 | Programs, native libraries | Nothing | None; the sandbox cannot start or load any |
 
 Set a time limit for every script you did not write. [Limits and units](permissions.md#limits-and-units) has the other limits, and [Sandbox mode](permissions.md#sandbox-mode) all of the rules.
 
 ## Call it from your program
 
-`GocciaRunner` exits with `0` when the script finished and with `1` when the script failed or reached a limit, or when a limit has a value it cannot read. `2` means that nothing ran, for example because a configuration file was not trusted, and `70` that the engine found a fault in itself, so that no output of the run counts. The reason is on standard error, and [Exit codes](contributing/cli-conventions.md#exit-codes) has the full list. When scripts can run at the same time, give each a directory of its own for `task.ts`.
+`GocciaRunner` exits with `0` when the script finished and with `1` when the script failed or reached a limit, when its changes could not be written back, or when a limit has a value it cannot read. `2` means that nothing ran, for example because a configuration file was not trusted, and `70` that the engine found a fault in itself, so that no output of the run counts. The reason is on standard error, and [Exit codes](contributing/cli-conventions.md#exit-codes) has the full list. When scripts can run at the same time, give each a directory of its own for `task.ts`.
 
 From Node.js, with the script's text in `script`:
 
@@ -128,7 +128,7 @@ A file that came with somebody's project must not open your disk to a script, so
 
 ## Run commands and a second script
 
-Inside the sandbox, `"fs"` has a part of the file methods of Node.js, and `"goccia"` has a shell, `$`, and `runScript`, which runs another script. With `sandbox: true`, that one gets a filesystem of its own with only the files you list. With the `goccia.json` above, `main.js` writes a summary, and `tools/audit.js` reads it without being able to change it:
+Inside the sandbox, `"fs"` has a part of the file methods of Node.js, and `"goccia"` has a shell, `$`, and `runScript`, which runs another script. With `sandbox: true`, that one gets a filesystem of its own with only the files you list. Beside the `goccia.json` above, make an empty directory `out`, and save these two files as `main.js` and `tools/audit.js`. `main.js` writes a summary, and `tools/audit.js` reads it without being able to change it:
 
 ```js
 import fs from "fs";
@@ -233,11 +233,11 @@ console.log(JSON.stringify({ total, avg, outliers }));
 | Tokens the model reads | 1,434 | 193 |
 | Tokens the model writes | 243 | 161 |
 
-The counts are for the requests that lead to these tool calls, as JSON, with the tokenizer of `gpt-5`. We wrote the calls by hand; they are not a recording of a model. Each call with Bash needs the result before it, so none of them can run together. The last request, in which the model answers the user, is counted for neither.
+The counts are for the requests that lead to these tool calls, as JSON, with the tokenizer of `gpt-5`. We wrote the calls by hand; they are not a recording of a model. We count each call with Bash as waiting for the one before it. The last request, in which the model answers the user, is counted for neither.
 
 ## What to add yourself
 
-- **A wall around the process.** Nobody outside the project has audited the engine. Run code from strangers in a container, in a virtual machine or as a user with few rights. [Vision](../VISION.md#reference-host-a-sandbox-for-ai-agents) says what the sandbox promises.
+- **A wall around the process.** Nobody outside the project has audited the sandbox yet. Run code from strangers in a container, in a virtual machine or as a user with few rights. [Vision](../VISION.md#reference-host-a-sandbox-for-ai-agents) says what the sandbox promises.
 - **A limit on the whole process.** `--max-memory` counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.
 - **No code from strings.** The sandbox counts on `--unsafe-function-constructor` and `--unsafe-shadowrealm` being off, as they are without an option. Leave them off for code you do not trust.
 - **A fixed version.** GocciaScript is pre-1.0, and options can change between releases. Install a version you tested, and read the [changelog](../CHANGELOG.md) before you upgrade.

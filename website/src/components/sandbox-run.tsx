@@ -1,17 +1,19 @@
 "use client";
 
 import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Divider } from "@astryxdesign/core/Divider";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import dynamic from "next/dynamic";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChoiceRows } from "@/components/choice-rows";
-import { CodePanel, PanelOutput } from "@/components/code-panel";
+import {
+  CodePanel,
+  PanelCode,
+  PanelFrame,
+  PanelOutput,
+} from "@/components/code-panel";
 import { TextLink } from "@/components/page-section";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
@@ -52,14 +54,13 @@ export function RunPanel({
   sample: RunSample;
   engine: SandboxEngine | null;
 }) {
-  const id = useId();
   const { files, options, choice } = sample;
   const [name, setName] = useState(files[0].name);
   const [label, setLabel] = useState(options[0].label);
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [isEditing, setIsEditing] = useState(false);
   const [run, setRun] = useState<Run>(NONE);
-  const latestRun = useRef(0);
+  const latestRun = useRef<AbortController>(null);
 
   const file = files.find((one) => one.name === name) ?? files[0];
   const option = options.find((one) => one.label === label) ?? options[0];
@@ -68,23 +69,20 @@ export function RunPanel({
   const isEdited = files.some((one) => textOf(one) !== one.text);
   const isBusy = run.state === "loading" || run.state === "running";
 
-  /** Forgets the last run: its code or its limit is no longer the one shown. */
+  /** Ends the last run: its code or its limit is no longer the one shown. */
   const forgetRun = () => {
-    latestRun.current++;
+    latestRun.current?.abort();
     setRun(NONE);
   };
-  useEffect(
-    () => () => {
-      latestRun.current++;
-    },
-    [],
-  );
+  useEffect(() => () => latestRun.current?.abort(), []);
 
   const start = async () => {
     if (!engine) return;
-    const ticket = ++latestRun.current;
+    latestRun.current?.abort();
+    const controller = new AbortController();
+    latestRun.current = controller;
     const show = (next: Run) => {
-      if (ticket === latestRun.current) setRun(next);
+      if (!controller.signal.aborted) setRun(next);
     };
     show({ state: "loading" });
     try {
@@ -93,6 +91,7 @@ export function RunPanel({
       const output = await runSandbox(
         engine,
         sandboxRequest(sample, option, textOf),
+        controller.signal,
         () => {
           startedAt = performance.now();
           show({ state: "running" });
@@ -141,115 +140,96 @@ export function RunPanel({
     }
   };
 
-  return (
-    <Card variant="code" padding={0} width="100%">
-      {files.length > 1 && (
-        <TabList
-          role="tablist"
-          aria-label="File"
-          value={file.name}
-          onChange={setName}
-          size="lg"
-          hasDivider
-        >
-          {files.map((one) => (
-            <Tab
-              key={one.name}
-              value={one.name}
-              label={one.name}
-              panelId={id}
-            />
-          ))}
-        </TabList>
-      )}
-      <VStack
-        id={id}
-        role={files.length > 1 ? "tabpanel" : "group"}
-        aria-label={file.name}
-      >
-        {isEditing ? (
-          <TextArea
-            label={`Edit ${file.name}`}
-            isLabelHidden
-            value={textOf(file)}
-            onChange={(text) => {
-              setEdits({ ...edits, [file.name]: text });
-              forgetRun();
-            }}
-            rows={file.text.trimEnd().split("\n").length + 1}
-            hasSpellCheck={false}
-            hasAutoCorrect={false}
-            autoCapitalize="off"
-            hasAutoFocus
-            width="100%"
-          />
-        ) : (
-          <CodeBlock
-            code={file.text.trimEnd()}
-            language={file.language}
-            container="section"
-            width="100%"
-            hasLanguageLabel={false}
-            hasCopyButton={false}
-          />
-        )}
-      </VStack>
-      <Divider />
-      {options.length > 1 && (
-        <>
-          <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
-            <Text color="dimmed">{choice}</Text>
-            <HStack role="group" aria-label={choice} gap={1} wrap="wrap">
-              {options.map((one) => (
-                <Button
-                  key={one.label}
-                  size="sm"
-                  label={one.label}
-                  variant={one === option ? "choice-on" : "choice"}
-                  aria-pressed={one === option}
-                  onClick={() => {
-                    setLabel(one.label);
-                    forgetRun();
-                  }}
-                />
-              ))}
-            </HStack>
-          </HStack>
-          <Divider />
-        </>
-      )}
-      {engine && (
-        <>
-          <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
+  const choices = options.length > 1 && (
+    <>
+      <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
+        <Text color="dimmed">{choice}</Text>
+        <HStack role="group" aria-label={choice} gap={1} wrap="wrap">
+          {options.map((one) => (
             <Button
-              variant="primary"
-              label="Run"
-              isLoading={isBusy}
-              onClick={start}
-            />
-            <Button
-              variant="secondary"
-              label={isEditing ? "Reset" : "Edit"}
+              key={one.label}
+              size="sm"
+              label={one.label}
+              variant={one === option ? "choice-on" : "choice"}
+              aria-pressed={one === option}
               onClick={() => {
-                if (isEditing) {
-                  setEdits({});
-                  forgetRun();
-                }
-                setIsEditing(!isEditing);
+                setLabel(one.label);
+                forgetRun();
               }}
             />
-            <Text color="dimmed">{status()}</Text>
-          </HStack>
+          ))}
+        </HStack>
+      </HStack>
+      <Divider />
+    </>
+  );
+  const controls = engine && (
+    <>
+      <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
+        <Button
+          variant="primary"
+          label="Run"
+          isLoading={isBusy}
+          onClick={start}
+        />
+        <Button
+          variant="secondary"
+          label={isEditing ? "Reset" : "Edit"}
+          onClick={() => {
+            if (isEditing) {
+              setEdits({});
+              forgetRun();
+            }
+            setIsEditing(!isEditing);
+          }}
+        />
+        <Text color="dimmed">{status()}</Text>
+      </HStack>
+      <Divider />
+    </>
+  );
+
+  return (
+    <PanelFrame
+      tabs={files.map(({ name }) => ({ id: name, label: name }))}
+      tabsLabel="File"
+      value={file.name}
+      onChange={setName}
+      label={file.name}
+      footer={
+        <>
           <Divider />
+          {choices}
+          {controls}
+          <PanelOutput
+            lines={[
+              { text: `$ ${commandLine(sample, option)}`, tone: "dimmed" },
+              ...output(),
+            ]}
+          />
         </>
+      }
+    >
+      {isEditing ? (
+        <TextArea
+          label={`Edit ${file.name}`}
+          isLabelHidden
+          value={textOf(file)}
+          onChange={(text) => {
+            setEdits({ ...edits, [file.name]: text });
+            forgetRun();
+          }}
+          rows={file.text.trimEnd().split("\n").length + 1}
+          hasSpellCheck={false}
+          hasAutoCorrect={false}
+          autoCapitalize="off"
+          hasAutoFocus
+          width="100%"
+        />
+      ) : (
+        <PanelCode code={file.text.trimEnd()} language={file.language} />
       )}
-      <PanelOutput
-        lines={[
-          { text: `$ ${commandLine(sample, option)}`, tone: "dimmed" },
-          ...output(),
-        ]}
-      />
-    </Card>
+    </PanelFrame>
   );
 }
 

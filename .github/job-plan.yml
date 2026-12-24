@@ -156,7 +156,7 @@ workflows:
         - scripts/run-wasm-test-suite.js
         - scripts/run-wasi.js
         - scripts/lib/**
-        # the playground's browser runner and the tests the first shard runs on the modules
+        # the website's browser runner and the tests the first shard runs on the modules
         - website/package.json
         - website/bun.lock
         - website/tsconfig.json
@@ -166,6 +166,7 @@ workflows:
         - website/src/workers/**
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
+        - website/src/__tests__/sandbox-samples.test.ts
         - website/src/__tests__/fetch-device-xhr.ts
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json

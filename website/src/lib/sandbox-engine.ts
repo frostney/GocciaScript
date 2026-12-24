@@ -1,6 +1,5 @@
 import {
   BrowserEngine,
-  BrowserEngineStopped,
   createWasmRunnerWorker,
   fetchDeployedBrowserEngine,
   runWithRedeployRetry,
@@ -22,44 +21,54 @@ export type SandboxEngine = {
   bytes?: number;
 };
 
+/** Kept for the tab's life, so that a visitor who comes back to the page does
+ *  not wait for the module again. */
 let engine: BrowserEngine | null = null;
+/** The run asked for last, by the signal that ends it. */
+let latest: AbortSignal | null = null;
 
-/** Runs GocciaRunner's sandbox mode in this page. A run that is still going is
- *  stopped, and has no output. `onStarted` is called when the module is
- *  loaded. */
+/** Runs GocciaRunner's sandbox mode in this page, until `signal` aborts or the
+ *  next run starts: a run that ends this way has no output. `onStarted` is
+ *  called when the module is loaded. */
 export async function runSandbox(
   { version, module }: SandboxEngine,
   request: SandboxRunRequest,
+  signal: AbortSignal,
   onStarted: () => void,
 ): Promise<RunOutput | null> {
   if (!browserCanRunModules())
     throw new Error(
       `this browser cannot run the engine, which needs ${WASM_EXNREF_MIN_BROWSERS}`,
     );
+  if (signal.aborted) return null;
   engine ??= new BrowserEngine(createWasmRunnerWorker);
-  engine.stop();
-  const body = (await runWithRedeployRetry(engine, module, request, {
-    onStarted,
-    currentModuleUrl: async () => {
-      const deployed = await fetchDeployedBrowserEngine(version);
-      return (
-        deployed && {
-          url: deployed.modules.loader,
-          icuDataUrl: deployed.modules.icuData,
-        }
-      );
-    },
-  }).catch((error) => {
-    if (error instanceof BrowserEngineStopped) return null;
+  const shared = engine;
+  shared.stop();
+  latest = signal;
+  const isLatest = () => latest === signal && !signal.aborted;
+  signal.addEventListener("abort", () => {
+    if (latest === signal) shared.stop();
+  });
+  try {
+    const body = (await runWithRedeployRetry(shared, module, request, {
+      onStarted,
+      currentModuleUrl: async () => {
+        const deployed = await fetchDeployedBrowserEngine(version);
+        return (
+          deployed && {
+            url: deployed.modules.loader,
+            icuDataUrl: deployed.modules.icuData,
+          }
+        );
+      },
+    })) as RunOutput & { exitCode: number | null; signal: string | null };
+    const stderr =
+      body.signal === "SIGKILL"
+        ? `${body.stderr}This page stopped the run after ${WALL_CLOCK_LIMIT_MS / 1000} s.\n`
+        : body.stderr;
+    return { stdout: body.stdout, stderr, exitCode: body.exitCode ?? 1 };
+  } catch (error) {
+    if (!isLatest()) return null;
     throw error;
-  })) as
-    | (RunOutput & { exitCode: number | null; signal: string | null })
-    | null;
-  if (!body) return null;
-  const { stdout, exitCode, signal } = body;
-  const stderr =
-    signal === "SIGKILL"
-      ? `${body.stderr}This page stopped the run after ${WALL_CLOCK_LIMIT_MS / 1000} s.\n`
-      : body.stderr;
-  return { stdout, stderr, exitCode: exitCode ?? 1 };
+  }
 }
