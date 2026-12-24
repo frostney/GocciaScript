@@ -159,7 +159,7 @@ items.metadata = true
   });
 
   test("throws on an error after a key of 300,000 parts", () => {
-    // Freeing one nested table inside the other overflowed the native stack here on 64-bit macOS and ended the
+    // Freeing one nested table inside the other overflowed the native stack here on arm64 macOS and ended the
     // process. Goccia.TOML.Test.pas has the same rule for a smaller stack.
     expect(() => TOML.parse(`${"a.".repeat(299999)}a = 1\n!`)).toThrow(SyntaxError);
   });
