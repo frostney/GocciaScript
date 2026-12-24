@@ -519,7 +519,7 @@ begin
     SkipBlankLinesAndComments;
     while not IsAtEnd do
     begin
-      PollWork;
+      CheckDataWork;
       if PeekChar = '[' then
         ParseTableHeader
       else
@@ -1332,7 +1332,7 @@ var
 begin
   EnterDataDepth('TOML parsing');
   try
-    PollWork;
+    CheckDataWork;
     Result := TGocciaTOMLNode.CreateArray(FTree.NewArray);
     try
       Advance;
@@ -1345,7 +1345,7 @@ begin
 
       while True do
       begin
-        PollWork;
+        CheckDataWork;
         ElementNode := ParseValue(',]');
         Result.Items.Add(ElementNode);
         Result.Value.Add(ElementNode.Value);
@@ -1385,7 +1385,7 @@ var
 begin
   EnterDataDepth('TOML parsing');
   try
-    PollWork;
+    CheckDataWork;
     InlineNode := TGocciaTOMLNode.CreateTable(FTree.NewObject, False, False,
       True, False);
     try
@@ -1399,7 +1399,7 @@ begin
 
       while True do
       begin
-        PollWork;
+        CheckDataWork;
         KeyPath := ParseKeyPath;
         SkipWhitespace(True);
         if CurrentChar <> '=' then
