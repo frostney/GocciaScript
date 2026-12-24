@@ -810,6 +810,9 @@ function KeyToValue(Key: PStr): TValue;
 function ProxyInvoke(PV: TValue; const TrapName: UnicodeString; A1: TValue; Argc: Integer; var Res: TValue;
   var HadTrap: Boolean): Boolean;
 function ProxyOwnKeys(PV: TValue; var Res: TValue): Boolean;
+{ one more nested Proxy forward, or a RangeError past MAX_PROXY_DELEGATION of them; LeaveDelegation undoes it }
+function EnterDelegation: Boolean;
+procedure LeaveDelegation;
 function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
 function DefineElemRaw(Obj: TValue; Idx: Int64; V: TValue): Boolean;
 { whether Proto is on the object V's prototype chain, through [[GetPrototypeOf]] }

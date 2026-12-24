@@ -336,6 +336,12 @@ check_small_stack flat-deep-small-stack 'RangeError: Maximum call stack size exc
   'const v = Array(50000).fill(0).reduce((c) => [c], 0); let msg = "ok"; try { v.flat(Infinity); } catch (e) { msg = e.name + ": " + e.message; } const again = [1, [2, [3]]].flat(Infinity); const big = Array.from({ length: 4096 }, (_, i) => i); console.log(msg + ";ok;" + again.length + ";" + big.length);'
 check_small_stack flat-cyclic-small-stack 'RangeError: Maximum call stack size exceeded;ok;3' \
   'const a = []; a.push(a); let msg = "ok"; try { a.flat(Infinity); } catch (e) { msg = e.name + ": " + e.message; } console.log(msg + ";ok;" + [1, [2, [3]]].flat(Infinity).length);'
+# Reflect.set, super, and Proxy forwarding walk long ordinary chains iteratively on a 1.5 MiB stack (#2789),
+# while recursive proxy chains stop with a catchable RangeError
+check_small_stack reflect-set-long-chain-small-stack 'true true true true' \
+  'let o = {}; for (let i = 0; i < 40000; i++) o = Object.create(o); const r1 = Object.create(o); const ok1 = Reflect.set(r1, "x", 1) && Object.hasOwn(r1, "x"); const s = { __proto__: o, m() { super.x = 2; } }; s.m(); const ok2 = Object.hasOwn(s, "x"); const pt = Object.create(o); new Proxy(pt, {}).x = 3; const ok3 = Object.hasOwn(pt, "x"); const pp = Object.create(new Proxy(o, {})); pp.x = 4; const ok4 = Object.hasOwn(pp, "x"); console.log(ok1, ok2, ok3, ok4);'
+check_small_stack reflect-set-proxy-chain-small-stack 'RangeError: Maximum call stack size exceeded;RangeError: Maximum call stack size exceeded;true' \
+  'const cyc = {}; Object.setPrototypeOf(cyc, new Proxy(Object.create(cyc), {})); let m1 = "ok"; try { Reflect.set(cyc, "x", 1); } catch (e) { m1 = e.name + ": " + e.message; } let p = {}; for (let i = 0; i < 3000; i++) p = new Proxy(Object.create(p), {}); let m2 = "ok"; try { Reflect.set(p, "x", 1); } catch (e) { m2 = e.name + ": " + e.message; } const after = {}; console.log(m1 + ";" + m2 + ";" + Reflect.set(after, "k", 1));'
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?
