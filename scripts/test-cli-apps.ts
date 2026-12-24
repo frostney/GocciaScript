@@ -13012,33 +13012,30 @@ await section("Runner: a run of TOML comment lines ends at --timeout (#2999)..."
       'console.log("parsing");\ntry { TOML.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
     writeFileSync(countedControl, countedText + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
     expectSpanStopsAtInstructionLimit("TOML comment lines", counted, countedControl);
-    // four code units a line
-    const most = Math.floor(mostTextUnits() / 4);
+    // pieces of a mebibyte, each 262,144 lines
+    const most = Math.floor(mostTextUnits() / 1048576);
     expectParseEndsNearDeadline("TOML comment lines", (scale) => {
-      // built as one string with its last line: a "+" after the lines would hold the heap to three copies of the
-      // text, past the 700 MB a 32-bit build allows by default
-      const count = Math.min(most, 5_000_000 * scale);
-      // padStart fills with whole lines, as the filler's length divides the room left
-      const lines = (last: string) =>
-        `import * as TOML from "goccia:toml";\nconst text = ${JSON.stringify(last)}.padStart(${4 * count + last.length}, "# c\\n".repeat(1048576));`;
+      // a piece repeated: one copy of the text, built in a fraction of the time the parse takes, so that a slower
+      // build in the limited run does not move the limit out of the comment lines
+      const pieces = Math.min(most, 19 * scale);
       const script = join(tmp, "toml-comments.js");
       const control = join(tmp, "toml-comments-control.js");
       writeFileSync(script, [
-        lines("a = 1\n"),
+        `import * as TOML from "goccia:toml";\nconst text = "# c\\n".repeat(262144).repeat(${pieces});`,
         'console.log("parsing");',
-        'try { const value = TOML.parse(text); console.log("finished " + value.a); }',
+        'try { const value = TOML.parse(text); console.log("finished " + Object.keys(value).length); }',
         'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
         "",
       ].join("\n"));
-      // the control's text ends with a control character: the parse copies it and scans it for one, and stops at its
-      // end, so the limit, set past the control's time, falls inside the comment lines
+      // the control's text is as long and starts with "=": the parse copies it and scans it for control characters,
+      // then fails at its first character, so the limit, set past the control's time, falls inside the comment lines
       writeFileSync(control, [
-        lines("\x01\n"),
+        `import * as TOML from "goccia:toml";\nconst text = ("=" + " ".repeat(1048575)).repeat(${pieces});`,
         'console.log("parsing");',
         'try { TOML.parse(text); } catch (e) { console.log("built " + text.length); }',
         "",
       ].join("\n"));
-      return { script, control, args: [], largest: count === most };
+      return { script, control, args: [], largest: pieces === most };
     }, 200, "its --max-instructions check");
   } finally {
     clean(tmp);
@@ -13048,21 +13045,22 @@ await section("Runner: a run of TOML comment lines ends at --timeout (#2999)..."
 await section("Runner: TOML PrepareInput and YAML control-character scans end at --timeout (#2999)...", async () => {
   const tmp = makeNativeTmp();
   try {
-    for (const [label, mod, name] of [
-      ["TOML PrepareInput", "goccia:toml", "TOML"],
-      ["YAML control-character scan", "goccia:yaml", "YAML"],
+    // the text's first character, which each parser refuses only once its scan has read the whole text
+    for (const [label, mod, name, first] of [
+      ["TOML PrepareInput", "goccia:toml", "TOML", "="],
+      ["YAML control-character scan", "goccia:yaml", "YAML", "@"],
     ]) {
       // These scans charge nothing, so only a deadline shows them; their window is the scan of the largest text the
-      // target holds.
-      const most = Math.floor(mostTextUnits() / 1048576) * 1048576;
+      // target holds, in pieces of a mebibyte.
+      const most = Math.floor(mostTextUnits() / 1048576);
       expectParseEndsNearDeadline(label, (scale) => {
-        // built as one string ending with the control character: a "+" after the spaces would hold the heap to
-        // three copies of the text, past the 700 MB a 32-bit build allows by default
-        const length = Math.min(most, Math.ceil((50_000_000 * scale) / 1048576) * 1048576);
-        const build = `import * as P from "${mod}";\nconst text = "\\x01".padStart(${length}, " ".repeat(1048576));`;
+        // a piece repeated: one copy of the text, built in a fraction of the time the scan takes, so that a slower
+        // build in the limited run does not move the limit out of the scan
+        const pieces = Math.min(most, Math.ceil((50_000_000 * scale) / 1048576));
+        const build = `import * as P from "${mod}";\nconst text = (${JSON.stringify(first)} + " ".repeat(1048575)).repeat(${pieces});`;
         const script = join(tmp, `${name.toLowerCase()}-prep.js`);
         const control = join(tmp, `${name.toLowerCase()}-prep-control.js`);
-        // The parse ends with a SyntaxError at the final byte; the timeout must stop
+        // The parse ends with a SyntaxError at the first character once the scan is done; the timeout must stop
         // it inside the control-character scan without letting catch or finally run.
         writeFileSync(script, [
           build,
@@ -13073,7 +13071,7 @@ await section("Runner: TOML PrepareInput and YAML control-character scans end at
           "",
         ].join("\n"));
         writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
-        return { script, control, args: [], largest: length === most };
+        return { script, control, args: [], largest: pieces === most };
       }, 100);
     }
   } finally {
