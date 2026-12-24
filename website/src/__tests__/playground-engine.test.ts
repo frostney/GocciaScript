@@ -62,7 +62,7 @@ describe("fallsBackToServer", () => {
 
   test("a default run whose module never started goes to the server", () => {
     expect(fallsBackToServer(loadFailure, null)).toBe(true);
-    // A worker that could not be created, or a load deadline, also rejects
+    // A worker that could not be created, or one that says nothing, also rejects
     // before the module started.
     expect(fallsBackToServer(new Error("no worker"), null)).toBe(true);
   });
