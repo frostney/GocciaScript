@@ -13,7 +13,7 @@
 //   host preopens no directory, or none but /.goccia, and a run that names a
 //   file then fails with an error naming it;
 // - a script's imports, data files included, load when the host preopens its
-//   directory under a relative name;
+//   directory under a relative name, or directly below or as /;
 // - a run finds the directory the host preopens itself: as a --copy source, as
 //   an argument, for --config, for a config's log file and for a snapshot;
 // - GocciaRunner's fetch() goes through the host's fetch device when the host
@@ -165,8 +165,7 @@ function checkNoDirectory(runner, testRunner) {
     [runner, [], 'let x = ;\n', 1, ['SyntaxError', '<stdin>:1:9']],
     [runner, [loops, `--timeout=${TIMEOUT_MS}`], spins, 1, ['before', `timed out after ${TIMEOUT_MS}ms`]],
     [runner, [loops, '--max-memory=8000000'], grows, 1, ['before', 'RangeError', 'memory limit']],
-    // refused as a read permission until #3281 is fixed; then 'Module not found' belongs here too
-    [runner, [], 'import { a } from "./missing.js";\nconsole.log(a);\n', 1, ['./missing.js']],
+    [runner, [], 'import { a } from "./missing.js";\nconsole.log(a);\n', 1, ['Module not found: "./missing.js"']],
     [runner, ['missing.js'], '', 1, ['Path not found: missing.js']],
     [runner, ['--output=compact-json', 'missing.js'], '', 1, ['"ok":false', 'Path not found: missing.js']],
     [testRunner, [], passes, 0, ['in test', 'Passed: 1']],
@@ -192,8 +191,8 @@ function checkNoDirectory(runner, testRunner) {
 
 // FreePascal's runtime keeps a preopened directory's name as the host spells it, so under a relative one an expanded
 // path was not absolute, and the module loader took an imported data file for JavaScript
-// (source/shared/WASIPreopens.pas)
-function checkRelativeDirectory(runner, testRunner) {
+// (source/shared/WASIPreopens.pas). Its ExpandFileName also got the first component of a path wrong.
+function checkDirectoryNames(runner, testRunner) {
   const names = ['data.json', 'data.toml', 'data.yaml', 'table.csv', 'module.js'];
   const imports = (prefix) => ['{ json }', '{ toml }', '{ yaml }', '{ "0" as row }', '{ js }']
     .map((bindings, i) => `import ${bindings} from "${prefix}${names[i]}";\n`).join('');
@@ -213,8 +212,9 @@ function checkRelativeDirectory(runner, testRunner) {
       'test("reads", () => { expect([json, toml, yaml, js]).toEqual([1, 2, 3, 5]); });\n',
     'beside/data.json': '{"json":6}\n',
     'project/outside.js': 'import { json } from "../beside/data.json";\nconsole.log("beside", json);\n',
-    'project/same.js': 'import * as a from "./module.js";\nimport * as b from "/app/module.js";\n' +
-      'console.log("same", a === b);\n',
+    ...Object.fromEntries([['app', '/app/'], ['js', '/js/'], ['root', '/']].map(([name, directory]) =>
+      [`project/same-${name}.js`, `import * as a from "./module.js";\nimport * as b from "${directory}module.js";\n` +
+        'console.log("same", a === b);\n'])),
     'project/nested.js': 'import { json } from "./shared/data.json";\nimport { json as rooted } from "/shared/data.json";\n' +
       'console.log("nested", json, rooted);\n',
   }, (dir) => {
@@ -229,13 +229,22 @@ function checkRelativeDirectory(runner, testRunner) {
       [runner, ['--copy=.=/copy', '--entry=/copy/main.js'], 0, [output]],
       [testRunner, ['-P', '--no-progress', 'main.test.js'], 0, ['Passed: 1', 'Failed: 0']],
     ];
+    const rooted = [
+      [runner, ['/main.js'], 0, [output]],
+      [runner, ['--allow-read', '/sub/main.js'], 0, [output]],
+      [runner, ['same-root.js'], 0, ['same true']],
+    ];
     const hosts = [
       ['.', [], cases],
       // also what WasmEdge makes of --dir /app:<host>
-      ['app', [], [...cases, [runner, ['/app/main.js'], 0, [output]], [runner, ['same.js'], 0, ['same true']]]],
-      // FreePascal drops the separator after a current directory of three characters, as /js would be (#3281)
-      ['js', [], cases],
+      ['app', [], [...cases, [runner, ['/app/main.js'], 0, [output]], [runner, ['same-app.js'], 0, ['same true']]]],
       ['/app', [], [...cases, [runner, ['/app/main.js'], 0, [output]]]],
+      // FreePascal took the first two characters of a path for a drive before fpc-toolchain 3.3.1+19 (#3281)
+      ['js', [], [...cases, [runner, ['/js/main.js'], 0, [output]], [runner, ['same-js.js'], 0, ['same true']]]],
+      ['/js', [], [...cases, [runner, ['/js/main.js'], 0, [output]], [runner, ['same-js.js'], 0, ['same true']]]],
+      ['/', [], [...cases, ...rooted]],
+      // above the current directory, so its name is /
+      ['../..', [], [...cases, ...rooted]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
         [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::shared`],
@@ -251,7 +260,7 @@ function checkRelativeDirectory(runner, testRunner) {
         }
       }
     }
-    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, js or /app, ` +
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, / or ../.., ` +
       'and from others beside and below it');
   });
 }
@@ -341,7 +350,7 @@ async function main() {
   checkInstructionCount(runner);
   checkDirectoryRun(testRunner);
   checkNoDirectory(runner, testRunner);
-  checkRelativeDirectory(runner, testRunner);
+  checkDirectoryNames(runner, testRunner);
   checkPreopenedDirectory(runner, testRunner);
   if (icuData) checkIntl(runner, icuData);
   await checkFetch(runner, icuData ? ['--icu-data', icuData] : []);
