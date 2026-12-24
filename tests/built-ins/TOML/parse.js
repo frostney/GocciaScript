@@ -122,9 +122,19 @@ nanValue = nan
     expect(TOML.parse(`a = ${text}\n`).a).toBe(2 ** 63);
   });
 
+  test("reads the smallest 64-bit integer", () => {
+    expect(TOML.parse("a = -9223372036854775808\n").a).toBe(-(2 ** 63));
+  });
+
+  test("reads the largest 64-bit integer after a plus sign", () => {
+    expect(TOML.parse("a = +9223372036854775807\n").a).toBe(2 ** 63);
+  });
+
   // 2^63, 2^64 and 2^64 + 5 in each base. TOML: "If an integer cannot be represented losslessly, an error must be thrown."
   test.each([
     ["decimal 2^63", "9223372036854775808"],
+    ["decimal 2^63 with a plus sign", "+9223372036854775808"],
+    ["decimal 2^64", "18446744073709551616"],
     ["decimal below -2^63", "-9223372036854775809"],
     ["hexadecimal 2^63", "0x8000000000000000"],
     ["hexadecimal 2^64", "0x10000000000000000"],

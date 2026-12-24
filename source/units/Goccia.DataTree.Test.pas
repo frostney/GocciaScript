@@ -34,6 +34,7 @@ type
     procedure TestYAMLTokensWithoutEventsLookAtTheLimits;
     procedure TestYAMLMergeOfASequenceSharesOneCountdown;
     procedure TestYAMLLongNumberIsChargedForItsDigits;
+    procedure TestYAMLNumberPast64BitsIsChargedForItsConversion;
   public
     procedure SetupTests; override;
   end;
@@ -106,6 +107,8 @@ begin
     TestYAMLMergeOfASequenceSharesOneCountdown);
   Test('a long YAML number is charged for each pass over its digits',
     TestYAMLLongNumberIsChargedForItsDigits);
+  Test('a YAML number past 64 bits is charged for its conversion',
+    TestYAMLNumberPast64BitsIsChargedForItsConversion);
 end;
 
 procedure TDataTreeTests.TestJSONKeepsSharedNodesOneEntry;
@@ -602,7 +605,7 @@ end;
 
 procedure TDataTreeTests.TestYAMLLongNumberIsChargedForItsDigits;
 const
-  Forms: array[0..1] of string = ('0o', '1.');
+  Forms: array[0..4] of string = ('0o', '0x', '0b', '', '1.');
 var
   Digits: string;
   I, Letters: Integer;
@@ -623,6 +626,40 @@ begin
         // three passes over the 12,289 digits check, strip and convert
         // them, each charged once per 4,096 code units
         Expect<Integer>(GChargedPolls - Letters).ToBe(9);
+      end;
+    finally
+      EndCountingPolls;
+    end;
+  finally
+    Parser.Free;
+  end;
+end;
+
+{ past a signed 64-bit integer the digits are converted as a number's text,
+  which looks at the limits every 2^20 digits: more charges than the two
+  passes that check and strip them }
+procedure TDataTreeTests.TestYAMLNumberPast64BitsIsChargedForItsConversion;
+const
+  Forms: array[0..3] of string = ('0o', '0x', '0b', '');
+  DIGIT_COUNT = 1 shl 21;
+var
+  Digits: string;
+  I, Letters: Integer;
+  Parser: TGocciaYAMLParser;
+begin
+  Digits := StringOfChar('1', DIGIT_COUNT);
+  Parser := TGocciaYAMLParser.Create;
+  try
+    BeginCountingPolls(0);
+    try
+      Parser.Parse('a: ' + StringOfChar('x', DIGIT_COUNT) + #10).Free;
+      Letters := GChargedPolls;
+      for I := 0 to High(Forms) do
+      begin
+        GChargedPolls := 0;
+        Parser.Parse('a: ' + Forms[I] + Digits + #10).Free;
+        Expect<Boolean>(GChargedPolls - Letters >
+          2 * (DIGIT_COUNT div DATA_WORK_POLL_CHARS)).ToBe(True);
       end;
     finally
       EndCountingPolls;

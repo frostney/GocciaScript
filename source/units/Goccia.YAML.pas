@@ -177,7 +177,7 @@ end;
 
 { the value of ADigits, digits of ABase that IsValidDigitRun accepted, without
   their separators: exact within a signed 64-bit integer, and past it the
-  double nearest to it, which the digits after APrefix are converted to again }
+  double nearest to it, which the whole text after APrefix is converted to }
 function UnsignedIntegerValue(const APrefix, ADigits: string;
   const ABase: Integer): Double;
 var
@@ -199,7 +199,11 @@ begin
     end;
 
     if Value > (High(Int64) - DigitValue) div ABase then
+    begin
+      if ABase = 10 then
+        Exit(DecimalTextToNumber(ADigits, @CheckDataWork));
       Exit(NonDecimalIntegerTextToNumber(APrefix + ADigits, @CheckDataWork));
+    end;
     Value := Value * ABase + DigitValue;
   end;
 
@@ -208,23 +212,19 @@ end;
 
 function TryParseYAMLInteger(const AText: string; out AValue: Double): Boolean;
 var
-  Digits, Prefix, Signless, Sanitized: string;
+  Digits, Prefix: string;
   Base: Integer;
-  IntegerValue: Int64;
   Negative: Boolean;
 begin
   if AText = '' then
     Exit(False);
 
-  Signless := AText;
-  Negative := Signless[1] = '-';
-  if Negative or (Signless[1] = '+') then
-    Delete(Signless, 1, 1);
+  Digits := AText;
+  Negative := Digits[1] = '-';
+  if Negative or (Digits[1] = '+') then
+    Delete(Digits, 1, 1);
 
-  if Signless = '' then
-    Exit(False);
-
-  Prefix := LowerCase(Copy(Signless, 1, 2));
+  Prefix := LowerCase(Copy(Digits, 1, 2));
   Base := 10;
   if Prefix = '0x' then
     Base := 16
@@ -232,27 +232,15 @@ begin
     Base := 8
   else if Prefix = '0b' then
     Base := 2;
-  if (Base <> 10) and (Length(Signless) > 2) then
-  begin
-    Digits := Copy(Signless, 3, MaxInt);
-    if not IsValidDigitRun(Digits, Base) then
-      Exit(False);
-    AValue := UnsignedIntegerValue(Prefix, RemoveNumericSeparators(Digits), Base);
-    // -0x0 is the integer 0, as -0 is
-    if Negative and (AValue <> 0) then
-      AValue := -AValue;
-    Exit(True);
-  end;
+  if Base <> 10 then
+    Delete(Digits, 1, 2);
 
-  if not IsValidDigitRun(Signless, 10) then
+  if not IsValidDigitRun(Digits, Base) then
     Exit(False);
-
-  Sanitized := RemoveNumericSeparators(AText);
-  if TryStrToInt64(Sanitized, IntegerValue) then
-    AValue := IntegerValue
-  else
-    // past a signed 64-bit integer
-    AValue := DecimalTextToNumber(Sanitized, @CheckDataWork);
+  AValue := UnsignedIntegerValue(Prefix, RemoveNumericSeparators(Digits), Base);
+  // -0 and -0x0 are the integer 0
+  if Negative and (AValue <> 0) then
+    AValue := -AValue;
   Result := True;
 end;
 
