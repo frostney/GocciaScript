@@ -1,9 +1,8 @@
 "use client";
 
-import { useId, useRef } from "react";
-import { EditorHint } from "@/components/editor-hint";
+import { useRef } from "react";
+import { useEditorExit } from "@/components/editor-exit";
 import { highlightGoccia, highlightJson, type Token } from "@/lib/highlight";
-import { useTabLeaves } from "@/lib/use-tab-leaves";
 
 type Language = "goccia" | "json";
 
@@ -33,8 +32,7 @@ export function HighlightedTextarea({
   const hlRef = useRef<HTMLPreElement>(null);
   const gutterRef = useRef<HTMLPreElement>(null);
 
-  const hintId = useId();
-  const tabLeaves = useTabLeaves();
+  const exit = useEditorExit();
 
   const sync = () => {
     if (taRef.current && hlRef.current) {
@@ -86,13 +84,13 @@ export function HighlightedTextarea({
           ref={taRef}
           className="hta-ta"
           aria-label={label}
-          aria-describedby={hintId}
+          {...exit.field}
           spellCheck={false}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onScroll={sync}
           onKeyDown={(e) => {
-            if (tabLeaves(e)) return;
+            if (exit.leaves(e)) return;
             if (e.key === "Tab") {
               e.preventDefault();
               const target = e.currentTarget;
@@ -115,7 +113,7 @@ export function HighlightedTextarea({
             }
           }}
         />
-        <EditorHint id={hintId} />
+        {exit.hint}
       </div>
     </div>
   );

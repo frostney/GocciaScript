@@ -1143,7 +1143,7 @@ p {
   color: var(--accent-ink);
   background: var(--accent);
 }
-/* The component colours its own text, which would stay grey on the amber. */
+/* `.compat-timeline-control span` would leave the label grey on the amber. */
 .compat-range-buttons button[aria-checked="true"] * {
   color: inherit;
 }
@@ -2799,10 +2799,11 @@ a.info-term {
 .sb-title {
   font-size: clamp(2rem, 4vw, 3.25rem);
 }
-.sb-node h2 {
+.sb-node > .astryx-text {
   font-family: var(--display);
   font-size: 1.2rem;
   font-weight: 400;
+  line-height: 1.08;
   letter-spacing: -0.005em;
   margin-bottom: 0.2rem;
 }
@@ -3571,7 +3572,7 @@ a.info-term {
 
 /* How to leave an editor with the keyboard, while the editor has the focus.
    It stays out of the way of the pointer, and off a touch screen. */
-textarea ~ .astryx-text {
+[data-editor-hint] {
   display: none;
   position: absolute;
   right: 0.75rem;
@@ -3588,7 +3589,7 @@ textarea ~ .astryx-text {
   pointer-events: none;
 }
 @media (hover: hover) {
-  textarea:focus-visible ~ .astryx-text {
+  textarea:focus-visible ~ [data-editor-hint] {
     display: block;
   }
 }

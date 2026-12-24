@@ -3,11 +3,12 @@
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Heading } from "@astryxdesign/core/Heading";
+import { Text } from "@astryxdesign/core/Text";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AnchorH1, AnchorH2 } from "@/components/anchor-heading";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
-import { ConsolePanel } from "@/components/console-panel";
+import { ConsolePanel, ScrollPanel } from "@/components/console-panel";
 import {
   HighlightedCode,
   HighlightedGeneric,
@@ -40,8 +41,7 @@ import { DEFAULT_EXECUTION_MODE } from "@/lib/vendor-manifest";
  *  embedding API. */
 const SHOW_INTEGRATION = false;
 
-/** The code of a `.code-card`. It takes the focus, since a long line scrolls and
- *  someone without a pointer needs the arrow keys to reach its end. */
+/** The code of a `.code-card`. */
 function CodeCardBody({
   label,
   children,
@@ -50,14 +50,9 @@ function CodeCardBody({
   children: React.ReactNode;
 }) {
   return (
-    <section
-      className="code-card-body"
-      aria-label={label}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: a panel that scrolls has to be reachable with the keyboard.
-      tabIndex={0}
-    >
+    <ScrollPanel label={label} className="code-card-body">
       <pre>{children}</pre>
-    </section>
+    </ScrollPanel>
   );
 }
 
@@ -735,7 +730,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <BotIcon size={20} />
               </div>
-              <Heading level={2}>AI agent</Heading>
+              <Text display="block">AI agent</Text>
               <p>LLM emits GocciaScript via a tool call</p>
             </div>
             <div className="sb-arrow">
@@ -745,7 +740,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <ShieldIcon size={20} />
               </div>
-              <Heading level={2}>Goccia sandbox</Heading>
+              <Text display="block">Goccia sandbox</Text>
               <p>
                 copied inputs · command-line modules · capability gates · limits
               </p>
@@ -757,7 +752,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <SparkleIcon size={20} />
               </div>
-              <Heading level={2}>Structured result</Heading>
+              <Text display="block">Structured result</Text>
               <p>JSON</p>
             </div>
           </div>

@@ -1,3 +1,4 @@
+import { Heading } from "@astryxdesign/core/Heading";
 import type { ReactNode } from "react";
 
 function slugify(text: string): string {
@@ -41,33 +42,34 @@ function AnchorLink({ slug }: { slug: string }) {
 }
 
 function AnchorHeading({
-  as: Tag,
+  level,
   id,
   children,
   className,
-}: Props & { as: "h1" | "h2" | "h3" }) {
+}: Props & { level: 1 | 2 | 3 }) {
   const slug = id ?? slugify(extractText(children));
   return (
-    <Tag
+    <Heading
+      level={level}
       id={slug}
       className={`anchor-heading${className ? ` ${className}` : ""}`}
     >
       {children}
       <AnchorLink slug={slug} />
-    </Tag>
+    </Heading>
   );
 }
 
 export function AnchorH1(props: Props) {
-  return <AnchorHeading as="h1" {...props} />;
+  return <AnchorHeading level={1} {...props} />;
 }
 
 export function AnchorH2(props: Props) {
-  return <AnchorHeading as="h2" {...props} />;
+  return <AnchorHeading level={2} {...props} />;
 }
 
 export function AnchorH3(props: Props) {
-  return <AnchorHeading as="h3" {...props} />;
+  return <AnchorHeading level={3} {...props} />;
 }
 
 export { extractText, slugify };

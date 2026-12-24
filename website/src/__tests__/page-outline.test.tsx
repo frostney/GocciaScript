@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { KeyboardEvent, ReactElement } from "react";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { useEditorExit } from "@/components/editor-exit";
 import { Playground } from "@/components/playground";
 import { Sandbox } from "@/components/sandbox";
-import { useTabLeaves } from "@/lib/use-tab-leaves";
 
 const PAGES: [string, ReactElement][] = [
   [
@@ -35,14 +35,19 @@ describe.each(PAGES)("%s", (_name, page) => {
       expect(level).toBeLessThanOrEqual(levels[i] + 1);
   });
 
-  test("names each editor and says how the keyboard leaves it", () => {
-    const editors = html.match(/<textarea\b[^>]*>/g) ?? [];
+  test("names each editor and says after it how the keyboard leaves it", () => {
+    const editors = [
+      ...html.matchAll(
+        /<textarea\b([^>]*)>[^<]*<\/textarea><\w+([^>]*)>Esc, then Tab leaves/g,
+      ),
+    ];
     expect(editors.length).toBeGreaterThan(0);
-    for (const editor of editors) {
+    expect(editors).toHaveLength(html.split("<textarea").length - 1);
+    for (const [, editor, hint] of editors) {
       expect(editor).toMatch(/aria-label="[^"]+"/);
-      const hint = editor.match(/aria-describedby="([^"]+)"/)?.[1];
-      expect(html).toMatch(
-        new RegExp(`<[^>]* id="${hint}"[^>]*>Esc, then Tab leaves`),
+      expect(hint).toContain("data-editor-hint");
+      expect(editor.match(/aria-describedby="([^"]+)"/)?.[1]).toBe(
+        hint.match(/ id="([^"]+)"/)?.[1] ?? "no id",
       );
     }
   });
@@ -52,12 +57,14 @@ describe("Tab in an editor", () => {
   function press(...keys: string[]): boolean {
     let leaves = false;
     function Editor() {
-      const tabLeaves = useTabLeaves();
+      const exit = useEditorExit();
       for (const key of keys)
-        leaves = tabLeaves({
-          key: key.replace("Shift+", ""),
-          shiftKey: key.startsWith("Shift+"),
-        } as KeyboardEvent);
+        if (key === "blur") exit.field.onBlur();
+        else
+          leaves = exit.leaves({
+            key: key.replace("Shift+", ""),
+            shiftKey: key.startsWith("Shift+"),
+          });
       return null;
     }
     renderToStaticMarkup(<Editor />);
@@ -73,5 +80,6 @@ describe("Tab in an editor", () => {
     expect(press("Escape", "Tab")).toBe(true);
     expect(press("Escape", "a", "Tab")).toBe(false);
     expect(press("Escape", "Tab", "Tab")).toBe(false);
+    expect(press("Escape", "blur", "Tab")).toBe(false);
   });
 });

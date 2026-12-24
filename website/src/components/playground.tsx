@@ -11,7 +11,7 @@ import { captureClientEvent } from "@/components/analytics";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
-import { EditorHint } from "@/components/editor-hint";
+import { useEditorExit } from "@/components/editor-exit";
 import { HighlightedCode } from "@/components/highlighted-code";
 import {
   CopyIcon,
@@ -69,7 +69,6 @@ import {
   isModeSelectable,
   type PlaygroundModeSupport,
 } from "@/lib/share";
-import { useTabLeaves } from "@/lib/use-tab-leaves";
 import {
   type BrowserEngineEntry,
   DEFAULT_EXECUTION_MODE,
@@ -507,8 +506,7 @@ export function Playground({
   const versionId = useId();
   const browserRunId = useId();
   const editorId = useId();
-  const editorHintId = useId();
-  const tabLeaves = useTabLeaves();
+  const editorExit = useEditorExit();
 
   // The dropdown shows whatever `vendor/manifest.json` advertised, in the
   // server's order. Fall back to a single `nightly` entry when the manifest
@@ -1579,7 +1577,7 @@ export function Playground({
                   ref={taRef}
                   id={editorId}
                   aria-label={`GocciaScript editor — ${example.label}`}
-                  aria-describedby={editorHintId}
+                  {...editorExit.field}
                   spellCheck={false}
                   value={code}
                   onChange={(e) => {
@@ -1593,7 +1591,7 @@ export function Playground({
                   }}
                   onScroll={syncScroll}
                   onKeyDown={(e) => {
-                    if (tabLeaves(e)) return;
+                    if (editorExit.leaves(e)) return;
                     const target = e.currentTarget;
                     const s = target.selectionStart;
                     const en = target.selectionEnd;
@@ -1753,7 +1751,7 @@ export function Playground({
                     }
                   }}
                 />
-                <EditorHint id={editorHintId} />
+                {editorExit.hint}
               </div>
             </div>
           </div>
