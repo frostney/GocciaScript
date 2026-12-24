@@ -102,6 +102,9 @@ type
     procedure TestSedCommandWithoutSeparatorRefused;
     procedure TestSedSeparatorsBetweenCommands;
     procedure TestSedEarlierRefusalKeepsItsMessage;
+    procedure TestSedQuitAfterTwoAddressesRefused;
+    procedure TestSedQuitWithOneAddressOrNone;
+    procedure TestSedOtherRefusalBeforeQuitAddresses;
     procedure TestSedEmptyMatchStepsWholeCharacter;
     procedure TestCutCharactersAreWhole;
     procedure TestTrTranslatesWholeCharacters;
@@ -267,6 +270,12 @@ begin
     TestSedSeparatorsBetweenCommands);
   Test('sed keeps the error of a script refused for what follows a command',
     TestSedEarlierRefusalKeepsItsMessage);
+  Test('sed refuses q after two addresses',
+    TestSedQuitAfterTwoAddressesRefused);
+  Test('sed q takes one address or none, and other commands keep two',
+    TestSedQuitWithOneAddressOrNone);
+  Test('sed gives another refusal of the script before q''s addresses',
+    TestSedOtherRefusalBeforeQuitAddresses);
   Test('sed s steps past an empty match by a whole character',
     TestSedEmptyMatchStepsWholeCharacter);
   Test('cut -c counts a character outside the BMP once',
@@ -1634,6 +1643,90 @@ begin
   ExpectUsageError('printf ''a\nb\n'' | sed ''p}''', 'sed: unsupported sed command: }');
   ExpectUsageError('printf ''a\nb\n'' | sed ''p#x''', 'sed: unsupported sed command: #');
   ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e z',
+    'sed: unsupported sed command: z');
+end;
+
+// q takes at most one address. GNU sed and macOS sed refuse each script
+// refused here, with ! too and whichever line or pattern each address names.
+procedure TTestSandboxShell.TestSedQuitAfterTwoAddressesRefused;
+var
+  Res: TExecResult;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed 1,2q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed /a/,/b/q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed 2,1q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,$q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''$,/a/q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2!q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''/a/,$ ! q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1 , 2 q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p;1,2q;p''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p'#10'1,2q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed -n 1,2q',
+    'sed: q command only uses one address');
+  // In a later -e script too, and in an earlier one before a script that runs.
+  ExpectUsageError('printf ''a\nb\n'' | sed -e p -e 1,2q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e 1,2q -e p',
+    'sed: q command only uses one address');
+  // Nothing is printed: the script is refused before any line is read.
+  Res := FShell.Exec('printf ''a\nb\n'' | sed ''p;1,2q''');
+  Expect<string>(Res.Output).ToBe('');
+  Res := FShell.Exec('printf ''a\nb\n'' | sed -e p -e 1,2q');
+  Expect<string>(Res.Output).ToBe('');
+  // The script is refused before a file is read or written, as GNU sed and
+  // macOS sed refuse it: a missing file is not reported, and -i leaves the
+  // file as it was.
+  ExpectUsageError('sed 1,2q /missing.txt', 'sed: q command only uses one address');
+  FShell.Exec('printf ''a\nb\n'' > /quit.txt');
+  ExpectUsageError('sed -i 1,2q /quit.txt', 'sed: q command only uses one address');
+  ExpectOutput('cat /quit.txt', 'a'#10'b'#10);
+end;
+
+// Guards: these pass on main too, and pin q with one address or none, and the
+// other commands with two, = included, which GNU sed takes with two.
+procedure TTestSandboxShell.TestSedQuitWithOneAddressOrNone;
+begin
+  ExpectOutput('printf ''a\nb\n'' | sed q', 'a'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed 1q', 'a'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''$q''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed /b/q', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''1!q''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed ''2 ! q''', 'a'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -e p -e 2q', 'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -n ''p;2q''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed 1,2=', '1'#10'a'#10'2'#10'b'#10'c'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -n ''/a/,/b/=''', '1'#10'2'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -n 1,2p', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed ''1,2!d''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed 2,3s/./x/', 'a'#10'x'#10'x'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed 1,2y/ab/ba/', 'b'#10'a'#10'c'#10);
+end;
+
+// A script main refused for another reason keeps that error, whichever comes
+// first, as #3341's extra characters do. Guards: these pass on main too, and
+// fail when q's error is given at once, and 1,2qp and 1,2q;pp when it is
+// reported before the extra-characters error.
+procedure TTestSandboxShell.TestSedOtherRefusalBeforeQuitAddresses;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;z''',
+    'sed: unsupported sed command: z');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;5''', 'sed: missing command');
+  ExpectUsageError('printf ''a\nb\n'' | sed 1,2qp',
+    'sed: extra characters after q command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;pp''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e 1,2q -e z',
     'sed: unsupported sed command: z');
 end;
 

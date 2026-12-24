@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -86,8 +87,10 @@ function runInstaller(
   const archive = buildArchive(root, version, runner);
   const fakeBin = fakeCurlDir(root, archive);
   const proc = Bun.spawnSync(["sh", INSTALL_SCRIPT], {
+    cwd: root,
     env: {
       ...process.env,
+      HOME: root,
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
       INSTALL_DIR: installDir,
       GOCCIA_VERSION: `v${version}`,
@@ -168,5 +171,40 @@ describe.skipIf(isWindows)("install.sh", () => {
       "0.14.1",
     );
     expect(run.output).not.toContain("Removed");
+  });
+
+  test.each([
+    ["new/bin", ["new", "bin"]],
+    ["./new/bin", ["new", "bin"]],
+    // Quoted, so the shell does not expand it. The home directory is `root`.
+    ["~/.local/bin", [".local", "bin"]],
+  ])("creates the directory %s names and says where it is", (name, parts) => {
+    const root = realpathSync(makeRoot());
+    const run = runInstaller(root, "0.14.0", "GocciaRunner", name);
+    const installDir = join(root, ...parts);
+    expect(run.output).toContain(`installed to ${installDir}\n`);
+    expect(run.exitCode).toBe(0);
+    expect(readFileSync(join(installDir, "GocciaRunner"), "utf8")).toContain(
+      "0.14.0",
+    );
+  });
+
+  test("a missing install directory that needs sudo is created with it", () => {
+    const root = makeRoot();
+    const locked = join(root, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o555);
+    mkdirSync(join(root, "fakebin"));
+    // Stands in for the rights sudo gives.
+    writeExecutable(
+      join(root, "fakebin", "sudo"),
+      `#!/bin/sh\nchmod 755 "${locked}"\nexec "$@"\n`,
+    );
+    const installDir = join(locked, "bin");
+    const run = runInstaller(root, "0.14.0", "GocciaRunner", installDir);
+    chmodSync(locked, 0o755);
+    expect(run.output).toContain(`installed to ${installDir}`);
+    expect(run.exitCode).toBe(0);
+    expect(existsSync(join(installDir, "GocciaREPL"))).toBe(true);
   });
 });
