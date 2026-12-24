@@ -14261,6 +14261,37 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       fileName: jsxUndefExportPath,
     });
 
+    // An error on the line where an element ends names its own token (#2753).
+    const jsxSameLine: Array<[string, string, number, number]> = [
+      ["an element with attributes", 'const e = <p a="1" b="2">x</p>; let 1 = 2;\n', 1, 37],
+      ["an element without attributes", "const e = <p>x</p>; let 1 = 2;\n", 1, 25],
+      ["a fragment", "const e = <><b>x</b></>; let 1 = 2;\n", 1, 30],
+      ["two elements", "const e = <p>x</p>; const g = <i>y</i>; let 1 = 2;\n", 1, 45],
+      ["an element over three lines", 'const e = (\n  <p a="1"\n     b="2">x</p>); let 1 = 2;\n', 3, 24],
+      ["an attribute text over two lines", 'const e = <p\n  d="a\nb">x</p>; let 1 = 2;\n', 3, 15],
+      ["an element on the line before", 'const e = <p a="1">x</p>;\nconst f = 1; let 1 = 2;\n', 2, 18],
+    ];
+    for (const [index, [desc, source, line, column]] of jsxSameLine.entries()) {
+      for (const ext of ["jsx", "tsx"]) {
+        const path = join(dir, `same-line-${index}.${ext}`);
+        writeFileSync(path, source);
+        assertSyntaxError("", `error after ${desc} (.${ext})`, [path], {
+          message: "Expected variable name",
+          line,
+          column,
+          fileName: path,
+        });
+      }
+    }
+    const jsxEarlyPath = join(dir, "same-line-early.jsx");
+    writeFileSync(jsxEarlyPath, "const e = <p c={<b>x</b>}>x</p>; const f = 1; const f = 2;\n");
+    assertSyntaxError("", "early error after an element inside an attribute", [jsxEarlyPath], {
+      messageIncludes: "Identifier 'f' has already been declared",
+      line: 1,
+      column: 47,
+      fileName: jsxEarlyPath,
+    });
+
     const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
     const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
     if (

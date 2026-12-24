@@ -11,7 +11,7 @@ interface
 uses
   SysUtils, Classes, Math, Generics.Collections,
   Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Token, BigInteger,
-  Goccia.ClassMask, Goccia.Modules.Phases, OrderedStringMap, Goccia.Core, Goccia.Instructions, Goccia.BigIntV;
+  Goccia.ClassMask, Goccia.Modules.Phases, Goccia.SourceMap, OrderedStringMap, Goccia.Core, Goccia.Instructions, Goccia.BigIntV;
 
 type
   ECompileError = class(Exception);
@@ -35,7 +35,7 @@ procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode); overl
   code is goal 0) }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean = False;
   Goal: Integer = 0; const DeclarationLocations: TModuleDeclarationLocations = nil;
-  const ProfileSourceName: UnicodeString = ''): PFuncTemplate;
+  const ProfileSourceName: UnicodeString = ''; SourceMap: TGocciaSourceMap = nil): PFuncTemplate;
 
 threadvar
   { the eval code starts with a "use strict" directive the caller inserted to make it strict: not its value }
@@ -11475,9 +11475,48 @@ const
     TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
     TGocciaExportNamespaceDeclaration);
 
+{ maps every instruction and function-declaration position in a compiled template tree from preprocessor-generated
+  coordinates back to the original source file. Called once at the end of CompileProgram only when a preprocessor
+  rewrote the source (SourceMap <> nil), so non-JSX files pay no compile-time cost and emit identical bytecode. }
+procedure TranslateTemplatePositions(T: PFuncTemplate; Map: TGocciaSourceMap);
+var I, L, C, LastL, LastC, OrigL, OrigC: Integer;
+begin
+  if T = nil then Exit;
+  if (T^.DeclLine > 0) and Map.Translate(T^.DeclLine, T^.DeclCol, OrigL, OrigC) then
+  begin
+    T^.DeclLine := OrigL;
+    T^.DeclCol := OrigC;
+  end;
+  LastL := -1;
+  LastC := -1;
+  OrigL := 0;
+  OrigC := 0;
+  for I := 0 to T^.CodeLen - 1 do
+  begin
+    if I > High(T^.Lines) then Break;
+    L := T^.Lines[I];
+    if L <= 0 then Continue;
+    if I <= High(T^.Cols) then C := T^.Cols[I] else C := 0;
+    if (L <> LastL) or (C <> LastC) then
+    begin
+      LastL := L;
+      LastC := C;
+      if not Map.Translate(L, C, OrigL, OrigC) then
+      begin
+        OrigL := L;
+        OrigC := C;
+      end;
+    end;
+    T^.Lines[I] := OrigL;
+    if I <= High(T^.Cols) then T^.Cols[I] := OrigC;
+  end;
+  for I := 0 to High(T^.Children) do
+    TranslateTemplatePositions(T^.Children[I], Map);
+end;
+
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
-  const ProfileSourceName: UnicodeString): PFuncTemplate;
+  const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
 var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocciaASTNode>; Strict: Boolean;
   MI: TModuleInfo; Outer: TFuncState; OT: PFuncTemplate; Desc, Entry: UnicodeString; Fields: TUnicodeStringArray;
   K, P1, D, Ser: Integer; Done: Boolean;
@@ -11516,6 +11555,7 @@ begin
   Nodes := TList<TGocciaASTNode>.Create;
   SetLength(Params, 0);
   MI := nil;
+  if (C.Prof <> nil) and (SourceMap <> nil) then C.Prof.PushSourceMap(C.ProfName, SourceMap);
   try
     { 16.1.1 / 19.2.1.1: import and export declarations belong to modules only }
     if Goal <> 3 then
@@ -11637,20 +11677,27 @@ begin
     begin
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       Result := C.CompileFunction('<script>', Params, nil, False, False, False, False, False, False, nil, Nodes);
-      if GetEnvironmentVariable('GOCCIA_DUMP') <> '' then DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     end;
+    if SourceMap <> nil then TranslateTemplatePositions(Result, SourceMap);
+    if (Goal <> 3) and (Goal <> 4) and (GetEnvironmentVariable('GOCCIA_DUMP') <> '') then
+      DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     Done := True;
   finally
     if C.Prof <> nil then
     begin
-      { the functions' final names (a binding names a function after its body compiled) }
-      if Done then
-      begin
-        C.Prof.EndCompile('<module>', Result^.CodeLen);
-        C.ProfNameAll(Result);
-      end
-      else
-        C.Prof.EndCompile('', -1);
+      { the functions' final names (a binding names a function after its body compiled); the names' positions are
+        read through the map }
+      try
+        if Done then
+        begin
+          C.Prof.EndCompile('<module>', Result^.CodeLen);
+          C.ProfNameAll(Result);
+        end
+        else
+          C.Prof.EndCompile('', -1);
+      finally
+        if SourceMap <> nil then C.Prof.PopSourceMap;
+      end;
       C.ProfPositions.Free;
     end;
     MI.Free;
