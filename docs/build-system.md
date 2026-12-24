@@ -523,7 +523,8 @@ reach, how inputs are copied in and written back, and the config section.
 | `--copy <host>[=<sandbox>]` | Copy a host file or directory into the sandbox (default `/<basename>`); the script may change the copy, but it is never written back; enables sandbox mode. Repeatable |
 | `--copy-rw <host>[=<sandbox>]` | Copy like `--copy`, then write changed files back to the host after a successful run |
 | `--entry <sandbox-path>` | Run a path inside the sandbox instead of a host file |
-| `--diff[=json\|unified]` | Print sandbox filesystem changes after the run (default: `json`) |
+| `--cwd <sandbox-path>` | Directory inside the sandbox where relative paths given to `fs`, `$`, the searches and `runScript` start (default: `/`); imports stay relative to their file |
+| `--diff[=json\|json-contents\|unified]` | Print sandbox filesystem changes after the run (default: `json`); `json-contents` adds each changed file's bytes |
 | `--diff-file <path>` | Write the diff to a host file instead of printing it; the format comes from `.json` or `.diff` unless `--diff=<format>` names it |
 | `--max-fs-bytes=<bytes>` | Maximum bytes in the sandbox filesystem (default: `16MiB`) |
 | `--max-fs-nodes=<N>` | Maximum files and directories in the sandbox filesystem (default: 4096) |
@@ -536,7 +537,7 @@ are usage errors (exit 2) in sandbox mode: standard input or `-`, a directory,
 more than one positional input, a `.gbc` entry, `--multifile`, `--output`,
 `--coverage*`, `--profile*`, `--source-map`, `--host-environment`, and
 `--global` / `--globals`, also when only the config's `sandbox` section turns
-sandbox mode on. `--entry`, `--diff`, `--diff-file`, and `--max-fs-*` on the
+sandbox mode on. `--entry`, `--cwd`, `--diff`, `--diff-file`, and `--max-fs-*` on the
 command line without sandbox mode are usage errors that name `--sandbox` and
 `--copy`; `max-fs-bytes` and `max-fs-nodes` in a config file apply in sandbox
 mode and are ignored, unvalidated, in host mode. A config's `modules`,
@@ -555,6 +556,9 @@ separate `metadataChanges` array whose per-path `changes` object contains only
 changed `atimeMs`, `mtimeMs`, `ctimeMs`, and `birthtimeMs` fields, so
 timestamp-only changes never appear as content modifications; under
 `--deterministic` it is empty ([Deterministic Profile](host-environment.md#deterministic-profile)).
+`--diff=json-contents` is the same JSON with a `contents` string, the file's bytes in base64, on every change that
+leaves a file. The diff is written however the run ended, so a host can keep what a failed run wrote, which
+`--copy-rw` never does.
 The unified format never includes metadata and lists files only. Every list names a path once, as the sandbox names
 it, so paths that differ in any character, case included, are separate entries: created and changed paths first, then
 removed ones, each in code point order of the paths whatever the locale: the order of their UTF-8 bytes, with an

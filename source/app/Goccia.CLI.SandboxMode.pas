@@ -27,7 +27,8 @@ uses
   Goccia.CLI.Permissions;
 
 type
-  TGocciaSandboxDiffFormat = (sdfJson, sdfUnified);
+  { sdfJsonContents is sdfJson with each created or changed file's bytes. }
+  TGocciaSandboxDiffFormat = (sdfJson, sdfJsonContents, sdfUnified);
 
   { One host input: a --copy or --copy-rw argument, or a `copy` / `copy-rw`
     entry of the config's sandbox section. }
@@ -67,6 +68,8 @@ type
     EntryHost: string;
     { A path inside the sandbox to run (--entry, or the config's `entry`). }
     EntrySandbox: string;
+    { The directory inside the sandbox that relative paths start from. }
+    Cwd: string;
     DiffRequested: Boolean;
     DiffFormat: TGocciaSandboxDiffFormat;
     { Absolute host path the diff is written to; '' prints it. }
@@ -115,7 +118,7 @@ function DefaultSandboxPathFor(const AHostPath, ASpec, AOrigin: string): string;
 function TryInferDiffFormat(const AFileName: string;
   out AFormat: TGocciaSandboxDiffFormat): Boolean;
 
-{ `json` or `unified`. False for anything else. }
+{ `json`, `json-contents` or `unified`. False for anything else. }
 function TryParseDiffFormat(const AValue: string;
   out AFormat: TGocciaSandboxDiffFormat): Boolean;
 
@@ -325,6 +328,8 @@ begin
   AFormat := sdfJson;
   if AValue = 'json' then
     AFormat := sdfJson
+  else if AValue = 'json-contents' then
+    AFormat := sdfJsonContents
   else if AValue = 'unified' then
     AFormat := sdfUnified
   else
@@ -643,14 +648,15 @@ begin
   begin
     if not TryParseDiffFormat(Explicit, ARequest.DiffFormat) then
       raise TParseError.CreateFmt(
-        'Invalid value for --diff: %s (use --diff=json or --diff=unified)',
+        'Invalid value for --diff: %s (use --diff=json, ' +
+        '--diff=json-contents or --diff=unified)',
         [Explicit]);
   end
   else if (ARequest.DiffFile <> '') and
     not TryInferDiffFormat(ARequest.DiffFile, ARequest.DiffFormat) then
     raise TParseError.CreateFmt(
       'Cannot tell the diff format from "%s": name the file .json or ' +
-      '.diff, or pass --diff=json or --diff=unified',
+      '.diff, or pass --diff=json, --diff=json-contents or --diff=unified',
       [ExtractFileName(ARequest.DiffFile)]);
 end;
 
@@ -746,6 +752,11 @@ begin
     raise TCLIUsageError.Create('sandbox mode needs an entry: pass a host ' +
       'file, or --entry <sandbox-path> for a copied one (sandbox mode does ' +
       'not read stdin)');
+
+  Result.Cwd := SANDBOX_ROOT;
+  if AOptions.Cwd.FromCommandLine then
+    Result.Cwd := CheckedSandboxPath(CommandLineSandboxPath(
+      AOptions.Cwd.Value, '--cwd'), '--cwd');
 
   { The inputs. }
   if UseConfig then
