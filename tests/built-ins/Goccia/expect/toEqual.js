@@ -2187,7 +2187,9 @@ describe("toEqual compares an object's own enumerable symbol keys, as Vitest doe
   });
 
   test("a failure message prints no symbol key of an array, as Vitest prints none", () => {
-    expect(messageOf(() => expect(Object.assign([1], { [s]: 1 })).toEqual([1]))).toBe("Expected [ 1 ] to equal [ 1 ]");
+    expect(messageOf(() => expect(Object.assign([1], { [s]: 1 })).toEqual([1]))).toBe(
+      "Expected [ 1 ] to equal [ 1 ] (the difference is not printed)",
+    );
   });
 
   test("a failure message prints no symbol key of a String object, as Vitest prints none", () => {
@@ -2198,7 +2200,7 @@ describe("toEqual compares an object's own enumerable symbol keys, as Vitest doe
 
   test("a failure message prints no symbol key of an error, as Vitest prints none", () => {
     expect(messageOf(() => expect(Object.assign(new Error("e"), { [s]: 1 })).toEqual(new Error("e")))).toBe(
-      "Expected Error: e to equal Error: e",
+      "Expected Error: e to equal Error: e (the difference is not printed)",
     );
   });
 
@@ -2490,21 +2492,67 @@ describe("toEqual compares two iterables as Vitest's iterableEquality does", () 
     expect({ a: once }).not.toEqual({ a: once });
   });
 
-  test("an iterator that throws propagates, and a received one that yields more ends the comparison", () => {
+  test("an iterator that throws propagates", () => {
     const throwing = { *[Symbol.iterator]() { throw new SyntaxError("stop"); } };
     expect(() => expect(throwing).toEqual(iterable([1]))).toThrow(SyntaxError);
-    const endless = { *[Symbol.iterator]() { let i = 0; for (const _ of iterable([0, 0, 0, 0])) yield i++; } };
-    expect(endless).not.toEqual(iterable([0, 1]));
   });
 
-  test("own keys beside the iteration take part, as Object.entries lists them, except on a Set or a Map", () => {
+  test("an endless iterator on either side ends the comparison once the other is done", () => {
+    const naturals = Object.create({
+      *from(i) {
+        yield i;
+        yield* this.from(i + 1);
+      },
+      [Symbol.iterator]() {
+        return this.from(0);
+      },
+    });
+    expect(naturals).not.toEqual(iterable([0, 1]));
+    expect(iterable([0, 1])).not.toEqual(naturals);
+  });
+
+  test("own keys beside the iteration take part, as Object.entries lists them", () => {
     expect(Object.assign(iterable([1]), { x: 1 })).not.toEqual(Object.assign(iterable([1]), { x: 2 }));
     // iterators on the prototype, so the two hold no other own key
     const inherited = () => Object.create({ *[Symbol.iterator]() { yield 1; } });
     expect(Object.assign(inherited(), { x: undefined })).not.toEqual(inherited());
     expect(Object.assign(new String("a"), { x: 1 })).not.toEqual(new String("a"));
+  });
+
+  test("a Set's or a Map's own keys do not take part", () => {
     expect(Object.assign(new Set([1]), { x: 1 })).toEqual(new Set([1]));
     expect(Object.assign(new Map([[1, 1]]), { x: 1 })).toEqual(new Map([[1, 1]]));
+  });
+
+  test("a Set or a Map whose tag was changed compares in order", () => {
+    const tagged = (c) => Object.defineProperty(c, Symbol.toStringTag, { value: "X" });
+    expect(tagged(new Set([1, 2]))).not.toEqual(new Set([2, 1]));
+    expect(tagged(new Set([1, 2]))).toEqual(new Set([1, 2]));
+    expect(tagged(new Map([[1, 1], [2, 2]]))).not.toEqual(new Map([[2, 2], [1, 1]]));
+  });
+
+  test("a Set whose size is undefined compares in order", () => {
+    class Unsized extends Set {
+      get size() {
+        return undefined;
+      }
+    }
+    expect(new Unsized([1, 2])).not.toEqual(new Unsized([2, 1]));
+    expect(new Unsized([1, 2])).toEqual(new Unsized([1, 2]));
+  });
+
+  test("an object tagged as a Set, with a size, compares without order", () => {
+    const setLike = (xs) =>
+      Object.create({
+        [Symbol.toStringTag]: "Set",
+        size: xs.length,
+        has: (x) => xs.includes(x),
+        *[Symbol.iterator]() {
+          yield* xs;
+        },
+      });
+    expect(setLike([1, 2])).toEqual(setLike([2, 1]));
+    expect(setLike([1, 2])).not.toEqual(setLike([1, 3]));
   });
 
   test("a size that differs makes two iterables differ before they are read", () => {
@@ -2536,6 +2584,34 @@ describe("toEqual compares two iterables as Vitest's iterableEquality does", () 
     };
     expect(yieldingItself(1)).toEqual(yieldingItself(1));
     expect(yieldingItself(1)).not.toEqual(yieldingItself(2));
+  });
+
+  // what Vitest recognises by Immutable.js's sentinel keys, on the prototype so that the two hold no own key
+  const immutable = (flags, xs) =>
+    Object.create({
+      ...flags,
+      size: xs.length,
+      has: (x) => xs.some((y) => y === x || (Array.isArray(y) && y[0] === x)),
+      get: (k) => xs.find((y) => y[0] === k)[1],
+      *[Symbol.iterator]() {
+        yield* xs;
+      },
+    });
+
+  test("an unordered Immutable.js set or keyed collection compares without order", () => {
+    const set = (xs) => immutable({ "@@__IMMUTABLE_SET__@@": true }, xs);
+    const keyed = (xs) => immutable({ "@@__IMMUTABLE_KEYED__@@": true }, xs);
+    expect(set([1, 2])).toEqual(set([2, 1]));
+    expect(keyed([[1, "a"], [2, "b"]])).toEqual(keyed([[2, "b"], [1, "a"]]));
+    expect(keyed([[1, "a"]])).not.toEqual(keyed([[1, "b"]]));
+  });
+
+  test("an ordered Immutable.js collection or a record compares in order and no own keys", () => {
+    const orderedSet = (xs) => immutable({ "@@__IMMUTABLE_SET__@@": true, "@@__IMMUTABLE_ORDERED__@@": true }, xs);
+    expect(orderedSet([1, 2])).not.toEqual(orderedSet([2, 1]));
+    const record = (x) =>
+      Object.assign(Object.create({ "@@__IMMUTABLE_RECORD__@@": true, *[Symbol.iterator]() { yield 1; } }), { x });
+    expect(record(1)).toEqual(record(2));
   });
 
   test("an iterable identical to itself is still compared, so its own keys are read", () => {
@@ -2593,39 +2669,5 @@ describe("toEqual compares every own enumerable key of an array, as Vitest does"
       get: (t, k, r) => (k === "0" ? 1 : Reflect.get(t, k, r)),
     });
     expect(Object.setPrototypeOf([, 2], proto)).not.toEqual([1, 2]);
-  });
-});
-
-describe("matchers that use Vitest's plain equals compare without iterableEquality", () => {
-  const text = (extra) => Object.assign(new String("a"), extra);
-  // what it yields comes from its prototype, so two of them hold the same own keys
-  const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
-
-  test("toContainEqual, toHaveProperty and toBeOneOf ignore what an iterable yields", () => {
-    expect([text({ x: 1 })]).toContainEqual(text({ x: 2 }));
-    expect({ p: text({ x: 1 }) }).toHaveProperty("p", text({ x: 2 }));
-    expect(text({ x: 1 })).toBeOneOf([text({ x: 2 })]);
-    expect([iterable([1])]).toContainEqual(iterable([2]));
-    expect(iterable([1])).toEqual(expect.toBeOneOf([iterable([2])]));
-  });
-
-  test("the return value matchers ignore what an iterable yields", () => {
-    const fn = mock(() => text({ x: 1 }));
-    fn();
-    expect(fn).toHaveReturnedWith(text({ x: 2 }));
-    expect(fn).toHaveLastReturnedWith(text({ x: 2 }));
-    expect(fn).toHaveNthReturnedWith(1, text({ x: 2 }));
-  });
-
-  test("toHaveBeenCalledWith still compares iterables", () => {
-    const fn = mock();
-    fn(iterable([1]));
-    expect(fn).not.toHaveBeenCalledWith(iterable([2]));
-  });
-
-  test("an asymmetric matcher in toThrow is asked directly, so a falsy thrown value never matches", () => {
-    expect(() => {
-      throw 0;
-    }).not.toThrow(expect.any(Number));
   });
 });

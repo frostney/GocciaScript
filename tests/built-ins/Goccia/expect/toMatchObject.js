@@ -1872,6 +1872,9 @@ describe("toMatchObject compares arrays as Vitest's eq does", () => {
     expect(named()).not.toMatchObject([1]);
     expect([1]).not.toMatchObject(named());
     expect({ a: named() }).not.toMatchObject({ a: [1] });
+  });
+
+  test("named keys present on both sides compare their values as shapes", () => {
     expect(named()).toMatchObject(named());
     expect(Object.assign([1], { x: { a: 1, b: 2 } })).toMatchObject(Object.assign([1], { x: { a: 1 } }));
   });
@@ -1889,13 +1892,20 @@ describe("toMatchObject takes any expected value, as Vitest does", () => {
     expect(5).not.toMatchObject(6);
     expect({}).not.toMatchObject(5);
     expect(new Number(5)).not.toMatchObject(5);
-    expect(() => expect(5).not.toMatchObject(5)).toThrow("Expected 5 not to match object 5");
+    expect(() => expect(5).not.toMatchObject(5)).toThrow(Error);
+    expect(() => expect(5).not.toMatchObject(5)).toThrow(expect.objectContaining({ message: "Expected 5 not to match object 5" }));
   });
 });
 
 describe("toMatchObject compares two iterables as Vitest's iterableEquality does", () => {
   const iterable = (xs) => ({ *[Symbol.iterator]() { yield* xs; } });
   class SubSet extends Set {}
+
+  test("a Set whose tag was changed compares in order", () => {
+    const tagged = (c) => Object.defineProperty(c, Symbol.toStringTag, { value: "X" });
+    expect(tagged(new Set([1, 2]))).not.toMatchObject(new Set([2, 1]));
+    expect(tagged(new Set([{ a: 1, b: 2 }]))).toMatchObject(new Set([{ a: 1 }]));
+  });
 
   test("their constructors must match", () => {
     expect(new SubSet([1])).not.toMatchObject(new Set([1]));

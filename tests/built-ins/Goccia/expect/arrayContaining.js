@@ -45,3 +45,11 @@ describe("expect.arrayContaining skips the received array's holes, as Vitest doe
     expect([,]).toEqual(expect.not.arrayContaining([expect.objectContaining({})]));
   });
 });
+
+describe("a direct asymmetricMatch call compares without iterableEquality, as Vitest's does", () => {
+  test("what an iterable yields is not compared", () => {
+    const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
+    expect(expect.arrayContaining([iterable([2])]).asymmetricMatch([iterable([1])])).toBe(true);
+    expect(expect.arrayContaining([iterable([2])]).asymmetricMatch([2])).toBe(false);
+  });
+});

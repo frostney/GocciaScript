@@ -421,7 +421,8 @@
     // compares which own enumerable keys an error has, and show leaves a string name or message among them to the
     // heading. Only then, when a side holds such an error, each side is printed again with those listed (console.js,
     // displayFull). That reads the values a second time, so when it raises (a getter that throws on its second
-    // read) the first texts stand
+    // read) the first texts stand. Texts that are still alike, as an array's named or symbol keys and an error's
+    // inherited cause are not printed, get a note that the difference is not printed
     function unequal(a, e, n, relation) {
       const seen = { hidden: 0 };
       const side = (v) => (isAsym(v) || !shared || !shared.display ? show(v) : displayed(v, seen));
@@ -433,7 +434,9 @@
           x = fx; y = fy;
         } catch { /* the first texts stand */ }
       }
-      return `Expected ${x}${n} ${relation} ${y}`;
+      const note = n === '' && x === y ?
+        ' (the difference is not printed)' : '';
+      return `Expected ${x}${n} ${relation} ${y}${note}`;
     }
     // a thrown value in a report: an error as show prints it, any other object that carries a string name and
     // message as "Name: message" (when reading them throws, as show prints the object)
@@ -1086,10 +1089,14 @@
       }
       return true;
     }
-    // whether an array's own enumerable keys are its indices below its length and nothing else: they list the indices
-    // first and in order, so exactly when there are length of them and the last is length - 1. Such an array's values
-    // are read by index, as reading them by name made comparing a large array several times slower
-    const denseKeys = (keys, length) => keys.length === length && (length === 0 || keys[length - 1] === '' + (length - 1));
+    // whether an array's own enumerable keys are its indices below its length, in order, and nothing else. An ordinary
+    // array lists its indices first and in order, but a Proxy may list them in any order, so each key is checked. Such
+    // an array's values are read by index, as reading them by name made comparing a large array several times slower
+    function denseKeys(keys, length) {
+      if (keys.length !== length) return false;
+      for (let i = 0; i < length; i++) if (keys[i] !== '' + i) return false;
+      return true;
+    }
     // the positions among o's keys that do not count, in order, or null when every one counts. A key counts when it is
     // still o's own and, under the loose check, its value, read once, is not undefined; the strict check reads none.
     // Under the loose check a key counts only while it is still o's own when its turn comes, as Vitest's hasDefinedKey
@@ -1316,10 +1323,22 @@
     const IMMUTABLE_KEYED = '@@__IMMUTABLE_KEYED__@@', IMMUTABLE_SET = '@@__IMMUTABLE_SET__@@';
     const IMMUTABLE_LIST = '@@__IMMUTABLE_LIST__@@', IMMUTABLE_ORDERED = '@@__IMMUTABLE_ORDERED__@@';
     const IMMUTABLE_RECORD = '@@__IMMUTABLE_RECORD__@@';
-    const immutableUnordered = (v) => (v[IMMUTABLE_SET] && !v[IMMUTABLE_ORDERED] ? 1 :
-      v[IMMUTABLE_KEYED] && !v[IMMUTABLE_ORDERED] ? 2 : 0);
+    const immutableSet = (v) => !!(v[IMMUTABLE_SET] && !v[IMMUTABLE_ORDERED]);
+    const immutableKeyed = (v) => !!(v[IMMUTABLE_KEYED] && !v[IMMUTABLE_ORDERED]);
     const immutableOrdered = (v) => !!(v[IMMUTABLE_LIST] || (v[IMMUTABLE_KEYED] && v[IMMUTABLE_ORDERED]) ||
       (v[IMMUTABLE_SET] && v[IMMUTABLE_ORDERED]) || v[IMMUTABLE_RECORD]);
+    // how Vitest's iterableEquality goes on after the constructors and its stack: when a's size is not undefined, a's
+    // size read again against b's (-1 when they differ), then a Set's rule (1) when a's tag is Set's or it is an
+    // unordered Immutable.js set, a Map's (2) when its tag is Map's or it is an unordered keyed collection, else 0, the
+    // values in order. The rule goes by the tag, not the slot, so a Set with another tag compares in order. An
+    // unmodified typed array (aPlain, bPlain) is asked nothing: it has no size
+    function sizeRule(a, b, aPlain, bPlain) {
+      if (aPlain || a.size === undefined) return 0;
+      if (a.size !== (bPlain ? undefined : b.size)) return -1;
+      if (ObjectPrototypeToString(a) === '[object Set]' || immutableSet(a)) return 1;
+      if (ObjectPrototypeToString(a) === '[object Map]' || immutableKeyed(a)) return 2;
+      return 0;
+    }
     function iterablesEqual(a, b, ak, bk, aKind, bKind, strict, run) {
       const top = iterSparse(run);
       if (ak === 0 && bk === 0 && (isPlainString(a) || isPlainString(b))) {
@@ -1348,7 +1367,8 @@
       if (run.sub && (ak !== 0 || bk !== 0)) return ak === bk && partialEqual(a, b, run.sub.pairs, null, null, false);
       if (a.constructor !== b.constructor) return false;
       if (ak !== bk || aKind !== bKind) return false;
-      if (ak !== 0) return collectionsEqual(a, b, ak, strict, run);
+      // two unmodified Sets or Maps take their kind's rule, asked nothing; any other pair is read live (sizeRule)
+      if (ak !== 0 && plainCollection(a) && plainCollection(b)) return collectionsEqual(a, b, ak, strict, run);
       const paired = pairedIterable(run.iters, a, b);
       if (paired !== undefined) {
         equalTaint++;
@@ -1359,17 +1379,16 @@
       const taint = equalTaint, visits = ++equalVisits;
       // an unmodified typed array is asked nothing: neither its size nor its iterator, which yields its elements
       const aPlain = aKind !== undefined && isPlainTyped(a), bPlain = bKind !== undefined && isPlainTyped(b);
-      const aSize = aPlain ? undefined : a.size;
-      if (aSize !== undefined && aSize !== (bPlain ? undefined : b.size)) return false;
+      const rule = sizeRule(a, b, aPlain, bPlain);
+      if (rule < 0) return false;
       const iters = { a, b, next: run.iters, sparse: top };
       const inner = { iters, sparse: top, types: run.types, sub: undefined, plain: false };
-      if (aSize !== undefined) {
-        const unordered = immutableUnordered(a);
-        if (unordered !== 0) {
-          const same = (x, y) => deepEqual(x, y, false, null, inner);
-          return unordered === 1 ? setsEqual(a, b, false, false, same, taintHeld) :
-            mapsEqual(a, b, false, false, same, taintHeld);
-        }
+      if (rule !== 0) {
+        const same = (x, y) => deepEqual(x, y, false, null, inner);
+        if (!(rule === 1 ? setsEqual(a, b, false, false, same, taintHeld) : mapsEqual(a, b, false, false, same, taintHeld)))
+          return false;
+        remember(a, b, top, run, sparse, taint, visits);
+        return true;
       }
       // two unmodified typed arrays: their elements, which Vitest compares before it reads any entry; their index
       // entries then hold the same elements, so entriesEqual skips them, unless the received one has a named entry,
@@ -1542,13 +1561,14 @@
       const bError = isError(b);
       // two objects that both have an iterator and are not arrays meet Vitest's iterableEquality, the first of
       // toMatchObject's testers; among the members (member), only where the expected value is no shape of keys for
-      // subsetEquality, which comes before iterableEquality there (an error, a Date, a Set or a Map). Two Sets, two
-      // Maps and two String objects go on to partialWalk; any other two to partialIterable
+      // subsetEquality, which comes before iterableEquality there (an error, a Date, a Set or a Map). Two unmodified
+      // Sets or Maps and two String objects go on to partialWalk; any other two to partialIterable, which reads a
+      // modified Set's or Map's size and tag live, as Vitest does (sizeRule)
       const iterable = (!member || !isShapeObject(b)) && isObject(a) && isObject(b) && typeof a === 'object' &&
         typeof b === 'object' && !isArray(a) && !isArray(b) && hasIter(a, collectionKind(a), typedKind(a)) &&
         hasIter(b, collectionKind(b), typedKind(b));
       const ck = iterable ? collectionKind(a) : 0;
-      if (iterable && !(ck !== 0 && ck === collectionKind(b)) &&
+      if (iterable && !(ck !== 0 && ck === collectionKind(b) && plainCollection(a) && plainCollection(b)) &&
           !(isStringProto(a) && isStringObj(a) && isStringProto(b) && isStringObj(b)))
         return partialIterable(a, b, iterablePairs, activeShapes !== null && activeShapes.root !== null ? null : activeShapes);
       // two errors that are not both iterables meet Vitest's isErrorEqual, which compares their copies as a shape
@@ -1623,16 +1643,13 @@
         return paired;
       }
       const aPlain = aKind !== undefined && isPlainTyped(a), bPlain = bKind !== undefined && isPlainTyped(b);
-      const aSize = aPlain ? undefined : a.size;
-      if (aSize !== undefined && aSize !== (bPlain ? undefined : b.size)) return false;
+      const rule = sizeRule(a, b, aPlain, bPlain);
+      if (rule < 0) return false;
       const next = { a, b, next: iterablePairs };
       const entry = (x, y) => partialEqual(x, y, next, null, memberShapes, true);
-      if (aSize !== undefined) {
-        const unordered = immutableUnordered(a);
-        if (unordered !== 0) {
-          const held = (x) => { if (isObject(x)) shapeHits++; };
-          return unordered === 1 ? setsEqual(a, b, false, false, entry, held) : mapsEqual(a, b, false, false, entry, held);
-        }
+      if (rule !== 0) {
+        const held = (x) => { if (isObject(x)) shapeHits++; };
+        return rule === 1 ? setsEqual(a, b, false, false, entry, held) : mapsEqual(a, b, false, false, entry, held);
       }
       let aKeys = null, shared = 0;
       if (aPlain && bPlain) {
@@ -1913,9 +1930,9 @@
     }
     // A Set or Map whose own prototype is the realm's and that overrides none of what the testers call is read through
     // the captured intrinsics, so a script that replaces Set.prototype's or Map.prototype's methods or iterator changes
-    // nothing here; any other one is read live, as Vitest reads it. Its Symbol.toStringTag is still read, as Vitest
-    // reads it, to choose the comparison.
-    const COLLECTION_READS = [SymbolIterator, 'size', 'has', 'get', 'constructor'];
+    // nothing here; any other one is read live, as Vitest reads it. An own Symbol.toStringTag makes it another one too,
+    // as its tag chooses whether it compares without order (sizeRule).
+    const COLLECTION_READS = [SymbolIterator, 'size', 'has', 'get', 'constructor', Symbol.toStringTag];
     function plainCollection(v) {
       const proto = isSet(v) ? SetPrototype : isMap(v) ? MapPrototype : null;
       if (proto === null || ObjectGetPrototypeOf(v) !== proto) return false;
@@ -2562,7 +2579,7 @@
       toMatchObject(...args) {
         requireExactly(args, 1, 'toMatchObject');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(partialMatch(a, e), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
+        this.#check(partialMatch(a, e), (n) => unequal(a, e, n, 'to match object'));
       }
       toMatch(...args) {
         requireExactly(args, 1, 'toMatch');

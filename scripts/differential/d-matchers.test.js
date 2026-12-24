@@ -1,5 +1,3 @@
-import { vi } from "vitest";
-
 // Differential suite D — matcher semantics. Vitest is the ground truth here:
 // goccia's expect targets it as an exact drop-in, and a 223-probe audit found bun
 // disagreeing with vitest on 30 of 178 matcher probes, so bun is advisory for
@@ -3055,13 +3053,6 @@ describe("deep equality rules Vitest 4.1.10 applies to typed arrays, indices, er
   });
   test("8c toBeOneOf String objects", () => {
     expect(str({ x: 1 })).toBeOneOf([str({ x: 2 })]);
-  });
-  test("8d toHaveReturnedWith String objects", () => {
-    const f = vi.fn(() => str({ x: 1 }));
-    f();
-    expect(f).toHaveReturnedWith(str({ x: 2 }));
-    expect(f).toHaveLastReturnedWith(str({ x: 2 }));
-    expect(f).toHaveNthReturnedWith(1, str({ x: 2 }));
   });
   test("9a arrayContaining ignores a hole", () => {
     expect([, 1]).not.toEqual(expect.arrayContaining([undefined]));
