@@ -11,8 +11,9 @@ import {
 } from "@/lib/install-commands";
 
 // The words and the code of the home page, shared by the page and its Markdown
-// alternate. Every example printed what is shown here when it ran on the
-// release named in the pull request that last changed it.
+// alternate. Every example printed what is shown here when it ran on 0.21.0; for
+// an error, the page has its first line, and the runner adds a suggestion and
+// the place in the code.
 
 /** A line of output, and what it says about the run. */
 export type OutputLine = {
@@ -24,7 +25,7 @@ export type CodeSample = {
   id: string;
   label: string;
   code: string;
-  language: "bash" | "ts" | "pascal";
+  language: "bash" | "powershell" | "ts" | "pascal";
   output?: readonly OutputLine[];
 };
 
@@ -70,7 +71,8 @@ RunResult := Engine.Run(
 export const SANDBOX = {
   title: "One sandboxed call for an agent's whole task",
   text: "Your agent sends one script instead of a shell command per step. The script sees only the copies you give it. You get its output and a diff of what it changed.",
-  usedBy: "GocciaScript is the engine behind",
+  usedBy:
+    "GocciaRunner is one program that embeds GocciaScript. Another one runs",
   user: { href: "https://shotcup.dev", label: "Shotcup's hosted sandboxes" },
   link: { href: "/sandbox", label: "How the sandbox works" },
   sample: {
@@ -118,8 +120,8 @@ export const CONTROLS: readonly Control[] = [
     flag: "--allow-read",
     text: "A script reads its own project's modules. Any other file needs a grant.",
     language: "ts",
-    code: `const path = "/srv/secrets.json";
-const secrets = await import(path);`,
+    code: `import { key } from "/srv/secrets.json";
+console.log(key);`,
     output: [
       { text: "PermissionDenied: read: /srv/secrets.json", tone: "failed" },
     ],
@@ -211,7 +213,7 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
     {
       id: "windows",
       label: "Windows",
-      language: "bash",
+      language: "powershell",
       code: QUICK_INSTALL_COMMANDS.windows,
       text: "In PowerShell, on 64-bit and 32-bit Windows.",
     },
@@ -252,11 +254,13 @@ export const ALL_DOWNLOADS = {
 } as const;
 
 /** Where the parts the home page had before this one are now. */
-export const MOVED_SECTIONS: Record<string, string> = {
-  "recommended-profile":
+export const MOVED_SECTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    "recommended-profile",
     "/docs/language-tables#recommended-profile-compatibility-paths",
-  "runtime-globals": "/docs/built-ins",
-  "native-platform": "/docs/embedding",
-  "compiler-pipeline": "/docs/architecture",
-  faq: "/docs/questions",
-};
+  ],
+  ["runtime-globals", "/docs/built-ins"],
+  ["native-platform", "/docs/embedding"],
+  ["compiler-pipeline", "/docs/architecture"],
+  ["faq", "/docs/questions"],
+]);

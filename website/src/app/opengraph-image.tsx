@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ImageResponse } from "next/og";
 import { LOGO_LIGHT_COLORS, LogoMark } from "@/components/logo-mark";
-import { HOME_INTRO } from "@/lib/positioning";
+import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
 import { CANONICAL_SITE_URL, SITE_TITLE } from "@/lib/site-url";
 
 export const alt = SITE_TITLE;
@@ -82,7 +82,7 @@ export default async function OpenGraphImage() {
             letterSpacing: "-0.012em",
           }}
         >
-          <span style={{ display: "flex" }}>A configurable</span>
+          <span style={{ display: "flex" }}>{HOME_TITLE_PARTS.before}</span>
           <span style={{ display: "flex" }}>
             Java
             <span
@@ -95,7 +95,7 @@ export default async function OpenGraphImage() {
               Script
             </span>
           </span>
-          <span style={{ display: "flex" }}>engine to embed</span>
+          <span style={{ display: "flex" }}>{HOME_TITLE_PARTS.after}</span>
         </div>
         <div
           style={{

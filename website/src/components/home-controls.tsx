@@ -20,6 +20,7 @@ import {
   MOVED_SECTIONS,
 } from "@/lib/home";
 import { QUICK_INSTALL_COMMANDS } from "@/lib/install-commands";
+import { detectOs } from "@/lib/os";
 
 const byId = <Item extends { id: string }>(
   items: readonly Item[],
@@ -29,7 +30,10 @@ const byId = <Item extends { id: string }>(
 /** False until the page knows, so that the first render is the server's. */
 function useIsWindows() {
   const [isWindows, setIsWindows] = useState(false);
-  useEffect(() => setIsWindows(navigator.userAgent.includes("Windows")), []);
+  useEffect(
+    () => setIsWindows(detectOs(navigator.userAgent) === "windows"),
+    [],
+  );
   return isWindows;
 }
 
@@ -75,7 +79,7 @@ export function ReachControls({ children }: { children: ReactNode }) {
             <SelectableCard
               key={id}
               value={id}
-              label={label}
+              label={`${label}: ${text}`}
               variant="row"
               renderIndicator={() => null}
               padding={3}
@@ -133,8 +137,13 @@ export function InstallMethods({
 export function MovedSections() {
   const router = useRouter();
   useEffect(() => {
-    const target = MOVED_SECTIONS[window.location.hash.slice(1)];
-    if (target) router.replace(target);
+    const follow = () => {
+      const target = MOVED_SECTIONS.get(window.location.hash.slice(1));
+      if (target) router.replace(target);
+    };
+    follow();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
   }, [router]);
   return null;
 }

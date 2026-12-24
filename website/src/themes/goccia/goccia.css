@@ -275,14 +275,14 @@
   .astryx-section[data-variant="page"] {
     background-color: transparent;
     border-block-start: 1px solid var(--rule);
-    --astryx-section-padding-inline: max(24px, calc((100% - 1160px) / 2));
+    --astryx-section-padding-inline: var(--page-gutter);
     --astryx-section-padding-block-start: clamp(64px, 7vw, 88px);
     --astryx-section-padding-block-end: clamp(64px, 7vw, 88px);
   }
 
   .astryx-section[data-variant="page-top"] {
     background-color: transparent;
-    --astryx-section-padding-inline: max(24px, calc((100% - 1160px) / 2));
+    --astryx-section-padding-inline: var(--page-gutter);
     --astryx-section-padding-block-start: 44px;
     --astryx-section-padding-block-end: 64px;
   }
@@ -290,7 +290,7 @@
   .astryx-section[data-variant="page-foot"] {
     background-color: transparent;
     border-block-start: 1px solid var(--rule);
-    --astryx-section-padding-inline: max(24px, calc((100% - 1160px) / 2));
+    --astryx-section-padding-inline: var(--page-gutter);
     --astryx-section-padding-block-start: 22px;
     --astryx-section-padding-block-end: 22px;
   }
@@ -301,7 +301,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 36px;
     align-items: start;
-    --astryx-section-padding-inline: max(24px, calc((100% - 1160px) / 2));
+    --astryx-section-padding-inline: var(--page-gutter);
     --astryx-section-padding-block-start: 44px;
     --astryx-section-padding-block-end: 64px;
   }
@@ -313,7 +313,7 @@
     gap: 36px;
     align-items: start;
     border-block-start: 1px solid var(--rule);
-    --astryx-section-padding-inline: max(24px, calc((100% - 1160px) / 2));
+    --astryx-section-padding-inline: var(--page-gutter);
     --astryx-section-padding-block-start: clamp(64px, 7vw, 88px);
     --astryx-section-padding-block-end: clamp(64px, 7vw, 88px);
   }
@@ -325,7 +325,7 @@
     gap: 36px;
     align-items: start;
     border-block-start: 1px solid var(--rule);
-    --astryx-section-padding-inline: max(24px, calc((100% - 1160px) / 2));
+    --astryx-section-padding-inline: var(--page-gutter);
     --astryx-section-padding-block-start: clamp(64px, 7vw, 88px);
     --astryx-section-padding-block-end: clamp(64px, 7vw, 88px);
   }

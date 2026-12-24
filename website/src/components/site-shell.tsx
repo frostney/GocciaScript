@@ -19,14 +19,20 @@ const PAGES = [
   { label: "Docs", href: "/docs" },
   { label: "Playground", href: "/playground" },
   { label: "Sandbox", href: "/sandbox" },
-  { label: "Results", href: "/results" },
+  {
+    label: "Results",
+    href: "/results",
+    // The pages with the details, which have no entry of their own.
+    parts: ["/compatibility", "/performance"],
+  },
   { label: "Install", href: "/installation" },
-] as const;
+] satisfies { label: string; href: string; parts?: string[] }[];
 
 /** Where the menu button takes the place of the links, as in `globals.css`. */
 const PHONE_MENU = "(width < 720px)";
 
-const isActive = (pathname: string, href: string) => pathname.startsWith(href);
+const isActive = (pathname: string, page: (typeof PAGES)[number]) =>
+  [page.href, ...(page.parts ?? [])].some((path) => pathname.startsWith(path));
 
 /** The header, the page and the footer, which the layout renders on the server.
  *  Astryx's `AppShell` would frame the same, but brings the animations of side
@@ -100,13 +106,13 @@ export function SiteShell({
             endContent={
               <div className="site-nav-actions">
                 <div className="site-desktop-nav">
-                  {PAGES.map(({ href, label }) => (
+                  {PAGES.map((page) => (
                     <TopNavItem
-                      key={href}
+                      key={page.href}
                       as={Link}
-                      href={href}
-                      label={label}
-                      isSelected={isActive(pathname, href)}
+                      href={page.href}
+                      label={page.label}
+                      isSelected={isActive(pathname, page)}
                     />
                   ))}
                   <TopNavItem href={GITHUB_REPO_URL} label="GitHub" />
@@ -154,7 +160,7 @@ export function SiteShell({
             onOpenChange={setMenuOpen}
             links={PAGES.map((page) => ({
               ...page,
-              isSelected: isActive(pathname, page.href),
+              isSelected: isActive(pathname, page),
             }))}
           />
         )}

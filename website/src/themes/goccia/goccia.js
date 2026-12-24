@@ -194,24 +194,24 @@ export const gocciaTheme = {
     "section": {
       "variant:page": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "borderBlockStart": "1px solid var(--rule)",
         "paddingBlock": "clamp(64px, 7vw, 88px)"
       },
       "variant:page-top": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "paddingBlock": "44px 64px"
       },
       "variant:page-foot": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "borderBlockStart": "1px solid var(--rule)",
         "paddingBlock": "22px"
       },
       "variant:page-hero": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "display": "grid",
         "gridTemplateColumns": "minmax(0, 1fr)",
         "gap": "36px",
@@ -220,7 +220,7 @@ export const gocciaTheme = {
       },
       "variant:page-split": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "display": "grid",
         "gridTemplateColumns": "minmax(0, 1fr)",
         "gap": "36px",
@@ -230,7 +230,7 @@ export const gocciaTheme = {
       },
       "variant:page-code-first": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "display": "grid",
         "gridTemplateColumns": "minmax(0, 1fr)",
         "gap": "36px",

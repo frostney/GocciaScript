@@ -29,9 +29,7 @@ import {
   versionText,
 } from "@/lib/home";
 import type { Figure } from "@/lib/home-figures";
-import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
-
-const [TITLE_START, TITLE_END] = HOME_TITLE.split("Script");
+import { HOME_INTRO, HOME_TITLE_PARTS } from "@/lib/positioning";
 
 function SectionHeading({ children }: { children: string }) {
   return (
@@ -76,9 +74,8 @@ export function Home({
       <Section variant="page-hero">
         <VStack gap={6}>
           <Heading level={1} type="display-1" textWrap="balance">
-            {TITLE_START}
-            <em>Script</em>
-            {TITLE_END}
+            {HOME_TITLE_PARTS.before} Java<em>Script</em>{" "}
+            {HOME_TITLE_PARTS.after}
           </Heading>
           <VStack maxWidth="26rem">
             <Prose>{HOME_INTRO}</Prose>

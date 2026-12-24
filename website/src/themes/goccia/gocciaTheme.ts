@@ -54,10 +54,9 @@ const syntax = defineSyntaxTheme({
   },
 });
 
-/** A page is 1160px of content, or the window with a gutter on each side. */
 const page = {
   backgroundColor: "transparent",
-  paddingInline: "max(24px, calc((100% - 1160px) / 2))",
+  paddingInline: "var(--page-gutter)",
 };
 
 /** Two parts of a page's section side by side, on a screen wide enough. */

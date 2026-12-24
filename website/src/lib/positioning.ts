@@ -1,5 +1,10 @@
-/** The home page's heading and the sentence under it. */
-export const HOME_TITLE = "A configurable JavaScript engine to embed";
+/** The home page's heading and the sentence under it. The heading and the share
+ *  image set "Script" in italics between the two parts. */
+export const HOME_TITLE_PARTS = {
+  before: "A configurable",
+  after: "engine to embed",
+} as const;
+export const HOME_TITLE = `${HOME_TITLE_PARTS.before} JavaScript ${HOME_TITLE_PARTS.after}`;
 export const HOME_INTRO =
   "Choose its language features, what a script can reach, and its time and memory limits.";
 
@@ -16,7 +21,7 @@ export type Fact = { topic: string; text: string; docs: string };
 export const FACTS: readonly Fact[] = [
   {
     topic: "Language",
-    text: "All of core ECMAScript, tested with test262 in strict and in non-strict mode. Older forms such as var, function declarations, ==, while and traditional for loops are off by default, and each has a switch of its own. No setting installs eval.",
+    text: "Core ECMAScript, tested with test262 in strict and in non-strict mode. Older forms such as var, function declarations, ==, while and traditional for loops are off by default, and each has a switch of its own. No setting installs eval.",
     docs: "/docs/language-tables",
   },
   {

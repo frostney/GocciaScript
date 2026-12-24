@@ -9,7 +9,6 @@ import {
   CopyableCommand,
   detectArch,
   OS_TABS,
-  type OsKey,
   PM_TABS,
 } from "@/components/command-tabs";
 import { BookIcon, GithubIcon } from "@/components/icons";
@@ -28,6 +27,7 @@ import {
   SOURCE_BUILD_COMMANDS,
   SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
+import type { OsKey } from "@/lib/os";
 
 /** Once GocciaScript ships through JavaScript package managers, flip this
  *  to `true` to reveal the npx-style and global package-manager sections. */

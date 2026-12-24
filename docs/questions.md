@@ -5,7 +5,7 @@
 ## Executive Summary
 
 - **What it is** — A JavaScript engine to embed: your application chooses the language features, what a script can reach, and its limits
-- **Language** — All of core ECMAScript, with old forms off by default; TypeScript and JSX run without a build step
+- **Language** — Core ECMAScript, with old forms off by default; TypeScript and JSX run without a build step
 - **Around it** — A part of Node.js's API, many web APIs, and a test runner with Vitest's API
 - **Status** — In production, and pre-1.0: pin a version
 
@@ -33,7 +33,7 @@ Not before a run: use `tsc` for that. With `--strict-types` the engine checks su
 
 ## Is it compatible with Node.js?
 
-In part. It has `node:async_hooks`, it finds ES modules in `node_modules` when you pass `--allow-import=node_modules`, and its sandbox has an `fs` module with Node's methods over a virtual filesystem, so a script never reaches your real files through it. It does not load CommonJS.
+In part. It has `node:async_hooks`, it finds ES modules in `node_modules` when you allow it, and its sandbox has an `fs` module with Node's methods over a virtual filesystem, so a script never reaches your real files through it. It does not load CommonJS.
 
 GocciaScript adds a Node.js or Web API when it fits the project and no package can provide it. What a package can provide is left to packages. See [Module Resolution](module-resolution.md) and [Sandbox Modules](built-ins.md#sandbox-modules).
 

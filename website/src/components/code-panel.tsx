@@ -10,6 +10,15 @@ import { useId } from "react";
 import type { CodeSample } from "@/lib/home";
 import { pascal } from "@/lib/pascal-language";
 
+/** What colours each language. The panel has no rules of its own for
+ *  PowerShell, and a line of it reads well with the shell's. */
+const LANGUAGES = {
+  bash: "bash",
+  powershell: "bash",
+  ts: "ts",
+  pascal,
+} as const;
+
 /** Code on a dark panel, with what it printed under it. With `tabs`, one of
  *  several samples. */
 export function CodePanel({
@@ -52,7 +61,7 @@ export function CodePanel({
       >
         <CodeBlock
           code={sample.code}
-          language={sample.language === "pascal" ? pascal : sample.language}
+          language={LANGUAGES[sample.language]}
           container="section"
           width="100%"
           hasLanguageLabel={false}

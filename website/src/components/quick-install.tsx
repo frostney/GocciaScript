@@ -1,17 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  CommandTabs,
-  detectOs,
-  OS_TABS,
-  type OsKey,
-} from "@/components/command-tabs";
+import { CommandTabs, OS_TABS } from "@/components/command-tabs";
 import { QUICK_INSTALL_COMMANDS } from "@/lib/install-commands";
+import { detectOs, type OsKey } from "@/lib/os";
 
 /** OS-tabbed Quick install — the canonical "fastest path to running"
- *  surface, designed to be embedded in both the dedicated `/install`
- *  page and the homepage. Auto-detects the user's platform from
+ *  surface of the install page. Auto-detects the user's platform from
  *  `navigator.userAgent` after hydration and pre-selects that tab.
  *  Persisted user choice in `localStorage` (under `goccia.install.os`)
  *  always wins over the auto-detect. */

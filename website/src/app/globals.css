@@ -53,6 +53,9 @@
   --display: var(--font-family-heading);
   --body: var(--font-family-body);
 
+  /* A page is 1160px of content, or the window with a gutter on each side. */
+  --page-gutter: max(24px, calc((100% - 1160px) / 2));
+
   --shadow-sm: 0 1px 0 rgba(42, 36, 25, 0.06), 0 1px 2px rgba(42, 36, 25, 0.08);
   --shadow:
     0 2px 0 rgba(42, 36, 25, 0.05), 0 6px 20px -6px rgba(42, 36, 25, 0.18);
@@ -143,8 +146,8 @@ body {
 }
 
 /* The rules for links, headings and paragraphs are for the site's own. An
-   Astryx component has the look the theme gives it, but for `AnchorH1` to
-   `AnchorH3`, which stand among the site's own headings. */
+   Astryx component has the look the theme gives it, but for `AnchorH1` and
+   `AnchorH2`, which stand among the site's own headings. */
 a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;
@@ -291,7 +294,7 @@ p:where(:not([class*="astryx-"])) {
    project-specific wordmark and paper treatment. */
 .site-top-nav {
   width: 100%;
-  padding-inline: max(24px, calc((100% - 1160px) / 2));
+  padding-inline: var(--page-gutter);
   background: color-mix(in oklab, var(--paper) 90%, transparent);
   backdrop-filter: blur(10px) saturate(1.15);
 }
@@ -349,26 +352,6 @@ p:where(:not([class*="astryx-"])) {
   padding: 0 clamp(1.25rem, 3vw, 2.5rem);
 }
 
-/* ---------- hero ---------- */
-.hero {
-  padding: 4rem 0 clamp(2rem, 5vw, 4rem);
-  position: relative;
-}
-
-.hero h1 {
-  margin-top: 0;
-  font-size: clamp(3rem, 7.5vw, 6rem);
-  line-height: 0.98;
-  letter-spacing: -0.025em;
-}
-.hero h1 .drop {
-  color: var(--accent);
-  font-style: italic;
-}
-.hero h1 .script {
-  font-style: italic;
-  color: var(--ink-2);
-}
 .btn {
   font-family: var(--body);
   font-size: 0.95rem;
@@ -480,9 +463,6 @@ p:where(:not([class*="astryx-"])) {
   margin-top: 0;
 }
 
-/* The Quick install component is reused on the homepage; this row
-   places the version pill + "other install options" link beneath the
-   tabbed installer at hero scale. */
 /* Astryx owns the control behavior. This project-owned frame makes the
    selector and its code result read as one dark panel. */
 .cmd-tabs-wrap {
@@ -620,26 +600,6 @@ p:where(:not([class*="astryx-"])) {
   font-family: var(--mono);
   font-size: 0.78rem;
   color: var(--ink-3);
-}
-.code-card-head .dots {
-  display: flex;
-  gap: 0.3rem;
-  margin-right: 0.5rem;
-}
-.code-card-head .dots span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--rule);
-}
-.code-card-head .dots span:first-child {
-  background: #c07a4a;
-}
-.code-card-head .dots span:nth-child(2) {
-  background: #b99a52;
-}
-.code-card-head .dots span:nth-child(3) {
-  background: var(--forest);
 }
 .code-card-body {
   padding: 1.1rem 1.25rem;
@@ -1791,15 +1751,6 @@ p:where(:not([class*="astryx-"])) {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23e8a05c' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
 
-/* code editor — always editable transparent textarea over highlighted overlay */
-/* Outer scrolling box — caps the visible editor height. */
-/* Inner box — grows to match the textarea's content height. Both layers
-   live here at the same coordinates so they render in lockstep regardless
-   of scroll position. */
-/* Hero console — sits inside the code-card, below the editor.
-   Inherits from .console-panel; overrides are hero-specific sizing. */
-/* Arch pipeline console tab — compact padding inside the artifact box. */
-
 /* ---------- full-width playground ---------- */
 .pg-shell.pg-full {
   max-width: none;
@@ -1983,8 +1934,6 @@ p:where(:not([class*="astryx-"])) {
   }
 }
 
-/* locked controls state */
-
 /* ---------- HighlightedTextarea (transparent textarea over highlighted overlay) ---------- */
 .hta {
   background: var(--paper-2);
@@ -2156,20 +2105,6 @@ p:where(:not([class*="astryx-"])) {
   letter-spacing: -0.01em;
   margin: 0;
 }
-
-/* ---------- Architecture diagram (interactive) ---------- */
-.arch {
-  display: grid;
-  gap: 1.25rem;
-}
-
-/* Detail panel below the row */
-
-/* Arch artifact — the running example transformed at each stage */
-
-/* Interactive AST tree */
-
-/* Tabbed artifact head (used in the Result stage) */
 
 /* Console-style result body — no syntax highlighting, just plain text.
    The typewriter caret is solid while characters are still streaming

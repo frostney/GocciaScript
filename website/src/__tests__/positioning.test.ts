@@ -16,12 +16,17 @@ import { resolveMarkdownRoute } from "@/lib/site-markdown";
 const FORBIDDEN_CLAIMS =
   /\d\s*%|\b(?:exact(?:ly)?|fully) compatible\b|\bcomplete drop-in\b|\b(?:faster|quicker) than (?:Vitest|Node)\b|\b(?:outperforms|outpaces|beats) (?:Vitest|Node)\b/i;
 
+/** The page of the docs with the answers that Home had. */
+const questions = () =>
+  Bun.file(path.join(import.meta.dir, "../../../docs/questions.md")).text();
+
 const fact = (topic: string) =>
   FACTS.find((entry) => entry.topic === topic)?.text ?? "";
 
 describe("what the site says GocciaScript is", () => {
   test("the page, the metadata and the summary say the same", () => {
-    expect(GOCCIASCRIPT_META_DESCRIPTION).toBe(`${HOME_TITLE}. ${HOME_INTRO}`);
+    expect(GOCCIASCRIPT_META_DESCRIPTION).toContain(HOME_TITLE);
+    expect(GOCCIASCRIPT_META_DESCRIPTION.length).toBeLessThan(160);
     expect(GOCCIASCRIPT_SUMMARY).toContain(
       "configurable JavaScript engine to embed",
     );
@@ -42,6 +47,16 @@ describe("what the site says GocciaScript is", () => {
   });
 
   test("a claim comes with its limit", () => {
+    expect(fact("Language")).toMatch(
+      /^Core ECMAScript.+strict and in non-strict.+off by default.+No setting installs eval/,
+    );
+    expect(fact("TypeScript and JSX")).toMatch(
+      /TC39 Type Annotations.+--strict-types checks supported ones while the script runs/,
+    );
+    expect(fact("Node.js and the web")).toMatch(
+      /node:async_hooks.+fs module over a virtual filesystem/,
+    );
+    expect(fact("Tests")).toContain("missing members throw an error");
     expect(fact("Status")).toMatch(
       /in production, and pre-1\.0.+pin a version/,
     );
@@ -51,8 +66,9 @@ describe("what the site says GocciaScript is", () => {
     expect(fact("Node.js and the web")).toContain("does not load today");
   });
 
-  test("no text rounds a pass rate or uses the wording of an advert", () => {
+  test("no text rounds a pass rate or uses the wording of an advert", async () => {
     const texts = [
+      await questions(),
       GOCCIASCRIPT_SUMMARY,
       GOCCIASCRIPT_META_DESCRIPTION,
       SANDBOX.title,
@@ -90,11 +106,15 @@ describe("what the site says GocciaScript is", () => {
     expect(`${HOME_TITLE} ${HOME_INTRO}`).not.toMatch(/agent|sandbox/i);
   });
 
-  test("Node.js compatibility is a rule, never a non-goal", () => {
+  test("Node.js compatibility is a rule, never a non-goal", async () => {
     expect(fact("Node.js and the web")).toMatch(
       /when it fits the project and no package can provide it.+same rule covers CommonJS/,
     );
-    for (const text of [GOCCIASCRIPT_SUMMARY, ...FACTS.map(({ text }) => text)])
+    for (const text of [
+      await questions(),
+      GOCCIASCRIPT_SUMMARY,
+      ...FACTS.map(({ text }) => text),
+    ])
       expect(text).not.toMatch(
         /non-goal|(?:not|neither) (?:a )?(?:complete )?Node|allow-import|bundler/i,
       );
@@ -105,7 +125,7 @@ test("every docs page a link of the home page names is there", () => {
   for (const target of [
     LANGUAGE.link.href,
     ...FACTS.map(({ docs }) => docs),
-    ...Object.values(MOVED_SECTIONS),
+    ...MOVED_SECTIONS.values(),
   ]) {
     const [page] = target.slice(1).split("#");
     expect(resolveMarkdownRoute(page.split("/")), target).not.toBeNull();
@@ -128,13 +148,16 @@ test("an old link to a part of the home page still leads there", async () => {
     path.join(import.meta.dir, "../components/home.tsx"),
   ).text();
   for (const id of OLD_SECTIONS)
-    expect(id in MOVED_SECTIONS || home.includes(`id="${id}"`), id).toBe(true);
+    expect(MOVED_SECTIONS.has(id) || home.includes(`id="${id}"`), id).toBe(
+      true,
+    );
 });
 
 test("names no engine setting that was removed", async () => {
   const texts = [
     "../../../VISION.md",
     "../../../CONTEXT.md",
+    "../../../docs/questions.md",
     "../lib/positioning.ts",
     "../lib/agent-discovery.ts",
     "../lib/home.ts",

@@ -288,7 +288,9 @@ Two settings live outside this repo:
   as for an expired token) is sent again without it. Both steps log the
   variable's name and the status GitHub answered the token with, so a build
   shows whether the stored token still works. The deployed pages' own
-  lookups (`src/lib/github.ts`: the release, and the runs that `/results` shows) read `GITHUB_TOKEN` only. Without a usable token the build's calls
+  lookups (`src/lib/github.ts`: the release, kept for 30 minutes, and the runs
+  that `/results` shows) read `GITHUB_TOKEN` only. Home is built once and
+  renewed in the background, at most every 15 minutes. Without a usable token the build's calls
   share a limit of 60/hour per IP with every other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub

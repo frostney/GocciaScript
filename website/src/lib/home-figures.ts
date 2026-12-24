@@ -48,7 +48,7 @@ export function homeFigures(
     },
     {
       value: "40,000+",
-      text: "tests on every change, with fuzzing and memory checks every night",
+      text: "tests on every change to the engine, with fuzzing and memory checks every night",
       link: { href: "/docs/testing", label: "How it is tested" },
     },
     {
