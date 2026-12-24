@@ -892,11 +892,14 @@ describe("toStrictEqual compares the own entries of an iterable below an array l
     expect([str(new Box(1))]).not.toStrictEqual([str({ k: 1 })]);
   });
 
-  test("the ArrayBuffer and typed array checks stay below the array", () => {
+  test("an ArrayBuffer below the array is still compared byte by byte", () => {
     const buffer = (bytes) => new Uint8Array(bytes).buffer;
     expect([buffer([1, 2])]).toStrictEqual([buffer([1, 2])]);
     expect([buffer([1, 2])]).not.toStrictEqual([buffer([1, 3])]);
     expect([buffer([1])]).not.toStrictEqual([buffer([1, 0])]);
+  });
+
+  test("a typed array below the array still differs from one of another kind", () => {
     expect([new Uint8Array([1])]).not.toStrictEqual([new Int8Array([1])]);
   });
 });

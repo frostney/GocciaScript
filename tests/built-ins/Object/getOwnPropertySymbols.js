@@ -57,7 +57,7 @@ test("throws for undefined", () => {
   expect(() => Object.getOwnPropertySymbols(undefined)).toThrow(TypeError);
 });
 
-test("lists an array's, a typed array's and a String object's symbols without their elements", () => {
+test("lists only the symbols of an array, a typed array and a String object", () => {
   const a = Symbol("a");
   const b = Symbol("b");
   const array = Object.assign([1, 2, 3], { [b]: 1, x: 2, [a]: 3 });

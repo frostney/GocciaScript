@@ -1628,6 +1628,13 @@ describe("toMatchObject with an expected error matches the received error's keys
     expect([withKeys("e", { x: 1 })]).toMatchObject([new Error("e")]);
   });
 
+  test("the name and the message are compared by ===", () => {
+    const named = (name) => Object.defineProperty(new Error("e"), "name", { value: name });
+    const told = (message) => Object.defineProperty(new Error("e"), "message", { value: message });
+    expect(named({ a: 1 })).not.toMatchObject(named({ a: 1 }));
+    expect(told(NaN)).not.toMatchObject(told(NaN));
+  });
+
   test("a DOMException does not match an Error of the same name and message", () => {
     expect(new DOMException("e", "Error")).not.toMatchObject(new Error("e"));
     expect(new Error("e")).not.toMatchObject(new DOMException("e", "Error"));
@@ -1659,7 +1666,7 @@ describe("toMatchObject with errors whose cause or errors hold themselves, as Vi
     expect(pair()).toMatchObject(pair());
   });
 
-  test("an AggregateError that lists itself matches a twin", () => {
+  test("an AggregateError that lists itself ends the walk and matches a twin", () => {
     const listed = () => {
       const e = new AggregateError([], "g");
       e.errors.push(e);
@@ -1697,6 +1704,9 @@ describe("toMatchObject with two typed arrays matches their entries as shapes, a
 
   test("the elements must still be equal", () => {
     expect(new Uint8Array([1, 2])).not.toMatchObject(new Uint8Array([1, 3]));
+  });
+
+  test("a typed array of another kind does not match", () => {
     expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
   });
 

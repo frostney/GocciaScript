@@ -787,6 +787,7 @@
     let equalMemo = null, equalTaint = 0, equalVisits = 0, equalStart = 0;
     function equalsFresh(a, b, strict, run) {
       const savedMemo = equalMemo, savedStart = equalStart;
+      comparisonId++;
       equalMemo = null;
       equalStart = equalVisits;
       try {
@@ -1044,20 +1045,32 @@
     // `in` finds only an array's own indices below its length n when it holds every one of them, which a short array's
     // own enumerable keys show at less cost than a walk of its prototype chain (they list the indices first, so the nth
     // is n - 1 exactly when the n before it are all indices; a getter of its own that deletes another of its elements
-    // while they are counted is not seen then), and otherwise when no object on its prototype chain holds an index
-    const SHORT_ARRAY = 16;
-    const INDEX_NAMES = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'];
+    // while they are counted is not seen then), and otherwise when no object on its prototype chain holds an index.
+    // Past eight elements listing the keys costs more than the walk
+    const SHORT_ARRAY = 8;
+    const INDEX_NAMES = ['0', '1', '2', '3', '4', '5', '6', '7'];
     // whether an object on o's prototype chain may hold an array index, so that `in` could find an index o does not
-    // hold as its own: Array.prototype holds none while its length is 0, and any other object none when the first of
-    // its own string keys, which list the array indices first, does not start with a digit
+    // hold as its own: Array.prototype holds none while its length is 0, and any other object none when none of its
+    // own string keys starts with a digit (a module namespace sorts its keys, so an index need not come first).
+    // Object.prototype's keys are listed once per comparison (comparisonId), as listing them for every array made
+    // comparing many arrays slower; an index a getter adds to Object.prototype during that comparison is not seen
+    let comparisonId = 0, objectPrototypeSeen = -1, objectPrototypeHolds = false;
+    function holdsIndexName(p) {
+      const names = ObjectGetOwnPropertyNames(p);
+      for (let i = 0; i < names.length; i++) if (names[i][0] >= '0' && names[i][0] <= '9') return true;
+      return false;
+    }
     function chainHoldsIndex(o) {
       for (let p = ObjectGetPrototypeOf(o); p !== null; p = ObjectGetPrototypeOf(p)) {
         if (p === ArrayPrototype) {
           if (ArrayPrototype.length !== 0) return true;
-        } else {
-          const names = ObjectGetOwnPropertyNames(p);
-          if (names.length > 0 && names[0][0] >= '0' && names[0][0] <= '9') return true;
-        }
+        } else if (p === ObjectPrototype) {
+          if (objectPrototypeSeen !== comparisonId) {
+            objectPrototypeSeen = comparisonId;
+            objectPrototypeHolds = holdsIndexName(ObjectPrototype);
+          }
+          if (objectPrototypeHolds) return true;
+        } else if (holdsIndexName(p)) return true;
       }
       return false;
     }
@@ -1398,6 +1411,7 @@
     // subsetEquality]) does, so a snapshot's shape finds a key as toMatchObject does, never on Object.prototype
     function partialMatch(a, b) {
       const saved = shapeMemo;
+      comparisonId++;
       shapeMemo = new WeakMapCtor();
       try {
         return partialEqual(a, b, null, null, null, false);

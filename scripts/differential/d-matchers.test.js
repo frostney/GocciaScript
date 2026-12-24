@@ -2817,6 +2817,7 @@ describe("the keys deep equality lists", () => {
 
   test("a symbol key holding undefined counts, so toEqual refuses even two of them", () => {
     expect({ [s]: undefined }).not.toEqual({});
+    expect({}).not.toEqual({ [s]: undefined });
     expect({ [s]: undefined }).not.toEqual({ [s]: undefined });
     expect({ [s]: undefined }).toStrictEqual({ [s]: undefined });
   });
@@ -2871,6 +2872,17 @@ describe("the keys deep equality lists", () => {
     expect(received).not.toEqual(expected);
   });
 
+  test("toStrictEqual reads no value before it lists the expected keys, so the same getter changes nothing", () => {
+    const expected = { x: 1 };
+    const received = {
+      get x() {
+        expected.y = 1;
+        return 1;
+      },
+    };
+    expect(received).toStrictEqual(expected);
+  });
+
   test("a received String object's getter that adds an expected entry makes them differ", () => {
     const expected = Object.assign(new String("a"), { x: 1 });
     const received = Object.defineProperty(new String("a"), "x", {
@@ -2920,6 +2932,7 @@ describe("the keys deep equality lists", () => {
       Object.assign(new String("a"), { x: {} }),
     );
     expect([new Uint8Array([1])]).not.toStrictEqual([new Int8Array([1])]);
+    expect([{ o: { k: undefined } }]).not.toStrictEqual([{ o: {} }]);
   });
 
   test("toMatchObject matches an expected error's copy as a shape", () => {
@@ -2927,6 +2940,24 @@ describe("the keys deep equality lists", () => {
     expect(new Error("e", { cause: { a: 1, b: 2 } })).toMatchObject(new Error("e", { cause: { a: 1 } }));
     expect(new Error("e")).not.toMatchObject(Object.assign(new Error("e"), { x: 1 }));
     expect(new Error("e")).not.toMatchObject(new Error("f"));
+    const named = (name) => Object.defineProperty(new Error("e"), "name", { value: name });
+    expect(named({ a: 1 })).not.toMatchObject(named({ a: 1 }));
+  });
+
+  test("toMatchObject ends at an error that is its own cause or lists itself", () => {
+    const selfCaused = () => {
+      const e = new Error("e");
+      e.cause = e;
+      return e;
+    };
+    const listed = () => {
+      const e = new AggregateError([], "g");
+      e.errors.push(e);
+      return e;
+    };
+    expect(selfCaused()).toMatchObject(selfCaused());
+    expect(listed()).toMatchObject(listed());
+    expect(Object.assign(selfCaused(), { x: 1 })).not.toMatchObject(selfCaused());
   });
 
   test("toMatchObject matches two typed arrays' entries as shapes", () => {
@@ -2934,5 +2965,7 @@ describe("the keys deep equality lists", () => {
       Object.assign(new Uint8Array([1]), { a: { x: 1 } }),
     );
     expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
+    class Bytes extends Uint8Array {}
+    expect(new Bytes([1])).not.toMatchObject(new Uint8Array([1]));
   });
 });

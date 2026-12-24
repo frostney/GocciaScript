@@ -2142,9 +2142,12 @@ describe("toEqual compares an object's own enumerable symbol keys, as Vitest doe
     expect(Object.assign(new Box(), { [s]: 1 })).not.toEqual(new Box());
   });
 
-  test("a Set's, Map's, String object's or typed array's symbol keys are not compared, as Vitest compares iterables", () => {
+  test("a Set's or Map's symbol keys are not compared, as Vitest compares iterables by their members", () => {
     expect(Object.assign(new Set([1]), { [s]: 1 })).toEqual(new Set([1]));
     expect(Object.assign(new Map([[1, 1]]), { [s]: 1 })).toEqual(new Map([[1, 1]]));
+  });
+
+  test("a String object's or typed array's symbol keys are not compared, as Vitest compares only their entries", () => {
     expect(Object.assign(new String("a"), { [s]: 1 })).toEqual(new String("a"));
     expect(Object.assign(new Uint8Array([1]), { [s]: 1 })).toEqual(new Uint8Array([1]));
   });
@@ -2183,11 +2186,17 @@ describe("toEqual compares an object's own enumerable symbol keys, as Vitest doe
     );
   });
 
-  test("a failure message prints no symbol key of an array, a String object or an error, as Vitest prints none", () => {
+  test("a failure message prints no symbol key of an array, as Vitest prints none", () => {
     expect(messageOf(() => expect(Object.assign([1], { [s]: 1 })).toEqual([1]))).toBe("Expected [ 1 ] to equal [ 1 ]");
+  });
+
+  test("a failure message prints no symbol key of a String object, as Vitest prints none", () => {
     expect(messageOf(() => expect(Object.assign(new String("a"), { [s]: 1 })).toEqual(1))).toBe(
       "Expected { 0: 'a' } to equal 1",
     );
+  });
+
+  test("a failure message prints no symbol key of an error, as Vitest prints none", () => {
     expect(messageOf(() => expect(Object.assign(new Error("e"), { [s]: 1 })).toEqual(new Error("e")))).toBe(
       "Expected Error: e to equal Error: e",
     );
@@ -2198,6 +2207,12 @@ describe("toEqual compares an object's own enumerable symbol keys, as Vitest doe
       const plain = messageOf(() => expect(Object.assign(value, { k: 2 })).toEqual(1));
       expect(messageOf(() => expect(Object.assign(value, { [s]: 1 })).toEqual(1))).toBe(plain);
     }
+  });
+
+  test("a failure message prints no symbol key of an object tagged as a primitive, as Vitest prints its tag", () => {
+    const tagged = () => Object.defineProperty({ k: 2 }, Symbol.toStringTag, { value: "Number", enumerable: true });
+    const plain = messageOf(() => expect(tagged()).toEqual(1));
+    expect(messageOf(() => expect(Object.assign(tagged(), { [s]: 1 })).toEqual(1))).toBe(plain);
   });
 
   test("building the message runs no symbol getter of a String object", () => {
@@ -2347,9 +2362,9 @@ describe("toContainEqual compares symbol keys and own indices as toEqual does", 
 });
 
 describe("toEqual counts only an array's own indices whatever its length and other keys", () => {
-  // twenty elements, more than the short-array check covers, with index 0 a hole over the prototype's 1
-  const longPair = () => {
-    const long = Array.from({ length: 20 }, (_, i) => i);
+  // twenty elements (or length), more than the short-array check covers, with index 0 a hole over the prototype's 1
+  const longPair = (length = 20) => {
+    const long = Array.from({ length }, (_, i) => i);
     const holey = Object.setPrototypeOf(long.slice(), indexedPrototype());
     delete holey[0];
     long[0] = 1;
@@ -2364,6 +2379,49 @@ describe("toEqual counts only an array's own indices whatever its length and oth
   test("a hole in a long expected array stays a hole when the prototype holds its index", () => {
     const { long, holey } = longPair();
     expect(long).not.toEqual(holey);
+  });
+
+  test("a hole stays a hole at eight elements, the longest array the short check covers", () => {
+    const { long, holey } = longPair(8);
+    expect(holey).not.toEqual(long);
+    expect(long).not.toEqual(holey);
+  });
+
+  test("a hole stays a hole at nine elements, the shortest array the prototype walk covers", () => {
+    const { long, holey } = longPair(9);
+    expect(holey).not.toEqual(long);
+    expect(long).not.toEqual(holey);
+  });
+
+  test("an index a prototype lists after another key is no element", () => {
+    // a Proxy lists its keys in its trap's order, so the index is not its first key
+    const listed = (t, k) => k === "x" || k === "0";
+    const proto = new Proxy(Object.create(Array.prototype), {
+      ownKeys: () => ["x", "0"],
+      getOwnPropertyDescriptor: (t, k) =>
+        listed(t, k)
+          ? { value: k === "0" ? 1 : 0, writable: true, enumerable: true, configurable: true }
+          : Reflect.getOwnPropertyDescriptor(t, k),
+      has: (t, k) => listed(t, k) || Reflect.has(t, k),
+      get: (t, k, r) => (k === "0" ? 1 : k === "x" ? 0 : Reflect.get(t, k, r)),
+    });
+    const holey = Object.setPrototypeOf([, 2], proto);
+    expect(holey).not.toEqual([1, 2]);
+    expect([1, 2]).not.toEqual(holey);
+  });
+
+  test("an index on Object.prototype is no element, even after a comparison that found none there", () => {
+    const { long, holey } = longPair();
+    Object.setPrototypeOf(holey, Array.prototype);
+    expect(holey).not.toEqual(long);
+    // the prototype's value is the element's, so only counting the hole as no element tells them apart
+    Object.prototype[0] = 1;
+    try {
+      expect(holey).not.toEqual(long);
+      expect([, 2]).not.toEqual([1, 2]);
+    } finally {
+      delete Object.prototype[0];
+    }
   });
 
   test("a hole stays a hole in an array that also holds a named key", () => {

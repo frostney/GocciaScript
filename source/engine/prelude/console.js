@@ -107,7 +107,8 @@
   // would otherwise print alike. As in Vitest's printing, only an object that is not a boxed primitive or a function
   // shows them, nor one whose Object.prototype.toString tag Vitest prints in a form of its own (an array, an error,
   // a typed array, a buffer, a Date, a RegExp, a Promise, a WeakMap or a WeakSet does not), so no other symbol's
-  // getter runs for a message. A boxed primitive is told by its brand first, so its own tag is never read
+  // getter runs for a message. A boxed primitive is told by its brand first, so its own tag is never read. Unlike
+  // Vitest's printer, which lists only the typed array kinds older than BigInt64Array, no typed array shows them
   const isBoxed = ((brands) => (v) => {
     for (let i = 0; i < brands.length; i++) if (brands[i](v)) return true;
     return false;
@@ -116,7 +117,8 @@
   const OWN_FORM_TAGS = { __proto__: null };
   const ownFormTags = ['Array', 'Arguments', 'Error', 'Date', 'RegExp', 'Promise', 'WeakMap', 'WeakSet', 'Map', 'Set',
     'Generator', 'DataView', 'ArrayBuffer', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
-    'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'Function'];
+    'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'Function', 'Number', 'String', 'Boolean', 'BigInt',
+    'Symbol'];
   for (let i = 0; i < ownFormTags.length; i++) OWN_FORM_TAGS['[object ' + ownFormTags[i] + ']'] = true;
   const showsSymbols = (v) => !isBoxed(v) && OWN_FORM_TAGS[ObjectPrototypeToString(v)] !== true;
   function functionBase(f) {
