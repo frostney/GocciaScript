@@ -102,7 +102,7 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/sandbox.md",
-        text: "Run a script on copies of its files, limit it, and see what it changed.",
+        text: "The sandbox: run a script on copies of its files, limit it, and see what it changed.",
       },
       {
         path: "docs/permissions.md",
@@ -354,7 +354,7 @@ const WORK: DocsGroup[] = [
       {
         path: "docs/adr/README.md",
         holds: /^docs\/adr\/\d{4,}-/,
-        text: "Every design decision, with its reasons.",
+        text: "Every design decision (ADR), with its reasons.",
       },
       {
         path: "docs/spikes/heap-snapshot-prototype.md",
