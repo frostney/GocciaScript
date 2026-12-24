@@ -60,13 +60,18 @@ type
   { a host's modules: for a request key, try only the host registry when FilePath is empty and only the
     file at FilePath otherwise. 1 with Exp an array of the module's export names and values, interleaved (a
     synthetic module, evaluated at once), 2 with Exp the module's JavaScript source text, 3 with the module's
-    bytecode file handed over through SetHostModuleArtifact (loaded and checked as an imported .gbc file is), 0
-    when the host has no such module (a file is then read as JavaScript), -1 with an error pending. A SourceOnly
-    lookup asks for source text for a typed import and must not initialize a native factory or ask a provider. }
+    bytecode file handed over through SetHostModuleArtifact (loaded and checked as an imported .gbc file is), 4
+    when the host is still fetching the module (HOST_MODULE_LATER), 0 when the host has no such module (a file is then
+    read as JavaScript), -1 with an error pending. A SourceOnly lookup asks for source text for a typed import and must
+    not initialize a native factory or ask a provider. }
   THostModuleHook = function(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 const
   { THostModuleHook's answer of a bytecode file (SetHostModuleArtifact) }
   HOST_MODULE_BYTECODE = 3;
+  { THostModuleHook's answer for a module it has asked for and does not have yet. An import() waits: the rest of its
+    graph is still asked for, and it tries again at ResumeWaitingImports. A load nothing can wait in (an entry's static
+    imports, a module a host evaluates) fails with a TypeError. }
+  HOST_MODULE_LATER = 4;
 type
   THostModuleKeyHook = function(const Key: UnicodeString): Boolean;
 
@@ -81,6 +86,17 @@ procedure SetHostModuleArtifact(const Bytes: RawByteString);
 { instead of the bytes: why the host refused the answer before handing it over (the load records it as the file's
   error, as it records a file that fails verification) }
 procedure SetHostModuleArtifactRefusal(const Reason: UnicodeString);
+{ whether an import() of this thread waits for a module the host answered HOST_MODULE_LATER for }
+function ImportsWaiting: Boolean;
+{ the waiting imports try again, each in a job of its own (none runs before this returns): the host calls it when it has
+  one of those modules, or knows that it cannot have it }
+procedure ResumeWaitingImports;
+{ loads the module Specifier names, resolved from no referrer, and every module it imports, but neither links nor evaluates
+  them: a promise of undefined, rejected when one of them cannot be loaded. It waits as an import() does for a module that
+  comes later. For a host that fetches a graph before its turn to run, such as a page's deferred module script. }
+function PreloadModule(const Specifier: UnicodeString): TValue;
+{ drops the waiting imports, their promises unsettled, with the jobs a failed run leaves (DiscardFailedRunWork) }
+procedure DiscardWaitingImports;
 { this thread's host module hook (nil: none) }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
   NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
@@ -262,6 +278,9 @@ type
     { LinkRequests: 0 not run or failed (a dependency did not load: Deps has nil entries, and the next request
       loads them again, 16.2.1.5.1 as a new graph load would), 1 running (a cycle reached the record), 2 done }
     RequestsState: Byte;
+    { the pass (LoadPass) in which LinkRequests last ended because a module's source comes later, 0 when it did not:
+      Deps then keeps the records it found, and the same pass does not walk its requests again }
+    WaitPass: Int64;
     Info: TModuleInfo;
     Tpl: PFuncTemplate;
     Status: TModStatus;
@@ -312,6 +331,12 @@ threadvar
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
   PendingImports: TValue;   { a rooted array of [promise, referrer path or module id, specifier] per import() in flight }
+  { a rooted array of the ImportJob of each import() that waits for a module's source (HOST_MODULE_LATER) }
+  WaitingImports: TValue;
+  { the attempts to load an import()'s graph so far; the one running now, 0 for a load nothing can wait in; and whether
+    the load that just failed did because a source comes later, with no error pending }
+  LoadPasses, LoadPass: Int64;
+  LoadWaits: Boolean;
   { per import() in flight, the frames of its call (StackFramesNow): its failure, found in a job, is located there }
   ImportStacks: array of UnicodeString;
   AMSCtor: TValue;        { the realm's %AbstractModuleSource% (made when first asked for) }
@@ -400,18 +425,25 @@ threadvar
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
 function CallHostModules(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
-var H: THostModuleHook;
+var H: THostModuleHook; Pass: Int64;
 begin
   H := HostModules;
+  { a load the host starts in here cannot wait }
+  Pass := LoadPass;
+  LoadPass := 0;
   Result := H(Key, FilePath, SourceOnly, Exp);
+  LoadPass := Pass;
 end;
 
 function CallHostResolve(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
   out VirtualKey: Boolean): Integer;
-var H: THostResolveHook;
+var H: THostResolveHook; Pass: Int64;
 begin
   H := HostResolve;
+  Pass := LoadPass;
+  LoadPass := 0;
   Result := H(Spec, Referrer, Resolved, RealPath, VirtualKey);
+  LoadPass := Pass;
 end;
 
 function CallFileRead(const Path: UnicodeString; var B: RawByteString): Boolean;
@@ -905,6 +937,16 @@ begin
   Result := M.HostOwned or (M.Id < EntryModuleMark);
 end;
 
+{ the host answered HOST_MODULE_LATER for Path: the import() whose graph is loading waits, any other load fails }
+function SourceComesLater(const Path: UnicodeString): Boolean;
+begin
+  if LoadPass = 0 then
+    Exit(ThrowTypeError('The module ' + QuotedStr(StackSourceForDisplay(Path)) +
+      ' is not loaded yet: only an import() can wait for it'));
+  LoadWaits := True;
+  Result := False;
+end;
+
 function ClosedCell(V: TValue): TValue; forward;
 function HasModuleSource(M: TModRec): Boolean; forward;
 function ModuleSourceOf(M: TModRec): TValue; forward;
@@ -940,6 +982,7 @@ begin
     if not Assigned(HostModules) then Exit(ModuleReadFailed(Address.Path));
     K := CallHostModules(Address.Path, '', True, V);
     if K = -1 then Exit(False);
+    if K = HOST_MODULE_LATER then Exit(SourceComesLater(Address.Path));
     if K <> 2 then Exit(ModuleReadFailed(Address.Path));
     Src := StrToUnicode(StrOf(V));
   end;
@@ -1211,17 +1254,43 @@ end;
 
 const NoSourcePhaseRepresentation = 'A source text module has no source phase representation';
 
-{ M's requests resolved against its path and loaded, each in M.Deps }
-function LinkRequests(M: TModRec): Boolean;
-var Resolved: TModuleAddress; Path: UnicodeString; I: Integer; D: TModRec; SourceOnly: Boolean;
+{ whether M's requests were not all loaded: LinkRequests did not run or failed }
+function RequestsUnloaded(M: TModRec): Boolean;
 begin
+  Result := (M.Status = msNew) and (M.Info <> nil) and (M.RequestsState = 0) and (Length(M.Info.Requests) > 0);
+end;
+
+{ M's requests resolved against its path and loaded, each in M.Deps. When the source of one comes later the others are
+  still loaded, so that the host is asked for the whole graph it can reach, and the result is False with LoadWaits and no
+  error pending; an error of any of them is the result instead. }
+function LinkRequests(M: TModRec): Boolean;
+var Resolved: TModuleAddress; Path: UnicodeString; I: Integer; D: TModRec; SourceOnly, Waits: Boolean;
+begin
+  { two modules of the graph that is loading import M: its requests were walked for the first }
+  if (LoadPass <> 0) and (M.WaitPass = LoadPass) then
+  begin
+    LoadWaits := True;
+    Exit(False);
+  end;
   Path := DiagnosticSource(M);
   M.RequestsState := 1;
   Result := False;
+  Waits := False;
   SetLength(M.Deps, Length(M.Info.Requests));
-  for I := 0 to High(M.Deps) do M.Deps[I] := nil;
+  { after a wait the records found then are M's: only what is missing is loaded }
+  if M.WaitPass = 0 then
+    for I := 0 to High(M.Deps) do M.Deps[I] := nil;
+  M.WaitPass := 0;
   for I := 0 to High(M.Info.Requests) do
   begin
+    D := M.Deps[I];
+    if (D <> nil) and D.Superseded then
+    begin
+      D := nil;
+      M.Deps[I] := nil;
+    end;
+    if (D <> nil) and not RequestsUnloaded(D) then Continue;
+    LoadWaits := False;
     { the declaration is where a host's resolution decision is made (ImportSiteNow) }
     SitePath := Path;
     SiteLine := 0;
@@ -1248,12 +1317,25 @@ begin
     end;
     if not LoadModule(Resolved, D) then
     begin
+      if LoadWaits then
+      begin
+        Waits := True;
+        M.Deps[I] := D;
+        Continue;
+      end;
       if (I <= High(M.Info.RequestLines)) and (M.Info.RequestLines[I] > 0) then
         RecordLoadFailure(False, Path, M.Info.RequestLines[I], M.Info.RequestColumns[I], '', '');
       M.RequestsState := 0;
       Exit(False);
     end;
     M.Deps[I] := D;
+  end;
+  if Waits then
+  begin
+    M.RequestsState := 0;
+    M.WaitPass := LoadPass;
+    LoadWaits := True;
+    Exit(False);
   end;
   M.RequestsState := 2;
   Result := True;
@@ -1344,8 +1426,7 @@ begin
     if M.Errored and (M.Status = msNew) then begin Pending := GetRoot(M, rError); Exit(False); end;
     { a record whose requests failed to load: loaded again, so the failure repeats (or a dependency now there
       loads) instead of the graph walk meeting the missing dependency }
-    if (M.Status = msNew) and (M.Info <> nil) and (M.RequestsState = 0) and (Length(M.Info.Requests) > 0) then
-      Exit(LinkRequests(M));
+    if RequestsUnloaded(M) then Exit(LinkRequests(M));
     Exit(True);
   end;
   Result := LoadArtifactRecord(Address, Gbc.Path, B, M);
@@ -1549,8 +1630,7 @@ begin
     if M.Errored and (M.Status = msNew) then begin Pending := GetRoot(M, rError); Exit(False); end;
     { a record whose requests failed to load: loaded again, so the failure repeats (or a dependency now there
       loads) instead of the graph walk meeting the missing dependency }
-    if (M.Status = msNew) and (M.Info <> nil) and (M.RequestsState = 0) and (Length(M.Info.Requests) > 0) then
-      Exit(LinkRequests(M));
+    if RequestsUnloaded(M) then Exit(LinkRequests(M));
     Exit(True);
   end;
   if Address.ModuleType <> '' then Exit(LoadTypedModule(Address, M));
@@ -1591,6 +1671,7 @@ begin
           Bytes := TakeHostModuleArtifact(Refusal);
           Exit(LoadArtifactRecord(Address, Path, Bytes, M, Refusal));
         end;
+      HOST_MODULE_LATER: Exit(SourceComesLater(Path));
       -1: Exit(False);
     end;
     if (I = 0) and Address.VirtualKey then Exit(ModuleReadFailed(Path));
@@ -1936,19 +2017,25 @@ end;
 
 { ---- 16.2.1.5.2 Link ---- }
 
-{ the graph's records not linked yet, in L; False when one of them is still loading its imports (RequestsState 1: a
-  load a host callback started while an import of that record was being supplied), whose dependency slots are not
-  all filled yet }
-function CollectGraph(M: TModRec; L: TList<TModRec>): Boolean;
+{ the graph's records not linked yet, in L. False when the requests of one of them are not all loaded: Unloaded that
+  record, or nil when it is loading them now (RequestsState 1: a load a host callback started while an import of that
+  record was being supplied) }
+function CollectGraph(M: TModRec; L: TList<TModRec>; out Unloaded: TModRec): Boolean;
 var D: TModRec;
 begin
+  Unloaded := nil;
   Result := True;
   if (M.Status <> msNew) or (L.IndexOf(M) >= 0) then Exit;
+  if RequestsUnloaded(M) then
+  begin
+    Unloaded := M;
+    Exit(False);
+  end;
   M.Status := msLinking;
   L.Add(M);
   if M.RequestsState = 1 then Exit(False);
   for D in M.Deps do
-    if (D = nil) or not CollectGraph(D, L) then Exit(False);
+    if (D = nil) or not CollectGraph(D, L, Unloaded) then Exit(False);
 end;
 
 function LinkFail(L: TList<TModRec>): Boolean;
@@ -1980,11 +2067,16 @@ var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TRes
 begin
   L := TList<TModRec>.Create;
   try
-    if not CollectGraph(Root, L) then
+    while not CollectGraph(Root, L, M) do
     begin
-      ThrowTypeError('A module of the graph of ' + StackSourceForDisplay(DiagnosticSource(Root)) +
-        ' is still loading its imports');
-      Exit(LinkFail(L));
+      LinkFail(L);
+      L.Clear;
+      if M = nil then
+        Exit(ThrowTypeError('A module of the graph of ' + StackSourceForDisplay(DiagnosticSource(Root)) +
+          ' is still loading its imports'));
+      { Root's own requests are loaded, and one of them reaches a module of a cycle through Root whose load failed or
+        waited when it was the one asked for: it loads now, or this load fails or waits as that one did }
+      if not LinkRequests(M) then Exit(False);
     end;
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
     for M in L do
@@ -2605,6 +2697,16 @@ end;
 
 { ---- 13.3.10 import() ---- }
 
+const
+  { ImportJob's Data beside the import's index in PendingImports: import.source(), a specifier computed at run time,
+    import.defer(), and the first and the last together for PreloadModule }
+  IMPORT_SOURCE = $200000;
+  IMPORT_COMPUTED = $400000;
+  IMPORT_DEFER = $800000;
+  IMPORT_PRELOAD = IMPORT_SOURCE or IMPORT_DEFER;
+  { ImportPhase, beside the 1 of import.source() and the 2 of import.defer() }
+  IMPORT_PHASE_PRELOAD = 3;
+
 { a dynamic import's promise settled (once): PendingImports holds [promise, module id, deps left] per import }
 procedure SettleImport(I: Integer; Ok: Boolean; V: TValue);
 var P, R: TValue;
@@ -2621,7 +2723,7 @@ var I: Integer; M: TModRec; NS: TValue;
 begin
   I := Data and $1FFFFF;
   M := Mods[IntOf(ObjOf(PendingImports)^.Elements^.Data[I * 3 + 1])];
-  if (Data and $800000) <> 0 then NS := GetDeferredNamespace(M) else NS := GetNamespace(M);
+  if (Data and IMPORT_DEFER) <> 0 then NS := GetDeferredNamespace(M) else NS := GetNamespace(M);
   SettleImport(I, True, NS);
 end;
 
@@ -2698,16 +2800,19 @@ begin
 end;
 
 { the job that loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport); Data = its
-  index in PendingImports, bit 23 set for import.defer() }
+  index in PendingImports with its flags (IMPORT_SOURCE and the rest) }
 function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var I, J, Data: Integer; M: TModRec; Ref, Spec, Text, LinkSource: UnicodeString; G: TList<TModRec>; R, St: TValue;
-  Loaded, SavedHostLoading: Boolean; Address: TModuleAddress; LinkLine, LinkColumn: Integer;
+  Loaded, SavedHostLoading, SavedWaits, Waits, FromSource, Preloads: Boolean; SavedPass: Int64; Address: TModuleAddress;
+  LinkLine, LinkColumn: Integer;
 begin
   Res := VUndefined;
   Result := True;
   { NativeData read once: the loading and linking below run other natives }
   Data := NativeData;
   I := Data and $1FFFFF;
+  Preloads := (Data and IMPORT_PRELOAD) = IMPORT_PRELOAD;
+  FromSource := (Data and IMPORT_PRELOAD) = IMPORT_SOURCE;
   R := ObjOf(PendingImports)^.Elements^.Data[I * 3 + 1];
   Spec := StrToUnicode(StrOf(ObjOf(PendingImports)^.Elements^.Data[I * 3 + 2]));
   { a host module's import loads modules for the host }
@@ -2730,16 +2835,22 @@ begin
     Ref := M.Address.ReferrerPath;
     HostLoading := IsHostOwnedModule(M);
   end;
+  SavedPass := LoadPass;
+  SavedWaits := LoadWaits;
+  Inc(LoadPasses);
+  LoadPass := LoadPasses;
+  LoadWaits := False;
   try
-    ImportComputed := (Data and $400000) <> 0;
+    ImportComputed := (Data and IMPORT_COMPUTED) <> 0;
     { the source phase (Source Phase Imports, ContinueDynamicImport): the module loaded, not linked or evaluated }
-    SourcePhaseRequest := (Data and $200000) <> 0;
+    SourcePhaseRequest := FromSource;
     try
       Address := ResolveRequest(Spec, Ref);
     finally
       SourcePhaseRequest := False;
     end;
-    if (Data and $200000) <> 0 then
+    if Preloads then Loaded := LoadModule(Address, M)
+    else if FromSource then
     begin
       if NativeModuleHasNoSource(Address) then Loaded := ThrowError('SyntaxError', 'Module source is not available for "' + Spec + '"')
       else Loaded := LoadModule(Address, M);
@@ -2747,6 +2858,17 @@ begin
     else Loaded := LoadAndLink(Address, M);
   finally
     HostLoading := SavedHostLoading;
+    Waits := LoadWaits;
+    LoadPass := SavedPass;
+    LoadWaits := SavedWaits;
+  end;
+  if not Loaded and Waits then
+  begin
+    { again as it was made: in this realm, with this job's Data }
+    PushRoot(NewNativeFunctionData(ImportJob, 'import', 0, Data));
+    ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
+    PopRoots(1);
+    Exit;
   end;
   if not Loaded then
   begin
@@ -2775,7 +2897,12 @@ begin
     SettleImport(I, False, R);
     Exit;
   end;
-  if (Data and $200000) <> 0 then
+  if Preloads then
+  begin
+    SettleImport(I, True, VUndefined);
+    Exit;
+  end;
+  if FromSource then
   begin
     { GetModuleSource(): the module's source object, the same one each time; a SyntaxError for a module that has
       none }
@@ -2795,7 +2922,7 @@ begin
     Exit;
   end;
   ValueArrayStore(ObjOf(PendingImports)^.Elements, I * 3 + 1, MkInt(M.Id));
-  if (Data and $800000) = 0 then
+  if (Data and IMPORT_DEFER) = 0 then
   begin
     ThenImport(EvaluateModule(M), ImportFulfilledFn, Data);
     Exit;
@@ -2809,6 +2936,27 @@ begin
   finally
     G.Free;
   end;
+end;
+
+function ImportsWaiting: Boolean;
+begin
+  Result := IsObject(WaitingImports) and (ArrayLen(ObjOf(WaitingImports)) > 0);
+end;
+
+procedure DiscardWaitingImports;
+begin
+  if ImportsWaiting then WaitingImports := MkPtr(NewArray(0, 0));
+end;
+
+procedure ResumeWaitingImports;
+var I: Integer;
+begin
+  if not ImportsWaiting then Exit;
+  PushRoot(WaitingImports);
+  DiscardWaitingImports;
+  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) - 1 do
+    EnqueueCallback(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+  PopRoots(1);
 end;
 
 { 13.3.10.1 EvaluateImportCall from ToString(specifier) on: errors reject the promise }
@@ -2904,10 +3052,11 @@ begin
   Idx := ArrayLen(ObjOf(PendingImports)) div 3;
   if Length(ImportStacks) <= Idx then SetLength(ImportStacks, Idx + 16);
   ImportStacks[Idx] := StackFramesNow;
-  if Ph = 2 then Idx := Idx or $800000;
-  if Ph = 1 then Idx := Idx or $200000;
+  if Ph = 2 then Idx := Idx or IMPORT_DEFER;
+  if Ph = 1 then Idx := Idx or IMPORT_SOURCE;
+  if Ph = IMPORT_PHASE_PRELOAD then Idx := Idx or IMPORT_PRELOAD;
   { a specifier computed at run time, for the host's read policy (Goccia.VM ImportComputed) }
-  if ImportComputed then Idx := Idx or $400000;
+  if ImportComputed then Idx := Idx or IMPORT_COMPUTED;
   ArrayPush(ObjOf(PendingImports), RootAt(TempTop - 2));
   { a ShadowRealm's importValue (#0 first): its caller's base, found now, by the caller's module record or Script
     (ModuleId), loaded as a guest's import (HostLoading off) }
@@ -2925,6 +3074,14 @@ begin
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
+end;
+
+function PreloadModule(const Specifier: UnicodeString): TValue;
+begin
+  ImportPhase := IMPORT_PHASE_PRELOAD;
+  Result := VUndefined;
+  { (an error rejects the promise, so that this never fails) }
+  DoImport('', 0, StrFromUnicode(Specifier), VUndefined, Result);
 end;
 
 { 13.3.12.1 import.meta: an object with a null prototype, made once per module }
@@ -3298,8 +3455,11 @@ begin
   AddRoot(@JSModSources);
   JSModSources := MkPtr(NewArray(0, 0));
   AddRoot(@PendingImports);
+  WaitingImports := VUndefined;
+  AddRoot(@WaitingImports);
   ModRoots := MkPtr(NewArray(0, 64));
   PendingImports := MkPtr(NewArray(0, 16));
+  WaitingImports := MkPtr(NewArray(0, 0));
   ImportHook := @DoImport;
   ImportMetaHook := @DoImportMeta;
   ModSlotNameHook := @ModSlotName;

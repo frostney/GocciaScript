@@ -9,6 +9,10 @@ ThreadStateAdd(AsyncEvalCount, SizeOf(AsyncEvalCount), 'Goccia.Modules.AsyncEval
 ThreadStateAdd(EvalStarts, SizeOf(EvalStarts), 'Goccia.Modules.EvalStarts');
 ThreadStateAdd(ModRoots, SizeOf(ModRoots), 'Goccia.Modules.ModRoots');
 ThreadStateAdd(PendingImports, SizeOf(PendingImports), 'Goccia.Modules.PendingImports');
+ThreadStateAdd(WaitingImports, SizeOf(WaitingImports), 'Goccia.Modules.WaitingImports');
+ThreadStateAdd(LoadPasses, SizeOf(LoadPasses), 'Goccia.Modules.LoadPasses');
+ThreadStateAdd(LoadPass, SizeOf(LoadPass), 'Goccia.Modules.LoadPass');
+ThreadStateAdd(LoadWaits, SizeOf(LoadWaits), 'Goccia.Modules.LoadWaits');
 ThreadStateAdd(ImportStacks, SizeOf(ImportStacks), 'Goccia.Modules.ImportStacks');
 ThreadStateAdd(AMSCtor, SizeOf(AMSCtor), 'Goccia.Modules.AMSCtor');
 ThreadStateAdd(HostModSource, SizeOf(HostModSource), 'Goccia.Modules.HostModSource');

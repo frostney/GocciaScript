@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 860 -->
+<!-- doc-length-limit: 900 -->
 # Embedding the Engine
 
 *For Pascal developers who want to embed the GocciaScript engine in their own applications.*
@@ -559,8 +559,9 @@ The `TGocciaModuleProvider` callback runs on the engine thread when the module f
 
 - `Kind = mpaSource` with `Source`, the module's JavaScript source text, compiled as an imported source module is.
 - `Kind = mpaBytecode` with `Bytecode`, a bytecode file `CompileArtifact` wrote with `SourceKind = gskModule`. It is loaded and verified as an imported `.gbc` file is, and checked against the engine's settings: a file compiled under another profile, or a damaged one, fails the import with `Cannot load bytecode module '<specifier>': <reason>` before any of its code runs, and never falls back to source. Compile one file for each profile the embedder runs scripts under, and answer with the one that matches the engine's settings.
+- `Kind = mpaLater`, for a module the embedder has asked for and does not have yet, such as one it fetches over a network ([Modules that arrive later](#modules-that-arrive-later)).
 
-Either answer links like any other module: its imports, cycles, live bindings and top-level `await` behave alike, and every later import in the same realm shares its namespace without asking again. A provided module has no source phase: `import source` and typed imports fail as they do for a native module, without asking the provider. Return `False` with a pending error when the module cannot be supplied, and never let a Pascal exception escape the callback; `False` with nothing pending fails the import with a `TypeError`. After `False` a later import asks the provider again. An answer the engine refuses (source that does not compile, a bytecode file that fails its checks) stays that module's error for the engine, as a module file's does, and is not asked for again. An answer whose compile the run's deadline stopped is no refusal: the run ends as a timeout, and the next import asks the provider again and loads the module ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). A load that reaches the same module in the same realm while its provider is still running fails with a `TypeError` instead of asking again. So does a link that reaches a module whose imports are still loading, such as the parent of the module being supplied. A provider may define virtual modules while it runs; those calls keep the run's bytecode check and module-source setting. `InjectModuleGlobals`, which arms and disarms the engine's limits, is refused while `Run`, `RunTests` or `RunBenchmarks` is under way. Keep the callback's owner live until the engine is destroyed. Registrations end with that engine.
+A source or bytecode answer links like any other module: its imports, cycles, live bindings and top-level `await` behave alike, and every later import in the same realm shares its namespace without asking again. A provided module has no source phase: `import source` and typed imports fail as they do for a native module, without asking the provider. Return `False` with a pending error when the module cannot be supplied, and never let a Pascal exception escape the callback; `False` with nothing pending fails the import with a `TypeError`. After `False` a later import asks the provider again. An answer the engine refuses (source that does not compile, a bytecode file that fails its checks) stays that module's error for the engine, as a module file's does, and is not asked for again. An answer whose compile the run's deadline stopped is no refusal: the run ends as a timeout, and the next import asks the provider again and loads the module ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). A load that reaches the same module in the same realm while its provider is still running fails with a `TypeError` instead of asking again. So does a link that reaches a module whose imports are still loading, such as the parent of the module being supplied. A provider may define virtual modules while it runs; those calls keep the run's bytecode check and module-source setting. `InjectModuleGlobals`, which arms and disarms the engine's limits, is refused while `Run`, `RunTests` or `RunBenchmarks` is under way. Keep the callback's owner live until the engine is destroyed. Registrations end with that engine.
 
 ```pascal
 function TLibraries.Provide(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
@@ -573,6 +574,38 @@ end;
 if not Engine.DefineModuleProvider('host:streams', Libraries.Provide, Err) then
   WriteLn(ErrOutput, 'provided module: ', UTF8Encode(Err));
 ```
+
+#### Modules that arrive later
+
+An `import()` whose provider answers `mpaLater` waits instead of failing, and timers, promises and other host work go on meanwhile. Fetch modules this way:
+
+1. The provider starts the request the first time it is asked, and answers `mpaLater`. The import still asks for every other module of its graph that it can name, so their requests run in parallel.
+2. The [work source](#asynchronous-host-work) reports the requests in `HasPending`. When one ends, it calls `Engine.ResumeImports` from its `Pump`, on the engine's thread.
+3. The waiting imports try again, each in a job of its own. The provider answers with the module it now has, and `mpaLater` again for the ones still under way: it can be asked for the same module many times, so it must not start a second request. For a module that cannot be had it returns `False` with an error, which rejects the import without waiting for the rest.
+
+```pascal
+function TPageModules.Provide(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
+begin
+  if not FArrived.TryGetValue(Specifier, Answer.Source) then
+  begin
+    StartRequestOnce(Specifier);
+    Answer.Kind := mpaLater;
+    Exit(True);
+  end;
+  Answer.Kind := mpaSource;
+  Result := True;
+end;
+
+function TPageModules.Pump(TimeoutMs: Cardinal): Boolean;
+begin
+  if TakeArrivedModules(TimeoutMs) then Engine.ResumeImports;
+  Result := True;
+end;
+```
+
+`Engine.PreloadModule(Specifier)` loads a module and everything it imports without running any of it, and answers with a promise. A host uses it to fetch a graph before its turn to run, such as a page's deferred module script, whose modules must not run before the page is parsed. `import.defer()` is no substitute there: it runs the modules with a top-level `await` at once.
+
+Only an `import()` can wait. A static import in the entry fails with a `TypeError` that names the module, so let the entry import such a module with `import()`; that module's own static imports then wait with it. `Engine.ImportsWaiting` says whether an import waits. A run that ends while one does treats it as any promise that never settles, and a failed run drops it. [ADR 0321](adr/0321-an-import-waits-for-a-module-its-provider-supplies-later.md) has the reasons.
 
 ### Virtual Modules
 

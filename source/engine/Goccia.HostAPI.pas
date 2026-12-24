@@ -105,9 +105,10 @@ type
 function DefineNativeModule(const Specifier: UnicodeString; Factory: TNativeModuleFactory;
   var Err: UnicodeString): Boolean;
 type
-  { what a module provider answers with: the module's JavaScript source text, or a bytecode file (CompileArtifact's
-    bytes, loaded and checked against the engine's settings as an imported .gbc file is) }
-  TModuleProviderAnswerKind = (mpaSource, mpaBytecode);
+  { what a module provider answers with: the module's JavaScript source text, a bytecode file (CompileArtifact's
+    bytes, loaded and checked against the engine's settings as an imported .gbc file is), or that the module comes later:
+    an import() waits for it until the host resumes the waiting imports (ResumeWaitingImports) }
+  TModuleProviderAnswerKind = (mpaSource, mpaBytecode, mpaLater);
   TModuleProviderAnswer = record
     Kind: TModuleProviderAnswerKind;
     Source: UnicodeString;
@@ -2022,6 +2023,11 @@ begin
     finally
       I := ActiveNativeFactories.IndexOf(Marker);
       if I >= 0 then ActiveNativeFactories.Delete(I);
+    end;
+    if Answer.Kind = mpaLater then
+    begin
+      Exp := VUndefined;
+      Exit(HOST_MODULE_LATER);
     end;
     if Answer.Kind = mpaBytecode then
     begin
@@ -4447,10 +4453,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs, waiting imports and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardWaitingImports;
   DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
@@ -4856,6 +4863,7 @@ begin
     DiscardEmbedderWork;
   finally
     DiscardJobs;
+    DiscardWaitingImports;
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
