@@ -84,6 +84,10 @@ html:not([data-theme]) {
 .tcc-call {
   color-scheme: dark;
   color: var(--ink);
+  --ink-3: var(--code-dim);
+}
+.astryx-code-block {
+  --ink-3: var(--code-dim);
 }
 
 /* ---------- base ---------- */
@@ -143,6 +147,31 @@ a {
   color: var(--accent);
   text-decoration: none;
 }
+/* Amber reads at 4.5:1 on the light theme's paper, not on a darker ground. */
+a[aria-current="page"] {
+  color: light-dark(var(--ink), var(--amber));
+}
+.prestable-note,
+.prestable-banner,
+.install-next,
+.feature-card,
+.arch-card,
+.content-section.border-y,
+.tcc-toggle-note,
+.tcc-flow-goccia,
+.docs-main blockquote,
+.docs-main th,
+.docs-mobile-nav,
+.compat-group-table,
+.perf-data-details,
+.install-method-featured,
+.nav-conformance {
+  --accent: light-dark(var(--amber-2), var(--amber));
+}
+/* A component's link gets a grey ground under the pointer. */
+a[class*="astryx-"]:is(:hover, :active) {
+  --accent: light-dark(var(--amber-2), var(--amber));
+}
 a:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -187,7 +216,7 @@ html {
   font-family: var(--mono);
   font-size: 0.85rem;
   font-weight: 500;
-  color: var(--ink-3);
+  color: var(--ink-2);
   text-decoration: none;
   opacity: 0;
   transition:
@@ -316,7 +345,7 @@ p {
   text-decoration: none;
 }
 .site-brand em {
-  color: var(--accent);
+  color: var(--logo-drop);
   font-style: italic;
 }
 .site-desktop-nav,
@@ -404,6 +433,10 @@ p {
 @media (max-width: 767px) {
   .site-brand {
     font-size: 1.3rem;
+  }
+  /* The logo's amber reads only in large text. */
+  .site-brand em {
+    color: var(--accent);
   }
   .site-brand svg {
     width: 30px;
@@ -545,34 +578,13 @@ p {
   color: var(--ink-3);
   user-select: none;
 }
-.install-version {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.55rem;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 8%, var(--paper-2));
-  border: 1px solid color-mix(in oklab, var(--accent) 30%, var(--rule-soft));
-  border-radius: 999px;
-  text-decoration: none;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-.install-version:hover {
-  text-decoration: none;
-  background: color-mix(in oklab, var(--accent) 14%, var(--paper-2));
-  border-color: var(--accent);
-}
 
 /* Pre-1.0 stability note */
 .prestable-note {
   display: inline-block;
   margin-top: 0.75rem;
   padding: 0.4rem 0.7rem;
-  background: color-mix(in oklab, var(--amber) 12%, var(--paper-2));
+  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
   border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
   border-radius: 8px;
   color: var(--ink-2);
@@ -591,7 +603,7 @@ p {
   max-width: 70ch;
   margin: 0;
   padding: 1rem 1.25rem;
-  background: color-mix(in oklab, var(--amber) 12%, var(--paper-2));
+  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
   border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
   border-radius: 12px;
   color: var(--ink);
@@ -769,7 +781,7 @@ p {
   margin-top: 0.85rem;
   margin-bottom: 0;
   font-size: 0.85rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .install-block {
   position: relative;
@@ -955,8 +967,7 @@ p {
   }
 }
 /* Brand-mark shape inside any section-head heading — `Goccia<em>Script</em>`
-   (italic + accent), mirroring the nav `.brand em` and OG image
-   treatment so the wordmark stays consistent across surfaces. */
+   (italic + accent). */
 .section-head h1 em,
 .section-head h2 em {
   font-style: italic;
@@ -1131,6 +1142,10 @@ p {
 .compat-range-buttons button[aria-checked="true"] {
   color: var(--accent-ink);
   background: var(--accent);
+}
+/* The component colours its own text, which would stay grey on the amber. */
+.compat-range-buttons button[aria-checked="true"] * {
+  color: inherit;
 }
 .compat-section {
   margin-top: clamp(2.5rem, 5vw, 4rem);
@@ -2169,7 +2184,7 @@ a.info-term {
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .pg-select {
   font-family: var(--body);
@@ -2369,7 +2384,7 @@ a.info-term {
   padding: 0.7rem 0.9rem;
   font-family: var(--mono);
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   text-transform: uppercase;
   letter-spacing: 0.12em;
   background: var(--paper-3);
@@ -2421,7 +2436,7 @@ a.info-term {
 .pg-example-button small {
   display: block;
   margin-top: 0.25rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 0.74rem;
   line-height: 1.35;
   overflow: hidden;
@@ -2796,6 +2811,9 @@ a.info-term {
   color: var(--ink-3);
   margin: 0;
   line-height: 1.45;
+}
+.sb-node.center p {
+  color: var(--ink-2);
 }
 .sb-node.center {
   border-color: var(--accent);
@@ -3711,6 +3729,9 @@ a.info-term {
   transform: translateY(-1px);
   border-color: var(--ink-3);
 }
+.arch-node.is-active .arch-small {
+  color: var(--ink-2);
+}
 .arch-node.is-active {
   border-color: var(--accent);
   background: color-mix(in oklab, var(--accent) 8%, var(--paper));
@@ -4101,7 +4122,7 @@ a.info-term {
   font-family: var(--mono);
   font-size: 0.78rem;
   line-height: 1.55;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .mermaid-block-loading pre,
 .mermaid-block-error pre {
@@ -4145,7 +4166,7 @@ a.info-term {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  color: var(--accent);
+  color: light-dark(var(--amber-2), var(--amber));
   font-size: 0.78rem;
   font-weight: 600;
   animation: copiedPop 0.32s ease-out both;
@@ -4332,7 +4353,7 @@ a.info-term {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ink-3);
+  color: var(--ink-2);
   margin-top: 0.15rem;
 }
 .tcc-flow-goccia .tcc-step-num {
@@ -4406,7 +4427,7 @@ a.info-term {
 }
 .tcc-toggle-note {
   font-size: 0.78rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .tcc-toggle-note code {
   font-family: var(--mono);
@@ -4433,7 +4454,7 @@ a.info-term {
 .tcc-role {
   font-family: var(--body);
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-style: italic;
 }
 .tcc-call {

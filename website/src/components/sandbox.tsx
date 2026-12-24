@@ -859,7 +859,7 @@ export function Sandbox({
           <div className="sb-demo-head">
             <div>
               <h2>Sandbox preview</h2>
-              <p className="m-0 text-ink-3 text-[0.88rem]">
+              <p className="m-0 text-ink-2 text-[0.88rem]">
                 Edit the script or globals and hit <strong>Run</strong> — the
                 code runs in the same sandboxed runtime used by the server
                 preview and returns a structured host result.
