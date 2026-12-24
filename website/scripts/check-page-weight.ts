@@ -4,15 +4,15 @@
  * when it is more than 5% over what is recorded there: an upgrade of Astryx
  * once added 180 KB to every page, and nothing said so (#3316).
  *
- * It counts the scripts and stylesheets of the page and its layout, as Next's
- * manifests list them. Code a page asks for later, with `import()`, does not
+ * It counts the scripts and stylesheets that Next's manifest of a page lists,
+ * which are what the browser gets with it. Code a page asks for later, with `import()`, does not
  * count, so moving it there is one way to pass. `bunx next experimental-analyze`
  * shows what a page is made of. When a page is meant to grow, or has become
  * lighter, `--update` records what the pages weigh now.
  *
- * It fails for a page that is not recorded, or no longer there, and when it
- * finds no page, so a change in where Next writes its output cannot turn it
- * off.
+ * It fails for a page that is not recorded, no longer there, or without a
+ * stylesheet or scripts of its own, and when it finds no page, so a change in
+ * how Next writes its output cannot turn it off.
  *
  * Usage: bun scripts/check-page-weight.ts [--update]
  * (from website/, after a build)
@@ -55,24 +55,21 @@ export function pageFiles(
     new Function("globalThis", source)(scope);
     const manifest = scope.__RSC_MANIFEST?.[entry];
     if (!manifest) throw new Error(`the build has no manifest for ${entry}`);
-    /** Whether an entry's file is this page or one around it. */
-    const onPage = ([file]: [string, unknown]) => {
-      const [, directory, name] =
-        file.match(
-          /\/src\/app(\/.*)?\/(page|layout|template|error|loading)$/,
-        ) ?? [];
-      return name === "page"
-        ? `${directory ?? ""}/page` === entry
-        : name !== undefined && entry.startsWith(`${directory ?? ""}/`);
-    };
-    const js = Object.entries(manifest.entryJSFiles).filter(onPage);
-    const css = Object.entries(manifest.entryCSSFiles).filter(onPage);
-    pages[route] = {
-      js: [...new Set([...shared, ...js.flatMap(([, files]) => files)])],
-      css: [
-        ...new Set(css.flatMap(([, files]) => files.map((each) => each.path))),
-      ],
-    };
+    const files = (entries: Record<string, (string | { path: string })[]>) => [
+      ...new Set(
+        Object.values(entries)
+          .flat()
+          .map((file) => (typeof file === "string" ? file : file.path)),
+      ),
+    ];
+    const js = files(manifest.entryJSFiles);
+    const css = files(manifest.entryCSSFiles);
+    const own = Object.keys(manifest.entryJSFiles).some((file) =>
+      file.endsWith(`/src/app${entry}`),
+    );
+    if (!own || css.length === 0)
+      throw new Error(`the build's manifest for ${entry} lists no files of it`);
+    pages[route] = { js: [...new Set([...shared, ...js])], css };
   }
   return pages;
 }

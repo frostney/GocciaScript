@@ -8,12 +8,16 @@ const POSTHOG_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 const POSTHOG_HOST =
   process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "https://eu.i.posthog.com";
 
-/** Errors from while the client loads. It reports them once it is there. */
-const earlyErrors: unknown[] = [];
-const onError = (event: ErrorEvent) =>
-  earlyErrors.push(event.error ?? event.message);
-const onRejection = (event: PromiseRejectionEvent) =>
-  earlyErrors.push(event.reason);
+/** Errors from while the client loads. It reports them once it is there, as
+ *  many as PostHog itself takes of one kind, so that a page that fails in a
+ *  loop does not use up what it may send. */
+const earlyErrors: { error: unknown; $current_url: string }[] = [];
+const keepError = (error: unknown) => {
+  if (earlyErrors.length < 10)
+    earlyErrors.push({ error, $current_url: window.location.href });
+};
+const onError = (event: ErrorEvent) => keepError(event.error ?? event.message);
+const onRejection = (event: PromiseRejectionEvent) => keepError(event.reason);
 
 /** When the browser has nothing else to do, at the latest after 2 seconds:
  *  the page itself comes first, and a short visit still counts. */
@@ -56,9 +60,12 @@ function loadClient(key: string): Promise<PostHog> {
         // `$exception` events visible in the Error Tracking dashboard.
         capture_exceptions: true,
       });
-      for (const error of earlyErrors.splice(0)) {
-        posthog.captureException(error);
-      }
+      // After the events that wait for this client, the page view first.
+      setTimeout(() => {
+        for (const { error, ...where } of earlyErrors.splice(0)) {
+          posthog.captureException(error, where);
+        }
+      });
       return posthog;
     })
     .finally(() => {

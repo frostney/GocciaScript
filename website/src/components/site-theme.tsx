@@ -20,7 +20,7 @@ export function useSiteTheme(): Theme {
 /** Whether the reader chose another text size in the settings of the phone.
  *  Safari shows it only in the size of this system font, which is 17px without
  *  a choice, and 13px always on a Mac. Chrome on Android gives the scale. */
-function hasOwnTextSize(): boolean {
+export function hasOwnTextSize(): boolean {
   const probe = document.createElement("span");
   probe.style.font = "-apple-system-body";
   const isApple = probe.style.font !== "";

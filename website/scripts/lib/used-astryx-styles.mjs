@@ -49,7 +49,9 @@ export function usedAstryxClasses(site) {
   const modules = new Set();
   const classes = new Set();
   for (let file = pending.pop(); file; file = pending.pop()) {
-    if (modules.has(file) || !file.endsWith(".js")) continue;
+    if (modules.has(file) || file.endsWith(".css")) continue;
+    if (!file.endsWith(".js"))
+      throw new Error(`${file} is not a kind of Astryx module this can read`);
     modules.add(file);
     for (const [name] of readFileSync(file, "utf8").matchAll(STYLEX_CLASS))
       classes.add(name);

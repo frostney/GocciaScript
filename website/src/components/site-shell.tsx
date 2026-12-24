@@ -93,7 +93,16 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
   return (
     <LinkProvider component={Link}>
       <div className="shell" data-screen-label="GocciaScript website">
-        <TextLink href="#content" color="inherit">
+        <TextLink
+          href="#content"
+          color="inherit"
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+            // Without a step in the history for it.
+            event.preventDefault();
+            document.getElementById("content")?.focus();
+          }}
+        >
           Skip to content
         </TextLink>
         <VStack as="header">

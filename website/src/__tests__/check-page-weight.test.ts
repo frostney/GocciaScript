@@ -1,44 +1,71 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pageFiles, weightProblems } from "../../scripts/check-page-weight";
 
 let next = "";
+beforeEach(() => {
+  next = mkdtempSync(path.join(tmpdir(), "goccia-page-weight-"));
+});
 afterEach(() => rmSync(next, { recursive: true, force: true }));
 
-test("a page's files are its own, its layouts' and the shared ones", () => {
-  next = mkdtempSync(path.join(tmpdir(), "goccia-page-weight-"));
-  const write = (file: string, content: string) => {
-    mkdirSync(path.dirname(path.join(next, file)), { recursive: true });
-    writeFileSync(path.join(next, file), content);
-  };
+function write(file: string, content: string) {
+  mkdirSync(path.dirname(path.join(next, file)), { recursive: true });
+  writeFileSync(path.join(next, file), content);
+}
+
+/** A build of one page, `/docs/[slug]`. */
+function buildWith(manifest: {
+  entryJSFiles: Record<string, string[]>;
+  entryCSSFiles: Record<string, { path: string }[]>;
+}) {
   write("build-manifest.json", '{"rootMainFiles":["next.js"]}');
   write(
     "app-path-routes-manifest.json",
     '{"/_not-found/page":"/_not-found","/docs/[slug]/page":"/docs/[slug]","/api/run/route":"/api/run"}',
   );
-  const app = "[project]/website/src/app";
   write(
     "server/app/docs/[slug]/page_client-reference-manifest.js",
     `globalThis.__RSC_MANIFEST = globalThis.__RSC_MANIFEST || {};
-globalThis.__RSC_MANIFEST["/docs/[slug]/page"] = ${JSON.stringify({
-      entryJSFiles: {
-        [`${app}/layout`]: ["shell.js"],
-        [`${app}/docs/layout`]: ["shell.js", "nav.js"],
-        [`${app}/docs/[slug]/page`]: ["shell.js", "doc.js"],
-        [`${app}/page`]: ["home.js"],
-        [`${app}/not-found`]: ["404.js"],
-      },
-      entryCSSFiles: { [`${app}/layout`]: [{ path: "a.css" }] },
-    })};\n`,
+globalThis.__RSC_MANIFEST["/docs/[slug]/page"] = ${JSON.stringify(manifest)};\n`,
   );
+}
+
+const APP = "[project]/website/src/app";
+
+test("a page's files are the shared ones and those its manifest lists", () => {
+  buildWith({
+    entryJSFiles: {
+      [`${APP}/apple-icon--metadata`]: ["metadata.js"],
+      [`${APP}/layout`]: ["shell.js"],
+      [`${APP}/docs/[slug]/page`]: ["shell.js", "doc.js"],
+    },
+    entryCSSFiles: {
+      [`${APP}/layout`]: [{ path: "a.css" }],
+      [`${APP}/docs/[slug]/page`]: [{ path: "a.css" }],
+    },
+  });
   expect(pageFiles(next)).toEqual({
     "/docs/[slug]": {
-      js: ["next.js", "shell.js", "nav.js", "doc.js"],
+      js: ["next.js", "metadata.js", "shell.js", "doc.js"],
       css: ["a.css"],
     },
   });
+});
+
+test("a manifest without the page's own files or a stylesheet stops the check", () => {
+  const css = { [`${APP}/layout`]: [{ path: "a.css" }] };
+  buildWith({
+    entryJSFiles: { "renamed/docs/page": ["doc.js"] },
+    entryCSSFiles: css,
+  });
+  expect(() => pageFiles(next)).toThrow("lists no files of it");
+  buildWith({
+    entryJSFiles: { [`${APP}/docs/[slug]/page`]: ["doc.js"] },
+    entryCSSFiles: {},
+  });
+  expect(() => pageFiles(next)).toThrow("lists no files of it");
 });
 
 test("a page fails when it is over 5% heavier than recorded", () => {
