@@ -5,7 +5,12 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { Section } from "@astryxdesign/core/Section";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { PageSection, Prose, TextLink } from "@/components/page-section";
+import {
+  OptionText,
+  PageSection,
+  Prose,
+  TextLink,
+} from "@/components/page-section";
 import { LimitControls, ProgramTabs, RunPanel } from "@/components/sandbox-run";
 import {
   ADD,
@@ -104,7 +109,9 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
             {ADD.map(({ title, text, link }) => (
               <VStack key={title} gap={2} hAlign="start">
                 <Heading level={3}>{title}</Heading>
-                <Prose>{text}</Prose>
+                <Prose>
+                  <OptionText>{text}</OptionText>
+                </Prose>
                 <TextLink href={link.href}>{link.label}</TextLink>
               </VStack>
             ))}

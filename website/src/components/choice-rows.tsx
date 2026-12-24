@@ -2,6 +2,7 @@ import { HStack } from "@astryxdesign/core/HStack";
 import { SelectableCard } from "@astryxdesign/core/SelectableCard";
 import { SelectableCardGroup } from "@astryxdesign/core/SelectableCardGroup";
 import { Text } from "@astryxdesign/core/Text";
+import { OptionText } from "@/components/page-section";
 
 /** A list to choose one of, each with the option that sets it and what it does.
  *  What the choice shows is beside the list. */
@@ -40,7 +41,7 @@ export function ChoiceRows({
             </Text>
           </HStack>
           <Text color="secondary" display="block">
-            {text}
+            <OptionText>{text}</OptionText>
           </Text>
         </SelectableCard>
       ))}

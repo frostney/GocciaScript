@@ -43,6 +43,21 @@ export function PageHead({
   );
 }
 
+/** A text in which a line never ends between the hyphens and the name of a
+ *  command-line option. */
+export function OptionText({ children }: { children: string }) {
+  return children.split(/(--[\w-]+)/).map((part, index) =>
+    // Every second part is an option.
+    index % 2 === 1 ? (
+      <Text key={index} type="code" color="inherit" textWrap="nowrap">
+        {part}
+      </Text>
+    ) : (
+      part
+    ),
+  );
+}
+
 /** A paragraph of a page. */
 export function Prose({ children }: { children: ReactNode }) {
   return (
