@@ -15,26 +15,22 @@ GocciaScript is an ECMAScript engine for embedding, implemented in FreePascal, w
 
 ## Prerequisites
 
-You need the [FreePascal](https://www.freepascal.org/) compiler (`fpc`), version 3.2.2 or 3.2.4. The package managers below install 3.2.2; [Build from source](../README.md#build-from-source) shows how to install the 3.2.4 build CI uses:
+Building GocciaScript needs [FreePascal](https://www.freepascal.org/) 3.3.1 from [fpc-toolchain](https://github.com/frostney/fpc-toolchain). The 3.2.2 that package managers install cannot build the engine.
 
-```bash
-# macOS
-brew install fpc
-
-# Ubuntu/Debian
-sudo apt-get install fpc
-
-# Windows
-choco install freepascal
-```
-
-Clone the repository and build the runner:
+Clone the repository, install the compiler build it pins, and build the runner. On macOS and Linux:
 
 ```bash
 git clone https://github.com/frostney/GocciaScript.git
 cd GocciaScript
+
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
+export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
+eval "$(fpc-toolchain env 3.3.1)"
+
 ./build.pas runner
 ```
+
+The installer needs `xz`; macOS has none, and `brew install xz` adds it. On Windows, install the build as [fpc-toolchain's README](https://github.com/frostney/fpc-toolchain#install-locally) describes. [Build from source](../README.md#build-from-source) has the details.
 
 This produces `build/GocciaRunner`, the command you'll use to run every script in this tutorial.
 

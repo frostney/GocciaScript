@@ -13,8 +13,10 @@ import {
   type ReleaseInfo,
 } from "@/lib/github";
 import {
+  FPC_TOOLCHAIN_URL,
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
+  SOURCE_BUILD_COMMANDS,
 } from "@/lib/install-commands";
 import {
   BUILTINS,
@@ -327,17 +329,9 @@ async function installationMarkdown(): Promise<string> {
     "",
     "## Build from source",
     "",
-    "FreePascal is required.",
+    `This needs Free Pascal 3.3.1 from [fpc-toolchain](${FPC_TOOLCHAIN_URL}), which needs \`xz\` to unpack itself. The version that package managers have cannot build the engine. On macOS and Linux:`,
     "",
-    fence(
-      [
-        "git clone https://github.com/frostney/GocciaScript",
-        "cd GocciaScript",
-        "./build.pas runner testrunner repl",
-        "./build/GocciaRunner --help",
-      ].join("\n"),
-      "sh",
-    ),
+    fence(SOURCE_BUILD_COMMANDS, "sh"),
     "",
     "## Next",
     "",

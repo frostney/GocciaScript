@@ -387,6 +387,15 @@ see fpc-toolchain's README):
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
 ```
 
+The installer needs `xz`, which macOS does not have (`brew install xz`).
+`build.pas` runs with `instantfpc`; without another FPC on the machine, take
+the one in this build:
+
+```bash
+export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
+eval "$(fpc-toolchain env 3.3.1)"
+```
+
 ```bash
 # Dev build of everything
 ./build.pas

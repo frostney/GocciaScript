@@ -22,8 +22,10 @@ import {
   type ReleaseInfo,
 } from "@/lib/github";
 import {
+  FPC_TOOLCHAIN_URL,
   HOMEBREW_INSTALL_COMMAND,
   runnerBinaryForRelease,
+  SOURCE_BUILD_COMMANDS,
 } from "@/lib/install-commands";
 
 /** Once GocciaScript ships through JavaScript package managers, flip this
@@ -185,10 +187,8 @@ function buildPrebuiltCommands(arch: ArchKey, tag: string) {
  *  platforms — the only difference is the executable name on Windows
  *  (`.exe`). FreePascal must already be installed. */
 const SOURCE_COMMANDS = {
-  macos:
-    "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n./build/GocciaRunner --help",
-  linux:
-    "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n./build/GocciaRunner --help",
+  macos: SOURCE_BUILD_COMMANDS,
+  linux: SOURCE_BUILD_COMMANDS,
   windows:
     "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n.\\build\\GocciaRunner.exe --help",
 } as const;
@@ -409,15 +409,18 @@ export function Install({
           <section id="from-source" className="install-method">
             <AnchorH2 id="from-source">Build from source</AnchorH2>
             <p>
+              This needs Free Pascal 3.3.1 from{" "}
               <a
-                href="https://www.freepascal.org"
+                href={FPC_TOOLCHAIN_URL}
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                FreePascal compiler
-              </a>{" "}
-              required. Clone, run the build script, then point your{" "}
-              <code>$PATH</code> at <code>./build</code>.
+                fpc-toolchain
+              </a>
+              , which needs <code>xz</code> to unpack itself. The version that
+              package managers have cannot build the engine. On Windows, install
+              it as its README describes, then clone and build. After the build,
+              point your <code>$PATH</code> at <code>./build</code>.
             </p>
             <CommandTabs
               tabs={OS_TABS}
