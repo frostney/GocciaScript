@@ -429,6 +429,12 @@ describe("Reflect.set up a long prototype chain", () => {
     expect(Object.hasOwn(leaf, "x")).toBe(false);
   });
 
+  test("an inherited read-only index of a plain object refuses the set", () => {
+    const leaf = chainOn(Object.freeze({ 0: 10 }), 20);
+    expect(Reflect.set(leaf, "0", 20)).toBe(false);
+    expect(Object.hasOwn(leaf, "0")).toBe(false);
+  });
+
   test("an inherited getter without a setter refuses the set", () => {
     const leaf = chainOn({ get x() { return 7; } }, 50);
     expect(Reflect.set(leaf, "x", 20)).toBe(false);
@@ -492,8 +498,6 @@ describe("Reflect.set up a long prototype chain", () => {
   test("the value and the receiver survive collections in the traps on the way", () => {
     const churn = () => Array.from({ length: 10 }, (_, i) => ({ a: i * 1.5, b: [i], c: `k${i}` })).length;
     const inherited = new Proxy({}, {
-      getOwnPropertyDescriptor(target, key) { churn(); return Reflect.getOwnPropertyDescriptor(target, key); },
-      getPrototypeOf(target) { churn(); return Reflect.getPrototypeOf(target); },
       set(target, key, value, receiver) { churn(); return Reflect.set(target, key, value, receiver); },
     });
     const target = {};

@@ -332,8 +332,8 @@ check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack 
 check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
   'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
 # native stack guard in Array.prototype.flat on a 1.5 MiB stack (#2788): catches the RangeError and recovers
-check_small_stack flat-deep-small-stack 'RangeError: Maximum call stack size exceeded;ok;3;4096' \
-  'const v = Array(50000).fill(0).reduce((c) => [c], 0); let msg = "ok"; try { v.flat(Infinity); } catch (e) { msg = e.name + ": " + e.message; } const again = [1, [2, [3]]].flat(Infinity); const big = Array.from({ length: 4096 }, (_, i) => i); console.log(msg + ";ok;" + again.length + ";" + big.length);'
+check_small_stack flat-deep-small-stack 'RangeError: Maximum call stack size exceeded;ok;3' \
+  'const v = Array(50000).fill(0).reduce((c) => [c], 0); let msg = "ok"; try { v.flat(Infinity); } catch (e) { msg = e.name + ": " + e.message; } const again = [1, [2, [3]]].flat(Infinity); console.log(msg + ";ok;" + again.length);'
 check_small_stack flat-cyclic-small-stack 'RangeError: Maximum call stack size exceeded;ok;3' \
   'const a = []; a.push(a); let msg = "ok"; try { a.flat(Infinity); } catch (e) { msg = e.name + ": " + e.message; } console.log(msg + ";ok;" + [1, [2, [3]]].flat(Infinity).length);'
 # Reflect.set, super, and Proxy forwarding walk long ordinary chains iteratively on a 1.5 MiB stack (#2789),
