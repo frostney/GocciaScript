@@ -99,7 +99,7 @@ describe("String.prototype.includes", () => {
     expect(lastSink()).toBe("zzzzzzzz-1");
   });
 
-  test("matches a plain search over generated repetitive strings, lone surrogates, and all positions", () => {
+  test("matches a plain search over generated repetitive strings and lone surrogates, from positions inside and outside the text", () => {
     const corpus = buildDifferentialCorpus();
     for (const [text, search] of corpus) {
       const positions =

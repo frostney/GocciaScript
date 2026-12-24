@@ -12874,12 +12874,13 @@ const REGEXP_DEADLINE_CASES: {
     setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_500 * scale}));`,
     call: "text.split(re).length",
   },
-  // a needle that nearly matches before each match; the empty replacement leaves the search for the positions as most
-  // of the call. At most 8,000,000 matches: the text and the result fit a 32-bit build's 700 MB
+  // most positions match the first seven characters of the needle, and the empty replacement keeps the result short: the
+  // search for the positions is most of the call. The largest text, 95,200,000 characters, its copy and the result fit a
+  // 32-bit build's 700 MB
   {
     name: "A replaceAll of a string, its search for the positions",
-    build: (scale) => `("a".repeat(11) + "b").repeat(${Math.min(500_000 * scale, 8_000_000)})`,
-    call: 'text.replaceAll("a".repeat(10) + "b", "").length',
+    build: (scale) => `("a".repeat(16) + "b").repeat(${350_000 * scale})`,
+    call: 'text.replaceAll("a".repeat(7) + "b", "").length',
   },
   // at most 40,000,000 matches: their positions, the copies of the text and the result fit a 32-bit build's 700 MB
   {

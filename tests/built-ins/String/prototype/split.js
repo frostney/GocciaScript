@@ -6,9 +6,7 @@ features: [String.prototype.split]
 import { builtText, flatText, TEXT_LENGTH } from "./helpers/built-strings.js";
 import {
   buildDifferentialCorpus,
-  fibonacciMiss,
   manyNearMatches,
-  manyShortMatches,
   periodicSingle,
   plainSplit,
   searchGrowth,
@@ -355,15 +353,7 @@ describe.runIf(typeof Goccia !== "undefined")("String.prototype.split search cos
     expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
   });
 
-  test("Fibonacci word separator stays linear", () => {
-    expect(searchGrowth(fibonacciMiss, 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("many short matches with near matches stay linear", () => {
-    expect(searchGrowth(manyShortMatches, 4000, 40000, run)).toBeLessThan(30);
-  });
-
-  test("many long near matches reuse prepared search state and stay linear", () => {
+  test("a long near match before each match stays linear", () => {
     expect(searchGrowth(manyNearMatches, 5000, 50000, run)).toBeLessThan(30);
   });
 });

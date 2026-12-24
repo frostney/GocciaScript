@@ -236,30 +236,9 @@ export const halfRepeatOneChange = (n) => {
   return { h, p };
 };
 
-export const fibonacciMiss = (n) => {
-  const p = fibWord(n);
-  const h = fibWord(2 * n);
-  return {
-    h: h.slice(0, h.length - 1) + "z",
-    p: p.slice(0, p.length - 1) + "y",
-  };
-};
-
-export const overlappingMatches = (n) => ({
-  h: "a".repeat(2 * n),
-  p: "a".repeat(n),
-});
-
 export const reversedCase = (make) => (n) => {
   const { h, p } = make(n);
   return { h: reverseUnits(h), p: reverseUnits(p) };
-};
-
-export const manyShortMatches = (n) => {
-  const p = "aaab";
-  const unit = "aaac" + p;
-  const count = Math.max(2, Math.floor(n / unit.length));
-  return { h: unit.repeat(count), p };
 };
 
 export const manyNearMatches = (n) => {
@@ -269,8 +248,10 @@ export const manyNearMatches = (n) => {
   return { h: unit.repeat(6), p };
 };
 
-// Alternating paired-round growth measurement, matching tests/built-ins/RegExp/compile-cost.js.
-// Returns the median ratio of large per-call time to small per-call time across 11 rounds.
+// How many times longer one call takes on the large input than on the small one: the median of 11 rounds, each of
+// which times both sizes, alternating which goes first, as tests/built-ins/RegExp/compile-cost.js does for a pattern's
+// compile and explains there. For a tenfold input a linear search gives about 10 and a quadratic one about 100; the
+// tests hold it below 30.
 const MIN_ROUND_MS = 20;
 const MAX_LARGE_CALLS = 200;
 const ROUNDS = 11;

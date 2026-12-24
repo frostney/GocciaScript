@@ -1643,6 +1643,8 @@ type
 const
   { extra comparison slack before switching from the direct scan to Two-Way search }
   STRING_SEARCH_FALLBACK_SLACK = 64;
+  { the shortest partial match that counts towards the switch }
+  STRING_SEARCH_COUNTED_MATCH = 8;
 
 { Maximal suffix of Q[0..N-1] under standard (Invert = False) or reversed (Invert = True)
   character order; Crochemore & Perrin, "Two-Way String-Matching", JACM 38(3), 1991. }
@@ -1689,7 +1691,8 @@ begin
   else begin Ell := Ell2; Per := P2; end;
   Plan.Prepared := True;
   Plan.Ell := Ell;
-  if (Ell < Per) and ((Ell = 0) or (CompareByte(Q[0], Q[Per], SizeInt(Ell) * SizeOf(WideChar)) = 0)) then
+  { equal only when Per is the period of the whole search string, which is then longer than Ell }
+  if CompareByte(Q[0], Q[Per], SizeInt(Ell) * SizeOf(WideChar)) = 0 then
   begin
     Plan.Periodic := True;
     Plan.Period := Per;
@@ -1817,7 +1820,7 @@ begin
   Plan.Prepared := True;
   Plan.Ell := Ell;
   { QRev[0..Ell-1] equals QRev[Per..Per+Ell-1] iff the same forward slices of Q are equal }
-  if (Ell < Per) and ((Ell = 0) or (CompareByte(Q[N - Ell], Q[N - Per - Ell], SizeInt(Ell) * SizeOf(WideChar)) = 0)) then
+  if CompareByte(Q[N - Ell], Q[N - Per - Ell], SizeInt(Ell) * SizeOf(WideChar)) = 0 then
   begin
     Plan.Periodic := True;
     Plan.Period := Per;
@@ -1900,49 +1903,87 @@ begin
   Result := -1;
 end;
 
-{ how many characters from the start of A and B are equal, at most N; the first is known to be }
-function CommonPrefix(A, B: PWideChar; N: Integer): Integer; noinline;
+{ compares Q[0..N-1] with P at every position from Start to Last. Found: Result is the first match. Otherwise Result is
+  the position to go on from: past Last when none is left, or earlier when partial matches have cost more than twice
+  the characters passed and the slack. Only partial matches of STRING_SEARCH_COUNTED_MATCH characters and more count:
+  shorter ones cost a constant per position, and ordinary text is full of them. }
+function ScanForward(P, Q: PWideChar; N, Start, Last: Integer; out Found: Boolean): Integer;
+var At, AtLast: PWideChar; J: Integer; F: WideChar; Work: Int64;
 begin
-  Result := 1;
-  while (Result < N) and (A[Result] = B[Result]) do Inc(Result);
+  F := Q[0];
+  Work := 0;
+  At := P + Start;
+  AtLast := P + Last;
+  while At <= AtLast do
+  begin
+    if At^ = F then
+    begin
+      J := 1;
+      while (J < N) and (At[J] = Q[J]) do Inc(J);
+      if J = N then begin Found := True; Exit(Integer(At - P)); end;
+      if J >= STRING_SEARCH_COUNTED_MATCH then
+      begin
+        Inc(Work, J);
+        if Work > Int64(At - P - Start) * 2 + STRING_SEARCH_FALLBACK_SLACK then begin Inc(At); Break; end;
+      end;
+    end;
+    Inc(At);
+  end;
+  Found := False;
+  Result := Integer(At - P);
+end;
+
+{ ScanForward from Start down to 0, comparing from the last character: Result is below 0 when none is left }
+function ScanBackward(P, Q: PWideChar; N, Start: Integer; out Found: Boolean): Integer;
+var LastChar, Stop: PWideChar; J: Integer; L: WideChar; Work: Int64;
+begin
+  { both strings are read back from their last character: LastChar - J is compared with Q - J }
+  Q := Q + (N - 1);
+  L := Q^;
+  Work := 0;
+  Stop := P + (N - 1);
+  LastChar := Stop + Start;
+  while LastChar >= Stop do
+  begin
+    if LastChar^ = L then
+    begin
+      J := 1;
+      while (J < N) and (LastChar[-J] = Q[-J]) do Inc(J);
+      if J = N then begin Found := True; Exit(Integer(LastChar - Stop)); end;
+      if J >= STRING_SEARCH_COUNTED_MATCH then
+      begin
+        Inc(Work, J);
+        if Work > Int64(Start - (LastChar - Stop)) * 2 + STRING_SEARCH_FALLBACK_SLACK then begin Dec(LastChar); Break; end;
+      end;
+    end;
+    Dec(LastChar);
+  end;
+  Found := False;
+  Result := Integer(LastChar - Stop);
 end;
 
 { the first index at or after From (an Int64: a script's position is clamped here, never truncated first) where Sub
   starts in S, or -1. Plan keeps a prepared Two-Way factorization across repeated searches (split, replaceAll). }
 function FindInPlan(S, Sub: PStr; From: Int64; var Plan: TStringSearchPlan): Integer;
-var I, J, N, Last, Start: Integer; P, Q: PWideChar; F: WideChar; Work: Int64;
+var N, Last: Integer; Found: Boolean; P, Q: PWideChar;
 begin
   if From > S^.Len then From := S^.Len;
   if From < 0 then From := 0;
   N := Sub^.Len;
   if N = 0 then Exit(Integer(From));
   Last := S^.Len - N;
-  Start := Integer(From);
-  if Start > Last then Exit(-1);
+  if From > Last then Exit(-1);
   { nothing here allocates: the character pointers stay valid }
   P := StrChars(S);
   Q := StrChars(Sub);
-  F := Q[0];
-  if Plan.Prepared then Exit(FindInTwoWay(P, S^.Len, Q, N, Start, Plan));
-  Work := 0;
-  I := Start;
-  while I <= Last do
+  Result := Integer(From);
+  if not Plan.Prepared then
   begin
-    if P[I] = F then
-    begin
-      J := CommonPrefix(P + I, Q, N);
-      if J = N then Exit(I);
-      { a difference at the second character costs one comparison per position at most: only longer ones count }
-      if J > 1 then
-      begin
-        Inc(Work, J);
-        if Work > Int64(I - Start) * 2 + STRING_SEARCH_FALLBACK_SLACK then
-          Exit(FindInTwoWay(P, S^.Len, Q, N, I + 1, Plan));
-      end;
-    end;
-    Inc(I);
+    Result := ScanForward(P, Q, N, Result, Last, Found);
+    if Found then Exit;
+    if Result > Last then Exit(-1);
   end;
-  Result := -1;
+  Result := FindInTwoWay(P, S^.Len, Q, N, Result, Plan);
 end;
 
 function FindIn(S, Sub: PStr; From: Int64): Integer;
@@ -1954,40 +1995,20 @@ end;
 
 { the last index at or before X (an Int64: clamped here) where Sub starts in S, or -1 }
 function LastFindIn(S, Sub: PStr; X: Int64): Integer;
-var I, J, N, Start, LastIdx: Integer; P, Q, PI: PWideChar; L: WideChar; Work: Int64;
+var N: Integer; Found: Boolean; P, Q: PWideChar;
 begin
   if X < 0 then X := 0;
   N := Sub^.Len;
-  Start := S^.Len - N;
-  if X < Start then Start := Integer(X);
-  if Start < 0 then Exit(-1);
-  if N = 0 then Exit(Start);
+  Result := S^.Len - N;
+  if X < Result then Result := Integer(X);
+  if Result < 0 then Exit(-1);
+  if N = 0 then Exit;
   { nothing here allocates: the character pointers stay valid }
   P := StrChars(S);
   Q := StrChars(Sub);
-  LastIdx := N - 1;
-  L := Q[LastIdx];
-  Work := 0;
-  I := Start;
-  while I >= 0 do
-  begin
-    if P[I + LastIdx] = L then
-    begin
-      PI := P + I;
-      J := LastIdx - 1;
-      while (J >= 0) and (PI[J] = Q[J]) do Dec(J);
-      if J < 0 then Exit(I);
-      { as in FindInPlan, a difference at the second character compared does not count }
-      if J < LastIdx - 1 then
-      begin
-        Inc(Work, LastIdx - J);
-        if Work > Int64(Start - I) * 2 + STRING_SEARCH_FALLBACK_SLACK then
-          Exit(LastFindInTwoWay(P, Q, N, I - 1));
-      end;
-    end;
-    Dec(I);
-  end;
-  Result := -1;
+  Result := ScanBackward(P, Q, N, Result, Found);
+  if Found or (Result < 0) then Exit;
+  Result := LastFindInTwoWay(P, Q, N, Result);
 end;
 
 { Convert searchString (Args[1], rooted in Args[1] when present) and position

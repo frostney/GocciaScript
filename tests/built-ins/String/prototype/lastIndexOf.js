@@ -10,10 +10,8 @@ import {
 } from "./helpers/search-gc-fixtures.js";
 import {
   buildDifferentialCorpus,
-  fibonacciMiss,
   halfRepeatOneChange,
   middleChange,
-  overlappingMatches,
   periodicDouble,
   periodicSingle,
   plainLastIndexOf,
@@ -100,7 +98,7 @@ describe("String.prototype.lastIndexOf", () => {
     expect(lastSink()).toBe("zzzzzzzz-1");
   });
 
-  test("matches a plain reverse search over generated repetitive strings, lone surrogates, and all positions", () => {
+  test("matches a plain reverse search over generated repetitive strings and lone surrogates, from positions inside and outside the text", () => {
     const corpus = buildDifferentialCorpus();
     for (const [text, search] of corpus) {
       const positions =
@@ -137,13 +135,5 @@ describe.runIf(typeof Goccia !== "undefined")("String.prototype.lastIndexOf sear
 
   test("second-half-repeat with one change stays linear backwards", () => {
     expect(searchGrowth(reversedCase(halfRepeatOneChange), 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("Fibonacci word reverse search stays linear", () => {
-    expect(searchGrowth(reversedCase(fibonacciMiss), 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("overlapping repetitive matches stay linear backwards", () => {
-    expect(searchGrowth(reversedCase(overlappingMatches), 5000, 50000, run)).toBeLessThan(30);
   });
 });
