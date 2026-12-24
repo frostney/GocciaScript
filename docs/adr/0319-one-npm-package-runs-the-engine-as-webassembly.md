@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-24
 **Area:** `wasm`, `embedding`, `tooling`
-**Related:** [ADR 0235](0235-applications-build-for-webassembly-with-freepascal.md), [ADR 0236](0236-playground-runs-webassembly-modules-in-the-browser.md), [ADR 0237](0237-webassembly-fetch-goes-through-a-host-device-file.md)
+**Refines:** [ADR 0236](0236-playground-runs-webassembly-modules-in-the-browser.md) and [ADR 0237](0237-webassembly-fetch-goes-through-a-host-device-file.md): the playground's WASI host and fetch device are in `packages/gocciascript/src` now.
+**Related:** [ADR 0235](0235-applications-build-for-webassembly-with-freepascal.md)
 
 ## Context
 
@@ -24,10 +25,10 @@ and each of them would have to write that host again.
   playground's worker imports it from there.
 - **A run is one GocciaRunner process in sandbox mode.** The engine isolates
   the script, and its `--diff=json-contents` carries the files back, also after
-  a failure or a stop. The host adds no isolation rules of its own.
+  a failure or a stop. The host has no isolation of its own beside it.
 - **Nothing is open by default.** A script has no network and no file its host
-  did not name, and the host's list is checked in the engine and again in the
-  code that makes the request.
+  did not name. The one rule checked twice is the host's network list: in the
+  engine, and again in the code that makes the request.
 - **The engine's default syntax stays the default.** The package has the text
   that tells a model about it (`guidance`), and `compat` switches older forms
   on by the engine's own option names.

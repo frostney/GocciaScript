@@ -28,6 +28,7 @@ import type { BashOptions, Command, IFileSystem } from "just-bash";
 import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { perform } from "../../../scripts/lib/fetch-device-perform.mjs";
 import { goccia } from "./just-bash.package";
+import { once } from "./once";
 import { checkedAllowNet } from "./run-request";
 import type { Limits } from "./types";
 
@@ -63,6 +64,13 @@ const justBash = () =>
       { cause },
     );
   });
+
+/** The files under `root`, as a shell has them. `maxFileBytes` is the limit
+ *  that counts; just-bash's own would refuse to read a file of 10 MiB. */
+async function openFiles(root: string): Promise<IFileSystem> {
+  const { ReadWriteFs } = await justBash();
+  return new ReadWriteFs({ root, maxFileReadSize: Number.MAX_SAFE_INTEGER });
+}
 
 /** eve's file tools check a path with it, and just-bash has none. */
 const realpath: Command = {
@@ -143,8 +151,8 @@ async function connect(
   root: string,
   options: GocciaSandboxOptions,
 ): Promise<SandboxConnection> {
-  const { Bash, ReadWriteFs } = await justBash();
-  const fs = new ReadWriteFs({ root });
+  const { Bash } = await justBash();
+  const fs = await openFiles(root);
   const bash = new Bash({
     fs,
     cwd: WORKSPACE,
@@ -220,8 +228,7 @@ async function createDirectories(root: string): Promise<void> {
 /** A sandbox's files as text for the deployment: eve ships what `prepare()`
  *  returns, and no directory it filled. */
 async function pack(root: string): Promise<string> {
-  const { ReadWriteFs } = await justBash();
-  const fs = new ReadWriteFs({ root });
+  const fs = await openFiles(root);
   const files: Record<string, string> = {};
   for (const path of fs.getAllPaths()) {
     if ((await fs.stat(path)).isFile)
@@ -233,12 +240,11 @@ async function pack(root: string): Promise<string> {
 }
 
 async function unpack(packed: string, root: string): Promise<void> {
-  const { ReadWriteFs } = await justBash();
   const files: Record<string, string> = JSON.parse(
     gunzipSync(Buffer.from(packed, "base64")).toString("utf8"),
   );
   await writeFiles(
-    new ReadWriteFs({ root }),
+    await openFiles(root),
     Object.entries(files).map(([path, content]) => ({
       path,
       content: Buffer.from(content, "base64"),
@@ -246,7 +252,9 @@ async function unpack(packed: string, root: string): Promise<void> {
   );
 }
 
-let temporary: Promise<string> | undefined;
+/** mkdtemp's directory is this user's alone, unlike one with a name others can
+ *  guess. */
+const temporaryDirectory = once(() => mkdtemp(join(tmpdir(), "gocciascript-")));
 
 type HostContext = {
   storagePath: string;
@@ -268,10 +276,8 @@ async function sessionsDirectory(
     await mkdir(path, { recursive: true });
     return path;
   } catch {
-    // A deployed function's files are read-only. mkdtemp's directory is this
-    // user's alone, unlike one with a name others can guess.
-    temporary ??= mkdtemp(join(tmpdir(), "gocciascript-"));
-    return await temporary;
+    // A deployed function's files are read-only.
+    return await temporaryDirectory();
   }
 }
 

@@ -52,6 +52,9 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
           `goccia -e 'console.log(await (await fetch("http://${site}/script")).text());'`,
         ),
         bash(`curl -sS http://${site}/curl; curl -sS https://example.com`),
+        bash(
+          `goccia -e '${FS} fs.writeFileSync("big", "x".repeat(11 * 2 ** 20));'; goccia -e '${FS} console.log(fs.readFileSync("big", "utf8").length);'; rm big`,
+        ),
         ["glob", { pattern: "**/*.txt" }],
         ["grep", { pattern: "t-2", outputMode: "content" }],
       ]),
@@ -75,6 +78,7 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
       refused,
       site1,
       curl,
+      big,
       glob,
       grep,
     ] = text;
@@ -99,6 +103,7 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
     t.check(site1, includes("site answers /script"));
     t.check(curl, includes("site answers /curl"));
     t.check(curl, includes("network rules refuse example.com"));
+    t.check(big, includes(String(11 * 2 ** 20)));
     t.check(glob, includes("/workspace/found.txt"));
     t.check(grep, includes("batch.json"));
 

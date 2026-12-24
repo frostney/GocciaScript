@@ -46,7 +46,7 @@ function startWorker(): WorkerHandle {
   worker.onerror = (event) => {
     URL.revokeObjectURL(url);
     handle.onError(
-      new Error(`the worker did not start: ${event.message ?? "blocked"}`),
+      new Error(`the worker failed: ${event.message ?? "it was blocked"}`),
     );
   };
   return handle;

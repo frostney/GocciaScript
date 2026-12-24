@@ -115,20 +115,18 @@ function parseHeaders(text: string): [string, string][] {
 
 /** A handler that performs each request with a synchronous
  *  `XMLHttpRequest`, for the destinations the request's own net rules allow
- *  and, when the host names its own in `allowedHosts` or `net`, for those
- *  only: the engine checks them first, and this keeps anything else that writes
- *  to the device to the same ones. */
+ *  and those of the host's own rules in `net` only: the engine checks them
+ *  first, and this keeps anything else that writes to the device to the same
+ *  ones. */
 export function createXhrFetchDevice(options: {
-  allowedHosts?: readonly string[];
-  net?: readonly NetLayer[];
+  net: readonly NetLayer[];
   XMLHttpRequest?: XhrConstructor;
 }): FetchDeviceHandler {
   const Xhr =
     options.XMLHttpRequest ??
     (globalThis as { XMLHttpRequest?: XhrConstructor }).XMLHttpRequest;
   const allowed = (url: URL) =>
-    (url.protocol === "http:" || url.protocol === "https:") &&
-    options.allowedHosts?.includes(url.hostname) !== false;
+    url.protocol === "http:" || url.protocol === "https:";
 
   const netRefusedScope = (
     request: FetchDeviceRequest,
@@ -271,7 +269,7 @@ export function createXhrFetchDevice(options: {
     let request: FetchDeviceRequest;
     try {
       request = parseFetchDeviceRequest(bytes);
-      request.net.push(...(options.net ?? []));
+      request.net.push(...options.net);
     } catch (error) {
       return networkErrorAnswer(
         CLIENT_MESSAGES.malformedRequest(

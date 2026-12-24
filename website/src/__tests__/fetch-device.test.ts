@@ -60,7 +60,7 @@ function device(routes: Record<string, StubRoute>) {
   const stub = stubXhr(routes);
   return {
     handle: createXhrFetchDevice({
-      allowedHosts: ALLOWED,
+      net: [onlyTo(ALLOWED)],
       XMLHttpRequest: stub.XMLHttpRequest,
     }),
     calls: stub.calls,
@@ -642,7 +642,7 @@ describe("the XMLHttpRequest device", () => {
       },
     });
     const handle = createXhrFetchDevice({
-      allowedHosts: ["a.example", "b.example"],
+      net: [onlyTo(["a.example", "b.example"])],
       XMLHttpRequest: stub.XMLHttpRequest,
     });
     const { head } = decode(
@@ -677,7 +677,7 @@ describe("the XMLHttpRequest device", () => {
       },
     });
     const handle = createXhrFetchDevice({
-      allowedHosts: ["a.example", "b.example"],
+      net: [onlyTo(["a.example", "b.example"])],
       XMLHttpRequest: stub.XMLHttpRequest,
     });
     const { head } = decode(
@@ -713,7 +713,7 @@ describe("the XMLHttpRequest device", () => {
       },
     });
     const handle = createXhrFetchDevice({
-      allowedHosts: ["a.example"],
+      net: [onlyTo(["a.example"])],
       XMLHttpRequest: stub.XMLHttpRequest,
     });
     const { head } = decode(
@@ -875,7 +875,7 @@ describe("the XMLHttpRequest device", () => {
   });
 
   test("without XMLHttpRequest every request is a network error", () => {
-    const handle = createXhrFetchDevice({ allowedHosts: ALLOWED });
+    const handle = createXhrFetchDevice({ net: [onlyTo(ALLOWED)] });
     const original = (globalThis as { XMLHttpRequest?: unknown })
       .XMLHttpRequest;
     expect(original).toBeUndefined();

@@ -40,7 +40,8 @@ export type Limits = {
 
 export type RunOptions = Limits & {
   /** The files the script starts with, by path. A relative path starts at
-   *  `cwd`, and a path that ends in `/` is an empty directory. The script
+   *  `cwd`, and a path that ends in `/` is an empty directory. When two name
+   *  the same file, the later one counts. The script
    *  changes its own copy; `RunResult.files` has the changes. */
   files?: Readonly<Record<string, string | Uint8Array>>;
   /** Where the script's relative file paths start. Default `/`. */
@@ -59,7 +60,8 @@ export type RunSourceOptions = RunOptions & {
 };
 
 /** What a run left behind. A script that fails, or is stopped, still has a
- *  result: `run` rejects only when the engine cannot start. */
+ *  result. `run` rejects with a `TypeError` for an option that is wrong, and
+ *  when the engine cannot start. */
 export type RunResult = {
   /** 0 when the script finished, another number when it failed. */
   exitCode: number;
