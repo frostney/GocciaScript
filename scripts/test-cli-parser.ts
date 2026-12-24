@@ -4757,6 +4757,7 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "row 2: slash after anonymous class expression", source: `const D = class / 2 {};\n${after}`, message: classBody, line: 1, column: 17 },
     { desc: "slash-assign after anonymous class expression", source: `const D = class /= 2 {};\n${after}`, message: classBody, line: 1, column: 17 },
     { desc: "row 3: slash after class member name", source: `class C { m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "slash after an enum's name", source: `enum E / 2 {}\n${after}`, message: 'Expected "{" after enum name', line: 1, column: 8 },
     { desc: "slash-assign after class member name", source: `class C { m /= 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
     { desc: "row 4: slash after function name", source: `function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
     { desc: "slash-assign after function name", source: `function f /= 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },

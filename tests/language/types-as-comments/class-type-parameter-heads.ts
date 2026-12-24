@@ -29,6 +29,25 @@ describe("the token after the type parameters of a class or a method", () => {
     expect(new Box().echo(5)).toBe(5);
   });
 
+  test("a method named get, set or async can have type parameters", () => {
+    class Box {
+      get<T>(value: T): T {
+        return value;
+      }
+      set<T>(value: T): T {
+        return value;
+      }
+      async<T>(value: T): T {
+        return value;
+      }
+      static async<T>(value: T): T {
+        return value;
+      }
+    }
+    const box = new Box();
+    expect([box.get(1), box.set(2), box.async(3), Box.async(4)]).toEqual([1, 2, 3, 4]);
+  });
+
   test("a class whose extends and implements clauses have type arguments runs", () => {
     interface Named<T> { name: T }
     class Base<T> {

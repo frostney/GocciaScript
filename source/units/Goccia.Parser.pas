@@ -11114,6 +11114,7 @@ begin
   Name := ConsumeIdentifierBinding('Expected enum name',
     SSuggestEnumName).Lexeme;
   NameOffset := Previous.Span.StartOffset;
+  EnsureToken(FCurrent, glgInputElementDiv);
   Consume(gttLeftBrace, 'Expected "{" after enum name',
     SSuggestOpenBraceEnumBody);
 
@@ -12645,6 +12646,7 @@ begin
       if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
          not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and

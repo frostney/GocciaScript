@@ -187,7 +187,7 @@ const names = new Map<string, string>();
 // `export default class implements Container {}`. `class implements {}`
 // still treats `implements` as the class name and is a SyntaxError.
 // No expression starts in the head of a class, a class member, a function, an
-// interface or a type alias (after its name, its type parameters, or the type
+// interface, an enum or a type alias (after its name, its type parameters, or the type
 // arguments of a class's `extends` or `implements` clause), so a `/` or `/=`
 // there is the SyntaxError any other token there is, at the `/` (`class Box / 2 {}`
 // and `class Box<T> / 2 {}` are `Expected "{" before class body`), not the
