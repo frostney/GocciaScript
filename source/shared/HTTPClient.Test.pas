@@ -113,8 +113,8 @@ type
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
     procedure TestPostRedirectPreservesBodyOn307_308;
-    procedure TestUnreplayedMethodsFraming;
-    procedure TestUnreplayedMethodsRedirects;
+    procedure TestPutPatchDeleteOptionsFraming;
+    procedure TestPutPatchDeleteOptionsRedirects;
     procedure TestRequestRefusesOtherMethods;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
@@ -1366,9 +1366,9 @@ begin
   Test('POST redirects 307 and 308 preserve POST, body and content headers',
     TestPostRedirectPreservesBodyOn307_308);
   Test('PUT, PATCH, DELETE and OPTIONS send their body, and only PUT and PATCH state a length without one',
-    TestUnreplayedMethodsFraming);
+    TestPutPatchDeleteOptionsFraming);
   Test('PUT, PATCH, DELETE and OPTIONS keep method and body across a redirect but a 303',
-    TestUnreplayedMethodsRedirects);
+    TestPutPatchDeleteOptionsRedirects);
   Test('HTTPRequest refuses a method it does not send',
     TestRequestRefusesOtherMethods);
   Test('An empty Location resolves to the response URL and is followed',
@@ -4601,7 +4601,7 @@ begin
   end;
 end;
 
-procedure THTTPClientTests.TestUnreplayedMethodsFraming;
+procedure THTTPClientTests.TestPutPatchDeleteOptionsFraming;
 const
   METHODS: array[0..3] of string = ('PUT', 'PATCH', 'DELETE', 'OPTIONS');
 var
@@ -4637,7 +4637,7 @@ begin
 end;
 
 { WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. }
-procedure THTTPClientTests.TestUnreplayedMethodsRedirects;
+procedure THTTPClientTests.TestPutPatchDeleteOptionsRedirects;
 const
   METHODS: array[0..3] of string = ('PUT', 'PATCH', 'DELETE', 'OPTIONS');
   CODES: array[0..4] of Integer = (301, 302, 303, 307, 308);

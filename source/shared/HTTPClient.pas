@@ -2624,8 +2624,8 @@ var
           raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         { A reused connection the server closed between two hops, before
           any response arrived, or with a 408: the hop (a GET, HEAD or
-          OPTIONS) is made again, once, on a connection of its own. Any other response
-          that did arrive is never requested twice. }
+          OPTIONS) is made again, once, on a connection of its own. Any
+          other response that did arrive is never requested twice. }
         if Reused and (E is EHTTPNoResponse) then
           Exit(False);
         raise;
@@ -2646,8 +2646,8 @@ var
   end;
 
   { Finds a connection to share, or an idle one to take. Only GET, HEAD and
-    OPTIONS take an HTTP/1.1 connection: it may turn out dead, and a request that
-    changes something is never sent twice. }
+    OPTIONS take an HTTP/1.1 connection: it may turn out dead, and a request
+    that changes something is never sent twice. }
   procedure ChooseConnection;
   begin
     if (Parsed.Scheme = 'https') and TransportSecurityOffersProtocols then
@@ -2907,8 +2907,9 @@ begin
 
           { The next hop reuses this connection only within the origin
             (scheme, host and port), on a message that ended cleanly, and
-            only for GET, HEAD or OPTIONS, so a closed keep-alive socket never makes
-            the client send a request that changes something twice. }
+            only for GET, HEAD or OPTIONS, so a closed keep-alive socket
+            never makes the client send a request that changes something
+            twice. }
           if not Raw.Reusable or not SameHTTPOrigin(Parsed, NextParsed) or
              not MayRepeatHTTPMethod(Method) then
             ReleaseConnection;
