@@ -160,6 +160,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/expect/resolvesRejects.js",
+    {
+      reason:
+        "one settlement contract that .resolves and .rejects decide by the promise's own state, never through a species a script can replace",
+    },
+  ],
+  [
     "tests/built-ins/Goccia/expect/asymmetricMatcherSamples.js",
     {
       reason:

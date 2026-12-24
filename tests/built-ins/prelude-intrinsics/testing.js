@@ -401,6 +401,29 @@ test("a constructor a script puts on the matchers' prototype changes no toBeInst
   expect(message).toBe("Expected ArrayContaining [1] to be an instance of Date");
 });
 
+test("a message a script puts on the matchers' prototype matches no toThrow text", async () => {
+  const m = expect.any(Number);
+  const thrower = () => {
+    throw m;
+  };
+  const outcomes = [];
+  await withProperties(Object.getPrototypeOf(m), { message: "forged" }, async () => {
+    for (const run of [
+      () => expect(thrower).toThrow("forged"),
+      () => expect(thrower).toThrow(/forged/),
+      () => expect(Promise.reject(m)).rejects.toThrow("forged"),
+    ]) {
+      try {
+        await run();
+        outcomes.push("passed");
+      } catch (e) {
+        outcomes.push(e.name);
+      }
+    }
+  });
+  expect(outcomes).toEqual(["AssertionError", "AssertionError", "AssertionError"]);
+});
+
 test("a messages field a script puts on Object.prototype changes no snapshot and no toAsymmetricMatcher text", () => {
   // the settings a snapshot and toAsymmetricMatcher print with carry messages: false of their own, so the field a
   // failure message's settings set is not looked up on Object.prototype

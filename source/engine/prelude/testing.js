@@ -373,8 +373,18 @@
       printingData = true;
       try { return show(v); } finally { printingData = outer; }
     }
+    // a value printed through console.js's display. When printing it throws, the message it was for is never made,
+    // so its memo of matcher texts ends there and a later message in the test prints each sample afresh
+    function displayed(v, seen) {
+      try {
+        return shared.display(v, seen, matcherName);
+      } catch (e) {
+        endMessage();
+        throw e;
+      }
+    }
     function show(v) {
-      if (shared && shared.display) return shared.display(v, undefined, matcherName);
+      if (shared && shared.display) return displayed(v, undefined);
       try { return String(v); } catch { return typeof v; }
     }
     // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
@@ -384,7 +394,7 @@
     // read) the first texts stand
     function unequal(a, e, n, relation) {
       const seen = { hidden: 0 };
-      const side = (v) => (isAsym(v) || !shared || !shared.display ? show(v) : shared.display(v, seen, matcherName));
+      const side = (v) => (isAsym(v) || !shared || !shared.display ? show(v) : displayed(v, seen));
       let x = side(a), y = side(e);
       if (n === '' && x === y && seen.hidden > 0) {
         try {
@@ -525,8 +535,8 @@
     // The text of each matcher printed for the message being built, at the top of a value or in another matcher's
     // sample, so a getter in a sample runs once in a message: a matcher in two places prints the text of the first
     // (unequal prints each side a second time when the first texts are alike, and a matcher on both sides prints
-    // alike). A message ends where its AssertionError is made, where the runner reports a test's failure and where a
-    // test starts: endMessage starts the next one. A getter in a sample can make an AssertionError of its own, which
+    // alike). A message ends where its AssertionError is made, where the runner reports a test's failure, where printing
+    // a value for it throws (displayed) and where a test starts: endMessage starts the next one. A getter in a sample can make an AssertionError of its own, which
     // starts a memo for its own message; the one being written is put back after it. A matcher printed inside its own
     // sample prints [Circular] there (messageText), which is not kept
     let printedTexts = null;
@@ -1768,6 +1778,8 @@
     const ANY_SUBJECT = {}, NO_SUBJECT = {};
     function thrownSubject(v) {
       if (v === null || v === undefined) return ANY_SUBJECT;
+      // (a matcher's message would be looked up on its class's prototype, which a script reaches)
+      if (isAsym(v)) return NO_SUBJECT;
       if (isObject(v)) { const m = v.message; return typeof m === 'string' ? m : NO_SUBJECT; }
       return typeof v === 'string' ? v : NO_SUBJECT;
     }

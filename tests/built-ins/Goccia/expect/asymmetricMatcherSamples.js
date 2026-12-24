@@ -344,6 +344,22 @@ describe("reading a sample", () => {
     expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 1]");
     expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 2]");
   });
+
+  test("a message whose printing throws leaves the next message to read the sample again", () => {
+    const sample = [1];
+    const m = expect.arrayContaining(sample);
+    const unprintable = new Proxy({}, {
+      ownKeys() {
+        throw new Error("keys");
+      },
+      getPrototypeOf() {
+        throw new Error("prototype");
+      },
+    });
+    expect(messageOf(() => expect({ a: m, b: unprintable }).toBe(1))).toBe("keys");
+    sample[0] = 2;
+    expect(messageOf(() => expect(0).toEqual(m))).toBe("Expected 0 to equal ArrayContaining [2]");
+  });
 });
 
 describe("a stringMatching sample", () => {
