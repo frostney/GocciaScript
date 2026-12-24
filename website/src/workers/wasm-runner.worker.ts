@@ -6,18 +6,13 @@
  * (`src/lib/browser-engine.ts`).
  *
  * Compiled modules, and the ICU data a module reads on its first use of ICU
- * (`src/lib/icu-data.ts`), stay cached by URL for the worker's lifetime;
+ * (`icu-data.ts` of the npm package), stay cached by URL for the worker's lifetime;
  * every run instantiates afresh, so a run that trapped leaves the next one
  * unaffected. Each URL carries a prefix of its archive's SHA-256 and is
  * served with long-lived caching, so a new worker gets them from the HTTP
  * cache.
  */
 
-import { createIcuDataLoader, icuDataOption } from "@/lib/icu-data";
-import {
-  browserSupportsWasmExceptions,
-  WASM_EXNREF_MIN_BROWSERS,
-} from "@/lib/wasm-capabilities";
 import { createModuleCache } from "@/lib/wasm-module-cache";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import {
@@ -25,6 +20,15 @@ import {
   type WasmWorkerRequest,
   type WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
+import {
+  createIcuDataLoader,
+  icuDataOption,
+} from "../../../packages/gocciascript/src/icu-data";
+import {
+  browserSupportsWasmExceptions,
+  compileResponse,
+  WASM_EXNREF_MIN_BROWSERS,
+} from "../../../packages/gocciascript/src/wasm-capabilities";
 
 const scope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<WasmWorkerRequest>) => void) | null;
@@ -42,17 +46,8 @@ async function compile(url: string): Promise<WebAssembly.Module> {
       response.status,
     );
   }
-  // Streaming compilation needs exactly the application/wasm type, without
-  // parameters; fall back to compiling the bytes when a server sends another.
   try {
-    if (
-      typeof WebAssembly.compileStreaming === "function" &&
-      response.headers.get("content-type")?.trim().toLowerCase() ===
-        "application/wasm"
-    ) {
-      return await WebAssembly.compileStreaming(response);
-    }
-    return await WebAssembly.compile(await response.arrayBuffer());
+    return await compileResponse(response);
   } catch (error) {
     if (
       error instanceof WebAssembly.CompileError &&

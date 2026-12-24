@@ -1,0 +1,12 @@
+{
+  "name": "gocciascript-test-browser",
+  "private": true,
+  "dependencies": {
+    "just-bash": "3.6.5",
+    "next": "16.5.3",
+    "playwright": "1.66.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.4.5"
+  }
+}
