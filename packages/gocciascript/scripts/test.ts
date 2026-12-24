@@ -55,17 +55,13 @@ const run = (
     shell,
   });
 
-const packed = JSON.parse(
-  execFileSync("npm", ["pack", "--json", "--pack-destination", scratch], {
-    cwd: path.resolve(values.package),
-    encoding: "utf8",
-    shell,
-  }),
-);
-const tarball = path.join(scratch, packed[0].filename);
-console.log(
-  `${packed[0].filename}: ${packed[0].files.length} files, ${packed[0].size} bytes, ${packed[0].unpackedSize} unpacked`,
-);
+execFileSync("npm", ["pack", "--pack-destination", scratch], {
+  cwd: path.resolve(values.package),
+  stdio: "inherit",
+  shell,
+});
+const [name] = readdirSync(scratch);
+const tarball = path.join(scratch, name);
 cpSync(path.join(tests, "site.mjs"), path.join(scratch, "site.mjs"));
 
 /** A copy of the project `tests/<name>`, with the package installed. */
