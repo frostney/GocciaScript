@@ -1447,6 +1447,8 @@ begin
     WriteLn(TargetOutput, ' built successfully');
     Exit;
   end;
+  { -o takes the name as it is: Windows starts no program without its .exe }
+  Program_ := GocciaExecutable(Program_, False);
   if not CompileEngineProgram(ASource, UnitDir, Program_, ATarget, Output) then
   begin
     { a broken threadvar reference can be why the link failed (ld refuses a TLS mismatch): named first }

@@ -19,19 +19,27 @@ export const QUICK_INSTALL_COMMANDS = {
   windows: `${WINDOWS_X86_REQUIREMENT}\nirm ${installScriptUrl("/install.ps1")} | iex`,
 } as const;
 
-/** On macOS and Linux: `toolchain.lock` in the repository names the compiler
- *  build, and `build.pas` runs with that build's `instantfpc`. */
+const FPC_TOOLCHAIN_SCRIPTS =
+  "https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts";
+
+/** `toolchain.lock` in the repository names the compiler build, and `build.pas`
+ *  runs with that build's `instantfpc`. */
 export const SOURCE_BUILD_COMMANDS = `git clone ${GITHUB_REPO_URL}
 cd GocciaScript
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
+curl -fsSL ${FPC_TOOLCHAIN_SCRIPTS}/install.sh | sh -s -- --lock toolchain.lock --default
 export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-eval "$(fpc-toolchain env --lock toolchain.lock)"
 ./build.pas runner testrunner repl
 ./build/GocciaRunner --help`;
 
+/** PowerShell does not read the first line of `build.pas`, which holds the
+ *  option in `INSTANTFPCOPTIONS`; on Windows, `instantfpc` hands `build.pas`
+ *  wrong arguments when it gets the option itself. */
 export const SOURCE_BUILD_COMMANDS_WINDOWS = `git clone ${GITHUB_REPO_URL}
 cd GocciaScript
-./build.pas runner testrunner repl
+& ([scriptblock]::Create((irm ${FPC_TOOLCHAIN_SCRIPTS}/install.ps1))) -Lock toolchain.lock
+$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\\fpc-toolchains\\toolchains\\3.3.1\\bin\\*-win64);$env:PATH"
+$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
+instantfpc build.pas runner testrunner repl
 .\\build\\GocciaRunner.exe --help`;
 
 export const FPC_TOOLCHAIN_INSTALL_URL =

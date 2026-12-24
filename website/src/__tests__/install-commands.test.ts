@@ -4,6 +4,7 @@ import {
   QUICK_INSTALL_COMMANDS,
   runnerBinaryForRelease,
   SOURCE_BUILD_COMMANDS,
+  SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
 
 describe("install commands", () => {
@@ -29,15 +30,23 @@ describe("install commands", () => {
   });
 
   test("builds from source with the compiler toolchain.lock pins", () => {
-    expect(SOURCE_BUILD_COMMANDS).toContain(
-      "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n",
-    );
-    expect(SOURCE_BUILD_COMMANDS).toContain(
-      "/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock\n",
-    );
-    expect(SOURCE_BUILD_COMMANDS).toContain(
-      '\neval "$(fpc-toolchain env --lock toolchain.lock)"\n./build.pas ',
-    );
+    expect(SOURCE_BUILD_COMMANDS.split("\n")).toEqual([
+      "git clone https://github.com/frostney/GocciaScript",
+      "cd GocciaScript",
+      "curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default",
+      'export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"',
+      "./build.pas runner testrunner repl",
+      "./build/GocciaRunner --help",
+    ]);
+    expect(SOURCE_BUILD_COMMANDS_WINDOWS.split("\n")).toEqual([
+      "git clone https://github.com/frostney/GocciaScript",
+      "cd GocciaScript",
+      "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock",
+      '$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\\fpc-toolchains\\toolchains\\3.3.1\\bin\\*-win64);$env:PATH"',
+      '$env:INSTANTFPCOPTIONS = "-Fu./source/shared"',
+      "instantfpc build.pas runner testrunner repl",
+      ".\\build\\GocciaRunner.exe --help",
+    ]);
   });
 
   test("names the runner each release archive carries", () => {

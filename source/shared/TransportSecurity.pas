@@ -554,7 +554,7 @@ var
 begin
   ASendError := 0;
   NonBlocking := 1;
-  if WinSock2.ioctlsocket(ASock, FIONBIO, NonBlocking) <> 0 then
+  if WinSock2.ioctlsocket(ASock, LongInt(FIONBIO), NonBlocking) <> 0 then
   begin
     ASendError := WSAGetLastError;
     Exit(-1);
@@ -563,7 +563,7 @@ begin
   if Result < 0 then
     ASendError := WSAGetLastError;
   NonBlocking := 0;
-  WinSock2.ioctlsocket(ASock, FIONBIO, NonBlocking);
+  WinSock2.ioctlsocket(ASock, LongInt(FIONBIO), NonBlocking);
 end;
 
 function SocketSendBefore(const ASock: TSocket; const ABuffer: Pointer;

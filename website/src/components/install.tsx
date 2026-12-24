@@ -184,8 +184,7 @@ function buildPrebuiltCommands(arch: ArchKey, tag: string) {
   } as const;
 }
 
-/** Build-from-source commands per OS. On macOS and Linux they install the
- *  compiler too; on Windows the text above the tabs says how. */
+/** Build-from-source commands per OS. They install the compiler too. */
 const SOURCE_COMMANDS = {
   macos: SOURCE_BUILD_COMMANDS,
   linux: SOURCE_BUILD_COMMANDS,
@@ -417,13 +416,8 @@ export function Install({
                 fpc-toolchain
               </a>
               . The version that package managers have cannot build the engine.
-              On macOS and Linux the commands install it with an installer that
-              needs <code>xz</code> (<code>brew install xz</code> on macOS). On
-              Windows, first run its{" "}
-              <code>install.ps1 -Lock toolchain.lock</code> in the clone, then{" "}
-              <code>fpc-toolchain.ps1 env -Lock toolchain.lock</code>, which
-              prints the <code>PATH</code> to set. After the build, point your{" "}
-              <code>$PATH</code> at <code>./build</code>.
+              The commands install it beside any other. After the build, point
+              your <code>$PATH</code> at <code>./build</code>.
             </p>
             <CommandTabs
               tabs={OS_TABS}

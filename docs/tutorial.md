@@ -23,14 +23,13 @@ Clone the repository, install the compiler build it pins, and build the runner. 
 git clone https://github.com/frostney/GocciaScript.git
 cd GocciaScript
 
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
 export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-eval "$(fpc-toolchain env --lock toolchain.lock)"
 
 ./build.pas runner
 ```
 
-On macOS, run `brew install xz` first: the installer needs it. [Build from source](../README.md#build-from-source) has the details, and the way for Windows.
+[Build from source](../README.md#build-from-source) has the details, and the steps for Windows.
 
 This produces `build/GocciaRunner`, the command you'll use to run every script in this tutorial.
 

@@ -378,25 +378,30 @@ SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
-next to any other FPC from the checkout's root, and on Linux and macOS
-`build.pas` compiles with it
-([Build System — Prerequisites](docs/build-system.md#prerequisites); on Windows,
-fpc-toolchain's [`install.ps1`](https://github.com/frostney/fpc-toolchain#install-locally)
-takes `-Lock toolchain.lock`, and `fpc-toolchain.ps1 env -Lock toolchain.lock`
-prints the `PATH` that selects the build):
+from the checkout's root, and on Linux and macOS `build.pas` compiles with it
+([Build System — Prerequisites](docs/build-system.md#prerequisites)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
-```
-
-The installer needs `xz`, which macOS does not have (`brew install xz`).
-`build.pas` runs with `instantfpc`; without another FPC on the machine, take
-the one in this build:
-
-```bash
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
 export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-eval "$(fpc-toolchain env --lock toolchain.lock)"
 ```
+
+`build.pas` starts through `instantfpc`, which these lines put on the `PATH`;
+put the second one in your shell's profile too. With another FPC on the `PATH`,
+leave both `--default` and the second line out.
+
+On Windows, PowerShell installs it, puts it on the `PATH` of the session and
+builds. Name the targets, as here: the build of everything ends with a test
+fixture that needs a C compiler and a Unix shell.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
+$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\fpc-toolchains\toolchains\3.3.1\bin\*-win64);$env:PATH"
+$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
+instantfpc build.pas runner testrunner repl
+```
+
+On macOS and Linux:
 
 ```bash
 # Dev build of everything
