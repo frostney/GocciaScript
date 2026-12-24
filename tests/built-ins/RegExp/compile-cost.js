@@ -115,7 +115,7 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
     ).toBeLessThan(30);
   });
 
-  test("4,095 distinct single-character alternatives followed by 4,095 repeats cost at most about 3 times the linear growth over 409", () => {
+  test("4,095 distinct single-character alternatives followed by 4,096 repeats cost at most about 3 times the linear growth over 409", () => {
     expect(
       growth(nearPowerOfTwoThenRepeats, 409, 4095, freshSingle),
     ).toBeLessThan(30);
