@@ -109,6 +109,7 @@ describe("the printer a snapshot serializer gets", () => {
     ["a typed array", new Uint8Array([1, 2]), "[1, 2]"],
     ["an empty typed array", new Uint8Array([]), "[]"],
     ["a BigInt64Array", new BigInt64Array([1n]), '{"0": 1n}'],
+    ["a Float16Array", new Float16Array([1]), '{"0": 1}'],
     ["an ArrayBuffer", new Uint8Array([1, 255]).buffer, "[1, -1]"],
     ["an empty ArrayBuffer", new ArrayBuffer(0), "[]"],
     ["a DataView", new DataView(new Uint8Array([1, 2]).buffer), "[1, 2]"],
@@ -121,7 +122,7 @@ describe("the printer a snapshot serializer gets", () => {
     expect(printedWith({ min: true, indent: "", spacingInner: " ", spacingOuter: "" }, value)).toBe(text);
   });
 
-  test("leaves out only names and last commas with min alone", () => {
+  test("leaves out names and last commas with min alone", () => {
     expect(printedWith({ min: true }, { a: new Uint8Array([1, 2]) })).toBe(
       '{\n  "a": [\n    1,\n    2\n  ]\n}'
     );
@@ -149,9 +150,16 @@ describe("the printer a snapshot serializer gets", () => {
     expect(printedWith(settings, value)).toBe(text);
   });
 
-  test("does not cut an object's properties at maxWidth", () => {
+  test("ends a list cut at maxWidth with spacingOuter", () => {
+    expect(printedWith({ maxWidth: 1 }, [1, 2, 3])).toBe("[\n  1,\n  …\n]");
+  });
+
+  test.each([
+    ["an object's properties", { a: 1, b: 2 }, '{"a": 1, "b": 2}'],
+    ["a BigInt64Array", new BigInt64Array([1n, 2n]), '{"0": 1n, "1": 2n}'],
+  ])("does not cut %s at maxWidth", (_name, value, text) => {
     const settings = { min: true, indent: "", spacingInner: " ", spacingOuter: "", maxWidth: 1 };
-    expect(printedWith(settings, { a: 1, b: 2 })).toBe('{"a": 1, "b": 2}');
+    expect(printedWith(settings, value)).toBe(text);
   });
 });
 

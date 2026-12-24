@@ -2002,8 +2002,8 @@
       }
       return spec.display();
     }
-    // the items of a list as pretty-format writes them: one per line, with a comma after the last one unless min is set.
-    // It cuts a list at maxWidth, but never an object's properties
+    // the items of a list as pretty-format writes them: spacingInner between them, and a comma after the last one unless
+    // min is set. It cuts a list at maxWidth, but never an object's properties
     function listBody(count, item, s, indentation, maxWidth = s.maxWidth) {
       const next = indentation + s.indent;
       let out = s.spacingOuter;
