@@ -3,12 +3,16 @@ import { ButtonGroup } from "@astryxdesign/core/ButtonGroup";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Link } from "@astryxdesign/core/Link";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
 import { FiguresAsTables } from "@/components/figures";
-import { PageSection } from "@/components/page-section";
+import {
+  PageHead,
+  PageSection,
+  Prose,
+  TextLink,
+} from "@/components/page-section";
 import {
   type BarGroup,
   BarPlot,
@@ -207,52 +211,6 @@ export function Performance({
         </VStack>
       </PageSection>
     </VStack>
-  );
-}
-
-/** A heading and the sentence under it, with a control at their right. */
-function PageHead({
-  title,
-  text,
-  children,
-}: {
-  title: ReactNode;
-  text: string;
-  children?: ReactNode;
-}) {
-  return (
-    <HStack gap={6} wrap="wrap" hAlign="between" vAlign="end">
-      <VStack gap={4}>
-        {title}
-        <VStack maxWidth="38rem">
-          <Prose>{text}</Prose>
-        </VStack>
-      </VStack>
-      {children}
-    </HStack>
-  );
-}
-
-function Prose({ children }: { children: ReactNode }) {
-  return (
-    <Text
-      as="p"
-      display="block"
-      type="large"
-      weight="normal"
-      color="secondary"
-      textWrap="pretty"
-    >
-      {children}
-    </Text>
-  );
-}
-
-function TextLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <Link href={href} type="large" weight="normal" color="primary" hasUnderline>
-      {children}
-    </Link>
   );
 }
 

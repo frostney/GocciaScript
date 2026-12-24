@@ -146,6 +146,7 @@ describe("resolveMarkdownRoute", () => {
     expect(resolveMarkdownRoute(["performance"])).toEqual({
       kind: "performance",
     });
+    expect(resolveMarkdownRoute(["results"])).toEqual({ kind: "results" });
     expect(resolveMarkdownRoute(["playground"])).toEqual({
       kind: "playground",
     });
