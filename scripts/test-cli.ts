@@ -6317,7 +6317,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         // calls no trap; the elements are read through the proxy, as before
         "let ownKeysCalls = 0;",
         "const counted = new Proxy({ a: 1, [s]: 2 }, { ownKeys(t) { ownKeysCalls++; return Reflect.ownKeys(t); } });",
-        "console.log(counted, ownKeysCalls);",
+        "console.log(counted);",
+        "console.log(ownKeysCalls);",
         'console.log(new Proxy(named, { ownKeys() { throw new Error("trap"); } }));',
         "",
       ].join("\n"),
@@ -6338,7 +6339,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
       "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
       "[ 1, 2 ] [ 1, 2 ] [ 1, 2 ]",
-      "{ a: 1, Symbol(s): 2 } 1",
+      "{ a: 1, Symbol(s): 2 }",
+      "1",
       "[ 1, 2 ]",
       "",
     ].join("\n");
