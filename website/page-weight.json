@@ -1,0 +1,30 @@
+{
+  "/": {
+    "js": 311,
+    "css": 39
+  },
+  "/compatibility": {
+    "js": 322,
+    "css": 39
+  },
+  "/docs/[[...slug]]": {
+    "js": 297,
+    "css": 39
+  },
+  "/installation": {
+    "js": 280,
+    "css": 39
+  },
+  "/performance": {
+    "js": 323,
+    "css": 39
+  },
+  "/playground": {
+    "js": 314,
+    "css": 39
+  },
+  "/sandbox": {
+    "js": 296,
+    "css": 39
+  }
+}

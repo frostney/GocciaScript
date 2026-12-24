@@ -1,11 +1,8 @@
 "use client";
 
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@astryxdesign/core/SegmentedControl";
-import { type ComponentType, useEffect, useState } from "react";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { type ComponentType, useEffect, useId, useState } from "react";
 import {
   AppleIcon,
   BunIcon,
@@ -188,11 +185,8 @@ export function CommandTabs({
   initialKey?: string;
 }) {
   const [active, setActive] = useState<string>(tabs[0]?.key ?? "");
-  const commandSet = tabs.some((tab) => tab.key === "macos")
-    ? "os"
-    : tabs.some((tab) => tab.key === "npm")
-      ? "package-manager"
-      : "generic";
+  const panelId = useId();
+  const activeLabel = tabs.find((tab) => tab.key === active)?.label;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -235,26 +229,28 @@ export function CommandTabs({
   };
 
   return (
-    <div className="cmd-tabs-wrap" data-command-set={commandSet}>
-      <SegmentedControl
+    <div className="cmd-tabs-wrap">
+      <TabList
         className="cmd-tabs"
         value={active}
         onChange={select}
-        label="Command platform"
+        role="tablist"
+        aria-label="Command platform"
         size="md"
       >
         {tabs.map((t) => {
           return (
-            <SegmentedControlItem
+            <Tab
               key={t.key}
               value={t.key}
               label={t.label}
               icon={t.Icon ? <t.Icon size={16} /> : undefined}
+              panelId={panelId}
             />
           );
         })}
-      </SegmentedControl>
-      <div role="tabpanel">
+      </TabList>
+      <div id={panelId} role="tabpanel" aria-label={activeLabel}>
         <CopyableCommand command={commands[active] ?? ""} language="shell" />
       </div>
     </div>

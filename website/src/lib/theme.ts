@@ -1,5 +1,5 @@
 /** The site's two themes, as `data-theme` on `<html>`: set before the first
- *  paint by the script below, and by Astryx's `<Theme>` from then on. */
+ *  paint by the script below, and by `SiteTheme` from then on. */
 export type Theme = "light" | "dark";
 
 /** Holds the visitor's own choice. Without one, the site follows the system. */

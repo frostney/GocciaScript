@@ -1,3 +1,5 @@
+import { arrayHolding, objectHolding, lengthTwo, holdingThrough, holdingWith, extendHolding } from "./helpers/self-holding.js";
+
 class Point {
   constructor(x) {
     this.x = x;
@@ -1334,6 +1336,140 @@ describe("toEqual through a cycle", () => {
     expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Map([[{ up: y }, 1]]), first: y, pad: pad() });
   });
 
+});
+
+describe("toEqual with matchers whose samples hold themselves", () => {
+  expect.extend({
+    toHoldAnything() {
+      return { pass: true, message: () => "" };
+    },
+  });
+  const standard = { version: 1, vendor: "test", validate: () => ({ value: 1 }) };
+  const oneOfHolding = () => {
+    const sample = [];
+    const m = expect.toBeOneOf(sample);
+    sample.push(m);
+    return m;
+  };
+  const schemaHolding = () => {
+    const sample = { "~standard": standard };
+    const m = expect.schemaMatching(sample);
+    sample.self = m;
+    return m;
+  };
+
+  test("two arrayContaining matchers are equal", () => {
+    expect(arrayHolding()).toEqual(arrayHolding());
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect(objectHolding()).toEqual(objectHolding());
+  });
+
+  test("two toBeOneOf matchers are equal", () => {
+    expect(oneOfHolding()).toEqual(oneOfHolding());
+  });
+
+  test("two schemaMatching matchers are equal", () => {
+    expect(schemaHolding()).toEqual(schemaHolding());
+  });
+
+  test("two expect.extend matchers are equal", () => {
+    expect(extendHolding("toHoldAnything")).toEqual(extendHolding("toHoldAnything"));
+  });
+
+  test("two expect.not matchers are equal", () => {
+    expect(arrayHolding(expect.not)).toEqual(arrayHolding(expect.not));
+    expect(objectHolding(expect.not)).toEqual(objectHolding(expect.not));
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(arrayHolding()).not.toEqual(arrayHolding(expect.not));
+  });
+
+  test("one matcher is equal to itself", () => {
+    const m = arrayHolding();
+    expect(m).toEqual(m);
+  });
+
+  test("a cycle through two matchers of different kinds", () => {
+    const make = () => {
+      const sample = {};
+      const m = expect.arrayContaining([expect.objectContaining(sample)]);
+      sample.m = m;
+      return m;
+    };
+    expect(make()).toEqual(make());
+  });
+
+  test("a cycle through a plain object", () => {
+    expect(holdingThrough((m) => ({ m }))).toEqual(holdingThrough((m) => ({ m })));
+  });
+
+  test("a cycle through an array", () => {
+    expect(holdingThrough((m) => [m])).toEqual(holdingThrough((m) => [m]));
+  });
+
+  test("a cycle through a Set", () => {
+    expect(holdingThrough((m) => new Set([m]))).toEqual(holdingThrough((m) => new Set([m])));
+  });
+
+  test("a cycle through a Map", () => {
+    expect(holdingThrough((m) => new Map([["k", m]]))).toEqual(holdingThrough((m) => new Map([["k", m]])));
+  });
+
+  test("a cycle through a plain object outside the matcher", () => {
+    const make = () => {
+      const o = {};
+      o.m = expect.arrayContaining([o]);
+      return o;
+    };
+    expect(make()).toEqual(make());
+  });
+
+  test("two cycles of length two are equal", () => {
+    expect(lengthTwo()).toEqual(lengthTwo());
+  });
+
+  test("cycles of length one and two are not equal", () => {
+    expect(arrayHolding()).not.toEqual(lengthTwo());
+  });
+
+  test("samples that differ beside the cycle are not equal", () => {
+    expect(holdingWith(1)).not.toEqual(holdingWith(2));
+  });
+
+  test("samples that agree beside the cycle are equal", () => {
+    expect(holdingWith(1)).toEqual(holdingWith(1));
+  });
+
+  test("as Set members", () => {
+    expect(new Set([arrayHolding()])).toEqual(new Set([arrayHolding()]));
+  });
+
+  test("a matcher met again beside another partner is not equal to it", () => {
+    // m1 and m3 share their sample [m1]: below the pair (m1, m2), m1 meets m3
+    const sample = [];
+    const m1 = expect.arrayContaining(sample), m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).not.toEqual(expect.arrayContaining([m3]));
+  });
+
+  test("a matcher met again beside itself is equal to it", () => {
+    const m1 = arrayHolding();
+    expect(m1).toEqual(expect.arrayContaining([m1]));
+  });
+
+  test("a pair found equal only because the matchers met again is not remembered", () => {
+    // after the padding, first finds [m1, {}] equal to [m2, {}] because the pair (m1, m2) is met again on its path;
+    // second compares the same two arrays below the pair (m1, m4), where m1 meets m2 beside another partner
+    const pad = () => Array.from({ length: 70 }, (_, i) => ({ i }));
+    const x = [], y = [];
+    const m1 = expect.arrayContaining([x]), m2 = expect.arrayContaining([y]), m4 = expect.arrayContaining([y]);
+    x.push(m1, {});
+    y.push(m2, {});
+    expect({ second: m1, first: m1, pad: pad() }).not.toEqual({ second: m4, first: m2, pad: pad() });
+  });
 });
 
 describe("toEqual on shared objects", () => {

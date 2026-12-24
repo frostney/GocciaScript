@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { MAX_GOCCIA_CODE_BYTES, utf8ByteLength } from "@/lib/goccia-code-limit";
 import {
   gocciaRunInputSchema,
   gocciaToolInputZodSchema,
-  MAX_GOCCIA_CODE_BYTES,
   MAX_GOCCIA_TOOL_REQUEST_BYTES,
   MAX_VERSION_BYTES,
-  utf8ByteLength,
   validateGocciaToolInput,
 } from "@/lib/goccia-tool-schema";
 
