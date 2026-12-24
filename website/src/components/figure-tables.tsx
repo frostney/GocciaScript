@@ -5,9 +5,14 @@ import { proportional, Table } from "@astryxdesign/core/Table";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { Figures } from "@/lib/tables";
 
-/** Room for a column's longest figure on one line, in pixels. */
-const widthFor = (index: number, rows: string[][]) =>
-  Math.max(88, ...rows.map((row) => row[index].length * 8 + 16));
+/** Room for a column's texts, in pixels: a figure stays on one line, a heading
+ *  breaks between words, and a name in the first column goes on a second line
+ *  so that a figure shows beside it on a phone. */
+function widthOf(index: number, header: string, rows: string[][]): number {
+  const figure = Math.max(...rows.map((row) => row[index].length));
+  const word = Math.max(...header.split(" ").map(({ length }) => length));
+  return Math.max(index === 0 ? Math.min(figure, 20) : figure, word) * 8 + 32;
+}
 
 export default function FigureTables({ figures }: { figures: Figures[] }) {
   return (
@@ -18,17 +23,18 @@ export default function FigureTables({ figures }: { figures: Figures[] }) {
           <Table
             density="compact"
             aria-label={title}
-            idKey="0"
-            columns={columns.map((header, index) => ({
-              key: String(index),
-              header,
-              align: index === 0 ? "start" : "end",
-              width:
-                index === 0
-                  ? proportional(2, { minWidth: 130 })
-                  : proportional(1, { minWidth: widthFor(index, rows) }),
-            }))}
-            data={rows.map((row) => Object.fromEntries(row.entries()))}
+            idKey="row"
+            columns={columns.map((header, index) => {
+              const width = widthOf(index, header, rows);
+              return {
+                key: String(index),
+                header,
+                align: index === 0 ? "start" : "end",
+                width: proportional(width, { minWidth: width }),
+              };
+            })}
+            // Two runs can start in the same minute, so no text names a row.
+            data={rows.map((texts, row) => ({ row, ...texts }))}
           />
         </VStack>
       ))}
