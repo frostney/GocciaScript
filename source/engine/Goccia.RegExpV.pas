@@ -1523,9 +1523,9 @@ begin
   P := 0; Q := 0;
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
-  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a position per 64
+  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a position per 8
     groups }
-  Weight := 1 + C^.M.CaptureCount shr 6;
+  Weight := 1 + C^.M.CaptureCount shr 3;
   while Q < SLen do
   begin
     { a look at the run's limits every MATCH_LOOP_POLL_STEPS positions tried, each part split off one instruction

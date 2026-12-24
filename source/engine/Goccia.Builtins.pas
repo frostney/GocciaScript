@@ -27,6 +27,9 @@ threadvar
   { set by an embedder (Goccia.Engine) to take this thread's console output; nil writes to stdout }
   ConsoleSink: procedure(const Line: UnicodeString);
 
+{ the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
+function AggregateErrorPrototype: TValue; noinline;
+
 implementation
 
 uses
@@ -320,24 +323,18 @@ begin
   Result := True;
 end;
 
+{ 20.1.2.2 Object.create(O, Properties) }
 function Object_Create(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var P, F, R: TValue; CallArgs: array[0..1] of TValue;
+var P: TValue;
 begin
   P := Arg(Args, Argc, 1);
   if not (IsObject(P) or (P = VNull)) then Exit(ThrowTypeError('Object prototype may only be an Object or null'));
   Res := NewObjWithProto(P);
-  if Arg(Args, Argc, 2) <> VUndefined then
-  begin
-    { the properties argument: Object.defineProperties(O, Properties) }
-    PushRoot(Res);
-    if not GetV(GlobalObj, AtomOf('Object'), F) then begin PopRoots(1); Exit(False); end;
-    if not GetV(F, AtomOf('defineProperties'), F) then begin PopRoots(1); Exit(False); end;
-    CallArgs[0] := RootAt(TempTop - 1); CallArgs[1] := Args[2];
-    if not CallValue(F, VUndefined, @CallArgs[0], 2, R) then begin PopRoots(1); Exit(False); end;
-    Res := RootAt(TempTop - 1);
-    PopRoots(1);
-  end;
-  Result := True;
+  if Arg(Args, Argc, 2) = VUndefined then Exit(True);
+  PushRoot(Res);
+  Result := ObjectDefineProperties(RootAt(TempTop - 1), Args[2]);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
 end;
 
 function Object_Keys(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -2272,31 +2269,71 @@ begin
   Result := True;
 end;
 
+const
+  { the code units a native copy into a string writes between two looks at the run's limits }
+  COPY_POLL_UNITS = 65536;
+
+{ Writes Count code units at ADest: the ASourceLen (above 0) code units at ASource over and over, the last time in
+  part. What is written already is copied on, so a short source costs no more than a long one. A look at the run's
+  limits, one instruction unit, after each copy of COPY_POLL_UNITS: writing hundreds of millions of code units into fresh
+  memory takes long. A look never collects, so both pointers may be into heap strings. False with the abort pending }
+function RepeatCodeUnits(ADest, ASource: PWideChar; ASourceLen, ACount: Int64): Boolean;
+var
+  Done, Offset, Run: Int64;
+  From: PWideChar;
+begin
+  Done := 0;
+  while Done < ACount do
+  begin
+    if Done < ASourceLen then
+    begin
+      From := ASource + Done;
+      Run := ASourceLen - Done;
+    end
+    else
+    begin
+      Offset := Done mod ASourceLen;
+      From := ADest + Offset;
+      Run := Done - Offset;
+    end;
+    Run := Min(Min(Run, COPY_POLL_UNITS), ACount - Done);
+    Move(From^, ADest[Done], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Run < COPY_POLL_UNITS) or (Done = ACount) then Continue;
+    PollDeadline;
+    if not PollInstructionUnits(1) then Exit(False);
+  end;
+  Result := True;
+end;
+
 { 22.1.3.19 String.prototype.repeat ( count ) }
 function StrProto_Repeat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, R: PStr; D: Double; N, L: Int64; I: SizeInt;
+var S, R: PStr; D: Double; N, L: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then D := 0
   else if not NumArg(Args, Argc, 1, D) then Exit(False);
   if IsNaN(D) then D := 0;
-  if (D < 0) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
+  if (D <= -1) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
+  D := Int(D);
   S := StrOf(Args[0]);
-  N := Trunc(D);
   L := S^.Len;
-  if (N = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
-  if L * N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if (D = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  { compared as a Double: a count past 2^63 has no Int64, and L * N of a smaller one can pass it }
+  if D > MAX_STRING_LENGTH div L then Exit(ThrowError('RangeError', 'Invalid string length'));
+  N := Trunc(D);
   { built in the heap string itself, refused before it is made when it does not fit }
   if not ReserveHeap(StringBytes(L * N)) then Exit(False);
   R := NewString(L * N);
   S := StrOf(Args[0]);
-  for I := 0 to N - 1 do Move(StrChars(S)[0], StrChars(R)[I * L], L * SizeOf(WideChar));
+  if not RepeatCodeUnits(StrChars(R), StrChars(S), L, L * N) then Exit(False);
   Res := MkPtr(R);
   Result := True;
 end;
 
 function StrProto_Pad(Args: TArgs; Argc: Integer; var Res: TValue; AtStart: Boolean): Boolean;
-var S, F, R: PStr; N: Int64; I: SizeInt; TL, PL, At: Integer; Fill: UnicodeString;
+const SPACE: WideChar = ' ';
+var S, F, R: PStr; N: Int64; TL, PL, FillLen: Integer; Fill, Pad, Text: PWideChar;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not IntArg(Args, Argc, 1, 0, N) then Exit(False);
@@ -2306,10 +2343,10 @@ begin
   if (Argc >= 2) and (Args[2] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 2, F) then Exit(False);
-    Fill := StrToUnicode(F);
+    FillLen := F^.Len;
   end
-  else Fill := ' ';
-  if Fill = '' then begin Res := Args[0]; Exit(True); end;
+  else FillLen := 1;
+  if FillLen = 0 then begin Res := Args[0]; Exit(True); end;
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   { built in the heap string itself, refused before it is made when it does not fit: the filler repeated and
     truncated to N - TL code units, before or after the string }
@@ -2317,10 +2354,12 @@ begin
   R := NewString(N);
   S := StrOf(Args[0]);
   PL := N - TL;
-  if AtStart then At := 0 else At := TL;
-  for I := 0 to PL - 1 do StrChars(R)[At + I] := Fill[I mod Length(Fill) + 1];
-  if AtStart then At := PL else At := 0;
-  if TL > 0 then Move(StrChars(S)[0], StrChars(R)[At], TL * SizeOf(WideChar));
+  { read again: the reservation can collect }
+  if (Argc >= 2) and (Args[2] <> VUndefined) then Fill := @StrChars(StrOf(Args[2]))[0] else Fill := @SPACE;
+  Pad := @StrChars(R)[0];
+  Text := Pad;
+  if AtStart then Inc(Text, PL) else Inc(Pad, TL);
+  if not RepeatCodeUnits(Pad, Fill, FillLen, PL) or not RepeatCodeUnits(Text, @StrChars(S)[0], TL, TL) then Exit(False);
   Res := MkPtr(R);
   Result := True;
 end;
@@ -3220,6 +3259,11 @@ begin Result := MakeErrorCtor(URIErrorProto, Args, Argc, Res); end;
 
 threadvar
   AggregateErrorProto, ErrorCtorV: TValue;
+
+function AggregateErrorPrototype: TValue;
+begin
+  Result := AggregateErrorProto;
+end;
 
 { 20.5.7.1.1 AggregateError(errors, message, options): the errors property is the list the iterable yields }
 function AggregateError_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;

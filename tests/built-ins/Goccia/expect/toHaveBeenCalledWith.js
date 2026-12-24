@@ -219,3 +219,23 @@ describe("toHaveBeenCalledWith and matchers whose samples hold themselves", () =
     expect(fn).not.toHaveReturnedWith(arrayHolding(expect.not));
   });
 });
+
+describe("toHaveBeenCalledWith and toHaveReturnedWith compare symbol keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("an argument's symbol key counts", () => {
+    const fn = mock();
+    fn({ [s]: 1 });
+    expect(fn).toHaveBeenCalledWith({ [s]: 1 });
+    expect(fn).not.toHaveBeenCalledWith({ [s]: 2 });
+    expect(fn).not.toHaveBeenLastCalledWith({});
+  });
+
+  test("a returned value's symbol key counts", () => {
+    const fn = mock(() => ({ [s]: 1 }));
+    fn();
+    expect(fn).toHaveReturnedWith({ [s]: 1 });
+    expect(fn).not.toHaveReturnedWith({ [s]: 2 });
+    expect(fn).not.toHaveLastReturnedWith({});
+  });
+});
