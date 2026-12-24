@@ -78,12 +78,9 @@ html:not([data-theme]) {
    `light-dark()` pair, so the panel's own scheme picks the dark one of each.
    Astryx's CodeBlock gets the same from the theme. */
 .cmd-tabs,
-.code-card,
 .console-panel,
 .pg-panes,
-.pg-example-minimap,
-.sb-demo-body,
-.tcc-call {
+.pg-example-minimap {
   color-scheme: dark;
   color: var(--ink);
   --ink-3: var(--code-dim);
@@ -155,8 +152,6 @@ a:where(:not([class*="astryx-"])) {
 /* Amber reads at 4.5:1 on the light theme's paper, not on a darker ground. */
 .prestable-banner,
 .install-next,
-.tcc-toggle-note,
-.tcc-flow-goccia,
 .docs-main blockquote,
 .docs-main th,
 .docs-mobile-nav,
@@ -171,8 +166,7 @@ a:where(:not([class*="astryx-"])):hover {
 /* Links inside a sentence, which their colour alone does not set apart. */
 .prestable-banner a,
 .install-method p a:not(.install-link),
-.install-next p a,
-.tcc-toggle-note a {
+.install-next p a {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -578,38 +572,6 @@ p:where(:not([class*="astryx-"])) {
 .install-next p {
   color: var(--ink-2);
   margin: 0;
-}
-
-/* ---------- code card ---------- */
-
-.code-card {
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  border-radius: 14px;
-  box-shadow: var(--shadow-lg);
-  overflow: hidden;
-  position: relative;
-}
-.code-card-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.7rem 1rem;
-  background: var(--paper-3);
-  border-bottom: 1px solid var(--rule-soft);
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--ink-3);
-}
-.code-card-body {
-  padding: 1.1rem 1.25rem;
-  font-family: var(--mono);
-  font-size: 0.82rem;
-  line-height: 1.65;
-  color: var(--ink);
-  white-space: pre;
-  overflow-x: auto;
-  tab-size: 2;
 }
 
 /* Syntax highlighting tokens */
@@ -1514,188 +1476,6 @@ p:where(:not([class*="astryx-"])) {
   text-overflow: ellipsis;
 }
 
-/* ---------- sandbox ---------- */
-.sb-diagram {
-  padding: 2rem;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  border-radius: 14px;
-  position: relative;
-  overflow: hidden;
-}
-.sb-diagram-inner {
-  display: grid;
-  grid-template-columns: 1fr auto 1.3fr auto 1fr;
-  gap: 0.5rem;
-  align-items: center;
-  min-height: 180px;
-}
-@media (max-width: 840px) {
-  .sb-diagram-inner {
-    grid-template-columns: 1fr;
-    gap: 1rem;
-  }
-  .sb-arrow {
-    display: none;
-  }
-}
-.sb-node {
-  padding: 1.2rem 1rem;
-  border-radius: 12px;
-  border: 1.5px solid var(--rule);
-  background: var(--paper);
-  text-align: center;
-  font-family: var(--body);
-  box-shadow: var(--shadow-sm);
-  position: relative;
-}
-.sb-node-icon {
-  width: 40px;
-  height: 40px;
-  margin: 0 auto 0.6rem;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  color: var(--accent);
-}
-.sb-title {
-  font-size: clamp(2rem, 4vw, 3.25rem);
-}
-.sb-node > .astryx-text {
-  font-family: var(--display);
-  font-size: 1.2rem;
-  font-weight: 400;
-  line-height: 1.08;
-  letter-spacing: -0.005em;
-  margin-bottom: 0.2rem;
-}
-.sb-node p {
-  font-size: 0.82rem;
-  color: var(--ink-3);
-  margin: 0;
-  line-height: 1.45;
-}
-.sb-node.center p {
-  color: var(--ink-2);
-}
-.sb-node.center {
-  border-color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 10%, var(--paper));
-}
-.sb-node.center .sb-node-icon {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border-color: var(--accent-2);
-}
-.sb-arrow {
-  color: var(--ink-3);
-  display: grid;
-  place-items: center;
-  min-width: 30px;
-}
-.sb-caplist {
-  margin-top: 1.25rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  justify-content: center;
-}
-.sb-cap {
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  padding: 0.35rem 0.65rem;
-  border-radius: 999px;
-  border: 1px solid var(--rule-soft);
-  background: var(--paper);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-.sb-cap .sb-cap-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-.sb-cap.on .sb-cap-dot {
-  background: var(--forest);
-}
-.sb-cap.off .sb-cap-dot {
-  background: var(--amber);
-}
-.sb-cap.off {
-  text-decoration: line-through;
-  color: var(--ink-3);
-}
-
-.sb-demo {
-  margin-top: 2rem;
-  border: 1px solid var(--rule-soft);
-  border-radius: 14px;
-  overflow: hidden;
-  background: var(--paper-2);
-}
-.sb-demo-head {
-  padding: 0.9rem 1.2rem;
-  background: var(--paper-3);
-  border-bottom: 1px solid var(--rule-soft);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 1rem;
-}
-.sb-demo-head h2 {
-  font-family: var(--display);
-  font-size: 1.25rem;
-  font-weight: 400;
-  line-height: 1.08;
-  letter-spacing: -0.005em;
-  margin-bottom: 0.25rem;
-}
-.sb-demo-head .pg-run {
-  margin-left: 0;
-}
-.sb-demo-body {
-  display: grid;
-  background: var(--paper-2);
-  grid-template-columns: 1fr;
-  min-height: 260px;
-}
-@media (min-width: 900px) {
-  .sb-demo-body {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-.sb-demo-body > .sb-field + .sb-field,
-.sb-demo-body > .sb-field + .sb-resizer + .sb-field,
-.sb-demo-body > .sb-resizer + .sb-field {
-  border-top: 1px solid var(--rule-soft);
-}
-@media (min-width: 900px) {
-  .sb-demo-body > .sb-field + .sb-field,
-  .sb-demo-body > .sb-field + .sb-resizer + .sb-field,
-  .sb-demo-body > .sb-resizer + .sb-field {
-    border-top: 0;
-    border-left: 1px solid var(--rule-soft);
-  }
-}
-.sb-field {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.sb-field-label {
-  padding: 0.5rem 0.9rem;
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  color: var(--ink-3);
-  background: var(--paper-3);
-  border-bottom: 1px solid var(--rule-soft);
-}
-
 /* ---------- scroll + focus ---------- */
 ::selection {
   background: color-mix(in oklab, var(--accent) 35%, transparent);
@@ -1708,13 +1488,8 @@ p:where(:not([class*="astryx-"])) {
 }
 
 /* Inside the edge, where the card around the panel does not clip it. */
-.code-card-body:focus-visible,
-.console-panel:focus-visible,
-.tcc-call:focus-visible {
-  outline-offset: -2px;
-}
-.code-card-body:focus-visible,
 .console-panel:focus-visible {
+  outline-offset: -2px;
   border-radius: 0;
 }
 
@@ -1732,22 +1507,6 @@ p:where(:not([class*="astryx-"])) {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--rule);
-}
-
-/* decorative wiggly underline for display highlights — clones across line
-   wraps via background-image + box-decoration-break. An image cannot use the palette, so each theme has its own. */
-.wave-under {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23b86b1c' stroke-width='1.5' stroke-linecap='round'/></svg>");
-  background-repeat: repeat-x;
-  background-position: 0 calc(100% - 2px);
-  background-size: 60px 6px;
-  padding-bottom: 10px;
-  line-height: 1.35;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-[data-theme="dark"] .wave-under {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23e8a05c' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
 
 /* ---------- full-width playground ---------- */
@@ -1885,122 +1644,6 @@ p:where(:not([class*="astryx-"])) {
   pointer-events: none;
 }
 
-/* ---------- comparison table ---------- */
-
-/* ---------- 3-column sandbox demo body ---------- */
-.sb-demo-body.sb-demo-body-3col {
-  grid-template-columns: 1fr;
-}
-@media (min-width: 1100px) {
-  .sb-demo-body.sb-demo-body-3col {
-    grid-template-columns:
-      minmax(16rem, var(--sb-col-1, 1.3fr)) 7px
-      minmax(14rem, var(--sb-col-2, 0.9fr)) 7px
-      minmax(16rem, var(--sb-col-3, 1fr));
-  }
-  .sb-demo-body.sb-demo-body-3col > .sb-field + .sb-field,
-  .sb-demo-body.sb-demo-body-3col > .sb-field + .sb-resizer + .sb-field,
-  .sb-demo-body.sb-demo-body-3col > .sb-resizer + .sb-field {
-    border-left: 0;
-  }
-}
-.sb-resizer {
-  display: none;
-}
-@media (min-width: 1100px) {
-  .sb-resizer {
-    appearance: none;
-    display: block;
-    width: 7px;
-    min-width: 7px;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    border-left: 1px solid var(--rule-soft);
-    border-right: 1px solid var(--rule-soft);
-    background: color-mix(in oklab, var(--rule-soft) 35%, transparent);
-    cursor: col-resize;
-    touch-action: none;
-    transition: background 0.12s;
-  }
-  .sb-resizer:hover {
-    background: color-mix(in oklab, var(--accent) 22%, var(--paper-2));
-  }
-  .sb-resizer:focus-visible {
-    background: color-mix(in oklab, var(--accent) 22%, var(--paper-2));
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-}
-
-/* ---------- HighlightedTextarea (transparent textarea over highlighted overlay) ---------- */
-.hta {
-  background: var(--paper-2);
-  border-radius: 0;
-  flex: 1;
-  display: flex;
-  min-height: 280px;
-}
-.hta-hl,
-.hta-ta {
-  margin: 0;
-  padding: 0.85rem 1rem;
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  line-height: 1.6;
-  white-space: pre;
-  box-sizing: border-box;
-  width: 100%;
-  tab-size: 2;
-  border: 0;
-}
-.hta-hl {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  color: var(--ink);
-  overflow: auto;
-  scrollbar-width: none;
-}
-.hta-hl::-webkit-scrollbar {
-  display: none;
-}
-.hta-ta {
-  position: relative;
-  background: transparent;
-  color: transparent;
-  caret-color: var(--ink);
-  outline: 0;
-  resize: none;
-  flex: 1;
-  overflow: auto;
-}
-.hta-ta::selection {
-  background: color-mix(in oklab, var(--accent) 28%, transparent);
-  color: transparent;
-}
-.hta-gutter {
-  margin: 0;
-  padding: 0.85rem 0.5rem 0.85rem 0.7rem;
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  line-height: 1.6;
-  text-align: right;
-  color: var(--ink-3);
-  user-select: none;
-  white-space: pre;
-  overflow: hidden;
-  min-width: 2.5ch;
-  border-right: 1px solid var(--rule-soft);
-  background: color-mix(in oklab, var(--paper-2) 70%, var(--paper-3));
-}
-.hta-editor {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  display: flex;
-}
-
 /* How to leave an editor with the keyboard, while the editor has the focus.
    It stays out of the way of the pointer, and off a device that has none. */
 [data-editor-hint] {
@@ -2023,86 +1666,6 @@ p:where(:not([class*="astryx-"])) {
   textarea:focus-visible ~ [data-editor-hint] {
     display: block;
   }
-}
-
-/* JSON tokens */
-.tok-key {
-  color: var(--accent);
-}
-.tok-string {
-  color: color-mix(in oklab, var(--accent) 75%, var(--ink));
-}
-.tok-number {
-  color: color-mix(in oklab, var(--accent) 55%, var(--ink));
-}
-.tok-kw {
-  color: var(--accent);
-  font-style: italic;
-}
-
-/* ---------- Tool-call comparison ---------- */
-.tcc-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1.5rem;
-}
-@media (min-width: 1024px) {
-  .tcc-grid {
-    grid-template-columns: 1fr 1fr;
-    align-items: start;
-  }
-}
-.tcc-flow {
-  background: var(--paper);
-  border: 1px solid var(--rule-soft);
-  border-radius: 14px;
-  padding: 1.5rem;
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-.tcc-flow-goccia {
-  border-color: color-mix(in oklab, var(--accent) 45%, var(--rule));
-  background: color-mix(in oklab, var(--accent) 4%, var(--paper));
-  box-shadow:
-    0 8px 28px -16px color-mix(in oklab, var(--accent) 80%, transparent),
-    var(--shadow-sm);
-}
-.tcc-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1rem;
-  flex-wrap: wrap;
-  border-bottom: 1px dashed var(--rule-soft);
-  padding-bottom: 0.85rem;
-}
-.tcc-head > div:first-child {
-  flex: 1 1 12rem;
-  min-width: 0;
-}
-.tcc-label {
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  color: var(--ink-3);
-  margin-bottom: 0.25rem;
-}
-.tcc-flow-goccia .tcc-label {
-  color: var(--accent);
-}
-.tcc-title {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  font-family: var(--display);
-  font-size: 1.25rem;
-  font-weight: 400;
-  line-height: 1.08;
-  letter-spacing: -0.01em;
-  margin: 0;
 }
 
 /* Console-style result body — no syntax highlighting, just plain text.
@@ -2217,218 +1780,4 @@ p:where(:not([class*="astryx-"])) {
   .route-anim {
     animation: none;
   }
-}
-
-/* Pipeline-stage entrance animation */
-
-.tcc-grid .tcc-step,
-.tcc-grid .tcc-risks {
-  opacity: 0;
-  transform: translateY(8px);
-}
-.tcc-grid[data-armed="true"] .tcc-step,
-.tcc-grid[data-armed="true"] .tcc-risks {
-  animation: tccDrawIn 0.45s ease-out forwards;
-}
-@keyframes tccDrawIn {
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tcc-grid .tcc-step,
-  .tcc-grid .tcc-risks {
-    opacity: 1;
-    transform: none;
-    animation: none;
-  }
-}
-
-.tcc-steps {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-.tcc-step {
-  display: flex;
-  gap: 0.75rem;
-  align-items: stretch;
-}
-.tcc-step-num {
-  flex-shrink: 0;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--paper-3);
-  border: 1px solid var(--rule-soft);
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-2);
-  margin-top: 0.15rem;
-}
-.tcc-flow-goccia .tcc-step-num {
-  background: var(--accent);
-  color: var(--paper);
-  border-color: var(--accent);
-}
-.tcc-step-body {
-  flex: 1;
-  min-width: 0;
-}
-.tcc-step-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.3rem;
-  flex-wrap: wrap;
-}
-.tcc-step-tokens {
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  color: var(--ink-3);
-  margin-left: auto;
-  display: inline-flex;
-  gap: 0.4rem;
-}
-.tcc-tokens-pair {
-  display: inline-flex;
-  gap: 0.4rem;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  margin-left: auto;
-  text-align: right;
-  white-space: nowrap;
-}
-/* Input tokens (prompt) — what the model RECEIVES. Down-arrow icon. */
-.tcc-tokens-in {
-  color: var(--ink-2);
-}
-/* Output tokens (completion) — what the model EMITS. Charged at a
-   higher rate by most APIs, so we tint with the accent so it pops
-   visually as the more expensive side. */
-.tcc-tokens-out {
-  color: var(--accent);
-}
-
-/* "Show tool-call payload" switch row above the comparison grid. */
-.tcc-toggle {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.6rem 1.25rem;
-  margin: 0 0 1.25rem;
-  padding: 0.65rem 0.85rem;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-}
-.tcc-toggle-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  font-size: 0.88rem;
-  color: var(--ink);
-  cursor: pointer;
-  user-select: none;
-}
-.tcc-toggle-label input {
-  cursor: pointer;
-  accent-color: var(--accent);
-}
-.tcc-toggle-note {
-  font-size: 0.78rem;
-  color: var(--ink-2);
-}
-.tcc-toggle-note code {
-  font-family: var(--mono);
-  background: var(--paper);
-  border: 1px solid var(--rule-soft);
-  padding: 0.04em 0.32em;
-  border-radius: 4px;
-  font-size: 0.92em;
-}
-.tcc-tool {
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  background: var(--paper-3);
-  color: var(--ink-2);
-  padding: 0.12rem 0.45rem;
-  border-radius: 4px;
-  border: 1px solid var(--rule-soft);
-}
-.tcc-flow-goccia .tcc-tool {
-  background: var(--accent);
-  color: var(--paper);
-  border-color: var(--accent);
-}
-.tcc-role {
-  font-family: var(--body);
-  font-size: 0.75rem;
-  color: var(--ink-2);
-  font-style: italic;
-}
-.tcc-call {
-  margin: 0;
-  padding: 0.55rem 0.7rem;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  border-radius: 6px;
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  line-height: 1.55;
-  color: var(--ink);
-  overflow-x: auto;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-  transition:
-    max-height 0.24s ease,
-    opacity 0.18s ease,
-    background 0.18s ease;
-  max-height: 10rem;
-  opacity: 0.98;
-}
-.tcc-call[data-payload="true"] {
-  max-height: 28rem;
-  opacity: 1;
-  background: color-mix(in oklab, var(--paper-2) 78%, var(--paper));
-}
-.tcc-flow-goccia .tcc-call[data-payload="false"] {
-  max-height: none;
-  overflow-y: visible;
-}
-.tcc-risks {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  border-top: 1px dashed var(--rule-soft);
-  padding-top: 0.85rem;
-}
-.tcc-risks li {
-  font-size: 0.85rem;
-  line-height: 1.45;
-  color: var(--ink-2);
-  display: flex;
-  gap: 0.5rem;
-}
-.tcc-risk-mark {
-  flex-shrink: 0;
-  width: 1em;
-  font-family: var(--mono);
-  font-weight: 600;
-}
-.tcc-risk-good .tcc-risk-mark {
-  color: var(--accent);
-}
-.tcc-risk-bad .tcc-risk-mark {
-  color: var(--ink-3);
 }

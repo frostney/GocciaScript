@@ -9,6 +9,7 @@ import {
 } from "@/lib/markdown-negotiation";
 import { performanceView } from "@/lib/performance-view";
 import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
+import { commandLine, LIMITS, ONE_CALL, PROGRAMS, TASK } from "@/lib/sandbox";
 import {
   createSiteMarkdown,
   renderCompatibilityMarkdown,
@@ -187,17 +188,17 @@ describe("createSiteMarkdown", () => {
     expect(markdown).toContain("```js");
   });
 
-  test("describes the sandbox flow with the inputs sandbox mode accepts", async () => {
+  test("sandbox Markdown has every script, limit and program of the page", async () => {
     const markdown = (await createSiteMarkdown(["sandbox"])) ?? "";
-    const flow = markdown.slice(
-      markdown.indexOf("## Agent flow"),
-      markdown.indexOf("## Virtual filesystem runner"),
-    );
-
-    expect(flow).toContain("`--copy` inputs");
-    expect(flow).toContain("`--modules`");
-    // Sandbox mode rejects --globals and ignores config globals.
-    expect(flow).not.toMatch(/globals/i);
+    for (const sample of [TASK, ...LIMITS]) {
+      for (const { text } of sample.files)
+        expect(markdown).toContain(text.trimEnd());
+      for (const option of sample.options)
+        expect(markdown).toContain(`$ ${commandLine(sample, option)}\n`);
+    }
+    for (const { code } of PROGRAMS) expect(markdown).toContain(code);
+    for (const { value } of ONE_CALL.figures)
+      expect(markdown).toContain(`**${value}**`);
   });
 
   test("home Markdown has what the page shows", () => {

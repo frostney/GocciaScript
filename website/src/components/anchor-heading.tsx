@@ -46,7 +46,7 @@ function AnchorHeading({
   id,
   children,
   className,
-}: Props & { level: 1 | 2 | 3 }) {
+}: Props & { level: 2 | 3 }) {
   const slug = id ?? slugify(extractText(children));
   return (
     <Heading
@@ -58,10 +58,6 @@ function AnchorHeading({
       <AnchorLink slug={slug} />
     </Heading>
   );
-}
-
-export function AnchorH1(props: Props) {
-  return <AnchorHeading level={1} {...props} />;
 }
 
 export function AnchorH2(props: Props) {

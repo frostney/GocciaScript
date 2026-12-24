@@ -189,7 +189,7 @@ export const gocciaTheme = defineTheme({
         lineHeight: "1",
         fontVariantNumeric: "lining-nums",
       },
-      "type:code": noLigatures,
+      "type:code": { ...noLigatures, whiteSpace: "pre-wrap" },
       "color:passed": { color: "var(--forest)" },
       "color:failed": { color: "var(--code-error)" },
       "color:dimmed": { color: "var(--code-dim)" },
@@ -244,6 +244,21 @@ export const gocciaTheme = defineTheme({
     // Code is on a dark panel in both themes.
     "code-block": {
       base: { colorScheme: "dark", color: "var(--ink)", ...noLigatures },
+    },
+    // Only code is edited in one: on its panel, and where the panel shows it.
+    "text-area": {
+      base: {
+        borderColor: "transparent",
+        borderRadius: "0",
+        backgroundColor: "transparent",
+      },
+    },
+    "text-area-control": {
+      base: {
+        padding: "11px 15px",
+        fontFamily: "var(--font-family-code)",
+        ...noLigatures,
+      },
     },
     "collapsible-trigger": {
       base: { minHeight: "3.25rem", padding: "0.85rem 1rem" },

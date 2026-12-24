@@ -7,7 +7,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useId } from "react";
-import type { CodeSample } from "@/lib/home";
+import type { CodeSample, OutputLine } from "@/lib/home";
 import { pascal } from "@/lib/pascal-language";
 
 /** What colours each language. The panel has no rules of its own for
@@ -16,8 +16,22 @@ const LANGUAGES = {
   bash: "bash",
   powershell: "bash",
   ts: "ts",
+  python: "python",
   pascal,
 } as const;
+
+/** What a run printed, in a code panel. */
+export function PanelOutput({ lines }: { lines: readonly OutputLine[] }) {
+  return (
+    <VStack padding={4} aria-live="polite">
+      {lines.map(({ text, tone }, index) => (
+        <Text key={index} type="code" display="block" color={tone ?? "primary"}>
+          {text}
+        </Text>
+      ))}
+    </VStack>
+  );
+}
 
 /** Code on a dark panel, with what it printed under it. With `tabs`, one of
  *  several samples. */
@@ -70,18 +84,7 @@ export function CodePanel({
         {sample.output && (
           <>
             <Divider />
-            <VStack padding={4} aria-live="polite">
-              {sample.output.map(({ text, tone }) => (
-                <Text
-                  key={text}
-                  type="code"
-                  display="block"
-                  color={tone ?? "primary"}
-                >
-                  {text}
-                </Text>
-              ))}
-            </VStack>
+            <PanelOutput lines={sample.output} />
           </>
         )}
       </VStack>

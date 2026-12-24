@@ -51,14 +51,8 @@
     "raw `<span>`: use `Text`": 1
   },
   "src/components/highlighted-code.tsx": {
-    "a `className`: use a component prop or token first": 4,
-    "raw `<span>`: use `Text`": 4
-  },
-  "src/components/highlighted-textarea.tsx": {
-    "a `className`: use a component prop or token first": 7,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 2,
-    "raw `<span>`: use `Text`": 1,
-    "raw `<textarea>`: use the matching form control": 1
+    "a `className`: use a component prop or token first": 1,
+    "raw `<span>`: use `Text`": 1
   },
   "src/components/icons.tsx": {
     "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 10
@@ -96,18 +90,6 @@
   },
   "src/components/plot.tsx": {
     "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1
-  },
-  "src/components/sandbox.tsx": {
-    "a `className`: use a component prop or token first": 92,
-    "an inline `style`: use a component prop or token first": 3,
-    "raw `<a>`: use `Link`": 1,
-    "raw `<button>`: use `Button` or `IconButton`": 2,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 52,
-    "raw `<li>`: use `ListItem`": 2,
-    "raw `<ol>`: use `List`": 1,
-    "raw `<p>`: use `Text`": 8,
-    "raw `<span>`: use `Text`": 28,
-    "raw `<ul>`: use `List`": 1
   },
   "src/components/site-shell.tsx": {
     "a `className`: use a component prop or token first": 5,

@@ -25,7 +25,7 @@ export type CodeSample = {
   id: string;
   label: string;
   code: string;
-  language: "bash" | "powershell" | "ts" | "pascal";
+  language: "bash" | "powershell" | "ts" | "python" | "pascal";
   output?: readonly OutputLine[];
 };
 
