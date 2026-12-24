@@ -16,6 +16,12 @@ test("Math.atan2 preserves signed zero for y", () => {
   expect(Math.atan2(-0, -0)).toBe(-Math.PI);
 });
 
+test("Math.atan2 is half pi where y is far larger than x, whatever the sign of x", () => {
+  expect(Math.atan2(1e300, 1e-5)).toBe(Math.PI / 2);
+  expect(Math.atan2(1e300, -1e-5)).toBe(Math.PI / 2);
+  expect(Math.atan2(-1e300, -1e-5)).toBe(-Math.PI / 2);
+});
+
 test("Math.atan2 returns NaN for missing arguments", () => {
   expect(Number.isNaN(Math.atan2(1))).toBe(true);
 });

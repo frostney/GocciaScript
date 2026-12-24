@@ -15,7 +15,7 @@ implementation
 
 uses
   SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
-  Goccia.CMath,
+  FdLibm,
   Goccia.ThreadState;
 
 type
@@ -886,22 +886,21 @@ end;
 
 { ---------------- Math ---------------- }
 
-{ the C library's functions (IEEE 754 signed zeros and infinities, nearly correctly rounded) }
+{ fdlibm's functions (FdLibm), the same bits on every target (ADR 0323) }
 function MathFn(Args: TArgs; Argc: Integer; var Res: TValue; Which: Integer): Boolean;
 var X: Double;
 begin
   if not NumArg(Args, Argc, 1, X) then Exit(False);
   case Which of
-    0: X := c_log1p(X);
-    1: X := c_expm1(X);
-    2: X := c_cosh(X);
-    3: X := c_sinh(X);
-    4: X := c_tanh(X);
-    5: X := c_acosh(X);
-    6: X := c_asinh(X);
-    7: X := c_atanh(X);
+    0: X := FdlibmLog1p(X);
+    1: X := FdlibmExpm1(X);
+    2: X := FdlibmCosh(X);
+    3: X := FdlibmSinh(X);
+    4: X := FdlibmTanh(X);
+    5: X := FdlibmAcosh(X);
+    6: X := FdlibmAsinh(X);
+    7: X := FdlibmAtanh(X);
     8: X := Single(X);   { fround }
-    9: X := Ln(X) / Ln(2);   { fallback log2 }
   end;
   Res := MkNumber(X);
   Result := True;

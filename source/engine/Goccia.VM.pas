@@ -909,7 +909,7 @@ implementation
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
-  Goccia.LazySetup,
+  Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -8372,7 +8372,7 @@ begin
     opMul: R := DA * DB;
     opDiv: R := DA / DB;
     opMod: R := NumberRemainder(DA, DB);
-    opPow: R := NumberExponentiate(DA, DB);
+    opPow: R := NumberExponentiation(DA, DB);
   else
     begin
       IA := Int32(DoubleToUint32Mod(DA));
@@ -11557,7 +11557,7 @@ LReload:
             else R[A] := MkNumber(UInt32(CI) shr (NP and 31));
           end
           else if (TOp(I and $FF) = opPow) and IsNumber(VA) and IsNumber(VB) then
-            R[A] := MkNumber(NumberExponentiate(NumOf(VA), NumOf(VB)))
+            R[A] := MkNumber(NumberExponentiation(NumOf(VA), NumOf(VB)))
           else
           begin
             Fr^.PC := PC;
