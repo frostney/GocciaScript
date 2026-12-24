@@ -3,22 +3,10 @@ description: A snapshot names an object by its constructor and prints lists, pro
 features: [Goccia]
 ---*/
 
+import { printedWith } from "./helpers/printed-with.js";
+
 // The texts are Vitest 4.1.10's, except in the last describe.
 
-// what value prints as in a snapshot, with settings over the serializer's own
-const printedWith = (settings, value) => {
-  const box = { value };
-  let text;
-  expect.addSnapshotSerializer({
-    test: (v) => v === box,
-    serialize(v, config, indentation, depth, refs, printer) {
-      text = printer(v.value, { ...config, ...settings }, indentation, depth, refs);
-      return "printed";
-    },
-  });
-  expect(box).toMatchInlineSnapshot(`printed`);
-  return text;
-};
 const ONE_LINE = { min: true, indent: "", spacingInner: " ", spacingOuter: "" };
 const withConstructor = (value, constructor) =>
   Object.defineProperty(value, "constructor", { value: constructor, configurable: true });
@@ -41,6 +29,22 @@ class TaggedMap extends Map {
     return "Tag";
   }
 }
+class TaggedSet extends Set {
+  get [Symbol.toStringTag]() {
+    return "Tag";
+  }
+}
+class NoConstructor {
+  a = 1;
+}
+Object.defineProperty(NoConstructor.prototype, "constructor", {
+  get() {
+    throw new Error("constructor was read");
+  },
+});
+const lists = [
+  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array,
+];
 
 describe("the name a snapshot prints", () => {
   test.each([
@@ -68,6 +72,10 @@ describe("the name a snapshot prints", () => {
     expect(printedWith({}, value)).toBe(text);
   });
 
+  test.each(lists.map((type) => [type.name, type]))("of a subclass of %s is its own", (_type, type) => {
+    expect(printedWith({}, new (class Row extends type {})([1]))).toBe("Row [\n  1,\n]");
+  });
+
   test("of an object whose own constructor is a function is that function's", () => {
     expect(printedWith({}, { constructor: Point })).toBe('Point {\n  "constructor": [Function],\n}');
   });
@@ -80,20 +88,31 @@ describe("the name a snapshot prints", () => {
     expect(printedWith({}, new Unnamed())).toBe('{\n  "a": 1,\n}');
   });
 
-  test("of a subclass is left out under min", () => {
-    expect(printedWith(ONE_LINE, [new Bytes([1]), new Point()])).toBe('[[1], {"x": 1}]');
+  test.each([
+    ["a list", new Bytes([1]), "[1]"],
+    ["an object", new Point(), '{"x": 1}'],
+  ])("of %s is left out under min", (_what, value, text) => {
+    expect(printedWith(ONE_LINE, value)).toBe(text);
   });
 
-  test("of an object whose own constructor is not a function is Object", () => {
-    expect(printedWith({ printBasicPrototype: true }, { constructor: 1 })).toBe('Object {\n  "constructor": 1,\n}');
+  test("throws what a constructor getter throws", () => {
+    expect(() => printedWith({}, new NoConstructor())).toThrow("constructor was read");
+  });
+
+  test("of an object whose constructor is not a function is Object", () => {
+    const value = Object.create({ constructor: { name: "Point" } });
+    expect(printedWith({ printBasicPrototype: true }, value)).toBe("Object {}");
   });
 
   test("of a typed array whose constructor has no name is undefined", () => {
     expect(printedWith({}, withConstructor(new Uint8Array([1]), {}))).toBe("undefined [\n  1,\n]");
   });
 
-  test("of a Map with a tag of its own is its class's, without the entries", () => {
-    expect(printedWith({}, new TaggedMap([[1, 2]]))).toBe("TaggedMap {}");
+  test.each([
+    ["Map", new TaggedMap([[1, 2]]), "TaggedMap {}"],
+    ["Set", new TaggedSet([1]), "TaggedSet {}"],
+  ])("of a %s with a tag of its own is its class's, without the entries", (_type, value, text) => {
+    expect(printedWith({}, value)).toBe(text);
   });
 
   test.each([
@@ -125,8 +144,11 @@ describe("what a snapshot prints of a value", () => {
     expect(printedWith(ONE_LINE, value)).toBe(`{${keys.map((key) => `"${key}": ${zero}`).join(", ")}}`);
   });
 
-  test("a serializer sees the keys of an object and the bytes of a buffer", () => {
-    const box = { value: [{ key: 1 }, new Uint8Array([255]).buffer] };
+  test.each([
+    ["the keys of an object", { key: 1 }, "{<key>: 1}"],
+    ["the bytes of a buffer", new Uint8Array([255]).buffer, "[<-1>]"],
+  ])("a serializer sees %s", (_what, value, expected) => {
+    const box = { value };
     let text;
     let inside = false;
     expect.addSnapshotSerializer({
@@ -143,7 +165,7 @@ describe("what a snapshot prints of a value", () => {
       },
     });
     expect(box).toMatchInlineSnapshot(`printed`);
-    expect(text).toBe("[{<key>: 1}, [<-1>]]");
+    expect(text).toBe(expected);
   });
 });
 
@@ -165,7 +187,7 @@ describe("a matcher's sample in a snapshot", () => {
   test.each([
     [1, "ArrayContaining [[Array]]"],
     [0, "[ArrayContaining]"],
-  ])("is one level deep under a maxDepth of %i, as an array in the matcher's place", (maxDepth, text) => {
+  ])("stops under a maxDepth of %i where an array in the matcher's place would", (maxDepth, text) => {
     expect(printedWith({ ...ONE_LINE, maxDepth }, expect.arrayContaining([[1]]))).toBe(text);
   });
 });
@@ -175,15 +197,22 @@ describe("where pretty-format throws or does not end", () => {
     ["a typed array", "null", withConstructor(new Uint8Array([1]), null), "Uint8Array [\n  1,\n]"],
     ["a typed array", "undefined", withConstructor(new Uint8Array([1]), undefined), "Uint8Array [\n  1,\n]"],
     ["a buffer", "null", withConstructor(new ArrayBuffer(1), null), "ArrayBuffer [\n  0,\n]"],
+    ["an array", "null", withConstructor([1], null), "[\n  1,\n]"],
   ])("%s whose constructor is %s prints with its type's name", (_what, _constructor, value, text) => {
     expect(printedWith({}, value)).toBe(text);
   });
 
   test.each([
-    ["ArrayBuffer", Object.create(ArrayBuffer.prototype)],
-    ["DataView", Object.create(DataView.prototype)],
-  ])("an object that only inherits from %s.prototype prints as an empty list", (type, value) => {
-    expect(printedWith({}, value)).toBe(`${type} []`);
+    ["ArrayBuffer", Object.create(ArrayBuffer.prototype), "ArrayBuffer []"],
+    ["DataView", Object.create(DataView.prototype), "DataView []"],
+    ["Map", Object.create(Map.prototype), "Map {}"],
+    ["Set", Object.create(Set.prototype), "Set {}"],
+  ])("an object that only inherits from %s.prototype prints as empty", (_type, value, text) => {
+    expect(printedWith({}, value)).toBe(text);
+  });
+
+  test("an object whose constructor getter throws prints under min, where no name stands", () => {
+    expect(printedWith(ONE_LINE, new NoConstructor())).toBe('{"a": 1}');
   });
 
   test("a matcher whose sample holds it prints [Circular] there", () => {

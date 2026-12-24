@@ -1922,6 +1922,8 @@
       const ctor = v.constructor;
       return ctor === undefined || ctor === null ? StringPrototypeSlice(tag, 8, -1) : String(ctor.name);
     }
+    // basic: the type whose name is left out unless the settings ask for it
+    const namePrefix = (name, basic, s) => (name === basic && !s.printBasicPrototype ? '' : name + ' ');
     function formatNumber(n) { return ObjectIs(n, -0) ? '-0' : String(n); }
 
     // the formatter's own serializers after the user's, as GocciaScript lists them (seven that never match, so a
@@ -2090,8 +2092,7 @@
       if (s.callToJSON && !calledToJSON && typeof v.toJSON === 'function')
         return format(v.toJSON(), s, indentation, depth + 1, nextRefs, true);
       if (isList || kind === 'Arguments') {
-        const name = isList ? listName(v, tag) : kind;
-        const prefix = s.min || (!s.printBasicPrototype && name === 'Array') ? '' : name + ' ';
+        const prefix = s.min ? '' : namePrefix(isList ? listName(v, tag) : kind, 'Array', s);
         return prefix + '[' + formatItems(v, s, indentation, depth + 1, nextRefs) + ']';
       }
       if (kind === 'Map') {
@@ -2104,13 +2105,12 @@
         return 'Set {' + listBody(items.length, (i, next) => format(items[i], s, next, depth + 1, nextRefs, false), s,
           indentation) + '}';
       }
-      const name = constructorName(v);
-      const prefix = s.min || (!s.printBasicPrototype && name === 'Object') ? '' : name + ' ';
+      const prefix = s.min ? '' : namePrefix(constructorName(v), 'Object', s);
       return prefix + '{' + formatProperties(v, s, indentation, depth + 1, nextRefs) + '}';
     }
     function formatMockValue(fn, s, indentation, depth, refs) {
       const name = String(fn.getMockName());
-      const suffix = name === 'mock' ? '' : ' ' + name;
+      const suffix = name === 'mock' && fn.name === 'Mock' ? '' : ' ' + name;
       const m = fn.mock;
       if (m.calls.length === 0) return '[MockFunction' + suffix + ']';
       const next = indentation + s.indent;
@@ -2743,11 +2743,14 @@
     function mock(...args) {
       if (args.length > 0 && typeof arg(args, 0) !== 'function')
         throw new TypeError('mock() expects a function argument or no arguments');
-      const impl = arg(args, 0);
+      return makeMock(arg(args, 0), 'Mock', 'mock');
+    }
+    // functionName: the function's own name; mockName: what getMockName answers until the mock is given a name
+    function makeMock(impl, functionName, mockName) {
       const state = { calls: [], results: [], instances: [], contexts: [], lastCall: undefined };
       let implementation = impl;
       const once = [];
-      let name = 'mock';
+      let name = mockName;
       const f = function (...args) {
         append(state.calls, args);
         state.lastCall = args;
@@ -2766,7 +2769,7 @@
         }
       };
       ObjectDefineProperty(f, 'mock', { __proto__: null, get: () => state });
-      nameFunction(f, 'Mock');
+      nameFunction(f, functionName);
       put(f, MOCK, true);
       put(f, 'mockImplementation', (fn) => { implementation = fn; return f; });
       put(f, 'mockImplementationOnce', (fn) => { append(once, fn); return f; });
@@ -2782,18 +2785,18 @@
         state.lastCall = undefined;
         return f;
       });
-      // mockReset reinstates the implementation the mock was made with (a spy's the method it replaced)
-      put(f, 'mockReset', () => { f.mockClear(); implementation = impl; once.length = 0; return f; });
+      // mockReset reinstates the implementation the mock was made with (a spy's the method it replaced) and its name
+      put(f, 'mockReset', () => { f.mockClear(); implementation = impl; once.length = 0; name = mockName; return f; });
       put(f, 'mockRestore', () => { f.mockReset(); if (ObjectPrototypeHasOwnProperty(f, '__restore')) f.__restore(); return f; });
       put(f, 'getMockImplementation', () => implementation);
       put(f, 'mockName', (n) => { name = n; return f; });
-      put(f, 'getMockName', () => name);
+      put(f, 'getMockName', () => name || 'mock');
       return f;
     }
-    // a spy has the name of the function it replaces, if that has one
+    // a spy has the name of the function it replaces, if that has one, and its mock name is the same
     function spy(orig) {
-      const name = orig.name;
-      return nameFunction(mock(orig), name ? String(name) : 'Mock');
+      const name = orig.name ? String(orig.name) : 'Mock';
+      return makeMock(orig, name, name);
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');

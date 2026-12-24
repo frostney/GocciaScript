@@ -220,7 +220,7 @@ Where this differs from Vitest:
 - Vitest stops a sample sooner (for `[expect.arrayContaining([[[[[[[1]]]]]]])]`, `ArrayContaining [[[Array]]]` where this prints `ArrayContaining [[[[[Array]]]]]`), and past the depth it cuts only `ArrayContaining` and `ObjectContaining` to their name; here `toBeOneOf` and an `expect.extend` matcher are cut too, as `[toBeOneOf]`.
 - `toBeOneOf`'s sample stays on one line and leaves out the names of typed arrays, `ArrayBuffer`, `DataView` and `arguments`, which Vitest keeps there.
 - A sample whose getter throws leaves the matcher printed by its name, so the test fails with the assertion's message; Vitest fails it with a `PrettyFormatPluginError` that carries what the getter threw.
-- Only a failure message prints a sample: a `test.each` title, `toContain`'s search in a string and a snapshot name the matcher alone (a snapshot names `expect.toBeOneOf()` `ToBeOneOf`), where Vitest's snapshot prints each matcher's sample.
+- A `test.each` title and `toContain`'s search in a string name the matcher alone. A snapshot prints the samples of the other four as Vitest does, but names `expect.toBeOneOf()` alone, as `ToBeOneOf`.
 - `toBeOneOf`'s `toString()` is `toBeOneOf` (`not.toBeOneOf` for `expect.not`) and its `toAsymmetricMatcher()` `toBeOneOf<Array [ … ]>`, as in Vitest; the other four return their name from both, where Vitest gives them no `toAsymmetricMatcher()`.
 - A matcher's `constructor` is the class all matchers share, which throws a `TypeError` when called, where Vitest's take a sample.
 
@@ -228,7 +228,9 @@ Where this differs from Vitest:
 
 `mock()` creates a mock function that tracks calls, arguments, return values, and `this` values. `spyOn()` wraps an existing object method with a spy that tracks calls while passing through to the original implementation by default.
 
-A mock function's `name` is `Mock` and a spy's is the name of the function it replaces, as in Vitest. The sample of a matcher in a failure message prints them as `[Function Mock]` and `[Function save]`; a snapshot prints a mock as `[MockFunction]` with its calls and results.
+A mock function's `name` is `Mock` and a spy's is the name of the function it replaces, as in Vitest. The sample of a matcher in a failure message prints them as `[Function Mock]` and `[Function save]`.
+
+A snapshot prints a mock as `[MockFunction]`, with its calls and results, and a spy as `[MockFunction save]`: `getMockName()` of a spy is the name of the function it replaces. `mockName()` gives either another name, and `mockReset()` takes that name away again.
 
 ```javascript
 // Create a mock function
