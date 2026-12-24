@@ -316,8 +316,9 @@ type
     { The imports waiting for such a module try again, once the script gives way: call it on the engine's thread, such
       as from a work source's Pump, when one of those modules arrived or is known not to come. }
     procedure ResumeImports;
-    { Loads a module and what it imports without running any of it (Goccia.Modules PreloadModule): a promise of undefined.
-      Call it on the engine's thread, such as from a native. }
+    { Loads a module and what it imports without running any of it (Goccia.Modules PreloadModule): a promise of undefined,
+      which nothing roots. Call it on the engine's thread while a run is under way, such as from a native; before the
+      engine is set up it answers undefined and loads nothing. }
     function PreloadModule(const Specifier: UnicodeString): TValue;
     { Installs a work source for this engine. The caller keeps it alive until it is removed or the engine ends. }
     procedure SetHostWork(Work: TGocciaEmbedderWork);
@@ -1334,6 +1335,7 @@ end;
 
 function TGocciaEngine.PreloadModule(const Specifier: UnicodeString): TValue;
 begin
+  if not FHostReady then Exit(VUndefined);
   Result := Goccia.Modules.PreloadModule(Specifier);
 end;
 

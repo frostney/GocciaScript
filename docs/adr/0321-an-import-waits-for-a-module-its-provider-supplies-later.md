@@ -28,8 +28,8 @@ embedder resumes the waiting imports.** The answer is `mpaLater` (`HOST_MODULE_L
   An embedder that wants its entry to wait imports it.
 - The engine keeps no clock and no list of what is missing. The embedder's work source
   ([ADR 0195](0195-the-event-loop-pumps-embedder-host-work-in-bounded-turns.md)) reports the requests as pending work and
-  resumes the imports from its pump. When a run fails, the waiting imports are dropped with its jobs.
-
+  resumes the imports from its pump. A resumed import runs in the async context its `import()` was called in. When a run
+  fails, the waiting imports are dropped with its jobs.
 - `TGocciaEngine.PreloadModule` loads a graph and neither links nor runs it, waiting as an `import()` does. A page's
   deferred module script needs that: its modules are fetched while the page is parsed and run after, and
   `import.defer()` runs the ones with a top-level `await` at once.

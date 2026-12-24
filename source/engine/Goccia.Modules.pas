@@ -331,7 +331,7 @@ threadvar
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
   PendingImports: TValue;   { a rooted array of [promise, referrer path or module id, specifier] per import() in flight }
-  { a rooted array of the ImportJob of each import() that waits for a module's source (HOST_MODULE_LATER) }
+  { a rooted array of [job, async context] per import() that waits for a module's source (HOST_MODULE_LATER) }
   WaitingImports: TValue;
   { the attempts to load an import()'s graph so far; the one running now, 0 for a load nothing can wait in; and whether
     the load that just failed did because a source comes later, with no error pending }
@@ -2062,22 +2062,31 @@ begin
   Result := LinkFail(L);
 end;
 
+{ Root's graph loaded to its last module, its records that are not linked yet in L with their status msLinking, which
+  LinkFail resets. False with an error pending, or with LoadWaits when a source comes later; L is empty then. }
+function LoadWholeGraph(Root: TModRec; L: TList<TModRec>): Boolean;
+var M: TModRec;
+begin
+  while not CollectGraph(Root, L, M) do
+  begin
+    LinkFail(L);
+    L.Clear;
+    if M = nil then
+      Exit(ThrowTypeError('A module of the graph of ' + StackSourceForDisplay(DiagnosticSource(Root)) +
+        ' is still loading its imports'));
+    { Root's own requests are loaded, and one of them reaches a module of a cycle through Root whose load failed or
+      waited when it was the one asked for: it loads now, or this load fails or waits as that one did }
+    if not LinkRequests(M) then Exit(False);
+  end;
+  Result := True;
+end;
+
 function Link(Root: TModRec): Boolean;
 var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TResolution; D: TModRec; U: PUpval;
 begin
   L := TList<TModRec>.Create;
   try
-    while not CollectGraph(Root, L, M) do
-    begin
-      LinkFail(L);
-      L.Clear;
-      if M = nil then
-        Exit(ThrowTypeError('A module of the graph of ' + StackSourceForDisplay(DiagnosticSource(Root)) +
-          ' is still loading its imports'));
-      { Root's own requests are loaded, and one of them reaches a module of a cycle through Root whose load failed or
-        waited when it was the one asked for: it loads now, or this load fails or waits as that one did }
-      if not LinkRequests(M) then Exit(False);
-    end;
+    if not LoadWholeGraph(Root, L) then Exit(False);
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
     for M in L do
     begin
@@ -2698,14 +2707,15 @@ end;
 { ---- 13.3.10 import() ---- }
 
 const
-  { ImportJob's Data beside the import's index in PendingImports: import.source(), a specifier computed at run time,
-    import.defer(), and the first and the last together for PreloadModule }
+  { ImportPhase of import.source() and import.defer() (Goccia.VM), 0 for a plain import() }
+  IMPORT_PHASE_SOURCE = 1;
+  IMPORT_PHASE_DEFER = 2;
+  { an import job's Data, the 24 bits a native has: the import's index in PendingImports, and flags for import.source(),
+    a specifier computed at run time and import.defer() }
+  IMPORT_INDEX_MASK = $1FFFFF;
   IMPORT_SOURCE = $200000;
   IMPORT_COMPUTED = $400000;
   IMPORT_DEFER = $800000;
-  IMPORT_PRELOAD = IMPORT_SOURCE or IMPORT_DEFER;
-  { ImportPhase, beside the 1 of import.source() and the 2 of import.defer() }
-  IMPORT_PHASE_PRELOAD = 3;
 
 { a dynamic import's promise settled (once): PendingImports holds [promise, module id, deps left] per import }
 procedure SettleImport(I: Integer; Ok: Boolean; V: TValue);
@@ -2717,11 +2727,11 @@ begin
   if Ok then ResolvePendingPromise(P, V) else RejectPendingPromise(P, V);
 end;
 
-{ fulfilledClosure: the namespace (deferred for import.defer()); Data = the import's index, bit 23 defer }
+{ fulfilledClosure: the namespace (deferred for import.defer()); Data = the import's index and IMPORT_DEFER }
 procedure ImportFulfilled(Data: Integer);
 var I: Integer; M: TModRec; NS: TValue;
 begin
-  I := Data and $1FFFFF;
+  I := Data and IMPORT_INDEX_MASK;
   M := Mods[IntOf(ObjOf(PendingImports)^.Elements^.Data[I * 3 + 1])];
   if (Data and IMPORT_DEFER) <> 0 then NS := GetDeferredNamespace(M) else NS := GetNamespace(M);
   SettleImport(I, True, NS);
@@ -2738,7 +2748,7 @@ end;
 function ImportDepFulfilledFn(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var I, N: Integer;
 begin
-  I := NativeData and $1FFFFF;
+  I := NativeData and IMPORT_INDEX_MASK;
   N := IntOf(ObjOf(PendingImports)^.Elements^.Data[I * 3 + 2]) - 1;
   ValueArrayStore(ObjOf(PendingImports)^.Elements, I * 3 + 2, MkInt(N));
   if N = 0 then ImportFulfilled(NativeData);
@@ -2750,7 +2760,7 @@ function ImportRejectedFn(Args: PValue; Argc: Integer; var Res: TValue): Boolean
 var E: TValue;
 begin
   if Argc >= 1 then E := Args[1] else E := VUndefined;
-  SettleImport(NativeData and $1FFFFF, False, E);
+  SettleImport(NativeData and IMPORT_INDEX_MASK, False, E);
   Res := VUndefined;
   Result := True;
 end;
@@ -2799,20 +2809,33 @@ begin
   if Result = '' then Result := ReferrerFilePath(SourceName);
 end;
 
-{ the job that loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport); Data = its
-  index in PendingImports with its flags (IMPORT_SOURCE and the rest) }
-function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var I, J, Data: Integer; M: TModRec; Ref, Spec, Text, LinkSource: UnicodeString; G: TList<TModRec>; R, St: TValue;
-  Loaded, SavedHostLoading, SavedWaits, Waits, FromSource, Preloads: Boolean; SavedPass: Int64; Address: TModuleAddress;
+{ the module at Address and every module it imports loaded, none of them linked }
+function LoadGraph(const Address: TModuleAddress; var M: TModRec): Boolean;
+var L: TList<TModRec>;
+begin
+  Result := LoadModule(Address, M);
+  if not Result or (M.Status <> msNew) then Exit;
+  L := TList<TModRec>.Create;
+  try
+    Result := LoadWholeGraph(M, L);
+    LinkFail(L);
+  finally
+    L.Free;
+  end;
+end;
+
+function PreloadJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
+function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
+
+{ loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
+  imports (Preloads); Data = its index in PendingImports with its flags (IMPORT_SOURCE and the rest) }
+procedure ContinueImport(Data: Integer; Preloads: Boolean);
+var I, J: Integer; M: TModRec; Ref, Spec, Text, LinkSource: UnicodeString; G: TList<TModRec>; R, St: TValue;
+  Loaded, SavedHostLoading, SavedWaits, Waits, FromSource: Boolean; SavedPass: Int64; Address: TModuleAddress;
   LinkLine, LinkColumn: Integer;
 begin
-  Res := VUndefined;
-  Result := True;
-  { NativeData read once: the loading and linking below run other natives }
-  Data := NativeData;
-  I := Data and $1FFFFF;
-  Preloads := (Data and IMPORT_PRELOAD) = IMPORT_PRELOAD;
-  FromSource := (Data and IMPORT_PRELOAD) = IMPORT_SOURCE;
+  I := Data and IMPORT_INDEX_MASK;
+  FromSource := (Data and IMPORT_SOURCE) <> 0;
   R := ObjOf(PendingImports)^.Elements^.Data[I * 3 + 1];
   Spec := StrToUnicode(StrOf(ObjOf(PendingImports)^.Elements^.Data[I * 3 + 2]));
   { a host module's import loads modules for the host }
@@ -2849,7 +2872,7 @@ begin
     finally
       SourcePhaseRequest := False;
     end;
-    if Preloads then Loaded := LoadModule(Address, M)
+    if Preloads then Loaded := LoadGraph(Address, M)
     else if FromSource then
     begin
       if NativeModuleHasNoSource(Address) then Loaded := ThrowError('SyntaxError', 'Module source is not available for "' + Spec + '"')
@@ -2864,9 +2887,12 @@ begin
   end;
   if not Loaded and Waits then
   begin
-    { again as it was made: in this realm, with this job's Data }
-    PushRoot(NewNativeFunctionData(ImportJob, 'import', 0, Data));
+    { again as it was made: in this realm and async context, with this job's Data }
+    if Preloads then R := NewNativeFunctionData(PreloadJob, 'import', 0, Data)
+    else R := NewNativeFunctionData(ImportJob, 'import', 0, Data);
+    PushRoot(R);
     ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
+    ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
     PopRoots(1);
     Exit;
   end;
@@ -2938,6 +2964,22 @@ begin
   end;
 end;
 
+{ the job of an import(); NativeData is read before the loading runs other natives }
+function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  ContinueImport(NativeData, False);
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ the job of a PreloadModule }
+function PreloadJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  ContinueImport(NativeData, True);
+  Res := VUndefined;
+  Result := True;
+end;
+
 function ImportsWaiting: Boolean;
 begin
   Result := IsObject(WaitingImports) and (ArrayLen(ObjOf(WaitingImports)) > 0);
@@ -2949,19 +2991,23 @@ begin
 end;
 
 procedure ResumeWaitingImports;
-var I: Integer;
+var I: Integer; E: PValueArray;
 begin
   if not ImportsWaiting then Exit;
   PushRoot(WaitingImports);
   DiscardWaitingImports;
-  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) - 1 do
-    EnqueueCallback(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) div 2 - 1 do
+  begin
+    E := ObjOf(RootAt(TempTop - 1))^.Elements;
+    EnqueueCallbackIn(E^.Data[I * 2], E^.Data[I * 2 + 1]);
+  end;
   PopRoots(1);
 end;
 
-{ 13.3.10.1 EvaluateImportCall from ToString(specifier) on: errors reject the promise }
-function DoImport(const Referrer: UnicodeString; ModuleId: Integer; Spec, Opts: TValue; var Res: TValue): Boolean;
-var P, S, W, Keys, V, F: TValue; I, N, Idx, Ph: Integer; AType, Key: UnicodeString;
+{ 13.3.10.1 EvaluateImportCall from ToString(specifier) on, in phase Ph, or a PreloadModule: errors reject the promise }
+function StartImport(const Referrer: UnicodeString; ModuleId: Integer; Spec, Opts: TValue; Ph: Integer;
+  Preloads: Boolean; var Res: TValue): Boolean;
+var P, S, W, Keys, V, F: TValue; I, N, Idx: Integer; AType, Key: UnicodeString;
   function Reject: Boolean;
   begin
     V := Pending;
@@ -2972,9 +3018,6 @@ var P, S, W, Keys, V, F: TValue; I, N, Idx, Ph: Integer; AType, Key: UnicodeStri
     Result := True;
   end;
 begin
-  { the phase read before ToString(specifier) can run code with an import() of its own }
-  Ph := ImportPhase;
-  ImportPhase := 0;
   PushRoot(Opts);
   PushRoot(Spec);
   P := NewPendingPromise;
@@ -3019,7 +3062,7 @@ begin
   end;
   { import.source(): the host's source module gives its source object; GetModuleSource of a Source Text Module
     Record throws (it has no source representation) }
-  if (Ph = 1) and (StrToUnicode(StrOf(RootAt(TempTop - 1))) = HostSourceSpecifier) then
+  if (Ph = IMPORT_PHASE_SOURCE) and (StrToUnicode(StrOf(RootAt(TempTop - 1))) = HostSourceSpecifier) then
   begin
     PopRoots(1);
     ResolvePendingPromise(RootAt(TempTop - 1), ModuleSourceOf(nil));
@@ -3036,7 +3079,7 @@ begin
   end;
   { import.source() of a JavaScript module: loaded in the job, its GetModuleSource is a SyntaxError unless the
     host gives JavaScript modules sources (HasModuleSource), as for a typed module }
-  if (Ph = 1) and (AType <> '') then
+  if (Ph = IMPORT_PHASE_SOURCE) and (AType <> '') then
   begin
     ThrowError('SyntaxError', 'Module source is not available for "' + StrToUnicode(StrOf(RootAt(TempTop - 1))) + '"');
     PopRoots(1);
@@ -3052,9 +3095,8 @@ begin
   Idx := ArrayLen(ObjOf(PendingImports)) div 3;
   if Length(ImportStacks) <= Idx then SetLength(ImportStacks, Idx + 16);
   ImportStacks[Idx] := StackFramesNow;
-  if Ph = 2 then Idx := Idx or IMPORT_DEFER;
-  if Ph = 1 then Idx := Idx or IMPORT_SOURCE;
-  if Ph = IMPORT_PHASE_PRELOAD then Idx := Idx or IMPORT_PRELOAD;
+  if Ph = IMPORT_PHASE_DEFER then Idx := Idx or IMPORT_DEFER;
+  if Ph = IMPORT_PHASE_SOURCE then Idx := Idx or IMPORT_SOURCE;
   { a specifier computed at run time, for the host's read policy (Goccia.VM ImportComputed) }
   if ImportComputed then Idx := Idx or IMPORT_COMPUTED;
   ArrayPush(ObjOf(PendingImports), RootAt(TempTop - 2));
@@ -3068,7 +3110,8 @@ begin
     ArrayPush(ObjOf(PendingImports), MkInt(ModuleId))
   else ArrayPush(ObjOf(PendingImports), StrFromUnicode(Referrer));
   ArrayPush(ObjOf(PendingImports), RootAt(TempTop - 1));
-  F := NewNativeFunctionData(ImportJob, 'import', 0, Idx);
+  if Preloads then F := NewNativeFunctionData(PreloadJob, 'import', 0, Idx)
+  else F := NewNativeFunctionData(ImportJob, 'import', 0, Idx);
   EnqueueCallback(F);
   PopRoots(1);
   Res := RootAt(TempTop - 1);
@@ -3076,12 +3119,21 @@ begin
   Result := True;
 end;
 
+{ ImportHook }
+function DoImport(const Referrer: UnicodeString; ModuleId: Integer; Spec, Opts: TValue; var Res: TValue): Boolean;
+var Ph: Integer;
+begin
+  { the phase read before ToString(specifier) can run code with an import() of its own }
+  Ph := ImportPhase;
+  ImportPhase := 0;
+  Result := StartImport(Referrer, ModuleId, Spec, Opts, Ph, False, Res);
+end;
+
 function PreloadModule(const Specifier: UnicodeString): TValue;
 begin
-  ImportPhase := IMPORT_PHASE_PRELOAD;
   Result := VUndefined;
   { (an error rejects the promise, so that this never fails) }
-  DoImport('', 0, StrFromUnicode(Specifier), VUndefined, Result);
+  StartImport('', 0, StrFromUnicode(Specifier), VUndefined, 0, True, Result);
 end;
 
 { 13.3.12.1 import.meta: an object with a null prototype, made once per module }

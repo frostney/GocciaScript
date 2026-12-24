@@ -577,15 +577,16 @@ if not Engine.DefineModuleProvider('host:streams', Libraries.Provide, Err) then
 
 #### Modules that arrive later
 
-An `import()` whose provider answers `mpaLater` waits instead of failing, and timers, promises and other host work go on meanwhile. Fetch modules this way:
+An `import()` whose provider answers `mpaLater` waits instead of failing, and timers, promises and other host work go on meanwhile. Each module that can come later is registered with `DefineModuleProvider` under its exact specifier before the run; a relative import resolves to a file and never asks a provider. Fetch modules this way:
 
-1. The provider starts the request the first time it is asked, and answers `mpaLater`. The import still asks for every other module of its graph that it can name, so their requests run in parallel.
+1. The provider starts the request the first time it is asked, and answers `mpaLater`. The import still asks for every other module of its graph that it can name so far, so their requests run in parallel.
 2. The [work source](#asynchronous-host-work) reports the requests in `HasPending`. When one ends, it calls `Engine.ResumeImports` from its `Pump`, on the engine's thread.
 3. The waiting imports try again, each in a job of its own. The provider answers with the module it now has, and `mpaLater` again for the ones still under way: it can be asked for the same module many times, so it must not start a second request. For a module that cannot be had it returns `False` with an error, which rejects the import without waiting for the rest.
 
 ```pascal
 function TPageModules.Provide(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
 begin
+  if FFailed.Contains(Specifier) then Exit(ThrowTypeError('Cannot fetch ' + Specifier));
   if not FArrived.TryGetValue(Specifier, Answer.Source) then
   begin
     StartRequestOnce(Specifier);
@@ -598,14 +599,14 @@ end;
 
 function TPageModules.Pump(TimeoutMs: Cardinal): Boolean;
 begin
-  if TakeArrivedModules(TimeoutMs) then Engine.ResumeImports;
+  if TakeEndedRequests(TimeoutMs) then Engine.ResumeImports;  // each ended one is in FArrived or FFailed now
   Result := True;
 end;
 ```
 
-`Engine.PreloadModule(Specifier)` loads a module and everything it imports without running any of it, and answers with a promise. A host uses it to fetch a graph before its turn to run, such as a page's deferred module script, whose modules must not run before the page is parsed. `import.defer()` is no substitute there: it runs the modules with a top-level `await` at once.
+`Engine.PreloadModule(Specifier)` loads a module and everything it imports without running any of it, and answers with a promise. A host uses it to fetch a graph before its turn to run, such as a page's deferred module script, whose modules must not run before the page is parsed. `import.defer()` is no substitute there: it runs the modules with a top-level `await` at once. Call it on the engine's thread during a run, such as from a [native function](#injecting-a-native-function), and root the promise before anything allocates.
 
-Only an `import()` can wait. A static import in the entry fails with a `TypeError` that names the module, so let the entry import such a module with `import()`; that module's own static imports then wait with it. `Engine.ImportsWaiting` says whether an import waits. A run that ends while one does treats it as any promise that never settles, and a failed run drops it. [ADR 0321](adr/0321-an-import-waits-for-a-module-its-provider-supplies-later.md) has the reasons.
+Only an `import()` can wait. A static import in the entry fails with a `TypeError` that names the module, so let the entry import such a module with `import()`; that module's own static imports then wait with it. `Engine.ImportsWaiting` says whether an import waits. An entry that awaits an import nothing resumes fails as one that awaits any promise that never settles. A failed run drops its waiting imports. After a run that succeeded, an import nothing awaited still waits, and a later `ResumeImports` tries it again. [ADR 0321](adr/0321-an-import-waits-for-a-module-its-provider-supplies-later.md) has the reasons.
 
 ### Virtual Modules
 

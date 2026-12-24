@@ -4735,12 +4735,13 @@ begin
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
-      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
-      as it takes the timers }
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it and the
+      imports that wait for a module with it, as it takes the timers }
     if JobErrorDropsFetchTasks then
     begin
       JobErrorDropsFetchTasks := False;
       DiscardFetchTasks;
+      DiscardWaitingImports;
     end;
     if FetchTaskPending then
     begin
