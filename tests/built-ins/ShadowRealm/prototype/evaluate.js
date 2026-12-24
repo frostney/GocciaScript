@@ -78,6 +78,8 @@ describe("ShadowRealm.prototype.evaluate", () => {
     ["super.x", "super property access is not allowed in this eval context"],
     ['import x from "./y.js";', "Module declarations are not allowed in eval code"],
     ["export default 1;", "Module declarations are not allowed in eval code"],
+    ['export * from "./y.js";', "Module declarations are not allowed in eval code"],
+    ['export { a } from "./y.js";', "Module declarations are not allowed in eval code"],
     ["using x = null;", "Using declarations are not allowed at the top level of a script"],
     // ES2027 §14.3.1: await using needs [+Await], which Script code lacks,
     // in a block too
