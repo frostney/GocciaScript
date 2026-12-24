@@ -30,3 +30,5 @@ Three compounding issues turned that hardware spread into apparent regressions o
 - Per-run AWFY pointers keep same-day runs visible, matching JetStream's retention model and preserving within-class variance across every CPU class.
 - JetStream CI runs on one `ubuntu-latest` job instead of eight, removing cross-CPU shard mixing and eliminating the need for cross-shard Node.js version pinning in `ci.yml` and `pr.yml`.
 - PR comments for AWFY and JetStream include the runner hardware summary in their footnote.
+
+**Refined by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** the page's figures are medians for each CPU, over the runs of the latest complete run's day and the three days before it. Runs without one recorded CPU are in none of them, and in the JSON.

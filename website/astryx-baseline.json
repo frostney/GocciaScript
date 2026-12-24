@@ -72,7 +72,7 @@
     "raw `<p>`: use `Text`": 9
   },
   "src/components/landing.tsx": {
-    "a `className`: use a component prop or token first": 172,
+    "a `className`: use a component prop or token first": 170,
     "an inline `style`: use a component prop or token first": 1,
     "raw `<a>`: use `Link`": 5,
     "raw `<button>`: use `Button` or `IconButton`": 7,
@@ -101,26 +101,6 @@
     "a `className`: use a component prop or token first": 6,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 4
   },
-  "src/components/performance-dashboard.tsx": {
-    "a `className`: use a component prop or token first": 50,
-    "raw `<a>`: use `Link`": 8,
-    "raw `<button>`: use `Button` or `IconButton`": 2,
-    "raw `<details>`: use `Collapsible`": 1,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 14,
-    "raw `<h1>`: use `Heading`": 1,
-    "raw `<h2>`: use `Heading`": 2,
-    "raw `<h3>`: use `Heading`": 1,
-    "raw `<li>`: use `ListItem`": 3,
-    "raw `<p>`: use `Text`": 13,
-    "raw `<span>`: use `Text`": 8,
-    "raw `<summary>`: use `Collapsible`": 1,
-    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 2,
-    "raw `<table>`: use `Table`": 2,
-    "raw `<td>`: use `Table`": 18,
-    "raw `<th>`: use `Table`": 22,
-    "raw `<tr>`: use `Table`": 4,
-    "raw `<ul>`: use `List`": 1
-  },
   "src/components/playground.tsx": {
     "a `className`: use a component prop or token first": 42,
     "an inline `style`: use a component prop or token first": 1,
@@ -131,6 +111,9 @@
     "raw `<select>`: use the matching form control": 1,
     "raw `<span>`: use `Text`": 10,
     "raw `<textarea>`: use the matching form control": 1
+  },
+  "src/components/plot.tsx": {
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1
   },
   "src/components/sandbox.tsx": {
     "a `className`: use a component prop or token first": 92,

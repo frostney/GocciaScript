@@ -901,6 +901,14 @@ const later = new Set([await port(), await port(), await port()])
 console.log(first === second, together.has(first), together.size, [...later].every((p) => together.has(p)))
 " "true true 4 true"
 
+check "interim responses are read past, and a response may have no header lines" 0 "
+const report = async (path) => {
+  const r = await fetch('${BASE}' + path)
+  return [r.status, r.redirected, [...r.headers.keys()].join(), await r.text()].join('|')
+}
+console.log(await report('/interim'), await report('/bare'), await report('/interim'))
+" "200|false|content-length|final 204|false|| 200|false|content-length|final"
+
 # Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
 echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
 PORTS="$("$RUNNER" "$ALLOW_HOST" --jobs=1 "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
