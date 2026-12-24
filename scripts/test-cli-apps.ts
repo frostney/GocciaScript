@@ -24540,9 +24540,10 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       // exec: the writer is cat itself, so killing it leaves no child blocked opening the FIFO
       const writerCmd = ["sh", "-c", 'exec cat "$2" > "$1"', "_", fifoPath, payloadFile];
       const writer = Bun.spawn(writerCmd, { stdout: "pipe", stderr: "pipe" });
-      let proc: ReturnType<typeof Bun.spawn>;
+      const startRunner = () => Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
+      let proc: ReturnType<typeof startRunner>;
       try {
-        proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
+        proc = startRunner();
       } catch (error) {
         // the writer would stay blocked opening the FIFO
         writer.kill();
