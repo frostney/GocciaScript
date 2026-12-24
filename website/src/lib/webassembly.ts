@@ -106,8 +106,8 @@ export const FRAMEWORKS: readonly Framework[] = [
     id: "eve",
     label: "eve",
     text: [
-      "For eve, Vercel’s agent framework. The shell your agent already has gains one command, `goccia`, which runs JavaScript and TypeScript on the agent’s files. The agent uses it in pipes, loops and redirects like any other command.",
-      "It all runs in the process of your agent, with no container, virtual machine or service. The files stay from one turn to the next. On Vercel Functions they last only while the instance stays warm.",
+      "For eve, Vercel’s agent framework. The agent’s sandbox becomes a just-bash shell with one more command, `goccia`, which runs JavaScript and TypeScript on the agent’s files. The agent uses it in pipes, loops and redirects like any other command.",
+      "It takes the place of Vercel Sandbox or Docker, eve’s defaults, and runs in the process of your agent, with no container, virtual machine or service. The files stay from one turn to the next. On Vercel Functions they last only while the instance stays warm.",
       "The guidance tells the model how to write scripts for the engine. eve needs Node.js 24 or later.",
     ],
     steps: [
