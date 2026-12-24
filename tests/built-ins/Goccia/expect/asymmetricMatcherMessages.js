@@ -25,6 +25,9 @@ expect.extend({
   toBeDivisibleBy(received, divisor) {
     return { pass: typeof received === "number" && received % divisor === 0, message: () => "not divisible" };
   },
+  toHoldAnything() {
+    return { pass: true, message: () => "held" };
+  },
 });
 
 class Box {
@@ -181,6 +184,27 @@ describe("a matcher's sample", () => {
     const m = expect.toBeDivisibleBy(sample);
     sample.push(m);
     expect(m.toAsymmetricMatcher()).toBe("toBeDivisibleBy<Array [\n  [Circular],\n]>");
+  });
+
+  test("an expect.extend matcher whose sample holds it fails under toEqual beside its expect.not form", () => {
+    const holding = (make) => {
+      const sample = [];
+      const m = make(sample);
+      sample.push(m);
+      return m;
+    };
+    const m = holding((s) => expect.toBeDivisibleBy(s));
+    const notM = holding((s) => expect.not.toHoldAnything(s));
+    expect(messageOf(() => expect(1).toEqual(m))).toBe(
+      "Expected 1 to equal toBeDivisibleBy<Array [\n  [Circular],\n]>",
+    );
+    expect(messageOf(() => expect(1).toEqual(notM))).toBe(
+      "Expected 1 to equal not.toHoldAnything<Array [\n  [Circular],\n]>",
+    );
+    expect(messageOf(() => expect({ a: 1, b: 1 }).toEqual({ a: m, b: notM }))).toBe(
+      "Expected { a: 1, b: 1 } to equal { a: toBeDivisibleBy<Array [\n  [Circular],\n]>, " +
+        "b: not.toHoldAnything<Array [\n  [Circular],\n]> }",
+    );
   });
 
   test("two expect.extend matchers that hold each other print and end", () => {
