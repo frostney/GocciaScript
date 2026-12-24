@@ -4763,6 +4763,7 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "row 5: slash after function type parameters", source: `function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
     { desc: "slash-assign after function type parameters", source: `function f<T> /= 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
     { desc: "row 6: slash after named function expression name", source: `const g = function f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "slash-assign after named function expression name", source: `const g = function f /= 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
     { desc: "row 7: plus after class name", source: `class C + 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
     { desc: "row 8: plus after class member name", source: `class C { m + 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
     { desc: "row 9: plus after function name", source: `function f + 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
@@ -4873,12 +4874,14 @@ console.log('Excess ">" closing a declaration head\'s type list...');
 
   const rows: { desc: string; source: string; message: string; line: number; column: number; extraFlags?: string[] }[] = [
     // Issue #3137 table rows 1 to 6
-    { desc: "row 1: >>= after class type parameters", source: `class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
-    { desc: "row 2: >> after class type parameters", source: `class C<T>> {}\n${after}`, message: classBody, line: 1, column: 11 },
-    { desc: "row 3: >>> after class type parameters", source: `class C<T>>> {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 1: >> after class type parameters", source: `class C<T>> {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 2: >>> after class type parameters with operand", source: `class C<T>>> 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 3: >>= after class type parameters", source: `class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
     { desc: "row 4: >>= after interface type parameters", source: `interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
     { desc: "row 5: >>= after method type parameters", source: `class C { m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
-    { desc: "row 6: >>= after function type parameters", source: `function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: "row 6: >= after class type parameters", source: `class C<T>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: ">>> after class type parameters", source: `class C<T>>> {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: ">>= after function type parameters", source: `function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
 
     // `>>>=` and nested lists with one excess `>`
     { desc: ">>>= after class type parameters", source: `class C<T>>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
