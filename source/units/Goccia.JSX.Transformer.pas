@@ -137,6 +137,8 @@ type
     // innermost last (NoteCalleeWord, NoteCalleeOperator).
     FIsTypeScript: Boolean;
     FNewEnd: Integer;
+    // The FLastSignificant at which the last `function` keyword ends.
+    FFunctionEnd: Integer;
     FCalleeEnd: Integer;
     // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
     // arguments after a callee: a template there goes on with the callee, as
@@ -934,8 +936,14 @@ begin
      ((FCalleeEnd > 0) and (ABefore = FCalleeEnd) and
       CharInSet(FSource[ABefore], ['.', '#']))) then
     FCalleeEnd := FLastSignificant;
-  if (AWord = KEYWORD_NEW) and not IsMemberName(ABefore + 1) then
-    FNewEnd := FLastSignificant;
+  if ((AWord = KEYWORD_NEW) or (AWord = KEYWORD_FUNCTION)) and
+     not IsMemberName(ABefore + 1) then
+  begin
+    if AWord = KEYWORD_NEW then
+      FNewEnd := FLastSignificant
+    else
+      FFunctionEnd := FLastSignificant;
+  end;
 end;
 
 { Notes the callee of a `new` that the character just copied starts, goes on or
@@ -1026,8 +1034,10 @@ function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
   const AStart, ABefore: Integer): TLastTokenKind;
 begin
   // `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens no for
-  // header.
-  if IsMemberName(AStart) then
+  // header. So it is with a space or a comment after the dot, which
+  // FLastTokenKind tells from a number's: `1. in x`.
+  if IsMemberName(AStart) or
+     ((FLastTokenKind = ltkOperator) and IsMemberName(ABefore + 1)) then
   begin
     FForPending := False;
     FHeaderPending := False;
@@ -1199,7 +1209,7 @@ end;
 procedure TGocciaJSXTransformer.CopyOperator;
 var
   C, Next: Char;
-  PostfixBang: Boolean;
+  PostfixBang, IsGeneratorStar: Boolean;
 begin
   C := CurrentChar;
   Next := PeekAt(1);
@@ -1260,6 +1270,10 @@ begin
   end;
 
   PostfixBang := (C = '!') and FollowsOperand;
+  // A `*` after `function` is a generator head, never multiplication: neither
+  // a JSX element (`function* <T>() {}`) nor a regex can start after it.
+  IsGeneratorStar := (C = '*') and (FFunctionEnd > 0) and
+    (FFunctionEnd = FLastSignificant);
   CopyChar;
 
   if C = '(' then
@@ -1276,7 +1290,7 @@ begin
   end
   else if CharInSet(C, [']', '}']) then
     FLastTokenKind := ltkExpressionEnd
-  else if PostfixBang then
+  else if PostfixBang or IsGeneratorStar then
     FLastTokenKind := ltkExpressionEnd
   else
     FLastTokenKind := ltkOperator;

@@ -186,11 +186,14 @@ const names = new Map<string, string>();
 // `const C = class implements Container {}` and
 // `export default class implements Container {}`. `class implements {}`
 // still treats `implements` as the class name and is a SyntaxError.
-// No expression starts after a class's or a method's type parameters, or
-// after the type arguments of a class's `extends` or `implements` clause,
-// so a `/` there is the SyntaxError any other token there is, at the `/`
-// (`class Box<T> / 2 {}` is `Expected "{" before class body`), not the
-// start of a regular expression (ADR 0298).
+// No expression starts right after the name or the type parameters of a class,
+// a class member, a function, an interface, an enum or a type alias, nor after
+// the type arguments of a class's `extends` or `implements` clause. So a `/` or
+// `/=` there is the SyntaxError any other token there is, at the `/`
+// (`class Box / 2 {}` and `class Box<T> / 2 {}` are `Expected "{" before class
+// body`), not the start of a regular expression (ADR 0329). In the head of a
+// `declare function`, and of a function that `--warning-unsupported-features`
+// skips, a `/` still starts one.
 class Box<T> implements Container {
   public value: T;
   private label?: string;
@@ -274,7 +277,7 @@ const wrap = (a: number): Array<number>=>[a];
 type Pair<T>=[T, T];
 ```
 
-In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
+In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`. In the type parameter list or heritage type argument list of a class, interface, method, or function, a `>>`, `>>>`, `>>=` or `>>>=` with more `>` than open lists closes those lists and leaves the excess token (`>`, `>>`, `>=` or `>>=`) for the declaration head to report.
 
 ## A Generic Function Type as the First Type Argument
 

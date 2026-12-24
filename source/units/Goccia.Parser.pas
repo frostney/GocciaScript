@@ -496,7 +496,7 @@ type
       const ASavedDirectLabelStart: Integer);
     procedure RewindTo(const AIndex: Integer);
     function SplitGreaterInTypeSyntax(const AOpenAngles: Integer;
-      const AInExpression: Boolean = False): Boolean;
+      const ASplitExcess: Boolean = False): Boolean;
     procedure EnsureToken(const AIndex: Integer;
       const ALexicalGoal: TGocciaLexicalGoal);
     function SourceSpanAtPosition(const ALine,
@@ -2358,16 +2358,25 @@ end;
   A token with more '>' than open lists is left alone, and so is every token
   of a parser built over a token list, which has no lexer to scan again.
 
-  The type of an assertion (AInExpression) is different: an operator can follow
-  it, so the '>' past the last open list are the expression's. There a token
-  with more '>' than open lists is split too, a '>>' or '>>>' included:
-  `v as Array<number>>= 2` is `(v as Array<number>) >= 2`.
+  Two places set ASplitExcess so a token with more '>' than open lists is split
+  too, a '>>' or '>>>' included:
+  - The type of an `as` or `satisfies` assertion, where an operator can follow
+    the type (`v as Array<number>>= 2` is `(v as Array<number>) >= 2`).
+  - Every list CollectGenericParameters and SkipDeclarationTypeList read. Most
+    belong to a declaration's head: the type parameters of a class, a method,
+    a function (skipped ones included) and an interface, and the type
+    arguments in their heritage clauses. The list closes at its own '>' and
+    the head reports the leftover '>', '>>', '>=' or '>>=' instead of an
+    unclosed '<' (#3137, ADR 0329). The others are read by probes of the kind
+    described next: SkipToGenericArrowParameters for an arrow function,
+    ReadsTemplateTypeSubstitutions for the type arguments before a template
+    literal, and IsTypeDeclaration for the name after `type` or `interface`.
 
   The collectors also run inside speculative probes over source that turns
   out to be an expression, such as `c ? (a) : b < d >= e`. This never raises,
   and RewindTo undoes the split when the probe backs out. }
 function TGocciaParser.SplitGreaterInTypeSyntax(
-  const AOpenAngles: Integer; const AInExpression: Boolean): Boolean;
+  const AOpenAngles: Integer; const ASplitExcess: Boolean): Boolean;
 var
   Closers: Integer;
   ClosesOnly: Boolean;
@@ -2397,7 +2406,7 @@ begin
   end;
   if AOpenAngles < Closers then
   begin
-    if not AInExpression then
+    if not ASplitExcess then
       Exit;
   end
   else if ClosesOnly then
@@ -5608,7 +5617,7 @@ begin
             afcReady:
             begin
               IsGenerator := False;
-              if Check(gttStar) then
+              if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
               begin
                 Advance;
                 IsGenerator := True;
@@ -5617,7 +5626,8 @@ begin
               NameOffset := 0;
               NameLine := AsyncStartLine;
               NameColumn := AsyncStartColumn;
-              if IsIdentifierBindingToken(Peek.TokenType) then
+              if IsIdentifierBindingToken(
+                   PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
               begin
                 Token := Advance;
                 ValidateIdentifierBinding(Token);
@@ -5626,7 +5636,10 @@ begin
                 NameLine := Token.StartLine;
                 NameColumn := Token.Column;
               end;
-              CollectGenericParameters(TypeRanges);
+              if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+                CollectGenericParameters(TypeRanges)
+              else
+                TypeRanges := nil;
               Result := ParseFunctionBodyExpression(AsyncStartLine, AsyncStartColumn, True, IsGenerator);
               Result.AddTypeRanges(TypeRanges);
               ValidateStrictFunctionBindingName(Name,
@@ -5694,14 +5707,15 @@ begin
           SkipUnsupportedFunctionSignature;
           Result := TGocciaLiteralExpression.CreateUndefined(Token.Span);
         end
-        else if Check(gttStar) then
+        else if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
         begin
           Advance;
           Name := '';
           NameOffset := 0;
           NameLine := Token.StartLine;
           NameColumn := Token.Column;
-          if IsIdentifierBindingToken(Peek.TokenType) then
+          if IsIdentifierBindingToken(
+               PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
           begin
             Name := ConsumeIdentifierBinding(
               'Expected generator function name').Lexeme;
@@ -5709,7 +5723,10 @@ begin
             NameLine := Previous.StartLine;
             NameColumn := Previous.Column;
           end;
-          CollectGenericParameters(TypeRanges);
+          if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+            CollectGenericParameters(TypeRanges)
+          else
+            TypeRanges := nil;
           Result := ParseFunctionBodyExpression(Token.StartLine, Token.Column, False, True);
           Result.AddTypeRanges(TypeRanges);
           ValidateStrictFunctionBindingName(Name,
@@ -5732,7 +5749,8 @@ begin
           NameLine := Token.StartLine;
           NameColumn := Token.Column;
           // (let names a function expression outside strict mode code)
-          if IsIdentifierBindingToken(Peek.TokenType) or
+          if IsIdentifierBindingToken(
+               PeekWithLexicalGoal(glgInputElementDiv).TokenType) or
              (Check(gttLet) and EffectiveNonStrictModeEnabled) then
           begin
             Name := ConsumeVarBindingName(
@@ -5741,7 +5759,10 @@ begin
             NameLine := Previous.StartLine;
             NameColumn := Previous.Column;
           end;
-          CollectGenericParameters(TypeRanges);
+          if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+            CollectGenericParameters(TypeRanges)
+          else
+            TypeRanges := nil;
           Result := ParseFunctionBodyExpression(Token.StartLine, Token.Column);
           Result.AddTypeRanges(TypeRanges);
           ValidateStrictFunctionBindingName(Name,
@@ -6651,7 +6672,9 @@ end;
 procedure TGocciaParser.EnsureMethodParameterList(
   const AAllowTypeParameters: Boolean);
 begin
-  if Check(gttLeftParen) or (AAllowTypeParameters and Check(gttLess)) then
+  if CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
+     (AAllowTypeParameters and
+      CheckWithLexicalGoal(gttLess, glgInputElementDiv)) then
     Exit;
   raise TGocciaSyntaxError.Create('Expected "(" after a method name',
     Peek.StartLine, Peek.Column, FFileName, FSourceLines,
@@ -7242,8 +7265,10 @@ var
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
-  Consume(gttLeftParen, 'Expected "(" after getter name',
-    SSuggestOpenParenGetterParameterList);
+  if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    RaiseSyntaxErrorAtCursor('Expected "(" after getter name',
+      SSuggestOpenParenGetterParameterList);
+  Advance;
   Consume(gttRightParen, 'Getters cannot have parameters',
     SSuggestGetterNoParameters);
   GetterReturnType := '';
@@ -7385,8 +7410,10 @@ begin
   FInAsyncFunction := 0;
   FInGeneratorFunction := 0;
   try
-    Consume(gttLeftParen, 'Expected "(" after setter name',
-      SSuggestOpenParenSetterParameterList);
+    if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+      RaiseSyntaxErrorAtCursor('Expected "(" after setter name',
+        SSuggestOpenParenSetterParameterList);
+    Advance;
     if Check(gttRightParen) then
       raise TGocciaSyntaxError.Create('Setter must have exactly one parameter',
         Peek.StartLine, Peek.Column, FFileName, FSourceLines,
@@ -7473,8 +7500,12 @@ var
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
-  Consume(gttLeftParen, 'Expected "(" before function parameters',
-    SSuggestOpenParenMethodParameterList);
+  // No expression starts after a function's name or type parameters, so a '/'
+  // there is a punctuator refused at its position (#3136).
+  if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    RaiseSyntaxErrorAtCursor('Expected "(" before function parameters',
+      SSuggestOpenParenMethodParameterList);
+  Advance;
 
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInGeneratorFunction := FInGeneratorFunction;
@@ -8036,8 +8067,10 @@ begin
   // `extends` or an `implements` clause (`implements` followed by an identifier
   // token, `as`, `from` or `static`) goes through ConsumeClassBindingName so
   // contextual words (`from`, `as`) are accepted and reserved words fail with
-  // the declaration diagnostic.
-  if IsIdentifierNameToken(Peek.TokenType) and not Check(gttExtends) and
+  // the declaration diagnostic. No expression starts after `class`, so read
+  // under the Div goal (#3136).
+  if IsIdentifierNameToken(PeekWithLexicalGoal(glgInputElementDiv).TokenType) and
+     not Check(gttExtends) and
      not (CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) and
        CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv)) then
   begin
@@ -8288,7 +8321,8 @@ begin
   else if Match(gttWith) then
     Result := WithStatement
   else if Match(gttFunction) then
-    Result := FunctionStatement(False, Check(gttStar))
+    Result := FunctionStatement(False,
+      CheckWithLexicalGoal(gttStar, glgInputElementDiv))
   // `async:` is a LabelledStatement, handled by the label branch below.
   else if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
           not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) then
@@ -8317,7 +8351,8 @@ begin
       begin
         // Line/Column are the 'async' token, so FunctionStatement's
         // SourceText already includes the prefix.
-        Result := FunctionStatement(True, Check(gttStar), Line, Column);
+        Result := FunctionStatement(True,
+          CheckWithLexicalGoal(gttStar, glgInputElementDiv), Line, Column);
         if Result is TGocciaFunctionDeclaration then
           TGocciaFunctionDeclaration(Result).FunctionExpression.IsAsync := True;
       end;
@@ -10649,10 +10684,14 @@ begin
   if AIsGenerator then
     Consume(gttStar, 'Expected "*" after "function" in generator declaration');
 
+  EnsureToken(FCurrent, glgInputElementDiv);
   NameToken := ConsumeVarBindingName('Expected function name',
     SSuggestProvideFunctionName);
 
-  CollectGenericParameters(TypeParameters);
+  if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    CollectGenericParameters(TypeParameters)
+  else
+    TypeParameters := nil;
 
   FunctionExpr := TGocciaFunctionExpression(ParseFunctionBodyExpression(Line,
     Column, AIsAsync, AIsGenerator, True));
@@ -10931,6 +10970,7 @@ begin
   Line := Previous.StartLine;
   Column := Previous.Column;
 
+  EnsureToken(FCurrent, glgInputElementDiv);
   Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
   NameOffset := Previous.Span.StartOffset;
@@ -11063,6 +11103,7 @@ begin
   Line := Previous.StartLine;
   Column := Previous.Column;
 
+  EnsureToken(FCurrent, glgInputElementDiv);
   Name := ConsumeClassBindingName('Expected class name',
     SSuggestProvideClassName).Lexeme;
   NameOffset := Previous.Span.StartOffset;
@@ -11105,6 +11146,7 @@ begin
   Name := ConsumeIdentifierBinding('Expected enum name',
     SSuggestEnumName).Lexeme;
   NameOffset := Previous.Span.StartOffset;
+  EnsureToken(FCurrent, glgInputElementDiv);
   Consume(gttLeftBrace, 'Expected "{" after enum name',
     SSuggestOpenBraceEnumBody);
 
@@ -11960,7 +12002,8 @@ begin
       end;
       afcReady:
       begin
-        InnerDecl := FunctionStatement(True, Check(gttStar), AsyncLine,
+        InnerDecl := FunctionStatement(True,
+          CheckWithLexicalGoal(gttStar, glgInputElementDiv), AsyncLine,
           AsyncColumn);
         if InnerDecl is TGocciaFunctionDeclaration then
           TGocciaFunctionDeclaration(InnerDecl).FunctionExpression.IsAsync := True;
@@ -11989,7 +12032,8 @@ begin
       Exit;
     end;
     Advance; // consume 'function'
-    InnerDecl := FunctionStatement(False, Check(gttStar));
+    InnerDecl := FunctionStatement(False,
+      CheckWithLexicalGoal(gttStar, glgInputElementDiv));
     if InnerDecl is TGocciaFunctionDeclaration then
     begin
       FunctionDecl := TGocciaFunctionDeclaration(InnerDecl);
@@ -12419,8 +12463,8 @@ var
   // `?` (TypeScript type parameters, annotations, and optional members).
   function NextTokenFollowsClassMemberName: Boolean;
   begin
-    EnsureToken(FCurrent, DefaultLexicalGoal);
-    EnsureToken(FCurrent + 1, glgInputElementRegExp);
+    EnsureToken(FCurrent, glgInputElementDiv);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
     if FCurrent + 1 >= FTokens.Count then
       Exit(False);
     Result := FTokens[FCurrent + 1].TokenType in [
@@ -12446,7 +12490,13 @@ var
 begin
   SetLength(Elements, 0);
   SetLength(FieldOrder, 0);
-  ClassGenericParams := CollectGenericParameters(ClassTypeRanges);
+  if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    ClassGenericParams := CollectGenericParameters(ClassTypeRanges)
+  else
+  begin
+    ClassGenericParams := '';
+    ClassTypeRanges := nil;
+  end;
   SuperClassExpression := nil;
   SavedStrictModeActive := FStrictModeActive;
   SavedStrictModeSourceActive := FStrictModeSourceActive;
@@ -12471,10 +12521,13 @@ begin
         SuperClass := TGocciaIdentifierExpression(SuperClassExpression).Name
       else
         SuperClass := '';
-      TypeStart := FCurrent;
-      CollectGenericParameters;
-      AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
-        TypeStart, FCurrent));
+      if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+      begin
+        TypeStart := FCurrent;
+        CollectGenericParameters;
+        AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
+          TypeStart, FCurrent));
+      end;
     end
     else
       SuperClass := '';
@@ -12526,7 +12579,7 @@ begin
   ElementMark := 0;
   FieldMark := 0;
   try
-    while not Check(gttRightBrace) and not IsAtEnd do
+    while not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) and not IsAtEnd do
     begin
       CloseClassMemberRanges(Elements, FieldOrder, ElementMark, FieldMark,
         MemberRangeStart, Previous.Span.EndOffset, MemberKey, FieldTypeRanges);
@@ -12622,7 +12675,15 @@ begin
       // ES2026 §15.8 / §15.6: AsyncMethod and AsyncGeneratorMethod are
       // `async [no LineTerminator here] ...`; after a line break `async` is
       // the element's name; a following parameter list still continues a method.
-      if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) and
+      if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
+         not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) and
          (FCurrent + 1 < FTokens.Count) and
          not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -12631,13 +12692,13 @@ begin
       end;
 
       // Generator method syntax: *methodName() { ... } or async *methodName() { ... }
-      if Check(gttStar) then
+      if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
       begin
         Advance;
         IsGenerator := True;
       end;
 
-      IsPrivate := Match(gttHash);
+      IsPrivate := MatchWithLexicalGoal(gttHash, glgInputElementDiv);
       IsGetter := False;
       IsSetter := False;
       IsComputed := False;
@@ -12649,13 +12710,15 @@ begin
         MemberName := Consume(gttIdentifier, 'Expected property name after "#"',
           SSuggestPrivateFieldMustFollow).Lexeme
       else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
-        CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
+        CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) and
+        (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         MemberName := Advance.Lexeme;
       end
       else if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
-        CheckNext(gttStar) and (FCurrent + 1 < FTokens.Count) and
+        CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) and
+        (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
         MemberName := Advance.Lexeme;
@@ -12664,12 +12727,20 @@ begin
       // is a method, so `get` and `set` are property names rather than
       // accessor prefixes.
       else if not IsAccessor and not IsAsync and not IsGenerator and
-        CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttLess) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) then
+        CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
+        not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) then
       begin
         Advance;
         IsGetter := True;
 
-        if Check(gttLeftBracket) then
+        if CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) then
         begin
           Advance;
           ComputedKeyExpression := AssignmentAllowIn;
@@ -12691,12 +12762,20 @@ begin
             SSuggestProvideGetterPropertyName);
       end
       else if not IsAccessor and not IsAsync and not IsGenerator and
-        CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttLess) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttSemicolon) and not CheckNext(gttAssign) and not CheckNext(gttQuestion) then
+        CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
+        not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) then
       begin
         Advance;
         IsSetter := True;
 
-        if Check(gttLeftBracket) then
+        if CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) then
         begin
           Advance;
           ComputedKeyExpression := AssignmentAllowIn;
@@ -12738,13 +12817,17 @@ begin
         MemberKey := KeyRangeAtPrevious(IsPrivate);
 
       FieldType := '';
-      if Check(gttQuestion) and
+      // No expression starts after a class member's name, so the token there
+      // is read under the Div goal (#3136).
+      if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) and
          ((not IsAsync and not IsGenerator) or
-          CheckNext(gttLeftParen) or CheckNext(gttLess)) then
+          CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
+          CheckNextWithLexicalGoal(gttLess, glgInputElementDiv)) then
         Advance;
       if IsAsync or IsGenerator then
         EnsureMethodParameterList(True);
-      if Check(gttColon) and not IsGetter and not IsSetter then
+      if CheckWithLexicalGoal(gttColon, glgInputElementDiv) and
+         not IsGetter and not IsSetter then
       begin
         Advance;
         FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
@@ -12755,7 +12838,8 @@ begin
       // declaration for subclasses to implement: like an interface member it
       // has no run-time presence, so nothing of it is kept.
       if IsAbstract and not IsGetter and not IsSetter and
-         not Check(gttAssign) and not Check(gttLeftParen) and
+         not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) and
+         not Check(gttLeftParen) and
          not Check(gttLess) and CheckSemicolonOrASI then
       begin
         Match(gttSemicolon);
@@ -12767,7 +12851,7 @@ begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndField, IsStatic);
 
-        if Check(gttAssign) then
+        if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
         begin
           Advance;
           PropertyValue := ParseClassFieldInitializer;
@@ -17984,8 +18068,9 @@ begin
   // expression that may have no end (#3113).
   while (BracketStack.Count > 0) and not IsAtEnd do
   begin
-    // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`
-    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
+    // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`, and
+    // excess `>` in `class C<T>>= 2 {}` or `class C<T>> {}` (#3137).
+    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun, True);
     case StepTypeScannerToken(BracketStack, StartIndex, ARaiseOnBracketError,
            tlsrGenericFunctionType, SkippedStart) of
       tssrSkipped:
@@ -19870,6 +19955,23 @@ var
       (AMode = ssmStatement) or InInitializer);
   end;
 
+  // Whether the cursor sits right after a type alias's name or its closed type
+  // parameter list, where only '<' or '=' can follow and never a regular
+  // expression (#3136).
+  function InTypeAliasHeadBeforeAssign: Boolean;
+  begin
+    if (AMode <> ssmTypeAlias) or (FScanBracketTop <> ScanState.StackBase) then
+      Exit(False);
+    if FCurrent = StartIndex + 1 then
+      Exit(True);
+    if FCurrent <= StartIndex + 1 then
+      Exit(False);
+    WalkTypeAliasAngles(AliasWalk, FCurrent - 1);
+    Result := AliasWalk.HasList and (AliasWalk.ListEnd = FCurrent - 1) and
+      (FTokens[FCurrent - 1].TokenType in [gttGreater, gttRightShift,
+        gttUnsignedRightShift]);
+  end;
+
 begin
   StartIndex := FCurrent;
   AliasWalk := StartTypeAliasAngleWalk(StartIndex);
@@ -19890,7 +19992,15 @@ begin
       // and brackets, while keeping the default RegExp goal at top level
       // outside initializers/statements so an ASI exit never turns a leading
       // regex on the next statement into division.
-      if ScanState.NeedsOperand or
+      if InTypeAliasHeadBeforeAssign then
+      begin
+        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+        // No '/' can stand there. The caller reports it, so nothing after it
+        // is read, which could be taken for a regular expression.
+        if CurrentType in [gttSlash, gttSlashAssign] then
+          Exit;
+      end
+      else if ScanState.NeedsOperand or
          ((FScanBracketTop = ScanState.StackBase) and
           not (((AMode = ssmStatement) or
                 ((AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) and
@@ -20213,7 +20323,9 @@ var
   SkippedStart: Integer;
 begin
   repeat
-    SplitGreaterInTypeSyntax(ABracketStack.OpenAngleRun);
+    // Excess `>` in `interface I<T>>= 2 {}` or `interface I<T>> {}` closes
+    // the list so the head reports the leftover token (#3137).
+    SplitGreaterInTypeSyntax(ABracketStack.OpenAngleRun, True);
     if IsAtEnd then
       Break;
     if StepTypeScannerToken(ABracketStack, AStartIndex, True,
