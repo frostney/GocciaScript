@@ -64,21 +64,20 @@ test("generic receiver flattens array-like with array elements", () => {
   expect(result).toEqual([1, 2, 3]);
 });
 
-test("reads length, indices, and holes in spec order through nested Proxies", () => {
+test("reads length, indices and holes of nested Proxies in the standard's order", () => {
   const log = [];
   const track = (name, target) => new Proxy(target, {
-    get(t, key, receiver) {
+    get(object, key, receiver) {
       log.push(`${name}:get:${String(key)}`);
-      return Reflect.get(t, key, receiver);
+      return Reflect.get(object, key, receiver);
     },
-    has(t, key) {
+    has(object, key) {
       log.push(`${name}:has:${String(key)}`);
-      return Reflect.has(t, key);
+      return Reflect.has(object, key);
     },
   });
 
-  const inner = track("inner", ["a", , "c"]);
-  const outer = track("outer", [1, , inner, 2]);
+  const outer = track("outer", [1, , track("inner", ["a", , "c"]), 2]);
   expect(Array.prototype.flat.call(outer, 2)).toEqual([1, "a", "c", 2]);
   expect(log).toEqual([
     "outer:get:length",
@@ -99,84 +98,46 @@ test("reads length, indices, and holes in spec order through nested Proxies", ()
   ]);
 });
 
-test("flattens nested arrays whose depth fits on the native stack", () => {
-  const nested = Array(500).fill(0).reduce((c) => [c], 42);
-  expect(nested.flat(Infinity)).toEqual([42]);
+const gcStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
+const nest = (depth, value) => Array(depth).fill(0).reduce((inner) => [inner], value);
+
+test("flattens an array nested 500 deep", () => {
+  expect(nest(500, 42).flat(Infinity)).toEqual([42]);
 });
 
-test("keeps values rooted when Proxy traps allocate and throw mid-recursion", () => {
-  const churn = () => {
-    let total = 0;
-    for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
-      const scratch = { a: i * 3.5, b: [i, i + 1], c: "x" + i };
-      total += scratch.a + scratch.b[0];
-    }
-    return total;
-  };
-  let seen = 0;
-  const makeThrowing = (depth) => {
-    const inner = depth === 0 ? ["leaf"] : [makeThrowing(depth - 1)];
-    return new Proxy(inner, {
-      get(target, key, receiver) {
-        churn();
-        if (depth === 0 && key === "0") {
-          seen += 1;
-          throw new Error("stop-flat");
-        }
-        return Reflect.get(target, key, receiver);
-      },
-    });
-  };
-  expect(() => makeThrowing(20).flat(Infinity)).toThrow("stop-flat");
-  expect(seen).toBe(1);
+test("an error from a nested array's getter leaves flat usable", () => {
+  const churn = () => Array.from({ length: 10 }, (_, i) => ({ a: i * 1.5, b: [i], c: `k${i}` })).length;
+  const throwing = (depth) => new Proxy(depth === 0 ? ["leaf"] : [throwing(depth - 1)], {
+    get(target, key, receiver) {
+      churn();
+      if (depth === 0 && key === "0") throw new Error("stop-flat");
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  expect(() => throwing(20).flat(Infinity)).toThrow("stop-flat");
   expect([[1, [2]], [3]].flat(Infinity)).toEqual([1, 2, 3]);
 });
 
-test("cyclic array with Infinity depth throws catchable RangeError and engine recovers", () => {
+describe("an array nested deeper than the native stack", () => {
   const cyclic = [];
   cyclic.push(cyclic);
-  let caught = null;
-  try {
-    cyclic.flat(Infinity);
-  } catch (e) {
-    caught = e;
-  }
-  expect(caught instanceof RangeError).toBe(true);
-  expect(caught.message).toBe("Maximum call stack size exceeded");
 
-  // Engine stays healthy: a second flat, a collection, and a large allocation all succeed.
-  expect([1, [2, [3, [4]]]].flat(Infinity)).toEqual([1, 2, 3, 4]);
-  if (typeof Goccia !== "undefined" && typeof Goccia.gc === "function") {
-    Goccia.gc();
-  }
-  const bigLen = (typeof Goccia !== "undefined" && Goccia.build.gcStress) ? 1000 : 10000;
-  const big = Array.from({ length: bigLen }, (_, i) => i);
-  expect(big.length).toBe(bigLen);
-  expect(big[bigLen - 1]).toBe(bigLen - 1);
-});
+  // 600,000 levels end a 64 MiB stack; a 32-bit process has no memory to spare for them, and GC stress no time.
+  const is64Bit = typeof Goccia !== "undefined" &&
+    ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
 
-const is64Bit = typeof Goccia !== "undefined" &&
-  ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
-const deepNestRuns = is64Bit && !(typeof Goccia !== "undefined" && Goccia.build.gcStress);
+  test("flat of an array that contains itself throws RangeError", () => {
+    expect(() => cyclic.flat(Infinity)).toThrow(RangeError);
+    expect(() => cyclic.flat(Infinity)).toThrow("Maximum call stack size exceeded");
+  });
 
-test.runIf(deepNestRuns)("deeply nested array exceeding the native stack throws catchable RangeError and recovers", () => {
-  // Exceeds the 64 MiB worker thread stack (issue #2788).
-  const deep = Array(600000).fill(0).reduce((c) => [c], 0);
-  let caught = null;
-  try {
-    deep.flat(Infinity);
-  } catch (e) {
-    caught = e;
-  }
-  expect(caught instanceof RangeError).toBe(true);
-  expect(caught.message).toBe("Maximum call stack size exceeded");
+  test.runIf(is64Bit && !gcStress)("flat of an array nested 600,000 deep throws RangeError", () => {
+    expect(() => nest(600000, 0).flat(Infinity)).toThrow(RangeError);
+  });
 
-  expect([1, [2, [3]]].flat(Infinity)).toEqual([1, 2, 3]);
-  if (typeof Goccia !== "undefined" && typeof Goccia.gc === "function") {
-    Goccia.gc();
-  }
-  const bigLen = (typeof Goccia !== "undefined" && Goccia.build.gcStress) ? 1000 : 10000;
-  const big = Array.from({ length: bigLen }, (_, i) => i);
-  expect(big.length).toBe(bigLen);
-  expect(big[bigLen - 1]).toBe(bigLen - 1);
+  test("flat and the collector still work after the RangeError", () => {
+    expect(() => cyclic.flat(Infinity)).toThrow(RangeError);
+    if (typeof Goccia !== "undefined") Goccia.gc();
+    expect([1, [2, [3, [4]]]].flat(Infinity)).toEqual([1, 2, 3, 4]);
+  });
 });

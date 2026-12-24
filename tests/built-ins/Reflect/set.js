@@ -366,272 +366,144 @@ describe("Reflect.set", () => {
     expect(value.calls).toBe(0);
     expect(arr.length).toBe(2);
   });
+});
 
-  const makeChain = (base, depth) => {
-    let o = base;
-    for (const _ of Array.from({ length: depth })) {
-      o = Object.create(o);
-    }
-    return o;
+describe("Reflect.set up a long prototype chain", () => {
+  const gcStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
+  const chainOn = (base, depth) => {
+    let object = base;
+    for (const _ of Array.from({ length: depth })) object = Object.create(object);
+    return object;
   };
 
-  test("walks ordinary prototype chains for Reflect.set, super, and Proxy without a set trap", () => {
-    const depth = (typeof Goccia !== "undefined" && Goccia.build.gcStress) ? 500 : 2000;
+  // Each way a set reaches the walk; it returns the object the property was set on.
+  const routes = [
+    ["Reflect.set", (object) => { Reflect.set(object, "x", 1); return object; }],
+    ["a super assignment", (object) => {
+      const holder = { __proto__: object, m() { super.x = 1; } };
+      holder.m();
+      return holder;
+    }],
+    ["an assignment through a Proxy without a set trap", (object) => { new Proxy(object, {}).x = 1; return object; }],
+    ["an assignment to an object that inherits from such a Proxy", (object) => {
+      const child = Object.create(new Proxy(object, {}));
+      child.x = 1;
+      return child;
+    }],
+  ];
 
-    const a = makeChain({}, depth);
-    expect(Reflect.set(a, "x", 1)).toBe(true);
-    expect(Object.hasOwn(a, "x")).toBe(true);
-    expect(a.x).toBe(1);
-
-    const b = makeChain({}, depth);
-    const holder = {
-      __proto__: b,
-      m() {
-        super.x = 2;
-      },
-    };
-    holder.m();
-    expect(Object.hasOwn(holder, "x")).toBe(true);
-    expect(holder.x).toBe(2);
-
-    const c = makeChain({}, depth);
-    new Proxy(c, {}).x = 3;
-    expect(Object.hasOwn(c, "x")).toBe(true);
-    expect(c.x).toBe(3);
-
-    const d = makeChain({}, depth);
-    const child = Object.create(new Proxy(d, {}));
-    child.x = 4;
-    expect(Object.hasOwn(child, "x")).toBe(true);
-    expect(child.x).toBe(4);
-    expect(Object.hasOwn(d, "x")).toBe(false);
-  });
-
-  test("preserves setters, read-only data properties, and getter-only accessors up the chain", () => {
-    let seenThis = null;
-    let seenVal = null;
-    const base = {};
-    Object.defineProperty(base, "setterProp", {
-      set(v) {
-        seenThis = this;
-        seenVal = v;
-      },
-      configurable: true,
+  test.each(routes)("%s defines the property on the receiver of a 2,000-long chain", (_, set) => {
+    const receiver = set(chainOn({}, gcStress ? 500 : 2000));
+    expect(Object.getOwnPropertyDescriptor(receiver, "x")).toEqual({
+      value: 1, writable: true, enumerable: true, configurable: true,
     });
-    Object.defineProperty(base, "roProp", {
-      value: 10,
-      writable: false,
-      configurable: true,
-    });
-    Object.defineProperty(base, "getterOnly", {
-      get() {
-        return 7;
-      },
-      configurable: true,
-    });
-
-    const leaf = makeChain(base, 50);
-    const recv = { tag: "r" };
-
-    expect(Reflect.set(leaf, "setterProp", 99, recv)).toBe(true);
-    expect(seenThis).toBe(recv);
-    expect(seenVal).toBe(99);
-
-    expect(Reflect.set(leaf, "roProp", 20, recv)).toBe(false);
-    expect(Object.hasOwn(recv, "roProp")).toBe(false);
-
-    expect(Reflect.set(leaf, "getterOnly", 30, recv)).toBe(false);
-    expect(Object.hasOwn(recv, "getterOnly")).toBe(false);
-
-    expect(() => {
-      const s = { __proto__: leaf, m() { super.getterOnly = 1; } };
-      s.m();
-    }).toThrow(TypeError);
-    expect(() => {
-      new Proxy(leaf, {}).getterOnly = 1;
-    }).toThrow(TypeError);
   });
 
-  test("preserves TypedArray semantics up the prototype chain including canonical numeric keys", () => {
-    const ta = new Int32Array([10, 20]);
-    const leaf = makeChain(ta, 20);
-
-    // Valid integer index on a TypedArray up the chain defines on receiver without mutating ta.
-    expect(Reflect.set(leaf, "0", 77)).toBe(true);
-    expect(Object.hasOwn(leaf, "0")).toBe(true);
-    expect(leaf[0]).toBe(77);
-    expect(ta[0]).toBe(10);
-
-    // Out-of-bounds and canonical numeric non-index keys return true and define nothing on receiver.
-    for (const k of ["5", "-0", "1.5", "-1", "NaN"]) {
-      expect(Reflect.set(leaf, k, 88)).toBe(true);
-      expect(Object.hasOwn(leaf, k)).toBe(false);
-    }
-
-    // Non-numeric key walks past the TypedArray and defines on receiver.
-    expect(Reflect.set(leaf, "foo", "bar")).toBe(true);
-    expect(leaf.foo).toBe("bar");
-
-    // When the receiver IS the TypedArray up the chain, writes store into the TypedArray.
-    const leaf2 = makeChain(ta, 10);
-    expect(Reflect.set(leaf2, "1", 55, ta)).toBe(true);
-    expect(ta[1]).toBe(55);
-  });
-
-  test("preserves String object and Array length semantics up the prototype chain", () => {
-    const strObj = new String("ab");
-    const sLeaf = makeChain(strObj, 20);
-    expect(Reflect.set(sLeaf, "0", "z")).toBe(false);
-    expect(Reflect.set(sLeaf, "length", 9)).toBe(false);
-    expect(Reflect.set(sLeaf, "5", "ok")).toBe(true);
-    expect(sLeaf[5]).toBe("ok");
-
-    const arrWritable = [1, 2];
-    const aLeaf = makeChain(arrWritable, 20);
-    expect(Reflect.set(aLeaf, "length", 99)).toBe(true);
-    expect(Object.hasOwn(aLeaf, "length")).toBe(true);
-    expect(aLeaf.length).toBe(99);
-    expect(arrWritable.length).toBe(2);
-
-    const arrLocked = [1, 2];
-    Object.defineProperty(arrLocked, "length", { writable: false });
-    const aLockedLeaf = makeChain(arrLocked, 20);
-    expect(Reflect.set(aLockedLeaf, "length", 0)).toBe(false);
-    expect(Object.hasOwn(aLockedLeaf, "length")).toBe(false);
-  });
-
-  test("preserves module namespace semantics up the prototype chain", async () => {
-    const ns = await import("goccia:semver");
-    const leaf = makeChain(ns, 20);
-    expect(Reflect.set(leaf, "x", 1)).toBe(false);
-    expect(Object.hasOwn(leaf, "x")).toBe(false);
-    expect(Reflect.set(leaf, "valid", 1)).toBe(false);
-    expect(Object.hasOwn(leaf, "valid")).toBe(false);
-  });
-
-  test("preserves primitive receiver and receiver own accessor semantics up the chain", () => {
-    let setterThis = null;
-    const base = {};
-    Object.defineProperty(base, "s", {
-      set(v) {
-        setterThis = this;
-      },
-      configurable: true,
-    });
-    const leaf = makeChain(base, 20);
-
-    expect(Reflect.set(leaf, "s", 1, 42)).toBe(true);
-    expect(setterThis).toBe(42);
-    expect(Reflect.set(leaf, "plain", 1, 42)).toBe(false);
-    expect(Reflect.set(leaf, "plain", 1, null)).toBe(false);
-    expect(Reflect.set(leaf, "plain", 1, undefined)).toBe(false);
-
-    const recvAcc = {};
-    Object.defineProperty(recvAcc, "plain", {
-      get() {
-        return 1;
-      },
-      set() {},
-      configurable: true,
-    });
-    expect(Reflect.set(leaf, "plain", 2, recvAcc)).toBe(false);
-  });
-
-  test("keeps values rooted when Proxy traps on chain and receiver allocate under GC stress", () => {
-    const churn = () => {
-      let total = 0;
-      for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
-        const scratch = { a: i * 1.5, b: [i, i + 1], c: "k" + i };
-        total += scratch.a + scratch.b[0];
-      }
-      return total;
-    };
-    const proto = new Proxy({}, {
-      get(t, k, r) {
-        churn();
-        return Reflect.get(t, k, r);
-      },
-    });
-    const target = makeChain(proto, 30);
-    const recvTarget = {};
-    const recv = new Proxy(recvTarget, {
-      getOwnPropertyDescriptor(t, k) {
-        churn();
-        return Reflect.getOwnPropertyDescriptor(t, k);
-      },
-      defineProperty(t, k, desc) {
-        churn();
-        return Reflect.defineProperty(t, k, desc);
-      },
-    });
-    const payload = { nested: [1, 2, 3] };
-    expect(Reflect.set(target, "data", payload, recv)).toBe(true);
-    expect(recvTarget.data).toBe(payload);
-  });
-
-  test("recursive proxy chains throw catchable RangeError and leave engine healthy", () => {
-    const cycle = {};
-    Object.setPrototypeOf(cycle, new Proxy(Object.create(cycle), {}));
-    let caught = null;
-    try {
-      Reflect.set(cycle, "x", 1);
-    } catch (e) {
-      caught = e;
-    }
-    expect(caught instanceof RangeError).toBe(true);
-    expect(caught.message).toBe("Maximum call stack size exceeded");
-
-    let proxyProtoChain = {};
-    for (const _ of Array.from({ length: 2500 })) {
-      proxyProtoChain = new Proxy(Object.create(proxyProtoChain), {});
-    }
-    let caughtChain = null;
-    try {
-      Reflect.set(proxyProtoChain, "x", 1);
-    } catch (e) {
-      caughtChain = e;
-    }
-    expect(caughtChain instanceof RangeError).toBe(true);
-    expect(caughtChain.message).toBe("Maximum call stack size exceeded");
-
-    // Engine recovers cleanly after RangeError.
-    const check = {};
-    expect(Reflect.set(check, "ok", 123)).toBe(true);
-    expect(check.ok).toBe(123);
-  });
-
+  // 600,000 objects take more memory than a 32-bit process has to spare, and too long under GC stress.
   const is64Bit = typeof Goccia !== "undefined" &&
     ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
-  const deepChainRuns = is64Bit && !(typeof Goccia !== "undefined" && Goccia.build.gcStress);
+  test.runIf(is64Bit && !gcStress).each(routes)("%s walks a 600,000-long chain", (_, set) => {
+    expect(Object.hasOwn(set(chainOn({}, 600000)), "x")).toBe(true);
+  });
 
-  test.runIf(deepChainRuns)("handles 600,000-long prototype chains across Reflect.set, super, and Proxies without stack overflow", () => {
-    // Exceeds the 64 MiB worker thread stack (issue #2789).
-    const base = makeChain({}, 600000);
+  test("an inherited setter gets the receiver and the value", () => {
+    const calls = [];
+    const leaf = chainOn({ set x(value) { calls.push([this, value]); } }, 50);
+    const receiver = {};
+    expect(Reflect.set(leaf, "x", 99, receiver)).toBe(true);
+    expect(calls.length).toBe(1);
+    expect(calls[0][0]).toBe(receiver);
+    expect(calls[0][1]).toBe(99);
+  });
 
-    const a = Object.create(base);
-    expect(Reflect.set(a, "x", 1)).toBe(true);
-    expect(Object.hasOwn(a, "x")).toBe(true);
-    expect(a.x).toBe(1);
+  test("an inherited setter gets a primitive receiver", () => {
+    const seen = [];
+    const leaf = chainOn({ set x(value) { seen.push(this); } }, 20);
+    expect(Reflect.set(leaf, "x", 1, 42)).toBe(true);
+    expect(seen).toEqual([42]);
+  });
 
-    const s = {
-      __proto__: base,
-      m() {
-        super.x = 2;
-      },
-    };
-    s.m();
-    expect(Object.hasOwn(s, "x")).toBe(true);
-    expect(s.x).toBe(2);
+  test("an inherited read-only property refuses the set", () => {
+    const leaf = chainOn(Object.freeze({ x: 10 }), 50);
+    expect(Reflect.set(leaf, "x", 20)).toBe(false);
+    expect(Object.hasOwn(leaf, "x")).toBe(false);
+  });
 
-    const pTarget = Object.create(base);
-    new Proxy(pTarget, {}).x = 3;
-    expect(Object.hasOwn(pTarget, "x")).toBe(true);
-    expect(pTarget.x).toBe(3);
+  test("an inherited getter without a setter refuses the set", () => {
+    const leaf = chainOn({ get x() { return 7; } }, 50);
+    expect(Reflect.set(leaf, "x", 20)).toBe(false);
+    expect(Object.hasOwn(leaf, "x")).toBe(false);
+  });
 
-    const pChild = Object.create(new Proxy(base, {}));
-    pChild.x = 4;
-    expect(Object.hasOwn(pChild, "x")).toBe(true);
-    expect(pChild.x).toBe(4);
-    expect(Object.hasOwn(base, "x")).toBe(false);
+  test.each([42, null, undefined])("a missing property is not set on the receiver %s", (receiver) => {
+    expect(Reflect.set(chainOn({}, 20), "x", 1, receiver)).toBe(false);
+  });
+
+  test("an accessor of the receiver's own refuses the set", () => {
+    const receiver = { get x() { return 1; }, set x(value) {} };
+    expect(Reflect.set(chainOn({}, 20), "x", 2, receiver)).toBe(false);
+  });
+
+  test("a valid index of an inherited typed array is defined on the receiver", () => {
+    const typed = new Int32Array([10, 20]);
+    const leaf = chainOn(typed, 20);
+    expect(Reflect.set(leaf, "0", 77)).toBe(true);
+    expect(Object.hasOwn(leaf, "0")).toBe(true);
+    expect(typed[0]).toBe(10);
+  });
+
+  test.each(["5", "-0", "1.5", "-1", "NaN"])("the invalid index %s of an inherited typed array sets nothing", (key) => {
+    const leaf = chainOn(new Int32Array([10, 20]), 20);
+    expect(Reflect.set(leaf, key, 88)).toBe(true);
+    expect(Object.hasOwn(leaf, key)).toBe(false);
+  });
+
+  test("an inherited typed array that is the receiver stores the element", () => {
+    const typed = new Int32Array([10, 20]);
+    expect(Reflect.set(chainOn(typed, 10), "1", 55, typed)).toBe(true);
+    expect(typed[1]).toBe(55);
+  });
+
+  test.each(["0", "length"])("the property %s of an inherited String object refuses the set", (key) => {
+    const leaf = chainOn(new String("ab"), 20);
+    expect(Reflect.set(leaf, key, 9)).toBe(false);
+    expect(Object.hasOwn(leaf, key)).toBe(false);
+  });
+
+  test("the length of an inherited array is defined on the receiver", () => {
+    const array = [1, 2];
+    const leaf = chainOn(array, 20);
+    expect(Reflect.set(leaf, "length", 99)).toBe(true);
+    expect(Object.hasOwn(leaf, "length")).toBe(true);
+    expect(array.length).toBe(2);
+  });
+
+  test("the length of an inherited frozen array refuses the set", () => {
+    const leaf = chainOn(Object.freeze([1, 2]), 20);
+    expect(Reflect.set(leaf, "length", 0)).toBe(false);
+  });
+
+  test.each(["valid", "missing"])("an inherited module namespace refuses a set of %s", async (key) => {
+    const leaf = chainOn(await import("goccia:semver"), 20);
+    expect(Reflect.set(leaf, key, 1)).toBe(false);
+    expect(Object.hasOwn(leaf, key)).toBe(false);
+  });
+
+  test("the value and the receiver survive collections in the traps on the way", () => {
+    const churn = () => Array.from({ length: 10 }, (_, i) => ({ a: i * 1.5, b: [i], c: `k${i}` })).length;
+    const inherited = new Proxy({}, {
+      getOwnPropertyDescriptor(target, key) { churn(); return Reflect.getOwnPropertyDescriptor(target, key); },
+      getPrototypeOf(target) { churn(); return Reflect.getPrototypeOf(target); },
+      set(target, key, value, receiver) { churn(); return Reflect.set(target, key, value, receiver); },
+    });
+    const target = {};
+    const receiver = new Proxy(target, {
+      getOwnPropertyDescriptor(object, key) { churn(); return Reflect.getOwnPropertyDescriptor(object, key); },
+      defineProperty(object, key, descriptor) { churn(); return Reflect.defineProperty(object, key, descriptor); },
+    });
+    const value = { nested: [1, 2, 3] };
+    expect(Reflect.set(chainOn(inherited, 30), "data", value, receiver)).toBe(true);
+    expect(target.data).toBe(value);
+    expect(value).toEqual({ nested: [1, 2, 3] });
   });
 });

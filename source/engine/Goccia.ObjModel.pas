@@ -1205,10 +1205,11 @@ function ProxySetOM(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean)
 function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
 var D, Ex: TPropDesc; Found, FoundEx: Boolean; Cur, P, R: TValue; ND: TPropDesc; Idx: Int64; U: PUpval; Base: Integer;
 begin
-  if ObjOf(O)^.OKind = okProxy then Exit(ProxySetOM(O, Key, V, Receiver, Ok));
   Ok := False;
   SetFailReason := sfReadOnly;
   Base := TempTop;
+  { the object the walk is at, the value and the receiver, Base .. Base + 2; a loop, since a prototype chain may be
+    longer than the native stack is deep }
   PushRoot(O); PushRoot(V); PushRoot(Receiver);
   Result := False;
   while True do
@@ -1365,9 +1366,7 @@ begin
   PushRoot(ObjOf(RootAt(Base))^.Aux1);   { the target, Base + 3 }
   if IsNullish(Trap) then
   begin
-    if not EnterDelegation then begin PopRoots(4); Exit; end;
     Result := SetWithReceiver(RootAt(Base + 3), Key, RootAt(Base + 1), RootAt(Base + 2), Ok);
-    LeaveDelegation;
     PopRoots(4);
     Exit;
   end;

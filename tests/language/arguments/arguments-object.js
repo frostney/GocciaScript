@@ -255,23 +255,26 @@ describe("arguments object", () => {
     expect(() => setCallee()).toThrow(TypeError);
   });
 
-  test("Reflect.set preserves mapped arguments behavior directly and up a prototype chain", () => {
-    function run(a, b) {
-      const direct = Reflect.set(arguments, "0", 11);
-      const afterDirect = a;
-
-      // Inheriting from mapped arguments: writing an index defines on the child without changing a.
-      const child = Object.create(Object.create(arguments));
-      const onChild = Reflect.set(child, "0", 22);
-      const afterChild = a;
-
-      // Receiver IS the mapped arguments object up the chain: updates the mapped parameter.
-      const onArgsAsRecv = Reflect.set(child, "1", 33, arguments);
-      const afterRecv = b;
-
-      return [direct, afterDirect, onChild, child[0], afterChild, onArgsAsRecv, afterRecv, arguments[1]];
+  test("Reflect.set of a mapped index changes the parameter", () => {
+    function run(a) {
+      return [Reflect.set(arguments, "0", 11), a];
     }
+    expect(run(1)).toEqual([true, 11]);
+  });
 
-    expect(run(1, 2)).toEqual([true, 11, true, 22, 11, true, 33, 33]);
+  test("Reflect.set of an inherited mapped index defines it on the receiver", () => {
+    function run(a) {
+      const child = Object.create(Object.create(arguments));
+      return [Reflect.set(child, "0", 22), child[0], a];
+    }
+    expect(run(1)).toEqual([true, 22, 1]);
+  });
+
+  test("Reflect.set of an inherited mapped index changes the parameter when the arguments object is the receiver", () => {
+    function run(a) {
+      const child = Object.create(Object.create(arguments));
+      return [Reflect.set(child, "0", 33, arguments), a, arguments[0]];
+    }
+    expect(run(1)).toEqual([true, 33, 33]);
   });
 });
