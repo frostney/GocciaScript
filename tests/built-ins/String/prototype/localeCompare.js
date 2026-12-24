@@ -47,4 +47,18 @@ describe("String.prototype.localeCompare", () => {
     expect(() => "a".localeCompare("b", ["i"])).toThrow(RangeError);
     expect(() => "a".localeCompare("b", ["de_DE"])).toThrow(RangeError);
   });
+
+  test("each call compares in the locale it names", () => {
+    if (!hasFullICU) return;
+    // German sorts \u00e4 with a, Swedish after z
+    const results = [];
+    for (const locale of ["de", "sv", "de", ["sv"], new Intl.Locale("de"), "sv", undefined, "sv"]) {
+      results.push("\u00e4".localeCompare("z", locale));
+    }
+    expect(results).toEqual([-1, 1, -1, 1, -1, 1, "\u00e4".localeCompare("z"), 1]);
+    expect("a".localeCompare("A", "en", { sensitivity: "base" })).toBe(0);
+    expect("a".localeCompare("A", "en")).toBe(-1);
+    expect("2".localeCompare("10", "en-u-kn-true")).toBe(-1);
+    expect("2".localeCompare("10", "en")).toBe(1);
+  });
 });

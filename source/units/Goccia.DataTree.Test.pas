@@ -3,9 +3,12 @@ program Goccia.DataTree.Test;
 {$I Goccia.inc}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
   Math,
   SysUtils,
 
+  NativeStackBounds,
   TestingPascalLibrary,
 
   Goccia.DataTree,
@@ -25,6 +28,7 @@ type
     procedure TestYAMLTaggedNodeKeepsItsTag;
     procedure TestTOMLParsesIntoATree;
     procedure TestDepthLimitWithoutEngineGuards;
+    procedure TestLittleStackLeftStopsTheParsersBeforeTheirDepthLimit;
     procedure TestObjectHasNoText;
     procedure TestDataTreeToJSONPollsLongStringsWithoutACharge;
     procedure TestDataTreeToJSONPollsLargeContainersWithoutACharge;
@@ -90,6 +94,8 @@ begin
   Test('TOML parses into a tree', TestTOMLParsesIntoATree);
   Test('nesting past the depth limit raises without engine guards',
     TestDepthLimitWithoutEngineGuards);
+  Test('where little native stack is left the parsers raise before their depth limit',
+    TestLittleStackLeftStopsTheParsersBeforeTheirDepthLimit);
   Test('an object node has no string form', TestObjectHasNoText);
   Test('DataTreeToJSON looks at the limits inside a long string, without a charge',
     TestDataTreeToJSONPollsLongStringsWithoutACharge);
@@ -306,6 +312,86 @@ begin
     Parser.Parse('[[1]]').Free;
   finally
     Parser.Free;
+  end;
+end;
+
+const
+  THREAD_STACK = 512 * 1024;
+  // Fewer than DATA_TREE_MAX_DEPTH levels fit in what is left of it.
+  STACK_LEFT = 96 * 1024;
+  SHALLOW_LEVELS = 20;
+
+type
+  TLittleStackParses = class(TThread)
+  private
+    procedure ParseWithLittleStackLeft;
+  protected
+    procedure Execute; override;
+  public
+    DeepYAMLRaised, DeepTOMLRaised, ShallowParsed: Boolean;
+  end;
+
+procedure TLittleStackParses.ParseWithLittleStackLeft;
+var
+  Used: array[0..4095] of Byte;
+
+  function RaisesDepthError(const ALevels: Integer; const ATOML: Boolean): Boolean;
+  var
+    Text: string;
+    TOML: TGocciaTOMLParser;
+    YAML: TGocciaYAMLParser;
+  begin
+    Result := False;
+    Text := StringOfChar('[', ALevels) + StringOfChar(']', ALevels);
+    TOML := TGocciaTOMLParser.Create;
+    YAML := TGocciaYAMLParser.Create;
+    try
+      try
+        if ATOML then
+          TOML.Parse('a = ' + Text).Free
+        else
+          YAML.Parse(Text).Free;
+      except
+        on EGocciaDataDepthError do
+          Result := True;
+      end;
+    finally
+      YAML.Free;
+      TOML.Free;
+    end;
+  end;
+
+begin
+  if NativeStackPosition - NativeStackWalkLimit > STACK_LEFT then
+  begin
+    Used[0] := 1;
+    ParseWithLittleStackLeft;
+    Exit;
+  end;
+  DeepYAMLRaised := RaisesDepthError(DATA_TREE_MAX_DEPTH - 1, False);
+  DeepTOMLRaised := RaisesDepthError(DATA_TREE_MAX_DEPTH - 1, True);
+  ShallowParsed := not RaisesDepthError(SHALLOW_LEVELS, False) and
+    not RaisesDepthError(SHALLOW_LEVELS, True);
+end;
+
+procedure TLittleStackParses.Execute;
+begin
+  ParseWithLittleStackLeft;
+end;
+
+procedure TDataTreeTests.TestLittleStackLeftStopsTheParsersBeforeTheirDepthLimit;
+var
+  Parses: TLittleStackParses;
+begin
+  Parses := TLittleStackParses.Create(False, THREAD_STACK);
+  try
+    Parses.WaitFor;
+    Expect<Boolean>(Parses.FatalException = nil).ToBe(True);
+    Expect<Boolean>(Parses.DeepYAMLRaised).ToBe(True);
+    Expect<Boolean>(Parses.DeepTOMLRaised).ToBe(True);
+    Expect<Boolean>(Parses.ShallowParsed).ToBe(True);
+  finally
+    Parses.Free;
   end;
 end;
 

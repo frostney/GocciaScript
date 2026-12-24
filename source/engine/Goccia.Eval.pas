@@ -542,11 +542,11 @@ end;
 
 procedure CompileParsedModule(Prog: TGocciaProgram; const FileName: UnicodeString; Id: Integer;
   ReturnLast: Boolean; const Locations: TModuleDeclarationLocations; const ProfileName: UnicodeString;
-  var T: PFuncTemplate; var Info: TModuleInfo);
+  var T: PFuncTemplate; var Info: TModuleInfo; SourceMap: TGocciaSourceMap = nil);
 begin
   CompilingModuleId := Id;
   try
-    T := CompileProgram(Prog, FileName, ReturnLast, 3, Locations, ProfileName);
+    T := CompileProgram(Prog, FileName, ReturnLast, 3, Locations, ProfileName, SourceMap);
     Info := TakeLastModuleInfo;
     if RoundTripOn then RoundTrip(T, Info, FileName, Id);
   finally
@@ -612,7 +612,7 @@ begin
           end;
           ReportModuleWarnings(FileName);
           ExcludeHostSource(FileName);
-          CompileParsedModule(Prog, FileName, 0, ReturnLast, Locations, FileName, T, Info);
+          CompileParsedModule(Prog, FileName, 0, ReturnLast, Locations, FileName, T, Info, Map);
           Exit(True);
         end;
         if ActiveProfile.Restricted and (ModuleKey <> '') and ((EntrySource = '') or (EntrySource[1] <> #$FEFF)) then
@@ -640,7 +640,7 @@ begin
       {$IFDEF GOCCIA_FAULT_INJECTION}
       InjectFaultAt('compile-entry');   { inside the handler below, which makes any other exception a SyntaxError }
       {$ENDIF}
-      T := CompileProgram(Prog, FileName, ReturnLast, 1);
+      T := CompileProgram(Prog, FileName, ReturnLast, 1, nil, '', Map);
       if RoundTripOn then
       begin
         NoInfo := nil;
@@ -1093,7 +1093,7 @@ begin
         Prog := P.Parse;
         L.Tokens.Clear;
       end;
-      CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info);
+      CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info, Map);
       Result := True;
     except
       on E: Exception do
@@ -1138,7 +1138,7 @@ begin
         L.Tokens.Clear;
       end;
       CompileFailKind := 2;
-      T := CompileProgram(Prog, FileName, AsExpression, Goal);
+      T := CompileProgram(Prog, FileName, AsExpression, Goal, nil, '', Map);
       if (Goal = 1) and not AsExpression and RoundTripOn then
       begin
         NoInfo := nil;

@@ -331,7 +331,15 @@ check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack 
 # the reviver walk meets a deep value only when the reviver puts one in: the parser refuses deep text before the walk starts
 check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
   'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+# a pattern with many choices compiles without native stack for each of them (#2824)
+for item in 'a?' 'a*' '(?:a)?' '[ab]?' 'a{0,1}' 'a??' 'ab|' '(?=a)?'; do
+  check_small_stack "regexp-many-choices $item" 'compiled' \
+    "new RegExp('$item'.repeat(300000) + 'b'); console.log('compiled');"
+done
 # a stack of 1 MiB or less keeps a quarter of itself free (#3451); 128 KiB is the smallest the engine supports
+# the tallest tree known from real code, a chain of 658 method calls, fits a stack of 1 MiB
+check_small_stack real-chain-1024 'object' \
+  "const set = { add() { return this; } }; console.log(typeof set$(python3 -c 'print(".add(1, 2)" * 670)'));" 1024
 check_small_stack bound-instanceof-128 'done' \
   'class A {} const b = Array(900).fill(0).reduce((f) => f.bind(null), A); try { new A() instanceof b; } catch (e) { if (e.name !== "RangeError") throw e; } console.log("done");' 128
 for kib in 1024 512 128; do

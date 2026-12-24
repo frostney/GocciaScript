@@ -24,7 +24,8 @@ function NativeStackPosition: NativeUInt;
 // the thread's stack cannot be found. Found once per thread.
 function NativeStackLimit: NativeUInt;
 // Whether the calling thread's stack is a small one, whose NativeStackLimit
-// keeps less than the full reserve.
+// keeps less than the full reserve, or less than the engine's full margin
+// where an engine set it (SetNativeStackLimit).
 function NativeStackIsSmall: Boolean;
 // The lowest address a pass over a syntax tree may reach. Such a pass runs no
 // script, so it may use most of what NativeStackLimit keeps for one. It keeps

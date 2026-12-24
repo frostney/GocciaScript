@@ -12,7 +12,8 @@ unit Goccia.DataTree;
   The parsers recurse once per nesting level. They guard it with
   EnterDataDepth / LeaveDataDepth and poll CheckDataWork, which an engine
   points at its own limits (DataTreeGuards); without one, nesting deeper than
-  DATA_TREE_MAX_DEPTH raises EGocciaDataDepthError. A node that has no string
+  DATA_TREE_MAX_DEPTH, or than the native stack left holds, raises
+  EGocciaDataDepthError. A node that has no string
   form (ToText of an object) raises the engine's TypeError the same way, or
   EGocciaDataTypeError. }
 
@@ -163,6 +164,7 @@ implementation
 uses
   Math,
 
+  NativeStackBounds,
   NumberBits,
   NumericText,
   StringBuffer,
@@ -179,7 +181,10 @@ begin
     DataTreeGuards.EnterDepth(AOperation);
     Exit;
   end;
-  if GDataDepth >= DATA_TREE_MAX_DEPTH then
+  { a level takes up to about 1 KiB, so all of them fit any stack but a small
+    one; a limit of 0 is unknown bounds, which no position is below }
+  if (GDataDepth >= DATA_TREE_MAX_DEPTH) or
+     (NativeStackPosition < NativeStackWalkLimit) then
     raise EGocciaDataDepthError.Create('Maximum call stack size exceeded');
   Inc(GDataDepth);
 end;

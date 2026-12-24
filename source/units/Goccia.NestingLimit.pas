@@ -72,13 +72,15 @@ const
 
   // The native stack a level of a tall tree takes, at most, in the passes that
   // walk it after the parse: 695 bytes measured on arm64 and 451 on x86-64 in
-  // a production build, about 900 in a development build.
+  // a production build, about 900 in a development build. The tallest tree of
+  // real code above fits a stack of 1 MiB; one of MAX_TREE_HEIGHT takes up to
+  // 2.9 MiB in a production build.
   {$IF NOT DEFINED(PRODUCTION)}
   TREE_LEVEL_STACK = 1024;
   {$ELSEIF DEFINED(CPUX86_64) AND NOT DEFINED(MSWINDOWS)}
   TREE_LEVEL_STACK = 512;
   {$ELSE}
-  TREE_LEVEL_STACK = 768;
+  TREE_LEVEL_STACK = 704;
   {$IFEND}
 
   // Nesting no deeper than this is not checked against the native stack: it
@@ -97,11 +99,11 @@ const
 // re-entered many times.
 function NestingDepthExceeded(const ADepth: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 // True when, past NESTING_UNCHECKED_DEPTH levels on a small stack and
-// NESTING_ACCEPTED_DEPTH on any other, less than NATIVE_STACK_RESERVE of the
-// calling thread's native stack is left.
+// NESTING_ACCEPTED_DEPTH on any other, the calling thread's native stack is
+// used down to its NativeStackLimit.
 function NestingStackExhausted(const ADepth: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-// True when less than NATIVE_STACK_RESERVE of the calling thread's native
-// stack is left for ADepth levels. False where the bounds of the stack cannot
+// True when the calling thread's native stack is used down to its
+// NativeStackLimit, with ADepth levels open. False where the bounds of the stack cannot
 // be found, and for the levels the reserve itself holds
 // (NESTING_ACCEPTED_DEPTH).
 function NativeStackNearlyExhausted(const ADepth: Integer): Boolean;

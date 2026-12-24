@@ -492,6 +492,41 @@ describe("with statement", () => {
     });
   });
 
+  describe("that has the name of an assignment whose value runs code", () => {
+    const calls = [];
+    const value = (result) => {
+      calls.push("value");
+      return result;
+    };
+    const source = {
+      get a() {
+        calls.push("getter");
+        return 1;
+      },
+    };
+    const scope = new Proxy({}, {
+      has(_target, key) {
+        if (key !== "__withOwned") return false;
+        calls.push("has");
+        return true;
+      },
+      set(_target, key, newValue) {
+        calls.push(`set ${newValue}`);
+        return true;
+      },
+    });
+
+    test.each([
+      ["name = value()", () => { with (scope) __withOwned = value(1); }, ["value"]],
+      ["[name = value()] = []", () => { with (scope) [__withOwned = value(1)] = []; }, ["value"]],
+      ["({ a: name } = source)", () => { with (scope) ({ a: __withOwned } = source); }, ["getter"]],
+    ])("asks the object before the value and before the set: %s", (_text, run, between) => {
+      run();
+      expect(calls.splice(0)).toEqual(["has", ...between, "has", "set 1"]);
+      expect("__withOwned" in globalThis).toBe(false);
+    });
+  });
+
   describe("that does not have a name a Proxy on globalThis's prototype chain owns", () => {
     const calls = [];
     afterEach(() => {

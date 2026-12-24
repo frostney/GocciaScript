@@ -385,6 +385,16 @@ procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
 const
   SHostRunCancelled = 'Execution was cancelled by the host';
 
+{ a run's deadline is kept by a thread that sleeps until it (TLimitTimer), and one whose run has ended waits for the
+  next run instead of ending with it. Not on macOS, where each holds a file descriptor (its kqueue) }
+{$IF NOT DEFINED(GOCCIA_NO_THREADS) AND NOT DEFINED(DARWIN)}
+  {$DEFINE GOCCIA_KEEPS_LIMIT_TIMERS}
+{$ENDIF}
+threadvar
+  { thread-owned: a capture's thread, whose objects live in its image's arena, ends its timers with their runs
+    (Goccia.Clone) }
+  LimitTimersEnd: Boolean;
+
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
   of N') that no handler catches, with Aborting set. LimitsDisarm ends them (and clears an abort) but preserves a
@@ -993,7 +1003,7 @@ type
     sleeps on a kqueue timer marked critical, which the system barely delays (KQ, ADR 0314). Where the system has
     none, or no kqueue can be made, it sleeps on Wake. The engine thread also fires a passed deadline itself where
     it looks at the clock (FireLimitTimerIfDue). It is a thread of the system unit's (BeginThread) and not a TThread,
-    whose WaitFor cannot simply wait for the thread's end on the main thread (StopLimitTimer) }
+    whose WaitFor cannot simply wait for the thread's end on the main thread (EndLimitTimer) }
   TLimitTimer = class
     Thread: TThreadID;
     { set by the engine's thread, which then wakes this one: the thread ends }
@@ -1004,14 +1014,23 @@ type
     Fired: QWord;
     { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
     Lag: QWord;
-    { held by this thread while it makes its stores and by the engine's while it moves the deadline: one of them at
-      a time, and this thread makes its stores only for a deadline it finds unchanged with the lock held. So a
-      deadline that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285). The
-      engine's thread also holds it where it reads the interrupt again after raising its frame bound (RestoreStops) }
+    { held by one thread at a time. This thread holds it while it reads the deadline and writes when it looks next,
+      and while it makes its stores, which it makes only for a deadline it finds unchanged with the lock held. The
+      engine's thread holds it while it takes a kept timer, moves the deadline or takes it away. So a deadline that
+      has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285), and one of an ended
+      run is not either (StopLimitTimer, ADR 0327). The engine's thread also holds it while it sets or clears
+      RunWait (WaitForRunEvent), and where it reads the interrupt again after raising its frame bound (RestoreStops) }
     Lock: TRTLCriticalSection;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
+    { when this thread looks at the deadline again by itself (High(QWord): it does not), written with the lock held
+      before each nap: a deadline moved to a later time wakes nobody }
+    LooksAt: QWord;
+    {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+    { the next timer that waits for a run (IdleLimitTimers) }
+    NextIdle: TLimitTimer;
+    {$ENDIF}
     { the event the engine's thread waits on while it waits for something else (WaitForRunEvent), nil when it waits
       for nothing: set with the lock held, and set by this thread's fire, so the wait ends at the fire and not at
       the end of its slice, whose timed wait the system may delay as it delays this thread's }
@@ -1029,6 +1048,19 @@ type
     procedure WakeUp;
   end;
   {$ENDIF}
+
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+const
+  { the timers kept for the runs to come, in the process: past that many, a timer ends with its run }
+  IDLE_LIMIT_TIMERS_MAX = 32;
+
+var
+  IdleLimitTimers: TLimitTimer;
+  IdleLimitTimerCount: Integer;
+  { the process they were kept in: a child made by a plain fork has the list and none of its threads }
+  IdleLimitTimersProcess: SizeUInt;
+  IdleLimitTimersLock: TRTLCriticalSection;
+{$ENDIF}
 
 threadvar
   LimitTimer: TLimitTimer;
@@ -1481,15 +1513,18 @@ var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
   while not Stopping do
   begin
-    Now := GetTickCount64;
+    EnterCriticalSection(Lock);
     D := Deadline;
-    if D = Fired then
+    if D = Fired then Due := High(QWord) else Due := D + Lag;
+    LooksAt := Due;
+    LeaveCriticalSection(Lock);
+    if Due = High(QWord) then
     begin
-      { fired: asleep until a later deadline or the stop }
+      { fired, or between two runs: asleep until a later deadline or the stop }
       Nap(0);
       Continue;
     end;
-    Due := D + Lag;
+    Now := GetTickCount64;
     if Now >= Due then
     begin
       { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
@@ -1585,11 +1620,74 @@ begin
   {$ENDIF}
   T.Free;
 end;
+
+{ the engine's thread takes the timer's lock }
+procedure LockLimitTimer(T: TLimitTimer);
+begin
+  if TryEnterCriticalSection(T.Lock) = 0 then
+  begin
+    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
+    InterLockedIncrement(LimitTimerMoveWaits);
+    EnterCriticalSection(T.Lock);
+  end;
+end;
+
+{ whether the timer thread sleeps past a deadline, which must then wake it: one that looks sooner finds it by itself.
+  Read with the timer's lock held }
+function SleepsPast(T: TLimitTimer; ADeadline: QWord): Boolean; inline;
+begin
+  Result := T.LooksAt > ADeadline + T.Lag;
+end;
+{$ENDIF}
+
+{ the timer given a deadline Ms from now, which ends what this thread's engine runs }
+procedure AimLimitTimer(T: TLimitTimer; Ms: Int64);
+begin
+  T.PInterrupt := @Interrupt;
+  T.PFrameLimit := @FrameLimit;
+  {$IFNDEF GOCCIA_NO_THREADS}T.Lag := LimitTimerHoldBackMs;{$ENDIF}
+  T.Deadline := GetTickCount64 + QWord(Ms);
+end;
+
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+{ a timer whose run has ended, or nil }
+function TakeIdleLimitTimer: TLimitTimer;
+begin
+  EnterCriticalSection(IdleLimitTimersLock);
+  if IdleLimitTimersProcess <> SizeUInt(GetProcessID) then
+  begin
+    IdleLimitTimersProcess := SizeUInt(GetProcessID);
+    IdleLimitTimers := nil;
+    IdleLimitTimerCount := 0;
+  end;
+  Result := IdleLimitTimers;
+  if Result <> nil then
+  begin
+    IdleLimitTimers := Result.NextIdle;
+    Result.NextIdle := nil;
+    Dec(IdleLimitTimerCount);
+  end;
+  LeaveCriticalSection(IdleLimitTimersLock);
+end;
+
+{ False when enough of them wait already }
+function KeepIdleLimitTimer(T: TLimitTimer): Boolean;
+begin
+  EnterCriticalSection(IdleLimitTimersLock);
+  Result := IdleLimitTimerCount < IDLE_LIMIT_TIMERS_MAX;
+  if Result then
+  begin
+    T.NextIdle := IdleLimitTimers;
+    IdleLimitTimers := T;
+    Inc(IdleLimitTimerCount);
+  end;
+  LeaveCriticalSection(IdleLimitTimersLock);
+end;
 {$ENDIF}
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
   (CountForDeadline). The engine's thread holds the timer only once its event, its lock and its thread are made:
-  making any of them can fail, and the stop joins the thread (StopLimitTimer).
+  making any of them can fail, and the end of a timer joins its thread (EndLimitTimer).
   An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
   nil does not sleep. On macOS the timer also gets its kqueue; one the system cannot make (no file descriptor left)
   fails nothing: the timer then naps on its event, as late as the system wakes that }
@@ -1599,16 +1697,33 @@ var
   {$IFNDEF GOCCIA_NO_THREADS}
   Made, Locks: Boolean;
   {$ENDIF}
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  Sooner: Boolean;
+  {$ENDIF}
 begin
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  { a timer whose run has ended has no deadline and makes no store until it is given one }
+  if (LimitTimerFailsStart = 0) and not LimitTimersEnd then
+  begin
+    T := TakeIdleLimitTimer;
+    if T <> nil then
+    begin
+      LockLimitTimer(T);
+      AimLimitTimer(T, Ms);
+      Sooner := SleepsPast(T, T.Deadline);
+      LeaveCriticalSection(T.Lock);
+      LimitTimer := T;
+      if Sooner then T.WakeUp;
+      Exit;
+    end;
+  end;
+  {$ENDIF}
   T := TLimitTimer.Create;
-  T.Deadline := GetTickCount64 + QWord(Ms);
-  T.PInterrupt := @Interrupt;
-  T.PFrameLimit := @FrameLimit;
+  AimLimitTimer(T, Ms);
   {$IFDEF GOCCIA_NO_THREADS}
   LimitTimer := T;
   CountForDeadline;
   {$ELSE}
-  T.Lag := LimitTimerHoldBackMs;
   {$IFDEF DARWIN}
   T.KQ := -1;
   {$ENDIF}
@@ -1644,25 +1759,22 @@ end;
   timer thread makes its stores only with the lock held and only for a deadline it then finds unchanged. So with
   the lock held here, a fire for the old deadline has either landed, and EndsAbort clears it, or will never be made;
   and a fire for the new deadline, which waits for the lock, comes after the clear and is not lost to it (ADR 0285).
-  The timer thread holds the lock for three stores }
+  The timer thread holds the lock only for a few reads and stores }
 procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean);
 {$IFNDEF GOCCIA_NO_THREADS}
-var Since: QWord;
+var Since: QWord; Sooner: Boolean;
 {$ENDIF}
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
-  if TryEnterCriticalSection(LimitTimer.Lock) = 0 then
-  begin
-    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
-    InterLockedIncrement(LimitTimerMoveWaits);
-    EnterCriticalSection(LimitTimer.Lock);
-  end;
+  LockLimitTimer(LimitTimer);
   {$ENDIF}
   LimitTimer.Deadline := NewDeadline;
   if EndsAbort then ClearTimeoutAbort;
   {$IFNDEF GOCCIA_NO_THREADS}
+  { a timer thread a test holds at its fire (LimitTimerHoldsFire) sleeps until it is woken }
+  Sooner := SleepsPast(LimitTimer, NewDeadline) or LimitTimerHoldsFire;
   LeaveCriticalSection(LimitTimer.Lock);
-  LimitTimer.WakeUp;
+  if Sooner then LimitTimer.WakeUp;
   { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
@@ -2213,23 +2325,59 @@ begin
     SetErrorHostSuggestion(Pending, SSuggestStackMemoryLimitExceeded);
 end;
 
+{$IFNDEF GOCCIA_NO_THREADS}
 { the timer thread stopped, joined and freed. The join sleeps until the thread has ended and takes no turns of its
   own: TThread.WaitFor on the main thread looks for the end every 100 ms only (it polls CheckSynchronize), and a loop
   of ThreadSwitch until the end gave the processor to the machine's other threads, on a hosted Intel Mac runner for
   more than 30 ms in 89 of 5,030 runs (ADR 0324) }
-procedure StopLimitTimer;
+procedure EndLimitTimer(T: TLimitTimer);
 begin
-  {$IFNDEF GOCCIA_NO_THREADS}
-  LimitTimer.Stopping := True;
-  LimitTimer.WakeUp;
-  WaitForThreadTerminate(LimitTimer.Thread, 0);
-  CloseThread(LimitTimer.Thread);
-  FreeLimitTimer(LimitTimer, True);
-  {$ELSE}
-  LimitTimer.Free;
+  T.Stopping := True;
+  T.WakeUp;
+  WaitForThreadTerminate(T.Thread, 0);
+  CloseThread(T.Thread);
+  FreeLimitTimer(T, True);
+end;
+{$ENDIF}
+
+{ the run's deadline ends. Its timer waits for the next run where timers are kept, with no deadline, taken from it
+  with the lock held, as a move does (MoveLimitTimer): a fire for the ended run has landed, and the caller clears it,
+  or is never made, so it cannot reach the engine that takes the timer next. The thread sleeps on, wakes at most
+  once for the old deadline and finds none }
+procedure StopLimitTimer;
+var T: TLimitTimer;
+begin
+  T := LimitTimer;
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  if not LimitTimersEnd then
+  begin
+    LockLimitTimer(T);
+    { both in one step: a deadline of 0 that has not fired would be due }
+    T.Deadline := 0;
+    T.Fired := 0;
+    T.PInterrupt := nil;
+    T.PFrameLimit := nil;
+    LeaveCriticalSection(T.Lock);
+    { tests only: a timer thread held at its fire sleeps until it is woken }
+    if LimitTimerHoldsFire then T.WakeUp;
+    LimitTimer := nil;
+    if KeepIdleLimitTimer(T) then Exit;
+  end;
   {$ENDIF}
   LimitTimer := nil;
+  {$IFDEF GOCCIA_NO_THREADS}T.Free;{$ELSE}EndLimitTimer(T);{$ENDIF}
 end;
+
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+procedure EndIdleLimitTimers;
+var T: TLimitTimer;
+begin
+  repeat
+    T := TakeIdleLimitTimer;
+    if T <> nil then EndLimitTimer(T);
+  until T = nil;
+end;
+{$ENDIF}
 
 { the reserve this engine did not spend goes back to the job, and the engine lets go of the budget: when its limits
   disarm, and when the VM or its thread ends with them still armed }
@@ -7606,7 +7754,7 @@ threadvar
 const
   { how far below the re-entry floor a frame push from the interpreter may still go: the native entries (CallValue,
     Construct, GeneratorResume) refuse at the floor, so a push here only meets this backstop through a native path
-    that skipped them; it stays within Goccia.Core's NATIVE_STACK_MARGIN }
+    that skipped them; both shrink with a small stack (NativeStackShare) and stay within Goccia.Core's margin }
   REENTRY_BACKSTOP_SLACK = 256 * 1024;
   { how far above the native stack guard (Goccia.Core NativeStackLow, where a built-in's call is refused) re-entering
     the interpreter is refused: the code that catches a refused re-entry (a generator resume refused before its body
@@ -7634,7 +7782,8 @@ begin
 end;
 
 const
-  { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN, 512 KB) }
+  { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN; both
+    shrink with a small stack, NativeStackShare) }
   REALM_STACK_LOAN = 128 * 1024;
 
 procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
@@ -9623,6 +9772,42 @@ begin
   PopRoots(1);
 end;
 
+{ opHasGlobalRef where its cache does not answer: §9.1.1.4.1 HasBinding(N) of the global environment }
+function XHasGlobalRef(Key: PStr; var Found: Boolean): Boolean; noinline;
+var O: PObj; Observable: Boolean;
+begin
+  O := ObjOf(GlobalObj);
+  Found := (GLexFind(Key) >= 0) or (ShapeLookup(O^.Shape, Key) >= 0);
+  Result := Found or InheritedHasV(O, Key, Found, Observable);
+end;
+
+{ opSetGlobalRef where its cache does not answer: §6.2.5.6 PutValue(V, W) for the reference opHasGlobalRef resolved.
+  Found: the global environment had the name then. A name it did not have is a ReferenceError in strict code (step 2.a)
+  and becomes a property of the global object in non-strict code (step 2.c), whatever the value has declared since }
+function XSetGlobalRef(IC: PPropIC; V: TValue; Found, Strict: Boolean): Boolean; noinline;
+var CI: Integer; O: PObj;
+begin
+  if not Found then
+  begin
+    if Strict then Exit(XThrowNotDefined(IC^.Key));
+    Exit(SetVS(GlobalObj, IC^.Key, V, False));
+  end;
+  CI := GLexFind(IC^.Key);
+  if CI >= 0 then Exit(GLexSet(CI, V));
+  O := ObjOf(GlobalObj);
+  CI := ShapeLookup(O^.Shape, IC^.Key);
+  if CI < 0 then Exit(XGlobalSetInherited(IC^.Key, V, True, Strict));
+  { (as opSetGlobal caches it: never a strict-types typed var's) }
+  if ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and (GlobalVarType(IC^.Key) = 0) then
+  begin
+    IC^.Shape := O^.Shape;
+    IC^.Slot := CI;
+    SetSlot(O, CI, V);
+    Exit(True);
+  end;
+  Result := SetVS(GlobalObj, IC^.Key, V, Strict);
+end;
+
 { a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
 function XPrivateKey(Name: PStr; Flags: Word): PStr; noinline;
 begin
@@ -10069,12 +10254,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..84] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -10105,6 +10290,21 @@ begin
   for N := 0 to A^.Len - 1 do
     if P[N] <> Q[N] then Exit(False);
   Result := True;
+end;
+
+{ FastLoop's opHasGlobalRef and opSetGlobal, out of line for its registers: whether the global object still has the
+  cached shape, so the name is there; and the store to its cached slot }
+function FastHasGlobal(IC: PPropIC): Boolean; noinline;
+begin
+  Result := ObjOf(GlobalObj)^.Shape = IC^.Shape;
+end;
+
+function FastSetGlobal(IC: PPropIC; V: TValue): Boolean; noinline;
+var O: PObj;
+begin
+  O := ObjOf(GlobalObj);
+  Result := O^.Shape = IC^.Shape;
+  if Result then SetSlot(O, IC^.Slot, V);
 end;
 
 { FastLoop's opGetElem past its fast paths, as Execute's: GetElemV, its result in Dst^ }
@@ -10902,7 +11102,7 @@ var
   Counted: Boolean;
   {$IFDEF GOCCIA_NO_THREADS}CountedFast: Boolean;{$ENDIF}
   Key: PStr;
-  Bool, Obs: Boolean;
+  Bool: Boolean;
   H: ^THandler;
   Done: Boolean;
   Ok: Boolean;
@@ -12961,25 +13161,34 @@ LReload:
       opHasGlobalRef:
         begin
           IC := @Tpl^.ICs[I shr 40];
-          O := ObjOf(GlobalObj);
-          Bool := (GLexFind(IC^.Key) >= 0) or (ShapeLookup(O^.Shape, IC^.Key) >= 0);
-          if not Bool then
+          if ObjOf(GlobalObj)^.Shape = IC^.Shape then R[A] := VTrue
+          else
           begin
             Fr^.PC := PC;
-            if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
+            if not XHasGlobalRef(IC^.Key, Bool) then goto LThrow;
+            R[A] := MkBool(Bool);
           end;
-          R[A] := MkBool(Bool);
+        end;
+      opSetGlobalRef:
+        begin
+          IC := @Tpl^.ICs[I shr 40];
+          B := (I shr 24) and $FFFF;
+          O := ObjOf(GlobalObj);
+          if (R[B] = VTrue) and (O^.Shape = IC^.Shape) then SetSlot(O, IC^.Slot, R[A])
+          else
+          begin
+            Fr^.PC := PC;
+            if not XSetGlobalRef(IC, R[A], R[B] = VTrue, Tpl^.IsStrict) then goto LThrow;
+          end;
         end;
       opThrowConst:
         begin
           Fr^.PC := PC;
-          { B = 1: 13.5.1.2 delete of a super reference; 2: a strict assignment to a binding (Consts[C]) its object
-            environment lost; 3: a ReferenceError with the message Consts[C] (Annex B call assignment targets); 4: a
-            TypeError with the message Consts[C] (an enum member with no initializer after a member that is no
-            Number) }
+          { B = 1: 13.5.1.2 delete of a super reference; 3: a ReferenceError with the message Consts[C] (Annex B call
+            assignment targets); 4: a TypeError with the message Consts[C] (an enum member with no initializer after a
+            member that is no Number) }
           case (I shr 24) and $FFFF of
             1: ThrowError('ReferenceError', 'Unsupported reference to ''super''');
-            2: XThrowNotDefined(PStr(PtrOf(K[I shr 40])));
           else XThrowConstMessage((I shr 24) and $FFFF, PStr(PtrOf(K[I shr 40])));
           end;
           goto LThrow;
@@ -13674,9 +13883,15 @@ initialization
   GCShapeSweepHook := @ForgetRetiredShapesVM;
   InitFastOps;
   {$IFDEF GOCCIA_NO_THREADS}DeadlinePollHook := @PollDeadline;{$ENDIF}
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}InitCriticalSection(IdleLimitTimersLock);{$ENDIF}
   {$IFDEF GOCCIA_JIT}JitOn;{$ENDIF}
-{$IFDEF GOCCIA_JITSTATS}
+
 finalization
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  EndIdleLimitTimers;
+  DoneCriticalSection(IdleLimitTimersLock);
+  {$ENDIF}
+{$IFDEF GOCCIA_JITSTATS}
   WriteLn(ErrOutput, 'jitentries ', JitEntries);
   WriteLn(ErrOutput, 'jitfallbacks ', JitFallbacks);
   WriteLn(ErrOutput, 'jitcompiles ', JitCompiles, ' bytes ', JitCodeBytes);
@@ -13689,7 +13904,6 @@ finalization
   end;
 {$ENDIF}
 {$IFDEF GOCCIA_BAILSTATS}
-finalization
   for FastOpI := 0 to 255 do
     if BailCounts[FastOpI] > 0 then WriteLn(ErrOutput, 'bail ', FastOpI, ' ', BailCounts[FastOpI]);
 {$ENDIF}
