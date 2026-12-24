@@ -12844,7 +12844,7 @@ const REGEXP_DEADLINE_CASES: {
   {
     name: "A search that clears the slots of a pattern of many groups at each start position",
     build: () => '"a".repeat(20000)',
-    setup: (scale) => `const re = new RegExp("a" + "(b)".repeat(${16_000 * scale}));`,
+    setup: (scale) => `const re = new RegExp("a" + "(b)".repeat(${32_000 * scale}));`,
     call: "re.test(text)",
   },
   // one attempt below one look of the matcher's steps, whose every choice point saves all the capture slots: its work
@@ -12867,11 +12867,11 @@ const REGEXP_DEADLINE_CASES: {
   { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
   // a split into 900 parts, below one look of the loop, that pushes every group of a pattern whose groups grow with
   // the scale, each search below one look of the matcher and without a choice point: only the groups bring a look of
-  // the loop before its end
+  // the loop before its end. At the largest size the parts' 21,600,900 strings fit a 32-bit build's 700 MB
   {
     name: "A split at a pattern of many groups",
-    build: (scale) => `("b" + "a".repeat(${1_000 * scale})).repeat(900)`,
-    setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_000 * scale}));`,
+    build: (scale) => `("b" + "a".repeat(${1_500 * scale})).repeat(900)`,
+    setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_500 * scale}));`,
     call: "text.split(re).length",
   },
   // a needle that nearly matches at every position: finding the positions is most of the call. 10,000 matches or
@@ -12881,7 +12881,12 @@ const REGEXP_DEADLINE_CASES: {
     build: (scale) => `("a".repeat(200) + "b").repeat(${10_000 * scale})`,
     call: 'text.replaceAll("a".repeat(100) + "b", "c").length',
   },
-  { name: "A replaceAll of a string", build: (scale) => `"a".repeat(${4_000_000 * scale})`, call: 'text.replaceAll("a", "b").length' },
+  // at most 40,000,000 matches: their positions, the copies of the text and the result fit a 32-bit build's 700 MB
+  {
+    name: "A replaceAll of a string",
+    build: (scale) => `"a".repeat(${Math.min(4_000_000 * scale, 40_000_000)})`,
+    call: 'text.replaceAll("a", "b").length',
+  },
   // a replacement template of a million code units: the result is built in a loop of its own, after the matches are
   // found, and fewer than 1,024 of them take seconds
   {
