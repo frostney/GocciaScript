@@ -313,7 +313,7 @@ export function outputLines({
 
 export const HOSTS_TITLE = "Call it from your program";
 export const HOSTS_TEXT =
-  "Start one GocciaRunner for each script. It exits with 0 when the script finished. Any other code means that it did not: 1 when the script failed, reached a limit or could not have its changes written back. The reason is on standard error. GocciaRunner is a reference host, an example of what your own program can do when it embeds the engine.";
+  "Start one GocciaRunner for each script. It exits with 0 when all went well, and with 1 when the script failed, reached a limit or could not have its changes written back. 2 means that nothing ran, and 70 that the engine itself failed. The reason is on standard error. GocciaRunner is a reference host, an example of what your own program can do when it embeds the engine.";
 export const HOSTS_LINK = {
   href: "/docs/sandbox",
   label: "Guide to the sandbox",

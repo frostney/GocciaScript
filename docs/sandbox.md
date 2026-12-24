@@ -56,9 +56,11 @@ GocciaRunner task.ts --copy batch.json --diff=unified
 
 `report.txt` is in the diff and not on your disk. To keep what a script writes, copy the file or the directory in with `--copy-rw`: after a run that succeeded, its changed files are written back. [Copy inputs](permissions.md#copy-inputs) and [Write-back](permissions.md#write-back) have the rules.
 
+`--copy` and `--copy-rw` turn sandbox mode on. With nothing to copy in, pass `--sandbox`: without any of the three, `GocciaRunner` runs the script on your own file system, which is not a sandbox.
+
 ## What a script can reach
 
-| | Without an option | Your option |
+| | In sandbox mode, with no other option | Your option |
 |---|---|---|
 | Files | The script itself | `--copy`, `--copy-rw` |
 | All files of the sandbox, copies included | In memory: 16 MiB, 4,096 files and directories | `--max-fs-bytes`, `--max-fs-nodes` |

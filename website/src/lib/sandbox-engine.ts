@@ -53,13 +53,14 @@ export async function runSandbox(
     const body = (await runWithRedeployRetry(shared, module, request, {
       onStarted,
       currentModuleUrl: async () => {
+        if (!isLatest()) return null;
         const deployed = await fetchDeployedBrowserEngine(version);
-        return (
-          deployed && {
-            url: deployed.modules.loader,
-            icuDataUrl: deployed.modules.icuData,
-          }
-        );
+        // `stop()` reaches no run while this one waits here.
+        if (!deployed || !isLatest()) return null;
+        return {
+          url: deployed.modules.loader,
+          icuDataUrl: deployed.modules.icuData,
+        };
       },
     })) as RunOutput & { exitCode: number | null; signal: string | null };
     const stderr =
