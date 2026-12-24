@@ -24,7 +24,7 @@ When your change affects behavior visible to users or contributors, update the r
 | Architecture change | The relevant `docs/` file ([architecture.md](docs/architecture.md), [bytecode-vm.md](docs/bytecode-vm.md), [core-patterns.md](docs/core-patterns.md), etc.) |
 | New design decision | ADR under [docs/adr/](docs/adr/), its number taken with `npx tsx scripts/adr.ts new "<title>"` ([Numbering](docs/adr/README.md#numbering)) |
 | User-facing feature | [README.md](README.md) |
-| New page under `docs/` | Its place in the site's docs menu, in [`docs-groups.ts`](website/src/lib/docs-groups.ts) |
+| New page under `docs/`, other than an ADR | Its place in the site's docs menu, in [`docs-groups.ts`](website/src/lib/docs-groups.ts) |
 | Workflow or style change | The relevant file under [docs/contributing/](docs/contributing/) |
 
 **Documentation standards:**

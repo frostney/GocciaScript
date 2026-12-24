@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import GithubSlugger from "github-slugger";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { structure } from "fumadocs-core/mdx-plugins";
 import { GET } from "@/app/llms.txt/route";
 import {
   DOCS_PARTS,
@@ -15,7 +14,6 @@ import {
   docsParts,
   docsSource,
 } from "@/lib/docs-source";
-import { plainText } from "@/lib/docs-title";
 import { renderDocsIndexMarkdown } from "@/lib/site-markdown";
 
 const PATHS = docsSource.getPages().map(({ path }) => path);
@@ -30,10 +28,9 @@ function page(slug: string) {
 async function headingIds(path: string): Promise<string[]> {
   const found = docsSource.getPages().find((page) => page.path === path);
   if (!found) throw new Error(`no docs page ${path}`);
-  const slugger = new GithubSlugger();
-  return fromMarkdown(await found.data.getText("raw"))
-    .children.filter((node) => node.type === "heading")
-    .map((node) => slugger.slug(plainText(node)));
+  return structure(await found.data.getText("raw")).headings.map(
+    ({ id }) => id,
+  );
 }
 
 describe("the groups of the docs", () => {

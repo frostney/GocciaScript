@@ -19,14 +19,6 @@ Edit route UI under `src/app/` and `src/components/`. Edit documentation in the 
 
 The collection's directory is `../docs`, and the repository's `README.md`, the page `/docs/overview`, is named from there as `../README.md`; `src/lib/docs-source.ts` gives every page its path from the repository root again. The directory decides what the dev server watches: to notice a page that is added or removed, Fumadocs watches every file below a collection's directory, whatever its `files` patterns say. With the repository root as that directory it watched every file in the repository, `node_modules` included, and on macOS the dev server answered no docs page (#3055). An edit to `README.md` or to a page under `docs/` shows without a restart, and so does a page added under `docs/`. The repository's `README.md` is outside the watched directory, so restart the dev server after adding or removing it. `scripts/check-docs-watch.ts`, which `bun run test` runs, fails when that watcher is asked for anything but `source.config.ts`, `README.md` and `docs/`; its header says what it cannot see.
 
-### The docs menu
-
-`src/lib/docs-groups.ts` says where each page belongs: the groups of the menu beside a page, of `/docs` and of `llms.txt`, by what the reader wants to do and in the order they need it. The pages before and after a page follow it too. A new page under `docs/` needs an entry there, with a line that says what the reader finds; `src/__tests__/docs-groups.test.ts` fails and names the page while it has none. An ADR needs no entry: the page that lists them all is its place. An entry with a `section` is a link to a part of a page that belongs to another group.
-
-`/docs` was the README until December 2026. A link to one of its headings, such as `/docs#getting-started`, goes on to `/docs/overview` in the browser (`src/components/docs-moved-anchors.tsx`).
-
-Where the text of a link is the name of a file of the docs, such as `testing.md`, the site shows the title of the page it leads to (`src/lib/remark-doc-links.ts`).
-
 Fonts (Instrument Serif, IBM Plex Sans, and JetBrains Mono) are self-hosted: the font files live in `src/fonts` and are loaded through `next/font/local` in `src/lib/fonts.ts`, so builds make no requests to Google Fonts. The OG image generator (`src/app/opengraph-image.tsx`) reads the matching display and body fonts from `src/fonts/og`. See `src/fonts/README.md`.
 
 The logo's sources are SVG: `logo.svg` and `logo-dark.svg` in the repository root, which the README shows, and `src/app/icon.svg`, the tab icon drawn for small sizes. The header, `/docs/overview`, share image and `src/app/apple-icon.tsx` draw it with `src/components/logo-mark.tsx`. After changing a source, run `bun scripts/build-logo.ts` from the repository root to redraw `public/logo.png` and `src/app/favicon.ico`.
@@ -45,6 +37,14 @@ A build **fails** when a page loads over 5% more JavaScript or CSS at first than
 - Astryx has one stylesheet for all of its components. `scripts/lib/used-astryx-styles.mjs`, a PostCSS step of production builds, leaves out the rules for classes that no Astryx module the site can load names. It needs each component imported from its own path (`@astryxdesign/core/Card`), and stops the build otherwise. `scripts/check-component-styles.ts`, part of `build` too, fails when a class in the built code has lost its rule.
 
 An external image in the Markdown, such as the README's badges, is sized at build time so that the page can give its `<img>` a `width` and `height`: the build requests it from its host. An image in the repository is bundled by the build and needs no request. External images are sized by `remarkExternalImages` in `src/lib/docs-image-options.ts`, not by Fumadocs' image plugin (`external: false`), whose bundled reader never returns on some crafted answers (#2905). Unlike the requests of `scripts/fetch-binaries.ts` below, an image is requested once and not asked again. The step gives each such request 10 seconds, its body included, reads at most 512 KiB of the answer (4 KiB of an error page), and reads the size of an SVG, PNG, JPEG, GIF or WebP image with `src/lib/image-size.ts`, in time that grows in step with the bytes read. An image of another type (such as AVIF, BMP, ICO or TIFF), one whose size is not in its first 512 KiB (such as a JPEG with large metadata before its frame header), or one whose host refuses, fails, answers with an error, does not answer in time or sends bytes whose size cannot be read, is rendered without a size, and the build log names it in a one-line warning (`[Remark Image] Failed obtain image size for <url>`), so an image host cannot fail or stall the build (#2807). `src/__tests__/docs-images.test.ts` runs the build's image plugins against such answers and against crafted answers that held the build before.
+
+## The docs menu
+
+`src/lib/docs-groups.ts` says where each page belongs: the groups of the menu beside a page, of `/docs` and of `llms.txt`, by what the reader wants to do and in the order they need it. The pages before and after a page follow it too. A new page under `docs/` needs an entry there, with a line that says what the reader finds; `src/__tests__/docs-groups.test.ts` fails and names the page while it has none: run `bun run test`, which reads the list of pages again first. An ADR needs no entry: the page that lists them all is its place. An entry with a `section` is a link to a part of a page that belongs to another group.
+
+`/docs` was the README until December 2026. A link to one of its headings, such as `/docs#getting-started`, goes on to `/docs/overview` in the browser (`src/components/docs-moved-anchors.tsx`).
+
+Where the text of a link is the name of a file of the docs, such as `testing.md`, the site shows the title of the page it leads to (`src/lib/remark-doc-links.ts`). `README.md` keeps its name.
 
 ## Playground engines
 

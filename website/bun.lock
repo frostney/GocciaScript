@@ -32,7 +32,6 @@
         "@types/node": "^20",
         "@types/react": "^19",
         "@types/react-dom": "^19",
-        "github-slugger": "2.0.0",
         "gpt-tokenizer": "^3.4.0",
         "micromark-util-types": "^2.0.2",
         "tailwindcss": "^4",

@@ -8,28 +8,6 @@ import { DOCS_DESCRIPTION, DOCS_TITLE, docsParts } from "@/lib/docs-source";
 
 type Group = ReturnType<typeof docsParts>[number]["groups"][number];
 
-/** The groups in up to three columns about as long as each other, read from top
- *  to bottom, so that the order stays the same on a screen with fewer. */
-export function docsColumns<T extends { links: unknown[] }>(
-  groups: T[],
-  count = 3,
-): T[][] {
-  // A heading takes about the room of two links.
-  const length = (column: T[]) =>
-    column.reduce((sum, { links }) => sum + links.length + 2, 0);
-  if (count === 1 || groups.length <= 1) return [groups];
-  const splits = groups
-    .slice(1)
-    .map((_, index) => [
-      groups.slice(0, index + 1),
-      ...docsColumns(groups.slice(index + 1), count - 1),
-    ]);
-  const tallest = (columns: T[][]) => Math.max(...columns.map(length));
-  return splits.reduce((best, split) =>
-    tallest(split) < tallest(best) ? split : best,
-  );
-}
-
 /** `/docs`: every page of the docs in its group. */
 export function DocsIndex() {
   const [use, work] = docsParts();
@@ -64,19 +42,15 @@ export function DocsIndex() {
 function DocsGroups({ groups, level }: { groups: Group[]; level: 2 | 3 }) {
   return (
     <Grid columns={{ minWidth: 300, max: 3 }} columnGap={10} rowGap={10}>
-      {docsColumns(groups).map((column) => (
-        <VStack key={column[0].id} gap={10}>
-          {column.map(({ id, title, text, links }) => (
-            <VStack key={id} gap={4}>
-              <VStack gap={1}>
-                <Heading id={id} level={level}>
-                  {title}
-                </Heading>
-                <Text color="secondary">{text}</Text>
-              </VStack>
-              <DocsLinks links={links} />
-            </VStack>
-          ))}
+      {groups.map(({ id, title, text, links }) => (
+        <VStack key={id} gap={4}>
+          <VStack gap={1}>
+            <Heading id={id} level={level}>
+              {title}
+            </Heading>
+            <Text color="secondary">{text}</Text>
+          </VStack>
+          <DocsLinks links={links} />
         </VStack>
       ))}
     </Grid>

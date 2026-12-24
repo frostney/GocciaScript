@@ -54,15 +54,14 @@ export function nameDocLinks(
 
 export function remarkDocLinks() {
   return (tree: Root, file: { path?: string; data: unknown }) => {
-    const page = file.path?.replace(/\\/g, "/");
-    // The page's path from the repository root: README.md, or below docs/.
-    const at = page?.lastIndexOf("/docs/") ?? -1;
-    if (!page || (at < 0 && !page.endsWith("/README.md"))) return;
-    const root = at < 0 ? path.posix.dirname(page) : page.slice(0, at);
+    if (!file.path) return;
+    // As in `source.config.ts`: the site is built in its own directory.
+    const root = path.resolve("..");
+    const page = path.relative(root, file.path).replace(/\\/g, "/");
     const compiler = (file.data as CompilerData)._compiler;
-    nameDocLinks(tree, path.posix.relative(root, page), (linked) => {
-      if (linked !== "README.md" && !/^docs\/.*\.md$/.test(linked)) return;
-      const target = path.posix.join(root, linked);
+    nameDocLinks(tree, page, (linked) => {
+      if (!/^docs\/.*\.md$/.test(linked)) return;
+      const target = path.join(root, linked);
       try {
         const title = titleFromMarkdown(readFileSync(target, "utf8"), linked);
         compiler?.addDependency(target);

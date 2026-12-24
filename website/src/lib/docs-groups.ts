@@ -131,11 +131,29 @@ const USE: DocsGroup[] = [
     entries: [
       {
         path: "docs/testing-api.md",
-        text: "test, expect, mocks, fake timers and snapshots, as in Vitest.",
+        text: "test, expect, mocks and fake timers, as in Vitest.",
       },
       {
         path: "docs/testing-custom-matchers.md",
         text: "Add your own checks to expect.",
+      },
+      {
+        path: "docs/testing.md",
+        section: "snapshot-testing",
+        title: "Snapshot tests",
+        text: "Compare a value with the one an earlier run saved.",
+      },
+      {
+        path: "docs/testing.md",
+        section: "gocciatestrunner-options",
+        title: "Test runner options",
+        text: "Choose files, run them side by side, and set time limits.",
+      },
+      {
+        path: "docs/testing.md",
+        section: "coverage",
+        title: "Coverage",
+        text: "See which lines and branches of your code ran.",
       },
     ],
   },

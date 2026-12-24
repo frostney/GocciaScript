@@ -29,9 +29,8 @@ export function DocsNav({ parts }: Props) {
   const nav = useRef<HTMLElement>(null);
 
   // The page on show can be further down the list than the window shows.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: again for each page
   useEffect(() => {
-    const item = nav.current?.querySelector<HTMLElement>("[aria-current=page]");
+    const item = nav.current?.querySelector(`a[href="${active}"]`);
     const frame = nav.current?.parentElement;
     if (!item || !frame) return;
     const { top, bottom } = item.getBoundingClientRect();

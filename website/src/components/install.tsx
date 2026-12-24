@@ -430,8 +430,7 @@ export function Install({
         <div className="install-next">
           <h2>Next</h2>
           <p>
-            <Link href="/docs">Read the docs</Link> for a full language tour, or
-            jump straight into the{" "}
+            <Link href="/docs">Read the docs</Link>, or jump straight into the{" "}
             <Link href="/playground?example=coffee-typed">Playground</Link> to
             try the runtime in your browser.
           </p>

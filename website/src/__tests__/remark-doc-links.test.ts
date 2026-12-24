@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { plainText, titleFromMarkdown } from "@/lib/docs-title";
-import { nameDocLinks } from "@/lib/remark-doc-links";
+import { nameDocLinks, remarkDocLinks } from "@/lib/remark-doc-links";
 
 /** The text of a paragraph of `file` as the site shows it. */
 function shown(markdown: string, file = "docs/testing.md"): string {
@@ -43,6 +44,21 @@ describe("a link whose text is the name of a file", () => {
     ])
       expect(shown(markdown)).toBe(text);
   });
+});
+
+test("the title is the page's own, and README.md keeps its name", () => {
+  const tree = fromMarkdown(
+    "[built-ins.md](built-ins.md), [README.md](../README.md), [no.md](no.md)",
+  );
+  const watched: string[] = [];
+  remarkDocLinks()(tree, {
+    path: path.resolve("../docs/testing.md"),
+    data: {
+      _compiler: { addDependency: (file: string) => watched.push(file) },
+    },
+  });
+  expect(plainText(tree)).toBe("Built-in Objects, README.md, no.md");
+  expect(watched).toEqual([path.resolve("../docs/built-ins.md")]);
 });
 
 test("a title is the first heading, without its markup", () => {
