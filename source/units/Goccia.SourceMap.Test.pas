@@ -572,6 +572,11 @@ begin
     Expect<Boolean>(Map.Translate(1, 6, SrcLine, SrcCol)).ToBe(True);
     Expect<Integer>(SrcLine).ToBe(1);
     Expect<Integer>(SrcCol).ToBe(11);
+
+    // Column 0 means that the caller does not know the column.
+    Expect<Boolean>(Map.Translate(1, 0, SrcLine, SrcCol)).ToBe(True);
+    Expect<Integer>(SrcLine).ToBe(1);
+    Expect<Integer>(SrcCol).ToBe(0);
   finally
     Map.Free;
   end;

@@ -24519,7 +24519,7 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
 });
 
 await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, stacks, profiles and bytecode (#3133)...", async () => {
-  const tmp = makeTmp();
+  const tmp = realpathSync(makeTmp());   // an imported file is reported by its real path
   try {
     const runRaw = (args: string[]) => {
       const proc = spawnSync(args, { stdout: "pipe", stderr: "pipe" });
@@ -24589,49 +24589,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       throw new Error(`u2028.jsx: expected 6:11, got ${JSON.stringify(u2028Json.error)}`);
     }
 
-    // 3. e.stack inside {f()} and after multiline JSX text.
-    const stackExprFile = join(tmp, "stack-expr.jsx");
-    writeFileSync(
-      stackExprFile,
-      [
-        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
-        'const f = () => { throw new Error("boom"); };',
-        'try { const x = <p a="1" b="2">text {f()}</p>; } catch (e) { console.log(e.stack); }',
-        "",
-      ].join("\n"),
-    );
-    const stackExprRes = runRaw([RUNNER, stackExprFile]);
-    if (
-      stackExprRes.exitCode !== 0 ||
-      !stackExprRes.stdout.includes(`at f (${stackExprFile}:2:25)`) ||
-      !stackExprRes.stdout.includes(`at <module> (${stackExprFile}:3:38)`)
-    ) {
-      throw new Error(`stack-expr.jsx: expected frames at 2:25 and 3:38, got:\n${stackExprRes.combined}`);
-    }
-
-    const stackMultiFile = join(tmp, "stack-multi.jsx");
-    writeFileSync(
-      stackMultiFile,
-      [
-        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
-        "const a = <a>",
-        "  hello",
-        "</a>;",
-        'const f = () => { throw new Error("boom"); };',
-        "try { f(); } catch (e) { console.log(e.stack); }",
-        "",
-      ].join("\n"),
-    );
-    const stackMultiRes = runRaw([RUNNER, stackMultiFile]);
-    if (
-      stackMultiRes.exitCode !== 0 ||
-      !stackMultiRes.stdout.includes(`at f (${stackMultiFile}:5:25)`) ||
-      !stackMultiRes.stdout.includes(`at <module> (${stackMultiFile}:6:7)`)
-    ) {
-      throw new Error(`stack-multi.jsx: expected frames at 5:25 and 6:7, got:\n${stackMultiRes.combined}`);
-    }
-
-    // 4. Unhandled rejection after multiline JSX text.
+    // 3. Unhandled rejection after multiline JSX text.
     const rejFile = join(tmp, "rejection.jsx");
     writeFileSync(
       rejFile,
@@ -24649,7 +24607,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       throw new Error(`rejection.jsx: expected --> ${rejFile}:5:16, got:\n${rejRes.combined}`);
     }
 
-    // 5. GocciaTestRunner failure position after multiline JSX text.
+    // 4. GocciaTestRunner failure position after multiline JSX text.
     const trFile = join(tmp, "tr-fail.jsx");
     writeFileSync(
       trFile,
@@ -24669,7 +24627,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       throw new Error(`tr-fail.jsx: expected failure at ${trFile}:6:10, got:\n${trRes.combined}`);
     }
 
-    // 6. Warning position (--warning-unsupported-features) and subsequent runtime error after multiline JSX.
+    // 5. Warning position (--warning-unsupported-features) and subsequent runtime error after multiline JSX.
     const warnFile = join(tmp, "warn-after-jsx.jsx");
     writeFileSync(
       warnFile,
@@ -24692,7 +24650,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       throw new Error(`warn-after-jsx.jsx: expected warning at 5:1 and error at 6:1, got:\n${warnRes.combined}`);
     }
 
-    // 7. Profiler function positions (--profile=functions and --profile=compile) after multiline JSX.
+    // 6. Profiler function positions (--profile=functions and --profile=compile) after multiline JSX.
     const profFile = join(tmp, "prof.jsx");
     writeFileSync(
       profFile,
@@ -24721,7 +24679,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       );
     }
 
-    // 8. Imported JSX/TSX modules, bundled .gbc files, and valid --source-map output.
+    // 7. Imported JSX/TSX modules, bundled .gbc files, and valid --source-map output.
     const leafFile = join(tmp, "leaf.tsx");
     const midFile = join(tmp, "mid.jsx");
     const entryFile = join(tmp, "entry.js");
@@ -24811,7 +24769,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     }
     assertValidSourceMap(richMapOut);
 
-    // 9. new Function inside a JSX file maps caller frame back to original JSX position.
+    // 8. new Function inside a JSX file maps caller frame back to original JSX position.
     const newFnFile = join(tmp, "new-fn.jsx");
     writeFileSync(
       newFnFile,

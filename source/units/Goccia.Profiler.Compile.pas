@@ -442,13 +442,15 @@ begin
     FileName := FUnitNames[FUnitCount - 1]
   else
     FileName := AFile;
-  Line := ALine;
-  Column := AColumn;
-  if (FSourceMapCount > 0) and (Line > 0) and
-     (FSourceMaps[FSourceMapCount - 1].SourceMap <> nil) and
-     (FileName = FSourceMaps[FSourceMapCount - 1].SourceFile) then
-    FSourceMaps[FSourceMapCount - 1].SourceMap.Translate(
-      ALine, AColumn, Line, Column);
+  if (FSourceMapCount = 0) or (ALine <= 0) or
+     (FSourceMaps[FSourceMapCount - 1].SourceMap = nil) or
+     (FileName <> FSourceMaps[FSourceMapCount - 1].SourceFile) or
+     not FSourceMaps[FSourceMapCount - 1].SourceMap.Translate(
+       ALine, AColumn, Line, Column) then
+  begin
+    Line := ALine;
+    Column := AColumn;
+  end;
   Key := IntToStr(Line) + ':' + IntToStr(Column and $FFFF) + ':' + FileName;
   if FFunctionIndex.TryGetValue(Key, Result) then
   begin

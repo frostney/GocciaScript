@@ -2631,21 +2631,23 @@ var
     const ASubSourceMap: TGocciaSourceMap;
     const ABaseLine, ABaseColumn: Integer);
   var
-    MappingIndex: Integer;
+    MappingIndex, First: Integer;
     Segment: TGocciaSourceMapSegment;
   begin
     if not Assigned(ASubSourceMap) then
       Exit;
+    First := Length(AMappings);
+    SetLength(AMappings, First + ASubSourceMap.SegmentCount);
     for MappingIndex := 0 to ASubSourceMap.SegmentCount - 1 do
     begin
       Segment := ASubSourceMap.Segments[MappingIndex];
+      AMappings[First + MappingIndex].RelativeLine :=
+        ABaseLine + Segment.GeneratedLine - 1;
+      AMappings[First + MappingIndex].RelativeColumn := Segment.GeneratedColumn;
       if Segment.GeneratedLine = 1 then
-        AppendMapping(AMappings, ABaseLine,
-          ABaseColumn + Segment.GeneratedColumn,
-          Segment.SourceLine, Segment.SourceColumn)
-      else
-        AppendMapping(AMappings, ABaseLine + Segment.GeneratedLine - 1,
-          Segment.GeneratedColumn, Segment.SourceLine, Segment.SourceColumn);
+        Inc(AMappings[First + MappingIndex].RelativeColumn, ABaseColumn);
+      AMappings[First + MappingIndex].SourceLine := Segment.SourceLine;
+      AMappings[First + MappingIndex].SourceColumn := Segment.SourceColumn;
     end;
   end;
 

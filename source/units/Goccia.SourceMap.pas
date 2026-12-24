@@ -168,11 +168,18 @@ begin
   Result := FNames.Add(AName);
 end;
 
+// Mappings must be added in the order of their generated positions: FindSegment
+// searches them by halves.
 procedure TGocciaSourceMap.AddMapping(
   const AGeneratedLine, AGeneratedColumn: Integer;
   const ASourceIndex, ASourceLine, ASourceColumn: Integer;
   const ANameIndex: Integer);
 begin
+  Assert((FSegmentCount = 0) or
+    (FSegments[FSegmentCount - 1].GeneratedLine < AGeneratedLine) or
+    ((FSegments[FSegmentCount - 1].GeneratedLine = AGeneratedLine) and
+     (FSegments[FSegmentCount - 1].GeneratedColumn <= AGeneratedColumn)),
+    'source map segments must be added in the order of their generated positions');
   if FSegmentCount >= FSegmentCapacity then
     GrowSegments;
   FSegments[FSegmentCount].GeneratedLine := AGeneratedLine;
@@ -238,9 +245,15 @@ begin
   // Column math: 0-based SourceColumn + (1-based AColumn - 0-based GeneratedColumn)
   // yields a 1-based result due to the mixed-base arithmetic.
   ASourceLine := FSegments[BestIndex].SourceLine + 1;
-  ASourceColumn := FSegments[BestIndex].SourceColumn + (AColumn - FSegments[BestIndex].GeneratedColumn);
-  if (AColumn > 0) and (ASourceColumn < 1) then
-    ASourceColumn := 1;
+  // Column 0, one the caller does not know, stays 0.
+  if AColumn <= 0 then
+    ASourceColumn := 0
+  else
+  begin
+    ASourceColumn := FSegments[BestIndex].SourceColumn + (AColumn - FSegments[BestIndex].GeneratedColumn);
+    if ASourceColumn < 1 then
+      ASourceColumn := 1;
+  end;
   Result := True;
 end;
 

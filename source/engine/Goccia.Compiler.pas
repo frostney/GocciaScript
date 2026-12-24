@@ -11493,7 +11493,6 @@ begin
   if C.Prof <> nil then
   begin
     C.ProfPositions := TDictionary<PFuncTemplate, Int64>.Create;
-    if SourceMap <> nil then C.Prof.PushSourceMap(C.ProfName, SourceMap);
     C.Prof.BeginCompile;
   end;
   Done := False;
@@ -11515,6 +11514,7 @@ begin
   Nodes := TList<TGocciaASTNode>.Create;
   SetLength(Params, 0);
   MI := nil;
+  if (C.Prof <> nil) and (SourceMap <> nil) then C.Prof.PushSourceMap(C.ProfName, SourceMap);
   try
     { 16.1.1 / 19.2.1.1: import and export declarations belong to modules only }
     if Goal <> 3 then
