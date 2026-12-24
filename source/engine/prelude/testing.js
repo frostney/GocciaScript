@@ -496,8 +496,8 @@
       return new AsymmetricMatcher(MATCHER_KEY, spec);
     }
     // the text of the sample of stringContaining, stringMatching, arrayContaining and objectContaining after their
-    // name, and toBeOneOf's in angle brackets, as Vitest prints them in a message (its pretty-format with min set, on
-    // one line where Vitest's toBeOneOf breaks its sample over lines)
+    // name, as Vitest prints them in a message (its pretty-format with min set), and toBeOneOf's in angle brackets: on
+    // one line with min set too, where Vitest breaks its sample over lines and names the arrays in it
     const describeSample = (spec) => ({ describe: (ctx) => spec.name + ' ' + sampleText(spec.sample, ctx) });
     // arrayContaining's, objectContaining's, toBeOneOf's and an expect.extend matcher's text past the depth a plain
     // value stops at in the matcher's place: its name in brackets, as pretty-format prints an ArrayContaining there
@@ -2002,27 +2002,25 @@
       }
       return spec.display();
     }
-    // the items of a list as pretty-format writes them: one per line, cut at maxWidth. Without closeWithComma each item
-    // ends with a comma and spacingInner, which is pretty-format's text only while spacingInner is spacingOuter; a
-    // failure message's settings (min) close every list as pretty-format does
-    function listBody(count, item, s, indentation, closeWithComma) {
-      if (s.messages) closeWithComma = true;
+    // the items of a list as pretty-format writes them: spacingInner between them, and a comma after the last one unless
+    // min is set. A list is cut at maxWidth and then ends with … alone; a caller passes Infinity for what
+    // pretty-format never cuts (an object's properties, a BigInt64Array, BigUint64Array or Float16Array)
+    function listBody(count, item, s, indentation, maxWidth = s.maxWidth) {
       const next = indentation + s.indent;
       let out = s.spacingOuter;
       for (let i = 0; i < count; i++) {
         out += next;
-        if (i === s.maxWidth) { out += `\u2026(${count - i})` + (closeWithComma ? '' : s.spacingOuter); break; }
-        out += item(i, next);
-        if (closeWithComma) out += i < count - 1 ? ',' + s.spacingInner : (s.min ? '' : ',');
-        else out += ',' + s.spacingInner;
+        if (i === maxWidth) { out += '\u2026'; break; }
+        out += item(i, next) + (i < count - 1 ? ',' + s.spacingInner : s.min ? '' : ',');
       }
-      return closeWithComma ? out + s.spacingOuter + indentation : out + indentation;
+      return out + s.spacingOuter + indentation;
     }
     function formatBytes(name, view, s, indentation) {
       const length = taLength(view);
-      if (length === 0) return name + ' []';
+      const prefix = s.min ? '' : name + ' ';
+      if (length === 0) return prefix + '[]';
       const signed = new Int8ArrayCtor(taBuffer(view), taByteOffset(view), length);
-      return name + ' [' + listBody(length, (i) => String(signed[i]), s, indentation, false) + ']';
+      return prefix + '[' + listBody(length, (i) => String(signed[i]), s, indentation) + ']';
     }
     function format(v, s, indentation, depth, refs, calledToJSON) {
       const fromPlugin = formatWithSerializer(v, s, indentation, depth, refs);
@@ -2075,42 +2073,44 @@
         const prefix = s.min || (!s.printBasicPrototype && name === 'Array') ? '' : name + ' ';
         if (v.length === 0) return prefix + '[]';
         return prefix + '[' + listBody(v.length, (i, next) => (i in v ? format(v[i], s, next, depth + 1, nextRefs,
-          false) : ''), s, indentation, true) + ']';
+          false) : ''), s, indentation) + ']';
       }
       if (apply(objectToString, v, []) === '[object Arguments]') {
         const len = Math.max(0, Math.trunc(Number(v.length)) || 0);
-        if (len === 0) return 'Arguments []';
-        return 'Arguments [' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
-          indentation, false) + ']';
+        const prefix = s.min ? '' : 'Arguments ';
+        if (len === 0) return prefix + '[]';
+        return prefix + '[' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
+          indentation) + ']';
       }
       if (isMap(v)) {
         const entries = mapEntries(v);
         if (entries.length === 0) return 'Map {}';
         return 'Map {' + listBody(entries.length, (i, next) => format(entries[i][0], s, next, depth + 1, nextRefs,
-          false) + ' => ' + format(entries[i][1], s, next, depth + 1, nextRefs, false), s, indentation, false) + '}';
+          false) + ' => ' + format(entries[i][1], s, next, depth + 1, nextRefs, false), s, indentation) + '}';
       }
       if (isSet(v)) {
         const items = setMembers(v);
         if (items.length === 0) return 'Set {}';
         return 'Set {' + listBody(items.length, (i, next) => format(items[i], s, next, depth + 1, nextRefs, false), s,
-          indentation, false) + '}';
+          indentation) + '}';
       }
       const kind = typedKind(v);
       if (kind !== undefined) {
         const len = v.length;
+        const prefix = s.min ? '' : kind + ' ';
         if (StringPrototypeStartsWith(kind, 'Big') || kind === 'Float16Array') {
-          if (len === 0) return kind + ' {}';
-          return kind + ' {' + listBody(len, (i, next) => quoteString(String(i), s.escapeString) + ': ' +
-            format(v[i], s, next, depth + 1, nextRefs, false), s, indentation, false) + '}';
+          if (len === 0) return prefix + '{}';
+          return prefix + '{' + listBody(len, (i, next) => quoteString(String(i), s.escapeString) + ': ' +
+            format(v[i], s, next, depth + 1, nextRefs, false), s, indentation, Infinity) + '}';
         }
-        if (len === 0) return kind + ' []';
-        return kind + ' [' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
-          indentation, false) + ']';
+        if (len === 0) return prefix + '[]';
+        return prefix + '[' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
+          indentation) + ']';
       }
       if (isArrayBuffer(v)) return formatBytes('ArrayBuffer', new Uint8Array(v), s, indentation);
       if (isDataView(v)) {
         let len;
-        try { len = apply(dataViewByteLength, v, []); } catch { return 'DataView []'; }
+        try { len = apply(dataViewByteLength, v, []); } catch { return s.min ? '[]' : 'DataView []'; }
         return formatBytes('DataView', new Uint8Array(apply(dataViewBuffer, v, []), apply(dataViewByteOffset, v, []),
           len), s, indentation);
       }
@@ -2127,7 +2127,7 @@
         const k = all[i];
         const label = typeof k === 'symbol' ? String(k) : quoteString(k, s.escapeString);
         return label + ': ' + format(o[k], s, next, depth + 1, refs, false);
-      }, s, indentation, false) + '}';
+      }, s, indentation, Infinity) + '}';
     }
     function formatMockValue(fn, s, indentation, depth, refs) {
       const name = String(fn.getMockName());
@@ -2136,7 +2136,7 @@
       if (m.calls.length === 0) return '[MockFunction' + suffix + ']';
       const next = indentation + s.indent;
       return '[MockFunction' + suffix + '] {' + s.spacingOuter + next + '"calls": ' +
-        format(m.calls, s, next, depth, refs, false) + ',' + s.spacingOuter + next + '"results": ' +
+        format(m.calls, s, next, depth, refs, false) + (s.min ? ', ' : ',') + s.spacingOuter + next + '"results": ' +
         format(m.results, s, next, depth, refs, false) + (s.min ? '' : ',') + s.spacingOuter + indentation + '}';
     }
 

@@ -85,6 +85,85 @@ describe("toMatchInlineSnapshot", () => {
   });
 });
 
+// The texts are Vitest 4.1.10's.
+describe("the printer a snapshot serializer gets", () => {
+  // what value prints as when a serializer calls its printer with settings over its config
+  const printedWith = (settings, value) => {
+    const box = { value };
+    let text;
+    expect.addSnapshotSerializer({
+      test: (v) => v === box,
+      serialize(v, config, indentation, depth, refs, printer) {
+        text = printer(v.value, { ...config, ...settings }, indentation, depth, refs);
+        return "printed";
+      },
+    });
+    expect(box).toMatchInlineSnapshot(`printed`);
+    return text;
+  };
+  const called = mock();
+  called(1);
+
+  test.each([
+    ["an array", [1, 2], "[1, 2]"],
+    ["a typed array", new Uint8Array([1, 2]), "[1, 2]"],
+    ["an empty typed array", new Uint8Array([]), "[]"],
+    ["a BigInt64Array", new BigInt64Array([1n]), '{"0": 1n}'],
+    ["an empty BigInt64Array", new BigInt64Array([]), "{}"],
+    ["a Float16Array", new Float16Array([1]), '{"0": 1}'],
+    ["an ArrayBuffer", new Uint8Array([1, 255]).buffer, "[1, -1]"],
+    ["an empty ArrayBuffer", new ArrayBuffer(0), "[]"],
+    ["a DataView", new DataView(new Uint8Array([1, 2]).buffer), "[1, 2]"],
+    ["an object", { a: 1, b: 2 }, '{"a": 1, "b": 2}'],
+    ["an instance of a class", new (class Point { x = 1; })(), '{"x": 1}'],
+    ["a Map", new Map([[1, 2], [3, 4]]), "Map {1 => 2, 3 => 4}"],
+    ["a Set", new Set([1, 2]), "Set {1, 2}"],
+    ["a called mock", called, '[MockFunction] {"calls": [[1]], "results": [{"type": "return", "value": undefined}]}'],
+  ])("prints %s in one line with min and Vitest's spacing for it", (_name, value, text) => {
+    expect(printedWith({ min: true, indent: "", spacingInner: " ", spacingOuter: "" }, value)).toBe(text);
+  });
+
+  test("leaves out names and last commas with min alone", () => {
+    expect(printedWith({ min: true }, { a: new Uint8Array([1, 2]) })).toBe(
+      '{\n  "a": [\n    1,\n    2\n  ]\n}'
+    );
+  });
+
+  test("keeps names and last commas without min", () => {
+    expect(printedWith({}, { a: new Uint8Array([1]) })).toBe(
+      '{\n  "a": Uint8Array [\n    1,\n  ],\n}'
+    );
+  });
+
+  test("puts spacingInner between the entries of an object and spacingOuter after the last", () => {
+    expect(printedWith({ indent: "", spacingInner: "|", spacingOuter: "~" }, { a: 1, b: 2 })).toBe(
+      '{~"a": 1,|"b": 2,~}'
+    );
+  });
+
+  test.each([
+    ["an array", [1, 2, 3], "[1, …]"],
+    ["a Map", new Map([[1, 2], [3, 4]]), "Map {1 => 2, …}"],
+    ["a Set", new Set([1, 2]), "Set {1, …}"],
+    ["a typed array", new Uint8Array([1, 2]), "[1, …]"],
+  ])("cuts %s at maxWidth", (_name, value, text) => {
+    const settings = { min: true, indent: "", spacingInner: " ", spacingOuter: "", maxWidth: 1 };
+    expect(printedWith(settings, value)).toBe(text);
+  });
+
+  test("ends a list cut at maxWidth with … and spacingOuter without min", () => {
+    expect(printedWith({ maxWidth: 1 }, [1, 2, 3])).toBe("[\n  1,\n  …\n]");
+  });
+
+  test.each([
+    ["an object's properties", { a: 1, b: 2 }, '{"a": 1, "b": 2}'],
+    ["a BigInt64Array", new BigInt64Array([1n, 2n]), '{"0": 1n, "1": 2n}'],
+  ])("does not cut %s at maxWidth", (_name, value, text) => {
+    const settings = { min: true, indent: "", spacingInner: " ", spacingOuter: "", maxWidth: 1 };
+    expect(printedWith(settings, value)).toBe(text);
+  });
+});
+
 // Vitest is the oracle: its snapshot client checks a property shape with
 // equals(received, shape, [iterableEquality, subsetEquality]), as toMatchObject
 // does, so a key is found on the received object or a prototype other than
