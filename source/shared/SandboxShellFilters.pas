@@ -3381,8 +3381,9 @@ var
       while (Cursor <= ScriptLen) and
         ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
         Inc(Cursor);
-      // A carriage return ends a command, alone too, as it ends the flags of s,
-      // where GNU sed refuses one after any command but s.
+      // A carriage return ends a command, alone too, as it ends the flags of s.
+      // GNU sed refuses one after any other command, and after s takes one only
+      // before a line feed.
       if (AExtraErr = '') and (Cursor <= ScriptLen) and
          not CharInSet(AScript[Cursor], [';', #10, #13]) then
         AExtraErr := 'extra characters after ' + CmdChar + ' command: ' +
