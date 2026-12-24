@@ -23,9 +23,9 @@ nothing but the delay was wrong.
 - **One countdown for a search.** The matcher's countdown to its next look goes on across the start positions it tries
   and the lookarounds it runs, a lookaround inside a lookaround too; each search starts one of its own. A back
   reference, one step however long its group, brings the next look three steps closer per code unit it compares, and
-  each copy of the capture slots a step closer per four slots (a choice point's save and restore, a lookaround's copy in
-  and out), so a pattern of thousands of groups looks as often as one of a few. A look sees the deadline and the host's
-  abort (`InterruptPending`), as before.
+  each write of all the capture slots a step closer per four slots (an attempt's clearing, a choice point's save and
+  restore, a lookaround's copy in and out), so a pattern of thousands of groups looks as often as one of a few. A look
+  sees the deadline and the host's abort (`InterruptPending`), as before.
 - **The step limit keeps its meaning.** It still counts per start position, so `Maximum regular expression step count
   exceeded` comes for the same patterns and inputs.
 - **The loops over matches look every 1,024 matches**, behind a countdown, and so do the loops that build a

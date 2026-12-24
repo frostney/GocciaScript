@@ -12839,6 +12839,14 @@ const REGEXP_DEADLINE_CASES: {
     setup: () => 'const re = new RegExp("(?:x" + "(a?)".repeat(20000) + ")|ac");',
     call: "re.test(text)",
   },
+  // a pattern of groups that grow with the scale, and 20,000 start positions that each fail after a few steps, about
+  // one look of the matcher's steps in all, without a choice point: each attempt clears all the capture slots
+  {
+    name: "A search that clears the slots of a pattern of many groups at each start position",
+    build: () => '"a".repeat(20000)',
+    setup: (scale) => `const re = new RegExp("a" + "(b)".repeat(${16_000 * scale}));`,
+    call: "re.test(text)",
+  },
   // one attempt below one look of the matcher's steps, whose every choice point saves all the capture slots: its work
   // grows with the square of the groups
   {

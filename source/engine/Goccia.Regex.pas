@@ -1367,15 +1367,20 @@ begin
   NextPoll := FPollLeft;
 
 LAttempt:
-  if Scan then FillChar(Slots^, SlotCount * SizeOf(Integer), $FF);
+  if Scan then
+  begin
+    FillChar(Slots^, SlotCount * SizeOf(Integer), $FF);
+    Dec(NextPoll, SlotCount shr 2);
+  end;
   PC := StartPC;
   InputPos := ScanPos;
   Top := 0;
   Entries := 0;
   RepeatDepth := 0;
-  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before. Each copy of
-    the capture slots (a choice point's save and restore, a lookaround's copy in and out) brings the look closer by
-    a step per four slots, so that a pattern of thousands of groups looks as often as one of a few }
+  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before. Each write of
+    all the capture slots (an attempt's clearing above, a choice point's save and restore, a lookaround's copy in and
+    out) brings the look closer by a step per four slots, so that a pattern of thousands of groups looks as often as
+    one of a few }
   Dec(NextPoll, StepCount);
   StepCount := 0;
   if UseBits then BitsReset(C) else MemoReset(C);

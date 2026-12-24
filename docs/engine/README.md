@@ -214,12 +214,12 @@ A regular expression search looks at the deadline and the host's abort while it 
 0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
 countdown for the whole search: across all the start positions it tries and the lookarounds it runs, a lookaround inside
 a lookaround too. Each search starts a countdown of its own. A back reference counts toward it three steps per code unit
-it compares, and each copy of the capture slots (two per group) a step per four slots: a choice point's save and
-restore, a lookaround's copy in and out. So a pattern of thousands of groups looks as often as one of a few. The skip to
-the next start position that can match does not look: it reads the input once at most, about 40 ms per 50 million code
-units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran 18 s under
-`--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per start
-position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
+it compares, and each write of all the capture slots (two per group) a step per four slots: an attempt's clearing, a
+choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of groups looks as often as
+one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
+40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
+18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
+start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
 `match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
