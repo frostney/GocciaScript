@@ -4,10 +4,22 @@ features: [Goccia]
 ---*/
 
 // The names are Vitest 4.1.10's; its failure message cuts the sample.
+const messageOf = (f) => {
+  try {
+    f();
+  } catch (e) {
+    return e.message;
+  }
+  throw new Error("the assertion passed");
+};
+
 describe("the name of a mock function", () => {
-  test("is Mock, whatever implementation it was made with", () => {
-    const named = () => 1;
+  test("is Mock", () => {
     expect(mock().name).toBe("Mock");
+  });
+
+  test("is Mock when it was made with a named function", () => {
+    const named = () => 1;
     expect(mock(named).name).toBe("Mock");
   });
 
@@ -36,8 +48,14 @@ describe("the name of a mock function", () => {
     expect(spyOn(store, "save").name).toBe("Mock");
   });
 
+  test.each([[0], [null], [undefined], [""]])("of a spy on a function whose name is %s is Mock", (name) => {
+    const store = { save: Object.defineProperty(() => 1, "name", { value: name }) };
+    expect(spyOn(store, "save").name).toBe("Mock");
+  });
+
   test("stands in a failure message that prints the mock in a matcher's sample", () => {
-    const failed = () => expect({}).toEqual(expect.objectContaining({ save: mock() }));
-    expect(failed).toThrow('ObjectContaining {"save": [Function Mock]}');
+    expect(messageOf(() => expect({}).toEqual(expect.objectContaining({ save: mock() })))).toBe(
+      'Expected {} to equal ObjectContaining {"save": [Function Mock]}'
+    );
   });
 });

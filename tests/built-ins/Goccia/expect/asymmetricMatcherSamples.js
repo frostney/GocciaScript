@@ -121,6 +121,7 @@ describe("a sample's contents", () => {
     expect(expectedText({ b: 1 }, m)).toBe('ObjectContaining {"a": 1, "m": [Circular]}');
   });
 
+  // Vitest cuts this message to ObjectContaining{…}; a snapshot of the matcher prints the same nesting there
   test("a sample that holds itself prints once more inside itself, then [Circular]", () => {
     const sample = { a: 1 };
     sample.self = sample;

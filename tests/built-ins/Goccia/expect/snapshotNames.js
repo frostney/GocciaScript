@@ -72,6 +72,18 @@ describe("the name a snapshot prints", () => {
     expect(printedWith({}, { constructor: Point })).toBe('Point {\n  "constructor": [Function],\n}');
   });
 
+  test.each([[null], [undefined], [0], [false]])("of an instance of a class whose name is %s is left out", (name) => {
+    class Unnamed {
+      static name = name;
+      a = 1;
+    }
+    expect(printedWith({}, new Unnamed())).toBe('{\n  "a": 1,\n}');
+  });
+
+  test("of a subclass is left out under min", () => {
+    expect(printedWith(ONE_LINE, [new Bytes([1]), new Point()])).toBe('[[1], {"x": 1}]');
+  });
+
   test("of an object whose own constructor is not a function is Object", () => {
     expect(printedWith({ printBasicPrototype: true }, { constructor: 1 })).toBe('Object {\n  "constructor": 1,\n}');
   });
@@ -104,10 +116,13 @@ describe("what a snapshot prints of a value", () => {
     );
   });
 
-  test("a BigInt64Array prints its properties sorted as strings", () => {
-    expect(printedWith(ONE_LINE, new BigInt64Array(11))).toBe(
-      '{"0": 0n, "1": 0n, "10": 0n, "2": 0n, "3": 0n, "4": 0n, "5": 0n, "6": 0n, "7": 0n, "8": 0n, "9": 0n}'
-    );
+  test.each([
+    ["BigInt64Array", new BigInt64Array(11), "0n"],
+    ["BigUint64Array", new BigUint64Array(11), "0n"],
+    ["Float16Array", new Float16Array(11), "0"],
+  ])("a %s prints its properties sorted as strings", (_type, value, zero) => {
+    const keys = ["0", "1", "10", "2", "3", "4", "5", "6", "7", "8", "9"];
+    expect(printedWith(ONE_LINE, value)).toBe(`{${keys.map((key) => `"${key}": ${zero}`).join(", ")}}`);
   });
 
   test("a serializer sees the keys of an object and the bytes of a buffer", () => {
@@ -147,15 +162,28 @@ describe("a matcher's sample in a snapshot", () => {
     );
   });
 
-  test("is one level deep, as an array in the matcher's place", () => {
-    expect(printedWith({ ...ONE_LINE, maxDepth: 1 }, expect.arrayContaining([[1]]))).toBe("ArrayContaining [[Array]]");
-    expect(printedWith({ ...ONE_LINE, maxDepth: 0 }, expect.arrayContaining([[1]]))).toBe("[ArrayContaining]");
+  test.each([
+    [1, "ArrayContaining [[Array]]"],
+    [0, "[ArrayContaining]"],
+  ])("is one level deep under a maxDepth of %i, as an array in the matcher's place", (maxDepth, text) => {
+    expect(printedWith({ ...ONE_LINE, maxDepth }, expect.arrayContaining([[1]]))).toBe(text);
   });
 });
 
 describe("where pretty-format throws or does not end", () => {
-  test("a typed array without a constructor prints with its type's name", () => {
-    expect(printedWith({}, withConstructor(new Uint8Array([1]), null))).toBe("Uint8Array [\n  1,\n]");
+  test.each([
+    ["a typed array", "null", withConstructor(new Uint8Array([1]), null), "Uint8Array [\n  1,\n]"],
+    ["a typed array", "undefined", withConstructor(new Uint8Array([1]), undefined), "Uint8Array [\n  1,\n]"],
+    ["a buffer", "null", withConstructor(new ArrayBuffer(1), null), "ArrayBuffer [\n  0,\n]"],
+  ])("%s whose constructor is %s prints with its type's name", (_what, _constructor, value, text) => {
+    expect(printedWith({}, value)).toBe(text);
+  });
+
+  test.each([
+    ["ArrayBuffer", Object.create(ArrayBuffer.prototype)],
+    ["DataView", Object.create(DataView.prototype)],
+  ])("an object that only inherits from %s.prototype prints as an empty list", (type, value) => {
+    expect(printedWith({}, value)).toBe(`${type} []`);
   });
 
   test("a matcher whose sample holds it prints [Circular] there", () => {

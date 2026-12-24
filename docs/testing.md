@@ -427,11 +427,6 @@ or delete through it, so a link committed to a repository cannot redirect a
 snapshot update outside the project; a snapshot file is replaced by writing
 beside it and renaming.
 
-A snapshot names an object by its constructor's `name`, so an instance of `class Bytes extends Uint8Array` prints as
-`Bytes [ … ]`. An `arguments` object, a `Map` and a `Set` always print as `Arguments`, `Map` and `Set`. Two cases differ
-from Vitest, which throws in both: a typed array or buffer whose `constructor` is `null` or `undefined` prints with its
-type's name, and a matcher whose sample holds the matcher itself prints `[Circular]` there.
-
 ```javascript
 test("user", () => {
   const user = { id: 42, name: "Ada" };
@@ -452,6 +447,16 @@ matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framewo
 `expect.toBeFasterThan`, `expect.toBeSlowerThan`, and the asymmetric form of each `expect.extend` matcher ([Custom Matchers](testing-custom-matchers.md)), including their supported
 `expect.not` forms. Snapshot
 assertions themselves do not support `.not`.
+
+A snapshot names an object by its constructor's `name`, so an instance of `class Bytes extends Uint8Array` prints as
+`Bytes [ … ]`. An `arguments` object, a `Map` and a `Set` print as `Arguments`, `Map` and `Set`; a `Map` or `Set` with a
+`Symbol.toStringTag` of its own prints as an object, without its entries, under its class's name.
+
+Where Vitest throws, a snapshot still prints these:
+
+- A typed array or buffer whose `constructor` is `null` or `undefined` has its type's name.
+- An object that only inherits from `ArrayBuffer.prototype` or `DataView.prototype` is an empty list.
+- A matcher whose sample holds the matcher itself prints `[Circular]` there.
 
 Local runs create missing snapshots. Existing mismatches fail until the runner
 is invoked with `-u`, `--update`, or `--update-snapshots`; update mode also

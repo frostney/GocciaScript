@@ -1908,8 +1908,8 @@
     }
     // the name an object prints with: its constructor's, as pretty-format's getConstructorName reads it
     function constructorName(v) {
-      const ctor = v.constructor;
-      return (typeof ctor === 'function' && String(ctor.name)) || 'Object';
+      const ctor = v.constructor, name = typeof ctor === 'function' ? ctor.name : '';
+      return name ? String(name) : 'Object';
     }
     // what pretty-format prints as a list, by its string tag: a typed array of another type, or one that has lost its
     // tag, prints its properties
@@ -2790,8 +2790,11 @@
       put(f, 'getMockName', () => name);
       return f;
     }
-    // a spy has the name of the function it replaces
-    const spy = (orig) => nameFunction(mock(orig), String(orig.name) || 'Mock');
+    // a spy has the name of the function it replaces, if that has one
+    function spy(orig) {
+      const name = orig.name;
+      return nameFunction(mock(orig), name ? String(name) : 'Mock');
+    }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
       const obj = arg(args, 0), key = arg(args, 1), access = arg(args, 2);
