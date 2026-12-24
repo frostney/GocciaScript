@@ -1,12 +1,17 @@
 /*---
-description: Compiling a pattern avoids quadratic cost for alternation and named groups
+description: Compiling a pattern avoids quadratic cost for alternation, named groups, loops, empty groups and literals
 features: [RegExp, Goccia]
 ---*/
 
 // ES2026 §22.2.1 gives a pattern no size limit, so the bookkeeping for its
 // alternatives and named groups scales without quadratic growth (#1800, #3147):
 // linear for alternatives and named groups, and m log m in the range count m
-// when distinct single-character alternatives are sorted and merged.
+// when distinct single-character alternatives are sorted and merged. The passes
+// that then improve the program are linear too (#3333): dropping a loop's
+// empty-iteration check, dropping a capture's reset, sorting the literals of an
+// alternation by length, marking the program's ends and its loops that need
+// not backtrack. Each read the whole program, or every literal, once per loop
+// or group.
 // Each `|` used to walk every alternative before it, and every named group was
 // compared with every other, so 30,000 alternatives took 0.7 s. (The compiled
 // program can still outgrow the source: a counted quantifier repeats its body.)
@@ -31,6 +36,32 @@ const namedGroups = (n) =>
 const duplicateNames = (n) => "(?<a>x)|".repeat(n) + "(?<a>y)";
 const deepDuplicateNames = (n) =>
   "(?:".repeat(500) + duplicateNames(n) + ")".repeat(500);
+// Loops whose body may match empty keep a check that each iteration consumes;
+// one that always consumes loses it.
+const optionalLoops = (n) => "(?:a?)*".repeat(n);
+const consumingLoops = (n) => "(?:ab)*".repeat(n);
+// A captured loop resets its capture on each iteration; one whose capture
+// cannot hold an earlier value loses the reset.
+const capturedOptionalLoops = (n) => "(a?)*".repeat(n);
+const capturedLoops = (n) => "(a)*".repeat(n);
+// Empty groups compile to their capture saves alone.
+const emptyGroups = (n) => "()".repeat(n);
+// An anchored alternation of literals of two lengths: its literals are sorted
+// by length.
+const literalsOfTwoLengths = (n) => `^(?:${"aaa|aa|".repeat(n / 2)}z)$`;
+const freshLiteral = (source, count) =>
+  Array.from({ length: count }, () => source.replace("z)$", `z${serial++})$`));
+// Loops side by side, and loops in an alternation that a tail follows: each
+// loop looks at what can follow it.
+const sideBySideLoops = (n) => "a*".repeat(n);
+const loopsBeforeTail = (n) =>
+  `(?:${"a*|".repeat(n)}a*)(?:${"xy|".repeat(n)}xy)`;
+// Loops nested around one body: each loop measures what its body consumes,
+// reusing the measure of the loop inside it. The compiler still copies the body
+// once for each loop around it, so this cost grows with depth times body
+// length; measuring it again in each loop cost more than ten times that copy.
+const nestedLoops = (depth, body) =>
+  "(?:".repeat(depth) + "a".repeat(body) + ")*".repeat(depth);
 
 // Pair the large and small patterns inside each round, alternating which runs
 // first, and take the median of the per-round ratios (#2979). Timing all rounds
@@ -67,10 +98,12 @@ const compileBatch = (sources) => {
   return (performance.now() - start) / sources.length;
 };
 
-const growth = (make, small, large, makeFresh = fresh) => {
-  const smallSource = make(small);
-  const largeSource = make(large);
-  const scale = Math.max(1, Math.round(large / small));
+const growth = (make, small, large, makeFresh = fresh) =>
+  costRatio(make(small), make(large), Math.max(1, Math.round(large / small)), makeFresh);
+
+// The cost of compiling largeSource over that of smallSource, each round
+// compiling smallSource scale times as often as largeSource.
+const costRatio = (smallSource, largeSource, scale, makeFresh = fresh) => {
   new RegExp(makeFresh(smallSource, 1)[0]);
   const [probeSource] = makeFresh(largeSource, 1);
   const probeStart = performance.now();
@@ -137,6 +170,44 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
   test("30,000 groups sharing a name inside 500 nested groups cost at most about 3 times the linear growth over 3,000", () => {
     expect(growth(deepDuplicateNames, 3000, 30000)).toBeLessThan(30);
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("compile cost of loops, empty groups and literals", () => {
+  test("3,000 loops whose body may match empty cost at most about 3 times the linear growth over 300", () => {
+    expect(growth(optionalLoops, 300, 3000)).toBeLessThan(30);
+  });
+
+  test("3,000 loops whose body always consumes cost at most about 3 times the linear growth over 300", () => {
+    expect(growth(consumingLoops, 300, 3000)).toBeLessThan(30);
+  });
+
+  test("3,000 captured loops whose body may match empty cost at most about 3 times the linear growth over 300", () => {
+    expect(growth(capturedOptionalLoops, 300, 3000)).toBeLessThan(30);
+  });
+
+  test("3,000 captured loops cost at most about 3 times the linear growth over 300", () => {
+    expect(growth(capturedLoops, 300, 3000)).toBeLessThan(30);
+  });
+
+  test("30,000 empty groups cost at most about 3 times the linear growth over 3,000", () => {
+    expect(growth(emptyGroups, 3000, 30000)).toBeLessThan(30);
+  });
+
+  test("20,000 literals of two lengths cost at most about 3 times the linear growth over 2,000", () => {
+    expect(growth(literalsOfTwoLengths, 2000, 20000, freshLiteral)).toBeLessThan(30);
+  });
+
+  test("10,000 loops side by side cost at most about 3 times the linear growth over 1,000", () => {
+    expect(growth(sideBySideLoops, 1000, 10000)).toBeLessThan(30);
+  });
+
+  test("3,000 loops in an alternation before a tail cost at most about 3 times the linear growth over 300", () => {
+    expect(growth(loopsBeforeTail, 300, 3000)).toBeLessThan(30);
+  });
+
+  test("500 loops nested around a body of 20,000 characters cost less than 60 times one loop around it", () => {
+    expect(costRatio(nestedLoops(1, 20000), nestedLoops(500, 20000), 1)).toBeLessThan(60);
   });
 });
 
@@ -306,6 +377,41 @@ describe("alternation", () => {
     expect(/(?=(?:a|b|c)+)./.exec("xxb")[0]).toBe("b");
     expect(/(?<=x|y|z)w/.exec("ayw").index).toBe(2);
     expect(/(?<!x|y|z)w/.exec("xwywzwaw").index).toBe(7);
+  });
+});
+
+describe("loops", () => {
+  test("a loop whose body may match empty stops at an empty iteration", () => {
+    expect(/(?:a?)*b/.exec("aab")[0]).toBe("aab");
+    expect(/(?:(?:a|b)?)*c/.exec("abc")[0]).toBe("abc");
+    expect(new RegExp(optionalLoops(3000) + "b").exec("aab")[0]).toBe("aab");
+    expect(new RegExp(consumingLoops(3000) + "c").exec("ababc")[0]).toBe("ababc");
+  });
+
+  test("a captured loop keeps the capture of its last iteration", () => {
+    expect(Array.from(/(a?)*/.exec("aa"))).toEqual(["aa", "a"]);
+    expect(Array.from(/(a)*(a)*/.exec("aaa"))).toEqual(["aaa", "a", undefined]);
+    expect(Array.from(/((a)|(b))*/.exec("ab"))).toEqual(["ab", "b", undefined, "b"]);
+    expect(Array.from(/(?:x|(a|b))*/.exec("axb"))).toEqual(["axb", "b"]);
+    expect(Array.from(/((a?)*)*/.exec("aa"))).toEqual(["aa", "aa", "a"]);
+    const many = new RegExp(capturedLoops(3000)).exec("aa");
+    expect(many.length).toBe(3001);
+    expect(many[1]).toBe("a");
+    expect(many[2]).toBe(undefined);
+  });
+
+  test("empty groups, literals and loops side by side match as before", () => {
+    const empty = new RegExp(emptyGroups(30000)).exec("x");
+    expect(empty.length).toBe(30001);
+    expect(empty[30000]).toBe("");
+    const literals = new RegExp(literalsOfTwoLengths(20000));
+    expect(literals.test("aa")).toBe(true);
+    expect(literals.test("aaa")).toBe(true);
+    expect(literals.test("z")).toBe(true);
+    expect(literals.test("a")).toBe(false);
+    expect(new RegExp(sideBySideLoops(10000) + "b").exec("aab")[0]).toBe("aab");
+    expect(new RegExp(loopsBeforeTail(3000)).exec("aaxy")[0]).toBe("aaxy");
+    expect(new RegExp(nestedLoops(500, 3)).exec("aaaaaab")[0]).toBe("aaaaaa");
   });
 });
 

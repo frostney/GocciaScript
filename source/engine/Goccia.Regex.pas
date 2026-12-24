@@ -102,8 +102,7 @@ type
     function Candidate(P: Integer): Integer;
     function AnalyzeAnchor: Integer;
     procedure AnalyzeFirst;
-    procedure AnalyzePossessive;
-    function FirstSetFrom(PC: Integer; var Bits: TClassBits): Boolean;
+    procedure AnalyzePossessive(TableBytes: Int64);
     procedure Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
     function Execute(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
   public
@@ -455,7 +454,8 @@ begin
 end;
 
 constructor TRegexMatcher.Create(const AProg: TRegExpProgram; const APattern: UnicodeString);
-var I, J: Integer; Lo, Hi: Cardinal; Op: TRegExpOpCode; T: Integer; Bytes, WorkspaceBytes, SynthesizedRangeBytes: Int64;
+var I, J: Integer; Lo, Hi: Cardinal; Op: TRegExpOpCode; Bytes, WorkspaceBytes, SynthesizedRangeBytes: Int64;
+  SavesThenMatch: Boolean;
 begin
   inherited Create;
   { Peephole's code copy, replacement code, dead bitmap, targets, distances and PC map can coexist. }
@@ -500,16 +500,17 @@ begin
     FSimpleLoop[I] := (TRegExpOpCode(FCode[I] and $FF) = RX_SPLIT) and
       (TRegExpOpCode(FCode[I + 1] and $FF) in [RX_CHAR, RX_CHAR_CLASS, RX_CHAR_CLASS_NEG, RX_ANY]) and
       (TRegExpOpCode(FCode[I + 2] and $FF) = RX_JUMP) and (Integer(FCode[I + 2] shr 8) = I);
-  { per PC: does the rest of the program only save and accept (optionally after an unconditional $) }
-  for I := 0 to FCodeLen - 1 do
+  { per PC: does the rest of the program only save and accept (optionally after an unconditional $); from the
+    end, SavesThenMatch says whether the SAVEs from I + 1 on run into a MATCH }
+  SavesThenMatch := False;
+  for I := FCodeLen - 1 downto 0 do
   begin
-    T := I;
-    if (TRegExpOpCode(FCode[T] and $FF) = RX_ASSERT_END) and (Integer(FCode[T] shr 8) = 0) then Inc(T);
-    while (T < FCodeLen) and (TRegExpOpCode(FCode[T] and $FF) = RX_SAVE) do Inc(T);
-    Op := RX_FAIL;
-    if T < FCodeLen then Op := TRegExpOpCode(FCode[T] and $FF);
-    FSimpleTail[I] := (T < FCodeLen) and (Op = RX_MATCH) and
-      not ((TRegExpOpCode(FCode[I] and $FF) = RX_ASSERT_END) and (Integer(FCode[I] shr 8) <> 0));
+    Op := TRegExpOpCode(FCode[I] and $FF);
+    if Op = RX_ASSERT_END then
+      FSimpleTail[I] := (Integer(FCode[I] shr 8) = 0) and SavesThenMatch
+    else
+      FSimpleTail[I] := (Op = RX_MATCH) or ((Op = RX_SAVE) and SavesThenMatch);
+    SavesThenMatch := (Op = RX_MATCH) or ((Op = RX_SAVE) and SavesThenMatch);
   end;
   SetLength(FSimpleLook, FCodeLen + 1);
   for I := 0 to FCodeLen - 3 do
@@ -517,8 +518,6 @@ begin
       (TRegExpOpCode(FCode[I + 1] and $FF) in [RX_CHAR, RX_CHAR_CLASS, RX_CHAR_CLASS_NEG, RX_ANY]) and
       (TRegExpOpCode(FCode[I + 2] and $FF) = RX_MATCH) and
       ((Integer(FCode[I] shr 8) and LOOK_TARGET_MASK) = I + 3);
-  AnalyzeFirst;
-  AnalyzePossessive;
   { Program tables share storage with AProg, except for the outer class table and classes made by Peephole. }
   Bytes := InstanceSize + Int64(FCodeLen) * SizeOf(UInt32) + Int64(FSlotCount) * SizeOf(Integer) +
     Int64(Length(FProg.CharClasses)) * SizeOf(TRegExpCharClass) + Int64(Length(FClassBits)) * SizeOf(TClassBits) +
@@ -526,6 +525,8 @@ begin
     Int64(Length(FLits)) * SizeOf(UnicodeString) + Int64(Length(FLitFrom)) * SizeOf(Integer);
   Inc(Bytes, SynthesizedRangeBytes);
   for I := 0 to High(FLits) do Inc(Bytes, Int64(Length(FLits[I])) * SizeOf(WideChar));
+  AnalyzeFirst;
+  AnalyzePossessive(Bytes);   { its search's tables beside the matcher's }
   if not FCharge.TryGrow(Bytes) then RaiseRegExpMemoryLimit;
   if GetEnvironmentVariable('GOCCIA_REDBG') <> '' then
   begin
@@ -586,20 +587,36 @@ end;
      when the program never reads a capture while matching (no backreference, no capture guard): the start is
      set by the next instruction and every way out of the body that does not fail passes the end's SAVE, so
      at MATCH the slots are the same.
+  R2 and R3 each decide all their instructions in one pass over the program: what either removes has no jump
+  operand and lies outside every other candidate's body, so no decision changes another. A small program takes
+  its candidates one at a time instead (SCAN_WORK), which decides the same.
   Then the dead instructions are removed and every target is renumbered; a jump to the next live
   instruction goes too, unless it lands on a split (the VM's empty-loop exit looks at jumps to splits). }
 procedure TRegexMatcher.Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
+const
+  { R2 and R3 take their candidates one at a time, each with a pass over the program, while that is at most this
+    many instructions in all: below it the passes' tables cost more than they save }
+  SCAN_WORK = 4096;
 var
-  N, P, X, E, I, K, Head, Tail, S, DestPos, Merged, Depth, NewLen, T, Changes: Integer;
+  N, P, X, E, I, K, Head, Tail, S, DestPos, Merged, NewLen, T, Changes, Count, Sp, MaxGroup, MaxDepth: Integer;
   TotalRanges, Remaining: Int64;
   Dead: array of Boolean;
   Targets: array of Integer;
   Map: array of Integer;
   Dist: array of Integer;
   NewCode: array of UInt32;
+  { per target: the least and the greatest live instruction that continues at it (MaxInt and -1 when none);
+    they take the room the workspace keeps for Map and NewCode, which the compaction allocates after them }
+  SrcLo, SrcHi: array of Integer;
+  { R2 and R3: the candidates, the open bodies of the pass's stack, and per group its last two end SAVEs }
+  CandAt, CandEnd, CandGroup, CandCost: array of Integer;
+  SumAt: array of Integer;   { R2: per instruction, the measured candidate whose REPEAT_ENTER it is, or -1 }
+  OpenCand, OpenSrcLo, OpenSrcHi, OpenTgtLo, OpenTgtHi: array of Integer;
+  OpenMatch: array of Boolean;
+  GroupLast, GroupPrev: array of Integer;
   Ranges: TRegExpCharRangeArray;
   Cls: TRegExpCharClass;
-  Changed, Escapes, HasTailJump: Boolean;
+  Changed, Escapes, HasTailJump, Crossed, Counted: Boolean;
 
   function OpAt(I: Integer): TRegExpOpCode; inline; begin Result := TRegExpOpCode(FCodeArr[I] and $FF); end;
   function BxAt(I: Integer): Integer; inline; begin Result := Integer(FCodeArr[I] shr 8); end;
@@ -743,41 +760,244 @@ var
     end;
     AppendRangesOf(AltPC, Pos);
   end;
-  { the least number of characters any path from From to To consumes; -1 when a path leaves [From, To] }
+  { the least number of characters any path from From to To consumes; -1 when a path leaves [From, To]. A body R2
+    has already measured inside [From, To] is one step from its REPEAT_ENTER to the instruction after its
+    REPEAT_CHECK that consumes what it measured: nothing outside the body jumps into it and no path leaves it, so
+    each instruction is walked for its innermost measured body only }
   function MinConsumed(From, To_: Integer): Integer;
-  var J, Pass, D, Nx, Cost: Integer; Moved: Boolean;
-    procedure Relax(Target, Value: Integer);
+  var J, Pass, D, C: Integer; Moved, Leaves, Nested: Boolean;
+    { Moved and Leaves are var parameters: FPC 3.3.1 at -O3 and above does not see a nested routine change a
+      variable of the routine around it inside a loop, and kept the value set before it
+      (frostney/fpc-toolchain#84) }
+    procedure Relax(Target, Value: Integer; var Moved, Leaves: Boolean);
     begin
       while (Target >= From) and (Target < To_) and Dead[Target] do Inc(Target);   { dead code falls through }
-      if (Target < From) or (Target > To_) then begin Escapes := True; Exit; end;
+      if (Target < From) or (Target > To_) then begin Leaves := True; Exit; end;
       if Value < Dist[Target] then begin Dist[Target] := Value; Moved := True; end;
     end;
   begin
-    for J := From to To_ do Dist[J] := MaxInt;
+    Nested := Length(SumAt) > 0;   { without nested loops no body is measured inside another }
+    J := From;
+    while J <= To_ do
+    begin
+      Dist[J] := MaxInt;
+      if Nested and (SumAt[J] >= 0) then J := CandEnd[SumAt[J]] + 1 else Inc(J);
+    end;
     Dist[From] := 0;
-    Escapes := False;
+    Leaves := False;
     for Pass := 0 to (To_ - From + 2) * 2 do
     begin
       Moved := False;
-      for J := From to To_ - 1 do
+      J := From;
+      while J < To_ do
       begin
-        if Dead[J] or (Dist[J] = MaxInt) then Continue;
-        D := Dist[J];
-        case OpAt(J) of
-          RX_CHAR, RX_CHAR_CLASS, RX_CHAR_CLASS_NEG, RX_ANY: Relax(J + 1, D + 1);
-          RX_JUMP: Relax(BxAt(J), D);
-          RX_SPLIT, RX_SPLIT_LAZY: begin Relax(J + 1, D); Relax(BxAt(J), D); end;
-          RX_LOOKAHEAD, RX_LOOKBEHIND: Relax(BxAt(J) and LOOK_TARGET_MASK, D);
-          RX_CAPTURE_UNDEFINED_JUMP: begin Relax(J + 2, D); if J + 1 < N then Relax(BxAt(J + 1), D); end;
-          RX_FAIL: ;
-          RX_MATCH: Escapes := True;
-        else Relax(J + 1, D);   { zero-width, or may consume nothing (backreference, string set) }
+        if Nested then C := SumAt[J] else C := -1;
+        if Dead[J] or (Dist[J] = MaxInt) then
+        begin
+          if C >= 0 then J := CandEnd[C] + 1 else Inc(J);
+          Continue;
         end;
-        if Escapes then Exit(-1);
+        D := Dist[J];
+        if C >= 0 then
+        begin
+          if CandCost[C] <> MaxInt then Relax(CandEnd[C] + 1, D + CandCost[C], Moved, Leaves);
+          J := CandEnd[C] + 1;
+          Continue;
+        end;
+        case OpAt(J) of
+          RX_CHAR, RX_CHAR_CLASS, RX_CHAR_CLASS_NEG, RX_ANY: Relax(J + 1, D + 1, Moved, Leaves);
+          RX_JUMP: Relax(BxAt(J), D, Moved, Leaves);
+          RX_SPLIT, RX_SPLIT_LAZY: begin Relax(J + 1, D, Moved, Leaves); Relax(BxAt(J), D, Moved, Leaves); end;
+          RX_LOOKAHEAD, RX_LOOKBEHIND: Relax(BxAt(J) and LOOK_TARGET_MASK, D, Moved, Leaves);
+          RX_CAPTURE_UNDEFINED_JUMP:
+            begin
+              Relax(J + 2, D, Moved, Leaves);
+              if J + 1 < N then Relax(BxAt(J + 1), D, Moved, Leaves);
+            end;
+          RX_FAIL: ;
+          RX_MATCH: Leaves := True;
+        else Relax(J + 1, D, Moved, Leaves);   { zero-width, or may consume nothing (backreference, string set) }
+        end;
+        if Leaves then Exit(-1);
+        Inc(J);
       end;
       if not Moved then Break;
     end;
     if Dist[To_] = MaxInt then Result := MaxInt else Result := Dist[To_];
+  end;
+  { the room for a pass's tables, checked as the passes' other tables are; the previous contents are not kept.
+    Cands candidates (with CandCost for R2 or CandGroup for R3), a stack of Depth open bodies, the last two end
+    SAVEs of Groups groups (R3) and, for R2 when loops nest, a measured body per instruction. }
+  procedure Reserve(Cands, Depth, Groups: Integer; ForR2: Boolean);
+  var Spans: Integer;
+  begin
+    OpenCand := nil; OpenSrcLo := nil; OpenSrcHi := nil; OpenTgtLo := nil; OpenTgtHi := nil; OpenMatch := nil;
+    CandAt := nil; CandEnd := nil; CandGroup := nil; CandCost := nil; GroupLast := nil; GroupPrev := nil;
+    SumAt := nil;
+    if ForR2 and (Depth > 1) then Spans := N + 1 else Spans := 0;
+    CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+      Int64(Length(FProg.CharClasses)) * SizeOf(TRegExpCharClass) +
+      Int64(Cands) * 3 * SizeOf(Integer) + Int64(Depth) * (5 * SizeOf(Integer) + SizeOf(Boolean)) +
+      Int64(Groups) * 2 * SizeOf(Integer) + Int64(Spans) * SizeOf(Integer));
+    SetLength(OpenCand, Depth); SetLength(OpenSrcLo, Depth); SetLength(OpenSrcHi, Depth);
+    SetLength(OpenTgtLo, Depth); SetLength(OpenTgtHi, Depth); SetLength(OpenMatch, Depth);
+    SetLength(CandAt, Cands); SetLength(CandEnd, Cands);
+    if ForR2 then SetLength(CandCost, Cands) else SetLength(CandGroup, Cands);
+    SetLength(SumAt, Spans);
+    SetLength(GroupLast, Groups); SetLength(GroupPrev, Groups);
+  end;
+  procedure Release;
+  begin
+    Reserve(0, 0, 0, False);
+  end;
+  procedure CountSources;
+  var J, T: Integer;
+  begin
+    if Length(SrcLo) = 0 then
+    begin
+      SetLength(SrcLo, N + 1);
+      SetLength(SrcHi, N + 1);
+    end;
+    for J := 0 to N do
+    begin
+      SrcLo[J] := MaxInt;
+      SrcHi[J] := -1;
+    end;
+    for J := 0 to N - 1 do
+      if not Dead[J] then
+      begin
+        T := TargetOf(J);
+        if (T >= 0) and (T <= N) then
+        begin
+          if SrcLo[T] = MaxInt then SrcLo[T] := J;
+          SrcHi[T] := J;
+        end;
+      end;
+  end;
+  { the stack routines take its height as a var parameter, as Relax takes its flags (frostney/fpc-toolchain#84:
+    the R2 and R3 sweeps kept the height's starting 0 and never took an instruction in) }
+  { a new open body at the stack's top, for candidate C }
+  procedure Open(var Sp: Integer; C: Integer);
+  begin
+    OpenCand[Sp] := C;
+    OpenSrcLo[Sp] := MaxInt;
+    OpenSrcHi[Sp] := -1;
+    OpenTgtLo[Sp] := MaxInt;
+    OpenTgtHi[Sp] := -1;
+    OpenMatch[Sp] := False;
+    Inc(Sp);
+  end;
+  { the open body at the stack's top takes in the instruction at J: the jumps into J, and where J continues
+    and whether it is a MATCH }
+  procedure TakeIn(Sp, J: Integer);
+  var T, Top: Integer;
+  begin
+    Top := Sp - 1;
+    if SrcLo[J] < OpenSrcLo[Top] then OpenSrcLo[Top] := SrcLo[J];
+    if SrcHi[J] > OpenSrcHi[Top] then OpenSrcHi[Top] := SrcHi[J];
+    if Dead[J] then Exit;
+    T := TargetOf(J);
+    if T >= 0 then
+    begin
+      if T < OpenTgtLo[Top] then OpenTgtLo[Top] := T;
+      if T > OpenTgtHi[Top] then OpenTgtHi[Top] := T;
+    end;
+    if OpAt(J) = RX_MATCH then OpenMatch[Top] := True;
+  end;
+  { closes the body at the stack's top; the body around it takes in what it held }
+  procedure Close(var Sp: Integer);
+  begin
+    Dec(Sp);
+    if Sp = 0 then Exit;
+    if OpenSrcLo[Sp] < OpenSrcLo[Sp - 1] then OpenSrcLo[Sp - 1] := OpenSrcLo[Sp];
+    if OpenSrcHi[Sp] > OpenSrcHi[Sp - 1] then OpenSrcHi[Sp - 1] := OpenSrcHi[Sp];
+    if OpenTgtLo[Sp] < OpenTgtLo[Sp - 1] then OpenTgtLo[Sp - 1] := OpenTgtLo[Sp];
+    if OpenTgtHi[Sp] > OpenTgtHi[Sp - 1] then OpenTgtHi[Sp - 1] := OpenTgtHi[Sp];
+    if OpenMatch[Sp] then OpenMatch[Sp - 1] := True;
+  end;
+  { R3's start: the SAVE 2g that follows a live CLEAR of the one group g at P, or -1 }
+  function ClearStart(P: Integer): Integer;
+  var X: Integer;
+  begin
+    Result := -1;
+    if Dead[P] or (OpAt(P) <> RX_CLEAR_CAPTURES) or ((BxAt(P) and CLEAR_CAPTURE_COUNT_MASK) <> 1) then Exit;
+    X := P + 1;
+    while (X < N) and Dead[X] do Inc(X);
+    if (X < N) and (OpAt(X) = RX_SAVE) and (BxAt(X) = 2 * (BxAt(P) shr CLEAR_CAPTURE_COUNT_BITS)) then Result := X;
+  end;
+  { R2 one REPEAT_ENTER at a time, as a search forward that counts the depth; the pairs it removes }
+  function ScanRepeats: Integer;
+  var P, K, I, T, Depth: Integer; Escapes: Boolean;
+  begin
+    Result := 0;
+    for P := 0 to N - 1 do
+    begin
+      if Dead[P] or (OpAt(P) <> RX_REPEAT_ENTER) then Continue;
+      Depth := 0;
+      K := -1;
+      for I := P + 1 to N - 1 do
+      begin
+        if Dead[I] then Continue;
+        if OpAt(I) = RX_REPEAT_ENTER then Inc(Depth)
+        else if OpAt(I) = RX_REPEAT_CHECK then
+        begin
+          if Depth = 0 then begin K := I; Break; end;
+          Dec(Depth);
+        end;
+      end;
+      if K < 0 then Continue;
+      { nothing outside may jump into the body }
+      Escapes := False;
+      for I := 0 to N - 1 do
+        if not Dead[I] and ((I < P) or (I > K)) then
+        begin
+          T := TargetOf(I);
+          if (T > P) and (T <= K) then Escapes := True;
+        end;
+      if Escapes then Continue;
+      T := MinConsumed(P + 1, K);
+      if (T >= 1) and (T <> MaxInt) then
+      begin
+        Dead[P] := True;
+        Dead[K] := True;
+        Inc(Result);
+      end;
+    end;
+  end;
+  { R3 one CLEAR at a time, for a small program or one whose candidate bodies are not nested in each other; the
+    CLEARs it removes }
+  function ScanClears: Integer;
+  var P, X, E, I, K, T: Integer; Escapes: Boolean;
+  begin
+    Result := 0;
+    for P := 0 to N - 2 do
+    begin
+      X := ClearStart(P);
+      if X < 0 then Continue;
+      K := BxAt(X) shr 1;
+      E := -1;
+      for I := X + 1 to N - 1 do
+        if not Dead[I] and (OpAt(I) = RX_SAVE) and (BxAt(I) = 2 * K + 1) then
+        begin
+          if E >= 0 then begin E := -2; Break; end;
+          E := I;
+        end;
+      if E < 0 then Continue;
+      Escapes := False;
+      for I := 0 to N - 1 do
+      begin
+        if Dead[I] then Continue;
+        T := TargetOf(I);
+        if T < 0 then Continue;
+        if (I > X) and (I < E) and ((T <= X) or (T > E)) then Escapes := True;
+        if ((I <= X) or (I > E)) and (T > X) and (T <= E) then Escapes := True;
+      end;
+      for I := X + 1 to E - 1 do
+        if not Dead[I] and (OpAt(I) = RX_MATCH) then Escapes := True;
+      if Escapes then Continue;
+      Dead[P] := True;
+      Inc(Result);
+    end;
   end;
 
 begin
@@ -793,6 +1013,7 @@ begin
   CountTargets;
   repeat
     Changed := False;
+    Counted := False;   { R1 changes jumps: R2 and R3 count the sources again }
     { R1, innermost runs of single-character alternatives folded at once }
     P := N - 4;
     while P >= 0 do
@@ -889,40 +1110,76 @@ begin
       Inc(Changes);
       P := Head - 1;
     end;
-    { R2 }
-    for P := 0 to N - 1 do
+    { R2: a stack pairs each REPEAT_CHECK with the latest open REPEAT_ENTER, as a search forward that counts
+      the depth would (ScanRepeats), and carries the least and greatest instruction that jumps into the open
+      body }
+    Count := 0;
+    Sp := 0;
+    MaxDepth := 0;
+    for I := 0 to N - 1 do
+      if not Dead[I] then
+        if OpAt(I) = RX_REPEAT_ENTER then
+        begin
+          Inc(Count);
+          Inc(Sp);
+          if Sp > MaxDepth then MaxDepth := Sp;
+        end
+        else if (OpAt(I) = RX_REPEAT_CHECK) and (Sp > 0) then
+          Dec(Sp);
+    if (Count > 0) and (Int64(Count) * N <= SCAN_WORK) then
     begin
-      if Dead[P] or (OpAt(P) <> RX_REPEAT_ENTER) then Continue;
-      Depth := 0;
-      K := -1;
-      for I := P + 1 to N - 1 do
+      K := ScanRepeats;
+      if K > 0 then
       begin
-        if Dead[I] then Continue;
-        if OpAt(I) = RX_REPEAT_ENTER then Inc(Depth)
-        else if OpAt(I) = RX_REPEAT_CHECK then
-        begin
-          if Depth = 0 then begin K := I; Break; end;
-          Dec(Depth);
-        end;
-      end;
-      if K < 0 then Continue;
-      { nothing outside may jump into the body }
-      Escapes := False;
-      for I := 0 to N - 1 do
-        if not Dead[I] and ((I < P) or (I > K)) then
-        begin
-          T := TargetOf(I);
-          if (T > P) and (T <= K) then Escapes := True;
-        end;
-      if Escapes then Continue;
-      T := MinConsumed(P + 1, K);
-      if (T >= 1) and (T <> MaxInt) then
-      begin
-        Dead[P] := True;
-        Dead[K] := True;
         Changed := True;
-        Inc(Changes);
+        Inc(Changes, K);
       end;
+    end
+    else if Count > 0 then
+    begin
+      CountSources;
+      Counted := True;
+      Reserve(Count, MaxDepth, 0, True);
+      Sp := 0;
+      K := 0;
+      for I := 0 to N - 1 do
+      begin
+        if Sp > 0 then TakeIn(Sp, I);
+        if Dead[I] then Continue;
+        if (OpAt(I) = RX_REPEAT_CHECK) and (Sp > 0) then
+        begin
+          P := OpenCand[Sp - 1];
+          { nothing outside [P, I] may jump into the body (P, I] }
+          if (OpenSrcLo[Sp - 1] >= P) and (OpenSrcHi[Sp - 1] <= I) then
+          begin
+            CandAt[K] := P;
+            CandEnd[K] := I;
+            Inc(K);
+          end;
+          Close(Sp);
+        end
+        else if OpAt(I) = RX_REPEAT_ENTER then
+          Open(Sp, I);
+      end;
+      { every body is measured on the program as the pass found it, inner bodies first (a pair is listed when
+        its REPEAT_CHECK closes it), then the guards go }
+      for I := 0 to Length(SumAt) - 1 do SumAt[I] := -1;
+      for X := 0 to K - 1 do
+      begin
+        T := MinConsumed(CandAt[X] + 1, CandEnd[X]);
+        CandCost[X] := T;
+        if (T >= 0) and (Length(SumAt) > 0) then SumAt[CandAt[X]] := X;
+        if (T < 1) or (T = MaxInt) then CandAt[X] := -1;
+      end;
+      for X := 0 to K - 1 do
+        if CandAt[X] >= 0 then
+        begin
+          Dead[CandAt[X]] := True;
+          Dead[CandEnd[X]] := True;
+          Changed := True;
+          Inc(Changes);
+        end;
+      Release;
     end;
     { R3 }
     if not FProg.HasBackreferences then
@@ -930,41 +1187,105 @@ begin
       Escapes := False;
       for I := 0 to N - 1 do
         if not Dead[I] and (OpAt(I) in [RX_BACKREF, RX_CAPTURE_UNDEFINED_JUMP]) then Escapes := True;
+      Count := 0;
+      MaxGroup := -1;
       if not Escapes then
         for P := 0 to N - 2 do
         begin
-          if Dead[P] or (OpAt(P) <> RX_CLEAR_CAPTURES) or ((BxAt(P) and CLEAR_CAPTURE_COUNT_MASK) <> 1) then Continue;
-          K := BxAt(P) shr CLEAR_CAPTURE_COUNT_BITS;   { the group }
-          X := P + 1;
-          while (X < N) and Dead[X] do Inc(X);
-          if (X >= N) or (OpAt(X) <> RX_SAVE) or (BxAt(X) <> 2 * K) then Continue;
-          E := -1;
-          for I := X + 1 to N - 1 do
-            if not Dead[I] and (OpAt(I) = RX_SAVE) and (BxAt(I) = 2 * K + 1) then
-            begin
-              if E >= 0 then begin E := -2; Break; end;   { not a single end SAVE }
-              E := I;
-            end;
-          if E < 0 then Continue;
-          { the body (X, E] is entered only at X, and leaves only through E (or by failing) }
-          Escapes := False;
-          for I := 0 to N - 1 do
-          begin
-            if Dead[I] then Continue;
-            T := TargetOf(I);
-            if T < 0 then Continue;
-            if (I > X) and (I < E) and ((T <= X) or (T > E)) then Escapes := True;
-            if ((I <= X) or (I > E)) and (T > X) and (T <= E) then Escapes := True;
-          end;
-          for I := X + 1 to E - 1 do
-            if not Dead[I] and (OpAt(I) = RX_MATCH) then Escapes := True;
-          if Escapes then Continue;
-          Dead[P] := True;
-          Changed := True;
-          Inc(Changes);
+          X := ClearStart(P);
+          if X < 0 then Continue;
+          Inc(Count);
+          if BxAt(X) shr 1 > MaxGroup then MaxGroup := BxAt(X) shr 1;
         end;
+      if (Count > 0) and (Int64(Count) * N <= SCAN_WORK) then
+      begin
+        K := ScanClears;
+        if K > 0 then
+        begin
+          Changed := True;
+          Inc(Changes, K);
+        end;
+      end
+      else if Count > 0 then
+      begin
+        if not Counted then CountSources;
+        Counted := True;
+        Reserve(Count, Count, MaxGroup + 1, False);
+        { per group, its last two live end SAVEs }
+        for I := 0 to MaxGroup do
+        begin
+          GroupLast[I] := -1;
+          GroupPrev[I] := -1;
+        end;
+        for I := 0 to N - 1 do
+          if not Dead[I] and (OpAt(I) = RX_SAVE) and Odd(BxAt(I)) and (BxAt(I) shr 1 <= MaxGroup) then
+          begin
+            GroupPrev[BxAt(I) shr 1] := GroupLast[BxAt(I) shr 1];
+            GroupLast[BxAt(I) shr 1] := I;
+          end;
+        { the candidates whose group has exactly one end SAVE E after the start X: the body is (X, E] }
+        Count := 0;
+        for P := 0 to N - 2 do
+        begin
+          X := ClearStart(P);
+          if X < 0 then Continue;
+          E := GroupLast[BxAt(X) shr 1];
+          if (E <= X) or (GroupPrev[BxAt(X) shr 1] > X) then Continue;
+          CandGroup[Count] := P;
+          CandAt[Count] := X;
+          CandEnd[Count] := E;
+          Inc(Count);
+        end;
+        { the body (X, E] is entered only at X, and leaves only through E (or by failing): nothing outside it
+          jumps into it, nothing in it jumps out, and it holds no MATCH. Bodies are taken in as the stack meets
+          them; one that crosses the body around it sends R3 back to one CLEAR at a time. }
+        Sp := 0;
+        S := 0;
+        Crossed := False;
+        for I := 0 to N - 1 do
+        begin
+          if Sp > 0 then
+          begin
+            TakeIn(Sp, I);
+            if CandEnd[OpenCand[Sp - 1]] = I then
+            begin
+              X := CandAt[OpenCand[Sp - 1]];
+              if (OpenSrcLo[Sp - 1] > X) and (OpenSrcHi[Sp - 1] <= I) and (OpenTgtLo[Sp - 1] > X) and
+                 (OpenTgtHi[Sp - 1] <= I) and not OpenMatch[Sp - 1] then
+              begin
+                Dead[CandGroup[OpenCand[Sp - 1]]] := True;
+                Changed := True;
+                Inc(Changes);
+              end;
+              Close(Sp);
+            end;
+          end;
+          if (S < Count) and (CandAt[S] = I) then
+          begin
+            if (Sp > 0) and (CandEnd[S] > CandEnd[OpenCand[Sp - 1]]) then
+            begin
+              Crossed := True;
+              Break;
+            end;
+            Open(Sp, S);
+            Inc(S);
+          end;
+        end;
+        Release;
+        if Crossed then
+        begin
+          K := ScanClears;
+          if K > 0 then
+          begin
+            Changed := True;
+            Inc(Changes, K);
+          end;
+        end;
+      end;
     end;
   until not Changed;
+  SrcLo := nil;
+  SrcHi := nil;
   if Changes = 0 then Exit;
 
   { compaction: dead instructions go, targets are renumbered (a dead target means the next live one); a jump
@@ -1006,7 +1327,7 @@ end;
 { 1 when every path from the start asserts ^ (input start) before anything else, 2 when every path asserts
   ^ and some of them under the m flag (a line start), else 0 }
 procedure TRegexMatcher.AnalyzeLiterals;
-var PC, E, I, J, MaxL: Integer; Ok: Boolean; Tmp: UnicodeString; Ls: array of UnicodeString; N: Integer;
+var PC, E, I, J, MaxL: Integer; Ok: Boolean; Ls: array of UnicodeString; N: Integer;
   function Op(At: Integer): TRegExpOpCode; begin Result := TRegExpOpCode(FCode[At] and $FF); end;
   function Bx(At: Integer): Integer; begin Result := Integer(FCode[At] shr 8); end;
   { the literal from PC: its characters, ending in a jump to (or a fall into) the common end E }
@@ -1050,24 +1371,24 @@ begin
   Ok := (Op(E) = RX_ASSERT_END) and (Bx(E) = 0) and (Op(E + 1) = RX_SAVE) and (Bx(E + 1) = 1) and
     (Op(E + 2) = RX_MATCH);
   if not Ok then Exit;
-  { sorted by length }
-  for I := 1 to N - 1 do
-  begin
-    Tmp := Ls[I];
-    J := I - 1;
-    while (J >= 0) and (Length(Ls[J]) > Length(Tmp)) do begin Ls[J + 1] := Ls[J]; Dec(J); end;
-    Ls[J + 1] := Tmp;
-  end;
-  MaxL := Length(Ls[N - 1]);
-  SetLength(FLits, N);
-  for I := 0 to N - 1 do FLits[I] := Ls[I];
+  { sorted by length, in a counting sort that keeps the order of equal lengths: FLitFrom[L + 1] first counts the
+    literals of length L; summed, FLitFrom[L] is where length L starts; while the literals are placed it is the
+    next free place for length L, which leaves it at the start of length L + 1, and a shift by one restores it }
+  MaxL := 0;
+  for I := 0 to N - 1 do
+    if Length(Ls[I]) > MaxL then MaxL := Length(Ls[I]);
   SetLength(FLitFrom, MaxL + 2);
-  J := 0;
-  for I := 0 to MaxL + 1 do
+  for I := 0 to N - 1 do Inc(FLitFrom[Length(Ls[I]) + 1]);
+  for I := 1 to MaxL + 1 do Inc(FLitFrom[I], FLitFrom[I - 1]);
+  SetLength(FLits, N);
+  for I := 0 to N - 1 do
   begin
-    while (J < N) and (Length(FLits[J]) < I) do Inc(J);
-    FLitFrom[I] := J;
+    J := Length(Ls[I]);
+    FLits[FLitFrom[J]] := Ls[I];
+    Inc(FLitFrom[J]);
   end;
+  for I := MaxL + 1 downto 1 do FLitFrom[I] := FLitFrom[I - 1];
+  FLitFrom[0] := 0;
   FLitOn := True;
 end;
 
@@ -1179,68 +1500,206 @@ begin
   end;
 end;
 
-{ the code units a path from PC must consume first; False when some path can match, or reach something this
-  does not follow, before consuming }
-function TRegexMatcher.FirstSetFrom(PC: Integer; var Bits: TClassBits): Boolean;
-var Seen: array of Boolean;
-  function Walk(PC: Integer): Boolean;
-  var Op: TRegExpOpCode; Bx, K: Integer;
-  begin
-    while True do
-    begin
-      if (PC < 0) or (PC >= FCodeLen) then Exit(False);
-      if Seen[PC] then Exit(True);
-      Seen[PC] := True;
-      Op := TRegExpOpCode(FCode[PC] and $FF);
-      Bx := Integer(FCode[PC] shr 8);
-      case Op of
-        RX_SAVE, RX_CLEAR_CAPTURES, RX_REPEAT_ENTER, RX_REPEAT_CHECK, RX_ASSERT_START, RX_ASSERT_END, RX_ASSERT_WORD:
-          Inc(PC);
-        RX_LOOKAHEAD, RX_LOOKBEHIND: PC := Bx and LOOK_TARGET_MASK;
-        RX_JUMP: PC := Bx;
-        RX_SPLIT, RX_SPLIT_LAZY: Exit(Walk(PC + 1) and Walk(Bx));
-        RX_CAPTURE_UNDEFINED_JUMP:
-          if PC + 1 < FCodeLen then Exit(Walk(PC + 2) and Walk(Integer(FCode[PC + 1] shr 8))) else Exit(False);
-        RX_CHAR:
-          begin
-            if Cardinal(Bx) <= $FF then Bits.Bits[Bx shr 5] := Bits.Bits[Bx shr 5] or (UInt32(1) shl (Bx and 31))
-            else Bits.HasHigh := True;
-            Exit(True);
-          end;
-        RX_CHAR_CLASS:
-          begin
-            for K := 0 to 7 do Bits.Bits[K] := Bits.Bits[K] or FClassBits[Bx].Bits[K];
-            if FClassBits[Bx].HasHigh then Bits.HasHigh := True;
-            Exit(True);
-          end;
-        RX_CHAR_CLASS_NEG, RX_ANY:
-          begin
-            for K := 0 to 7 do
-              if Op = RX_ANY then Bits.Bits[K] := $FFFFFFFF
-              else Bits.Bits[K] := Bits.Bits[K] or not FClassBits[Bx].Bits[K];
-            Bits.HasHigh := True;
-            Exit(True);
-          end;
-        RX_FAIL: Exit(True);
-      else Exit(False);   { MATCH, BACKREF, STRING_SET }
-      end;
-    end;
-  end;
-begin
-  SetLength(Seen, FCodeLen);
-  Result := Walk(PC);
-end;
-
 { Auto-possessive loops (PCRE's term). A greedy loop L: SPLIT exit; body; JUMP L whose body consumes exactly one
   character (one character instruction among saves and resets) never needs to give one back when no
   character its body accepts can start what follows the loop: after k < n iterations, the rest of the pattern
   would have to begin with a character the body consumed, and its first consuming instruction rejects it.
-  So the split pushes no frame: it looks at the next character and enters the body or leaves. }
-procedure TRegexMatcher.AnalyzePossessive;
-var PC, X, I, Body, K: Integer; Op: TRegExpOpCode; BodyBits, Follow: TClassBits; Ok: Boolean;
+  So the split pushes no frame: it looks at the next character and enters the body or leaves.
+  What can follow a loop is what the paths from its exit consume first, through the instructions that consume
+  nothing: the code units of every consuming instruction they reach, unless one of them matches, or reaches an
+  instruction this does not follow, before consuming. One pass works it out for every instruction those paths
+  meet, so loops whose paths join share the work: Tarjan's strongly connected components over the instructions
+  that consume nothing, where the instructions of a cycle share one answer and each component's answer joins
+  those of the components and instructions it continues at. }
+procedure TRegexMatcher.AnalyzePossessive(TableBytes: Int64);
+const
+  { an answer: an index into Answers, or one of these }
+  FOLLOW_UNKNOWN = -1;    { some path matches, or meets what this does not follow, before consuming }
+  FOLLOW_NOTHING = -2;    { every path fails before consuming }
+  FOLLOW_CONSUMER = -3;   { FOLLOW_CONSUMER - PC: the consuming instruction at PC }
+var
+  PC, X, I, Body, K, Ref, Counter, Top, FrameTop, AnswerCount: Integer;
+  Op: TRegExpOpCode;
+  BodyBits, Follow: TClassBits;
+  Ok: Boolean;
+  { per instruction: 0 not reached, its visit number while its component is open, -1 once answered (Low then
+    holds the answer) and -2 while its component is being answered }
+  Order, Low: array of Integer;
+  Pending: array of Integer;              { Tarjan's stack }
+  FrameAt: array of Integer;              { the path the search is on, and the next successor of each }
+  FrameNext: array of Byte;
+  Answers: array of TClassBits;
+
+  { the instructions that consume nothing and continue: the search walks them }
+  function Walked(At: Integer): Boolean;
+  begin
+    if (At < 0) or (At >= FCodeLen) then Exit(False);
+    case TRegExpOpCode(FCode[At] and $FF) of
+      RX_SAVE, RX_CLEAR_CAPTURES, RX_REPEAT_ENTER, RX_REPEAT_CHECK, RX_ASSERT_START, RX_ASSERT_END, RX_ASSERT_WORD,
+      RX_LOOKAHEAD, RX_LOOKBEHIND, RX_JUMP, RX_SPLIT, RX_SPLIT_LAZY: Result := True;
+      RX_CAPTURE_UNDEFINED_JUMP: Result := At + 1 < FCodeLen;
+    else Result := False;
+    end;
+  end;
+  function Successors(At: Integer): Integer;
+  begin
+    case TRegExpOpCode(FCode[At] and $FF) of
+      RX_SPLIT, RX_SPLIT_LAZY, RX_CAPTURE_UNDEFINED_JUMP: Result := 2;
+    else Result := 1;
+    end;
+  end;
+  function Successor(At, Which: Integer): Integer;
+  var Bx: Integer;
+  begin
+    Bx := Integer(FCode[At] shr 8);
+    case TRegExpOpCode(FCode[At] and $FF) of
+      RX_LOOKAHEAD, RX_LOOKBEHIND: Result := Bx and LOOK_TARGET_MASK;
+      RX_JUMP: Result := Bx;
+      RX_SPLIT, RX_SPLIT_LAZY: if Which = 0 then Result := At + 1 else Result := Bx;
+      RX_CAPTURE_UNDEFINED_JUMP: if Which = 0 then Result := At + 2 else Result := Integer(FCode[At + 1] shr 8);
+    else Result := At + 1;
+    end;
+  end;
+  { the answer for an instruction the search does not walk, or that it has answered }
+  function AnswerAt(At: Integer): Integer;
+  begin
+    if Walked(At) then Exit(Low[At]);
+    if (At < 0) or (At >= FCodeLen) then Exit(FOLLOW_UNKNOWN);
+    case TRegExpOpCode(FCode[At] and $FF) of
+      RX_CHAR, RX_CHAR_CLASS, RX_CHAR_CLASS_NEG, RX_ANY: Result := FOLLOW_CONSUMER - At;
+      RX_FAIL: Result := FOLLOW_NOTHING;
+    else Result := FOLLOW_UNKNOWN;   { MATCH, BACKREF, STRING_SET }
+    end;
+  end;
+  { adds the code units of an answer that is a consumer or an index into Answers }
+  procedure AddBits(Answer: Integer; var Bits: TClassBits);
+  var J, Bx: Integer;
+  begin
+    if Answer >= 0 then
+    begin
+      for J := 0 to 7 do Bits.Bits[J] := Bits.Bits[J] or Answers[Answer].Bits[J];
+      if Answers[Answer].HasHigh then Bits.HasHigh := True;
+      Exit;
+    end;
+    J := FOLLOW_CONSUMER - Answer;
+    Bx := Integer(FCode[J] shr 8);
+    case TRegExpOpCode(FCode[J] and $FF) of
+      RX_CHAR:
+        if Cardinal(Bx) <= $FF then Bits.Bits[Bx shr 5] := Bits.Bits[Bx shr 5] or (UInt32(1) shl (Bx and 31))
+        else Bits.HasHigh := True;
+      RX_CHAR_CLASS:
+        begin
+          for J := 0 to 7 do Bits.Bits[J] := Bits.Bits[J] or FClassBits[Bx].Bits[J];
+          if FClassBits[Bx].HasHigh then Bits.HasHigh := True;
+        end;
+      RX_CHAR_CLASS_NEG:
+        begin
+          for J := 0 to 7 do Bits.Bits[J] := Bits.Bits[J] or not FClassBits[Bx].Bits[J];
+          Bits.HasHigh := True;
+        end;
+      RX_ANY:
+        begin
+          for J := 0 to 7 do Bits.Bits[J] := $FFFFFFFF;
+          Bits.HasHigh := True;
+        end;
+    end;
+  end;
+  { answers the component whose first instruction is Pending[From] and closes it }
+  procedure Answer(From: Integer);
+  var J, W, Member, Single, Each: Integer; Many, Unknown: Boolean; Joined: TClassBits;
+  begin
+    for J := From to Top - 1 do Order[Pending[J]] := -2;
+    Single := FOLLOW_NOTHING;
+    Many := False;
+    Unknown := False;
+    FillChar(Joined, SizeOf(Joined), 0);
+    for J := From to Top - 1 do
+    begin
+      Member := Pending[J];
+      for W := 0 to Successors(Member) - 1 do
+      begin
+        Each := Successor(Member, W);
+        if Walked(Each) and (Order[Each] = -2) then Continue;   { inside the component }
+        Each := AnswerAt(Each);
+        if Each = FOLLOW_UNKNOWN then Unknown := True
+        else if (Each <> FOLLOW_NOTHING) and (Each <> Single) then
+        begin
+          if Single = FOLLOW_NOTHING then Single := Each
+          else
+          begin
+            if not Many then AddBits(Single, Joined);
+            Many := True;
+            AddBits(Each, Joined);
+          end;
+        end;
+      end;
+    end;
+    if Unknown then Single := FOLLOW_UNKNOWN
+    else if Many then
+    begin
+      if AnswerCount >= Length(Answers) then
+      begin
+        CheckRegExpWorkspace(TableBytes + Int64(FCodeLen) * (4 * SizeOf(Integer) + SizeOf(Byte)) +
+          (Int64(Length(Answers)) * 3 + 16) * SizeOf(TClassBits));
+        SetLength(Answers, Length(Answers) * 2 + 16);
+      end;
+      Answers[AnswerCount] := Joined;
+      Single := AnswerCount;
+      Inc(AnswerCount);
+    end;
+    for J := From to Top - 1 do
+    begin
+      Order[Pending[J]] := -1;
+      Low[Pending[J]] := Single;
+    end;
+    Top := From;
+  end;
+  procedure Enter(At: Integer);
+  begin
+    Inc(Counter);
+    Order[At] := Counter;
+    Low[At] := Counter;
+    Pending[Top] := At;
+    Inc(Top);
+    FrameAt[FrameTop] := At;
+    FrameNext[FrameTop] := 0;
+    Inc(FrameTop);
+  end;
+  { the answers for every instruction the search walks from Root, which it has not reached yet }
+  procedure Search(Root: Integer);
+  var At, Next, J: Integer;
+  begin
+    Enter(Root);
+    while FrameTop > 0 do
+    begin
+      At := FrameAt[FrameTop - 1];
+      if FrameNext[FrameTop - 1] < Successors(At) then
+      begin
+        Next := Successor(At, FrameNext[FrameTop - 1]);
+        Inc(FrameNext[FrameTop - 1]);
+        if not Walked(Next) then Continue;
+        if Order[Next] = 0 then Enter(Next)
+        else if (Order[Next] > 0) and (Order[Next] < Low[At]) then Low[At] := Order[Next];
+        Continue;
+      end;
+      Dec(FrameTop);
+      if Low[At] = Order[At] then
+      begin
+        J := Top - 1;
+        while Pending[J] <> At do Dec(J);
+        Answer(J);
+      end
+      else if Low[At] < Low[FrameAt[FrameTop - 1]] then
+        Low[FrameAt[FrameTop - 1]] := Low[At];
+    end;
+  end;
 begin
   SetLength(FPossBody, FCodeLen + 1);
   for PC := 0 to FCodeLen do FPossBody[PC] := -1;
+  Counter := 0;
+  Top := 0;
+  FrameTop := 0;
+  AnswerCount := 0;
   for PC := 0 to FCodeLen - 1 do
   begin
     if TRegExpOpCode(FCode[PC] and $FF) <> RX_SPLIT then Continue;
@@ -1259,9 +1718,21 @@ begin
     end;
     if not Ok or (Body < 0) then Continue;
     FillChar(BodyBits, SizeOf(BodyBits), 0);
-    if not FirstSetFrom(Body, BodyBits) then Continue;
+    AddBits(FOLLOW_CONSUMER - Body, BodyBits);
+    if Walked(X) and (Length(Order) = 0) then
+    begin
+      CheckRegExpWorkspace(TableBytes + Int64(FCodeLen) * (4 * SizeOf(Integer) + SizeOf(Byte)));
+      SetLength(Order, FCodeLen);
+      SetLength(Low, FCodeLen);
+      SetLength(Pending, FCodeLen);
+      SetLength(FrameAt, FCodeLen);
+      SetLength(FrameNext, FCodeLen);
+    end;
+    if Walked(X) and (Order[X] = 0) then Search(X);
+    Ref := AnswerAt(X);
+    if Ref = FOLLOW_UNKNOWN then Continue;
     FillChar(Follow, SizeOf(Follow), 0);
-    if not FirstSetFrom(X, Follow) then Continue;
+    if Ref <> FOLLOW_NOTHING then AddBits(Ref, Follow);
     if BodyBits.HasHigh and Follow.HasHigh then Continue;
     Ok := True;
     for K := 0 to 7 do
