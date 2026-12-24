@@ -31,6 +31,20 @@ export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
 ./build.pas runner testrunner repl
 ./build/GocciaRunner --help`;
 
+/** PowerShell does not read the first line of `build.pas`, which holds the
+ *  option in `INSTANTFPCOPTIONS`; on Windows, `instantfpc` hands `build.pas`
+ *  wrong arguments when it gets the option itself. */
+export const SOURCE_BUILD_COMMANDS_WINDOWS = `git clone ${GITHUB_REPO_URL}
+cd GocciaScript
+& ([scriptblock]::Create((irm ${FPC_TOOLCHAIN_SCRIPTS}/install.ps1))) -Lock toolchain.lock
+$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\\fpc-toolchains\\toolchains\\3.3.1\\bin\\*-win64);$env:PATH"
+$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
+instantfpc build.pas runner testrunner repl
+.\\build\\GocciaRunner.exe --help`;
+
+export const FPC_TOOLCHAIN_INSTALL_URL =
+  "https://github.com/frostney/fpc-toolchain#install-locally";
+
 export const HOMEBREW_INSTALL_COMMAND =
   "brew install frostney/tap/gocciascript";
 

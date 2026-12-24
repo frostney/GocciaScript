@@ -38,8 +38,11 @@ import {
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
 import {
+  FPC_TOOLCHAIN_INSTALL_URL,
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
+  SOURCE_BUILD_COMMANDS,
+  SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
@@ -331,17 +334,17 @@ async function installationMarkdown(): Promise<string> {
     "",
     "## Build from source",
     "",
-    "FreePascal is required.",
+    `This needs FreePascal 3.3.1 from [fpc-toolchain](${FPC_TOOLCHAIN_INSTALL_URL}). The version that package managers have cannot build the engine. The commands install it beside any other.`,
     "",
-    fence(
-      [
-        "git clone https://github.com/frostney/GocciaScript",
-        "cd GocciaScript",
-        "./build.pas runner testrunner repl",
-        "./build/GocciaRunner --help",
-      ].join("\n"),
-      "sh",
-    ),
+    "macOS and Linux:",
+    "",
+    fence(SOURCE_BUILD_COMMANDS, "sh"),
+    "",
+    "Windows PowerShell:",
+    "",
+    fence(SOURCE_BUILD_COMMANDS_WINDOWS, "powershell"),
+    "",
+    "After the build, point your `PATH` at `./build`.",
     "",
     "## Next",
     "",

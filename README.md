@@ -380,14 +380,30 @@ SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
-next to any other FPC from the checkout's root, and on Linux and macOS
-`build.pas` compiles with it
-([Build System — Prerequisites](docs/build-system.md#prerequisites); Windows:
-see fpc-toolchain's README):
+from the checkout's root, and on Linux and macOS `build.pas` compiles with it
+([Build System — Prerequisites](docs/build-system.md#prerequisites)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
+export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
 ```
+
+`build.pas` starts through `instantfpc`, which these lines put on the `PATH`;
+put the second one in your shell's profile too. With another FPC on the `PATH`,
+leave both `--default` and the second line out.
+
+On Windows, PowerShell installs it, puts it on the `PATH` of the session and
+builds. The library that the FFI tests load needs `sh` and `gcc`, which MSYS2
+has; without them, `build.pas` says so and leaves it out:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
+$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\fpc-toolchains\toolchains\3.3.1\bin\*-win64);$env:PATH"
+$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
+instantfpc build.pas runner testrunner repl
+```
+
+On macOS and Linux:
 
 ```bash
 # Dev build of everything
