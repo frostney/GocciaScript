@@ -15,8 +15,8 @@ const palette = {
   forest: ["#2d4a2b", "#7ea77a"],
   "forest-2": ["#1f3620", "#a5c9a1"],
   "forest-light": ["#4a6b47", "#9bc196"],
-  // Reads at 4.5:1 on `paper`, and under `paper` text on a filled button. The
-  // logo's brighter amber does not.
+  // Reads at just over 4.5:1 on `paper`, and under `paper` text on a filled
+  // button. The logo's brighter amber does not.
   amber: ["#a55616", "#e6a25c"],
   "amber-2": ["#8f4a13", "#f0b57a"],
   // The logo's drop.

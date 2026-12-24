@@ -226,4 +226,29 @@ describe("text contrast", () => {
     for (const token of ["comment", "punctuation"])
       expect(theme).toContain(`--color-syntax-${token}: var(--code-dim);`);
   });
+
+  test("a place with a darker ground takes the colours that read there", () => {
+    const css = readFileSync(
+      path.join(import.meta.dir, "../app/globals.css"),
+      "utf8",
+    );
+    const declaring = (declaration: string) =>
+      css
+        .split("}")
+        .filter((rule) => rule.includes(`${declaration};`))
+        .join();
+    // Grey on a code panel.
+    for (const panel of [".tcc-call", ".astryx-code-block"])
+      expect(declaring("--ink-3: var(--code-dim)")).toContain(panel);
+    // Links on a tinted box.
+    const links = declaring(
+      "--accent: light-dark(var(--amber-2), var(--amber))",
+    );
+    for (const box of [
+      ".prestable-banner",
+      ".docs-main th",
+      ".docs-mobile-nav",
+    ])
+      expect(links).toContain(box);
+  });
 });

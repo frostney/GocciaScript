@@ -160,7 +160,8 @@ a[aria-current="page"] {
 .tcc-toggle-note,
 .tcc-flow-goccia,
 .docs-main blockquote,
-.docs-main th {
+.docs-main th,
+.docs-mobile-nav {
   --accent: light-dark(var(--amber-2), var(--amber));
 }
 /* A component's link gets a grey ground under the pointer. */
@@ -419,6 +420,10 @@ p {
 @media (max-width: 767px) {
   .site-brand {
     font-size: 1.3rem;
+  }
+  /* The logo's amber reads only in large text. */
+  .site-brand em {
+    color: var(--accent);
   }
   .site-brand svg {
     width: 30px;
@@ -949,8 +954,7 @@ p {
   }
 }
 /* Brand-mark shape inside any section-head heading — `Goccia<em>Script</em>`
-   (italic + accent), mirroring the nav `.brand em` and OG image
-   treatment so the wordmark stays consistent across surfaces. */
+   (italic + accent). */
 .section-head h1 em,
 .section-head h2 em {
   font-style: italic;
