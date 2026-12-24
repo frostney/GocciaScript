@@ -113,8 +113,8 @@ type
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
     procedure TestPostRedirectPreservesBodyOn307_308;
-    procedure TestPutPatchDeleteFraming;
-    procedure TestPutPatchDeleteRedirects;
+    procedure TestUnreplayedMethodsFraming;
+    procedure TestUnreplayedMethodsRedirects;
     procedure TestRequestRefusesOtherMethods;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
@@ -1365,10 +1365,10 @@ begin
     TestPostRedirectDropsBodyOn301_302_303);
   Test('POST redirects 307 and 308 preserve POST, body and content headers',
     TestPostRedirectPreservesBodyOn307_308);
-  Test('PUT, PATCH and DELETE send their body, and state a length without one but for DELETE',
-    TestPutPatchDeleteFraming);
-  Test('PUT, PATCH and DELETE keep method and body across a redirect but a 303',
-    TestPutPatchDeleteRedirects);
+  Test('PUT, PATCH, DELETE and OPTIONS send their body, and only PUT and PATCH state a length without one',
+    TestUnreplayedMethodsFraming);
+  Test('PUT, PATCH, DELETE and OPTIONS keep method and body across a redirect but a 303',
+    TestUnreplayedMethodsRedirects);
   Test('HTTPRequest refuses a method it does not send',
     TestRequestRefusesOtherMethods);
   Test('An empty Location resolves to the response URL and is followed',
@@ -4591,9 +4591,9 @@ begin
   end;
 end;
 
-procedure THTTPClientTests.TestPutPatchDeleteFraming;
+procedure THTTPClientTests.TestUnreplayedMethodsFraming;
 const
-  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+  METHODS: array[0..3] of string = ('PUT', 'PATCH', 'DELETE', 'OPTIONS');
 var
   Method: string;
   Response: THTTPResponse;
@@ -4617,9 +4617,9 @@ begin
       Expect<RawByteString>(Server.RequestBody(1)).ToBe(#0#$FF);
       { RFC 9110 section 8.6 }
       Expect<Boolean>(Pos('Content-Length: 0'#13#10,
-        Server.RequestHead(2)) > 0).ToBe(Method <> 'DELETE');
+        Server.RequestHead(2)) > 0).ToBe((Method = 'PUT') or (Method = 'PATCH'));
       Expect<Boolean>(Pos('Content-Length:', Server.RequestHead(2)) > 0)
-        .ToBe(Method <> 'DELETE');
+        .ToBe((Method = 'PUT') or (Method = 'PATCH'));
     finally
       Server.Free;
     end;
@@ -4627,9 +4627,9 @@ begin
 end;
 
 { WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. }
-procedure THTTPClientTests.TestPutPatchDeleteRedirects;
+procedure THTTPClientTests.TestUnreplayedMethodsRedirects;
 const
-  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+  METHODS: array[0..3] of string = ('PUT', 'PATCH', 'DELETE', 'OPTIONS');
   CODES: array[0..4] of Integer = (301, 302, 303, 307, 308);
 var
   Code: Integer;
@@ -4676,7 +4676,7 @@ var
   Method: string;
   Refused: Boolean;
 begin
-  for Method in ['', 'OPTIONS', 'put', 'GET / HTTP/1.1'#13#10'X: y'] do
+  for Method in ['', 'options', 'TRACE', 'put', 'GET / HTTP/1.1'#13#10'X: y'] do
   begin
     Refused := False;
     try

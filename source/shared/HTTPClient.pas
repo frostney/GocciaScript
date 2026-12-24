@@ -1,7 +1,7 @@
 unit HTTPClient;
 
 // Minimal HTTP/1.1 client built on raw BSD sockets.
-// Supports GET, HEAD, POST, PUT, PATCH and DELETE over HTTP and HTTPS.
+// Supports GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS over HTTP and HTTPS.
 // Cross-platform: Unix (macOS, Linux) and Windows.
 // Designed for synchronous use today with a path to non-blocking I/O later.
 
@@ -58,9 +58,10 @@ function HTTPPost(const AURL: string;
   const AAllowedHosts: TStrings;
   const ATimeoutMilliseconds: Integer;
   const APolicy: THTTPRequestPolicy): THTTPResponse; overload;
-{ One request with any method the client sends: GET, HEAD, POST, PUT, PATCH or
-  DELETE, in upper case; EHTTPError for another. A GET or HEAD request sends
-  no body, whatever ABody holds. }
+{ One request with any method the client sends: GET, HEAD, POST, PUT, PATCH,
+  DELETE or OPTIONS, in upper case; EHTTPError for another. A GET or HEAD
+  request sends no body, whatever ABody holds. OPTIONS is for a host that asks
+  a server what it allows, such as a CORS preflight; fetch() refuses it. }
 function HTTPRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ABody: TBytes;
   const AAllowedHosts: TStrings;
@@ -2827,10 +2828,10 @@ begin
         AddSentHeader(AHeaders[I].Name, AHeaders[I].Value);
       end;
       { RFC 9110 section 8.6: a method that defines a meaning for content
-        states its length, 0 included; DELETE defines none, so it states only
-        the length of a body it has. }
+        states its length, 0 included; DELETE and OPTIONS define none, so
+        they state only the length of a body they have. }
       if (Length(Body) > 0) or ((Method <> 'DELETE') and
-         not IsReadOnlyHTTPMethod(Method)) then
+         (Method <> 'OPTIONS') and not IsReadOnlyHTTPMethod(Method)) then
         AddSentHeader('Content-Length', IntToStr(Length(Body)));
 
       if Assigned(Shared) then
@@ -3118,7 +3119,7 @@ function HTTPRequest(const AMethod, AURL: string;
 begin
   if not IsReadOnlyHTTPMethod(AMethod) and (AMethod <> 'POST') and
      (AMethod <> 'PUT') and (AMethod <> 'PATCH') and
-     (AMethod <> 'DELETE') then
+     (AMethod <> 'DELETE') and (AMethod <> 'OPTIONS') then
     raise EHTTPError.Create('Unsupported HTTP method');
   Result := DoRequest(AMethod, AURL, AHeaders, ABody, MAX_REDIRECTS,
     AAllowedHosts, ATimeoutMilliseconds, APolicy);
