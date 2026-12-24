@@ -1550,8 +1550,9 @@ begin
   ExpectUsageError('echo aaaa | sed ''s/a/b/ m''', 'sed: unknown s flag: m');
 end;
 
-// GNU sed and macOS sed end a command at a ;, a line break or the end of its
-// script, with blanks allowed before it, and refuse anything else.
+// After a command, blanks and then a ;, a line feed, a carriage return or the
+// end of its script may follow, and nothing else. GNU sed and macOS sed refuse
+// each script refused here.
 procedure TTestSandboxShell.TestSedCommandWithoutSeparatorRefused;
 var
   Res: TExecResult;
@@ -1591,6 +1592,9 @@ begin
     'sed: extra characters after p command: d');
   ExpectUsageError('printf ''a\nb\n'' | sed -e p -e pp',
     'sed: extra characters after p command: p');
+  // An error in one -e script is kept while the next one parses.
+  ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e p',
+    'sed: extra characters after p command: p');
   // Nothing is printed: the script is refused before any line is read.
   Res := FShell.Exec('printf ''a\nb\n'' | sed pd');
   Expect<string>(Res.Output).ToBe('');
@@ -1621,7 +1625,8 @@ end;
 
 // What follows a command may itself be refused, as an unsupported command or
 // an address with no command. That error is kept, from a later -e too, so a
-// script main refused keeps its message.
+// script main refused keeps its message. Guards: these pass on main too, and
+// fail when the new error is given at once or after each -e script.
 procedure TTestSandboxShell.TestSedEarlierRefusalKeepsItsMessage;
 begin
   ExpectUsageError('printf ''a\nb\n'' | sed pz', 'sed: unsupported sed command: z');

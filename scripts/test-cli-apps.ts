@@ -14594,8 +14594,9 @@ await section("Runner sandbox mode: $ sed reads the flags of s as GNU sed reads 
 });
 
 await section("Runner sandbox mode: $ sed needs a ; or a line break between two commands (#3341)...", async () => {
-  // GNU sed 4.9 and macOS sed refuse a command followed by more than blanks
-  // before a ;, a line break or the end of its script; a refusal exits 2.
+  // After a command only blanks and then a ;, a line break or the end of its
+  // script may follow. GNU sed 4.9 and macOS sed refuse or run each command
+  // below as the shell does; the shell's refusal exits 2.
   const tmp = makeNativeTmp();
   try {
     const tree = writeSandboxTree(tmp, [
