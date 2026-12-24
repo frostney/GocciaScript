@@ -380,8 +380,10 @@ SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
 next to any other FPC from the checkout's root, and on Linux and macOS
 `build.pas` compiles with it
-([Build System — Prerequisites](docs/build-system.md#prerequisites); Windows:
-see fpc-toolchain's README):
+([Build System — Prerequisites](docs/build-system.md#prerequisites); on Windows,
+fpc-toolchain's [`install.ps1`](https://github.com/frostney/fpc-toolchain#install-locally)
+takes `-Lock toolchain.lock`, and `fpc-toolchain.ps1 env -Lock toolchain.lock`
+prints the `PATH` that selects the build):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
@@ -393,7 +395,7 @@ the one in this build:
 
 ```bash
 export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-eval "$(fpc-toolchain env 3.3.1)"
+eval "$(fpc-toolchain env --lock toolchain.lock)"
 ```
 
 ```bash

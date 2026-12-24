@@ -25,12 +25,12 @@ cd GocciaScript
 
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
 export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-eval "$(fpc-toolchain env 3.3.1)"
+eval "$(fpc-toolchain env --lock toolchain.lock)"
 
 ./build.pas runner
 ```
 
-The installer needs `xz`; macOS has none, and `brew install xz` adds it. On Windows, install the build as [fpc-toolchain's README](https://github.com/frostney/fpc-toolchain#install-locally) describes. [Build from source](../README.md#build-from-source) has the details.
+On macOS, run `brew install xz` first: the installer needs it. [Build from source](../README.md#build-from-source) has the details, and the way for Windows.
 
 This produces `build/GocciaRunner`, the command you'll use to run every script in this tutorial.
 

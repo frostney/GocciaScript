@@ -3,6 +3,7 @@ import {
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
   runnerBinaryForRelease,
+  SOURCE_BUILD_COMMANDS,
 } from "@/lib/install-commands";
 
 describe("install commands", () => {
@@ -24,6 +25,18 @@ describe("install commands", () => {
   test("exposes the maintained Homebrew tap as a separate option", () => {
     expect(HOMEBREW_INSTALL_COMMAND).toBe(
       "brew install frostney/tap/gocciascript",
+    );
+  });
+
+  test("builds from source with the compiler toolchain.lock pins", () => {
+    expect(SOURCE_BUILD_COMMANDS).toContain(
+      "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n",
+    );
+    expect(SOURCE_BUILD_COMMANDS).toContain(
+      "/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock\n",
+    );
+    expect(SOURCE_BUILD_COMMANDS).toContain(
+      '\neval "$(fpc-toolchain env --lock toolchain.lock)"\n./build.pas ',
     );
   });
 

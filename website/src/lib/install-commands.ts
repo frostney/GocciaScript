@@ -25,11 +25,17 @@ export const SOURCE_BUILD_COMMANDS = `git clone ${GITHUB_REPO_URL}
 cd GocciaScript
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
 export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-eval "$(fpc-toolchain env 3.3.1)"
+eval "$(fpc-toolchain env --lock toolchain.lock)"
 ./build.pas runner testrunner repl
 ./build/GocciaRunner --help`;
 
-export const FPC_TOOLCHAIN_URL = "https://github.com/frostney/fpc-toolchain";
+export const SOURCE_BUILD_COMMANDS_WINDOWS = `git clone ${GITHUB_REPO_URL}
+cd GocciaScript
+./build.pas runner testrunner repl
+.\\build\\GocciaRunner.exe --help`;
+
+export const FPC_TOOLCHAIN_INSTALL_URL =
+  "https://github.com/frostney/fpc-toolchain#install-locally";
 
 export const HOMEBREW_INSTALL_COMMAND =
   "brew install frostney/tap/gocciascript";

@@ -22,10 +22,11 @@ import {
   type ReleaseInfo,
 } from "@/lib/github";
 import {
-  FPC_TOOLCHAIN_URL,
+  FPC_TOOLCHAIN_INSTALL_URL,
   HOMEBREW_INSTALL_COMMAND,
   runnerBinaryForRelease,
   SOURCE_BUILD_COMMANDS,
+  SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
 
 /** Once GocciaScript ships through JavaScript package managers, flip this
@@ -183,14 +184,12 @@ function buildPrebuiltCommands(arch: ArchKey, tag: string) {
   } as const;
 }
 
-/** Build-from-source commands per OS. Identical structure across
- *  platforms — the only difference is the executable name on Windows
- *  (`.exe`). FreePascal must already be installed. */
+/** Build-from-source commands per OS. On macOS and Linux they install the
+ *  compiler too; on Windows the text above the tabs says how. */
 const SOURCE_COMMANDS = {
   macos: SOURCE_BUILD_COMMANDS,
   linux: SOURCE_BUILD_COMMANDS,
-  windows:
-    "git clone https://github.com/frostney/GocciaScript\ncd GocciaScript\n./build.pas runner testrunner repl\n.\\build\\GocciaRunner.exe --help",
+  windows: SOURCE_BUILD_COMMANDS_WINDOWS,
 } as const;
 
 export function Install({
@@ -409,18 +408,22 @@ export function Install({
           <section id="from-source" className="install-method">
             <AnchorH2 id="from-source">Build from source</AnchorH2>
             <p>
-              This needs Free Pascal 3.3.1 from{" "}
+              This needs FreePascal 3.3.1 from{" "}
               <a
-                href={FPC_TOOLCHAIN_URL}
+                href={FPC_TOOLCHAIN_INSTALL_URL}
                 target="_blank"
                 rel="noopener noreferrer"
               >
                 fpc-toolchain
               </a>
-              , which needs <code>xz</code> to unpack itself. The version that
-              package managers have cannot build the engine. On Windows, install
-              it as its README describes, then clone and build. After the build,
-              point your <code>$PATH</code> at <code>./build</code>.
+              . The version that package managers have cannot build the engine.
+              On macOS and Linux the commands install it with an installer that
+              needs <code>xz</code> (<code>brew install xz</code> on macOS). On
+              Windows, first run its{" "}
+              <code>install.ps1 -Lock toolchain.lock</code> in the clone, then{" "}
+              <code>fpc-toolchain.ps1 env -Lock toolchain.lock</code>, which
+              prints the <code>PATH</code> to set. After the build, point your{" "}
+              <code>$PATH</code> at <code>./build</code>.
             </p>
             <CommandTabs
               tabs={OS_TABS}

@@ -13,10 +13,11 @@ import {
   type ReleaseInfo,
 } from "@/lib/github";
 import {
-  FPC_TOOLCHAIN_URL,
+  FPC_TOOLCHAIN_INSTALL_URL,
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
   SOURCE_BUILD_COMMANDS,
+  SOURCE_BUILD_COMMANDS_WINDOWS,
 } from "@/lib/install-commands";
 import {
   BUILTINS,
@@ -329,9 +330,15 @@ async function installationMarkdown(): Promise<string> {
     "",
     "## Build from source",
     "",
-    `This needs Free Pascal 3.3.1 from [fpc-toolchain](${FPC_TOOLCHAIN_URL}), which needs \`xz\` to unpack itself. The version that package managers have cannot build the engine. On macOS and Linux:`,
+    `This needs FreePascal 3.3.1 from [fpc-toolchain](${FPC_TOOLCHAIN_INSTALL_URL}). The version that package managers have cannot build the engine. On macOS and Linux the commands install it with an installer that needs \`xz\` (\`brew install xz\` on macOS):`,
     "",
     fence(SOURCE_BUILD_COMMANDS, "sh"),
+    "",
+    "On Windows, first run its `install.ps1 -Lock toolchain.lock` in the clone, then `fpc-toolchain.ps1 env -Lock toolchain.lock`, which prints the `PATH` to set:",
+    "",
+    fence(SOURCE_BUILD_COMMANDS_WINDOWS, "powershell"),
+    "",
+    "After the build, point your `PATH` at `./build`.",
     "",
     "## Next",
     "",
