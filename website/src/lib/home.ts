@@ -12,8 +12,8 @@ import {
 
 // The words and the code of the home page, shared by the page and its Markdown
 // alternate. Every example printed what is shown here when it ran on 0.21.0; for
-// an error, the page has its first line, and the runner adds a suggestion and
-// the place in the code.
+// an error, the page has its first line, and the runner may add a suggestion
+// and the place in the code.
 
 /** A line of output, and what it says about the run. */
 export type OutputLine = {

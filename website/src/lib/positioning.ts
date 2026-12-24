@@ -41,7 +41,7 @@ export const FACTS: readonly Fact[] = [
   },
   {
     topic: "Evidence",
-    text: "Every change to the engine runs test262 and 40,000+ JavaScript tests. The engine is fuzzed and run under memory checkers every night, and its garbage collector is tested under stress every week.",
+    text: "Every change to the engine runs test262 and 40,000+ JavaScript tests, and compares results with Vitest and Bun on shared suites. The engine is fuzzed and run under memory checkers every night, and its garbage collector is tested under stress every week.",
     docs: "/docs/testing",
   },
   {

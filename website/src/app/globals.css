@@ -580,7 +580,7 @@ p:where(:not([class*="astryx-"])) {
   margin: 0;
 }
 
-/* ---------- hero visual: stacked code card ---------- */
+/* ---------- code card ---------- */
 
 .code-card {
   background: var(--paper-2);
@@ -1348,8 +1348,7 @@ p:where(:not([class*="astryx-"])) {
 }
 
 /* Shared console output panel — zsh/spaceship-inspired terminal look.
-   Used by the playground, sandbox host-result pane, and hero runnable
-   card. The background is a step darker than the editor panels so the
+   Used by the playground and the sandbox host-result pane. The background is a step darker than the editor panels so the
    output area reads as "console". */
 .console-panel {
   flex: 1;
@@ -1370,8 +1369,8 @@ p:where(:not([class*="astryx-"])) {
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.06);
 }
 
-/* Shared "console output" panel reused across the playground,
-   sandbox preview, hero runnable card, and Compiler Pipeline. Lines
+/* Shared "console output" panel reused across the playground
+   and the sandbox preview. Lines
    stagger in line-by-line; a caret tails the final line. The whole
    panel restarts its animation when the parent bumps `runKey` (which
    lifts to `key` here, forcing a remount). */

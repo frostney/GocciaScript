@@ -48,7 +48,7 @@ export function homeFigures(
     },
     {
       value: "40,000+",
-      text: "tests on every change to the engine, with fuzzing and memory checks every night",
+      text: "tests on every change to the engine, some compared with Vitest and Bun. Fuzzing and memory checks run every night, stress tests of the garbage collector every week",
       link: { href: "/docs/testing", label: "How it is tested" },
     },
     {

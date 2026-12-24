@@ -14,7 +14,7 @@ import { resolveMarkdownRoute } from "@/lib/site-markdown";
 
 /** What no text may claim about how compatible or how fast it is. */
 const FORBIDDEN_CLAIMS =
-  /\d\s*%|\b(?:exact(?:ly)?|fully) compatible\b|\bcomplete drop-in\b|\b(?:faster|quicker) than (?:Vitest|Node)\b|\b(?:outperforms|outpaces|beats) (?:Vitest|Node)\b/i;
+  /\d\s*%|\b(?:exact(?:ly)?|fully)\s+compatible\b|\bcomplete\s+drop-in\b|\b(?:faster|quicker|speedier|snappier)\s+than\s+(?:Vitest|Node)\b|\b(?:outperforms|outpaces|outruns|beats)\s+(?:Vitest|Node)\b/i;
 
 /** The page of the docs with the answers that Home had. */
 const questions = () =>
@@ -94,8 +94,18 @@ describe("what the site says GocciaScript is", () => {
     "A complete drop-in for Vitest.",
     "It is much faster than Vitest on every suite.",
     "The runner beats Vitest on wall-clock.",
+    "It outruns\nVitest.",
+    "A runner snappier  than Vitest.",
   ])("a forbidden claim is found: %s", (claim) => {
     expect(claim).toMatch(FORBIDDEN_CLAIMS);
+  });
+
+  test.each([
+    "Vitest is the semantics oracle for this runner.",
+    "Compatibility is a direction, not a finished claim.",
+    "About 90 tests exercise the matchers.",
+  ])("what may be said is not: %s", (claim) => {
+    expect(claim).not.toMatch(FORBIDDEN_CLAIMS);
   });
 
   // CONTRIBUTING.md, "How we describe GocciaScript".

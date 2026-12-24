@@ -159,7 +159,8 @@ export function SiteShell({
             isOpen={menuOpen}
             onOpenChange={setMenuOpen}
             links={PAGES.map((page) => ({
-              ...page,
+              href: page.href,
+              label: page.label,
               isSelected: isActive(pathname, page),
             }))}
           />
