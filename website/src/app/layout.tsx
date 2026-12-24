@@ -68,10 +68,9 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
         />
       </head>
-      <body data-grain="true">
-        <SiteTheme>
-          <SiteShell>{children}</SiteShell>
-        </SiteTheme>
+      <body>
+        <SiteTheme />
+        <SiteShell>{children}</SiteShell>
         {/* `<Analytics>` reads `useSearchParams()` for page-view URLs,
             which Next requires inside `<Suspense>` for a stable SSR
             boundary. Covers page views, web vitals, and uncaught

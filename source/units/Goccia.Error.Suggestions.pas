@@ -107,6 +107,8 @@ const
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
   SSuggestEnumMemberName = 'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); a number, a computed name, a template literal or a private name cannot name one';
+  SSuggestNamespaceMergesEnum = 'Make the values members of the enum, or give the namespace a name of its own';
+  SSuggestNamespaceExportForm = 'Export a declaration from a namespace (export const x = 1;, export function f() {}); export lists, defaults, re-exports and export = belong at a module''s top level';
   SSuggestEnumExplicitValues = 'Give the member a value of its own (MemberName = value): a member without one counts up from the number before it, or is 0 when it comes first';
   SSuggestEnumDistinctMemberNames = 'Give each enum member a name of its own; an identifier and a string literal with the same text (A and "A") name the same member';
 

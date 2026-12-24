@@ -138,7 +138,7 @@ export default async function OpenGraphImage() {
           fontFamily: "IBM Plex Sans",
           fontSize: 28,
           fontWeight: 600,
-          color: "#7a6b4f",
+          color: "#72644a",
           borderTop: "2px solid #b9a779",
           paddingTop: 24,
         }}

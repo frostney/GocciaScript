@@ -1,7 +1,7 @@
+import usedAstryxStyles from "./scripts/lib/used-astryx-styles.mjs";
+
 const config = {
-  plugins: {
-    "@tailwindcss/postcss": {},
-  },
+  plugins: ["@tailwindcss/postcss", usedAstryxStyles()],
 };
 
 export default config;

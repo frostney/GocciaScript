@@ -1,3 +1,5 @@
+import { arrayHolding } from "./helpers/self-holding.js";
+
 describe("toHaveBeenCalledWith", () => {
   test("matches a call by its arguments", () => {
     const fn = mock();
@@ -194,5 +196,26 @@ describe("toHaveBeenCalledWith compares arguments with toEqual's key step", () =
     const returnsPlain = mock(() => new Error("m"));
     returnsPlain();
     expect(returnsPlain).toHaveReturnedWith(new Error("m", { cause: "c" }));
+  });
+});
+
+describe("toHaveBeenCalledWith and matchers whose samples hold themselves", () => {
+  test("a call with one is matched by another", () => {
+    const fn = mock();
+    fn(arrayHolding(), { k: arrayHolding() });
+    expect(fn).toHaveBeenCalledWith(arrayHolding(), { k: arrayHolding() });
+  });
+
+  test("a call with one is not matched by one of different polarity", () => {
+    const fn = mock();
+    fn(arrayHolding());
+    expect(fn).not.toHaveBeenCalledWith(arrayHolding(expect.not));
+  });
+
+  test("toHaveReturnedWith compares them too", () => {
+    const fn = mock(() => arrayHolding());
+    fn();
+    expect(fn).toHaveReturnedWith(arrayHolding());
+    expect(fn).not.toHaveReturnedWith(arrayHolding(expect.not));
   });
 });

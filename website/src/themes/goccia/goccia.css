@@ -87,7 +87,7 @@
   :scope {
     --color-syntax-keyword: var(--forest);
     --color-syntax-string: var(--amber-2);
-    --color-syntax-comment: var(--ink-3);
+    --color-syntax-comment: var(--code-dim);
     --color-syntax-number: var(--violet);
     --color-syntax-function: var(--espresso);
     --color-syntax-type: var(--espresso);
@@ -97,7 +97,7 @@
     --color-syntax-tag: var(--forest);
     --color-syntax-attribute: var(--amber-2);
     --color-syntax-property: var(--ink);
-    --color-syntax-punctuation: var(--ink-3);
+    --color-syntax-punctuation: var(--code-dim);
     --color-syntax-background: var(--paper-2);
     --color-syntax-added: color-mix(in srgb, var(--color-success-muted) 25%, transparent);
     --color-syntax-removed: color-mix(in srgb, var(--color-error-muted) 25%, transparent);
@@ -158,17 +158,19 @@
     --paper-3: light-dark(#e5d8b4, #2c241b);
     --ink: light-dark(#2a2419, #ede3c8);
     --ink-2: light-dark(#4d4330, #c7b896);
-    --ink-3: light-dark(#7a6b4f, #8f8160);
+    --ink-3: light-dark(#72644a, #8f8160);
     --rule: light-dark(#c9b98e, #3a2f22);
     --rule-soft: light-dark(#ddc9a0, #2c241b);
     --forest: light-dark(#2d4a2b, #7ea77a);
     --forest-2: light-dark(#1f3620, #a5c9a1);
     --forest-light: light-dark(#4a6b47, #9bc196);
-    --amber: light-dark(#b8651b, #e6a25c);
+    --amber: light-dark(#a55616, #e6a25c);
     --amber-2: light-dark(#8f4a13, #f0b57a);
+    --logo-drop: light-dark(#b8651b, #e6a25c);
     --espresso: light-dark(#3a2515, #d4a074);
     --violet: light-dark(#8a4a9c, #c79ad6);
     --console-bg: #13100b;
+    --code-dim: #a08f6d;
   }
 
   :scope {
@@ -210,7 +212,6 @@
   [data-astryx-media="dark"], [data-astryx-media="light"] {
     --color-syntax-keyword: var(--forest);
     --color-syntax-string: var(--amber-2);
-    --color-syntax-comment: var(--ink-3);
     --color-syntax-number: var(--violet);
     --color-syntax-function: var(--espresso);
     --color-syntax-type: var(--espresso);
@@ -220,11 +221,8 @@
     --color-syntax-tag: var(--forest);
     --color-syntax-attribute: var(--amber-2);
     --color-syntax-property: var(--ink);
-    --color-syntax-punctuation: var(--ink-3);
     --color-syntax-background: var(--paper-2);
     --color-syntax-added: color-mix(in srgb, var(--color-success-muted) 25%, transparent);
-    --color-syntax-added-marker: var(--color-syntax-punctuation);
-    --color-syntax-removed-marker: var(--color-syntax-punctuation);
     --color-on-accent: var(--paper);
     --color-accent-muted: color-mix(in oklab, var(--amber) 16%, transparent);
     --color-text-accent: var(--amber);
@@ -270,14 +268,15 @@
     --paper-3: light-dark(#e5d8b4, #2c241b);
     --ink: light-dark(#2a2419, #ede3c8);
     --ink-2: light-dark(#4d4330, #c7b896);
-    --ink-3: light-dark(#7a6b4f, #8f8160);
+    --ink-3: light-dark(#72644a, #8f8160);
     --rule: light-dark(#c9b98e, #3a2f22);
     --rule-soft: light-dark(#ddc9a0, #2c241b);
     --forest: light-dark(#2d4a2b, #7ea77a);
     --forest-2: light-dark(#1f3620, #a5c9a1);
     --forest-light: light-dark(#4a6b47, #9bc196);
-    --amber: light-dark(#b8651b, #e6a25c);
+    --amber: light-dark(#a55616, #e6a25c);
     --amber-2: light-dark(#8f4a13, #f0b57a);
+    --logo-drop: light-dark(#b8651b, #e6a25c);
     --espresso: light-dark(#3a2515, #d4a074);
     --violet: light-dark(#8a4a9c, #c79ad6);
   }
