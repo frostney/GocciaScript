@@ -152,9 +152,8 @@ a:where(:not([class*="astryx-"])) {
 /* Amber reads at 4.5:1 on the light theme's paper, not on a darker ground. */
 .prestable-banner,
 .install-next,
-.docs-main blockquote,
-.docs-main th,
-.docs-mobile-nav,
+.docs-prose blockquote,
+.docs-prose th,
 .install-method-featured {
   --accent: light-dark(var(--amber-2), var(--amber));
 }
@@ -689,130 +688,55 @@ p:where(:not([class*="astryx-"])) {
 }
 
 /* ---------- docs ---------- */
-.docs-route {
-  padding-block: 2.5rem 4rem;
-}
+/* A page with the list of all pages and its outline beside it, where there is
+   room for them. */
 .docs-shell {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 2rem;
-  padding: 0;
+  gap: 2rem clamp(2rem, 4vw, 3.5rem);
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 1.5rem 4rem;
 }
-@media (min-width: 900px) {
-  .docs-shell {
-    grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
-    gap: clamp(2rem, 4vw, 3.5rem);
-  }
-}
-@media (min-width: 1180px) {
-  .docs-shell-astryx {
-    grid-template-columns: minmax(220px, 260px) minmax(0, 1fr) 210px;
-  }
-}
-
-.docs-mobile-nav {
-  display: none;
-}
+.docs-side,
 .docs-outline {
-  position: sticky;
-  top: 5.5rem;
-  align-self: start;
-  max-height: calc(100vh - 7rem);
-  overflow-y: auto;
-}
-.docs-side-astryx {
-  padding-right: 0;
-}
-.docs-prose {
-  min-width: 0;
-}
-@media (max-width: 1179px) {
-  .docs-outline {
-    display: none;
-  }
-}
-@media (max-width: 899px) {
-  .docs-side-astryx {
-    display: none;
-  }
-  .docs-mobile-nav {
-    display: block;
-    margin-bottom: 1.5rem;
-    border: 1px solid var(--rule-soft);
-    border-radius: 10px;
-    background: var(--paper-2);
-  }
-  .docs-mobile-nav summary {
-    cursor: pointer;
-    padding: 0.8rem 1rem;
-    color: var(--ink);
-    font-weight: 600;
-  }
-  .docs-mobile-nav > :not(summary) {
-    border-top: 1px solid var(--rule-soft);
-  }
-}
-
-.docs-side {
+  display: none;
   position: sticky;
   top: 4.5rem;
-  align-self: start;
-  max-height: calc(100vh - 5rem);
+  max-height: calc(100vh - 5.5rem);
   overflow-y: auto;
-  padding-right: 0.5rem;
 }
-/* Mobile: collapse the sidebar behind a "Browse docs" toggle so the
-   ~27-link list doesn't push the actual documentation off-screen. */
-@media (max-width: 899px) {
+.docs-menu {
+  border-block: 1px solid var(--rule);
+}
+.docs-menu summary {
+  cursor: pointer;
+  padding-block: 0.8rem;
+  font-weight: 600;
+}
+@media (width >= 900px) {
+  .docs-shell {
+    grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
+    padding-block-start: 2.5rem;
+  }
   .docs-side {
-    position: static;
-    max-height: none;
-    overflow: visible;
-    padding-right: 0;
+    display: block;
+  }
+  .docs-menu {
+    display: none;
   }
 }
-.docs-side h5 {
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.15em;
-  color: var(--ink-3);
-  margin: 1.2rem 0 0.5rem;
-}
-.docs-side ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.docs-side li :is(button, a) {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 0.38rem 0.6rem;
-  font-size: 0.92rem;
-  color: var(--ink-2);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  cursor: pointer;
-  font-family: var(--body);
-  transition:
-    background 0.12s,
-    color 0.12s;
-}
-.docs-side li :is(button, a):hover {
-  background: var(--paper-2);
-  color: var(--ink);
-}
-.docs-side li :is(button, a)[data-active="true"] {
-  background: var(--paper-2);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--accent);
+@media (width >= 1180px) {
+  .docs-shell {
+    grid-template-columns: minmax(220px, 260px) minmax(0, 1fr) 210px;
+  }
+  .docs-outline {
+    display: block;
+  }
 }
 
-.docs-main {
-  max-width: 72ch;
+/* The Markdown of a page. */
+.docs-prose {
+  min-width: 0;
   font-size: 1rem;
   line-height: 1.7;
 }
@@ -823,42 +747,46 @@ p:where(:not([class*="astryx-"])) {
   height: auto;
   margin-block: 0.5rem;
 }
-.docs-main h1 {
+.docs-prose h1 {
   font-size: clamp(2.5rem, 4vw, 3.5rem);
   margin-bottom: 0.4rem;
 }
-.docs-main h2 {
+.docs-prose h2 {
   font-size: 1.7rem;
   margin: 2.2rem 0 0.75rem;
   padding-bottom: 0.4rem;
   border-bottom: 1px solid var(--rule-soft);
   font-family: var(--display);
 }
-.docs-main h3 {
+.docs-prose h3 {
   font-size: 1.3rem;
   margin: 1.6rem 0 0.5rem;
   font-family: var(--display);
 }
-.docs-main p {
+.docs-prose p {
   color: var(--ink);
   line-height: 1.7;
 }
-.docs-main ul,
-.docs-main ol {
+.docs-prose ul,
+.docs-prose ol {
+  list-style: disc;
   padding-left: 1.3em;
   color: var(--ink);
 }
-.docs-main li {
+.docs-prose ol {
+  list-style: decimal;
+}
+.docs-prose li {
   margin: 0.3em 0;
 }
-.docs-main code:not(pre code) {
+.docs-prose code:not(pre code) {
   background: var(--paper-2);
   border: 1px solid var(--rule-soft);
   padding: 0.08em 0.35em;
   font-size: 0.85em;
   color: light-dark(var(--espresso), var(--amber));
 }
-.docs-main pre {
+.docs-prose pre {
   background: var(--paper-2);
   border: 1px solid var(--rule-soft);
   border-radius: 10px;
@@ -867,7 +795,7 @@ p:where(:not([class*="astryx-"])) {
   line-height: 1.6;
   margin: 1.25rem 0;
 }
-.docs-main blockquote {
+.docs-prose blockquote {
   border-left: 3px solid var(--accent);
   padding: 0.4rem 1rem;
   margin: 1rem 0;
@@ -876,32 +804,32 @@ p:where(:not([class*="astryx-"])) {
   color: var(--ink-2);
   font-style: italic;
 }
-.docs-main table {
+.docs-prose table {
   border-collapse: collapse;
   width: 100%;
   margin: 1.25rem 0;
   font-size: 0.92rem;
 }
-.docs-main th,
-.docs-main td {
+.docs-prose th,
+.docs-prose td {
   padding: 0.55rem 0.75rem;
   border: 1px solid var(--rule-soft);
   text-align: left;
 }
-.docs-main th {
+.docs-prose th {
   background: var(--paper-2);
   font-weight: 600;
   font-family: var(--body);
 }
-.docs-main a {
+.docs-prose a {
   color: var(--accent);
   border-bottom: 1px solid color-mix(in oklab, var(--accent) 40%, transparent);
 }
-.docs-main a:hover {
+.docs-prose a:hover {
   border-bottom-color: var(--accent);
   text-decoration: none;
 }
-.docs-main hr {
+.docs-prose hr {
   border: 0;
   border-top: 1px solid var(--rule-soft);
   margin: 2rem 0;

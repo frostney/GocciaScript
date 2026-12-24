@@ -3,12 +3,11 @@
     "an inline `style`: use a component prop or token first": 1,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
   },
-  "src/app/docs/[[...slug]]/page.tsx": {
-    "a `className`: use a component prop or token first": 6,
-    "raw `<aside>`: use `LayoutPanel`": 2,
-    "raw `<details>`: use `Collapsible`": 1,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 2,
-    "raw `<summary>`: use `Collapsible`": 1
+  "src/app/docs/(page)/[slug]/page.tsx": {
+    "a `className`: use a component prop or token first": 2
+  },
+  "src/app/docs/(page)/layout.tsx": {
+    "a `className`: use a component prop or token first": 2
   },
   "src/app/layout.tsx": {
     "imports the stylesheet `./globals.css`: use component props and tokens": 1
@@ -49,6 +48,11 @@
     "a `className`: use a component prop or token first": 3,
     "raw `<a>`: use `Link`": 1,
     "raw `<span>`: use `Text`": 1
+  },
+  "src/components/docs-nav.tsx": {
+    "a `className`: use a component prop or token first": 1,
+    "raw `<details>`: use `Collapsible`": 1,
+    "raw `<summary>`: use `Collapsible`": 1
   },
   "src/components/highlighted-code.tsx": {
     "a `className`: use a component prop or token first": 1,

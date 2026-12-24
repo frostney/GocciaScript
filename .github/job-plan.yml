@@ -129,7 +129,7 @@ workflows:
         - website/**
         - docs/**
         - README.md
-        # the README's logo, which the docs index bundles and a test compares with the site's mark
+        # the README's logo, which the site bundles and a test compares with the site's mark
         - logo.svg
         - logo-dark.svg
         - scripts/cross-engine-report.js

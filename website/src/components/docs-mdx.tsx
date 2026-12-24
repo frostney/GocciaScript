@@ -9,7 +9,7 @@ import { resolveRepositoryHref } from "@/lib/docs-links";
 import type { DocsPage } from "@/lib/docs-source";
 import { isReadmeLogo } from "@/lib/readme-logo";
 
-function textContent(value: ReactNode): string {
+export function textContent(value: ReactNode): string {
   if (typeof value === "string" || typeof value === "number") {
     return String(value);
   }

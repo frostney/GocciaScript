@@ -57,6 +57,13 @@ const nextConfig = {
         destination: "/docs/architecture",
         permanent: true,
       },
+      // The README has a page of its own, which an agent could once ask for
+      // under this name.
+      {
+        source: "/docs/readme",
+        destination: "/docs/overview",
+        permanent: true,
+      },
     ];
   },
   // Next matches these keys against a route's path as globs that may match
