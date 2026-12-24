@@ -5406,19 +5406,21 @@ begin
         // The type-argument probe takes that goal for the token after its '>'
         // too, and in TypeScript a '/' there divides as well.
         TypeRanges := nil;
-        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-              [gttDot, gttLeftBracket] do
-        begin
-          Expr := ParseMemberAccessSegment(Expr, False);
-          CountChainLink;
-        end;
-        // ES2026 §13.3 MemberExpression : MemberExpression TemplateLiteral.
-        // Type arguments before a template belong to that tagged template inside
-        // `new`'s callee (`new A<T>`t``, `new A<B>`t`<C>`u``); type arguments
-        // followed by anything else belong to `new` itself (`new A<T>(x)`,
-        // `new A<T>`, `new A<B>`t`<C>(x)`).
+        // ES2026 §13.3 MemberExpression: members and templates go on with the
+        // callee in any order (`new A`t`.B(x)`). Type arguments before a
+        // template belong to that tagged template inside `new`'s callee
+        // (`new A<T>`t``, `new A<B>`t`<C>`u``); type arguments followed by
+        // anything else belong to `new` itself (`new A<T>(x)`, `new A<T>`,
+        // `new A<B>`t`<C>(x)`).
         while True do
         begin
+          if PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+             [gttDot, gttLeftBracket] then
+          begin
+            Expr := ParseMemberAccessSegment(Expr, False);
+            CountChainLink;
+            Continue;
+          end;
           if TryCollectNewExpressionTypeArguments(PendingTypeRanges) then
           begin
             if PeekWithLexicalGoal(glgInputElementDiv).TokenType in

@@ -9,7 +9,7 @@ describe("type arguments before a tagged template inside new under ASI", () => {
     label = strings[0]
   }
 
-  test("issue table rows 1-5 under ASI", () => {
+  test("a typed tag inside new reads as an untyped one under ASI", () => {
     const A = (s: TemplateStringsArray) => class {
       x = 5
     }
@@ -17,8 +17,8 @@ describe("type arguments before a tagged template inside new under ASI", () => {
 
     const k = A<number>`t`
 
-    expect(new A`t`.x).toBe(5)
-    expect(new A<number>`t`.x).toBe(5)
+    expect(new A`t`().x).toBe(5)
+    expect(new A<number>`t`().x).toBe(5)
     expect(new k().x).toBe(5)
 
     expect(() => {
@@ -40,7 +40,7 @@ describe("type arguments before a tagged template inside new under ASI", () => {
 
     // prettier-ignore
     const prop = new makeClass<number>
-      `with-prop`.label
+      `with-prop`().label
     expect(prop).toBe("with-prop")
   })
 
@@ -48,7 +48,7 @@ describe("type arguments before a tagged template inside new under ASI", () => {
     const chain = (a: TemplateStringsArray) => (b: TemplateStringsArray) => class {
       text = `${a[0]}-${b[0]}`
     }
-    expect(new chain<number>`left`<string>`right`.text).toBe("left-right")
+    expect(new chain<number>`left`<string>`right`().text).toBe("left-right")
 
     const makeBaseFactory = (s: TemplateStringsArray) => class {
       constructor() {
@@ -62,12 +62,12 @@ describe("type arguments before a tagged template inside new under ASI", () => {
     }
     expect(new Derived<number>().tag).toBe("base")
 
-    const awaited = await (async () => await new makeClass<number>`await`.label)()
+    const awaited = await (async () => await new makeClass<number>`await`().label)()
     expect(awaited).toBe("await")
 
     const genObj = {
       *gen() {
-        yield new makeClass<number>`yield`.label
+        yield new makeClass<number>`yield`().label
       },
     }
     expect(genObj.gen().next().value).toBe("yield")
@@ -81,11 +81,11 @@ describe("type arguments before a tagged template inside new under ASI", () => {
     expect(caught).toBe("throw")
 
     const returned = (() => {
-      return new makeClass<number>`return`.label
+      return new makeClass<number>`return`().label
     })()
     expect(returned).toBe("return")
 
-    const arrow = () => new makeClass<number>`arrow`.label
+    const arrow = () => new makeClass<number>`arrow`().label
     expect(arrow()).toBe("arrow")
 
     const seen: string[] = []

@@ -310,9 +310,9 @@ describe("comparisons with templates and calls", () => {
     };
 
     // prettier-ignore
-    expect(new tag<`id-${string}`>`ok`.label).toBe("ok");
+    expect(new tag<`id-${string}`>`ok`().label).toBe("ok");
     // prettier-ignore
-    expect(new (tag)<`id-${string}`>`ok`.label).toBe("ok");
+    expect(new (tag)<`id-${string}`>`ok`().label).toBe("ok");
   });
 
   test("a call between the angle brackets keeps the comparison reading", () => {

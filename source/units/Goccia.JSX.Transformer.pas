@@ -138,14 +138,10 @@ type
     FIsTypeScript: Boolean;
     FNewEnd: Integer;
     FCalleeEnd: Integer;
-    // FNewTypeArgumentsEnd is the FLastSignificant of the '>' closing a `new`
-    // expression's type arguments, and FNewTemplateEnd is the closing '`' of a
-    // tagged template continuing that callee, so chained type arguments and
-    // templates (`new A<B>`t`<C>`u``, `new A<B>`t`<C>/5`) stay inside `new`
-    // without letting a trailing `.x` after the template look like a `new`
-    // callee.
+    // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
+    // arguments after a callee: a template there goes on with the callee, as
+    // one right after the callee does (`new A<B>`t`.C<D>()`).
     FNewTypeArgumentsEnd: Integer;
-    FNewTemplateEnd: Integer;
     FBracketDepth: Integer;
     FCalleeBrackets: array of Integer;
     // The last character copied that is neither whitespace nor part of a
@@ -3346,11 +3342,10 @@ begin
         Before := FLastSignificant;
         ContinuesCallee := FIsTypeScript and
           (((FCalleeEnd > 0) and (Before = FCalleeEnd)) or
-           ((FNewTypeArgumentsEnd > 0) and (Before = FNewTypeArgumentsEnd)) or
-           ((FNewTemplateEnd > 0) and (Before = FNewTemplateEnd)));
+           ((FNewTypeArgumentsEnd > 0) and (Before = FNewTypeArgumentsEnd)));
         CopyTemplate;
         if ContinuesCallee then
-          FNewTemplateEnd := FLastSignificant;
+          FCalleeEnd := FLastSignificant;
         Continue;
       end;
 
@@ -3380,9 +3375,8 @@ begin
         Continue;
       end;
 
-      if (C = '<') and (FPos >= FTypeEnd) and
-         (((FCalleeEnd > 0) and (FLastSignificant = FCalleeEnd)) or
-          ((FNewTemplateEnd > 0) and (FLastSignificant = FNewTemplateEnd))) then
+      if (C = '<') and (FCalleeEnd > 0) and (FLastSignificant = FCalleeEnd) and
+         (FPos >= FTypeEnd) then
         NoteNewTypeArguments;
 
       if IsJSXStart then
@@ -3405,7 +3399,6 @@ begin
         FNewEnd := 0;
         FCalleeEnd := 0;
         FNewTypeArgumentsEnd := 0;
-        FNewTemplateEnd := 0;
         Continue;
       end;
 

@@ -25,7 +25,7 @@ describe("type arguments before a tagged template inside new", () => {
     };
   };
 
-  test("issue table rows 1-3 and 5: typed tag inside new matches untyped tag", () => {
+  test("a typed tag inside new reads as an untyped one", () => {
     const A = (s: TemplateStringsArray) => class {
       x = 5;
     };
@@ -33,12 +33,12 @@ describe("type arguments before a tagged template inside new", () => {
 
     const k = A<number>`t`;
 
-    expect(new A`t`.x).toBe(5);
-    expect(new A<number>`t`.x).toBe(5);
+    expect(new A`t`().x).toBe(5);
+    expect(new A<number>`t`().x).toBe(5);
     expect(new k().x).toBe(5);
   });
 
-  test("issue table row 4: class extends accepts new with a typed tag", () => {
+  test("class extends accepts new with a typed tag", () => {
     const A = (s: TemplateStringsArray) => class {
       x = 5;
     };
@@ -50,8 +50,7 @@ describe("type arguments before a tagged template inside new", () => {
       }
     };
 
-    // Row 4 parses as `class C extends (new (A`t`)) {}` rather than a SyntaxError;
-    // at runtime `new (A`t`)` is an instance, not a constructor.
+    // Reads as `class C extends (new (A`t`)) {}`: the heritage is an instance, not a constructor.
     expect(() => {
       class C extends new A<number>`t` {}
       return C;
@@ -87,7 +86,7 @@ describe("type arguments before a tagged template inside new", () => {
     expect(instance.extra).toBe(9);
   });
 
-  test("chained templates, member access, and trailing new arguments or type arguments", () => {
+  test("chained templates and trailing new arguments or type arguments", () => {
     const chain = (first: TemplateStringsArray) => (second: TemplateStringsArray) => class {
       pair = `${first[0]}:${second[0]}`;
       args: unknown[];
@@ -96,15 +95,15 @@ describe("type arguments before a tagged template inside new", () => {
       }
     };
 
-    expect(new chain<number>`a``b`.pair).toBe("a:b");
-    expect(new chain<number>`a`<string>`b`.pair).toBe("a:b");
-    expect(new chain`a`<string>`b`.pair).toBe("a:b");
+    expect(new chain<number>`a``b`().pair).toBe("a:b");
+    expect(new chain<number>`a`<string>`b`().pair).toBe("a:b");
+    expect(new chain`a`<string>`b`().pair).toBe("a:b");
     expect(new chain<number>`a`<string>`b`(1, 2).args).toEqual([1, 2]);
     expect(new makeClass<number>`t`(3, 4).args).toEqual([3, 4]);
     expect(new makeClass<number>`t`<string>(5, 6).args).toEqual([5, 6]);
     expect((new makeClass<number>`t`<string>).x).toBe(5);
     expect(new makeClass<number>`t`().x).toBe(5);
-    expect(new makeClass<number>`t`["x"]).toBe(5);
+    expect(new makeClass<number>`t`()["x"]).toBe(5);
     expect(new makeClass<number>`t` / 2).toBe(5);
     expect(new makeClass<number>`t`<string> / 2).toBe(5);
   });
@@ -112,24 +111,24 @@ describe("type arguments before a tagged template inside new", () => {
   test("complex type arguments before a template inside new", () => {
     // Nested `>>` and `>>>`, negative literal, mapped type, conditional type,
     // constructor type, template literal type, and index signature (fallback scan).
-    expect(new makeClass<Array<number>>`nested`.label).toBe("nested");
-    expect(new makeClass<Array<Array<number>>>`triple`.label).toBe("triple");
-    expect(new makeClass<-1>`neg`.label).toBe("neg");
-    expect(new makeClass<{ [K in "a" | "b"]: K }>`mapped`.label).toBe("mapped");
-    expect(new makeClass<string extends number ? 1 : 2>`cond`.label).toBe("cond");
-    expect(new makeClass<new () => string>`ctor`.label).toBe("ctor");
-    expect(new makeClass<`id-${string}`>`tpl`.label).toBe("tpl");
-    expect(new makeClass<{ [key: string]: number }>`index`.label).toBe("index");
+    expect(new makeClass<Array<number>>`nested`().label).toBe("nested");
+    expect(new makeClass<Array<Array<number>>>`triple`().label).toBe("triple");
+    expect(new makeClass<-1>`neg`().label).toBe("neg");
+    expect(new makeClass<{ [K in "a" | "b"]: K }>`mapped`().label).toBe("mapped");
+    expect(new makeClass<string extends number ? 1 : 2>`cond`().label).toBe("cond");
+    expect(new makeClass<new () => string>`ctor`().label).toBe("ctor");
+    expect(new makeClass<`id-${string}`>`tpl`().label).toBe("tpl");
+    expect(new makeClass<{ [key: string]: number }>`index`().label).toBe("index");
   });
 
   test("type arguments after member, computed member, parenthesized callee, and nested new", () => {
     const holder = { tag: makeClass };
     const key = "tag";
 
-    expect(new holder.tag<number>`member`.label).toBe("member");
-    expect(new holder[key]<number>`computed`.label).toBe("computed");
-    expect(new (makeClass)<number>`paren`.label).toBe("paren");
-    expect(new (holder.tag)<number>`paren-member`.label).toBe("paren-member");
+    expect(new holder.tag<number>`member`().label).toBe("member");
+    expect(new holder[key]<number>`computed`().label).toBe("computed");
+    expect(new (makeClass)<number>`paren`().label).toBe("paren");
+    expect(new (holder.tag)<number>`paren-member`().label).toBe("paren-member");
 
     class Outer<T> {
       constructor() {
@@ -163,7 +162,7 @@ describe("type arguments before a tagged template inside new", () => {
       static tag = makeClass;
       result: string;
       constructor() {
-        this.result = new new.target.tag<number>`from-new-target`.label;
+        this.result = new new.target.tag<number>`from-new-target`().label;
       }
     }
     expect(new TargetCarrier().result).toBe("from-new-target");
@@ -188,10 +187,10 @@ describe("type arguments before a tagged template inside new", () => {
     class Sub extends Base {
       prefix = "sub:";
       fromDot() {
-        return new super.tag<number>`dot`.text;
+        return new super.tag<number>`dot`().text;
       }
       fromBracket() {
-        return new super["tag"]<number>`bracket`.text;
+        return new super["tag"]<number>`bracket`().text;
       }
     }
     expect(new Sub().fromDot()).toBe("sub:dot");
@@ -199,7 +198,7 @@ describe("type arguments before a tagged template inside new", () => {
 
     import.meta.testTagForNew = makeClass;
     try {
-      expect(new import.meta.testTagForNew<number>`meta`.label).toBe("meta");
+      expect(new import.meta.testTagForNew<number>`meta`().label).toBe("meta");
     } finally {
       delete import.meta.testTagForNew;
     }
@@ -224,14 +223,14 @@ second`;
     // template attached to the typed tag inside `new`.
     // prettier-ignore
     const acrossBreak = new makeClass<number>
-      `after-break`.label;
+      `after-break`().label;
     expect(acrossBreak).toBe("after-break");
   });
 
   test("tagged template strings array keeps call-site identity", () => {
     let count = 0;
-    const siteNoSubst = () => new makeClass<number>`cached`.strings;
-    const siteWithSubst = () => new makeClass<number>`cached-${++count}`.strings;
+    const siteNoSubst = () => new makeClass<number>`cached`().strings;
+    const siteWithSubst = () => new makeClass<number>`cached-${++count}`().strings;
 
     const first = siteNoSubst();
     const second = siteNoSubst();
@@ -245,12 +244,12 @@ second`;
   });
 
   test("works after await, yield, throw, return, in arrow bodies and defaults, and in decorators", async () => {
-    const asyncResult = await (async () => await new makeClass<number>`awaited`.label)();
+    const asyncResult = await (async () => await new makeClass<number>`awaited`().label)();
     expect(asyncResult).toBe("awaited");
 
     const generatorHolder = {
       *gen() {
-        yield new makeClass<number>`yielded`.label;
+        yield new makeClass<number>`yielded`().label;
       },
     };
     expect(generatorHolder.gen().next().value).toBe("yielded");
@@ -264,11 +263,11 @@ second`;
     expect(caught?.label).toBe("thrown");
 
     const returned = (() => {
-      return new makeClass<number>`returned`.label;
+      return new makeClass<number>`returned`().label;
     })();
     expect(returned).toBe("returned");
 
-    const conciseArrow = () => new makeClass<number>`arrow`.label;
+    const conciseArrow = () => new makeClass<number>`arrow`().label;
     expect(conciseArrow()).toBe("arrow");
 
     const withDefault = (value = new makeClass<number>`default`) => value.label;
@@ -301,6 +300,28 @@ second`;
     expect(new Decorated()).toBeInstanceOf(Decorated);
     expect(new DecoratedArg()).toBeInstanceOf(DecoratedArg);
     expect(seenDecorated).toEqual(["direct:Decorated", "arg:DecoratedArg"]);
+  });
+
+  test("members after a typed template go on with new's callee, up to its own type arguments", () => {
+    class Item<T> {
+      value: unknown;
+      constructor(value: unknown = "none") {
+        this.value = value;
+      }
+    }
+    const holder = (strings: TemplateStringsArray) => ({
+      Item,
+      tag: (inner: TemplateStringsArray) => ({ Item, both: strings[0] + inner[0] }),
+    });
+
+    expect(new holder<number>`t`.Item<string>("a").value).toBe("a");
+    expect(new holder<number>`t`["Item"]<string>("b").value).toBe("b");
+    expect(new holder<number>`t`.tag<string>`u`.Item<Array<number>>("c").value).toBe("c");
+    expect((new holder<number>`t`.Item<string>).value).toBe("none");
+    expect(() => new makeClass<number>`t`.x).toThrow(TypeError);
+
+    const erased: (value = new holder<number>`t`.Item<string, boolean>) => number = () => 7;
+    expect(erased()).toBe(7);
   });
 
   test("neighboring new expressions and comparisons keep their results", () => {

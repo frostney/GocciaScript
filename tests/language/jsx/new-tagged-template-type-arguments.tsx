@@ -37,8 +37,8 @@ describe("type arguments before a tagged template inside new in TSX", () => {
 
   test("reads type arguments before a template inside JSX children and attributes", () => {
     const el = (
-      <p v={new makeClass<Box>`attr`.label}>
-        {new makeClass<number>`t`.x}
+      <p v={new makeClass<Box>`attr`().label}>
+        {new makeClass<number>`t`().x}
       </p>
     );
 
@@ -48,18 +48,18 @@ describe("type arguments before a tagged template inside new in TSX", () => {
 
   test("reads constructor and nested generic types before a template without misreading JSX", () => {
     // prettier-ignore
-    const el = <p>{new makeClass<new () => string>`ctor`.label}:{new makeClass<Box<number>>`nested`.label}</p>;
+    const el = <p>{new makeClass<new () => string>`ctor`().label}:{new makeClass<Box<number>>`nested`().label}</p>;
 
     expect(el.children).toEqual(["ctor", ":", "nested"]);
   });
 
   test("reads chained templates with type arguments in TSX", () => {
     // prettier-ignore
-    const el = <p>{new chain<Box>`a`<Box>`b`.x}</p>;
+    const el = <p>{new chain<Box>`a`<Box>`b`().x}</p>;
     // prettier-ignore
-    const ctorChain = <p>{new chain<new () => string>`c`<new () => number>`d`.x}</p>;
+    const ctorChain = <p>{new chain<new () => string>`c`<new () => number>`d`().x}</p>;
     // prettier-ignore
-    const untypedFirst = <p>{new chain`e`<Box>`f`.x}</p>;
+    const untypedFirst = <p>{new chain`e`<Box>`f`().x}</p>;
 
     expect(el.children).toEqual(["a:b"]);
     expect(ctorChain.children).toEqual(["c:d"]);
@@ -82,9 +82,29 @@ describe("type arguments before a tagged template inside new in TSX", () => {
   test("keeps a regex after a comparison on a member access following the template", () => {
     const high = 10;
     // prettier-ignore
-    const el = <p>{new makeClass<number>`t`.x < high > /<b>/.test("x")}</p>;
+    const el = <p>{new makeClass<number>`t`().x < high > /<b>/.test("x")}</p>;
 
     expect(el.children).toEqual([true]);
+  });
+
+  test("reads the type arguments of a member after the template", () => {
+    class Item<T> {
+      value: unknown;
+      constructor(value: unknown) {
+        this.value = value;
+      }
+      valueOf() {
+        return 10;
+      }
+    }
+    const holder = (strings: TemplateStringsArray) => ({ Item, tag: () => ({ Item }) });
+    // prettier-ignore
+    const el = <p>{new holder<Box>`t`.Item<Box>("a").value}{new holder`t`.tag<Box>`u`["Item"]<Box>("b").value}</p>;
+    // prettier-ignore
+    const divided = <p>{new holder<Box>`t`.Item<Box>/5}</p>;
+
+    expect(el.children).toEqual(["a", "b"]);
+    expect(divided.children).toEqual([2]);
   });
 
   test("transforms JSX inside a substitution and still reads a following typed template", () => {
@@ -92,7 +112,7 @@ describe("type arguments before a tagged template inside new in TSX", () => {
       text = `${first[0]}${child.tag}:${second[0]}`;
     };
     // prettier-ignore
-    const el = <p>{new withChild<Box>`tag:${<span />}`<Box>`end`.text}</p>;
+    const el = <p>{new withChild<Box>`tag:${<span />}`<Box>`end`().text}</p>;
 
     expect(el.children).toEqual(["tag:span:end"]);
   });
@@ -100,7 +120,7 @@ describe("type arguments before a tagged template inside new in TSX", () => {
   test("reads a line break between '>' and the template before chained type arguments", () => {
     // prettier-ignore
     const el = <p>{new chain<Box>
-      `top`<Box>`bottom`.x}</p>;
+      `top`<Box>`bottom`().x}</p>;
 
     expect(el.children).toEqual(["top:bottom"]);
   });
