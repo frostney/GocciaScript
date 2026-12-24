@@ -57,17 +57,9 @@ const run = (
   });
 
 function pack(directory: string): string {
-  const [packed] = JSON.parse(
-    execFileSync("npm", ["pack", "--json", "--pack-destination", scratch], {
-      cwd: directory,
-      encoding: "utf8",
-      shell,
-    }),
-  );
-  console.log(
-    `${packed.filename}: ${packed.files.length} files, ${packed.size} bytes, ${packed.unpackedSize} unpacked`,
-  );
-  return path.join(scratch, packed.filename);
+  run(directory, "npm", ["pack", "--pack-destination", scratch]);
+  const [name] = readdirSync(scratch);
+  return path.join(scratch, name);
 }
 const given = path.resolve(values.package);
 const tarball = given.endsWith(".tgz") ? given : pack(given);
