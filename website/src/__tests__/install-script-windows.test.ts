@@ -15,6 +15,9 @@ import { join, resolve } from "node:path";
 
 const INSTALL_SCRIPT = resolve(import.meta.dir, "../../public/install.ps1");
 const POWERSHELL = Bun.which("pwsh");
+/** PowerShell's first start on a CI runner takes over five seconds, which is all
+ *  the time a test has by default. Later starts take two. */
+const START_MS = 60_000;
 
 const roots: string[] = [];
 afterEach(() => {
@@ -59,37 +62,49 @@ function Expand-Archive { param($Path, $DestinationPath, [switch]$Force)
 describe.skipIf(!POWERSHELL || process.platform === "win32")(
   "install.ps1",
   () => {
-    test("installs the three programs with the ICU libraries they load", () => {
-      expect(
-        install("0.21.0", [
+    test(
+      "installs the three programs with the ICU libraries they load",
+      () => {
+        expect(
+          install("0.21.0", [
+            "GocciaRunner.exe",
+            "GocciaTestRunner.exe",
+            "GocciaREPL.exe",
+            "GocciaBundler.exe",
+            "ICU-LICENSE.txt",
+            "icudt79.dll",
+            "icuin79.dll",
+            "icuuc79.dll",
+          ]),
+        ).toEqual([
+          "GocciaREPL.exe",
           "GocciaRunner.exe",
           "GocciaTestRunner.exe",
-          "GocciaREPL.exe",
-          "GocciaBundler.exe",
           "ICU-LICENSE.txt",
           "icudt79.dll",
           "icuin79.dll",
           "icuuc79.dll",
-        ]),
-      ).toEqual([
-        "GocciaREPL.exe",
-        "GocciaRunner.exe",
-        "GocciaTestRunner.exe",
-        "ICU-LICENSE.txt",
-        "icudt79.dll",
-        "icuin79.dll",
-        "icuuc79.dll",
-      ]);
-    });
+        ]);
+      },
+      START_MS,
+    );
 
-    test("installs a release from before the libraries", () => {
-      expect(
-        install("0.17.0", [
+    test(
+      "installs a release from before the libraries",
+      () => {
+        expect(
+          install("0.17.0", [
+            "GocciaRunner.exe",
+            "GocciaTestRunner.exe",
+            "GocciaREPL.exe",
+          ]),
+        ).toEqual([
+          "GocciaREPL.exe",
           "GocciaRunner.exe",
           "GocciaTestRunner.exe",
-          "GocciaREPL.exe",
-        ]),
-      ).toEqual(["GocciaREPL.exe", "GocciaRunner.exe", "GocciaTestRunner.exe"]);
-    });
+        ]);
+      },
+      START_MS,
+    );
   },
 );
