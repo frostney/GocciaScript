@@ -3,10 +3,11 @@
 **Date:** 2026-12-24
 **Area:** `engine`, `embedding`
 **Supersedes in part:** [ADR 0314](0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md)'s
-statement that each engine in a process has a timer of its own that ends with the run. That still holds on macOS; ADR
-0314's other decisions stand.
+statement that each engine in a process has a timer of its own that ends with the run, and
+[ADR 0285](0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)'s that a file with no
+deadline has the timer thread joined before a timeout's abort is cleared: the stop now takes the deadline under the
+timer's lock instead. Both still hold on macOS, and the two ADRs' other decisions stand.
 **Related:** [ADR 0274](0274-engine-clone-from-a-verified-image.md),
-[ADR 0285](0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md),
 [#3426](https://github.com/frostney/GocciaScript/issues/3426),
 [Engine: Execution limits](../engine/README.md#execution-limits)
 
@@ -53,7 +54,9 @@ An embedder's run that prints one line from a cloned engine, one after another o
 - A process that runs scripts under deadlines keeps as many sleeping threads as it had such runs at one time, up to
   32. A host that counts its threads sees them.
 - ADR 0285's promises hold: a moved deadline is never fired, and an old fire never reaches the next run.
-- `scripts/engine/limit-timer-kept-test.pas` runs in CI on Linux. Runs one after another must leave one thread. A run
-  ends with its timer thread held at its fire, once after its look at the clock and once before its stores, and the
-  next run must not be stopped by it. A run that never ends by itself must be stopped at its own deadline after a run
-  whose deadline was far off, after one whose deadline had fired, and in a forked child.
+- `scripts/engine/limit-timer-kept-test.pas` runs in CI on Linux and Windows. A run ends with its timer thread held at
+  its fire, once after its look at the clock and once before its stores, and the next run must not be stopped by it. A
+  run that never ends by itself must be stopped at its own deadline after a run whose deadline was far off, after one
+  whose deadline was sooner and still to come, and after one whose deadline had fired. The next run is on the same
+  thread, then on another. On Linux, runs one after another must leave one thread and 40 at once must leave 32, and a
+  run in a forked child must be stopped at its deadline.

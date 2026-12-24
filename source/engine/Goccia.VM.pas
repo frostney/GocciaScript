@@ -1605,7 +1605,23 @@ begin
     EnterCriticalSection(T.Lock);
   end;
 end;
+
+{ whether the timer thread sleeps past a deadline, which must then wake it: one that looks sooner finds it by itself.
+  Read with the timer's lock held }
+function SleepsPast(T: TLimitTimer; ADeadline: QWord): Boolean; inline;
+begin
+  Result := T.LooksAt > ADeadline + T.Lag;
+end;
 {$ENDIF}
+
+{ the timer given a deadline Ms from now, which ends what this thread's engine runs }
+procedure AimLimitTimer(T: TLimitTimer; Ms: Int64);
+begin
+  T.PInterrupt := @Interrupt;
+  T.PFrameLimit := @FrameLimit;
+  {$IFNDEF GOCCIA_NO_THREADS}T.Lag := LimitTimerHoldBackMs;{$ENDIF}
+  T.Deadline := GetTickCount64 + QWord(Ms);
+end;
 
 {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 { a timer whose run has ended, or nil }
@@ -1667,11 +1683,8 @@ begin
     if T <> nil then
     begin
       LockLimitTimer(T);
-      T.PInterrupt := @Interrupt;
-      T.PFrameLimit := @FrameLimit;
-      T.Lag := LimitTimerHoldBackMs;
-      T.Deadline := GetTickCount64 + QWord(Ms);
-      Sooner := T.LooksAt > T.Deadline + T.Lag;
+      AimLimitTimer(T, Ms);
+      Sooner := SleepsPast(T, T.Deadline);
       LeaveCriticalSection(T.Lock);
       LimitTimer := T;
       if Sooner then T.WakeUp;
@@ -1680,14 +1693,11 @@ begin
   end;
   {$ENDIF}
   T := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
-  T.Deadline := GetTickCount64 + QWord(Ms);
-  T.PInterrupt := @Interrupt;
-  T.PFrameLimit := @FrameLimit;
+  AimLimitTimer(T, Ms);
   {$IFDEF GOCCIA_NO_THREADS}
   LimitTimer := T;
   CountForDeadline;
   {$ELSE}
-  T.Lag := LimitTimerHoldBackMs;
   {$IFDEF DARWIN}
   T.KQ := -1;
   {$ENDIF}
@@ -1737,9 +1747,8 @@ begin
   LimitTimer.Deadline := NewDeadline;
   if EndsAbort then ClearTimeoutAbort;
   {$IFNDEF GOCCIA_NO_THREADS}
-  { a timer thread that looks at the deadline before the new one is due finds it by itself. One a test holds at its
-    fire (LimitTimerHoldsFire) sleeps until it is woken }
-  Sooner := (LimitTimer.LooksAt > NewDeadline + LimitTimer.Lag) or LimitTimerHoldsFire;
+  { a timer thread a test holds at its fire (LimitTimerHoldsFire) sleeps until it is woken }
+  Sooner := SleepsPast(LimitTimer, NewDeadline) or LimitTimerHoldsFire;
   LeaveCriticalSection(LimitTimer.Lock);
   if Sooner then LimitTimer.WakeUp;
   { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new

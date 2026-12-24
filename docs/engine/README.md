@@ -136,13 +136,12 @@ Now a loop or a wait there stops within a few milliseconds of the deadline, thou
 silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
 27 ms late. A timer naps a day at most, however far off its deadline is.
 
-When a run ends, its timer thread stays and waits for the next run in the process, of any engine, instead of ending:
-starting and joining a thread cost each short run more than the rest of its limits. At most 32 threads wait like
-that, and they end with the process. On macOS, where each holds a file descriptor, a timer ends with its run ([ADR
-0327](../adr/0327-a-deadlines-timer-waits-for-the-next-run.md)).
+When a run ends, its timer thread stays and waits for the next run in the process, of any engine, instead of ending
+([ADR 0327](../adr/0327-a-deadlines-timer-waits-for-the-next-run.md) has what that saves). At most 32 threads wait like
+that, and they end with the process.
 
-On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
-child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
+On macOS a timer ends with its run, because each holds one file descriptor, its kqueue. It is closed when the run ends,
+and a child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
 the run goes on as late as that wakes. [ADR
 0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements, and
 [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
@@ -239,8 +238,8 @@ file before that.
 
 Strings that `join`, `JSON.stringify`, `padStart`,
 `padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
-length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
-polls in 100 ms steps: without that every bounded run took at least 100 ms.
+length`. A timer thread that ends with its run is joined by waiting for it to finish before `TThread.WaitFor`, which on
+the main thread polls in 100 ms steps: without that each such run took at least 100 ms.
 
 A regular expression search looks at the deadline and the host's abort while it runs ([ADR
 0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one

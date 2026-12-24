@@ -199,3 +199,6 @@ The other ways considered:
   `replace` or `match` with a global regular expression over 20 million characters, and a `test` that scans 50
   million, ran to their end, 500 to 800 ms, under a limit of 150 or 200 ms.
 - On Windows the timer thread still wakes at the system's tick, up to about 27 ms late.
+
+**Superseded in part by [ADR 0327](0327-a-deadlines-timer-waits-for-the-next-run.md):** except on macOS, a timer does
+not end with its run but waits for the next one in the process.
