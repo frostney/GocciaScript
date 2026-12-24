@@ -35,7 +35,7 @@ export const NOT_COVERED = [
   },
   {
     title: "Web APIs",
-    text: "test262 has no tests for fetch, URL, console and the like. GocciaScript has one when it belongs in an engine for embedding and a script cannot bring it itself.",
+    text: "test262 has no tests for fetch, URL, console and the like. GocciaScript has these and some others. A new one goes in only when a script cannot bring it itself.",
     link: {
       label: "Web APIs",
       href: "/docs/language-tables#web-platform-apis",
@@ -51,7 +51,7 @@ export const NOT_COVERED = [
   },
   {
     title: "Node.js",
-    text: "test262 has no tests for CommonJS or node: modules. GocciaScript has what a package cannot bring itself, and leaves the rest to packages.",
+    text: "test262 has no tests for CommonJS or node: modules. GocciaScript has node:async_hooks, which a package cannot bring itself. What a package can bring is left to packages.",
     link: { label: "Which imports work", href: "/docs/module-resolution" },
   },
 ];
