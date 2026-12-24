@@ -41,7 +41,7 @@ type
 
     procedure GrowSegments;
     function GetSegment(const AIndex: Integer): TGocciaSourceMapSegment;
-    function FindLineStart(const AGeneratedLine: Integer): Integer;
+    function FindSegment(const ALine, AColumn: Integer): Integer;
     function EncodeMappings: string;
   public
     constructor Create(const AFile: string = '');
@@ -184,28 +184,25 @@ begin
   Inc(FSegmentCount);
 end;
 
-// Binary search for the first segment on AGeneratedLine.
-// Returns the index of the first match, or -1 if no segments exist on that line.
-function TGocciaSourceMap.FindLineStart(const AGeneratedLine: Integer): Integer;
+// The last segment at or before a generated position (1-based line, 0-based
+// column), or -1. Segments are added in the order of their generated positions.
+function TGocciaSourceMap.FindSegment(const ALine, AColumn: Integer): Integer;
 var
   Lo, Hi, Mid: Integer;
 begin
   Lo := 0;
   Hi := FSegmentCount - 1;
-  Result := -1;
   while Lo <= Hi do
   begin
     Mid := (Lo + Hi) div 2;
-    if FSegments[Mid].GeneratedLine < AGeneratedLine then
+    if (FSegments[Mid].GeneratedLine < ALine) or
+       ((FSegments[Mid].GeneratedLine = ALine) and
+        (FSegments[Mid].GeneratedColumn <= AColumn)) then
       Lo := Mid + 1
-    else if FSegments[Mid].GeneratedLine > AGeneratedLine then
-      Hi := Mid - 1
     else
-    begin
-      Result := Mid;
-      Hi := Mid - 1; // continue searching leftward for the first occurrence
-    end;
+      Hi := Mid - 1;
   end;
+  Result := Hi;
 end;
 
 // Translate a generated position (1-based line/column from parser) back to the
@@ -214,46 +211,27 @@ end;
 function TGocciaSourceMap.Translate(const ALine, AColumn: Integer;
   out ASourceLine, ASourceColumn: Integer): Boolean;
 var
-  I, BestIndex, LineStart: Integer;
+  BestIndex: Integer;
 begin
   Result := False;
-  if FSegmentCount = 0 then
+  // Segments store 0-based columns while callers pass 1-based ones.
+  BestIndex := FindSegment(ALine, AColumn - 1);
+  // A position before its line's first segment belongs to that segment.
+  if (BestIndex + 1 < FSegmentCount) and
+     ((BestIndex < 0) or (FSegments[BestIndex].GeneratedLine < ALine)) and
+     (FSegments[BestIndex + 1].GeneratedLine = ALine) then
+    Inc(BestIndex);
+  if BestIndex < 0 then
     Exit;
 
-  LineStart := FindLineStart(ALine);
-
-  if LineStart < 0 then
+  if FSegments[BestIndex].GeneratedLine < ALine then
   begin
-    // No exact line match — find the closest preceding mapping
-    BestIndex := -1;
-    for I := FSegmentCount - 1 downto 0 do
-    begin
-      if FSegments[I].GeneratedLine <= ALine then
-      begin
-        BestIndex := I;
-        Break;
-      end;
-    end;
-    if BestIndex < 0 then
-      Exit;
-    // Convert 0-based SourceLine to 1-based for callers
+    // No segment on the line: it lies that many lines below the closest
+    // preceding one. Convert 0-based SourceLine to 1-based for callers.
     ASourceLine := FSegments[BestIndex].SourceLine + 1 + (ALine - FSegments[BestIndex].GeneratedLine);
     ASourceColumn := AColumn;
     Result := True;
     Exit;
-  end;
-
-  // Find the best matching column within the line. Segments store 0-based
-  // GeneratedColumn while callers pass 1-based AColumn.
-  BestIndex := LineStart;
-  I := LineStart;
-  while (I < FSegmentCount) and (FSegments[I].GeneratedLine = ALine) do
-  begin
-    if FSegments[I].GeneratedColumn <= AColumn - 1 then
-      BestIndex := I
-    else
-      Break;
-    Inc(I);
   end;
 
   // Convert 0-based SourceLine to 1-based for callers.

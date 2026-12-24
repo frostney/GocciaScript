@@ -42,6 +42,7 @@ type
     procedure TestSemicolonSeparatedLines;
     procedure TestClonePreservesTranslation;
     procedure TestTranslateAdjacentSegmentBoundary;
+    procedure TestTranslateAmongManySegmentsOfALine;
   public
     procedure SetupTests; override;
   end;
@@ -72,6 +73,8 @@ begin
   Test('Clone preserves translation', TestClonePreservesTranslation);
   Test('Translate respects 1-based column against 0-based segment boundary',
     TestTranslateAdjacentSegmentBoundary);
+  Test('Translate finds the segment among many of one line',
+    TestTranslateAmongManySegmentsOfALine);
 end;
 
 procedure TSourceMapTests.WriteFixtureFile(const APath, AText: string);
@@ -569,6 +572,42 @@ begin
     Expect<Boolean>(Map.Translate(1, 6, SrcLine, SrcCol)).ToBe(True);
     Expect<Integer>(SrcLine).ToBe(1);
     Expect<Integer>(SrcCol).ToBe(11);
+  finally
+    Map.Free;
+  end;
+end;
+
+procedure TSourceMapTests.TestTranslateAmongManySegmentsOfALine;
+const
+  SEGMENTS = 1000;
+var
+  Map: TGocciaSourceMap;
+  I, SrcLine, SrcCol, Wrong: Integer;
+begin
+  Map := TGocciaSourceMap.Create('output.js');
+  try
+    Map.AddSource('input.jsx');
+    // One line, a segment every 10 columns from column 5 on, each from a source
+    // line of its own; then a line below that has none.
+    for I := 0 to SEGMENTS - 1 do
+      Map.AddMapping(2, 5 + I * 10, 0, I, 100);
+
+    Expect<Boolean>(Map.Translate(1, 1, SrcLine, SrcCol)).ToBe(False);
+    // Before the line's first segment: that segment's line.
+    Expect<Boolean>(Map.Translate(2, 1, SrcLine, SrcCol)).ToBe(True);
+    Expect<Integer>(SrcLine).ToBe(1);
+    Expect<Integer>(SrcCol).ToBe(96);
+
+    Wrong := 0;
+    for I := 0 to SEGMENTS * 10 - 1 do
+      if not Map.Translate(2, 6 + I, SrcLine, SrcCol) or
+         (SrcLine <> 1 + I div 10) or (SrcCol <> 101 + I mod 10) then
+        Inc(Wrong);
+    Expect<Integer>(Wrong).ToBe(0);
+
+    Expect<Boolean>(Map.Translate(4, 7, SrcLine, SrcCol)).ToBe(True);
+    Expect<Integer>(SrcLine).ToBe(SEGMENTS + 2);
+    Expect<Integer>(SrcCol).ToBe(7);
   finally
     Map.Free;
   end;
