@@ -7,7 +7,11 @@ import {
   loadUncachedCheckRun,
 } from "@/lib/check-runs";
 import { performanceView } from "@/lib/performance-view";
-import { checksSummary, performanceRange } from "@/lib/results-text";
+import {
+  checkState,
+  checksSummary,
+  performanceRange,
+} from "@/lib/results-text";
 import { renderResultsMarkdown } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
 import { EPYC, performanceData, run, suite, XEON } from "./performance-fixture";
@@ -37,22 +41,24 @@ const performance = performanceView(
   ),
 );
 
-/** The checks, with `passed` for each in turn: null when nothing is known. */
-const checks = (...passed: (boolean | null)[]): CheckResult[] =>
-  CHECKS.map((check, index) => ({
-    ...check,
-    runsUrl: `https://example.test/${check.workflow}`,
-    latest:
-      passed[index] === null
-        ? null
-        : {
-            passed: passed[index],
-            at: "2026-12-23T09:41:19Z",
-            url: `https://example.test/runs/${index}`,
-          },
-  }));
+/** The checks, with the outcome of each in turn: null when it is not known. */
+const checks = (
+  ...outcomes: (NonNullable<CheckResult["latest"]>["outcome"] | null)[]
+): CheckResult[] =>
+  CHECKS.map((check, index) => {
+    const outcome = outcomes[index];
+    return {
+      ...check,
+      runsUrl: `https://example.test/${check.workflow}`,
+      latest: outcome && {
+        outcome,
+        at: "2026-12-23T09:41:19Z",
+        url: `https://example.test/runs/${index}`,
+      },
+    };
+  });
 
-const allPassed = checks(true, true, true, true);
+const allPassed = checks("passed", "passed", "passed", "passed");
 
 describe("results page", () => {
   const page = (props: Partial<Parameters<typeof Results>[0]> = {}) =>
@@ -92,37 +98,54 @@ describe("results page", () => {
     });
     expect(html).toContain("test262, JavaScript&#x27;s own test suite</h2>");
     expect(html.match(/cannot be read right now/g)).toHaveLength(2);
-    expect(html).toContain("GitHub did not say how it last went");
+    expect(html).toContain("There is no result to show right now");
     expect(html).toContain('href="https://example.test/ci.yml"');
     expect(html).not.toMatch(/Faster than|passed when|undefined|null/);
   });
 
-  test("has the same results as Markdown", () => {
-    const markdown = renderResultsMarkdown(
-      test262,
-      performance,
-      checks(true, false, true, true),
-    );
-    expect(markdown).toContain("## 3 of 4 tests of test262 pass");
-    expect(markdown).toContain(
-      "[Latest test262 run](https://example.test/runs/262), 23 December, 22:48 UTC.",
-    );
-    expect(markdown).toContain("One of these 4 checks failed");
-    expect(markdown).toContain(
-      "Failed on 23 December. [Latest fuzzing and memory run](https://example.test/runs/1)",
-    );
+  test("has the same results and links as its Markdown", () => {
+    const links = (text: string, pattern: RegExp) =>
+      [...text.matchAll(pattern)].map(([, href]) => href);
+    for (const states of [
+      allPassed,
+      checks("passed", "failed", null, "unfinished"),
+    ]) {
+      const html = page({ checks: states });
+      const markdown = renderResultsMarkdown(test262, performance, states);
+      expect(links(markdown, /\]\(([^)]+)\)/g)).toEqual(
+        links(html, /href="([^"]+)"/g),
+      );
+      const said = [
+        ...links(html, /<h[12][^>]*>([^<]+)</g),
+        ...states.map(checkState),
+        checksSummary(states),
+        "The latest run was on 23 December.",
+      ];
+      for (const text of said) {
+        expect(html).toContain(text);
+        expect(markdown).toContain(text);
+      }
+    }
+  });
+
+  test("shows a check that failed, and one that did not finish", () => {
+    const html = page({
+      checks: checks("passed", "failed", null, "unfinished"),
+    });
+    expect(html).toContain("Two of these 4 checks did not pass when they");
+    expect(html).toContain("Failed on 23 December");
+    expect(html).toContain('aria-label="Failed"');
+    expect(html).toContain("Did not finish on 23 December");
+    expect(html).toContain('href="https://example.test/runs/1"');
   });
 });
 
 describe("results page texts", () => {
-  test("counts the checks that failed, and says nothing it does not know", () => {
-    expect(checksSummary(checks(true, false, true, false))).toBe(
-      "Two of these 4 checks failed when they last ran.",
+  test("counts the checks that did not pass, and says nothing it does not know", () => {
+    expect(checksSummary(checks(null, "failed", "passed", "passed"))).toBe(
+      "One of these 4 checks did not pass when it last ran.",
     );
-    expect(checksSummary(checks(null, false, true, true))).toBe(
-      "One of these 4 checks failed when it last ran.",
-    );
-    expect(checksSummary(checks(null, true, true, true))).toBe("");
+    expect(checksSummary(checks(null, "passed", "passed", "passed"))).toBe("");
   });
 
   test("gives one figure when there is one CPU", () => {
@@ -143,38 +166,66 @@ describe("check runs", () => {
   afterEach(() => {
     globalThis.fetch = realFetch;
   });
-  const github = (runs: { success?: string; failure?: string }) => {
+  /** Answers with runs that ended this way, newest first. */
+  const github = (...conclusions: string[]) => {
+    const asked: URLSearchParams[] = [];
     globalThis.fetch = mock(async (input: string) => {
-      const status = new URL(input).searchParams.get("status");
-      const at = runs[status as keyof typeof runs];
+      const query = new URL(input).searchParams;
+      asked.push(query);
       return Response.json({
-        workflow_runs: at
-          ? [{ created_at: at, html_url: `https://example.test/${status}` }]
-          : [],
+        workflow_runs: conclusions
+          .slice(0, Number(query.get("per_page")))
+          .map((conclusion, index) => ({
+            conclusion,
+            created_at: "2026-12-23T09:41:19Z",
+            html_url: `https://example.test/${index}`,
+          })),
       });
     }) as unknown as typeof fetch;
+    return asked;
   };
+  const [ci, fuzz] = CHECKS;
 
-  test("takes the newer of the last run that passed and the last that failed", async () => {
-    const older = "2026-12-22T09:55:36Z";
-    const newer = "2026-12-23T09:41:19Z";
-    github({ success: newer, failure: older });
-    expect(await loadUncachedCheckRun("fuzz.yml")).toEqual({
-      passed: true,
-      at: newer,
-      url: "https://example.test/success",
+  test("takes the newest run on main that ended", async () => {
+    const asked = github("success", "failure");
+    expect(await loadUncachedCheckRun(fuzz)).toEqual({
+      outcome: "passed",
+      at: "2026-12-23T09:41:19Z",
+      url: "https://example.test/0",
     });
-    github({ success: older, failure: newer });
-    expect((await loadUncachedCheckRun("fuzz.yml"))?.passed).toBe(false);
-    github({ failure: newer });
-    expect((await loadUncachedCheckRun("fuzz.yml"))?.passed).toBe(false);
-    github({});
-    expect(await loadUncachedCheckRun("fuzz.yml")).toBeNull();
+    expect([asked[0].get("branch"), asked[0].get("status")]).toEqual([
+      "main",
+      "completed",
+    ]);
+    github();
+    expect(await loadUncachedCheckRun(fuzz)).toBeNull();
+  });
+
+  test("never passes over a run that failed or did not finish", async () => {
+    for (const [conclusion, outcome] of [
+      ["failure", "failed"],
+      ["startup_failure", "failed"],
+      ["timed_out", "unfinished"],
+      ["cancelled", "unfinished"],
+    ]) {
+      github(conclusion, "success");
+      expect((await loadUncachedCheckRun(fuzz))?.outcome).toBe(
+        outcome as "failed",
+      );
+    }
+  });
+
+  test("passes over a CI run that the next push cancelled", async () => {
+    github("cancelled", "cancelled", "failure", "success");
+    expect(await loadUncachedCheckRun(ci)).toMatchObject({
+      outcome: "failed",
+      url: "https://example.test/2",
+    });
   });
 
   test("throws when GitHub refuses, so that the refusal is not cached", async () => {
     globalThis.fetch = (async () =>
       new Response("", { status: 403 })) as unknown as typeof fetch;
-    expect(loadUncachedCheckRun("fuzz.yml")).rejects.toThrow("403");
+    expect(loadUncachedCheckRun(fuzz)).rejects.toThrow("403");
   });
 });

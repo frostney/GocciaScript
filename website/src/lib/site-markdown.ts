@@ -59,6 +59,7 @@ import {
   checkState,
   checksSummary,
   conformanceClaim,
+  conformanceDay,
   linkText,
   performanceRange,
   RESULT_UNREADABLE,
@@ -79,7 +80,6 @@ import {
   test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
 import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
-import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
@@ -501,6 +501,7 @@ export function renderResultsMarkdown(
   checks: CheckResult[],
 ): string {
   const summary = latestTest262Summary(test262);
+  const run = summary && test262.latest;
   const { awfy } = performance.suites;
   return [
     frontmatter(
@@ -516,17 +517,21 @@ export function renderResultsMarkdown(
     "",
     ABOUT_TEST262,
     "",
-    summary && test262.latest
-      ? `[Latest test262 run](${test262.latest.runUrl}), ${dayAndTime(test262.latest.createdAt)}.`
-      : RESULT_UNREADABLE,
+    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
     "",
-    "[Results by area](/compatibility)",
+    list([
+      "[Results by area](/compatibility)",
+      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
+    ]),
     "",
     `## ${performanceClaim(performance)}`,
     "",
     (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
     "",
-    "[Every CPU, workload and engine](/performance)",
+    list([
+      "[Every CPU, workload and engine](/performance)",
+      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
+    ]),
     "",
     `## ${CHECKS_TITLE}`,
     "",
@@ -535,7 +540,7 @@ export function renderResultsMarkdown(
     list(
       checks.map(
         (check) =>
-          `**${check.when}.** ${check.what} ${checkState(check)}. [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
       ),
     ),
     "",
