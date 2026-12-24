@@ -125,8 +125,6 @@ type
     procedure SkipBlankLinesAndComments;
     procedure PrepareInput;
     procedure SkipWhitespace(const AAllowNewlines: Boolean);
-    function TryParseBinaryInteger(const AToken: string;
-      out AValue: Double): Boolean;
     function TryParseBoolean(const AToken: string;
       out ANode: TGocciaTOMLNode): Boolean;
     function TryParseDate(const AText: string;
@@ -138,17 +136,15 @@ type
       out AValue: Double): Boolean;
     function TryParseFloatValue(const AToken: string;
       out AValue: Double): Boolean;
-    function TryParseHexInteger(const AToken: string;
-      out AValue: Double): Boolean;
     function TryParseLocalTime(const AText: string;
       out ATime: TTemporalTimeRecord; out AParsedLength: Integer;
       out ACanonicalText: string): Boolean;
     function TryParseNumber(const AToken: string;
       out ANode: TGocciaTOMLNode): Boolean;
-    function TryParseOctalInteger(const AToken: string;
-      out AValue: Double): Boolean;
     function TryParseOffset(const AText: string;
       const AStartIndex: Integer; out AParsedLength: Integer): Boolean;
+    function TryParseRadixInteger(const AToken, APrefix, AAllowedDigits: string;
+      const ABits: Integer; out AValue: Double): Boolean;
     function TryParseTimeOnly(const AText: string;
       out ACanonicalText: string): Boolean;
     function ValidateDigitsWithSeparators(const AText, AAllowedDigits: string;
@@ -323,36 +319,52 @@ begin
     Result := SignPart + Mantissa;
 end;
 
-function CanonicalizeIntegerToken(const AToken: string): string;
+{ the value of ADigits, the checked digits of a hexadecimal (ABits = 4), octal
+  (3) or binary (1) integer without its separators. False for a value past the
+  signed 64-bit range, which TOML makes an error; leading zeros never count }
+function TryRadixDigitsToInt64(const ADigits: string; const ABits: Integer;
+  out AValue: Int64): Boolean;
 var
   C: Char;
-  Digits: string;
-  PollLeft: Integer;
-  Value64: UInt64;
+  Digit, PollLeft: Integer;
 begin
-  if (Copy(AToken, 1, 2) = '0x') or (Copy(AToken, 1, 2) = '0o') or
-     (Copy(AToken, 1, 2) = '0b') then
+  AValue := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
+  for C in ADigits do
   begin
-    Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-    if Copy(AToken, 1, 2) = '0x' then
-    begin
-      if not TryTextToUInt64('$' + Digits, Value64) then
-        raise EConvertError.CreateFmt('Invalid integer value: %s', [AToken]);
-    end
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
+    if AValue > High(Int64) shr ABits then
+      Exit(False);
+    case C of
+      '0'..'9':
+        Digit := Ord(C) - Ord('0');
+      'a'..'f':
+        Digit := Ord(C) - Ord('a') + 10;
     else
-    begin
-      Value64 := 0;
-      PollLeft := DATA_WORK_POLL_CHARS;
-      for C in Digits do
-      begin
-        StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
-        if Copy(AToken, 1, 2) = '0o' then
-          Value64 := (Value64 * 8) + Ord(C) - Ord('0')
-        else
-          Value64 := (Value64 * 2) + Ord(C) - Ord('0');
-      end;
+      Digit := Ord(C) - Ord('A') + 10;
     end;
-    Exit(UIntToStr(Value64));
+    AValue := (AValue shl ABits) or Digit;
+  end;
+  Result := True;
+end;
+
+function CanonicalizeIntegerToken(const AToken: string): string;
+var
+  Bits: Integer;
+  Value: Int64;
+begin
+  Bits := 0;
+  if Copy(AToken, 1, 2) = '0x' then
+    Bits := 4
+  else if Copy(AToken, 1, 2) = '0o' then
+    Bits := 3
+  else if Copy(AToken, 1, 2) = '0b' then
+    Bits := 1;
+  if Bits > 0 then
+  begin
+    if not TryRadixDigitsToInt64(StripUnderscores(Copy(AToken, 3, MaxInt)), Bits, Value) then
+      raise EConvertError.CreateFmt('Invalid integer value: %s', [AToken]);
+    Exit(IntToStr(Value));
   end;
 
   Result := StripUnderscores(AToken);
@@ -1631,79 +1643,20 @@ begin
   Result := True;
 end;
 
-function TGocciaTOMLParser.TryParseHexInteger(const AToken: string;
-  out AValue: Double): Boolean;
+function TGocciaTOMLParser.TryParseRadixInteger(const AToken, APrefix,
+  AAllowedDigits: string; const ABits: Integer; out AValue: Double): Boolean;
 var
   Digits: string;
-  Value64: UInt64;
+  Value: Int64;
 begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0x' then
+  if Copy(AToken, 1, 2) <> APrefix then
     Exit(False);
   Digits := Copy(AToken, 3, MaxInt);
-  if not ValidateDigitsWithSeparators(Digits, '0123456789abcdefABCDEF', False) then
+  if not ValidateDigitsWithSeparators(Digits, AAllowedDigits, False) then
     Exit(False);
-  Digits := StripUnderscores(Digits);
-  if not TryTextToUInt64('$' + Digits, Value64) then
-    Exit(False);
-  if Value64 > UInt64(High(Int64)) then
-    Exit(False);
-  AValue := Int64(Value64);
-  Result := True;
-end;
-
-function TGocciaTOMLParser.TryParseOctalInteger(const AToken: string;
-  out AValue: Double): Boolean;
-var
-  C: Char;
-  Digits: string;
-  PollLeft: Integer;
-  Value64: UInt64;
-begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0o' then
-    Exit(False);
-  if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01234567', False) then
-    Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  Value64 := 0;
-  PollLeft := DATA_WORK_POLL_CHARS;
-  for C in Digits do
-  begin
-    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
-    Value64 := (Value64 * 8) + Ord(C) - Ord('0');
-  end;
-  if Value64 > UInt64(High(Int64)) then
-    Exit(False);
-  AValue := Int64(Value64);
-  Result := True;
-end;
-
-function TGocciaTOMLParser.TryParseBinaryInteger(const AToken: string;
-  out AValue: Double): Boolean;
-var
-  C: Char;
-  Digits: string;
-  PollLeft: Integer;
-  Value64: UInt64;
-begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0b' then
-    Exit(False);
-  if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01', False) then
-    Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  Value64 := 0;
-  PollLeft := DATA_WORK_POLL_CHARS;
-  for C in Digits do
-  begin
-    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
-    Value64 := (Value64 * 2) + Ord(C) - Ord('0');
-  end;
-  if Value64 > UInt64(High(Int64)) then
-    Exit(False);
-  AValue := Int64(Value64);
-  Result := True;
+  Result := TryRadixDigitsToInt64(StripUnderscores(Digits), ABits, Value);
+  if Result then
+    AValue := Value;
 end;
 
 function TGocciaTOMLParser.TryParseFloatValue(const AToken: string;
@@ -1809,9 +1762,9 @@ var
   Number: Double;
 begin
   Result := TryParseFloatValue(AToken, Number) or
-    TryParseHexInteger(AToken, Number) or
-    TryParseOctalInteger(AToken, Number) or
-    TryParseBinaryInteger(AToken, Number) or
+    TryParseRadixInteger(AToken, '0x', '0123456789abcdefABCDEF', 4, Number) or
+    TryParseRadixInteger(AToken, '0o', '01234567', 3, Number) or
+    TryParseRadixInteger(AToken, '0b', '01', 1, Number) or
     TryParseDecimalInteger(AToken, Number);
   if Result then
   begin
