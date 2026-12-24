@@ -107,7 +107,7 @@ function DefineNativeModule(const Specifier: UnicodeString; Factory: TNativeModu
 type
   { what a module provider answers with: the module's JavaScript source text, a bytecode file (CompileArtifact's
     bytes, loaded and checked against the engine's settings as an imported .gbc file is), or that the module comes later:
-    an import() waits for it until the host resumes the waiting imports (ResumeWaitingImports) }
+    an import() waits for it until the host resumes the waiting imports (TGocciaEngine.ResumeImports) }
   TModuleProviderAnswerKind = (mpaSource, mpaBytecode, mpaLater);
   TModuleProviderAnswer = record
     Kind: TModuleProviderAnswerKind;
@@ -4243,7 +4243,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
-  Status: UnicodeString; Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+  Status: UnicodeString; Mark, ImportsMade: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
   { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
     timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
@@ -4275,6 +4275,7 @@ begin
   if Binding then OuterLimit := LimitsSetDeadline(Ms);
   Mark := FetchMark;
   TaskMark := FetchTaskMark;
+  ImportsMade := ImportMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -4296,8 +4297,10 @@ begin
       PopRoots(1);
       Exit(False);
     end;
-    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    { nor do the fetch tasks it queued (ADR 0284) and the imports it left waiting run in the next test; the ones before
+      it stay }
     DiscardFetchTasksFrom(TaskMark);
+    DiscardWaitingImportsFrom(ImportsMade);
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4737,9 +4740,9 @@ begin
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
       here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it and the
       imports that wait for a module with it, as it takes the timers }
-    if JobErrorDropsFetchTasks then
+    if JobErrorDropsHostTasks then
     begin
-      JobErrorDropsFetchTasks := False;
+      JobErrorDropsHostTasks := False;
       DiscardFetchTasks;
       DiscardWaitingImports;
     end;
@@ -4868,7 +4871,7 @@ begin
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);

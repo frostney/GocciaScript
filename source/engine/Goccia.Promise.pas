@@ -65,7 +65,7 @@ threadvar
   { while a test file's suites are collected, a recorded job error drops the jobs behind it (the runner's own work
     is not queued yet), and the host the pending timers, fetch tasks and waiting imports too, before the next runs }
   JobErrorsDropWork: Boolean;
-  JobErrorDropsTimers, JobErrorDropsFetchTasks: Boolean;
+  JobErrorDropsTimers, JobErrorDropsHostTasks: Boolean;
 { a pending promise of this engine, and settling one from native code (Goccia.Atomics' waitAsync) }
 function NewPendingPromise: TValue;
 procedure ResolvePendingPromise(P, V: TValue);
@@ -1374,7 +1374,7 @@ begin
             begin
               DiscardJobs;
               JobErrorDropsTimers := True;
-              JobErrorDropsFetchTasks := True;
+              JobErrorDropsHostTasks := True;
               Exit(True);
             end;
           end;
@@ -1850,7 +1850,7 @@ begin
     JobErrorsToHost := False;
     JobErrorsDropWork := False;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
   end;
   AsyncStartHook := @AsyncStart;
   AsyncGenStartHook := @AsyncGenStart;

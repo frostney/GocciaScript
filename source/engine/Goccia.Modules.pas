@@ -70,7 +70,7 @@ const
   HOST_MODULE_BYTECODE = 3;
   { THostModuleHook's answer for a module it has asked for and does not have yet. An import() waits: the rest of its
     graph is still asked for, and it tries again at ResumeWaitingImports. A load nothing can wait in (an entry's static
-    imports, a module a host evaluates) fails with a TypeError. }
+    imports, a module a host evaluates, a load a host callback starts) fails with an error that names the module. }
   HOST_MODULE_LATER = 4;
 type
   THostModuleKeyHook = function(const Key: UnicodeString): Boolean;
@@ -97,6 +97,9 @@ procedure ResumeWaitingImports;
 function PreloadModule(const Specifier: UnicodeString): TValue;
 { drops the waiting imports, their promises unsettled, with the jobs a failed run leaves (DiscardFailedRunWork) }
 procedure DiscardWaitingImports;
+{ the count of import() calls so far: DiscardWaitingImportsFrom(ImportMark) later drops the waiting ones made since }
+function ImportMark: Integer;
+procedure DiscardWaitingImportsFrom(Mark: Integer);
 { this thread's host module hook (nil: none) }
 procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook = nil;
   NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
@@ -281,6 +284,8 @@ type
     { the pass (LoadPass) in which LinkRequests last ended because a module's source comes later, 0 when it did not:
       Deps then keeps the records it found, and the same pass does not walk its requests again }
     WaitPass: Int64;
+    { the pass in which LoadBesideWaits looked at the record }
+    SeenPass: Int64;
     Info: TModuleInfo;
     Tpl: PFuncTemplate;
     Status: TModStatus;
@@ -331,7 +336,8 @@ threadvar
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
   PendingImports: TValue;   { a rooted array of [promise, referrer path or module id, specifier] per import() in flight }
-  { a rooted array of [job, async context] per import() that waits for a module's source (HOST_MODULE_LATER) }
+  { a rooted array of [job, async context, index in PendingImports] per import() that waits for a module's source
+    (HOST_MODULE_LATER) }
   WaitingImports: TValue;
   { the attempts to load an import()'s graph so far; the one running now, 0 for a load nothing can wait in; and whether
     the load that just failed did because a source comes later, with no error pending }
@@ -2824,8 +2830,47 @@ begin
   end;
 end;
 
+{ An attempt that waits has loaded what its walk reached, and that walk stops at a module that is loaded already. One of
+  those can be of a cycle whose load failed or waited in an earlier attempt: what it lacks loads here, so that the host is
+  asked for it now and an error in it wins over the wait. False with that error pending. }
+function LoadBesideWaits(Root: TModRec): Boolean;
+var L: TList<TModRec>; M, D: TModRec; I: Integer;
+begin
+  Result := True;
+  if Root = nil then Exit;
+  L := TList<TModRec>.Create;
+  try
+    Root.SeenPass := LoadPass;
+    L.Add(Root);
+    I := 0;
+    while I < L.Count do
+    begin
+      M := L[I];
+      Inc(I);
+      LoadWaits := False;
+      if RequestsUnloaded(M) and not LinkRequests(M) and not LoadWaits then Exit(False);
+      for D in M.Deps do
+        if (D <> nil) and (D.Status = msNew) and (D.SeenPass <> LoadPass) then
+        begin
+          D.SeenPass := LoadPass;
+          L.Add(D);
+        end;
+    end;
+  finally
+    L.Free;
+  end;
+  LoadWaits := True;
+end;
+
 function PreloadJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
 function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
+
+{ the job of an import() or a PreloadModule with this Data (ContinueImport) }
+function NewImportJob(Data: Integer; Preloads: Boolean): TValue;
+begin
+  if Preloads then Result := NewNativeFunctionData(PreloadJob, 'import', 0, Data)
+  else Result := NewNativeFunctionData(ImportJob, 'import', 0, Data);
+end;
 
 { loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
   imports (Preloads); Data = its index in PendingImports with its flags (IMPORT_SOURCE and the rest) }
@@ -2879,6 +2924,7 @@ begin
       else Loaded := LoadModule(Address, M);
     end
     else Loaded := LoadAndLink(Address, M);
+    if not Loaded and LoadWaits and not FromSource then LoadBesideWaits(M);
   finally
     HostLoading := SavedHostLoading;
     Waits := LoadWaits;
@@ -2888,11 +2934,10 @@ begin
   if not Loaded and Waits then
   begin
     { again as it was made: in this realm and async context, with this job's Data }
-    if Preloads then R := NewNativeFunctionData(PreloadJob, 'import', 0, Data)
-    else R := NewNativeFunctionData(ImportJob, 'import', 0, Data);
-    PushRoot(R);
+    PushRoot(NewImportJob(Data, Preloads));
     ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
     ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
+    ArrayPush(ObjOf(WaitingImports), MkInt(I));
     PopRoots(1);
     Exit;
   end;
@@ -2990,16 +3035,37 @@ begin
   if ImportsWaiting then WaitingImports := MkPtr(NewArray(0, 0));
 end;
 
+function ImportMark: Integer;
+begin
+  Result := 0;
+  if IsObject(PendingImports) then Result := ArrayLen(ObjOf(PendingImports)) div 3;
+end;
+
+procedure DiscardWaitingImportsFrom(Mark: Integer);
+var I, J, Kept: Integer; E: PValueArray;
+begin
+  if not ImportsWaiting then Exit;
+  Kept := 0;
+  for I := 0 to ArrayLen(ObjOf(WaitingImports)) div 3 - 1 do
+  begin
+    E := ObjOf(WaitingImports)^.Elements;
+    if IntOf(E^.Data[I * 3 + 2]) >= Mark then Continue;
+    for J := 0 to 2 do ValueArrayStore(E, Kept * 3 + J, E^.Data[I * 3 + J]);
+    Inc(Kept);
+  end;
+  ArraySetLength(ObjOf(WaitingImports), Kept * 3);
+end;
+
 procedure ResumeWaitingImports;
 var I: Integer; E: PValueArray;
 begin
   if not ImportsWaiting then Exit;
   PushRoot(WaitingImports);
   DiscardWaitingImports;
-  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) div 2 - 1 do
+  for I := 0 to ArrayLen(ObjOf(RootAt(TempTop - 1))) div 3 - 1 do
   begin
     E := ObjOf(RootAt(TempTop - 1))^.Elements;
-    EnqueueCallbackIn(E^.Data[I * 2], E^.Data[I * 2 + 1]);
+    EnqueueCallbackIn(E^.Data[I * 3], E^.Data[I * 3 + 1]);
   end;
   PopRoots(1);
 end;
@@ -3110,8 +3176,7 @@ begin
     ArrayPush(ObjOf(PendingImports), MkInt(ModuleId))
   else ArrayPush(ObjOf(PendingImports), StrFromUnicode(Referrer));
   ArrayPush(ObjOf(PendingImports), RootAt(TempTop - 1));
-  if Preloads then F := NewNativeFunctionData(PreloadJob, 'import', 0, Idx)
-  else F := NewNativeFunctionData(ImportJob, 'import', 0, Idx);
+  F := NewImportJob(Idx, Preloads);
   EnqueueCallback(F);
   PopRoots(1);
   Res := RootAt(TempTop - 1);
@@ -3130,10 +3195,15 @@ begin
 end;
 
 function PreloadModule(const Specifier: UnicodeString): TValue;
+var Computed: Boolean;
 begin
   Result := VUndefined;
+  { the host's own specifier, whatever import() of a script is being evaluated around this }
+  Computed := ImportComputed;
+  ImportComputed := False;
   { (an error rejects the promise, so that this never fails) }
   StartImport('', 0, StrFromUnicode(Specifier), VUndefined, 0, True, Result);
+  ImportComputed := Computed;
 end;
 
 { 13.3.12.1 import.meta: an object with a null prototype, made once per module }
