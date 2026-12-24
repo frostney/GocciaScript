@@ -218,7 +218,7 @@ Where this differs from Vitest:
 
 - Vitest cuts a matcher's text in a message to its name, as `StringContaining{…}`, once the text is longer than what is left of chai's `truncateThreshold` at that place (40 characters at the top of a message, fewer inside a value); here it prints whole.
 - Vitest stops a sample sooner (for `[expect.arrayContaining([[[[[[[1]]]]]]])]`, `ArrayContaining [[[Array]]]` where this prints `ArrayContaining [[[[[Array]]]]]`), and past the depth it cuts only `ArrayContaining` and `ObjectContaining` to their name; here `toBeOneOf` and an `expect.extend` matcher are cut too, as `[toBeOneOf]`.
-- `toBeOneOf`'s sample stays on one line.
+- `toBeOneOf`'s sample stays on one line and leaves out the names of typed arrays, `ArrayBuffer`, `DataView` and `arguments`, which Vitest keeps there.
 - A sample whose getter throws leaves the matcher printed by its name, so the test fails with the assertion's message; Vitest fails it with a `PrettyFormatPluginError` that carries what the getter threw.
 - Only a failure message prints a sample: a `test.each` title, `toContain`'s search in a string and a snapshot name the matcher alone (a snapshot names `expect.toBeOneOf()` `ToBeOneOf`), where Vitest's snapshot prints each matcher's sample.
 - `toBeOneOf`'s `toString()` is `toBeOneOf` (`not.toBeOneOf` for `expect.not`) and its `toAsymmetricMatcher()` `toBeOneOf<Array [ … ]>`, as in Vitest; the other four return their name from both, where Vitest gives them no `toAsymmetricMatcher()`.
