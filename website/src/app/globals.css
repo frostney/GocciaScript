@@ -161,7 +161,11 @@ a[aria-current="page"] {
 .tcc-flow-goccia,
 .docs-main blockquote,
 .docs-main th,
-.docs-mobile-nav {
+.docs-mobile-nav,
+.compat-group-table,
+.perf-data-details,
+.install-method-featured,
+.nav-conformance {
   --accent: light-dark(var(--amber-2), var(--amber));
 }
 /* A component's link gets a grey ground under the pointer. */
@@ -203,7 +207,7 @@ html {
   font-family: var(--mono);
   font-size: 0.85rem;
   font-weight: 500;
-  color: var(--ink-3);
+  color: var(--ink-2);
   text-decoration: none;
   opacity: 0;
   transition:
