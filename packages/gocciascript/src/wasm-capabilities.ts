@@ -1,7 +1,7 @@
 /**
  * Whether a runtime can run the modules, which use standardized WebAssembly
- * exceptions, and how a browser compiles one. A leaf module without imports,
- * so that a page, a worker and Node share it.
+ * exceptions. A leaf module without imports, so that a page, a worker and Node
+ * share it.
  */
 
 /** Minimum browser versions supporting standardized WebAssembly exceptions
@@ -34,21 +34,4 @@ export function browserSupportsWasmExceptions(
   } catch {
     return false;
   }
-}
-
-/** Compiles the module `response` carries, as it arrives where the browser
- *  can. */
-export async function compileResponse(
-  response: Response,
-): Promise<WebAssembly.Module> {
-  // Streaming compilation needs exactly the application/wasm type, without
-  // parameters; fall back to compiling the bytes when a server sends another.
-  if (
-    typeof WebAssembly.compileStreaming === "function" &&
-    response.headers.get("content-type")?.trim().toLowerCase() ===
-      "application/wasm"
-  ) {
-    return await WebAssembly.compileStreaming(response);
-  }
-  return await WebAssembly.compile(await response.arrayBuffer());
 }

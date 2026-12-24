@@ -311,6 +311,16 @@ type
       lifetime as this engine; until then the registration holds nothing in the engine's heap. }
     function DefineModuleProvider(const Specifier: UnicodeString; Provider: TGocciaModuleProvider;
       var Err: UnicodeString): Boolean;
+    { Whether an import() or a PreloadModule waits for a module its provider answered mpaLater for. }
+    function ImportsWaiting: Boolean;
+    { The imports waiting for such a module try again, once the script gives way: call it on the engine's thread, such
+      as from a work source's Pump, when one of those modules arrived or is known not to come. Between two runs, they
+      go on in the next, as a part of it. }
+    procedure ResumeImports;
+    { Loads a module and what it imports without running any of it (Goccia.Modules PreloadModule): a promise of undefined,
+      which the engine roots only while the load is under way. Call it on the engine's thread while a run is under way, such as from a native; before the
+      engine is set up it answers undefined and loads nothing. }
+    function PreloadModule(const Specifier: UnicodeString): TValue;
     { Installs a work source for this engine. The caller keeps it alive until it is removed or the engine ends. }
     procedure SetHostWork(Work: TGocciaEmbedderWork);
     function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
@@ -1312,6 +1322,22 @@ begin
   finally
     EndJitSetup(WasBlocked);
   end;
+end;
+
+function TGocciaEngine.ImportsWaiting: Boolean;
+begin
+  Result := FHostReady and Goccia.Modules.ImportsWaiting;
+end;
+
+procedure TGocciaEngine.ResumeImports;
+begin
+  if FHostReady then ResumeWaitingImports;
+end;
+
+function TGocciaEngine.PreloadModule(const Specifier: UnicodeString): TValue;
+begin
+  if not FHostReady then Exit(VUndefined);
+  Result := Goccia.Modules.PreloadModule(Specifier);
 end;
 
 procedure TGocciaEngine.SetHostWork(Work: TGocciaEmbedderWork);

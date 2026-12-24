@@ -4697,6 +4697,59 @@ begin
   Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
 end;
 
+{ ES2026 §10.2.5 MakeConstructor and §10.1.11.1 OrdinaryOwnPropertyKeys, for the functions FunctionHasPrototype names:
+  inserts a function's lazily created 'prototype' property at its creation-time slot (immediately after 'length' and
+  'name', ahead of any properties added before first use) while keeping prototype object allocation lazy }
+procedure InsertFunctionPrototype(F, V: TValue); noinline;
+var O: PObj; Old, NS: PShape; I, M, InsPos, Total, Over, NewCap: Integer; NO: PValueArray;
+begin
+  O := ObjOf(F);
+  Old := O^.Shape;
+  M := Old^.Count;
+  InsPos := 0;
+  if (InsPos < M) and (Old^.Keys[InsPos] = AtomLength) then Inc(InsPos);
+  if (InsPos < M) and (Old^.Keys[InsPos] = AtomName) then Inc(InsPos);
+  if InsPos = M then
+  begin
+    AddProperty(O, AtomPrototype, V, pfWritable);
+    Exit;
+  end;
+  PushRoot(F); PushRoot(V);
+  { a non-extensible object stays off the tree shapes extensible objects share (see DeleteProperty) }
+  if Old^.IsDict or ((O^.OFlags and 8) <> 0) then NS := NewDictShape(Old^.Proto)
+  else NS := RootShapeFor(Old^.Proto);
+  for I := 0 to InsPos - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
+  NS := ShapeAdd(NS, AtomPrototype, pfWritable);
+  for I := InsPos to M - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
+  Total := M + 1;
+  Over := Total - O^.InlineCap;
+  if (Over > 0) and ((O^.Overflow = nil) or (Over > Integer(O^.Overflow^.Cap))) then
+  begin
+    if O^.Overflow = nil then NewCap := Max(4, Over)
+    else
+    begin
+      NewCap := Integer(O^.Overflow^.Cap) * 2;
+      if NewCap < Over then NewCap := Over;
+    end;
+    NO := NewValueArray(NewCap);
+    O := ObjOf(RootAt(TempTop - 2));
+    if O^.Overflow <> nil then
+    begin
+      Move(O^.Overflow^.Data[0], NO^.Data[0], O^.Overflow^.Len * SizeOf(TValue));
+      NO^.Len := O^.Overflow^.Len;
+    end;
+    O^.Overflow := NO;
+    WriteBarrier(@O^.Hdr, MkPtr(NO));
+    if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
+  end;
+  if (Over > 0) and (Integer(O^.Overflow^.Len) < Over) then O^.Overflow^.Len := Over;
+  V := RootAt(TempTop - 1);
+  for I := M - 1 downto InsPos do SetSlot(O, I + 1, GetSlot(O, I));
+  SetSlot(O, InsPos, V);
+  O^.Shape := NS;
+  PopRoots(2);
+end;
+
 { a function's 'prototype' object, created on first use }
 { FunctionPrototypeOf's first use of a function's prototype property: made in the function's realm (MakeConstructor
   ran when it was created) }
@@ -4714,8 +4767,7 @@ begin
     if T^.IsAsync then P := NewPlainObject(MapIntrinsic(AsyncGeneratorProto, CurRealm, FnRealm(O)), 4)
     else P := NewPlainObject(MapIntrinsic(GeneratorProto, CurRealm, FnRealm(O)), 4);
     PushRoot(MkPtr(P));
-    F := RootAt(TempTop - 2);
-    AddProperty(ObjOf(F), AtomPrototype, RootAt(TempTop - 1), pfWritable);
+    InsertFunctionPrototype(RootAt(TempTop - 2), RootAt(TempTop - 1));
     Result := RootAt(TempTop - 1);
     PopRoots(2);
     Exit;
@@ -4724,8 +4776,7 @@ begin
   P := NewPlainObject(MapIntrinsic(ObjectProto, CurRealm, FnRealm(O)), 4);
   PushRoot(MkPtr(P));
   AddProperty(P, AtomConstructor, RootAt(TempTop - 2), pfHidden);
-  F := RootAt(TempTop - 2);
-  AddProperty(ObjOf(F), AtomPrototype, RootAt(TempTop - 1), pfWritable);
+  InsertFunctionPrototype(RootAt(TempTop - 2), RootAt(TempTop - 1));
   Result := RootAt(TempTop - 1);
   PopRoots(2);
 end;
@@ -4747,7 +4798,8 @@ var O: PObj; S: Integer;
 begin
   O := ObjOf(NewTarget);
   S := ShapeLookup(O^.Shape, AtomPrototype);
-  if ((S >= 0) and ((O^.Shape^.PFlags[S] and pfAccessor) = 0)) or ((S < 0) and (O^.OKind = okFunction)) then
+  if ((S >= 0) and ((O^.Shape^.PFlags[S] and pfAccessor) = 0)) or
+     ((S < 0) and (O^.OKind = okFunction) and FunctionHasPrototype(O)) then
   begin
     Proto := FunctionPrototypeOf(NewTarget);
     Exit(True);
@@ -4967,6 +5019,16 @@ begin
   { a function's 'prototype' not created yet is non-configurable too }
   if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
     Exit(False);
+  { deleting 'length' or 'name' before 'prototype' is materialized: materialize 'prototype' first so its
+    creation-time position stays ahead of any later or re-created properties }
+  if (S >= 0) and (O^.OKind = okFunction) and ((Key = AtomLength) or (Key = AtomName)) and
+     (ShapeLookup(O^.Shape, AtomPrototype) < 0) and FunctionHasPrototype(O) then
+  begin
+    PushRoot(MkPtr(O));
+    FunctionPrototypeOf(MkPtr(O));
+    O := ObjOf(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
   DeleteProperty(O, Key);
   Result := True;
 end;
@@ -5079,7 +5141,7 @@ begin
         if Res <> VHole then Exit(True);
       end;
     end;
-    if (O^.OKind = okFunction) and (Key = AtomPrototype) then
+    if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
     begin
       Res := FunctionPrototypeOf(MkPtr(O));
       Exit(True);
@@ -5435,7 +5497,7 @@ begin
   { a function's own 'prototype' not created yet (FunctionPrototypeOf): writable, so the value just becomes it }
   if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
-    AddProperty(O, AtomPrototype, V, pfWritable);
+    InsertFunctionPrototype(MkPtr(O), V);
     Exit(True);
   end;
   { an own element (a default data property) }
@@ -6347,7 +6409,8 @@ var A: PObj; I, NI, J: Integer; S: PShape; Key: PStr; OV: TValue; Idxs: array of
 begin
   Result := False;
   { a function's prototype property is made on first use: it exists for key listing too }
-  if (O^.OKind = okFunction) and not OnlyEnumerable and (ShapeLookup(O^.Shape, AtomPrototype) < 0) then
+  if (O^.OKind = okFunction) and not OnlyEnumerable and (ShapeLookup(O^.Shape, AtomPrototype) < 0) and
+     FunctionHasPrototype(O) then
   begin
     PushRoot(MkPtr(O));
     FunctionPrototypeOf(MkPtr(O));
@@ -7988,9 +8051,15 @@ begin
     end;
     if (P^.OKind = okFunction) and (IC^.Key = AtomPrototype) then
     begin
-      {$IFDEF GOCCIA_ICSTATS}Inc(ICWhy[7]);{$ENDIF}
-      Res := FunctionPrototypeOf(MkPtr(P));
-      Exit(True);
+      if FunctionHasPrototype(P) then
+      begin
+        {$IFDEF GOCCIA_ICSTATS}Inc(ICWhy[7]);{$ENDIF}
+        Res := FunctionPrototypeOf(MkPtr(P));
+        Exit(True);
+      end;
+      { a non-prototype callable (such as an arrow or async function) may share its shape and kind (okFunction) with an
+        ordinary function whose prototype has not been materialized yet, so do not cache a walk past it }
+      Cacheable := False;
     end;
     Pv := P^.Shape^.Proto;
     if not IsObject(Pv) then

@@ -85,7 +85,7 @@ const runner = createRunner({
   maxWorkers: Math.max(2, availableParallelism()),
   startWorker,
   loadModule: once(compileModule),
-  icuUrl: null,
+  icu: null,
   createCells: () => new Int32Array(new SharedArrayBuffer(8)),
   async answer(question, { allowNet }, signal) {
     if (question.about === "icu") return await icuData();

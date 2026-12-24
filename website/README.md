@@ -165,8 +165,9 @@ default and shows **Run in browser**, ticked
   `localStorage` (`goccia.playground.engine.v1`), and a stored choice wins
   over the default for every version.
 - A default run whose module does not start (the worker cannot be created,
-  the module does not download or compile within the load deadline, or a
-  redeploy removed it) goes to the server instead, with a line above the
+  the module does not compile, its download breaks or brings nothing for 20
+  seconds, the worker says nothing for 30 seconds, or a redeploy removed the
+  module; [ADR 0322](../docs/adr/0322-a-browser-stops-an-engine-download-that-has-gone-silent.md)) goes to the server instead, with a line above the
   output saying so, and that version runs on the server for the rest of the
   page's life. A run the visitor sent to the browser explicitly shows the
   error and how to untick the checkbox instead, and a run that failed after
@@ -191,11 +192,11 @@ A browser run never reaches the API:
   `/.goccia/icu` ([WebAssembly — ICU](../docs/webassembly.md#icu)). The
   module opens it on its first use of ICU (Intl, or a Temporal calendar
   other than ISO 8601), and only then does `packages/gocciascript/src/icu-data.ts` read it,
-  with a synchronous `XMLHttpRequest` in the worker, once for the worker's
-  life. The run's time stands still while it does: the module's clock and
-  the page's kill timer pause, and the loading limit applies instead. A run
-  that never uses ICU never downloads it; one whose read fails runs without
-  locale data.
+  with a synchronous `XMLHttpRequest` in the worker, and keeps it for the
+  worker's life. The run's time stands still while it does: the module's clock and
+  the page's kill timer pause. A run that never uses ICU never downloads it;
+  one whose read fails, or takes more than 120 s, runs without locale data,
+  and the next run reads the file again.
 - A run that allows the network (the server's `--allow-net=`
   `ALLOWED_HOSTS`) is also offered the fetch device, `/.goccia/fetch`
   ([WebAssembly — Fetch through the host](../docs/webassembly.md#fetch-through-the-host),
@@ -210,14 +211,18 @@ A browser run never reaches the API:
 - `src/lib/runner-protocol.ts` builds the arguments and the response body for
   both the API routes and the worker, so a browser run reads like a server
   run. The banner names the `.wasm` module and says it ran in the browser.
-- `src/lib/browser-engine.ts`, on the page, holds the limits: a load deadline
-  (`LOAD_LIMIT_MS`) for fetching and compiling the module, and the server's
-  kill timer (`WALL_CLOCK_LIMIT_MS`) once it runs. Past the kill timer it
-  terminates the worker and answers as the server does for a killed process,
-  with the output passed on so far; the next run gets a new worker. A module
-  the server no longer has (HTTP 404, after a redeploy) is looked up again in
-  `/api/versions` and tried once more; failing that, a default run goes to
-  the server, and one the visitor sent to the browser asks for a reload.
+- `src/lib/browser-engine.ts`, on the page, holds the limits: how long the
+  worker may be silent while it loads the module (`SILENCE_LIMIT_MS`), and the
+  server's kill timer (`WALL_CLOCK_LIMIT_MS`) once it runs. A download may
+  take as long as it needs while it brings something; one that brings nothing
+  for 20 s ends the run with an error
+  (`packages/gocciascript/src/load-module.ts`), and the next run starts it
+  again. Past the kill timer the page terminates the worker and answers as the
+  server does for a killed process, with the output passed on so far; the next
+  run gets a new worker. A module the server no longer has (HTTP 404 past the
+  browser's cache, after a redeploy) is looked up again in `/api/versions` and
+  tried once more; failing that, a default run goes to the server, and one the
+  visitor sent to the browser asks for a reload.
 - Each browser run sends one `browser_execute_completed` or
   `browser_test_completed` event with its outcome (`ok`, `trap`, `killed`,
   `loadFailed` before the module started, or `failed` after), the time it

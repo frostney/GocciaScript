@@ -10,23 +10,24 @@
 
 import type { XhrConstructor } from "./fetch-device";
 
-/** How long the read may take before the run goes on without ICU: within
- *  the page's limit for loading (`LOAD_LIMIT_MS`), while the run's own time
- *  stands still. */
-export const ICU_DATA_TIMEOUT_MS = 60_000;
+/** How long the read may take before the run goes on without ICU, while the
+ *  run's own time stands still. It is a limit on the whole read in Chrome and
+ *  Firefox, as a synchronous request tells nothing of its progress, so it
+ *  leaves a slow connection time for the file. */
+export const ICU_DATA_TIMEOUT_MS = 120_000;
 
-/** Reads ICU's data file at a URL, once per URL for the loader's lifetime;
- *  `null` for a file that could not be read, so the module runs without
- *  ICU. */
+/** Reads ICU's data file at a URL and keeps it for the loader's lifetime;
+ *  `null` for a file that could not be read, so the module runs without ICU,
+ *  and the next run asks for it again. */
 export type IcuDataLoader = (url: string) => Uint8Array | null;
 
 export function createIcuDataLoader(
   XMLHttpRequest?: XhrConstructor,
 ): IcuDataLoader {
-  const files = new Map<string, Uint8Array | null>();
+  const files = new Map<string, Uint8Array>();
   return (url) => {
     const known = files.get(url);
-    if (known !== undefined) return known;
+    if (known) return known;
     const Xhr =
       XMLHttpRequest ??
       (globalThis as { XMLHttpRequest?: XhrConstructor }).XMLHttpRequest;
@@ -45,10 +46,14 @@ export function createIcuDataLoader(
         data = null;
       }
     }
-    files.set(url, data);
+    if (data) files.set(url, data);
     return data;
   };
 }
+
+/** The name of ICU's data file at `url`, where nothing has renamed it. */
+const icuFileName = (url: string) =>
+  decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
 
 /** The `icuData` option of a run on a module whose version has ICU's data
  *  file at `url`: the file keeps its name, which ICU looks for. */
@@ -57,7 +62,7 @@ export function icuDataOption(
   load: IcuDataLoader,
 ): { name: string; load: () => Uint8Array | null } {
   return {
-    name: decodeURIComponent(url.slice(url.lastIndexOf("/") + 1)),
+    name: icuFileName(url),
     load: () => load(url),
   };
 }

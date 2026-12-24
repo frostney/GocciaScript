@@ -105,9 +105,10 @@ type
 function DefineNativeModule(const Specifier: UnicodeString; Factory: TNativeModuleFactory;
   var Err: UnicodeString): Boolean;
 type
-  { what a module provider answers with: the module's JavaScript source text, or a bytecode file (CompileArtifact's
-    bytes, loaded and checked against the engine's settings as an imported .gbc file is) }
-  TModuleProviderAnswerKind = (mpaSource, mpaBytecode);
+  { what a module provider answers with: the module's JavaScript source text, a bytecode file (CompileArtifact's
+    bytes, loaded and checked against the engine's settings as an imported .gbc file is), or that the module comes later:
+    an import() waits for it until the host resumes the waiting imports (TGocciaEngine.ResumeImports) }
+  TModuleProviderAnswerKind = (mpaSource, mpaBytecode, mpaLater);
   TModuleProviderAnswer = record
     Kind: TModuleProviderAnswerKind;
     Source: UnicodeString;
@@ -2022,6 +2023,11 @@ begin
     finally
       I := ActiveNativeFactories.IndexOf(Marker);
       if I >= 0 then ActiveNativeFactories.Delete(I);
+    end;
+    if Answer.Kind = mpaLater then
+    begin
+      Exp := VUndefined;
+      Exit(HOST_MODULE_LATER);
     end;
     if Answer.Kind = mpaBytecode then
     begin
@@ -4237,7 +4243,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
-  Status: UnicodeString; Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+  Status: UnicodeString; Mark, ImportsMade: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
   { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
     timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
@@ -4269,6 +4275,7 @@ begin
   if Binding then OuterLimit := LimitsSetDeadline(Ms);
   Mark := FetchMark;
   TaskMark := FetchTaskMark;
+  ImportsMade := ImportMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -4290,8 +4297,11 @@ begin
       PopRoots(1);
       Exit(False);
     end;
-    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    { nor do the fetch tasks it queued (ADR 0284) and the imports it left waiting run in the next test; the ones before
+      it stay, and those imports try again: their modules may have come as the deadline passed (PumpEmbedderWork) }
     DiscardFetchTasksFrom(TaskMark);
+    DiscardWaitingImportsFrom(ImportsMade);
+    ResumeWaitingImports;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4447,10 +4457,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs, waiting imports and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardWaitingImports;
   DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
@@ -4662,22 +4673,28 @@ begin
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
-var Work: TEmbedderWork; Queued: Integer;
+var Work: TEmbedderWork; Queued: Integer; Waiting: TValue; Stops: Boolean;
 begin
   Work := EmbedderWork;
   { the deadline is read here too, not only from the timer thread's flag, which it sets once it is scheduled }
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
   Queued := PendingJobCount;
+  Waiting := WaitingImportList;
+  PushRoot(Waiting);
   Result := Work.Pump(TimeoutMs);
+  Waiting := RootAt(TempTop - 1);
+  PopRoots(1);
   { a pump that failed, or during which the deadline passed, delivered nothing the run goes on with: the reactions
     its results queued do not run, as a job taken after an abort does not (a timed-out test's continuation stays
     stopped, and the next run on the engine does not see them) }
-  if not Result then DiscardJobsAfter(Queued);
-  if (Interrupt <> 0) or LimitDeadlinePassed then
+  Stops := (Interrupt <> 0) or LimitDeadlinePassed;
+  if not Result or Stops then
   begin
     DiscardJobsAfter(Queued);
-    Result := AbortInterrupted;
+    { an import the pump resumed lost its job: it waits as before, for the timeout to take only the test's own }
+    PutBackWaitingImports(Waiting);
   end;
+  if Stops then Result := AbortInterrupted;
 end;
 
 function EmbedderWorkWait: Cardinal;
@@ -4728,12 +4745,13 @@ begin
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
-      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
-      as it takes the timers }
-    if JobErrorDropsFetchTasks then
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it and the
+      imports that wait for a module with it, as it takes the timers }
+    if JobErrorDropsHostTasks then
     begin
-      JobErrorDropsFetchTasks := False;
+      JobErrorDropsHostTasks := False;
       DiscardFetchTasks;
+      DiscardWaitingImports;
     end;
     if FetchTaskPending then
     begin
@@ -4856,10 +4874,11 @@ begin
     DiscardEmbedderWork;
   finally
     DiscardJobs;
+    DiscardWaitingImports;
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
