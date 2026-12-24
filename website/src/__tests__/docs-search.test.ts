@@ -173,6 +173,8 @@ describe("the search of the docs", () => {
   });
 
   test("no result is without a line", () => {
+    const blank = sections.filter(({ text, about }) => !text && !about);
+    expect(blank.map(({ href }) => href)).toEqual([]);
     const about = "Load a file compiled ahead.";
     const [match] = searchDocs(
       buildDocsIndex([{ ...SECTION, page: "Bytecode", about }]),

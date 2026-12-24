@@ -73,7 +73,7 @@ function pageSections(
   const page = section(place, url, title, (id) => !id || id === top?.id);
   // A decision is looked for by its number, with or without the zeros.
   const [, adr] = ADR_FILE_NAME.exec(path.split("/").at(-1) ?? "") ?? [];
-  return [
+  const sections = [
     adr ? { ...page, name: `ADR ${adr} ${Number(adr)}` } : page,
     ...rest.map(({ id, content }) =>
       section(
@@ -84,6 +84,11 @@ function pageSections(
       ),
     ),
   ];
+  // Where a heading stands right under another, it is what the other says.
+  return sections.map((section, at) => ({
+    ...section,
+    text: section.text || (sections[at + 1]?.heading ?? ""),
+  }));
 }
 
 const plain = (markdown: string) =>

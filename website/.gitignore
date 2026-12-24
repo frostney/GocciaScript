@@ -24,7 +24,8 @@
 
 # Statically imported copy of the vendored engine manifest. `postinstall`
 # creates it empty, `prebuild` fills it in from the release archives it fetched
-# — its contents are specific to one build host and moment, like /vendor/.
+# — its contents are specific to one build host and moment, like /vendor/. The
+# index of the docs search, which `dev` and `build` write, is here too.
 /src/generated/
 
 # test262 dashboard snapshot synced from CI artifacts at build time

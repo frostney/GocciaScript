@@ -47,8 +47,9 @@ function goOnAtChosen(pathname: string) {
   if (!heading) return;
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
-  // The router does not scroll to a section that is in the address already.
+  // The router does not scroll to a place that is in the address already.
   if (id) heading.scrollIntoView();
+  else scrollTo(0, 0);
 }
 
 /** Opens the search of the docs. What the search is made of is loaded then,
