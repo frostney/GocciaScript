@@ -229,23 +229,15 @@ export const WORKED: Queries = [
 ];
 
 /** Written by someone who had seen neither the docs nor the search, to see how
- *  it does with words nobody chose it for. So do not add a word to a page, or
- *  change the order, for one of these. */
+ *  it does with words nobody chose it for; without the queries that the
+ *  first set or `docs-search.test.ts` has too. So do not add a word to a page,
+ *  or change the order, for one of these. */
 export const HELD_OUT: Queries = [
   [
     "sandbox untrusted script",
     /^(sandbox#executive-summary|sandbox#what-to-add-yourself|embedding#sandbox-filesystem|embedding#engine-lifecycle--realm-isolation|permissions#sandbox-mode)$/,
   ],
-  [
-    "restrict file access",
-    /^(embedding#capabilities-and-audit|permissions#read-and-ffi-paths|embedding#sandbox-filesystem)$/,
-  ],
   ["timeout for script execution", /^(embedding#timeout)$/],
-  [
-    "memory limit",
-    /^(embedding#memory-limit|garbage-collector#memory-ceiling)$/,
-  ],
-  ["catch JavaScript exception in Pascal", /^(embedding#error-handling)$/],
   ["stack trace of error", /^(errors#stack-traces|embedding#error-handling)$/],
   [
     "await a promise from Pascal",
@@ -255,7 +247,6 @@ export const HELD_OUT: Queries = [
     "setTimeout event loop",
     /^(embedding#event-loop|embedding#running-a-script-or-a-module|errors#timer-callbacks)$/,
   ],
-  ["run scripts in parallel threads", /^(embedding#threading)$/],
   [
     "reuse engine for many scripts",
     /^(embedding#long-lived-engine|embedding#engine-templates|embedding#engine-lifecycle--realm-isolation)$/,
