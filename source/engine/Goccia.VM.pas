@@ -2214,7 +2214,7 @@ end;
 { the timer thread stopped, joined and freed. The join sleeps until the thread has ended and takes no turns of its
   own: TThread.WaitFor on the main thread looks for the end every 100 ms only (it polls CheckSynchronize), and a loop
   of ThreadSwitch until the end gave the processor to the machine's other threads, on hosted Intel Mac runners for
-  about 100 ms in 1 to 2 of 100 runs (#3408) }
+  about 100 ms in 1 to 2 of 100 runs (ADR 0324) }
 procedure StopLimitTimer;
 begin
   {$IFNDEF GOCCIA_NO_THREADS}

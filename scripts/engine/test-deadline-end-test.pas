@@ -318,8 +318,8 @@ end;
 
 { Two engines, one after the other, each with a script under a deadline. The first one's timer cannot be started
   (LimitTimerFailsStart set to AHow: 1 its event comes back nil, 2 its lock cannot be made, 3 its thread cannot be
-  made): its run must fail and come back. The second starts as usual, and its deadline must end a loop of a billion steps. What went wrong,
-  or '' }
+  made): its run must fail and come back. The second starts as usual, and its deadline must end a loop of a billion
+  steps. What went wrong, or '' }
 function FailedStart(AHow: LongInt): string;
 var
   Engine: TGocciaEngine;
