@@ -568,7 +568,7 @@ begin
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   NonBlocking := Ord(not ABlocking);
-  Result := WinSock2.ioctlsocket(ASocket, FIONBIO, NonBlocking) = 0;
+  Result := WinSock2.ioctlsocket(ASocket, LongInt(FIONBIO), NonBlocking) = 0;
   {$ENDIF}
 end;
 

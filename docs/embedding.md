@@ -293,7 +293,7 @@ try
   RunResult := Host.Run('/main.js');
   // RunResult.Ok, RunResult.FailureKind, RunResult.Output (the console's lines)
   WriteLn(Host.Context.Fs.ReadAllText('/out/sum.txt'));  // 6
-  WriteLn(Host.DiffText(True));                           // unified diff against the baseline
+  WriteLn(Host.DiffText(sdfUnified));                    // unified diff against the baseline
 finally
   Host.Free;
 end;

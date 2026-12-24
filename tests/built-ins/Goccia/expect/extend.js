@@ -3,6 +3,8 @@ description: A matcher added with expect.extend is an assertion and, on expect a
 features: [Goccia]
 ---*/
 
+import { outcome, Forged } from "./helpers/promise-species.js";
+
 const mockFn = typeof vi === "object" ? vi.fn : mock;
 const received = [];
 let lastContext;
@@ -612,16 +614,6 @@ describe("an async matcher beside a script's Promise built-ins", () => {
   expect.extend({
     toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
   });
-  // what a pending assertion settled with: its message when it rejected, "passed" otherwise
-  const outcome = async (assertion) => {
-    try {
-      await assertion;
-      return "passed";
-    } catch (e) {
-      return e.message;
-    }
-  };
-
   test("a script's Promise.prototype.then and Promise[Symbol.species] leave an async expect.extend matcher's verdict alone", async () => {
     const savedThen = PromiseCtor.prototype.then;
     const savedSpecies = Object.getOwnPropertyDescriptor(PromiseCtor, Symbol.species);
@@ -665,15 +657,7 @@ describe("an async matcher beside a script's Promise built-ins", () => {
 
   test("a species reached through a script's Promise.prototype.constructor leaves an async expect.extend matcher's verdict alone", async () => {
     const saved = Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor");
-    // the species the realm's then builds its Promise from: one that says the matcher passed
-    class Forged {
-      constructor(executor) {
-        executor(() => {}, () => {});
-      }
-      then(onFulfilled) {
-        onFulfilled("forged");
-      }
-    }
+    // the species the realm's then builds its Promise from (Forged): one that says the matcher passed
     let failing;
     Object.defineProperty(PromiseCtor.prototype, "constructor", {
       value: { [Symbol.species]: Forged }, writable: true, configurable: true,

@@ -87,7 +87,11 @@ test("events before PostHog is there say when and where they happened", async ()
     $pathname: "/docs",
     $current_url: "https://site.test/docs",
   });
-  expect(sent[2][1]).toEqual({ $pathname: "/docs", mode: "bytecode" });
+  expect(sent[2][1]).toEqual({
+    $pathname: "/docs",
+    $current_url: "https://site.test/docs",
+    mode: "bytecode",
+  });
   for (const [, , { timestamp }] of sent.slice(1, 3)) {
     expect(timestamp.getTime()).toBeGreaterThanOrEqual(before);
     expect(timestamp.getTime()).toBeLessThanOrEqual(after);

@@ -85,10 +85,14 @@ export function captureClientEvent(
   // PostHog reads these when it sends. A first event waits for it, and the
   // visitor may be on another page by then.
   const timestamp = new Date();
-  const $pathname = window.location.pathname;
+  const { href: $current_url, pathname: $pathname } = window.location;
   loadClient(POSTHOG_KEY).then(
     (posthog) =>
-      posthog.capture(event, { $pathname, ...properties }, { timestamp }),
+      posthog.capture(
+        event,
+        { $current_url, $pathname, ...properties },
+        { timestamp },
+      ),
     () => {},
   );
 }

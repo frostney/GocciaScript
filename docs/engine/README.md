@@ -35,8 +35,8 @@ relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a thre
 into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
 recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at
 -O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7);
-3.3.1+14 at -O4 on aarch64-darwin can reuse the register that holds a threadvar's address while stores through it
-can still run, which is open and has no build check ([Working rules](#working-rules)):
+up to 3.3.1+16, code at -O2 and above on aarch64-darwin can reuse the register that holds a threadvar's or global's
+address while a loop can still read through it (patches 0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)):
 
 ```sh
 ./build.pas --prod engine             # build/engine/goccia
@@ -236,6 +236,29 @@ Strings that `join`, `JSON.stringify`, `padStart`,
 `padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
 length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
 polls in 100 ms steps: without that every bounded run took at least 100 ms.
+
+A regular expression search looks at the deadline and the host's abort while it runs ([ADR
+0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
+countdown for the whole search: across all the start positions it tries and the lookarounds it runs, a lookaround inside
+a lookaround too. Each search starts a countdown of its own. A back reference counts toward it three steps per code unit
+it compares, and each write of all the capture slots (two per group) a step per four slots: an attempt's clearing, a
+choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of groups looks as often as
+one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
+40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
+18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
+start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
+
+The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
+`match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
+`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 64 groups. Between two
+looks such a loop goes through at most 1,024 searches, each below one look of the matcher: about 0.2 s on a desktop Mac.
+Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
+string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
+an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end, and a deadline or the host's
+abort stops it. The loop that builds a replacement looks sooner the longer its template is. A replacer function is
+script code called for each match, and `matchAll` hands out one match each time script code asks for the next: both stop
+as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
+which does too.
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
@@ -736,23 +759,16 @@ script is parsed.
   with the parent's sp as its frame, while parameters past the eighth argument slot sit above the parent's frame
   pointer, so the inlined code reads other slots (x86-64 is unaffected). Pass what it needs to a top-level `inline`
   routine instead (`DecodePut` in `Goccia.HostAPI`).
-- On aarch64-darwin at `-O4`, FPC 3.3.1+14 can keep a threadvar's address in one callee-saved register for a whole
-  function and reuse that register for another value while stores through it can still run. In `FastLoop`,
-  `Fr := FrameAt(FrameTop - 1)` after the `XSuperReturn` call put `FrameTop - 1` into the register that held
-  `InjectThrow`'s address; the stores of `InjectThrow := True` stayed reachable from there over the dispatch loop's
-  back-edge, and the next one stored through the frame index
+- FPC builds before 3.3.1+17 could keep a threadvar's or global's address in one callee-saved register on
+  aarch64-darwin and reuse that register while a loop could still read through it. In `FastLoop`,
+  `Fr := FrameAt(FrameTop - 1)` after the `XSuperReturn` call took the register that held `InjectThrow`'s address, and
+  the next `InjectThrow := True` stored through the frame index
   ([#2715](https://github.com/frostney/GocciaScript/issues/2715),
-  [frostney/fpc-toolchain#57](https://github.com/frostney/fpc-toolchain/issues/57), open). `XSuperReturn` returns the
-  frame instead. The fault has this form: an access violation at a `strb` or `str` through a register that holds a
-  small integer, on a line that only sets a threadvar. Which statement takes the register depends on the whole
-  function, so an unrelated edit may move the defect to another statement or function; that is an inference, it was
-  seen at this one statement. No build check finds it yet: disassemble the binary and look for a memory access
-  through a callee-saved register that both a load of a threadvar's address and another write of that register can
-  reach. A register that is only written both ways is ordinary code: 32 functions of the fixed build have one, and
-  none has such an access. The CLI section "throws after
-  super() in a lone process do not fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards
-  this one place, and only where the `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the
-  pull request workflow.
+  [frostney/fpc-toolchain#57](https://github.com/frostney/fpc-toolchain/issues/57), fixed). `XSuperReturn` returns the
+  frame instead. The fault had this form: an access violation at a `strb` or `str` through a register that holds a
+  small integer, on a line that only sets a threadvar. The CLI section "throws after super() in a lone process do not
+  fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards this one place, and only where the
+  `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the pull request workflow.
 - The engine's Pascal is outside `./format.pas` (which covers `source/app`, `source/units`, `source/shared`,
   `build.pas` and `format.pas`), and the pre-commit format hook skips `source/engine` and the engine's test programs in
   `scripts/engine`: the formatter's parameter renaming does not follow the engine's nested routines and `with` blocks.

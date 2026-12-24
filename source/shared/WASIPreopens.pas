@@ -8,8 +8,8 @@ unit WASIPreopens;
   (docs/webassembly.md#files-the-host-preopens, #3282).
 
   The names lie below WASI_WORKING_DIRECTORY: `.` is that directory, `data` a directory in it and `../lib` one beside
-  it, so a relative path means what it does on the host. It is two levels deep, not `/`, because ExpandFileName does
-  not normalize the first level of a path on WASI (#3281).
+  it, so a relative path means what it does on the host. It is two levels deep, not `/`, so that `..` and `../..` get
+  names of their own; a name that climbs further gets that of `../..`, which is `/`.
 
   `data` is `/data` as well, as wasi-libc reads it: WasmEdge drops the leading `/` of a name before the module sees it,
   so a directory its user preopened as `/data` arrives as `data`. As the current directory it is `/data`, so a script
@@ -74,15 +74,18 @@ end;
 
 function NameBelow(const ADirectory, AName: RawByteString): RawByteString;
 begin
-  Result := ExcludeTrailingPathDelimiter(ExpandFileName(ADirectory + '/' + AName));
+  Result := ExpandFileName(ADirectory + '/' + AName);
+  { the runtime finds nothing below a directory without a name }
+  if Result <> '/' then
+    Result := ExcludeTrailingPathDelimiter(Result);
 end;
 
 function CurrentName(const AName: RawByteString): RawByteString;
 begin
-  Result := NameBelow('', AName);
-  { ExpandFileName drops the separator after a current directory of three characters, such as `/js` (#3281) }
-  if StartsWithDotSegment(AName) or (Length(UTF8Decode(Result)) = 3) then
-    Result := NameBelow(WASI_WORKING_DIRECTORY, AName);
+  if StartsWithDotSegment(AName) then
+    Result := NameBelow(WASI_WORKING_DIRECTORY, AName)
+  else
+    Result := NameBelow('', AName);
 end;
 
 procedure AddPreopen(const AName: RawByteString; const ADescriptor: LongInt);

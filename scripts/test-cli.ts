@@ -4984,9 +4984,16 @@ console.log("Assertion failure text...");
           "Promise rejected: Error { message: 7 }",
         ],
         ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
-        // an asymmetric matcher inside a value prints by name, as it does on its own
+        // an asymmetric matcher inside a value prints as it does on its own, a sample included
         ["thrown object holding a matcher", "throw { n: expect.any(Number) };", "{ n: Any<Number> }"],
-        ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", "Promise rejected: [ StringContaining ]"],
+        ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", 'Promise rejected: [ StringContaining "x" ]'],
+        // a failed assertion is told by its prototype chain: a Symbol.hasInstance a script puts on its class (once,
+        // for the runner's check) leaves it reported by its message
+        [
+          "failure whose class answers instanceof",
+          "let e; try { expect(1).toBe(2); } catch (x) { e = x; } Object.defineProperty(e.constructor, Symbol.hasInstance, { configurable: true, value() { delete e.constructor[Symbol.hasInstance]; return false; } }); throw e;",
+          "Expected 1 to be 2",
+        ],
       ]],
     ];
     const errorSrc = join(tmp, "error-values.test.js");
@@ -5013,6 +5020,10 @@ console.log("Assertion failure text...");
         "  test.each([[{ n: expect.any(Number) }]])('matcher %s', () => { expect(1).toBe(2); });",
         "  test.each([[new Set([expect.closeTo(1)])]])('matcher %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: { n: expect.anything() } }])('named matcher $m', () => { expect(1).toBe(2); });",
+        // a title prints a matcher with a sample by its name, as a snapshot does, so its snapshot key stays
+        "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
+        "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
         "});",
         "",
       ].join("\n"),
@@ -5042,6 +5053,9 @@ console.log("Assertion failure text...");
       'Test "matcher { n: Any<Number> }" in suite "each": Expected 1 to be 2',
       'Test "matcher Set(1) { NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
       'Test "named matcher { n: Anything }" in suite "each": Expected 1 to be 2',
+      'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
+      'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
+      'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the
@@ -5053,6 +5067,7 @@ console.log("Assertion failure text...");
       [
         "test('log', () => {",
         "  console.log({ n: expect.any(Number) });",
+        "  console.log({ s: expect.stringContaining('x'), r: expect.stringMatching(/x/), a: expect.arrayContaining([1]), o: expect.objectContaining({ k: 1 }), b: expect.toBeOneOf([1]) });",
         "  const logging = { get g() { console.log([expect.any(Number)]); return 1; } };",
         "  let message;",
         "  try { expect(logging).toEqual(2); } catch (e) { message = e.message; }",
@@ -5066,7 +5081,8 @@ console.log("Assertion failure text...");
       stderr: "pipe",
     });
     const consoleMatcherOut = consoleMatcher.stdout.toString();
-    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]"))
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]") ||
+        !containsLine(consoleMatcherOut, "{ s: {}, r: {}, a: {}, o: {}, b: {} }"))
       throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".
@@ -5077,6 +5093,97 @@ console.log("Assertion failure text...");
     );
     expectFailures(failedTestsOf(errorDepthSrc, "--inspect-depth=1"), [
       'Test "depth": Expected { e: Error: boom } to be 1',
+    ]);
+    // A matcher's sample stops at the inspection depth where a plain value in
+    // its place would, and a matcher at that depth prints as an object there.
+    const matcherDepthSrc = join(tmp, "matcher-depth.test.js");
+    writeFileSync(
+      matcherDepthSrc,
+      [
+        "test('top', () => { expect([1]).toEqual(expect.arrayContaining([[2]])); });",
+        "test('nested', () => { expect({ s: 1 }).toEqual({ s: expect.objectContaining({ k: [2] }) }); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherDepthSrc, "--inspect-depth=1"), [
+      'Test "top": Expected [ 1 ] to equal ArrayContaining [[Array]]',
+      'Test "nested": Expected { s: 1 } to equal { s: [Object] }',
+    ]);
+    // A getter in a matcher's sample runs once in a test's report, where the
+    // matcher is printed twice, and again in the next test's.
+    const matcherReportSrc = join(tmp, "matcher-report.test.js");
+    writeFileSync(
+      matcherReportSrc,
+      [
+        "const sample = [1];",
+        "let reads = 0;",
+        "Object.defineProperty(sample, 1, { enumerable: true, get: () => ++reads });",
+        "const m = expect.arrayContaining(sample);",
+        "test('first', () => { throw [m, m]; });",
+        "test('second', () => { throw [m, m]; });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherReportSrc), [
+      'Test "first": [ ArrayContaining [1, 1], ArrayContaining [1, 1] ]',
+      'Test "second": [ ArrayContaining [1, 2], ArrayContaining [1, 2] ]',
+    ]);
+    // Each failure the runner reports is a message of its own: a hook's failure
+    // after the test's prints the sample as it is then.
+    const matcherHookSrc = join(tmp, "matcher-hook.test.js");
+    writeFileSync(
+      matcherHookSrc,
+      [
+        "const sample = [1];",
+        "const m = expect.arrayContaining(sample);",
+        "afterEach(() => { sample.push(2); throw m; });",
+        "test('throws', () => { throw m; });",
+        "",
+      ].join("\n"),
+    );
+    const matcherHook = spawnSync([resolve(TESTRUNNER), "-P", matcherHookSrc, "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+    const matcherHookOut = matcherHook.stdout.toString();
+    if (
+      !containsLine(matcherHookOut, "    \u274C throws: ArrayContaining [1]") ||
+      !containsLine(matcherHookOut, "    \u274C throws: Callback threw an exception: ArrayContaining [1, 2]")
+    )
+      throw new Error(`a hook's failure should print the sample as it is then, got: ${matcherHookOut}`);
+    // A thrown or rejected matcher is reported by its text: a stack, name,
+    // message or constructor a script puts on the matchers' prototype is not read.
+    const matcherForgedSrc = join(tmp, "matcher-forged.test.js");
+    writeFileSync(
+      matcherForgedSrc,
+      [
+        "const m = expect.arrayContaining([1]);",
+        "const forge = (values) => { for (const [k, v] of Object.entries(values)) Object.defineProperty(Object.getPrototypeOf(m), k, { configurable: true, value: v }); };",
+        "test('thrown', () => { forge({ stack: 'forged stack' }); throw m; });",
+        "test('rejected', () => { forge({ name: 'Error', message: 'forged', constructor: class Forged {} }); return Promise.reject(m); });",
+        // a name inherited from Error.prototype would make a rejected error's class name its report
+        "test('inherited', () => { const p = Object.getPrototypeOf(m); delete p.name; delete p.message; Object.setPrototypeOf(p, Error.prototype); return Promise.reject(m); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherForgedSrc), [
+      'Test "thrown": ArrayContaining [1]',
+      'Test "rejected": Promise rejected: ArrayContaining [1]',
+      'Test "inherited": Promise rejected: ArrayContaining [1]',
+    ]);
+    // A failed afterAll reports outside any test, so the next test's message
+    // prints the matcher's sample as it is then, not as the hook printed it.
+    const matcherAfterAllSrc = join(tmp, "matcher-after-all.test.js");
+    writeFileSync(
+      matcherAfterAllSrc,
+      [
+        "const sample = [1];",
+        "const m = expect.arrayContaining(sample);",
+        "describe('a', () => { test('x', () => {}); afterAll(() => { throw m; }); });",
+        "test('t', () => { sample.push(2); expect(0).toEqual(m); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherAfterAllSrc), [
+      'Hook "afterAll" in suite "a" failed: Callback threw an exception: ArrayContaining [1]',
+      'Test "t": Expected 0 to equal ArrayContaining [1, 2]',
     ]);
     // A test.each title is part of the key an external snapshot is stored
     // under, so a title that printed an error as "{}" stored its snapshot under

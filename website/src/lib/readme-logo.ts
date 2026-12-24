@@ -1,5 +1,5 @@
-/** The README's logo names SVG files that only GitHub serves. On `/docs` the
- *  page draws the site's own mark in its place, and the Markdown view links the
+/** The README's logo names SVG files that only GitHub serves. On `/docs/overview`
+ *  the page draws the site's own mark in its place, and the Markdown view links the
  *  served PNG. */
 export const README_LOGO_ALT = "GocciaScript logo";
 

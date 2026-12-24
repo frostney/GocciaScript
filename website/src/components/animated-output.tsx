@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useRunShortcut } from "@/components/command-tabs";
+import { useRunShortcut } from "@/components/visitor-system";
 
 /** Per-line entry rendered inside `<AnimatedOutput>`. Mirrors the
  *  shape the playground / sandbox / hero outputs already use. */

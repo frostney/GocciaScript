@@ -7,7 +7,10 @@ import {
 } from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
+import { docsList } from "@/lib/docs-list";
 import {
+  DOCS_DESCRIPTION,
+  DOCS_TITLE,
   docsPageDescription,
   docsPageTitle,
   docsSource,
@@ -15,20 +18,38 @@ import {
 import { EXAMPLES, type Example } from "@/lib/examples";
 import {
   fetchLatestRelease,
-  GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
-  isPreStable,
   type ReleaseInfo,
 } from "@/lib/github";
 import {
-  HOMEBREW_INSTALL_COMMAND,
-  QUICK_INSTALL_COMMANDS,
-} from "@/lib/install-commands";
+  ALL_DOWNLOADS,
+  CONTROLS,
+  CONTROLS_LINK,
+  CONTROLS_TITLE,
+  type CodeSample,
+  EMBED,
+  EVIDENCE_TITLE,
+  HOSTS,
+  INSTALL_TITLE,
+  installMethods,
+  LANGUAGE,
+  SANDBOX,
+  TRY,
+  versionText,
+} from "@/lib/home";
+import { type Figure, homeFigures } from "@/lib/home-figures";
 import {
-  BUILTINS,
-  FEATURES,
-  PROFILE_DISABLED_FEATURES,
-} from "@/lib/landing-data";
+  DOWNLOADS,
+  downloads,
+  FIRST_RUN,
+  INSTALLATION_DESCRIPTION,
+  INSTALLATION_INTRO,
+  INSTALLATION_TITLE,
+  installWays,
+  PIN,
+  SOURCE,
+  WASM,
+} from "@/lib/installation";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
@@ -43,15 +64,7 @@ import {
   type PerformanceView,
   selectedCpu,
 } from "@/lib/performance-view";
-import {
-  ECMASCRIPT_SCOPE_ANSWER,
-  GOCCIASCRIPT_SUMMARY,
-  NATIVE_PLATFORM_DESCRIPTION,
-  NODE_COMPATIBILITY_ANSWER,
-  PRODUCTION_READY_ANSWER,
-  PRODUCTION_READY_QUESTION,
-  TYPE_ANNOTATIONS_ANSWER,
-} from "@/lib/positioning";
+import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
 import {
   ABOUT_TEST262,
@@ -66,6 +79,26 @@ import {
   RESULTS_READING,
   RESULTS_TITLE,
 } from "@/lib/results-text";
+import {
+  ADD,
+  ADD_TITLE,
+  commandLine,
+  HOSTS_LINK,
+  HOSTS_TEXT,
+  HOSTS_TITLE,
+  LIMITS,
+  LIMITS_ALWAYS,
+  LIMITS_LINK,
+  LIMITS_TITLE,
+  ONE_CALL,
+  outputLines,
+  PROGRAMS,
+  type RunSample,
+  SANDBOX_DESCRIPTION,
+  SANDBOX_INTRO,
+  SANDBOX_TITLE,
+  TASK,
+} from "@/lib/sandbox";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import type { Figures } from "@/lib/tables";
 import {
@@ -78,13 +111,12 @@ import {
   latestTest262Summary,
   loadTest262DashboardData,
   type Test262DashboardData,
-  test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
-import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
 import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
+  | { kind: "docs-index" }
   | { kind: "docs"; id: string }
   | { kind: "installation" }
   | { kind: "compatibility" }
@@ -121,22 +153,8 @@ function list(items: string[]): string {
   return items.map((item) => `- ${item}`).join("\n");
 }
 
-function releaseSummary(release: ReleaseInfo | null): string {
-  if (!release) {
-    return `Latest release: see [GitHub Releases](${GITHUB_RELEASES_URL}).`;
-  }
-
-  const published = release.publishedAt
-    ? `, published ${release.publishedAt.slice(0, 10)}`
-    : "";
-  const prestable = isPreStable(release)
-    ? " Pre-1.0: the host API and flags may change between releases; pin a version."
-    : "";
-  return `Latest release: [${release.tagName}](${release.htmlUrl})${published}.${prestable}`;
-}
-
 function docPageForId(id: string) {
-  return docsSource.getPage(id === "readme" ? undefined : [id]);
+  return docsSource.getPage([id]);
 }
 
 function pickExample(
@@ -160,7 +178,7 @@ export function resolveMarkdownRoute(
 
   const [section, id] = path;
   if (section === "docs") {
-    if (path.length === 1) return { kind: "docs", id: "readme" };
+    if (path.length === 1) return { kind: "docs-index" };
     if (path.length === 2 && id && docPageForId(id)) {
       return { kind: "docs", id };
     }
@@ -174,6 +192,20 @@ export function resolveMarkdownRoute(
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
   return null;
+}
+
+/** `/docs`: every page of the docs in its group. */
+export function renderDocsIndexMarkdown(): string {
+  return [
+    frontmatter(`${DOCS_TITLE} - GocciaScript`, DOCS_DESCRIPTION),
+    "",
+    `# ${DOCS_TITLE}`,
+    "",
+    DOCS_DESCRIPTION,
+    "",
+    docsList(),
+    "",
+  ].join("\n");
 }
 
 async function docsMarkdown(id: string): Promise<string | null> {
@@ -197,174 +229,161 @@ async function docsMarkdown(id: string): Promise<string | null> {
 }
 
 async function homeMarkdown(): Promise<string> {
-  const [release, compatibility] = await Promise.all([
+  const [release, test262, performance] = await Promise.all([
     fetchLatestRelease(),
     loadTest262DashboardData(),
+    loadPerformanceView(),
   ]);
-  return renderHomeMarkdown(release, compatibility);
+  return renderHomeMarkdown(
+    release,
+    homeFigures(latestTest262Summary(test262), performance.suites.awfy),
+  );
 }
+
+/** A code sample, and what it printed. */
+function sampleLines({ code, language, output }: CodeSample): string[] {
+  const lines = [fence(code, language === "bash" ? "sh" : language)];
+  if (output) {
+    lines.push("", fence(output.map(({ text }) => text).join("\n"), "text"));
+  }
+  return lines;
+}
+
+const link = ({ href, label }: { href: string; label: string }) =>
+  `[${label}](${href})`;
 
 export function renderHomeMarkdown(
   release: ReleaseInfo | null,
-  compatibility: Test262DashboardData,
+  figures: readonly Figure[],
 ): string {
-  const summary = latestTest262Summary(compatibility);
-  const count = summary && test262SummaryCount(summary);
-  const conformanceFigure = count
-    ? `The latest published report${test262RunIncludesAnnexB(summary) ? "" : ", Annex B excluded,"} has ${test262CountText(count)} ${count.unit} passing; see results `
-    : "See results ";
-  const heroExample = pickExample("coffee-typed");
-
   return [
     frontmatter("GocciaScript", SITE_DESCRIPTION),
     "",
-    "# GocciaScript",
+    `# ${HOME_TITLE}`,
     "",
-    SITE_DESCRIPTION,
+    HOME_INTRO,
     "",
-    GOCCIASCRIPT_SUMMARY,
+    list([link(EMBED), link(TRY), "[Questions and answers](/docs/questions)"]),
     "",
-    releaseSummary(release),
-    "",
-    "## Evidence",
-    "",
-    list([
-      `**Conformance.** test262, the official ECMAScript conformance suite, runs on every pull request that changes the engine and on main, and a regression against main fails the pull request. ${conformanceFigure}[by area on the compatibility dashboard](/compatibility).`,
-      "**Tested on every engine change.** 40,000+ JavaScript tests run on every pull request that changes the engine, on Linux x64, and on six targets on main, plus differential suites checked against Bun and Vitest.",
-      `**Fuzzing and memory checks.** Every night, AFL++ fuzzes the engine and heap snapshot reader, and the full test suite runs under FreePascal's heap checker (heaptrc) and Valgrind memcheck; see the [nightly workflow](${GITHUB_REPO_URL}/actions/workflows/fuzz.yml). The [weekly GC-stress run](${GITHUB_REPO_URL}/actions/workflows/gc-stress.yml) collects garbage every 8 instructions across the whole test suite and the GC-sensitive part of test262.`,
-      "**In production.** GocciaScript is the engine behind [Shotcup's hosted sandboxes](https://shotcup.dev), where every run gets a fresh engine with hard limits.",
-      "**Prebuilt for six targets.** Every release and nightly provides binaries for macOS and Linux (x64 and arm64) and Windows (x64 and x86). [Install with the one-line installer or Homebrew on macOS](/installation).",
+    ...HOSTS.flatMap((host) => [
+      `${host.label}:`,
+      "",
+      ...sampleLines(host),
+      "",
     ]),
+    `## ${SANDBOX.title}`,
     "",
-    "## Quick install",
+    SANDBOX.text,
     "",
-    "macOS / Linux:",
+    ...sampleLines(SANDBOX.sample),
     "",
-    fence(QUICK_INSTALL_COMMANDS.macos, "sh"),
+    `${SANDBOX.usedBy} ${link(SANDBOX.user)}.`,
     "",
-    "Windows PowerShell:",
+    link(SANDBOX.link),
     "",
-    fence(QUICK_INSTALL_COMMANDS.windows, "powershell"),
+    `## ${CONTROLS_TITLE}`,
     "",
-    "## Start here",
-    "",
-    list([
-      "[Open the Playground](/playground?example=coffee-typed)",
-      "[Read the docs](/docs)",
-      "[Check ECMAScript compatibility](/compatibility)",
-      "[Installation options](/installation)",
-      `[Source on GitHub](${GITHUB_REPO_URL})`,
+    ...CONTROLS.flatMap((control) => [
+      `**${control.label}** (${control.flag}): ${control.text}`,
+      "",
+      ...sampleLines(control),
+      "",
     ]),
+    link(CONTROLS_LINK),
     "",
-    "## Design principles",
+    `## ${EVIDENCE_TITLE}`,
     "",
-    list(FEATURES.map((feature) => `**${feature.title}** - ${feature.body}`)),
-    "",
-    "## ECMAScript scope",
-    "",
-    ECMASCRIPT_SCOPE_ANSWER,
-    "",
-    "Use the [live compatibility dashboard](/compatibility) or its [concise Markdown alternate](/compatibility.md) for current generated test262 evidence.",
-    "",
-    "## Recommended language profile",
-    "",
-    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure is separate: the host removes `eval`, and no setting installs it, while `Function()` requires an explicit unsafe opt-in.",
-    "",
-    "| Form | Implemented | Default profile | Enablement / exposure | Standards source |",
-    "|------|-------------|-----------------|-----------------------|------------------|",
-    ...PROFILE_DISABLED_FEATURES.map(
-      (item) =>
-        `| \`${item.name}\` | ${item.implemented ? "Yes" : "No"} | ${item.defaultProfile} | \`${item.enablement}\` | ${item.standardsSource} |`,
+    list(
+      figures.map(
+        (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
+      ),
     ),
     "",
-    "## Type annotations",
+    `## ${LANGUAGE.title}`,
     "",
-    TYPE_ANNOTATIONS_ANSWER,
+    LANGUAGE.text,
     "",
-    "## Runtime surface",
+    link(LANGUAGE.link),
     "",
-    "GocciaScript includes structured-data imports and parsers, console output, SemVer helpers, import maps, and a built-in test runner with `test`, `describe`, and `expect`. GocciaRunner's sandbox mode adds import-only `fs`, `goccia` and `goccia:search` modules backed by a virtual filesystem of copied inputs, sandbox shell commands, nested execution, file search, and explicit diffs.",
+    `## ${INSTALL_TITLE}`,
     "",
-    NODE_COMPATIBILITY_ANSWER,
+    versionText(release),
     "",
-    list(BUILTINS.map((item) => `\`${item.name}\``)),
-    "",
-    "## Native platform",
-    "",
-    NATIVE_PLATFORM_DESCRIPTION,
-    "",
-    `## ${PRODUCTION_READY_QUESTION}`,
-    "",
-    PRODUCTION_READY_ANSWER,
-    "",
-    "## Example",
-    "",
-    heroExample.desc,
-    "",
-    fence(heroExample.code, heroExample.ext ?? "js"),
+    ...installMethods(release).flatMap((method) => [
+      `**${method.label}.** ${method.text}`,
+      "",
+      ...sampleLines(method),
+      "",
+    ]),
+    link(ALL_DOWNLOADS),
   ].join("\n");
 }
 
-async function installationMarkdown(): Promise<string> {
-  const release = await fetchLatestRelease();
-
+export function renderInstallationMarkdown(
+  release: ReleaseInfo | null,
+): string {
+  const samples = (all: readonly CodeSample[]) =>
+    all.flatMap((sample) => [
+      `${sample.label}:`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]);
   return [
-    frontmatter(
-      "Installation - GocciaScript",
-      "Install GocciaScript with Homebrew, a one-line installer, prebuilt binaries, or a source build.",
-    ),
+    frontmatter("Installation - GocciaScript", INSTALLATION_DESCRIPTION),
     "",
-    "# Installation",
+    `# ${INSTALLATION_TITLE}`,
     "",
-    "Pick the install method that fits your platform. Each release ships native binaries with GocciaScript's own compiler, VM and garbage collector, and no Node.js or other runtime underneath.",
+    `${INSTALLATION_INTRO} ${versionText(release)}`,
     "",
-    releaseSummary(release),
-    "",
-    "## Quick install",
-    "",
-    "macOS / Linux:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.macos, "sh"),
-    "",
-    "Windows PowerShell:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.windows, "powershell"),
-    "",
-    "You can inspect the install scripts directly at `/install` and `/install.ps1`.",
-    "",
-    "## Homebrew",
-    "",
-    "On macOS, install the latest release from the maintained `frostney/homebrew-tap`:",
-    "",
-    fence(HOMEBREW_INSTALL_COMMAND, "sh"),
-    "",
-    "## Pre-built binaries",
-    "",
-    `Download release archives from [GitHub Releases](${GITHUB_RELEASES_URL}). Each archive carries the whole toolchain — \`GocciaRunner\` (with its sandbox mode; \`GocciaScriptLoader\` before 0.14), \`GocciaScriptLoaderBare\`, \`GocciaTestRunner\`, \`GocciaTest262Runner\`, \`GocciaBundler\`, \`GocciaBenchmarkRunner\`, \`GocciaREPL\`, and \`GocciaFuzzHarness\` — alongside the \`tests/\`, \`fixtures/\`, \`benchmarks/\`, and \`examples/\` directories.`,
-    "",
-    "Everything unpacks into one versioned directory named after the archive (`gocciascript-<version>-<os>-<arch>/`), with every binary at its root. The quick-install scripts, and the manual commands on the [install page](/installation#binaries), both put exactly three binaries on your `PATH`: the runner (`GocciaRunner` from 0.14, `GocciaScriptLoader` before it), `GocciaTestRunner`, and `GocciaREPL`; the remaining tools are yours to copy out of that directory.",
-    "",
-    "## Build from source",
-    "",
-    "FreePascal is required.",
-    "",
-    fence(
-      [
-        "git clone https://github.com/frostney/GocciaScript",
-        "cd GocciaScript",
-        "./build.pas runner testrunner repl",
-        "./build/GocciaRunner --help",
-      ].join("\n"),
-      "sh",
-    ),
-    "",
-    "## Next",
-    "",
-    list([
-      "[Read the docs](/docs)",
-      "[Try the playground](/playground?example=coffee-typed)",
-      `[Source on GitHub](${GITHUB_REPO_URL})`,
+    ...installWays(release).flatMap((way) => [
+      `**${way.label}.** ${way.text} ${link(way.link)}`,
+      "",
+      ...sampleLines(way),
+      "",
     ]),
+    `## ${FIRST_RUN.title}`,
+    "",
+    list(FIRST_RUN.programs.map(({ name, text }) => `\`${name}\` ${text}`)),
+    "",
+    ...samples([FIRST_RUN.sample]),
+    link(FIRST_RUN.link),
+    "",
+    `## ${PIN.title}`,
+    "",
+    PIN.text,
+    "",
+    ...samples(PIN.samples(release)),
+    link(PIN.link),
+    "",
+    `## ${DOWNLOADS.title}`,
+    "",
+    DOWNLOADS.text,
+    "",
+    list(
+      downloads(release).map(
+        ({ system, text, builds }) =>
+          `**${system}:** ${builds
+            .map(({ label, url, size }) => `[${label}](${url}) (${size})`)
+            .join(", ")}. ${text}`,
+      ),
+    ),
+    "",
+    list(DOWNLOADS.links.map(link)),
+    "",
+    `## ${WASM.title}`,
+    "",
+    WASM.text,
+    "",
+    ...samples(WASM.samples(release)),
+    link(WASM.link),
+    "",
+    `## ${SOURCE.title}`,
+    "",
+    SOURCE.text,
+    "",
+    ...samples(SOURCE.samples),
+    link(SOURCE.link),
   ].join("\n");
 }
 
@@ -584,83 +603,72 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
 }
 
 function sandboxMarkdown(): string {
-  const gocciaFlow = TOOL_CALL_FLOWS.goccia;
-  const runnerCommand = `# run from the directory holding goccia.json and main.js
-# once: review and trust the sandbox section
-./build/GocciaRunner --trust goccia.json
-
-./build/GocciaRunner main.js --diff=unified`;
-  const sandboxConfig = `{
-  "sandbox": {
-    "copy": ["project=/", "tools"],
-    "copy-rw": ["out"]
-  },
-  "max-fs-bytes": "32MiB"
-}`;
-  const vfsScript = `import fs from "fs";
-import { $, runScript } from "goccia";
-
-fs.mkdirSync("/out", { recursive: true });
-fs.writeFileSync("/out/summary.txt", "ready\\n");
-
-const audit = runScript("/tools/audit.js", {
-  sandbox: true,
-  copy: ["/tools/audit.js", "/out=/input"],
-  diff: true,
-});
-
-console.log(await $\`cat /out/summary.txt\`.text());
-console.log(audit.diff);`;
-
-  return [
-    frontmatter(
-      "Sandbox - GocciaScript",
-      "AI-agent execution under explicit host control, with capability gates, limits, structured results, and a virtual filesystem of copied inputs.",
-    ),
-    "",
-    "# Sandbox",
-    "",
-    "GocciaRunner's sandbox mode, a reference host built on the engine's capability model, runs AI-agent scripts under explicit host-defined capabilities. Scripts receive only the data, modules, and capabilities the host provides, run with explicit limits, and return structured results that the host can inspect.",
-    "",
-    "In filesystem workflows, host paths are copied into a virtual filesystem, sandbox writes stay in that filesystem, and changes are surfaced as explicit diffs.",
-    "",
-    "## Agent flow",
-    "",
-    list([
-      "AI agent emits GocciaScript via a tool call.",
-      "Goccia sandbox runs the script over `--copy` inputs and any `--modules` named on the command line, with capability gates, timeout, and memory cap.",
-      "The host receives a structured JSON result.",
+  const sample = (one: RunSample) => [
+    ...one.files.flatMap(({ name, language, text }) => [
+      `\`${name}\`:`,
+      "",
+      fence(text.trimEnd(), language),
+      "",
     ]),
+    ...one.options.flatMap((option) => [
+      fence(
+        [
+          `$ ${commandLine(one, option)}`,
+          ...outputLines(option.output).map(({ text }) => text),
+        ].join("\n"),
+        "text",
+      ),
+      "",
+    ]),
+  ];
+  return [
+    frontmatter("Sandbox - GocciaScript", SANDBOX_DESCRIPTION),
     "",
-    "## Virtual filesystem runner",
+    `# ${SANDBOX_TITLE}`,
     "",
-    'GocciaRunner\'s sandbox mode runs the entry inside an isolated virtual filesystem. `--copy` and the `sandbox` section of `goccia.json` copy files in before execution; they are snapshots, not live mounts, and only `--copy-rw` inputs are written back after a successful run. Source can import `"fs"` for Node-compatible synchronous, callback, and promise methods over the sandbox filesystem, and `"goccia"` for shell commands or nested execution.',
+    SANDBOX_INTRO,
     "",
-    fence(runnerCommand, "bash"),
+    ...sample(TASK),
+    "[Install](/installation)",
     "",
-    "`goccia.json`:",
+    `## ${LIMITS_TITLE}`,
     "",
-    fence(sandboxConfig, "json"),
+    LIMITS_ALWAYS,
     "",
-    "Inside the sandbox:",
+    ...LIMITS.flatMap((limit) => [
+      `### ${limit.label}: \`${limit.flag}\``,
+      "",
+      limit.text,
+      "",
+      ...sample(limit),
+    ]),
+    link(LIMITS_LINK),
     "",
-    fence(vfsScript, "javascript"),
+    `## ${HOSTS_TITLE}`,
     "",
-    "## Tool-call comparison",
+    HOSTS_TEXT,
     "",
-    `Task: ${TOOL_CALL_TASK}`,
+    ...PROGRAMS.flatMap((program) => [
+      `${program.label}:`,
+      "",
+      ...sampleLines(program),
+      "",
+    ]),
+    link(HOSTS_LINK),
     "",
-    "A typical shell-tool flow takes several dependent calls. The GocciaScript flow handles the same task in one sandboxed call:",
+    `## ${ONE_CALL.title}`,
     "",
-    fence(gocciaFlow.steps[0]?.call ?? "", "js"),
+    ONE_CALL.text,
     "",
-    "Result:",
+    list(ONE_CALL.figures.map(({ value, text }) => `**${value}** ${text}`)),
     "",
-    fence(gocciaFlow.steps[0]?.result ?? "", "json"),
+    link(ONE_CALL.link),
     "",
-    "## Sandbox preview",
+    `## ${ADD_TITLE}`,
     "",
-    "The interactive page lets you edit a script and JSON globals, execute the runtime, and inspect the host result.",
+    list(
+      ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
+    ),
   ].join("\n");
 }
 
@@ -674,10 +682,12 @@ export async function createSiteMarkdown(
   switch (route.kind) {
     case "home":
       return homeMarkdown();
+    case "docs-index":
+      return renderDocsIndexMarkdown();
     case "docs":
       return docsMarkdown(route.id);
     case "installation":
-      return installationMarkdown();
+      return renderInstallationMarkdown(await fetchLatestRelease());
     case "compatibility": {
       const data = await loadTest262DashboardData();
       return renderCompatibilityMarkdown(data);

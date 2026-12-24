@@ -1,7 +1,7 @@
 // Regression: importing a runtime module (node:async_hooks) from a directory
 // that enables --unsafe-shadowrealm used to segfault during a multi-file run on
-// one worker thread. EnableShadowRealm pins ShadowRealm.prototype for the
-// engine's lifetime but never released the pin at teardown, so the next
+// one worker thread. The engine of that time pinned ShadowRealm.prototype for
+// its lifetime but never released the pin at teardown, so the next
 // garbage collection after this engine was torn down walked the freed prototype
 // into its released realm graph (a module import binding still pointing at the
 // released node:async_hooks module) and faulted in MarkRoots. This file plus a

@@ -345,7 +345,7 @@ curl -fsSL https://www.gocciascript.dev/install | sh
 # a pinned version
 curl -fsSL https://www.gocciascript.dev/install | GOCCIA_VERSION=0.17.0 sh
 
-# macOS with Homebrew
+# macOS and Linux, with Homebrew
 brew install frostney/tap/gocciascript
 ```
 
@@ -356,8 +356,9 @@ irm https://www.gocciascript.dev/install.ps1 | iex
 
 The installers put `GocciaRunner`, `GocciaTestRunner` and `GocciaREPL` on your
 `PATH`. Each [release archive](https://github.com/frostney/GocciaScript/releases)
-carries the whole toolchain; see the
-[installation guide](https://www.gocciascript.dev/installation). The binaries
+carries the whole toolchain; see
+[Installing GocciaScript](docs/installation.md) for other directories, installing
+from an archive and removing it again. The binaries
 need only libraries the operating system provides: HTTPS uses the platform's
 TLS stack (OpenSSL on Linux), and `Intl` uses the system ICU when present and
 embedded data otherwise. From 0.19.0, each release and the nightly also carry
@@ -380,14 +381,32 @@ SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
-next to any other FPC from the checkout's root, and on Linux and macOS
-`build.pas` compiles with it
-([Build System — Prerequisites](docs/build-system.md#prerequisites); Windows:
-see fpc-toolchain's README):
+from the checkout's root, and on Linux and macOS `build.pas` compiles with it
+([Build System — Prerequisites](docs/build-system.md#prerequisites)). On Linux
+it needs `xz` to unpack, and the build needs GCC and the C library's files to
+link: on Debian and Ubuntu, `apt-get install gcc libc6-dev xz-utils`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
+export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
 ```
+
+`build.pas` starts through `instantfpc`, which these lines put on the `PATH`;
+put the second one in your shell's profile too. With another FPC on the `PATH`,
+leave both `--default` and the second line out.
+
+On Windows, PowerShell installs it, puts it on the `PATH` of the session and
+builds. The library that the FFI tests load needs `sh` and `gcc`, which MSYS2
+has; without them, `build.pas` says so and leaves it out:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
+$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\fpc-toolchains\toolchains\3.3.1\bin\*-win64);$env:PATH"
+$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
+instantfpc build.pas runner testrunner repl
+```
+
+On macOS and Linux:
 
 ```bash
 # Dev build of everything
@@ -595,6 +614,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | Document | Description |
 |----------|-------------|
 | [Vision](VISION.md) | Why GocciaScript exists: an ECMAScript engine for embedding, its conformance and performance goals, and the AI-agent sandbox as a reference host |
+| [Questions and Answers](docs/questions.md) | Short answers on scope, compatibility, TypeScript, Node.js, the sandbox and production use |
 | [Tutorial](docs/tutorial.md) | Your first GocciaScript program — a guided walkthrough for newcomers |
 | [Language](docs/language.md) | ECMAScript support, recommended defaults, compatibility flags, and rationale |
 | [Language Tables](docs/language-tables.md) | Quick-reference: ECMAScript feature matrix and TC39 proposal status |
@@ -623,6 +643,8 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
+| [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |
+| [Running Code You Don't Trust](docs/sandbox.md) | A guide to sandbox mode: copied files, limits, calling it from Node.js and Python, and what to add around it |
 | [Capability Audit Events](docs/capability-audit.md) | Structured host capability decisions, embedding sink, and CLI JSONL output |
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |

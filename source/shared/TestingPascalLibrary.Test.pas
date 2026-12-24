@@ -43,6 +43,11 @@ type
     procedure TestSkippedAndAssertionlessTestsKeepLifecycleContract;
     procedure TestAfterEachRemovesTempDirAfterFailingTest;
     procedure TestAfterEachRunsAfterNonExceptionObjectRaise;
+    procedure TestAfterAllRunsOnceAndLaterSuitesRun;
+    procedure TestAfterAllRunsOnceWhenAfterAllRaises;
+    procedure TestAfterAllRunsOnceWhenATestRaises;
+    procedure TestAfterAllRunsOnceWhenATestAndAfterAllRaise;
+    procedure TestFailingBeforeAllSkipsTestsAndAfterAll;
     procedure TestSilentDefaultsToFalseAndSuppressesOutput;
   public
     procedure SetupTests; override;
@@ -98,6 +103,16 @@ begin
     TestAfterEachRemovesTempDirAfterFailingTest);
   Test('AfterEach runs once when a test raises a non-Exception object',
     TestAfterEachRunsAfterNonExceptionObjectRaise);
+  Test('AfterAll runs once and later suites still run',
+    TestAfterAllRunsOnceAndLaterSuitesRun);
+  Test('AfterAll runs once and propagates its error when AfterAll raises',
+    TestAfterAllRunsOnceWhenAfterAllRaises);
+  Test('AfterAll runs once when a test raises a non-Exception object',
+    TestAfterAllRunsOnceWhenATestRaises);
+  Test('AfterAll runs once and its error leaves the run when a test raised a non-Exception object too',
+    TestAfterAllRunsOnceWhenATestAndAfterAllRaise);
+  Test('A failing BeforeAll skips the suite''s tests, AfterAll and later suites',
+    TestFailingBeforeAllSkipsTestsAndAfterAll);
   Test('TTestRunner.Silent defaults to False and suppresses runner output',
     TestSilentDefaultsToFalseAndSuppressesOutput);
   if GetEnvironmentVariable(RUNNER_TEMP_VARIABLE) <> '' then
@@ -826,6 +841,22 @@ type
     property RaiseInAfterEach: Boolean read FRaiseInAfterEach write FRaiseInAfterEach;
   end;
 
+  TAfterAllScenario = (asNothingRaises, asAfterAllRaises, asTestRaises, asTestAndAfterAllRaise, asBeforeAllRaises);
+
+  TAfterAllLifecycleSuite = class(TTestSuite)
+  private
+    FScenario: TAfterAllScenario;
+    FLog: string;
+    procedure ScenarioTest;
+  protected
+    procedure BeforeAll; override;
+    procedure AfterAll; override;
+  public
+    constructor CreateWithScenario(const AScenario: TAfterAllScenario);
+    procedure SetupTests; override;
+    property Log: string read FLog;
+  end;
+
   TSimplePassingSuite = class(TTestSuite)
   private
     procedure Passes;
@@ -1138,6 +1169,39 @@ begin
   raise TNonExceptionRaisedObject.Create;
 end;
 
+constructor TAfterAllLifecycleSuite.CreateWithScenario(const AScenario: TAfterAllScenario);
+begin
+  FScenario := AScenario;
+  inherited Create('afterall-suite');
+end;
+
+procedure TAfterAllLifecycleSuite.SetupTests;
+begin
+  Test('scenario test', ScenarioTest);
+end;
+
+procedure TAfterAllLifecycleSuite.BeforeAll;
+begin
+  AppendLog(FLog, 'before-all');
+  if FScenario = asBeforeAllRaises then
+    raise Exception.Create('beforeAll boom');
+end;
+
+procedure TAfterAllLifecycleSuite.ScenarioTest;
+begin
+  AppendLog(FLog, 'test');
+  Expect<Integer>(1).ToBe(1);
+  if FScenario in [asTestRaises, asTestAndAfterAllRaise] then
+    raise TNonExceptionRaisedObject.Create;
+end;
+
+procedure TAfterAllLifecycleSuite.AfterAll;
+begin
+  AppendLog(FLog, 'after-all');
+  if FScenario in [asAfterAllRaises, asTestAndAfterAllRaise] then
+    raise Exception.Create('afterAll boom');
+end;
+
 procedure TSimplePassingSuite.SetupTests;
 begin
   Test('passes', Passes);
@@ -1396,6 +1460,91 @@ begin
   finally
     Runner.Free;
   end;
+end;
+
+// Runs one suite in the scenario and a passing suite after it: the hooks and tests of the first in ALog, what left Run
+// in ARaised, and the number of tests reported, which is one more when the second suite ran
+procedure RunAfterAllScenario(const AScenario: TAfterAllScenario; out ALog, ARaised: string;
+  out AResultCount: Integer);
+var
+  Runner: TTestRunner;
+  Suite: TAfterAllLifecycleSuite;
+begin
+  ARaised := '';
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TAfterAllLifecycleSuite.CreateWithScenario(AScenario);
+    Runner.AddSuite(Suite);
+    Runner.AddSuite(TSimplePassingSuite.Create('following-suite'));
+    try
+      Runner.Run;
+    except
+      on E: Exception do
+        ARaised := E.Message;
+      on O: TNonExceptionRaisedObject do
+        ARaised := O.ClassName;
+    end;
+    ALog := Suite.Log;
+    AResultCount := Runner.Results.Count;
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceAndLaterSuitesRun;
+var
+  Log, Raised: string;
+  ResultCount: Integer;
+begin
+  RunAfterAllScenario(asNothingRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('');
+  Expect<Integer>(ResultCount).ToBe(2);
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenAfterAllRaises;
+var
+  Log, Raised: string;
+  ResultCount: Integer;
+begin
+  RunAfterAllScenario(asAfterAllRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('afterAll boom');
+  Expect<Integer>(ResultCount).ToBe(1);
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenATestRaises;
+var
+  Log, Raised: string;
+  ResultCount: Integer;
+begin
+  RunAfterAllScenario(asTestRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('TNonExceptionRaisedObject');
+  Expect<Integer>(ResultCount).ToBe(0);
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenATestAndAfterAllRaise;
+var
+  Log, Raised: string;
+  ResultCount: Integer;
+begin
+  RunAfterAllScenario(asTestAndAfterAllRaise, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('afterAll boom');
+  Expect<Integer>(ResultCount).ToBe(0);
+end;
+
+procedure TTestingPascalLibraryTests.TestFailingBeforeAllSkipsTestsAndAfterAll;
+var
+  Log, Raised: string;
+  ResultCount: Integer;
+begin
+  RunAfterAllScenario(asBeforeAllRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all');
+  Expect<string>(Raised).ToBe('beforeAll boom');
+  Expect<Integer>(ResultCount).ToBe(0);
 end;
 
 procedure TTestingPascalLibraryTests.TestSilentDefaultsToFalseAndSuppressesOutput;

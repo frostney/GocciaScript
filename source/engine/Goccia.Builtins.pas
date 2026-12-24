@@ -2127,7 +2127,7 @@ end;
 function StrProto_Replace(Args: TArgs; Argc: Integer; var Res: TValue; All: Boolean): Boolean;
 var S, Pat, Rep, RS: PStr; T, P, R, U: UnicodeString; Positions: array of Integer; N, I, Pos_, Last, Adv, Used: Integer;
   CR, M: TValue; CallArgs: array[0..2] of TValue; Functional: Boolean; Charge: THeapExternalCharge;
-  Grown: Int64; Cap: Integer;
+  Grown: Int64; Cap, PollLeft, Owed: Integer;
   { room in U for Extra more code units: within MAX_STRING_LENGTH, and U's growth charged against the memory limit
     before it is made (U is outside the heap; after a collection when it does not fit: the values are rooted here).
     U grows by doubling, or by halves of that down to what is needed when twice does not fit, and the text is moved
@@ -2216,9 +2216,20 @@ begin
   N := 0;
   SetLength(Positions, 0);
   Adv := Max(1, Length(P));
+  PollLeft := MATCH_LOOP_POLL_STEPS;
+  Owed := 0;
   Pos_ := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), 0);
   while Pos_ >= 0 do
   begin
+    { a look at the run's limits every MATCH_LOOP_POLL_STEPS matches, each match one instruction unit }
+    Dec(PollLeft);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then
+    begin
+      PopRoots(1);
+      T := ''; R := ''; Positions := nil;
+      Charge.Clear;
+      Exit(False);
+    end;
     if N >= Length(Positions) then
     begin
       Cap := Max(16, Length(Positions) * 2);
@@ -2233,11 +2244,18 @@ begin
     end;
     Positions[N] := Pos_;
     Inc(N);
+    Inc(Owed);
     if not All then Break;
     if Pos_ + Adv > Length(T) then Break;
     Pos_ := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Pos_ + Adv);
   end;
   PopRoots(1);
+  if (Owed > 0) and not PollMatchLoop(PollLeft, Owed) then
+  begin
+    T := ''; R := ''; Positions := nil;
+    Charge.Clear;
+    Exit(False);
+  end;
   if N = 0 then begin Charge.Clear; Res := Args[0]; Exit(True); end;
   U := '';
   Used := 0;
@@ -2248,6 +2266,10 @@ begin
   I := 0;
   while I < N do
   begin
+    { a look at the run's limits every MATCH_LOOP_POLL_STEPS replacements, or sooner by the length of the replacement
+      each one walks (the matches are charged) }
+    Dec(PollLeft, 1 + Length(R) shr 6);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then Break;
     { the text before the match, and a substitution, reserved before they are written (a $` or $' repeats the
       subject) }
     if Functional then

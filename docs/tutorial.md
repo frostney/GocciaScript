@@ -15,28 +15,19 @@ GocciaScript is an ECMAScript engine for embedding, implemented in FreePascal, w
 
 ## Prerequisites
 
-You need the [FreePascal](https://www.freepascal.org/) compiler (`fpc`), version 3.2.2 or 3.2.4. The package managers below install 3.2.2; [Build from source](../README.md#build-from-source) shows how to install the 3.2.4 build CI uses:
+Install GocciaScript. On macOS and Linux:
 
 ```bash
-# macOS
-brew install fpc
-
-# Ubuntu/Debian
-sudo apt-get install fpc
-
-# Windows
-choco install freepascal
+curl -fsSL https://www.gocciascript.dev/install | sh
 ```
 
-Clone the repository and build the runner:
+On Windows, in PowerShell:
 
-```bash
-git clone https://github.com/frostney/GocciaScript.git
-cd GocciaScript
-./build.pas runner
+```powershell
+irm https://www.gocciascript.dev/install.ps1 | iex
 ```
 
-This produces `build/GocciaRunner`, the command you'll use to run every script in this tutorial.
+This gives you `GocciaRunner`, the command you'll use to run every script in this tutorial. [Installing GocciaScript](installation.md) has the other ways. With a build from source, the command is `./build/GocciaRunner`.
 
 ## Hello, World
 
@@ -50,7 +41,7 @@ console.log(message);
 Run it:
 
 ```bash
-./build/GocciaRunner hello.js
+GocciaRunner hello.js
 ```
 
 You should see the script's output followed by a short run summary (the timings vary):
@@ -58,7 +49,7 @@ You should see the script's output followed by a short run summary (the timings 
 ```text
 Hello from GocciaScript!
 Running script (bytecode): hello.js
-  Lex: 24.21µs | Parse: 9.74µs | Compile: 46.62µs | Execute: 30.32µs | Total: 3.43ms
+  Lex: (in Compile) | Parse: (in Compile) | Compile: 45.08µs | Execute: 51.79µs | Total: 2.96ms
 ```
 
 That's it — GocciaScript files are plain `.js` files. No special extension, no transpilation step.
@@ -234,7 +225,7 @@ console.log(multiply(4, 5));  // 20
 Run the entry point:
 
 ```bash
-./build/GocciaRunner app.js
+GocciaRunner app.js
 ```
 
 You can also rename imports with `as`:

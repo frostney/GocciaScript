@@ -834,11 +834,8 @@ begin
         Suite.FCurrentTestName := Test.Name;
         RunTest(Suite, Test);
       end;
-
+    finally
       Suite.AfterAll;
-    except
-      Suite.AfterAll;
-      raise;
     end;
   end;
 

@@ -104,7 +104,8 @@ export const gocciaTheme = {
     "--series-2": "light-dark(#8a5a14, #b8763a)",
     "--series-other": "light-dark(#958360, #74664f)",
     "--console-bg": "#13100b",
-    "--code-dim": "#a08f6d"
+    "--code-dim": "#a08f6d",
+    "--code-error": "#f0a08a"
   },
   __localTokenOwners: {
     "--paper": "goccia",
@@ -127,7 +128,8 @@ export const gocciaTheme = {
     "--series-2": "goccia",
     "--series-other": "goccia",
     "--console-bg": "goccia",
-    "--code-dim": "goccia"
+    "--code-dim": "goccia",
+    "--code-error": "goccia"
   },
   __localTokenLineage: ["goccia"],
   components: {
@@ -135,19 +137,112 @@ export const gocciaTheme = {
       "base": {
         "borderColor": "var(--rule-soft)",
         "borderRadius": "14px"
+      },
+      "variant:code": {
+        "colorScheme": "dark",
+        "color": "var(--ink)",
+        "backgroundColor": "var(--paper-2)",
+        "borderColor": "var(--rule-soft)"
+      },
+      "variant:code-first": {
+        "colorScheme": "dark",
+        "color": "var(--ink)",
+        "backgroundColor": "var(--paper-2)",
+        "borderColor": "var(--rule-soft)"
+      },
+      "variant:row": {
+        "backgroundColor": "transparent",
+        "borderColor": "var(--rule)",
+        "borderWidth": "1px 0",
+        "marginBlockEnd": "-1px",
+        "borderRadius": "0",
+        "--selectable-card-ring-color": "transparent"
+      }
+    },
+    "dialog": {
+      "base": {
+        "marginBlock": "clamp(1rem, 12dvh, 8rem) auto"
+      }
+    },
+    "selectable-card-group": {
+      "base": {
+        "gap": "0"
+      }
+    },
+    "selectable-card": {
+      "selected:true": {
+        "backgroundColor": "var(--paper-2)",
+        "boxShadow": "inset 3px 0 0 var(--ink)"
+      }
+    },
+    "text": {
+      "type:figure": {
+        "fontFamily": "var(--font-family-heading)",
+        "letterSpacing": "-0.012em",
+        "fontSize": "clamp(38px, 5.4vw, 62px)",
+        "lineHeight": "1",
+        "fontVariantNumeric": "lining-nums"
+      },
+      "type:code": {
+        "fontVariantLigatures": "none",
+        "whiteSpace": "pre-wrap"
+      },
+      "color:passed": {
+        "color": "var(--forest)"
+      },
+      "color:failed": {
+        "color": "var(--code-error)"
+      },
+      "color:dimmed": {
+        "color": "var(--code-dim)"
       }
     },
     "section": {
       "variant:page": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "borderBlockStart": "1px solid var(--rule)",
         "paddingBlock": "clamp(64px, 7vw, 88px)"
       },
       "variant:page-top": {
         "backgroundColor": "transparent",
-        "paddingInline": "max(24px, calc((100% - 1160px) / 2))",
+        "paddingInline": "var(--page-gutter)",
         "paddingBlock": "44px 64px"
+      },
+      "variant:page-foot": {
+        "backgroundColor": "transparent",
+        "paddingInline": "var(--page-gutter)",
+        "borderBlockStart": "1px solid var(--rule)",
+        "paddingBlock": "22px"
+      },
+      "variant:page-hero": {
+        "backgroundColor": "transparent",
+        "paddingInline": "var(--page-gutter)",
+        "display": "grid",
+        "gridTemplateColumns": "minmax(0, 1fr)",
+        "gap": "36px",
+        "alignItems": "start",
+        "paddingBlock": "44px 64px"
+      },
+      "variant:page-split": {
+        "backgroundColor": "transparent",
+        "paddingInline": "var(--page-gutter)",
+        "display": "grid",
+        "gridTemplateColumns": "minmax(0, 1fr)",
+        "gap": "36px",
+        "alignItems": "start",
+        "borderBlockStart": "1px solid var(--rule)",
+        "paddingBlock": "clamp(64px, 7vw, 88px)"
+      },
+      "variant:page-code-first": {
+        "backgroundColor": "transparent",
+        "paddingInline": "var(--page-gutter)",
+        "display": "grid",
+        "gridTemplateColumns": "minmax(0, 1fr)",
+        "gap": "36px",
+        "alignItems": "start",
+        "borderBlockStart": "1px solid var(--rule)",
+        "paddingBlock": "clamp(64px, 7vw, 88px)"
       }
     },
     "button": {
@@ -160,6 +255,17 @@ export const gocciaTheme = {
         "backgroundColor": "var(--ink)",
         "color": "var(--paper)",
         "border": "1px solid var(--ink)"
+      }
+    },
+    "top-nav-item": {
+      "base": {
+        "color": "var(--ink)",
+        "backgroundColor": "transparent"
+      },
+      "selected:selected": {
+        "textDecoration": "underline",
+        "textDecorationColor": "var(--amber)",
+        "textUnderlineOffset": "4px"
       }
     },
     "link": {
@@ -185,7 +291,22 @@ export const gocciaTheme = {
     "code-block": {
       "base": {
         "colorScheme": "dark",
-        "color": "var(--ink)"
+        "color": "var(--ink)",
+        "fontVariantLigatures": "none"
+      }
+    },
+    "text-area": {
+      "base": {
+        "borderColor": "transparent",
+        "borderRadius": "0",
+        "backgroundColor": "transparent"
+      }
+    },
+    "text-area-control": {
+      "base": {
+        "padding": "11px 15px",
+        "fontFamily": "var(--font-family-code)",
+        "fontVariantLigatures": "none"
       }
     },
     "collapsible-trigger": {
@@ -222,12 +343,45 @@ export const gocciaTheme = {
   __adaptations: {
     "widthBreakpoints": {
       "sm": 640,
-      "md": 768,
+      "md": 860,
       "lg": 1024,
       "xl": 1280,
       "2xl": 1536
     },
-    "rules": []
+    "rules": [
+      {
+        "when": {
+          "width": {
+            "from": "md"
+          }
+        },
+        "value": {
+          "components": {
+            "section": {
+              "variant:page-hero": {
+                "gridTemplateColumns": "minmax(0, 1.02fr) minmax(0, 1fr)",
+                "gap": "56px",
+                "paddingBlock": "72px 88px",
+                "alignItems": "center"
+              },
+              "variant:page-split": {
+                "gridTemplateColumns": "minmax(0, 0.85fr) minmax(0, 1fr)",
+                "gap": "64px"
+              },
+              "variant:page-code-first": {
+                "gridTemplateColumns": "minmax(0, 1.35fr) minmax(0, 0.85fr)",
+                "gap": "48px"
+              }
+            },
+            "card": {
+              "variant:code-first": {
+                "order": "-1"
+              }
+            }
+          }
+        }
+      }
+    ]
   },
   __axes: {},
 

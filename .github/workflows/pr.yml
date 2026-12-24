@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Check formatting
         run: ./format.pas --check
@@ -141,7 +141,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -196,7 +196,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Build benchmark runner
         run: ./build.pas --prod benchmarkrunner
@@ -240,7 +240,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Build the fault-injection applications
         env:
@@ -284,7 +284,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
         with:
           targets: i386-win32
 
@@ -453,7 +453,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
         with:
           targets: wasm32-wasip1
 
@@ -527,8 +527,9 @@ jobs:
           node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
           --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
-      # The playground's browser runner (website/README.md#running-in-the-browser)
-      # on these modules: its WASI host, worker and response body, end to end.
+      # The website's browser runner (website/README.md#running-in-the-browser)
+      # on these modules: its WASI host, worker and response body, end to end, and
+      # the outputs the Sandbox page shows.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: matrix.shard == 1
 
@@ -537,7 +538,7 @@ jobs:
         working-directory: website
         run: bun install --frozen-lockfile
 
-      - name: Run the playground's browser runner on the modules
+      - name: Run the website's browser runner on the modules
         if: matrix.shard == 1
         working-directory: website
         run: |
@@ -546,7 +547,7 @@ jobs:
           cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
           cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
           GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
-            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts
+            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts src/__tests__/sandbox-samples.test.ts
 
       # what the npm package is built from, for the npm-package job
       - name: Package the modules as a release does

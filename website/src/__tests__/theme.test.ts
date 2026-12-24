@@ -238,17 +238,13 @@ describe("text contrast", () => {
         .filter((rule) => rule.includes(`${declaration};`))
         .join();
     // Grey on a code panel.
-    for (const panel of [".tcc-call", ".astryx-code-block"])
+    for (const panel of [".console-panel", ".astryx-code-block"])
       expect(declaring("--ink-3: var(--code-dim)")).toContain(panel);
     // Links on a tinted box.
     const links = declaring(
       "--accent: light-dark(var(--amber-2), var(--amber))",
     );
-    for (const box of [
-      ".prestable-banner",
-      ".docs-main th",
-      ".docs-mobile-nav",
-    ])
+    for (const box of [".docs-prose blockquote", ".docs-prose th"])
       expect(links).toContain(box);
   });
 });

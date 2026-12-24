@@ -191,8 +191,10 @@ website or the nightly carries is delivered once CI passes.
   build, after which the site stays on the last build that completed. A later
   build of `main` that completes contains the merge as well. A page's address
   joins its path under `docs/` with `-`, a directory's `README.md` is the
-  directory, and the root `README.md` is `/docs`: this page is
+  directory, and the root `README.md` is `/docs/overview`: this page is
   `/docs/contributing-workflow`, and `docs/adr/README.md` is `/docs/adr`.
+  A page other than an ADR has its
+  [place in the menu](../../website/README.md#the-docs-menu) by hand.
 - **The nightly prerelease**, for a change to what its archives carry: the
   programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
   `nightly.yml` republishes the `nightly` release from a `main` commit whose
@@ -237,7 +239,7 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 | `source/units/Goccia.Version.Generated.inc` | `build.pas` |
 | `fixtures/ffi/libfixture.dylib`, `.so`, `.dll`, `fixtures/ffi/.link/` | `fixtures/ffi/build.sh` |
 | `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
-| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
+| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
 | `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
 
 A change that adds an ignored path a build or a script writes adds it to that

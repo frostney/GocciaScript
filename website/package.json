@@ -11,12 +11,12 @@
     "rebuild-history": "bun scripts/rebuild-history-snapshots.ts",
     "backfill-test262": "bun scripts/backfill-test262-dashboard.ts",
     "prebuild": "bun scripts/fetch-binaries.ts",
-    "dev": "bun --bun next dev",
-    "build": "bun --bun next build && bun scripts/check-function-traces.ts && bun scripts/check-component-styles.ts && bun scripts/check-page-weight.ts",
+    "dev": "bun scripts/build-docs-search.ts && bun --bun next dev",
+    "build": "bun scripts/build-docs-search.ts && bun --bun next build && bun scripts/check-function-traces.ts && bun scripts/check-component-styles.ts && bun scripts/check-page-weight.ts",
     "start": "bun --bun next start",
     "lint": "biome check",
     "format": "biome format --write",
-    "test": "bun test",
+    "test": "fumadocs-mdx && bun test",
     "typecheck": "next typegen && fumadocs-mdx && tsc --noEmit"
   },
   "browserslist": {
@@ -44,6 +44,7 @@
     "mdast-util-gfm": "^3.1.0",
     "mermaid": "^11.15.0",
     "micromark-extension-gfm": "^3.0.0",
+    "minisearch": "^7.2.0",
     "next": "16.2.9",
     "posthog-js": "^1.372.1",
     "posthog-node": "^5.30.4",
