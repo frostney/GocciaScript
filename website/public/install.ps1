@@ -12,9 +12,10 @@
 #
 # The release ships a zip per arch; we expand it under a temp dir and
 # move GocciaRunner.exe, GocciaTestRunner.exe, GocciaREPL.exe
-# into the install dir, then add the dir to the user's PATH. Releases
-# before 0.14 ship GocciaScriptLoader.exe instead of GocciaRunner.exe; a
-# pinned GOCCIA_VERSION installs whichever runner its archive carries.
+# and the ICU libraries they load into the install dir, then add the dir to
+# the user's PATH. Releases before 0.14 ship GocciaScriptLoader.exe instead
+# of GocciaRunner.exe; a pinned GOCCIA_VERSION installs whichever runner its
+# archive carries.
 
 $ErrorActionPreference = "Stop"
 
@@ -115,6 +116,12 @@ try {
   foreach ($exe in @($RunnerExe, "GocciaTestRunner", "GocciaREPL")) {
     Move-Item -Force (Join-Path $SrcDir "$exe.exe") (Join-Path $InstallDir "$exe.exe")
   }
+  # ICU's own libraries, which releases carry from 0.18 on. The programs load
+  # them from their own directory, and use Windows' incomplete icu.dll without
+  # them.
+  Get-ChildItem -Path $SrcDir -File |
+    Where-Object { $_.Name -like "icu*" } |
+    ForEach-Object { Move-Item -Force $_.FullName (Join-Path $InstallDir $_.Name) }
 
   # --- ensure InstallDir is on user PATH -----------------------------
   $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")

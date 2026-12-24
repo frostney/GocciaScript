@@ -14670,6 +14670,54 @@ await section("Runner sandbox mode: $ sed needs a ; or a line break between two 
   }
 });
 
+await section("Runner sandbox mode: $ sed refuses q after two addresses (#3368)...", async () => {
+  // q takes at most one address. GNU sed 4.9 and macOS sed refuse 1,2q,
+  // /a/,/b/q and 1,2!q and run 2q as the shell does; the shell's refusal
+  // exits 2. 1,2= keeps its range, as in GNU sed.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed 1,2q\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed /a/,/b/q\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed '1,2!q'\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed 2q\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed -n 1,2=\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed q address test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: q command only uses one address\n"],
+      [2, "", "sed: q command only uses one address\n"],
+      [2, "", "sed: q command only uses one address\n"],
+      [0, "a\nb\n", ""],
+      [0, "1\n2\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to refuse q after two addresses:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs writes the bytes a view holds after its buffer was resized...", async () => {
   // A length-tracking Uint8Array over a grown buffer writes the bytes the
   // buffer holds now, zeros past its old end, not bytes past the end of the
@@ -18175,6 +18223,33 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
         !containsLine(unified.stdout, "+n") ||
         unified.stdout.includes("metadata"))
       throw new Error(`Sandbox mode --diff=unified should print a content-only unified diff, got (exit ${unified.exitCode}):\n${unified.stdout}${unified.stderr}`);
+
+    // Every line of a file has its mark, not only the first one.
+    const linesTree = writeSandboxTree(tmp, [
+      { path: "/changed.txt", text: "one\ntwo\nthree\n" },
+      { path: "/end.txt", text: "same" },
+      { path: "/gone.txt", text: "a\nb" },
+      { path: "/run.js", text: [
+        'import fs from "fs";',
+        'fs.writeFileSync("/changed.txt", "one\\n\\nTWÖ\\n");',
+        'fs.writeFileSync("/empty.txt", "");',
+        'fs.writeFileSync("/end.txt", "same\\n");',
+        'fs.writeFileSync("/new.txt", "x\\ny");',
+        'fs.rmSync("/gone.txt");',
+      ].join("\n") },
+    ]);
+    const marked = runSandboxCli([`--copy=${linesTree}=/`, "--entry=/run.js", "--diff=unified"], { cwd: tmp });
+    const changedFile = (path: string, ...lines: string[]) =>
+      [`--- ${path}`, `+++ ${path}`, "@@ sandbox file changed @@", ...lines];
+    const expectedMarks = [
+      ...changedFile("/changed.txt", "-one", "-two", "-three", "+one", "+", "+TWÖ"),
+      ...changedFile("/empty.txt"),
+      ...changedFile("/end.txt", "-same", "\\ No newline at end of file", "+same"),
+      ...changedFile("/new.txt", "+x", "+y"),
+      "--- /gone.txt", "+++ /gone.txt", "@@ sandbox file deleted @@", "-a", "-b",
+    ];
+    if (marked.stdout.trimEnd().split(/\r?\n/).join("\n") !== expectedMarks.join("\n"))
+      throw new Error(`--diff=unified should mark every line, expected:\n${expectedMarks.join("\n")}\ngot (exit ${marked.exitCode}):\n${marked.stdout}${marked.stderr}`);
 
     // A diff file replaces printing; its format comes from .json or .diff
     // unless --diff=<format> names one.

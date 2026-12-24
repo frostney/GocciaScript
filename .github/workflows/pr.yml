@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Check formatting
         run: ./format.pas --check
@@ -141,7 +141,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -196,7 +196,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Build benchmark runner
         run: ./build.pas --prod benchmarkrunner
@@ -240,7 +240,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
 
       - name: Build the fault-injection applications
         env:
@@ -284,7 +284,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
         with:
           targets: i386-win32
 
@@ -453,7 +453,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        uses: frostney/fpc-toolchain@86b958be53d6a2e5b7ff8dd1ee0eed8187d0ba12 # tag 3.3.1-b19 (fpc-toolchain#86), ahead of v1
         with:
           targets: wasm32-wasip1
 
