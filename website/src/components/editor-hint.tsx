@@ -1,9 +1,12 @@
-/** How to leave a code editor with the keyboard, shown while it has the focus.
- *  Name its `id` in the editor's `aria-describedby`, which reads it aloud. */
+import { Text } from "@astryxdesign/core/Text";
+
+/** How to leave a code editor with the keyboard, shown while it has the focus:
+ *  place it after the editor's `textarea` (`globals.css`). Name its `id` in the
+ *  editor's `aria-describedby`, which reads it aloud. */
 export function EditorHint({ id }: { id: string }) {
   return (
-    <span id={id} className="editor-hint">
+    <Text id={id} type="supporting">
       Esc, then Tab leaves the editor
-    </span>
+    </Text>
   );
 }

@@ -4,6 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
+import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { captureClientEvent } from "@/components/analytics";
@@ -1314,7 +1315,7 @@ export function Playground({
 
   return (
     <div className="pg-shell pg-full">
-      <h1 className="sr-only">Playground</h1>
+      <VisuallyHidden as="h1">Playground</VisuallyHidden>
       <div className="pg-toolbar">
         <div className="pg-toolbar-icons">
           <IconButton

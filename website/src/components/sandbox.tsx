@@ -2,6 +2,7 @@
 
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { Heading } from "@astryxdesign/core/Heading";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AnchorH1, AnchorH2 } from "@/components/anchor-heading";
 import { AnimatedOutput } from "@/components/animated-output";
@@ -126,14 +127,14 @@ function ToolCallComparison() {
                 <div className="tcc-head">
                   <div>
                     <div className="tcc-label">{flow.label}</div>
-                    <h3 className="tcc-title">
+                    <Heading level={3} className="tcc-title">
                       {flow.steps.length} tool call
                       {flow.steps.length === 1 ? "" : "s"}{" "}
                       <span className="tcc-tokens-pair">
                         <span className="tcc-tokens-in">↓ {totalIn} in</span>{" "}
                         <span className="tcc-tokens-out">↑ {totalOut} out</span>
                       </span>
-                    </h3>
+                    </Heading>
                   </div>
                 </div>
                 <ol className="tcc-steps">
@@ -734,7 +735,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <BotIcon size={20} />
               </div>
-              <h2>AI agent</h2>
+              <Heading level={2}>AI agent</Heading>
               <p>LLM emits GocciaScript via a tool call</p>
             </div>
             <div className="sb-arrow">
@@ -744,7 +745,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <ShieldIcon size={20} />
               </div>
-              <h2>Goccia sandbox</h2>
+              <Heading level={2}>Goccia sandbox</Heading>
               <p>
                 copied inputs · command-line modules · capability gates · limits
               </p>
@@ -756,7 +757,7 @@ export function Sandbox({
               <div className="sb-node-icon">
                 <SparkleIcon size={20} />
               </div>
-              <h2>Structured result</h2>
+              <Heading level={2}>Structured result</Heading>
               <p>JSON</p>
             </div>
           </div>
@@ -858,7 +859,7 @@ export function Sandbox({
         <div className="sb-demo mt-12">
           <div className="sb-demo-head">
             <div>
-              <h2>Sandbox preview</h2>
+              <Heading level={2}>Sandbox preview</Heading>
               <p className="m-0 text-ink-2 text-[0.88rem]">
                 Edit the script or globals and hit <strong>Run</strong> — the
                 code runs in the same sandboxed runtime used by the server

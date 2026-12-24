@@ -3571,7 +3571,7 @@ a.info-term {
 
 /* How to leave an editor with the keyboard, while the editor has the focus.
    It stays out of the way of the pointer, and off a touch screen. */
-.editor-hint {
+textarea ~ .astryx-text {
   display: none;
   position: absolute;
   right: 0.75rem;
@@ -3588,7 +3588,7 @@ a.info-term {
   pointer-events: none;
 }
 @media (hover: hover) {
-  textarea:focus-visible ~ .editor-hint {
+  textarea:focus-visible ~ .astryx-text {
     display: block;
   }
 }

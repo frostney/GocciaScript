@@ -40,43 +40,34 @@ function AnchorLink({ slug }: { slug: string }) {
   );
 }
 
-export function AnchorH1({ id, children, className }: Props) {
+function AnchorHeading({
+  as: Tag,
+  id,
+  children,
+  className,
+}: Props & { as: "h1" | "h2" | "h3" }) {
   const slug = id ?? slugify(extractText(children));
   return (
-    <h1
+    <Tag
       id={slug}
       className={`anchor-heading${className ? ` ${className}` : ""}`}
     >
       {children}
       <AnchorLink slug={slug} />
-    </h1>
+    </Tag>
   );
 }
 
-export function AnchorH2({ id, children, className }: Props) {
-  const slug = id ?? slugify(extractText(children));
-  return (
-    <h2
-      id={slug}
-      className={`anchor-heading${className ? ` ${className}` : ""}`}
-    >
-      {children}
-      <AnchorLink slug={slug} />
-    </h2>
-  );
+export function AnchorH1(props: Props) {
+  return <AnchorHeading as="h1" {...props} />;
 }
 
-export function AnchorH3({ id, children, className }: Props) {
-  const slug = id ?? slugify(extractText(children));
-  return (
-    <h3
-      id={slug}
-      className={`anchor-heading${className ? ` ${className}` : ""}`}
-    >
-      {children}
-      <AnchorLink slug={slug} />
-    </h3>
-  );
+export function AnchorH2(props: Props) {
+  return <AnchorHeading as="h2" {...props} />;
+}
+
+export function AnchorH3(props: Props) {
+  return <AnchorHeading as="h3" {...props} />;
 }
 
 export { extractText, slugify };

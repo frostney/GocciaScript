@@ -41,8 +41,8 @@ describe.each(PAGES)("%s", (_name, page) => {
     for (const editor of editors) {
       expect(editor).toMatch(/aria-label="[^"]+"/);
       const hint = editor.match(/aria-describedby="([^"]+)"/)?.[1];
-      expect(html).toContain(
-        `<span id="${hint}" class="editor-hint">Esc, then Tab`,
+      expect(html).toMatch(
+        new RegExp(`<[^>]* id="${hint}"[^>]*>Esc, then Tab leaves`),
       );
     }
   });
