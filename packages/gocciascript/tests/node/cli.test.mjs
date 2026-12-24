@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { run } from "gocciascript";
 import { startSite } from "../site.mjs";
 
 const manifest = path.resolve(
@@ -134,4 +135,19 @@ test("--version and --help", async () => {
   assert.equal(exitCode, 0);
   assert.match(stdout, /Usage: gocciascript/);
   assert.match(stdout, /--compat-var/);
+});
+
+test("`compat` has the names of the engine's own options", async () => {
+  const { stdout } = await cli(["--help"]);
+  const names = new Set(
+    Array.from(stdout.matchAll(/--compat-([a-z-]+)/g), ([, name]) => name),
+  );
+  names.delete("all");
+  await assert.rejects(run("1;", { compat: ["none"] }), (error) => {
+    assert.deepEqual(
+      error.message.replace(/.* one of /, "").split(", "),
+      [...names].sort(),
+    );
+    return true;
+  });
 });

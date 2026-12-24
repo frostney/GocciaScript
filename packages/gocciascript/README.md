@@ -32,7 +32,8 @@ result.files["/total.txt"]; // a Uint8Array with "5"
 `runFile("src/main.ts", { files })` runs one of the files, which can import the others.
 
 A script that throws, has a syntax error or reaches a limit does not reject the promise. Its result has an `exitCode`
-other than 0, the error in `stderr`, and the files it wrote until then.
+other than 0, the error in `stderr`, and the files it wrote until then. A wrong option does reject it, with a
+`TypeError`.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -96,6 +97,8 @@ export default defineSandbox(() => environment.open());
 
 ```ts
 // agent/agent.ts
+import { defineAgent } from "eve";
+
 export default defineAgent({
   model: "…",
   // eve leaves just-bash out of a deployment unless it is named
@@ -149,13 +152,17 @@ only when a script first uses it.
 
 In a browser:
 
-- A script's `fetch` is the page's: CORS applies, and only the address before and after a redirect is checked.
+- A script's `fetch` is the page's: CORS applies, and only the address before and after a redirect is checked. A
+  request to the page's own origin carries the user's cookies, so list that origin in `allowNet` only for scripts that
+  may act as the user.
 - On a page that is not
   [cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated), a run stopped by
   `signal` loses its files. A run that reaches its time limit keeps them everywhere. On any page, a run stopped while
   its `fetch` waits for a slow server can lose them.
 - A content security policy needs `script-src 'wasm-unsafe-eval'` and `worker-src blob:`, and in `connect-src` your own
   origin and what `allowNet` lists.
+
+From Node 22.12 to 24.14, the first run switches V8's `--experimental-wasm-exnref` on for the whole process.
 
 On Next.js, a server that imports `just-bash` needs `serverExternalPackages: ["just-bash"]` in `next.config`.
 

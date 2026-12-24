@@ -128,6 +128,8 @@ export function createRunner(host: RunnerHost) {
       let aborted = false;
 
       const finish = (settle: () => void) => {
+        // What a worker posted before it was terminated can still arrive.
+        worker.onMessage = () => {};
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
         ended.abort();

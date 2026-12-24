@@ -28,6 +28,7 @@ import type { BashOptions, Command, IFileSystem } from "just-bash";
 import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { perform } from "../../../scripts/lib/fetch-device-perform.mjs";
 import { goccia } from "./just-bash.package";
+import { once } from "./once";
 import { checkedAllowNet } from "./run-request";
 import type { Limits } from "./types";
 
@@ -246,7 +247,9 @@ async function unpack(packed: string, root: string): Promise<void> {
   );
 }
 
-let temporary: Promise<string> | undefined;
+/** mkdtemp's directory is this user's alone, unlike one with a name others can
+ *  guess. */
+const temporaryDirectory = once(() => mkdtemp(join(tmpdir(), "gocciascript-")));
 
 type HostContext = {
   storagePath: string;
@@ -268,10 +271,8 @@ async function sessionsDirectory(
     await mkdir(path, { recursive: true });
     return path;
   } catch {
-    // A deployed function's files are read-only. mkdtemp's directory is this
-    // user's alone, unlike one with a name others can guess.
-    temporary ??= mkdtemp(join(tmpdir(), "gocciascript-"));
-    return await temporary;
+    // A deployed function's files are read-only.
+    return await temporaryDirectory();
   }
 }
 

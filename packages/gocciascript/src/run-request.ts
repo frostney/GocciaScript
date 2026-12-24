@@ -69,7 +69,7 @@ export function checkedAllowNet(allowNet: readonly string[] = []): string[] {
   return allowNet.map((scope) => {
     try {
       const ascii = scope.replace(
-        /[^\s*:/]*[^\0-\x7f][^\s*:/]*/,
+        /[^\s*:/@?#%\\]*[^\0-\x7f][^\s*:/@?#%\\]*/g,
         (name) => new URL(`http://${name}`).hostname,
       );
       if (!ascii.includes(",") && parseNetScope(ascii)) return ascii;
@@ -82,9 +82,13 @@ export function checkedAllowNet(allowNet: readonly string[] = []): string[] {
   });
 }
 
-/** Refuses a map in which one path is both a file and a directory. */
+/** Refuses a map in which a directory's path has contents, or is a file's too. */
 function checkFiles(files: Record<string, Uint8Array>): void {
-  for (const path of Object.keys(files)) {
+  for (const [path, contents] of Object.entries(files)) {
+    if (path.endsWith("/") && contents.length > 0)
+      throw new TypeError(
+        `files: ${JSON.stringify(path.slice(FILES.length))} is a directory and cannot have contents`,
+      );
     for (
       let end = path.lastIndexOf("/");
       end > 0;
@@ -182,19 +186,20 @@ export function toResult(output: RunOutput, aborted: boolean): RunResult {
   const files: Record<string, Uint8Array> = {};
   const deleted: string[] = [];
   let { exitCode, note } = output;
-  let changes: Change[] = [];
   try {
-    if (output.diff) changes = JSON.parse(decoder.decode(output.diff)).changes;
+    const changes: Change[] = output.diff
+      ? JSON.parse(decoder.decode(output.diff)).changes
+      : [];
+    for (const { kind, path, contents } of changes) {
+      if (kind === "delete" || kind === "replace") deleted.push(path);
+      if (contents !== undefined) files[path] = decodeBase64(contents);
+      else if (kind === "mkdir" || kind === "replace")
+        files[`${path}/`] = new Uint8Array(0);
+    }
   } catch {
     // Cut off where the engine could not write the rest.
     exitCode ||= 1;
-    note = "gocciascript: the script's files could not be read, and are lost";
-  }
-  for (const { kind, path, contents } of changes) {
-    if (kind === "delete" || kind === "replace") deleted.push(path);
-    if (contents !== undefined) files[path] = decodeBase64(contents);
-    else if (kind === "mkdir" || kind === "replace")
-      files[`${path}/`] = new Uint8Array(0);
+    note = "gocciascript: the script's files could not be read";
   }
   return {
     exitCode: exitCode ?? 1,

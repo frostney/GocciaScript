@@ -25,6 +25,7 @@ import {
   type XhrConstructor,
 } from "../../../packages/gocciascript/src/fetch-device";
 import { runWasi } from "../../../packages/gocciascript/src/wasi-shim";
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 
 /** The most a file the module writes (the test report) may grow to. */
 const MAX_GUEST_FILE_BYTES = 16 * 1024 * 1024;
@@ -80,7 +81,7 @@ export async function runWasmRequest(
     fileSizeLimit: MAX_GUEST_FILE_BYTES,
     fetchDevice: allowsNetwork(args)
       ? createXhrFetchDevice({
-          allowedHosts: ALLOWED_HOSTS,
+          net: [onlyTo(ALLOWED_HOSTS)],
           XMLHttpRequest: hooks.XMLHttpRequest,
         })
       : undefined,
