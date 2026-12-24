@@ -559,7 +559,9 @@ timestamp-only changes never appear as content modifications; under
 `--diff=json-contents` is the same JSON with a `contents` string, the file's bytes in base64, on every change that
 leaves a file. The diff is written however the run ended, so a host can keep what a failed run wrote, which
 `--copy-rw` never does.
-The unified format never includes metadata and lists files only. Every list names a path once, as the sandbox names
+The unified format never includes metadata and lists files only. It shows a changed file's whole old text, each line
+after `-`, and then its whole new text, each line after `+`. Where only one of the two ends with a line break,
+`\ No newline at end of file` follows the other. Every list names a path once, as the sandbox names
 it, so paths that differ in any character, case included, are separate entries: created and changed paths first, then
 removed ones, each in code point order of the paths whatever the locale: the order of their UTF-8 bytes, with an
 unpaired surrogate, which has none, after every character up to U+FFFF. JSON writes an unpaired surrogate in a name

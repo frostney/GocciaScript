@@ -815,6 +815,40 @@ begin
   end;
 end;
 
+{ Whether the text's last line has its line break; a text without lines misses
+  none. }
+function EndsLine(const AText: string): Boolean;
+begin
+  Result := (AText = '') or (AText[Length(AText)] = #10);
+end;
+
+{ Each line of AText after AMark, ended by sLineBreak. AShowMissingEnd says so
+  where the last line has no line break. }
+function MarkedLines(const AMark, AText: string;
+  const AShowMissingEnd: Boolean): string;
+var
+  Lines: TUnicodeStringList;
+  LineStart, LineEnd: Integer;
+begin
+  Lines := TUnicodeStringList.Create;
+  try
+    LineStart := 1;
+    while LineStart <= Length(AText) do
+    begin
+      LineEnd := Pos(#10, AText, LineStart);
+      if LineEnd = 0 then
+        LineEnd := Length(AText) + 1;
+      Lines.Add(AMark + Copy(AText, LineStart, LineEnd - LineStart));
+      LineStart := LineEnd + 1;
+    end;
+    if AShowMissingEnd and not EndsLine(AText) then
+      Lines.Add('\ No newline at end of file');
+    Result := JoinLines(Lines);
+  finally
+    Lines.Free;
+  end;
+end;
+
 function TGocciaSandboxContext.DiffUnified(
   const AIncludeMetadata: Boolean): string;
 var
@@ -823,6 +857,8 @@ var
   I: Integer;
   Path: string;
   Shown: string;
+  OldText, NewText: string;
+  EndsDiffer: Boolean;
   CurrentStat: TSandboxFsStat;
   BaselineStat: TSandboxFsStat;
 begin
@@ -846,10 +882,18 @@ begin
     Result := Result + '--- ' + Shown + sLineBreak;
     Result := Result + '+++ ' + Shown + sLineBreak;
     Result := Result + '@@ sandbox file changed @@' + sLineBreak;
+    NewText := FFs.SnapshotReadAllText(Path);
     if Assigned(FBaseline) and FBaseline.IsFile(Path) then
-      Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
-        sLineBreak;
-    Result := Result + '+' + FFs.SnapshotReadAllText(Path) + sLineBreak;
+    begin
+      OldText := FBaseline.SnapshotReadAllText(Path);
+      { Two texts that differ in their last line break only would look the
+        same without the marker diff writes. }
+      EndsDiffer := EndsLine(OldText) <> EndsLine(NewText);
+      Result := Result + MarkedLines('-', OldText, EndsDiffer) +
+        MarkedLines('+', NewText, EndsDiffer);
+    end
+    else
+      Result := Result + MarkedLines('+', NewText, False);
   end;
 
   for I := 0 to High(BaselinePaths) do
@@ -861,8 +905,8 @@ begin
     Result := Result + '--- ' + Shown + sLineBreak;
     Result := Result + '+++ ' + Shown + sLineBreak;
     Result := Result + '@@ sandbox file deleted @@' + sLineBreak;
-    Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
-      sLineBreak;
+    Result := Result +
+      MarkedLines('-', FBaseline.SnapshotReadAllText(Path), False);
   end;
 
   if AIncludeMetadata and Assigned(FBaseline) then
