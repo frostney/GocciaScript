@@ -594,6 +594,10 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run lint && bun run typecheck
 
+      - name: Test the publishing plan
+        if: runner.os == 'Linux'
+        run: bun test tests/publish-plan.test.ts
+
       - name: Download the runner's module
         uses: ./.github/actions/download-artifact
         with:

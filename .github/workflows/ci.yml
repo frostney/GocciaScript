@@ -1962,6 +1962,24 @@ jobs:
               ;;
           esac
 
+  # Starts the workflow that publishes the npm package with the release's
+  # module. A run of its own, because npm trusts one workflow file, and a trial
+  # version is published from the same one. When it fails, start it again; it
+  # does nothing for a version npm has.
+  npm:
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      # Start the workflow.
+      actions: write
+    steps:
+      - name: Publish the npm package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh workflow run npm-publish.yml --repo "$GITHUB_REPOSITORY"
+          --ref "$GITHUB_REF_NAME" -f release="$GITHUB_REF_NAME"
+
   # Proposes the release to frostney/homebrew-tap. When this fails, or is skipped
   # because `release` failed after publishing, the tag's CI run is red;
   # homebrew.yml can then be run by hand.

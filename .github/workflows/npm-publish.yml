@@ -1,0 +1,144 @@
+name: npm package
+
+# Publishes the npm package gocciascript (docs/webassembly.md#publishing-the-npm-package)
+# with the WebAssembly module of a published release. ci.yml starts it on the
+# tag once the release exists. Run it by hand for a trial version:
+#
+#   gh workflow run npm-publish.yml -f release=nightly -f version=0.22.0-pre.1
+#
+# npm trusts this file, in this repository, in the environment `npm`: there is
+# no token. It must stay the workflow that is started, as npm checks the
+# calling workflow's name.
+#
+# A run for a version that npm has already does nothing and succeeds.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "The GitHub release whose module the package carries: 0.22.0, or nightly"
+        type: string
+        required: true
+      version:
+        description: "The package's version, for a trial: 0.22.0-pre.1. Empty: the release's"
+        type: string
+        default: ""
+      dry-run:
+        description: "Do everything but publish"
+        type: boolean
+        default: false
+
+run-name: npm package ${{ inputs.version || inputs.release }}${{ inputs.dry-run && ' (dry run)' || '' }}
+
+permissions:
+  contents: read
+
+# One at a time, as a version's tag depends on what npm has.
+concurrency:
+  group: npm-publish
+
+jobs:
+  # Without the permission to publish, as it runs the development dependencies.
+  package:
+    if: github.repository == 'frostney/GocciaScript'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      published: ${{ steps.plan.outputs.published }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/gocciascript
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Decide the version and its npm tag
+        id: plan
+        env:
+          RELEASE: ${{ inputs.release }}
+          VERSION: ${{ inputs.version }}
+        run: bun scripts/publish-plan.ts
+
+      - name: Download the release's WebAssembly archive
+        if: steps.plan.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          gh release download "$RELEASE" --dir "$RUNNER_TEMP" --output archive.tar.gz \
+            --pattern "gocciascript-$RELEASE-wasm32-wasip1.tar.gz" --repo "$GITHUB_REPOSITORY"
+          mkdir "$RUNNER_TEMP/archive"
+          tar -xzf "$RUNNER_TEMP/archive.tar.gz" -C "$RUNNER_TEMP/archive" --strip-components 1
+          sha256sum "$RUNNER_TEMP/archive/GocciaRunner.wasm"
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        if: steps.plan.outputs.published == 'false'
+        with:
+          node-version: latest
+          package-manager-cache: false
+
+      - name: Build the package and use it
+        if: steps.plan.outputs.published == 'false'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          bun install --frozen-lockfile
+          bun scripts/build.ts --version "$VERSION" --wasm "$RUNNER_TEMP/archive" --out "$RUNNER_TEMP/package"
+          bun scripts/test.ts --package "$RUNNER_TEMP/package" node bun
+          cd "$RUNNER_TEMP/package"
+          npm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Upload the package
+        if: steps.plan.outputs.published == 'false'
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: gocciascript-npm
+          path: ${{ runner.temp }}/gocciascript-*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: needs.package.outputs.published == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/gocciascript/v/${{ needs.package.outputs.version }}
+    permissions:
+      contents: read
+      # npm's proof of who publishes, and of where the package was built
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+
+      - name: Download the package
+        uses: ./.github/actions/download-artifact
+        with:
+          name: gocciascript-npm
+          path: package
+
+      # its npm is newer than 11.5.1, the first that publishes this way
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: latest
+          package-manager-cache: false
+
+      # `npm stage publish` instead would leave each version waiting for a
+      # maintainer's approval on npm.
+      - name: Publish
+        env:
+          TAG: ${{ needs.package.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: npm publish ./package/gocciascript-*.tgz --tag "$TAG" --dry-run="$DRY_RUN"
