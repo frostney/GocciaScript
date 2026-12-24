@@ -5150,6 +5150,8 @@ initialization
   { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
     deadline, instruction budget or host abort, one unit per poll }
   DataTreeGuards.CheckWork := @CheckNativeWork;
+  { their passes over the whole text or tree poll the same limits without a charge }
+  DataTreeGuards.CheckLimits := @CheckNativeLimits;
   { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
   HostCheckpoint := @Checkpoint;
 finalization

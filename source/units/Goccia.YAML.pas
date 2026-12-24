@@ -98,15 +98,34 @@ const
   MERGE_KEY = '<<';
   BASE64_BLOCK_LENGTH = 4;
   DATA_DEPTH_OPERATION = 'YAML parsing';
+  { the longest special float, '+.inf' or '-.inf', once its separators are
+    removed }
+  SPECIAL_FLOAT_MAX_LENGTH = 5;
+
+{ AText is AWord, in any case: a text of another length is not read, so a long
+  scalar or tag is compared in no time }
+function SameWord(const AText, AWord: string): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := (Length(AText) = Length(AWord)) and SameText(AText, AWord);
+end;
 
 function RemoveNumericSeparators(const AText: string): string;
 var
-  I: Integer;
+  I, OutLength, PollLeft: Integer;
 begin
-  Result := '';
+  SetLength(Result, Length(AText));
+  OutLength := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
+  begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if AText[I] <> '_' then
-      Result := Result + AText[I];
+    begin
+      Inc(OutLength);
+      Result[OutLength] := AText[I];
+    end;
+  end;
+  SetLength(Result, OutLength);
 end;
 
 function IsDigitForBase(const AChar: Char; const ABase: Integer): Boolean;
@@ -126,15 +145,17 @@ end;
 function IsValidDigitRun(const AText: string; const ABase: Integer;
   const AAllowEmpty: Boolean = False): Boolean;
 var
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   if AText = '' then
     Exit(AAllowEmpty);
   if (AText[1] = '_') or (AText[Length(AText)] = '_') then
     Exit(False);
 
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if AText[I] = '_' then
     begin
       if (I = 1) or (I = Length(AText)) then
@@ -157,15 +178,17 @@ end;
 function ParseUnsignedIntegerBase(const ADigits: string; const ABase: Integer;
   out AValue: Int64): Boolean;
 var
-  DigitValue, I: Integer;
+  DigitValue, I, PollLeft: Integer;
   Value: Int64;
 begin
   Value := 0;
   if ADigits = '' then
     Exit(False);
 
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(ADigits) do
   begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     case ADigits[I] of
       '0'..'9':
         DigitValue := Ord(ADigits[I]) - Ord('0');
@@ -192,8 +215,7 @@ var
   Sign: Int64;
   IntegerValue: Int64;
 begin
-  Sanitized := RemoveNumericSeparators(AText);
-  if Sanitized = '' then
+  if AText = '' then
     Exit(False);
 
   Sign := 1;
@@ -247,6 +269,7 @@ begin
   if not IsValidDigitRun(Signless, 10) then
     Exit(False);
 
+  Sanitized := RemoveNumericSeparators(AText);
   if TryStrToInt64(Sanitized, IntegerValue) then
   begin
     AValue := IntegerValue;
@@ -260,27 +283,39 @@ function TryParseYAMLFloat(const AText: string; out AValue: Double): Boolean;
 var
   ExponentText, FractionalText, IntegerText, Lowered, MantissaText, Sanitized,
     Signless: string;
-  DotIndex, ExponentIndex, I: Integer;
+  DotIndex, ExponentIndex, I, PollLeft: Integer;
 begin
+  { past its separators a float starts with a digit, a sign or a dot, and the
+    special values are spelled with separators too (._inf is .inf): every other
+    plain scalar is no float, and is not copied to find out }
+  if (AText = '') or
+     ((AText[1] <> '_') and not CharInSet(AText[1], ['0'..'9', '+', '-', '.'])) then
+    Exit(False);
   Sanitized := RemoveNumericSeparators(AText);
-  Lowered := LowerCase(Sanitized);
+  if (Sanitized = '') or
+     not CharInSet(Sanitized[1], ['0'..'9', '+', '-', '.']) then
+    Exit(False);
 
-  if (Lowered = '.inf') or (Lowered = '+.inf') then
+  if Length(Sanitized) <= SPECIAL_FLOAT_MAX_LENGTH then
   begin
-    AValue := Infinity;
-    Exit(True);
-  end;
+    Lowered := LowerCase(Sanitized);
+    if (Lowered = '.inf') or (Lowered = '+.inf') then
+    begin
+      AValue := Infinity;
+      Exit(True);
+    end;
 
-  if Lowered = '-.inf' then
-  begin
-    AValue := -Infinity;
-    Exit(True);
-  end;
+    if Lowered = '-.inf' then
+    begin
+      AValue := -Infinity;
+      Exit(True);
+    end;
 
-  if (Lowered = '.nan') or (Lowered = '+.nan') or (Lowered = '-.nan') then
-  begin
-    AValue := NaN;
-    Exit(True);
+    if (Lowered = '.nan') or (Lowered = '+.nan') or (Lowered = '-.nan') then
+    begin
+      AValue := NaN;
+      Exit(True);
+    end;
   end;
 
   Signless := AText;
@@ -290,13 +325,17 @@ begin
     Exit(False);
 
   ExponentIndex := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(Signless) do
-    if Signless[I] in ['e', 'E'] then
+  begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
+    if (Signless[I] = 'e') or (Signless[I] = 'E') then
     begin
       if ExponentIndex <> 0 then
         Exit(False);
       ExponentIndex := I;
     end;
+  end;
 
   if ExponentIndex > 0 then
   begin
@@ -340,8 +379,6 @@ begin
       if FractionalText[1] = '_' then
         Exit(False);
     end;
-    if (FractionalText = '') and (IntegerText = '') then
-      Exit(False);
   end;
 
   AValue := DecimalTextToNumber(Sanitized);
@@ -360,22 +397,35 @@ function IsValidBase64Text(const AText: string): Boolean;
 var
   Bytes: TBytes;
   Compact: string;
-  I: Integer;
+  I, OutLength, PollLeft: Integer;
 begin
-  Compact := '';
+  SetLength(Compact, Length(AText));
+  OutLength := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
+  begin
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if not CharInSet(AText[I], [' ', #9, #10, #13]) then
-      Compact := Compact + AText[I];
+    begin
+      Inc(OutLength);
+      Compact[OutLength] := AText[I];
+    end;
+  end;
+  SetLength(Compact, OutLength);
   Result := (Compact <> '') and ((Length(Compact) mod BASE64_BLOCK_LENGTH) = 0) and
     TryDecodeBase64Standard(Compact, Bytes);
 end;
 
 function EscapeCompositeKeyString(const AText: string): string;
 var
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   Result := '"';
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
+  begin
+    // a key's text, read again to build its canonical string: no charge
+    StepDataLimits(PollLeft, DATA_WORK_POLL_CHARS);
     case AText[I] of
       '\':
         Result := Result + '\\';
@@ -390,6 +440,7 @@ begin
     else
       Result := Result + AText[I];
     end;
+  end;
   Result := Result + '"';
 end;
 
@@ -397,7 +448,7 @@ end;
 function CanonicalizeKeyValue(const AValue: TGocciaDataNode;
   const AInComposite: Boolean = False): string;
 var
-  I: Integer;
+  I, PollLeft: Integer;
   KeyNames: TArray<string>;
 begin
   if AValue.Kind = dnkTagged then
@@ -408,11 +459,16 @@ begin
     // a key that contains itself has no string: the depth guard stops it
     EnterDataDepth(DATA_DEPTH_OPERATION);
     try
+      // each container the walk enters looks at the limits, so a key that
+      // aliases repeat many times over stops in time
+      CheckDataLimits;
       if AValue.Kind = dnkArray then
       begin
         Result := '[';
+        PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to AValue.Count - 1 do
         begin
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
           Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
@@ -423,8 +479,10 @@ begin
       begin
         Result := '{';
         KeyNames := AValue.OwnKeys;
+        PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to Length(KeyNames) - 1 do
         begin
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
           Result := Result + EscapeCompositeKeyString(KeyNames[I]) + ': ' +
@@ -445,10 +503,10 @@ end;
 
 function IsCoreScalarTag(const ATag: string): Boolean;
 begin
-  Result := SameText(ATag, TAG_STANDARD_STR) or SameText(ATag, TAG_STANDARD_NULL) or
-    SameText(ATag, TAG_STANDARD_BOOL) or SameText(ATag, TAG_STANDARD_INT) or
-    SameText(ATag, TAG_STANDARD_FLOAT) or SameText(ATag, TAG_STANDARD_TIMESTAMP) or
-    SameText(ATag, TAG_STANDARD_BINARY);
+  Result := SameWord(ATag, TAG_STANDARD_STR) or SameWord(ATag, TAG_STANDARD_NULL) or
+    SameWord(ATag, TAG_STANDARD_BOOL) or SameWord(ATag, TAG_STANDARD_INT) or
+    SameWord(ATag, TAG_STANDARD_FLOAT) or SameWord(ATag, TAG_STANDARD_TIMESTAMP) or
+    SameWord(ATag, TAG_STANDARD_BINARY);
 end;
 
 { TGocciaYAMLParser }
@@ -501,11 +559,11 @@ function TGocciaYAMLParser.ResolvePlainScalar(const AText: string): TGocciaDataN
 var
   NumericValue: Double;
 begin
-  if (AText = '') or SameText(AText, 'null') or (AText = '~') then
+  if (AText = '') or SameWord(AText, 'null') or (AText = '~') then
     Result := FTree.NewNull
-  else if SameText(AText, 'true') then
+  else if SameWord(AText, 'true') then
     Result := FTree.NewBoolean(True)
-  else if SameText(AText, 'false') then
+  else if SameWord(AText, 'false') then
     Result := FTree.NewBoolean(False)
   else if TryParseYAMLInteger(AText, NumericValue) or
           TryParseYAMLFloat(AText, NumericValue) then
@@ -529,34 +587,34 @@ begin
 
   Tag := AEvent.Tag;
   // the non-specific tag "!" makes any scalar a string (6.9.1)
-  if (Tag = TAG_NON_SPECIFIC) or SameText(Tag, TAG_STANDARD_STR) then
+  if (Tag = TAG_NON_SPECIFIC) or SameWord(Tag, TAG_STANDARD_STR) then
     Exit(FTree.NewString(Text));
 
-  if SameText(Tag, TAG_STANDARD_NULL) then
+  if SameWord(Tag, TAG_STANDARD_NULL) then
   begin
-    if (Text <> '') and not SameText(Text, 'null') and (Text <> '~') then
+    if (Text <> '') and not SameWord(Text, 'null') and (Text <> '~') then
       RaiseError(AEvent.StartMark,
         'The !!null tag requires an empty scalar, "null", or "~".');
     Exit(FTree.NewNull);
   end;
 
-  if SameText(Tag, TAG_STANDARD_BOOL) then
+  if SameWord(Tag, TAG_STANDARD_BOOL) then
   begin
-    if SameText(Text, 'true') then
+    if SameWord(Text, 'true') then
       Exit(FTree.NewBoolean(True));
-    if SameText(Text, 'false') then
+    if SameWord(Text, 'false') then
       Exit(FTree.NewBoolean(False));
     RaiseError(AEvent.StartMark, 'The !!bool tag requires "true" or "false".');
   end;
 
-  if SameText(Tag, TAG_STANDARD_INT) then
+  if SameWord(Tag, TAG_STANDARD_INT) then
   begin
     if not TryParseYAMLInteger(Text, NumericValue) then
       RaiseError(AEvent.StartMark, 'The !!int tag requires a valid integer scalar.');
     Exit(FTree.NewNumber(NumericValue));
   end;
 
-  if SameText(Tag, TAG_STANDARD_FLOAT) then
+  if SameWord(Tag, TAG_STANDARD_FLOAT) then
   begin
     if not (TryParseYAMLInteger(Text, NumericValue) or
             TryParseYAMLFloat(Text, NumericValue)) then
@@ -564,7 +622,7 @@ begin
     Exit(FTree.NewNumber(NumericValue));
   end;
 
-  if SameText(Tag, TAG_STANDARD_TIMESTAMP) then
+  if SameWord(Tag, TAG_STANDARD_TIMESTAMP) then
   begin
     if not IsValidYAMLTimestamp(Text) then
       RaiseError(AEvent.StartMark,
@@ -573,16 +631,16 @@ begin
   end;
 
   // the base64 text itself: decoded bytes have no string form
-  if SameText(Tag, TAG_STANDARD_BINARY) then
+  if SameWord(Tag, TAG_STANDARD_BINARY) then
   begin
     if not IsValidBase64Text(Text) then
       RaiseError(AEvent.StartMark, 'The !!binary tag requires valid base64 content.');
     Exit(FTree.NewTagged(Tag, FTree.NewString(Text)));
   end;
 
-  if SameText(Tag, TAG_STANDARD_SEQ) then
+  if SameWord(Tag, TAG_STANDARD_SEQ) then
     RaiseError(AEvent.StartMark, 'The !!seq tag requires a sequence value.');
-  if SameText(Tag, TAG_STANDARD_MAP) then
+  if SameWord(Tag, TAG_STANDARD_MAP) then
     RaiseError(AEvent.StartMark, 'The !!map tag requires a mapping value.');
 
   if AEvent.Style = yssPlain then
@@ -596,13 +654,13 @@ function TGocciaYAMLParser.ApplyCollectionTag(const AEvent: TGocciaYAMLEvent;
 begin
   if not AEvent.HasTag or (AEvent.Tag = TAG_NON_SPECIFIC) then
     Exit(ANode);
-  if SameText(AEvent.Tag, TAG_STANDARD_SEQ) then
+  if SameWord(AEvent.Tag, TAG_STANDARD_SEQ) then
   begin
     if ANode.Kind <> dnkArray then
       RaiseError(AEvent.StartMark, 'The !!seq tag requires a sequence value.');
     Exit(ANode);
   end;
-  if SameText(AEvent.Tag, TAG_STANDARD_MAP) then
+  if SameWord(AEvent.Tag, TAG_STANDARD_MAP) then
   begin
     if ANode.Kind <> dnkObject then
       RaiseError(AEvent.StartMark, 'The !!map tag requires a mapping value.');
@@ -757,6 +815,10 @@ end;
   only, so a sequence that holds itself through an alias is no cycle here. }
 procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaDataNode;
   const AMark: TGocciaYAMLMarker);
+var
+  { one countdown for the whole merge: each mapping of a sequence goes on
+    with it }
+  PollLeft: Integer;
 
   procedure MergeMapping(const AMapping: TGocciaDataNode);
   var
@@ -772,6 +834,8 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
     if not FKeyIdentities.TryGetValue(Source, Recorded) then
       Recorded := nil;
     for Key in Source.OwnKeys do
+    begin
+      StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       if not ATarget.HasProperty(Key) then
       begin
         ATarget.SetProperty(Key, Source.GetProperty(Key));
@@ -779,19 +843,24 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
         if Assigned(Recorded) and Recorded.TryGetValue(Key, Identity) then
           RecordKeyIdentity(ATarget, Key, Identity);
       end;
+    end;
   end;
 
 var
   I: Integer;
   Source: TGocciaDataNode;
 begin
+  PollLeft := DATA_WORK_POLL_NODES;
   Source := AValue;
   if Source.Kind = dnkTagged then
     Source := Source.TaggedValue;
   if Source.Kind = dnkArray then
   begin
     for I := 0 to Source.Count - 1 do
+    begin
+      StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       MergeMapping(Source.Items[I]);
+    end;
     Exit;
   end;
   MergeMapping(Source);
@@ -814,7 +883,7 @@ function TGocciaYAMLParser.KeyIdentity(const AKey: TGocciaDataNode): string;
 var
   Entries, KeyNames: TArray<string>;
   EntryKey: string;
-  I: Integer;
+  I, PollLeft: Integer;
   Recorded: TOrderedStringMap<string>;
 begin
   case AKey.Kind of
@@ -830,11 +899,18 @@ begin
   // a key that contains itself has no identity: the depth guard stops it
   EnterDataDepth(DATA_DEPTH_OPERATION);
   try
+    // each container the walk enters looks at the limits, as in
+    // CanonicalizeKeyValue
+    CheckDataLimits;
+    PollLeft := DATA_WORK_POLL_NODES;
     if AKey.Kind = dnkArray then
     begin
       SetLength(Entries, AKey.Count);
       for I := 0 to AKey.Count - 1 do
+      begin
+        StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
         Entries[I] := KeyIdentity(AKey.Items[I]);
+      end;
       Result := '[' + string.Join(', ', Entries) + ']';
       Exit;
     end;
@@ -844,6 +920,7 @@ begin
     SetLength(Entries, Length(KeyNames));
     for I := 0 to Length(KeyNames) - 1 do
     begin
+      StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       if not (Assigned(Recorded) and Recorded.TryGetValue(KeyNames[I], EntryKey)) then
         EntryKey := EscapeCompositeKeyString(KeyNames[I]);
       Entries[I] := EntryKey + ': ' + KeyIdentity(AKey.GetProperty(KeyNames[I]));

@@ -7,6 +7,7 @@ uses
 
   TestingPascalLibrary,
 
+  Goccia.DataTree,
   Goccia.TestSetup,
   Goccia.TOML;
 
@@ -21,11 +22,75 @@ type
     procedure TestParseDocumentTracksScalarKinds;
     procedure TestParseDocumentTracksArrayElementKinds;
     procedure TestParseDocumentCleansAbruptContainerNodes;
+    procedure TestControlCharacterScanPollsWithoutACharge;
+    procedure TestLongStringsChargeEveryPollChars;
+    procedure TestCommentLinesChargeEveryPollChars;
+    procedure TestShortLinesChargeOnlyTheirItems;
+    procedure TestShortSpansOfOneLineChargeOnlyTheLine;
+    procedure TestLongKeyPartsLookAtTheLimits;
+    procedure TestMultilineCRLFCountsTwoCodeUnits;
+    procedure TestLongNumbersChargeTheirValueScans;
     procedure TestKeyOfManyPartsIsParsedAndFreed;
     procedure TestErrorAfterKeyOfManyPartsIsAParseError;
   public
     procedure SetupTests; override;
   end;
+
+type
+  ETOMLPollStop = class(Exception);
+
+var
+  GChargedPolls, GFreePolls, GStopAtCharged, GStopAtFree: Integer;
+  GParseFailed: Boolean;
+
+procedure CountChargedPoll;
+begin
+  Inc(GChargedPolls);
+  if GChargedPolls = GStopAtCharged then
+    raise ETOMLPollStop.Create('stopped at a charged poll');
+end;
+
+procedure CountFreePoll;
+begin
+  Inc(GFreePolls);
+  if GFreePolls = GStopAtFree then
+    raise ETOMLPollStop.Create('stopped at a poll without a charge');
+end;
+
+{ parses AText with its charged polls (CheckDataWork) and its polls without a
+  charge (CheckDataLimits) counted; the poll numbered AStopAtCharged or
+  AStopAtFree (0: none) stops the parse, as a spent limit does. True when it
+  stopped; GParseFailed when the text was refused instead }
+function ParseCountingPolls(const AText: string;
+  const AStopAtCharged, AStopAtFree: Integer): Boolean;
+var
+  Parser: TGocciaTOMLParser;
+  Saved: TGocciaDataTreeGuards;
+begin
+  Saved := DataTreeGuards;
+  Parser := TGocciaTOMLParser.Create;
+  try
+    DataTreeGuards.CheckWork := @CountChargedPoll;
+    DataTreeGuards.CheckLimits := @CountFreePoll;
+    GChargedPolls := 0;
+    GFreePolls := 0;
+    GStopAtCharged := AStopAtCharged;
+    GStopAtFree := AStopAtFree;
+    GParseFailed := False;
+    Result := False;
+    try
+      Parser.ParseDocument(AText).Free;
+    except
+      on ETOMLPollStop do
+        Result := True;
+      on EGocciaTOMLParseError do
+        GParseFailed := True;
+    end;
+  finally
+    DataTreeGuards := Saved;
+    Parser.Free;
+  end;
+end;
 
 procedure TTOMLParserTests.SetupTests;
 begin
@@ -41,6 +106,22 @@ begin
     TestParseDocumentPreservesUnicodeKeysAndValues);
   Test('ParseDocument cleans abrupt container nodes',
     TestParseDocumentCleansAbruptContainerNodes);
+  Test('the control-character scan looks at the limits without a charge',
+    TestControlCharacterScanPollsWithoutACharge);
+  Test('a long string is charged once per 4,096 code units, in each form',
+    TestLongStringsChargeEveryPollChars);
+  Test('a run of comment lines is charged once per 4,096 code units',
+    TestCommentLinesChargeEveryPollChars);
+  Test('a long number is charged for each pass over its digits',
+    TestLongNumbersChargeTheirValueScans);
+  Test('a line of spans shorter than 4,096 code units is charged once, however long the line',
+    TestShortSpansOfOneLineChargeOnlyTheLine);
+  Test('a dotted key of long parts looks at the limits every 4,096 code units of them',
+    TestLongKeyPartsLookAtTheLimits);
+  Test('a CRLF in a multi-line string counts as two code units',
+    TestMultilineCRLFCountsTwoCodeUnits);
+  Test('short lines are charged once each and no more',
+    TestShortLinesChargeOnlyTheirItems);
   Test('ParseDocument parses and frees a key or header of many parts',
     TestKeyOfManyPartsIsParsedAndFreed);
   Test('ParseDocument raises a parse error after a key of many parts',
@@ -348,6 +429,167 @@ begin
     end;
   finally
     Parser.Free;
+  end;
+end;
+
+procedure TTOMLParserTests.TestControlCharacterScanPollsWithoutACharge;
+var
+  Text: string;
+begin
+  Text := StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1;
+  // three whole pieces before the last one, whose control character fails
+  // the parse before its first item
+  Expect<Boolean>(ParseCountingPolls(Text, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(True);
+  Expect<Integer>(GFreePolls).ToBe(3);
+  Expect<Integer>(GChargedPolls).ToBe(0);
+  // a limit spent during the scan ends it before the late character
+  Expect<Boolean>(ParseCountingPolls(Text, 0, 1)).ToBe(True);
+end;
+
+procedure TTOMLParserTests.TestLongStringsChargeEveryPollChars;
+var
+  Body: string;
+  Forms: array[0..3] of string;
+  I: Integer;
+begin
+  Body := StringOfChar('x', DATA_WORK_POLL_CHARS * 3);
+  Forms[0] := 'a = "' + Body + '"' + #10;
+  Forms[1] := 'a = ''' + Body + '''' + #10;
+  Forms[2] := 'a = """' + #10 + Body + '"""' + #10;
+  Forms[3] := 'a = ''''''' + #10 + Body + '''''''' + #10;
+  for I := Low(Forms) to High(Forms) do
+  begin
+    // the line's own poll, then one per 4,096 code units the line holds
+    Expect<Boolean>(ParseCountingPolls(Forms[I], 0, 0)).ToBe(False);
+    Expect<Boolean>(GParseFailed).ToBe(False);
+    Expect<Integer>(GChargedPolls).ToBe(4);
+    // the second charged poll comes inside the string
+    Expect<Boolean>(ParseCountingPolls(Forms[I], 2, 0)).ToBe(True);
+  end;
+end;
+
+procedure TTOMLParserTests.TestCommentLinesChargeEveryPollChars;
+var
+  Comments: string;
+  I: Integer;
+begin
+  Comments := '';
+  for I := 1 to DATA_WORK_POLL_CHARS do
+    Comments := Comments + '# c' + #10;
+  // after the document's last line: only the scan over the comments polls
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10 + Comments, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(5);
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10 + Comments, 2, 0)).ToBe(True);
+  // one long comment line
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10 + '#' +
+    StringOfChar('c', DATA_WORK_POLL_CHARS * 3) + #10, 2, 0)).ToBe(True);
+end;
+
+procedure TTOMLParserTests.TestShortLinesChargeOnlyTheirItems;
+var
+  I: Integer;
+  Text: string;
+begin
+  Text := '';
+  for I := 1 to 3000 do
+    Text := Text + 'k' + IntToStr(I) + ' = "' + StringOfChar('x', 10) + '" # c' + #10;
+  // the instruction count of a text without a long span is what it was:
+  // one unit per line; the control-character scan looks without a charge
+  Expect<Boolean>(ParseCountingPolls(Text, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(3000);
+  Expect<Integer>(GFreePolls).ToBe((Length(Text) - 1) div DATA_WORK_POLL_CHARS);
+end;
+
+procedure TTOMLParserTests.TestShortSpansOfOneLineChargeOnlyTheLine;
+var
+  Comments, Key, Value: string;
+  I: Integer;
+begin
+  // each span counts its own code units: a key and a value of 2,100 each,
+  // more than 4,096 together, charge what a short line charges
+  Key := StringOfChar('k', 2100);
+  Value := '"' + StringOfChar('x', 2100) + '"';
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Boolean>(ParseCountingPolls(Key + ' = ' + Value + #10, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Boolean>(ParseCountingPolls('a = ' + Value + ' # ' + StringOfChar('c', 2100) + #10, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  // a string of 3,000 and then 100 short comment lines: two short spans
+  Comments := '';
+  for I := 1 to 100 do
+    Comments := Comments + '# c' + #10;
+  Expect<Boolean>(ParseCountingPolls('a = "' + StringOfChar('x', 3000) + '"' + #10 + Comments, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  // a dotted key of 2,049 parts looks at the limits without a charge as it
+  // reads them, once per 1,024 parts and once per 4,096 code units of them
+  // (two each), and as it walks the tables they name (twice), beside the
+  // control-character scan's looks
+  Key := 'p';
+  for I := 1 to 2048 do
+    Key := Key + '.p' + IntToStr(I);
+  Key := Key + ' = 1' + #10;
+  Expect<Boolean>(ParseCountingPolls(Key, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Integer>(GFreePolls).ToBe((Length(Key) - 1) div DATA_WORK_POLL_CHARS + 6);
+end;
+
+{ each part of a dotted key is a span of its own, so parts shorter than
+  4,096 code units charge nothing; the key looks at the limits, uncharged,
+  once its parts have read DATA_WORK_POLL_CHARS code units: three parts of
+  3,000 look once, beside the control-character scan's looks }
+procedure TTOMLParserTests.TestLongKeyPartsLookAtTheLimits;
+var
+  Key: string;
+begin
+  Key := StringOfChar('a', 3000) + '.' + StringOfChar('b', 3000) + '.' + StringOfChar('c', 3000) + ' = 1' + #10;
+  Expect<Boolean>(ParseCountingPolls(Key, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Integer>(GFreePolls).ToBe((Length(Key) - 1) div DATA_WORK_POLL_CHARS + 1);
+end;
+
+{ a multi-line string of 2,200 CRLF line breaks is 4,400 code units: a span
+  of more than 4,096, charged one more step than its line }
+procedure TTOMLParserTests.TestMultilineCRLFCountsTwoCodeUnits;
+var
+  Breaks: string;
+  I: Integer;
+begin
+  Breaks := '';
+  for I := 1 to 2200 do
+    Breaks := Breaks + #13#10;
+  Expect<Boolean>(ParseCountingPolls('a = """' + Breaks + '"""' + #10, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(2);
+  Expect<Boolean>(ParseCountingPolls('a = ' + #39#39#39 + Breaks + #39#39#39 + #10, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(2);
+end;
+
+{ a number's token is read as a span, and then its digits are checked and
+  converted, each pass charged once per 4,096 code units: a string of the same
+  length is charged for the span alone, and the number of 12,289 code units 15
+  times more, three for each of the passes over its digits (a hexadecimal
+  number with leading zeros is refused, so it is not one of the forms) }
+procedure TTOMLParserTests.TestLongNumbersChargeTheirValueScans;
+const
+  Forms: array[0..1] of string = ('0o', '0b');
+var
+  Digits: string;
+  I, StringCharges: Integer;
+begin
+  Digits := StringOfChar('0', DATA_WORK_POLL_CHARS * 3);
+  Expect<Boolean>(ParseCountingPolls('a = "' + Digits + '1"' + #10, 0, 0)).ToBe(False);
+  StringCharges := GChargedPolls;
+  for I := 0 to High(Forms) do
+  begin
+    Expect<Boolean>(ParseCountingPolls('a = ' + Forms[I] + Digits + '1' + #10, 0, 0)).ToBe(False);
+    Expect<Boolean>(GParseFailed).ToBe(False);
+    Expect<Integer>(GChargedPolls - StringCharges).ToBe(15);
   end;
 end;
 

@@ -12612,6 +12612,64 @@ function parseTimedRun(args: string[]): { exitCode: number | null; totalMs: numb
   };
 }
 
+let mostTextUnitsSeen: number | undefined;
+
+/**
+ * The most code units a long-span case's text may hold on this target, from
+ * the runner's GC heap ceiling (`Goccia.gc.maxBytes`): two sevenths of it,
+ * which is 200,000,000 under the 700 MB a 32-bit target allows by default,
+ * where a text that long and the parser's copy of it fit, and at most
+ * 480,000,000 where the heap is larger. A case grows its text up to this
+ * until its parse is long enough to set a limit inside.
+ */
+function mostTextUnits(): number {
+  if (mostTextUnitsSeen !== undefined) return mostTextUnitsSeen;
+  const tmp = makeNativeTmp();
+  try {
+    const probe = join(tmp, "heap-bytes.js");
+    writeFileSync(probe, "console.log(String(Goccia.gc.maxBytes));\n");
+    const run = parseTimedRun([probe]);
+    const bytes = Number(String(run.json.stdout ?? "").trim());
+    if (run.exitCode !== 0 || !(bytes > 0))
+      throw new Error(`the runner should print its heap ceiling (exit ${run.exitCode}): ${JSON.stringify(run.json.stdout)}`);
+    mostTextUnitsSeen = Math.min(480_000_000, Math.floor((bytes / 7) * 2));
+    return mostTextUnitsSeen;
+  } finally {
+    clean(tmp);
+  }
+}
+
+/**
+ * A long span checked with no time window. A span of at least 4,096 code
+ * units charges one instruction per 4,096 through the poll that also reads the
+ * deadline's flag, so under --max-instructions=2000, with the control's work
+ * finishing under 1,000, the script ends inside a span of 16,777,216 code units
+ * (4,096 instructions of charge), while a parser that charged nothing inside
+ * the span finishes it: the rest of such a parse costs a few hundred. No
+ * machine's speed enters. Both files print "parsing" before the parse; the
+ * control then prints "built".
+ */
+function expectSpanStopsAtInstructionLimit(label: string, script: string, control: string): void {
+  const before = parseTimedRun([control, "--max-instructions=1000"]);
+  if (before.exitCode !== 0 || !String(before.json.stdout ?? "").includes("built"))
+    throw new Error(`${label}: the control should finish under --max-instructions=1000 (exit ${before.exitCode}): ` +
+      `${JSON.stringify(before.json.error)} ${JSON.stringify(before.json.stdout)}`);
+  const limited = parseTimedRun([script, "--max-instructions=2000"]);
+  const out = String(limited.json.stdout ?? "");
+  if (limited.json.error?.type !== "InstructionLimitError" || !out.includes("parsing") || /finished|caught|finally ran/.test(out))
+    throw new Error(`${label}: --max-instructions=2000 should end the script inside its span, got ` +
+      `${JSON.stringify(limited.json.error)} ${JSON.stringify(out)}`);
+}
+
+/**
+ * The text of a span case for expectSpanStopsAtInstructionLimit: `unit`
+ * doubled `times` times, then `last`, built by doubling, which costs the run
+ * a few instructions a step where a native repeat charges for its loop.
+ */
+const doubledText = (unit: string, times: number, last = ""): string =>
+  `let text = ${JSON.stringify(unit)};\nfor (const _ of Array(${times})) text += text;\n` +
+  (last === "" ? "" : `text += ${JSON.stringify(last)};\n`);
+
 /**
  * Writes a parse-limit case whose parse is a module's static import: an entry
  * that prints "parsing" and then loads `body` as a module of its own, so the
@@ -12630,8 +12688,9 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * the script, which prints "parsing" right before the parse starts and
  * "finished" after it, and a control script that prints "parsing" and does
  * the same work without the parse. Every time is the engine's own
- * (parseTimedRun). The case grows until the parse takes about 400 ms on this
- * machine. The parse time is the fastest of three runs of the script less the
+ * (parseTimedRun). The case grows until the parse takes twice the shortest
+ * parse a limit is set inside, or until its text is the largest the target
+ * holds (`largest`; scale 16 for a case that does not say). The parse time is the fastest of three runs of the script less the
  * fastest of three of the control: a busy machine only adds time, so the
  * fastest run is the nearest to the work itself. A --timeout counts the run
  * without the engine's boot, so the limit is set from the runs' own times, a
@@ -12641,12 +12700,21 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * least half a parse earlier than the script ever ended. It must also have
  * printed "parsing", since a stop before the parse says nothing about it, and
  * not "finished". A parse too short to hold a limit, even at the largest
- * size, fails the case instead of passing it. A limited run that a busy
+ * size, fails the case instead of passing it, unless the section checked the
+ * span with no time window first (`windowFree`), which then decides. A limited run that a busy
  * machine delayed gets two more attempts, each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
-  write: (scale: number) => { script: string; control: string; args: string[] },
+  // a case whose text has reached the most the target holds (mostTextUnits) says so in `largest`; a case that does
+  // not grows to scale 16
+  write: (scale: number) => { script: string; control: string; args: string[]; largest?: boolean },
+  // the shortest parse a limit is set inside: a case whose text is held to a size a 32-bit target can allocate may
+  // need less than the default
+  minParseMs = 200,
+  // a check of the span that needs no time window, which the section ran first: where even the largest text the
+  // target holds parses too quickly to set a limit inside, that check decides the case
+  windowFree?: string,
 ): void {
   const unlimited = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
     const whole = parseTimedRun([file, ...args]);
@@ -12662,17 +12730,25 @@ function expectParseEndsNearDeadline(
   };
   let scale = 1;
   let files = write(scale);
-  while (scale < 16 && unlimited(files.script, files.args, true).runMs - unlimited(files.control, files.args, false).runMs < 400) {
+  const largest = (): boolean => files.largest ?? scale >= 16;
+  while (!largest() &&
+    unlimited(files.script, files.args, true).runMs - unlimited(files.control, files.args, false).runMs < 2 * minParseMs) {
     scale *= 2;
     files = write(scale);
   }
   expectInOneOfThreeAttempts(`${label} should end near its --timeout, inside the parse, not when the parse is done`, () => {
     let full = fastest(files.script, files.args, true);
     let control = fastest(files.control, files.args, false);
-    while (full.runMs - control.runMs < 200) {
-      if (scale >= 16)
-        throw new Error(`${label}: the parse takes ${Math.round(full.runMs - control.runMs)} ms at the largest size (scale ${scale}), ` +
-          "too short to set a limit inside it");
+    while (full.runMs - control.runMs < minParseMs) {
+      if (largest()) {
+        const shortMs = Math.round(full.runMs - control.runMs);
+        if (windowFree === undefined)
+          throw new Error(`${label}: the parse takes ${shortMs} ms at the largest size (scale ${scale}), ` +
+            `too short to set a limit inside it`);
+        console.log(`  ${label}: the parse takes ${shortMs} ms at the largest size this target holds (scale ${scale}), ` +
+          `under the ${minParseMs} ms a limit inside it needs; ${windowFree} decided the span`);
+        return undefined;
+      }
       scale *= 2;
       files = write(scale);
       full = fastest(files.script, files.args, true);
@@ -12790,6 +12866,10 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
       ["plain string", ['const text = JSON.stringify("a".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
       // 10 parses of a string of 4,096,000 escapes
       ["escaped string", ['const text = JSON.stringify("\\n".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of 4,096,000 whitespace code units (#2999)
+      ["whitespace", ['const text = " ".repeat(4096 * 1000) + "1";', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a 4,096,000-digit number (#2999)
+      ["number digits", ['const text = "1".repeat(4096 * 1000) + ".5";', "for (const _ of Array(10)) JSON.parse(text);"]],
     ];
     for (const [name, lines] of cases) {
       const script = join(tmp, `${name.replace(/ /g, "-")}.js`);
@@ -12803,6 +12883,196 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
       const roomy = parseLimitRun([script, "--max-instructions=1000000"]);
       if (roomy.exitCode !== 0 || !roomy.out.includes("finished"))
         throw new Error(`${name}: the parse should fit a budget of 1,000,000 (exit ${roomy.exitCode}):\n${roomy.out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse white space between tokens ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const counted = join(tmp, "ws-counted.js");
+    const countedControl = join(tmp, "ws-counted-control.js");
+    writeFileSync(counted, doubledText("\r", 24, "1") +
+      'console.log("parsing");\ntry { JSON.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
+    writeFileSync(countedControl, doubledText("\r", 24, "1") + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
+    expectSpanStopsAtInstructionLimit("JSON.parse white space", counted, countedControl);
+    const most = mostTextUnits();
+    expectParseEndsNearDeadline("JSON.parse white space", (scale) => {
+      // carriage returns, the white space the parser tells apart last, so the parse is long enough
+      const count = Math.min(most, 30_000_000 * scale);
+      // a mebibyte of the character, repeated: a fifteenth of the time one repeat of a single character takes, so the
+      // text is built well before the limit and a busy machine's slower build does not reach it
+      const pieces = Math.ceil(count / 1048576);
+      const build = `const text = "\\r".repeat(1048576).repeat(${pieces});`;
+      const script = join(tmp, "ws.js");
+      const control = join(tmp, "ws-control.js");
+      // The unlimited run skips every space and throws SyntaxError at EOF; the
+      // timeout must stop inside the whitespace scan without letting catch run.
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'let err = "";',
+        'try { JSON.parse(text); } catch (e) { err = e.name; }',
+        'console.log("finished " + err);',
+        "",
+      ].join("\n"));
+      // the control parses a text as long whose first code unit fails: the parse copies it whole and stops there, so
+      // the limit, set past the control's time, falls inside the white space
+      writeFileSync(control, [
+        `const text = ("x" + "\\r".repeat(1048575)).repeat(${pieces});`,
+        'console.log("parsing");',
+        'try { JSON.parse(text); } catch (e) { console.log("built " + text.length); }',
+        "",
+      ].join("\n"));
+      return { script, control, args: [], largest: count === most };
+    }, 100, "its --max-instructions check");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse digits of one number end at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const counted = join(tmp, "num-counted.js");
+    const countedControl = join(tmp, "num-counted-control.js");
+    writeFileSync(counted, doubledText("1", 24) +
+      'console.log("parsing");\ntry { JSON.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
+    writeFileSync(countedControl, doubledText("1", 24) + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
+    expectSpanStopsAtInstructionLimit("JSON.parse number digits", counted, countedControl);
+    const most = mostTextUnits();
+    expectParseEndsNearDeadline("JSON.parse number digits", (scale) => {
+      const count = Math.min(most, 40_000_000 * scale);
+      const build = `const text = "1".repeat(1048576).repeat(${Math.ceil(count / 1048576)});`;
+      const script = join(tmp, "num.js");
+      const control = join(tmp, "num-control.js");
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'try { const value = JSON.parse(text); console.log("finished " + value); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [], largest: count === most };
+    }, 100, "its --max-instructions check");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: one long YAML scalar ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.yaml"), "a: x\n");
+    // the file's text and the scalar's value: at most half the code units the target holds
+    const most = Math.floor(mostTextUnits() / 2);
+    expectParseEndsNearDeadline("A long YAML scalar", (scale) => {
+      const count = Math.min(most, 5_000_000 * scale);
+      writeFileSync(join(tmp, "big.yaml"), "a: " + "x".repeat(count) + "\n");
+      const script = writeImportCase(tmp, "yaml-scalar", 'import { a } from "./big.yaml";\nconsole.log("finished " + a.length);\n');
+      const control = writeImportCase(tmp, "yaml-scalar-control", 'import { a } from "./small.yaml";\nconsole.log("small " + a.length);\n');
+      return { script, control, args: [], largest: count === most };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: one long TOML string ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.toml"), 'a = "x"\n');
+    // a string of escapes, read slower than the file's copy and the control-character scan before it, so that the
+    // limit falls inside the string
+    // four code units of text and two of value an escape: the file's text at most half the code units the target
+    // holds
+    const most = Math.floor(mostTextUnits() / 8);
+    expectParseEndsNearDeadline("A long TOML string", (scale) => {
+      const count = Math.min(most, 2_000_000 * scale);
+      writeFileSync(join(tmp, "big.toml"), 'a = "' + "x\\t".repeat(count) + '"\n');
+      const script = writeImportCase(tmp, "toml-string", 'import { a } from "./big.toml";\nconsole.log("finished " + a.length);\n');
+      const control = writeImportCase(tmp, "toml-string-control", 'import { a } from "./small.toml";\nconsole.log("small " + a.length);\n');
+      return { script, control, args: [], largest: count === most };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a run of TOML comment lines ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const counted = join(tmp, "toml-comments-counted.js");
+    const countedControl = join(tmp, "toml-comments-counted-control.js");
+    const countedText = 'import * as TOML from "goccia:toml";\n' + doubledText("# c\n", 22, "a = 1\n");
+    writeFileSync(counted, countedText +
+      'console.log("parsing");\ntry { TOML.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
+    writeFileSync(countedControl, countedText + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
+    expectSpanStopsAtInstructionLimit("TOML comment lines", counted, countedControl);
+    // pieces of a mebibyte, each 262,144 lines
+    const most = Math.floor(mostTextUnits() / 1048576);
+    expectParseEndsNearDeadline("TOML comment lines", (scale) => {
+      // a piece repeated: one copy of the text, built in a fraction of the time the parse takes, so that a slower
+      // build in the limited run does not move the limit out of the comment lines
+      const pieces = Math.min(most, 19 * scale);
+      const script = join(tmp, "toml-comments.js");
+      const control = join(tmp, "toml-comments-control.js");
+      writeFileSync(script, [
+        `import * as TOML from "goccia:toml";\nconst text = "# c\\n".repeat(262144).repeat(${pieces});`,
+        'console.log("parsing");',
+        'try { const value = TOML.parse(text); console.log("finished " + Object.keys(value).length); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      // the control's text is as long and starts with "=": the parse copies it and scans it for control characters,
+      // then fails at its first character, so the limit, set past the control's time, falls inside the comment lines
+      writeFileSync(control, [
+        `import * as TOML from "goccia:toml";\nconst text = ("=" + " ".repeat(1048575)).repeat(${pieces});`,
+        'console.log("parsing");',
+        'try { TOML.parse(text); } catch (e) { console.log("built " + text.length); }',
+        "",
+      ].join("\n"));
+      return { script, control, args: [], largest: pieces === most };
+    }, 200, "its --max-instructions check");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: TOML PrepareInput and YAML control-character scans end at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // the text's first character, which each parser refuses only once its scan has read the whole text
+    for (const [label, mod, name, first] of [
+      ["TOML PrepareInput", "goccia:toml", "TOML", "="],
+      ["YAML control-character scan", "goccia:yaml", "YAML", "@"],
+    ]) {
+      // These scans charge nothing, so only a deadline shows them; their window is the scan of the largest text the
+      // target holds, in pieces of a mebibyte.
+      const most = Math.floor(mostTextUnits() / 1048576);
+      expectParseEndsNearDeadline(label, (scale) => {
+        // a piece repeated: one copy of the text, built in a fraction of the time the scan takes, so that a slower
+        // build in the limited run does not move the limit out of the scan
+        const pieces = Math.min(most, Math.ceil((50_000_000 * scale) / 1048576));
+        const build = `import * as P from "${mod}";\nconst text = (${JSON.stringify(first)} + " ".repeat(1048575)).repeat(${pieces});`;
+        const script = join(tmp, `${name.toLowerCase()}-prep.js`);
+        const control = join(tmp, `${name.toLowerCase()}-prep-control.js`);
+        // The parse ends with a SyntaxError at the first character once the scan is done; the timeout must stop
+        // it inside the control-character scan without letting catch or finally run.
+        writeFileSync(script, [
+          build,
+          'console.log("parsing");',
+          'let err = "";',
+          'try { P.parse(text); } catch (e) { err = e.name; }',
+          'console.log("finished " + err);',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [], largest: pieces === most };
+      }, 100);
     }
   } finally {
     clean(tmp);
@@ -12921,6 +13191,70 @@ await section("Runner: a regular expression search or a loop of its matches unde
         return { script, control, args: [] };
       });
     }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a parse stopped inside a long span leaves the next file of the run to parse (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each of the first three files reads one long span again and again: 1,000,000 YAML or TOML comment lines, or
+    // 8,000,000 code units of JSON white space. A span charges one instruction per 4,096 code units, so under
+    // --max-instructions=4000 the fifth read at the latest spends the budget inside it, while a parser that charged
+    // nothing there would finish all 40 reads. Under --timeout=300ms the files read 2,000 times, which no machine
+    // finishes before the deadline; a text is built in a few milliseconds, so the deadline passes after "parsing",
+    // in a read.
+    const writeFiles = (reads: number, dir: string) => {
+      mkdirSync(dir, { recursive: true });
+      const repeat = (call: string) => [
+        'console.log("parsing");',
+        `try { for (const _ of Array(${reads})) ${call}; console.log("finished"); }`,
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n");
+      const comments = '"# c\\n".repeat(1000).repeat(1000)';
+      return [
+        ["1-yaml.js", `import * as Y from "goccia:yaml";\nconst text = ${comments} + "a: 1\\n";\n` + repeat("Y.parse(text)")],
+        ["2-toml.js", `import * as T from "goccia:toml";\nconst text = ${comments} + "a = 1\\n";\n` + repeat("T.parse(text)")],
+        ["3-json.js", 'const text = " ".repeat(8000).repeat(1000) + "1";\n' + repeat("JSON.parse(text)")],
+        ["4-after.js", 'import * as Y from "goccia:yaml";\nimport * as T from "goccia:toml";\n' +
+          'console.log([Y.parse("a: [1, 2]").a.length, T.parse("b = 3").b, JSON.parse("[4]")[0]].join(" "));\n'],
+      ].map(([name, body]) => {
+        const file = join(dir, name);
+        writeFileSync(file, body);
+        return file;
+      });
+    };
+    // the run's four files in order, or the first way it went wrong
+    const runFiles = (limit: string, type: string, files: string[]): string | undefined => {
+      // one worker, so the four files run one after another in the same thread
+      const proc = spawnSync([RUNNER, "--output=json", "--jobs=1", limit, ...files], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      let json: { files?: { ok?: boolean; error?: { type?: string }; output?: string[] }[] };
+      try {
+        json = JSON.parse(proc.stdout.toString());
+      } catch {
+        return `${limit}: the runner printed no JSON (exit ${proc.exitCode}): ${proc.stderr.toString().slice(0, 400)}`;
+      }
+      for (const [i, file] of (json.files ?? []).slice(0, 3).entries()) {
+        const out: string[] = file?.output ?? [];
+        if (file?.ok !== false || file?.error?.type !== type || !out.includes("parsing") ||
+          out.some((line) => /finished|caught|finally ran/.test(line)))
+          return `${limit}: file ${i + 1} should end with ${type} inside its parse, got ${JSON.stringify(file?.error)} ` +
+            JSON.stringify(out);
+      }
+      const after = json.files?.[3];
+      if (after?.ok !== true || JSON.stringify(after?.output) !== JSON.stringify(["2 3 4"]))
+        return `${limit}: the file after the stopped parses should parse, got ${JSON.stringify(after?.error)} ` +
+          JSON.stringify(after?.output);
+      return undefined;
+    };
+    const counted = runFiles("--max-instructions=4000", "InstructionLimitError", writeFiles(40, join(tmp, "counted")));
+    if (counted !== undefined) throw new Error(counted);
+    // a deadline: a machine that stalls before "parsing" gets two more attempts
+    const timed = writeFiles(2000, join(tmp, "timed"));
+    expectInOneOfThreeAttempts("a parse stopped by --timeout should leave the next file of the run to parse",
+      () => runFiles("--timeout=300ms", "TimeoutError", timed));
   } finally {
     clean(tmp);
   }
