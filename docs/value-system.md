@@ -150,7 +150,18 @@ An array (`okArray`) keeps its indexed values in `Elements`, up to `ArrayDenseMa
 
 ### Property Order
 
-`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices. An arguments object's virtual `length` comes after its indices and before its shape's keys (`@@iterator`, `callee`, then what the script added), the order ES2026 §10.4.4.6 CreateUnmappedArgumentsObject and §10.4.4.7 CreateMappedArgumentsObject create them in. `DemoteArguments` keeps that order when a write makes the object ordinary: it rebuilds the shape from its prototype's root shape with the indices and `length` first and then the keys the shape held. A function's lazily created `prototype` property stays in its creation-time slot immediately after `length` and `name`: `InsertFunctionPrototype` inserts it there ahead of properties added before first use, and deleting `length` or `name` first materializes `prototype` so a re-created `length` or `name` moves after it.
+`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices. An arguments object's virtual `length` comes after its indices and before its shape's keys (`@@iterator`, `callee`, then what the script added), the order ES2026 §10.4.4.6 CreateUnmappedArgumentsObject and §10.4.4.7 CreateMappedArgumentsObject create them in. `DemoteArguments` keeps that order when a write makes the object ordinary: it rebuilds the shape from its prototype's root shape with the indices and `length` first and then the keys the shape held.
+
+A function's `prototype` object is made on first use, but its key keeps the place it had when the function was created, right after `length` and `name`:
+
+- `InsertFunctionPrototype` puts it there, ahead of properties added before the first use.
+- Deleting `length` or `name` makes `prototype` first, so a `length` or `name` added again comes after it.
+
+```js
+const f = function () {};
+f.foo = 1;
+Reflect.ownKeys(f); // ["length", "name", "prototype", "foo"]
+```
 
 ### Prototype Chain and Property Lookup
 
@@ -159,7 +170,7 @@ The prototype is part of the shape: `ProtoOf` reads `Shape^.Proto`, and `SetProt
 1. hands a proxy to its `get` trap, a module namespace to its export lookup and a mapped arguments object to its parameter map;
 2. answers a typed array's integer index from its elements (§10.4.5.4);
 3. looks the key up in the shape and calls an accessor's getter with the original receiver;
-4. answers the virtual properties (`length` of arrays, arguments objects and String objects, String indices, and a function's lazy `prototype` only when `FunctionHasPrototype` holds) and dense elements;
+4. answers the virtual properties (`length` of arrays, arguments objects and String objects, String indices) and dense elements, then makes a function's `prototype` if the function has one (`FunctionHasPrototype`) and it was never used;
 5. continues at `Shape^.Proto`.
 
 `GetV` adds the primitive receivers: a string answers `length` and indices itself, and every primitive continues at its wrapper prototype without allocating a wrapper. `GetElemV`, `SetV`, `SetElemV` and the strict forms (`SetVS`, `SetVT`) are the computed-key and `[[Set]]` counterparts; `HasPropertyV` is `[[HasProperty]]`. Compiled code reaches the same semantics through inline caches that record (shape, slot) for own properties and (receiver shape, holder, holder shape) for prototype hits ([Engine design § Objects](engine/design.md#objects)).

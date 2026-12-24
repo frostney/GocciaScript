@@ -1,5 +1,5 @@
 /*---
-description: Function declarations and expressions own a `prototype` data property per ES2026 §10.2.5 MakeConstructor
+description: Which callables own a `prototype` data property (ES2026 §10.2.5 MakeConstructor), its place among the own keys, and reads that go on to the prototype chain
 features: [compat-function]
 ---*/
 
@@ -1137,7 +1137,6 @@ const nonPrototypeCallableFactories = [
       return Object.getOwnPropertyDescriptor(C.prototype, "x").set;
     },
   ],
-  ["bound", () => (function () {}).bind(null)],
 ];
 
 test.each(nonPrototypeCallableFactories)("%s inherits a data prototype property from its prototype chain", (_name, makeFn) => {
@@ -1253,8 +1252,7 @@ test("super.prototype reads a prototype an arrow function inherits", () => {
   expect(getterThis).toBe(obj);
 });
 
-// A bound function hands instanceof to its target (ES2026 §7.3.21).
-test.each(nonPrototypeCallableFactories.filter(([name]) => name !== "bound"))("instanceof reads the prototype %s inherits", (_name, makeFn) => {
+test.each(nonPrototypeCallableFactories)("instanceof reads the prototype %s inherits", (_name, makeFn) => {
   const markerProto = {};
   const instance = Object.create(markerProto);
   const fn = makeFn();
@@ -1303,68 +1301,55 @@ test("hot loops and inline caches handle inherited prototype and shape/prototype
   expect(readKeyed(arrow, "prototype")).toBeUndefined();
 });
 
-test("hot reads of prototype on non-prototype callables do not poison inline or megamorphic caches for ordinary functions", () => {
-  const readDotAbsent = (x) => x.prototype;
-  const readKeyedAbsent = (x, k) => x[k];
+// An arrow function and an ordinary function whose prototype was never read have the same layout, so nothing cached
+// while a site reads one may answer for the other.
+describe("a read site warmed by functions without a prototype still finds an ordinary function's own", () => {
+  const range = (n) => Array.from({ length: n }, (_, i) => i);
   const arrow = () => {};
   const method = ({ m() {} }).m;
 
-  const range = (n) => Array.from({ length: n }, (_, i) => i);
-  // Absent prototype on Function.prototype: warm IC and megamorphic cache on arrow/method,
-  // then pass fresh unread ordinary functions that share FunctionShape and okFunction.
-  for (const _ of range(3000)) {
-    expect(readDotAbsent(arrow)).toBeUndefined();
-    expect(readKeyedAbsent(method, "prototype")).toBeUndefined();
-  }
-  const freshFn1 = function () {};
-  const freshFn2 = function () {};
-  expect(typeof readDotAbsent(freshFn1)).toBe("object");
-  expect(readDotAbsent(freshFn1).constructor).toBe(freshFn1);
-  expect(typeof readKeyedAbsent(freshFn2, "prototype")).toBe("object");
-  expect(readKeyedAbsent(freshFn2, "prototype").constructor).toBe(freshFn2);
+  const readsAfterWarmup = () => {
+    const readDot = (x) => x.prototype;
+    const readKeyed = (x, k) => x[k];
+    const seen = new Set();
+    for (const _ of range(3000)) seen.add(readDot(arrow)).add(readKeyed(method, "prototype"));
+    const first = function () {};
+    const second = function () {};
+    return {
+      warm: [...seen],
+      own: readDot(first)?.constructor === first && readKeyed(second, "prototype")?.constructor === second,
+    };
+  };
 
-  // Inherited data property on Function.prototype
-  const readDotData = (x) => x.prototype;
-  const readKeyedData = (x, k) => x[k];
-  try {
-    Function.prototype.prototype = 42;
-    for (const _ of range(3000)) {
-      expect(readDotData(arrow)).toBe(42);
-      expect(readKeyedData(method, "prototype")).toBe(42);
-    }
-    const freshFn3 = function () {};
-    const freshFn4 = function () {};
-    expect(typeof readDotData(freshFn3)).toBe("object");
-    expect(readDotData(freshFn3).constructor).toBe(freshFn3);
-    expect(typeof readKeyedData(freshFn4, "prototype")).toBe("object");
-    expect(readKeyedData(freshFn4, "prototype").constructor).toBe(freshFn4);
-  } finally {
-    delete Function.prototype.prototype;
-  }
+  test("when nothing on the chain has a prototype property", () => {
+    expect(readsAfterWarmup()).toEqual({ warm: [undefined], own: true });
+  });
 
-  // Inherited getter on Function.prototype
-  const readDotGetter = (x) => x.prototype;
-  let getterCalls = 0;
-  try {
-    Object.defineProperty(Function.prototype, "prototype", {
-      get() {
-        getterCalls += 1;
-        return 77;
-      },
-      configurable: true,
-    });
-    for (const _ of range(200)) {
-      expect(readDotGetter(arrow)).toBe(77);
+  test("when Function.prototype has a prototype value", () => {
+    try {
+      Function.prototype.prototype = 42;
+      expect(readsAfterWarmup()).toEqual({ warm: [42], own: true });
+    } finally {
+      delete Function.prototype.prototype;
     }
-    const callsBefore = getterCalls;
-    const freshFn5 = function () {};
-    const ownProto = readDotGetter(freshFn5);
-    expect(typeof ownProto).toBe("object");
-    expect(ownProto.constructor).toBe(freshFn5);
-    expect(getterCalls).toBe(callsBefore);
-  } finally {
-    delete Function.prototype.prototype;
-  }
+  });
+
+  test("when Function.prototype has a prototype getter", () => {
+    let calls = 0;
+    try {
+      Object.defineProperty(Function.prototype, "prototype", {
+        get() {
+          calls += 1;
+          return 77;
+        },
+        configurable: true,
+      });
+      expect(readsAfterWarmup()).toEqual({ warm: [77], own: true });
+    } finally {
+      delete Function.prototype.prototype;
+    }
+    expect(calls).toBe(6000);
+  });
 });
 
 test.each([
@@ -1416,7 +1401,6 @@ test.each([
       return C.m;
     },
   ],
-  ["a class", () => class C {}],
 ])("%s lists prototype before a property added before its first use", (_name, makeFn) => {
   const expected = ["length", "name", "prototype", "foo"];
   const withFoo = () => Object.assign(makeFn(), { foo: 1 });

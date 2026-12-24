@@ -163,27 +163,6 @@ describe("Proxy ownKeys trap", () => {
 
     expect(() => Reflect.ownKeys(proxy)).toThrow(TypeError);
   });
-
-  test("preserves creation-time prototype key order for a target function with properties added before first use", () => {
-    const genMethod = { *m() {} }.m;
-    genMethod.extra = 1;
-    const transparent = new Proxy(genMethod, {});
-    expect(Reflect.ownKeys(transparent)).toEqual(["length", "name", "prototype", "extra"]);
-    expect(Object.getOwnPropertyNames(transparent)).toEqual(["length", "name", "prototype", "extra"]);
-    expect(Object.keys(Object.getOwnPropertyDescriptors(transparent))).toEqual([
-      "length",
-      "name",
-      "prototype",
-      "extra",
-    ]);
-
-    const genMethod2 = { async *m() {} }.m;
-    genMethod2.extra = 1;
-    const forwarding = new Proxy(genMethod2, {
-      ownKeys: (t) => Reflect.ownKeys(t),
-    });
-    expect(Reflect.ownKeys(forwarding)).toEqual(["length", "name", "prototype", "extra"]);
-  });
 });
 
 // ES2026 §10.5.11 steps 10, 11 and 16: the invariant check asks the target

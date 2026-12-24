@@ -76,58 +76,60 @@ test("with deletes and assigns prototype on an unread function", () => {
   expect(Object.hasOwn(globalThis, "prototype")).toBe(false);
 });
 
-test("with resolves inherited prototype on non-prototype callables", () => {
-  const factories = [
-    () => () => {},
-    () => async () => {},
-    () => ({ m() {} }).m,
-    () => async function () {},
-    () => ({ async m() {} }).m,
-    () => Object.getOwnPropertyDescriptor({ get x() {} }, "x").get,
-    () => Object.getOwnPropertyDescriptor({ set x(_v) {} }, "x").set,
-  ];
-
-  for (const makeFn of factories) {
+describe.each([
+  ["an arrow function", () => () => {}],
+  ["an async arrow function", () => async () => {}],
+  ["a method", () => ({ m() {} }).m],
+  ["an async function", () => async function () {}],
+  ["an async method", () => ({ async m() {} }).m],
+  ["a getter", () => Object.getOwnPropertyDescriptor({ get x() {} }, "x").get],
+  ["a setter", () => Object.getOwnPropertyDescriptor({ set x(_v) {} }, "x").set],
+])("with on %s", (_name, makeFn) => {
+  test("resolves an inherited prototype value", () => {
     const fn = makeFn();
     Object.setPrototypeOf(fn, { prototype: 42 });
-    let dataVal;
+    let value;
     with (fn) {
-      dataVal = prototype;
+      value = prototype;
     }
-    expect(dataVal).toBe(42);
+    expect(value).toBe(42);
+  });
 
-    const child = Object.create(fn);
-    let childVal;
-    with (child) {
-      childVal = prototype;
+  test("resolves it through an object that inherits from the function", () => {
+    const fn = makeFn();
+    Object.setPrototypeOf(fn, { prototype: 42 });
+    let value;
+    with (Object.create(fn)) {
+      value = prototype;
     }
-    expect(childVal).toBe(42);
+    expect(value).toBe(42);
+  });
 
-    const fnGetter = makeFn();
-    fnGetter.tag = "with-receiver";
-    let getterThis;
-    Object.setPrototypeOf(fnGetter, {
+  test("calls an inherited prototype getter with the function as this", () => {
+    const fn = makeFn();
+    Object.setPrototypeOf(fn, {
       get prototype() {
-        getterThis = this;
-        return this.tag;
+        return this;
       },
     });
-    let getterVal;
-    with (fnGetter) {
-      getterVal = prototype;
+    let value;
+    with (fn) {
+      value = prototype;
     }
-    expect(getterVal).toBe("with-receiver");
-    expect(getterThis).toBe(fnGetter);
+    expect(value).toBe(fn);
+  });
 
-    const fnBase = makeFn();
+  test("resolves the prototype an ordinary function has not created yet", () => {
+    const fn = makeFn();
     const base = function () {};
-    Object.setPrototypeOf(fnBase, base);
-    let baseVal;
-    with (fnBase) {
-      baseVal = prototype;
+    Object.setPrototypeOf(fn, base);
+    let value;
+    with (fn) {
+      value = prototype;
     }
-    expect(baseVal).toBe(base.prototype);
-  }
+    expect(typeof value).toBe("object");
+    expect(value).toBe(base.prototype);
+  });
 });
 
 test("with assigns prototype on a function with earlier properties without changing key order", () => {

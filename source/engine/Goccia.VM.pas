@@ -4675,7 +4675,7 @@ begin
   Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
 end;
 
-{ ES2026 §10.2.5 MakeConstructor, §15.2.4-15.2.5, §15.5.3-15.5.4, §15.6.3-15.6.4, §10.1.11.1 OrdinaryOwnPropertyKeys:
+{ ES2026 §10.2.5 MakeConstructor and §10.1.11.1 OrdinaryOwnPropertyKeys, for the functions FunctionHasPrototype names:
   inserts a function's lazily created 'prototype' property at its creation-time slot (immediately after 'length' and
   'name', ahead of any properties added before first use) while keeping prototype object allocation lazy }
 procedure InsertFunctionPrototype(F, V: TValue); noinline;

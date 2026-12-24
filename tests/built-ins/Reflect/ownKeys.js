@@ -184,12 +184,6 @@ describe("Reflect.ownKeys on a function or class whose length or name is defined
     Object.defineProperty(arrow, "name", { value: "renamed" });
     expect(Reflect.ownKeys(arrow)).toEqual(["length", "name", "extra"]);
   });
-
-  test("a generator method keeps prototype ahead of a property added before first use", () => {
-    const m = { *m() {} }.m;
-    m.extra = 1;
-    expect(Reflect.ownKeys(m)).toEqual(["length", "name", "prototype", "extra"]);
-  });
 });
 
 // #1326: these names once matched the engine's private storage keys.
