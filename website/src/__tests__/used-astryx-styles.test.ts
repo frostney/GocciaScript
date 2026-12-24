@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -81,4 +82,43 @@ test("a component loaded later counts, and one that is not does not", () => {
   expect([...later].filter((name) => !card.has(name)).length).toBeGreaterThan(
     50,
   );
+});
+
+test("an import whose styles it could not tell stops the build", () => {
+  for (const id of ["@astryxdesign/core", "@astryxdesign/core/NoSuchThing"]) {
+    const site = siteWith(`import { Card } from "${id}";`);
+    try {
+      expect(() => usedAstryxClasses(site)).toThrow(`imports "${id}"`);
+    } finally {
+      rmSync(site, { recursive: true, force: true });
+    }
+  }
+});
+
+test("Astryx's own stylesheet keeps what a component of the site needs", () => {
+  const css = readFileSync(
+    path.join(SITE, "node_modules/@astryxdesign/core/dist/astryx.css"),
+    "utf8",
+  );
+  const site = siteWith('import { Tab } from "@astryxdesign/core/TabList";');
+  const environment = process.env.NODE_ENV;
+  try {
+    Object.assign(process.env, { NODE_ENV: "production" });
+    const kept: string = postcss([usedAstryxStyles(site)]).process(css, {
+      from: undefined,
+    }).css;
+    const rules = (source: string) =>
+      new Set(
+        [...source.matchAll(/\.(x[0-9a-z]{4,8})\b/g)].map(([, name]) => name),
+      );
+    // Every rule of a class that TabList's modules name is still there.
+    const used = usedAstryxClasses(site);
+    const needed = [...rules(css)].filter((name) => used.has(name));
+    expect(needed.length).toBeGreaterThan(100);
+    expect(needed.filter((name) => !rules(kept).has(name))).toEqual([]);
+    expect(kept.length).toBeLessThan(css.length / 2);
+  } finally {
+    Object.assign(process.env, { NODE_ENV: environment });
+    rmSync(site, { recursive: true, force: true });
+  }
 });

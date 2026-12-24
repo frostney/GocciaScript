@@ -7,7 +7,7 @@ import { TopNav, TopNavItem } from "@astryxdesign/core/TopNav";
 import { VStack } from "@astryxdesign/core/VStack";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { type ComponentType, useEffect, useState } from "react";
+import { type ComponentType, useEffect, useId, useState } from "react";
 import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { LogoMark } from "@/components/logo-mark";
 import type { PhoneMenuProps } from "@/components/phone-menu";
@@ -38,6 +38,7 @@ function isActive(pathname: string, href: string): boolean {
 export function SiteShell({ children }: { children: React.ReactNode }) {
   const [conformance, setConformance] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = useId();
   const [PhoneMenu, setPhoneMenu] =
     useState<ComponentType<PhoneMenuProps> | null>(null);
   const theme = useSiteTheme();
@@ -172,6 +173,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
                   variant="ghost"
                   aria-haspopup="dialog"
                   aria-expanded={menuOpen}
+                  aria-controls={PhoneMenu ? menuId : undefined}
                   onClick={() => {
                     setMenuOpen(true);
                     loadPhoneMenu();
@@ -183,6 +185,7 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
         </VStack>
         {PhoneMenu && (
           <PhoneMenu
+            id={menuId}
             isOpen={menuOpen}
             onOpenChange={setMenuOpen}
             links={TABS.map((tab) => ({

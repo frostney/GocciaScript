@@ -11,11 +11,15 @@ function sourceFiles(directory) {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory())
       return entry.name === "__tests__" ? [] : sourceFiles(file);
-    return /\.(tsx?|mjs)$/.test(file) ? [file] : [];
+    return /\.[cm]?[jt]sx?$/.test(file) ? [file] : [];
   });
 }
 
-const importsOf = (code) => [...code.matchAll(IMPORT)].map((match) => match[1]);
+/** A comment that starts a line. Astryx's examples in them have imports. */
+const COMMENT = /^[ \t]*(?:\/\*[\s\S]*?\*\/|\/\/.*)/gm;
+
+const importsOf = (code) =>
+  [...code.replace(COMMENT, "").matchAll(IMPORT)].map((match) => match[1]);
 
 /** The StyleX classes in every Astryx module that the source of the site at
  *  `site` can load, by an import or a dynamic one. */
@@ -24,22 +28,32 @@ export function usedAstryxClasses(site) {
   const { exports } = JSON.parse(
     readFileSync(path.join(core, "package.json"), "utf8"),
   );
-  const pending = sourceFiles(path.join(site, "src"))
-    .flatMap((file) => importsOf(readFileSync(file, "utf8")))
-    .filter((id) => id.startsWith(`${PACKAGE}/`))
-    .map((id) => exports[`.${id.slice(PACKAGE.length)}`]?.default)
-    .filter(Boolean)
-    .map((file) => path.join(core, file));
+  /** The module `id` names in `file`, or null for another package's. A module
+   *  it cannot find would leave a component without its styles. */
+  const astryxModule = (id, file) => {
+    if (id.startsWith(".") && file.startsWith(core))
+      return path.resolve(file, "..", id);
+    if (id !== PACKAGE && !id.startsWith(`${PACKAGE}/`)) return null;
+    const target = exports[`.${id.slice(PACKAGE.length)}`];
+    if (id === PACKAGE || !target)
+      throw new Error(
+        `${file} imports "${id}": import each Astryx component from its own path, such as "${PACKAGE}/Card", so that the build can tell which styles the site needs`,
+      );
+    return path.join(core, target.default ?? target);
+  };
+  const modulesIn = (file) =>
+    importsOf(readFileSync(file, "utf8"))
+      .map((id) => astryxModule(id, file))
+      .filter((module) => module !== null);
+  const pending = sourceFiles(path.join(site, "src")).flatMap(modulesIn);
   const modules = new Set();
   const classes = new Set();
   for (let file = pending.pop(); file; file = pending.pop()) {
     if (modules.has(file) || !file.endsWith(".js")) continue;
     modules.add(file);
-    const code = readFileSync(file, "utf8");
-    for (const [name] of code.matchAll(STYLEX_CLASS)) classes.add(name);
-    for (const id of importsOf(code)) {
-      if (id.startsWith(".")) pending.push(path.resolve(file, "..", id));
-    }
+    for (const [name] of readFileSync(file, "utf8").matchAll(STYLEX_CLASS))
+      classes.add(name);
+    pending.push(...modulesIn(file));
   }
   return classes;
 }

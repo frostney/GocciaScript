@@ -187,11 +187,6 @@ export function CommandTabs({
   const [active, setActive] = useState<string>(tabs[0]?.key ?? "");
   const panelId = useId();
   const activeLabel = tabs.find((tab) => tab.key === active)?.label;
-  const commandSet = tabs.some((tab) => tab.key === "macos")
-    ? "os"
-    : tabs.some((tab) => tab.key === "npm")
-      ? "package-manager"
-      : "generic";
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -234,7 +229,7 @@ export function CommandTabs({
   };
 
   return (
-    <div className="cmd-tabs-wrap" data-command-set={commandSet}>
+    <div className="cmd-tabs-wrap">
       <TabList
         className="cmd-tabs"
         value={active}

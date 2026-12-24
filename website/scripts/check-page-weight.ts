@@ -26,6 +26,12 @@ import { brotliCompressSync } from "node:zlib";
 export type Weight = { js: number; css: number };
 export type Weights = Record<string, Weight>;
 
+/** The part of Next's client reference manifest that says what a page loads. */
+type Manifest = {
+  entryJSFiles: Record<string, string[]>;
+  entryCSSFiles: Record<string, { path: string }[]>;
+};
+
 const WEIGHT_FILE = "page-weight.json";
 const TOLERANCE = 1.05;
 
@@ -44,17 +50,17 @@ export function pageFiles(
       path.join(next, `server/app${entry}_client-reference-manifest.js`),
       "utf8",
     );
-    const start = `globalThis.__RSC_MANIFEST[${JSON.stringify(entry)}] = `;
-    const manifest = JSON.parse(
-      source.slice(source.indexOf(start) + start.length).replace(/;\s*$/, ""),
-    ) as {
-      entryJSFiles: Record<string, string[]>;
-      entryCSSFiles: Record<string, { path: string }[]>;
-    };
-    /** Whether an entry's file is this page or a layout around it. */
+    // The file is a script that fills this global.
+    const scope: { __RSC_MANIFEST?: Record<string, Manifest> } = {};
+    new Function("globalThis", source)(scope);
+    const manifest = scope.__RSC_MANIFEST?.[entry];
+    if (!manifest) throw new Error(`the build has no manifest for ${entry}`);
+    /** Whether an entry's file is this page or one around it. */
     const onPage = ([file]: [string, unknown]) => {
       const [, directory, name] =
-        file.match(/\/src\/app(\/.*)?\/(page|layout|template)$/) ?? [];
+        file.match(
+          /\/src\/app(\/.*)?\/(page|layout|template|error|loading)$/,
+        ) ?? [];
       return name === "page"
         ? `${directory ?? ""}/page` === entry
         : name !== undefined && entry.startsWith(`${directory ?? ""}/`);

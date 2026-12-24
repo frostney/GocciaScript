@@ -8,29 +8,34 @@ const POSTHOG_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 const POSTHOG_HOST =
   process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "https://eu.i.posthog.com";
 
-/** Errors from before the client was there. It reports them once it is. */
+/** Errors from while the client loads. It reports them once it is there. */
 const earlyErrors: unknown[] = [];
 const onError = (event: ErrorEvent) =>
   earlyErrors.push(event.error ?? event.message);
 const onRejection = (event: PromiseRejectionEvent) =>
   earlyErrors.push(event.reason);
 
-function pageLoaded(): Promise<void> {
-  if (document.readyState === "complete") return Promise.resolve();
+/** When the browser has nothing else to do, at the latest after 2 seconds:
+ *  the page itself comes first, and a short visit still counts. */
+function idle(): Promise<void> {
   return new Promise((resolve) => {
-    window.addEventListener("load", () => resolve(), { once: true });
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => resolve(), { timeout: 2000 });
+    } else {
+      setTimeout(resolve, 200);
+    }
   });
 }
 
 let client: Promise<PostHog> | null = null;
 
 /** The PostHog client. It is 38 KB that no page needs to work, so it is
- *  loaded after the page, and what happens until then waits for it. */
+ *  loaded after what the page needs, and events until then wait for it. */
 function loadClient(key: string): Promise<PostHog> {
   if (client) return client;
   window.addEventListener("error", onError);
   window.addEventListener("unhandledrejection", onRejection);
-  client = pageLoaded()
+  client = idle()
     .then(() => import("posthog-js"))
     .then(({ default: posthog }) => {
       posthog.init(key, {
@@ -70,8 +75,13 @@ export function captureClientEvent(
   properties: Record<string, unknown>,
 ): void {
   if (!POSTHOG_KEY || typeof window === "undefined") return;
+  // PostHog reads these when it sends. A first event waits for it, and the
+  // visitor may be on another page by then.
+  const timestamp = new Date();
+  const $pathname = window.location.pathname;
   loadClient(POSTHOG_KEY).then(
-    (posthog) => posthog.capture(event, properties),
+    (posthog) =>
+      posthog.capture(event, { $pathname, ...properties }, { timestamp }),
     () => {},
   );
 }

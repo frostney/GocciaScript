@@ -68,7 +68,7 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
         />
       </head>
-      <body data-grain="true">
+      <body>
         <SiteTheme />
         <SiteShell>{children}</SiteShell>
         {/* `<Analytics>` reads `useSearchParams()` for page-view URLs,
