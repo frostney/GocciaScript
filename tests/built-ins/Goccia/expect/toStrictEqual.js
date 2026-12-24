@@ -830,3 +830,65 @@ describe("toStrictEqual with matchers whose samples hold themselves", () => {
     expect(m1).toStrictEqual(expect.arrayContaining([m3]));
   });
 });
+
+describe("toStrictEqual compares an object's own enumerable symbol keys, as Vitest does", () => {
+  const s = Symbol("s");
+
+  test("an object with a symbol key differs from one without it", () => {
+    expect({ [s]: 1 }).not.toStrictEqual({});
+  });
+
+  test("symbol keys holding different values differ", () => {
+    expect({ [s]: 1 }).not.toStrictEqual({ [s]: 2 });
+  });
+
+  test("symbol keys holding undefined match", () => {
+    expect({ [s]: undefined }).toStrictEqual({ [s]: undefined });
+    expect({ [s]: undefined }).not.toStrictEqual({});
+  });
+
+  test("an array's symbol keys count", () => {
+    expect(Object.assign([1], { [s]: 1 })).not.toStrictEqual([1]);
+  });
+});
+
+describe("toStrictEqual counts only an array's own indices, as Vitest does", () => {
+  test("a hole whose index the prototype holds stays a hole", () => {
+    const a = Object.setPrototypeOf([,], Object.assign(Object.create(Array.prototype), { 0: 1 }));
+    expect(a).not.toStrictEqual([1]);
+  });
+});
+
+describe("toStrictEqual compares the own entries of an iterable below an array loosely, as Vitest does", () => {
+  const str = (x) => Object.assign(new String("a"), { x });
+  const typed = (x) => Object.assign(new Uint8Array([1]), { x });
+
+  test("a String object in an array", () => {
+    expect([str({ k: undefined })]).toStrictEqual([str({})]);
+  });
+
+  test("a typed array in an array", () => {
+    expect([typed({ k: undefined })]).toStrictEqual([typed({})]);
+  });
+
+  test("a String object not in an array still counts a key holding undefined", () => {
+    expect(str({ k: undefined })).not.toStrictEqual(str({}));
+  });
+
+  test("a typed array not in an array still counts a key holding undefined", () => {
+    expect(typed({ k: undefined })).not.toStrictEqual(typed({}));
+  });
+
+  test("a plain object in an array still counts a key holding undefined", () => {
+    expect([{ o: { k: undefined } }]).not.toStrictEqual([{ o: {} }]);
+  });
+
+  test("the type check stays below the array", () => {
+    class Box {
+      constructor(k) {
+        this.k = k;
+      }
+    }
+    expect([str(new Box(1))]).not.toStrictEqual([str({ k: 1 })]);
+  });
+});

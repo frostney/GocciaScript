@@ -627,3 +627,24 @@ describe("the equals an expect.extend matcher is given, on matchers whose sample
     expect(equals(m1, expect.arrayContaining([m3]), [iterableEquality])).toBe(false);
   });
 });
+
+describe("the equals an expect.extend matcher is given compares symbol keys and own indices as Vitest's does", () => {
+  const s = Symbol("s");
+
+  test("a symbol key counts, with or without strictCheck", () => {
+    expect(equals({ [s]: 1 }, { [s]: 1 })).toBe(true);
+    expect(equals({ [s]: 1 }, { [s]: 2 })).toBe(false);
+    expect(equals({ [s]: 1 }, {}, [], true)).toBe(false);
+    expect({ [s]: 1 }).not.toEqualLoosely({});
+  });
+
+  test("a symbol key holding undefined counts", () => {
+    expect(equals({ [s]: undefined }, {})).toBe(false);
+    expect(equals({ [s]: undefined }, { [s]: undefined }, [], true)).toBe(true);
+  });
+
+  test("a hole stays a hole when the prototype holds its index", () => {
+    const proto = Object.assign(Object.create(Array.prototype), { 0: 1 });
+    expect(equals(Object.setPrototypeOf([, 2], proto), [1, 2])).toBe(false);
+  });
+});

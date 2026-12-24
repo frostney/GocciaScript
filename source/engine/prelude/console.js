@@ -21,6 +21,7 @@
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const ObjectPrototypePropertyIsEnumerable = uncurryThis(Object.prototype.propertyIsEnumerable);
+  const getOwnPropertySymbols = Object.getOwnPropertySymbols;
   const MapPrototypeGet = uncurryThis(Map.prototype.get), MapPrototypeSet = uncurryThis(Map.prototype.set);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeDelete = uncurryThis(Map.prototype.delete);
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -79,7 +80,7 @@
   const stringProp = (o, k) => { const v = o[k]; return typeof v === 'string' ? v : ''; };
 
   // { text, multi }
-  function properties(o, depth, consoleForm, skip) {
+  function properties(o, depth, consoleForm, skip, symbols) {
     const out = [];
     let multi = false;
     const keys = ObjectKeys(o);
@@ -90,8 +91,25 @@
       multi = multi || r.multi;
       append(out, k + ': ' + r.text);
     }
+    if (symbols) {
+      const all = getOwnPropertySymbols(o);
+      for (let i = 0; i < all.length; i++) {
+        if (!ObjectPrototypePropertyIsEnumerable(o, all[i])) continue;
+        const r = render(o[all[i]], true, depth + 1, consoleForm);
+        multi = multi || r.multi;
+        append(out, '[' + apply(symToString, all[i], []) + ']: ' + r.text);
+      }
+    }
     return { entries: out, multi };
   }
+  // the display form also prints an object's own enumerable symbols, after its string keys and labelled as Vitest
+  // labels them, since the test library's equality compares them: a failed toEqual whose sides differ only there
+  // would otherwise print alike. As in Vitest's printing, only an object that is not a boxed primitive or a function
+  // shows them (an array, an error, a typed array or a buffer does not), so no other symbol's getter runs for a message
+  const isBoxed = ((brands) => (v) => {
+    for (let i = 0; i < brands.length; i++) if (brands[i](v)) return true;
+    return false;
+  })([String, Number, Boolean, Symbol, BigInt].map((C) => brand(C.prototype.valueOf)));
   function functionBase(f) {
     let src = '';
     try { src = apply(fnToString, f, []); } catch {}
@@ -310,7 +328,7 @@
       const name = SHOWING.named(v, depth, DEPTH);
       if (name !== undefined) return { text: name, multi: false };
     }
-    const p = properties(v, depth, consoleForm, []);
+    const p = properties(v, depth, consoleForm, [], !consoleForm && t === 'object' && !isBoxed(v));
     return { text: p.entries.length === 0 ? '{}' : join('', '{', '}', p.entries, p.multi), multi: p.multi };
   }
   const inspect = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, true).text; };

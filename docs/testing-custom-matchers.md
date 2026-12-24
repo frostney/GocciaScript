@@ -106,7 +106,7 @@ Write the matcher as a method, as the examples do, not as an arrow function, so 
 
 ## `this.equals`
 
-`this.equals(a, b)` compares two values the way Vitest's `equals` does. Called with no testers, it compares Dates, RegExps, URLs, errors, boxed primitives and Temporal values by what they hold, and any other object by its own enumerable keys. That makes it looser than `.toEqual()`: a `Set`, a `Map` or another iterable has no such keys, so any two `Set`s, or any two `Map`s, are equal to it. Pass `this.utils.iterableEquality` to compare their contents.
+`this.equals(a, b)` compares two values the way Vitest's `equals` does. Called with no testers, it compares Dates, RegExps, URLs, errors, boxed primitives and Temporal values by what they hold, and any other object by its own enumerable keys, symbol keys included. That makes it looser than `.toEqual()`: a `Set`, a `Map` or another iterable has no such keys, so any two `Set`s, or any two `Map`s, are equal to it. Pass `this.utils.iterableEquality` to compare their contents.
 
 The third argument lists the testers to use. A tester is a function that takes two values and returns `true` or `false` to decide, or `undefined` to leave the pair to the next tester and then to the comparison itself:
 

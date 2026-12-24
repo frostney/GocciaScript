@@ -64,3 +64,13 @@ describe("expect.objectContaining with a Set", () => {
     expect(seen).toEqual([a, b]);
   });
 });
+
+describe("expect.objectContaining compares symbol keys below its own keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("a value's symbol key counts", () => {
+    expect({ a: { [s]: 1 } }).toEqual(expect.objectContaining({ a: { [s]: 1 } }));
+    expect({ a: { [s]: 1 } }).not.toEqual(expect.objectContaining({ a: { [s]: 2 } }));
+    expect({ a: { [s]: 1 } }).not.toEqual(expect.objectContaining({ a: {} }));
+  });
+});

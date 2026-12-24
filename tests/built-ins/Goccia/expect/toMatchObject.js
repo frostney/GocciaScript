@@ -1576,3 +1576,76 @@ describe("toMatchObject compares two matchers' samples in full", () => {
     expect(A).not.toMatchObject(B);
   });
 });
+
+describe("toMatchObject with symbol keys, as Vitest compares them", () => {
+  const s = Symbol("s");
+
+  test("a shape's symbol keys are not compared", () => {
+    expect({ a: { [s]: 1 } }).toMatchObject({ a: { [s]: 2 } });
+  });
+
+  test("a received array's symbol keys count against an expected array", () => {
+    expect(Object.assign([1], { [s]: 1 })).not.toMatchObject([1]);
+  });
+
+  test("a received error's symbol key that the expected error lacks is allowed", () => {
+    expect(Object.assign(new Error("e"), { [s]: 1 })).toMatchObject(new Error("e"));
+  });
+});
+
+describe("toMatchObject with an expected error matches the received error's keys as a shape, as Vitest does", () => {
+  const withKeys = (message, keys) => Object.assign(new Error(message), keys);
+
+  test("a received key that the expected error lacks is allowed", () => {
+    expect(withKeys("e", { x: 1 })).toMatchObject(new Error("e"));
+  });
+
+  test("an expected key that the received error lacks does not match", () => {
+    expect(new Error("e")).not.toMatchObject(withKeys("e", { x: 1 }));
+  });
+
+  test("a key's value is matched as a shape", () => {
+    expect(withKeys("e", { x: { a: 1, b: 2 } })).toMatchObject(withKeys("e", { x: { a: 1 } }));
+    expect(withKeys("e", { x: { a: 1 } })).not.toMatchObject(withKeys("e", { x: { a: 2 } }));
+  });
+
+  test("the message, the name and the class must still match", () => {
+    expect(new Error("e")).not.toMatchObject(new Error("f"));
+    expect(new TypeError("e")).not.toMatchObject(new Error("e"));
+  });
+
+  test("an expected cause is matched as a shape", () => {
+    expect(new Error("e", { cause: { a: 1, b: 2 } })).toMatchObject(new Error("e", { cause: { a: 1 } }));
+    expect(new Error("e")).not.toMatchObject(new Error("e", { cause: { a: 1 } }));
+  });
+
+  test("an AggregateError's errors are matched as shapes", () => {
+    expect(new AggregateError([{ a: 1, b: 2 }], "m")).toMatchObject(new AggregateError([{ a: 1 }], "m"));
+  });
+
+  test("an error below a key or in an array is matched the same way", () => {
+    expect({ k: withKeys("e", { x: 1 }) }).toMatchObject({ k: new Error("e") });
+    expect([withKeys("e", { x: 1 })]).toMatchObject([new Error("e")]);
+  });
+});
+
+describe("toMatchObject with two typed arrays matches their entries as shapes, as Vitest does", () => {
+  const typed = (keys) => Object.assign(new Uint8Array([1]), keys);
+
+  test("an entry's object describes a subset of the received one", () => {
+    expect(typed({ a: { x: 1, y: 2 } })).toMatchObject(typed({ a: { x: 1 } }));
+  });
+
+  test("an entry's object below a key describes a subset too", () => {
+    expect({ k: typed({ a: { x: 1, y: 2 } }) }).toMatchObject({ k: typed({ a: { x: 1 } }) });
+  });
+
+  test("the entries must still be as many", () => {
+    expect(typed({ a: 1, b: 2 })).not.toMatchObject(typed({ a: 1 }));
+  });
+
+  test("the elements must still be equal", () => {
+    expect(new Uint8Array([1, 2])).not.toMatchObject(new Uint8Array([1, 3]));
+    expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
+  });
+});
