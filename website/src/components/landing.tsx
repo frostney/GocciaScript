@@ -1213,7 +1213,7 @@ export function Landing({
                 an implemented form the recommended profile leaves out. Dynamic
                 source exposure is separate: the host removes{" "}
                 <code className={inlineCodeClass}>eval</code>, and no setting
-                installs it, and{" "}
+                installs it, while{" "}
                 <code className={inlineCodeClass}>Function()</code> requires the
                 explicit{" "}
                 <code className={inlineCodeClass}>
