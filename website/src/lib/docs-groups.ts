@@ -97,10 +97,8 @@ const USE: DocsGroup[] = [
         text: "Every option as a setting in a file.",
       },
       {
-        path: "docs/permissions.md",
-        section: "sandbox-mode",
-        title: "Sandbox mode",
-        text: "Run a script on a copy of its files, and get back what it changed.",
+        path: "docs/sandbox.md",
+        text: "Run a script on copies of its files, limit it, and see what it changed.",
       },
       {
         path: "docs/permissions.md",

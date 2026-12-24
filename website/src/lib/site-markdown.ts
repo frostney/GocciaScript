@@ -76,6 +76,26 @@ import {
   RESULTS_READING,
   RESULTS_TITLE,
 } from "@/lib/results-text";
+import {
+  ADD,
+  ADD_TITLE,
+  commandLine,
+  HOSTS_LINK,
+  HOSTS_TEXT,
+  HOSTS_TITLE,
+  LIMITS,
+  LIMITS_ALWAYS,
+  LIMITS_LINK,
+  LIMITS_TITLE,
+  ONE_CALL,
+  outputLines,
+  PROGRAMS,
+  type RunSample,
+  SANDBOX_DESCRIPTION,
+  SANDBOX_INTRO,
+  SANDBOX_TITLE,
+  TASK,
+} from "@/lib/sandbox";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import type { Figures } from "@/lib/tables";
 import {
@@ -89,7 +109,6 @@ import {
   loadTest262DashboardData,
   type Test262DashboardData,
 } from "@/lib/test262-dashboard";
-import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
 import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
@@ -590,83 +609,72 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
 }
 
 function sandboxMarkdown(): string {
-  const gocciaFlow = TOOL_CALL_FLOWS.goccia;
-  const runnerCommand = `# run from the directory holding goccia.json and main.js
-# once: review and trust the sandbox section
-./build/GocciaRunner --trust goccia.json
-
-./build/GocciaRunner main.js --diff=unified`;
-  const sandboxConfig = `{
-  "sandbox": {
-    "copy": ["project=/", "tools"],
-    "copy-rw": ["out"]
-  },
-  "max-fs-bytes": "32MiB"
-}`;
-  const vfsScript = `import fs from "fs";
-import { $, runScript } from "goccia";
-
-fs.mkdirSync("/out", { recursive: true });
-fs.writeFileSync("/out/summary.txt", "ready\\n");
-
-const audit = runScript("/tools/audit.js", {
-  sandbox: true,
-  copy: ["/tools/audit.js", "/out=/input"],
-  diff: true,
-});
-
-console.log(await $\`cat /out/summary.txt\`.text());
-console.log(audit.diff);`;
-
-  return [
-    frontmatter(
-      "Sandbox - GocciaScript",
-      "AI-agent execution under explicit host control, with capability gates, limits, structured results, and a virtual filesystem of copied inputs.",
-    ),
-    "",
-    "# Sandbox",
-    "",
-    "GocciaRunner's sandbox mode, a reference host built on the engine's capability model, runs AI-agent scripts under explicit host-defined capabilities. Scripts receive only the data, modules, and capabilities the host provides, run with explicit limits, and return structured results that the host can inspect.",
-    "",
-    "In filesystem workflows, host paths are copied into a virtual filesystem, sandbox writes stay in that filesystem, and changes are surfaced as explicit diffs.",
-    "",
-    "## Agent flow",
-    "",
-    list([
-      "AI agent emits GocciaScript via a tool call.",
-      "Goccia sandbox runs the script over `--copy` inputs and any `--modules` named on the command line, with capability gates, timeout, and memory cap.",
-      "The host receives a structured JSON result.",
+  const sample = (one: RunSample) => [
+    ...one.files.flatMap(({ name, language, text }) => [
+      `\`${name}\`:`,
+      "",
+      fence(text.trimEnd(), language),
+      "",
     ]),
+    ...one.options.flatMap((option) => [
+      fence(
+        [
+          `$ ${commandLine(one, option)}`,
+          ...outputLines(option.output).map(({ text }) => text),
+        ].join("\n"),
+        "text",
+      ),
+      "",
+    ]),
+  ];
+  return [
+    frontmatter("Sandbox - GocciaScript", SANDBOX_DESCRIPTION),
     "",
-    "## Virtual filesystem runner",
+    `# ${SANDBOX_TITLE}`,
     "",
-    'GocciaRunner\'s sandbox mode runs the entry inside an isolated virtual filesystem. `--copy` and the `sandbox` section of `goccia.json` copy files in before execution; they are snapshots, not live mounts, and only `--copy-rw` inputs are written back after a successful run. Source can import `"fs"` for Node-compatible synchronous, callback, and promise methods over the sandbox filesystem, and `"goccia"` for shell commands or nested execution.',
+    SANDBOX_INTRO,
     "",
-    fence(runnerCommand, "bash"),
+    ...sample(TASK),
+    "[Install](/installation)",
     "",
-    "`goccia.json`:",
+    `## ${LIMITS_TITLE}`,
     "",
-    fence(sandboxConfig, "json"),
+    LIMITS_ALWAYS,
     "",
-    "Inside the sandbox:",
+    ...LIMITS.flatMap((limit) => [
+      `### ${limit.label}: \`${limit.flag}\``,
+      "",
+      limit.text,
+      "",
+      ...sample(limit),
+    ]),
+    link(LIMITS_LINK),
     "",
-    fence(vfsScript, "javascript"),
+    `## ${HOSTS_TITLE}`,
     "",
-    "## Tool-call comparison",
+    HOSTS_TEXT,
     "",
-    `Task: ${TOOL_CALL_TASK}`,
+    ...PROGRAMS.flatMap((program) => [
+      `${program.label}:`,
+      "",
+      ...sampleLines(program),
+      "",
+    ]),
+    link(HOSTS_LINK),
     "",
-    "A typical shell-tool flow takes several dependent calls. The GocciaScript flow handles the same task in one sandboxed call:",
+    `## ${ONE_CALL.title}`,
     "",
-    fence(gocciaFlow.steps[0]?.call ?? "", "js"),
+    ONE_CALL.text,
     "",
-    "Result:",
+    list(ONE_CALL.figures.map(({ value, text }) => `**${value}** ${text}`)),
     "",
-    fence(gocciaFlow.steps[0]?.result ?? "", "json"),
+    link(ONE_CALL.link),
     "",
-    "## Sandbox preview",
+    `## ${ADD_TITLE}`,
     "",
-    "The interactive page lets you edit a script and JSON globals, execute the runtime, and inspect the host result.",
+    list(
+      ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
+    ),
   ].join("\n");
 }
 

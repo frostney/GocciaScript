@@ -47,8 +47,7 @@ export type BrowserEngineLimits = {
  *  (`ok`, whatever the script did), trapped, was stopped by the page's kill
  *  timer or its output cap (`killed`), never got to run because its module
  *  did not load (`loadFailed`), or the worker failed after the module had
- *  started (`failed`). A run the page stopped by disposing the engine has
- *  no outcome. */
+ *  started (`failed`). A run the page stopped has no outcome. */
 export type BrowserRunOutcome =
   | "ok"
   | "trap"
@@ -56,7 +55,7 @@ export type BrowserRunOutcome =
   | "loadFailed"
   | "failed";
 
-/** The engine was disposed while a run was in progress. */
+/** The page stopped the run in progress, with `stop` or `dispose`. */
 export class BrowserEngineStopped extends Error {
   constructor() {
     super("the browser engine was stopped");
@@ -86,8 +85,7 @@ export function browserRunOutcome(
 }
 
 /** The outcome of a run that rejected: `failed` once its module had
- *  started, `loadFailed` before, and none for a run the page stopped by
- *  disposing the engine. */
+ *  started, `loadFailed` before, and none for a run the page stopped. */
 export function browserRunFailureOutcome(
   error: unknown,
 ): BrowserRunOutcome | null {
@@ -279,14 +277,16 @@ export class BrowserEngine {
     });
   }
 
+  /** Stop a run in progress, which rejects. An idle worker stays, with the
+   *  module it compiled. */
+  stop(): void {
+    this.cancelPending?.();
+  }
+
   /** Stop the worker, e.g. when the page goes away; a run in progress
    *  rejects. */
   dispose(): void {
-    const cancel = this.cancelPending;
-    if (cancel) {
-      cancel();
-      return;
-    }
+    this.stop();
     this.worker?.terminate();
     this.worker = null;
   }
@@ -327,7 +327,7 @@ export async function runWithRedeployRetry(
       throw new BrowserRunError(
         new Error(
           current
-            ? "this version's browser engine is missing from the site; run it on the server"
+            ? "this version's browser engine is missing from the site"
             : "a newer engine was deployed; reload the page to run it in the browser",
         ),
         false,

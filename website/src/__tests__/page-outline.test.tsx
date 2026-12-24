@@ -3,13 +3,8 @@ import type { KeyboardEvent, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useEditorExit } from "@/components/editor-exit";
 import { Playground } from "@/components/playground";
-import { Sandbox } from "@/components/sandbox";
 
 const PAGES: [string, ReactElement][] = [
-  [
-    "sandbox",
-    <Sandbox key="sandbox" apiCommand="GocciaRunner --timeout=1000" />,
-  ],
   [
     "playground",
     <Playground

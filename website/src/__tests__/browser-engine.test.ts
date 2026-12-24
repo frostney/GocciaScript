@@ -7,39 +7,9 @@ import {
   browserRunOutcome,
   fetchDeployedBrowserEngine,
   runWithRedeployRetry,
-  type WorkerLike,
 } from "@/lib/browser-engine";
-import {
-  killedRunBody,
-  ModuleLoadError,
-  type WasmWorkerRequest,
-  type WasmWorkerResponse,
-} from "@/lib/wasm-worker-protocol";
-
-/** A worker whose replies the test scripts. */
-class FakeWorker implements WorkerLike {
-  onmessage: ((event: MessageEvent<WasmWorkerResponse>) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  posted: WasmWorkerRequest[] = [];
-  terminated = false;
-
-  postMessage(message: WasmWorkerRequest): void {
-    this.posted.push(message);
-  }
-
-  terminate(): void {
-    this.terminated = true;
-  }
-
-  reply(message: WasmWorkerResponse): void {
-    this.onmessage?.({ data: message } as MessageEvent<WasmWorkerResponse>);
-  }
-
-  /** The id of the last run posted to this worker. */
-  get id(): number {
-    return this.posted[this.posted.length - 1].id;
-  }
-}
+import { killedRunBody, ModuleLoadError } from "@/lib/wasm-worker-protocol";
+import { FakeWorker } from "./fake-worker";
 
 const REQUEST = {
   kind: "execute" as const,
@@ -89,6 +59,21 @@ describe("BrowserEngine", () => {
     worker.reply({ type: "failed", id: worker.id - 1, message: "stale" });
     worker.reply({ type: "result", id: worker.id, body: { ok: true } });
     expect(await pending).toEqual({ ok: true });
+  });
+
+  test("stop ends a run in progress, and keeps a worker that has none", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers);
+    const first = engine.run("/m.wasm", REQUEST);
+    workers[0].reply({ type: "started", id: workers[0].id });
+    workers[0].reply({ type: "result", id: workers[0].id, body: { ok: true } });
+    await first;
+    engine.stop();
+    const second = engine.run("/m.wasm", REQUEST);
+    expect(workers).toHaveLength(1);
+    engine.stop();
+    await expect(second).rejects.toBeInstanceOf(BrowserEngineStopped);
+    expect(workers[0].terminated).toBe(true);
   });
 
   test("ends a run past the wall-clock limit as the API's kill timer does, keeping its output", async () => {

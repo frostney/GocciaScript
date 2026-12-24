@@ -262,6 +262,7 @@
 
   .astryx-text[data-type="code"] {
     font-variant-ligatures: none;
+    white-space: pre-wrap;
   }
 
   .astryx-text[data-color="passed"] {
@@ -380,6 +381,18 @@
   .astryx-code-block {
     color-scheme: dark;
     color: var(--ink);
+    font-variant-ligatures: none;
+  }
+
+  .astryx-text-area {
+    border-color: transparent;
+    border-radius: 0;
+    background-color: transparent;
+  }
+
+  .astryx-text-area-control {
+    padding: 11px 15px;
+    font-family: var(--font-family-code);
     font-variant-ligatures: none;
   }
 

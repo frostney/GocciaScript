@@ -17,13 +17,26 @@ import {
 } from "@/lib/runner-protocol";
 import type { VendorFeatureSet } from "@/lib/vendor-manifest";
 
-export type WasmRunRequest = {
+export type PlaygroundRunRequest = {
   kind: RunnerKind;
   code: string;
   options: EngineArgsOptions;
   /** The version's advertised flags, from the manifest, as the API uses. */
   features: VendorFeatureSet | undefined;
 };
+
+/** A run of GocciaRunner's sandbox mode, as the Sandbox page shows it: the
+ *  arguments are the ones on the page, relative to the directory with the
+ *  files. */
+export type SandboxRunRequest = {
+  kind: "sandbox";
+  args: string[];
+  files: Record<string, string>;
+  /** The hosts `args` allows, where the browser may send requests. */
+  allowNet: string[];
+};
+
+export type WasmRunRequest = PlaygroundRunRequest | SandboxRunRequest;
 
 /** The page asks the worker for one run on the module at `moduleUrl`,
  *  offering it ICU's data file at `icuDataUrl` when the version has one. */
@@ -74,6 +87,9 @@ export class ModuleLoadError extends Error {
  *  temporary directory, the response shows it as `<tmp>`. */
 export const GUEST_DIRECTORY = "/tmp/goccia-playground";
 
+/** The directory a sandbox run's files are in. */
+export const SANDBOX_DIRECTORY = "/work";
+
 export const GUEST_FILES = {
   testFile: `${GUEST_DIRECTORY}/${TEST_FILE_NAME}`,
   resultFile: `${GUEST_DIRECTORY}/${TEST_RESULT_FILE_NAME}`,
@@ -109,6 +125,15 @@ export function guestRunBody(
   request: WasmRunRequest,
   outcome: GuestRunOutcome,
 ): Record<string, unknown> {
+  if (request.kind === "sandbox") {
+    const { stdout, stderr, exitCode, signal, trap } = outcome;
+    return {
+      stdout,
+      stderr: trap ? `${stderr}${trap.name}: ${trap.message}\n` : stderr,
+      exitCode,
+      signal,
+    };
+  }
   const body = buildResponseBody(
     request.kind,
     guestInvocationPaths(request.kind),

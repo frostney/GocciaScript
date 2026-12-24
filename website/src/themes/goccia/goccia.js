@@ -184,7 +184,8 @@ export const gocciaTheme = {
         "fontVariantNumeric": "lining-nums"
       },
       "type:code": {
-        "fontVariantLigatures": "none"
+        "fontVariantLigatures": "none",
+        "whiteSpace": "pre-wrap"
       },
       "color:passed": {
         "color": "var(--forest)"
@@ -291,6 +292,20 @@ export const gocciaTheme = {
       "base": {
         "colorScheme": "dark",
         "color": "var(--ink)",
+        "fontVariantLigatures": "none"
+      }
+    },
+    "text-area": {
+      "base": {
+        "borderColor": "transparent",
+        "borderRadius": "0",
+        "backgroundColor": "transparent"
+      }
+    },
+    "text-area-control": {
+      "base": {
+        "padding": "11px 15px",
+        "fontFamily": "var(--font-family-code)",
         "fontVariantLigatures": "none"
       }
     },
