@@ -51,12 +51,14 @@ export type WasmWorkerRequest = {
 /** A version's module, and ICU's data file its archive carries, if any. */
 export type BrowserModule = { url: string; icuDataUrl?: string };
 
-/** What the worker reports back: `started` once the module is loaded and
- *  about to run (the page's wall-clock limit starts here), `output` with
+/** What the worker reports back: `loading` when it takes the run and with
+ *  each piece of the module that arrives, `started` once the module is loaded
+ *  and about to run (the page's wall-clock limit starts here), `output` with
  *  each piece of stdout or stderr as the module writes it, then `result`
  *  with the response body, or `failed` when the module could not be loaded
  *  or run at all. */
 export type WasmWorkerResponse =
+  | { type: "loading"; id: number }
   | { type: "started"; id: number }
   | {
       type: "output";

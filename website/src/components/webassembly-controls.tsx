@@ -27,12 +27,15 @@ import {
 /** What a script on the page runs on, and what a visitor downloads for it. */
 export type PageEngine = PackageEngine & { download?: string };
 
+const engineCode = () => import("@/lib/package-engine");
+
 /** The npm package, in this page. */
 const packageHost = (engine: PageEngine | null): PanelHost<PackageOption> => ({
   call: packageCall,
   ...(engine && {
+    code: engineCode,
     run: async (...args) => {
-      const { runPackageSample } = await import("@/lib/package-engine");
+      const { runPackageSample } = await engineCode();
       return runPackageSample(engine, ...args);
     },
     download: engine.download,

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { cpSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -144,6 +145,92 @@ for (const browserName of browsers) {
     });
   }
 }
+
+/** The page from Vite's build, whose module arrives as `send` says the first
+ *  time and as a whole after that. */
+async function breaking(send) {
+  let requests = 0;
+  const server = createHttpServer(async (request, response) => {
+    const answer = await fetch(new URL(request.url, pages["Vite's build"]));
+    const body = Buffer.from(await answer.arrayBuffer());
+    response.writeHead(answer.status, {
+      "content-type": answer.headers.get("content-type"),
+      "content-length": body.length,
+    });
+    if (request.url.endsWith(".wasm") && requests++ === 0)
+      await send(response, body);
+    else response.end(body);
+  }).listen(0);
+  await once(server, "listening");
+  return {
+    url: `http://localhost:${server.address().port}/`,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+const downloads = [
+  {
+    name: "a module that stops arriving",
+    send: (response, body) => response.write(body.subarray(0, 1e6)),
+    first: "the download stopped, with nothing received for 20 s",
+  },
+  {
+    name: "a module whose download breaks",
+    send: (response, body) =>
+      response.write(body.subarray(0, 1e6), () => response.destroy()),
+    first: "the download failed",
+  },
+  {
+    name: "a module that needs longer than that, and keeps arriving",
+    async send(response, body) {
+      const pieces = 8;
+      const size = Math.ceil(body.length / pieces);
+      for (const piece of Array(pieces).keys()) {
+        response.write(body.subarray(piece * size, (piece + 1) * size));
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+      response.end();
+    },
+    first: "1\n",
+  },
+];
+/** What two runs in one page give, the second after a whole download. */
+async function runTwice(browserName, { send, first }) {
+  const browser = await playwright[browserName].launch();
+  const server = await breaking(send);
+  try {
+    const page = await browser.newPage();
+    await page.goto(server.url);
+    await page.waitForFunction(() => globalThis.goccia);
+    const run = () =>
+      page.evaluate(() =>
+        globalThis.goccia("console.log(1);").then(
+          ({ stdout }) => stdout,
+          (error) => error.message,
+        ),
+      );
+    assert.equal(await run(), first);
+    assert.equal(await run(), "1\n");
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+// each takes about 20 s
+test("downloads that go wrong", { concurrency: true }, (t) =>
+  Promise.all(
+    browsers.flatMap((browserName) =>
+      downloads.map((download) =>
+        t.test(`${browserName}, ${download.name}`, () =>
+          runTwice(browserName, download),
+        ),
+      ),
+    ),
+  ),
+);
 
 test("a Next.js server", async () => {
   const response = await fetch(new URL("/api/run", pages["Next.js"]));

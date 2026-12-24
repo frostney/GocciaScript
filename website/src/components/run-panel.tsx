@@ -30,10 +30,34 @@ type Run =
 
 const NONE: Run = { state: "none" };
 
+/** How long the code that runs a panel's scripts may take, a few kilobytes. */
+const CODE_LIMIT_MS = 20_000;
+
+/** Waits for that code. A browser that waits for a script cannot be told to
+ *  ask for it again. */
+async function codeLoaded(code: () => Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(reject, CODE_LIMIT_MS);
+  });
+  try {
+    await Promise.race([code(), late]);
+  } catch {
+    throw new Error(
+      "the code of this page did not load; reload the page to run the script",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** What runs a panel's scripts, and how the page writes that down. */
 export type PanelHost<Option extends RunOption> = {
   /** The call or command the page shows above the output. */
   call: (sample: RunSample<Option>, option: Option) => string;
+  /** Loads the code that `run` needs. The panel asks for it as soon as it is
+   *  there, so that Run waits only for the engine. */
+  code?: () => Promise<unknown>;
   /** Runs the sample's first file, with each file's text as the panel has it.
    *  `onStarted` is called when the engine is loaded. A run that `signal` ends
    *  has no output. Without it there is no engine, and the panel only shows. */
@@ -78,6 +102,10 @@ export function RunPanel<Option extends RunOption>({
     setRun(NONE);
   };
   useEffect(() => () => latestRun.current?.abort(), []);
+  const { code } = host;
+  useEffect(() => {
+    code?.().catch(() => {});
+  }, [code]);
 
   const start = async () => {
     if (!host.run) return;
@@ -89,6 +117,8 @@ export function RunPanel<Option extends RunOption>({
     };
     show({ state: "loading" });
     try {
+      if (code) await codeLoaded(code);
+      if (controller.signal.aborted) return;
       let startedAt = performance.now();
       const output = await host.run(
         sample,

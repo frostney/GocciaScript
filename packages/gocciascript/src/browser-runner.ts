@@ -4,25 +4,14 @@
  * which serves the modules of several versions, say where they are.
  */
 
+import { loadModule as load } from "./load-module";
 import { once } from "./once";
 import { createRunner, type WorkerHandle } from "./runner";
 import {
   browserSupportsWasmExceptions,
-  compileResponse,
   WASM_EXNREF_MIN_BROWSERS,
 } from "./wasm-capabilities";
 import type { IcuFile, WorkerMessage } from "./worker-messages";
-
-/** The module's address did not answer with a module. */
-export class ModuleNotLoaded extends Error {
-  constructor(
-    url: string,
-    readonly status: number,
-  ) {
-    super(`loading ${url} failed: HTTP ${status}`);
-    this.name = "ModuleNotLoaded";
-  }
-}
 
 export function createBrowserRunner(page: {
   /** Absolute, as the worker has no address of its own. */
@@ -35,10 +24,7 @@ export function createBrowserRunner(page: {
   const loadModule = once(async () => {
     if (!browserSupportsWasmExceptions())
       throw new Error(`gocciascript needs ${WASM_EXNREF_MIN_BROWSERS}`);
-    const url = page.moduleUrl();
-    const response = await fetch(url);
-    if (!response.ok) throw new ModuleNotLoaded(url, response.status);
-    return await compileResponse(response);
+    return await load(page.moduleUrl());
   });
 
   const startWorker = (): WorkerHandle => {

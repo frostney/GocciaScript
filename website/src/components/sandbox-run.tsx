@@ -19,14 +19,17 @@ import {
 } from "@/lib/sandbox";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
 
+const engineCode = () => import("@/lib/sandbox-engine");
+
 /** GocciaRunner on the command line, whose sandbox mode the page runs. */
 const commandHost = (
   engine: SandboxEngine | null,
 ): PanelHost<CommandOption> => ({
   call: (sample, option) => `$ ${commandLine(sample, option)}`,
   ...(engine && {
+    code: engineCode,
     run: async (sample, option, textOf, signal, onStarted) => {
-      const { runSandbox } = await import("@/lib/sandbox-engine");
+      const { runSandbox } = await engineCode();
       return runSandbox(
         engine,
         sandboxRequest(sample, option, textOf),

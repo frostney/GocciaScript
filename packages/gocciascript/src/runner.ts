@@ -25,6 +25,9 @@ import {
 /** How long past its time limit a run may take to end by itself: the engine
  *  stops the script at the limit, and then writes out what it left. */
 const GRACE_MS = 2000;
+/** How long a worker may take to start the module: a page may have to load the
+ *  worker's script, which is no time of the run's. */
+const START_LIMIT_MS = 30_000;
 /** How long an idle worker is kept. */
 const IDLE_MS = 10_000;
 
@@ -61,6 +64,24 @@ const NOTHING: RunOutput = {
   diff: null,
   note: null,
 };
+
+/** What `loading` gives, or `null` as soon as `signal` aborts. */
+async function orAborted<T>(
+  loading: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | null> {
+  if (!signal) return await loading;
+  let giveUp = () => {};
+  const aborted = new Promise<null>((resolve) => {
+    giveUp = () => resolve(null);
+    signal.addEventListener("abort", giveUp);
+  });
+  try {
+    return await Promise.race([loading, aborted]);
+  } finally {
+    signal.removeEventListener("abort", giveUp);
+  }
+}
 
 export function createRunner(host: RunnerHost) {
   const idle: { worker: WorkerHandle; end: ReturnType<typeof setTimeout> }[] =
@@ -146,6 +167,10 @@ export function createRunner(host: RunnerHost) {
         terminate(
           "gocciascript: the script did not stop at its time limit, and its output and files are lost\n",
         );
+      const fail = (error: Error) => {
+        worker.terminate();
+        finish(() => reject(error));
+      };
       const abort = () => {
         aborted = true;
         if (!cells) return terminate("");
@@ -156,10 +181,7 @@ export function createRunner(host: RunnerHost) {
         timer = setTimeout(() => terminate(""), GRACE_MS);
       };
 
-      worker.onError = (error) => {
-        worker.terminate();
-        finish(() => reject(error));
-      };
+      worker.onError = fail;
       worker.onMessage = (event) => {
         if (event.type === "started" || event.type === "waiting") {
           if (aborted) return;
@@ -183,12 +205,17 @@ export function createRunner(host: RunnerHost) {
           keepWorker(worker);
           finish(() => resolve(result));
         } else {
-          worker.terminate();
-          finish(() => reject(new Error(event.message)));
+          fail(new Error(event.message));
         }
       };
       signal?.addEventListener("abort", abort);
-      timer = setTimeout(expire, limit);
+      timer = setTimeout(
+        () =>
+          fail(
+            new Error(`the worker did not start in ${START_LIMIT_MS / 1000} s`),
+          ),
+        START_LIMIT_MS,
+      );
       worker.post(message);
     });
 
@@ -198,8 +225,9 @@ export function createRunner(host: RunnerHost) {
   ): Promise<RunResult> => {
     const request = toRequest(path, options);
     if (options.signal?.aborted) return toResult(NOTHING, true);
-    const module = await host.loadModule();
-    if (!(await enter(options.signal))) return toResult(NOTHING, true);
+    const module = await orAborted(host.loadModule(), options.signal);
+    if (!module || !(await enter(options.signal)))
+      return toResult(NOTHING, true);
     try {
       return await runOn(
         takeWorker(),

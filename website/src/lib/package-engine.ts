@@ -5,11 +5,9 @@ import {
 import type { RunOutput, RunSample, SandboxFile } from "@/lib/run-sample";
 import type { BrowserModule } from "@/lib/wasm-worker-protocol";
 import type { PackageOption } from "@/lib/webassembly";
-import {
-  createBrowserRunner,
-  ModuleNotLoaded,
-} from "../../../packages/gocciascript/src/browser-runner";
+import { createBrowserRunner } from "../../../packages/gocciascript/src/browser-runner";
 import { icuFileName } from "../../../packages/gocciascript/src/icu-data";
+import { ModuleNotLoaded } from "../../../packages/gocciascript/src/load-module";
 import { once } from "../../../packages/gocciascript/src/once";
 
 /** The version whose module the page's scripts run on, and where it is. */

@@ -160,6 +160,9 @@ are `annex-b`, `arguments-object`, `asi`, `for-in-loop`, `function`, `label`, `l
 The module is 13 MB (3.4 MB compressed), and the locale data for `Intl` is 9.6 MB. A browser loads the locale data
 only when a script first uses it.
 
+The first run in a browser loads the module. It rejects when the download fails or brings nothing for 20 seconds, and the
+next run loads it again. A slow download has no limit; `signal` ends the wait.
+
 In a browser:
 
 - A script's `fetch` is the page's: CORS applies, and only the address before and after a redirect is checked. A

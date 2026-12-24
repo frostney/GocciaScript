@@ -2,9 +2,11 @@
  * The page's side of the browser runner: hands each run to the worker
  * (`src/workers/wasm-runner.worker.ts`) and enforces two limits on it.
  *
- *   - Loading: fetching and compiling a module of tens of megabytes may take
- *     a while, but not for ever; past `LOAD_LIMIT_MS` the run fails with a
- *     clear error and the worker is replaced.
+ *   - Loading: fetching and compiling the module may take as long as it needs
+ *     while the worker reports that it gets on. The worker itself ends a
+ *     download that brings nothing (`load-module.ts` of the npm package); past
+ *     `SILENCE_LIMIT_MS` without a word, as when its own script does not
+ *     arrive, the run fails and the worker is replaced.
  *   - Running: the API route's kill timer, `WALL_CLOCK_LIMIT_MS` from the
  *     moment the module starts. The module's own `--timeout` normally ends a
  *     script first; when it does not, the worker is terminated, the run is
@@ -13,7 +15,7 @@
  *
  * While the worker loads a file for the module mid-run (ICU's data, on the
  * first use of ICU), the kill timer stands still, as the module's clock
- * does, and the loading limit applies instead.
+ * does; the read has a limit of its own (`icu-data.ts` of the npm package).
  */
 
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
@@ -26,6 +28,8 @@ import {
   type WasmWorkerRequest,
   type WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
+import { ICU_DATA_TIMEOUT_MS } from "../../../packages/gocciascript/src/icu-data";
+import { STALL_LIMIT_MS } from "../../../packages/gocciascript/src/load-module";
 
 /** The part of a DOM `Worker` the engine uses, so tests can supply one. */
 export type WorkerLike = {
@@ -35,12 +39,16 @@ export type WorkerLike = {
   onerror: ((event: Event) => void) | null;
 };
 
-/** How long a run may spend fetching and compiling its module. */
-export const LOAD_LIMIT_MS = 120_000;
+/** How long the worker may be silent before its module starts: longer than it
+ *  waits for a download, so that its own words reach the visitor. */
+export const SILENCE_LIMIT_MS = STALL_LIMIT_MS + 10_000;
+/** The same while it reads a file for the module. */
+const WAIT_LIMIT_MS = ICU_DATA_TIMEOUT_MS + 10_000;
 
 export type BrowserEngineLimits = {
   wallClockMs?: number;
-  loadMs?: number;
+  silenceMs?: number;
+  waitMs?: number;
 };
 
 /** How a browser run ended, for telemetry: the module ran to its exit
@@ -112,22 +120,24 @@ export class BrowserEngine {
   private busy = false;
   private cancelPending: (() => void) | null = null;
   private readonly wallClockMs: number;
-  private readonly loadMs: number;
+  private readonly silenceMs: number;
+  private readonly waitMs: number;
 
   constructor(
     private readonly createWorker: () => WorkerLike,
     limits: BrowserEngineLimits = {},
   ) {
     this.wallClockMs = limits.wallClockMs ?? WALL_CLOCK_LIMIT_MS;
-    this.loadMs = limits.loadMs ?? LOAD_LIMIT_MS;
+    this.silenceMs = limits.silenceMs ?? SILENCE_LIMIT_MS;
+    this.waitMs = limits.waitMs ?? WAIT_LIMIT_MS;
   }
 
   /** Run one request on the module at `moduleUrl` and resolve with the
    *  response body the API route would send; `onStarted` fires once the
    *  module is loaded and running. Rejects with a `BrowserRunError` when the
-   *  worker cannot be created, the module cannot be loaded (in time), or the
-   *  worker fails, its `cause` a `ModuleLoadError` for a module the server
-   *  did not deliver; and with `BrowserEngineStopped` when the engine is
+   *  worker cannot be created, the module cannot be loaded, or the worker
+   *  fails, its `cause` a `ModuleLoadError` for a module the server did not
+   *  deliver; and with `BrowserEngineStopped` when the engine is
    *  disposed. One run at a time. */
   run(
     module: string | BrowserModule,
@@ -172,7 +182,7 @@ export class BrowserEngine {
         }, runLeftMs);
       };
       const settle = () => {
-        clearTimeout(loadTimer);
+        if (loadTimer !== null) clearTimeout(loadTimer);
         if (runTimer !== null) clearTimeout(runTimer);
         if (waitTimer !== null) clearTimeout(waitTimer);
         worker.onmessage = null;
@@ -190,15 +200,15 @@ export class BrowserEngine {
         reject(new BrowserRunError(error, started));
       };
 
-      const loadTimer = setTimeout(
-        () =>
-          fail(
-            new Error(
-              `the WebAssembly module did not load within ${Math.round(this.loadMs / 1000)} s`,
-            ),
-          ),
-        this.loadMs,
-      );
+      let loadTimer: ReturnType<typeof setTimeout> | null = null;
+      const expectWord = () => {
+        if (loadTimer !== null) clearTimeout(loadTimer);
+        loadTimer = setTimeout(
+          () => fail(new Error("the engine's code did not load")),
+          this.silenceMs,
+        );
+      };
+      expectWord();
       this.cancelPending = () => {
         settle();
         discardWorker();
@@ -209,9 +219,12 @@ export class BrowserEngine {
         const message = event.data;
         if (message.id !== id) return;
         switch (message.type) {
+          case "loading":
+            expectWord();
+            return;
           case "started":
             started = true;
-            clearTimeout(loadTimer);
+            if (loadTimer !== null) clearTimeout(loadTimer);
             hooks.onStarted?.();
             startRunTimer();
             return;
@@ -222,13 +235,8 @@ export class BrowserEngine {
               runTimer = null;
               runLeftMs = Math.max(0, runLeftMs - (Date.now() - runSince));
               waitTimer = setTimeout(
-                () =>
-                  fail(
-                    new Error(
-                      `the browser engine's data did not load within ${Math.round(this.loadMs / 1000)} s`,
-                    ),
-                  ),
-                this.loadMs,
+                () => fail(new Error("the browser engine's data did not load")),
+                this.waitMs,
               );
             } else if (!message.waiting && runTimer === null) {
               if (waitTimer !== null) clearTimeout(waitTimer);
@@ -345,7 +353,10 @@ export async function runWithRedeployRetry(
 export async function fetchDeployedBrowserEngine(
   version: string,
 ): Promise<BrowserEngineEntry | null> {
-  const response = await fetch("/api/versions", { cache: "no-store" });
+  const response = await fetch("/api/versions", {
+    cache: "no-store",
+    signal: AbortSignal.timeout(STALL_LIMIT_MS),
+  });
   if (!response.ok) return null;
   const data = (await response.json()) as {
     browserEngines?: Record<string, BrowserEngineEntry>;

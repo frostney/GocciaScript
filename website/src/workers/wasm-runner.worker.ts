@@ -15,18 +15,20 @@
 
 import { createModuleCache } from "@/lib/wasm-module-cache";
 import { runWasmRequest } from "@/lib/wasm-runner";
-import {
-  ModuleLoadError,
-  type WasmWorkerRequest,
-  type WasmWorkerResponse,
+import type {
+  WasmWorkerRequest,
+  WasmWorkerResponse,
 } from "@/lib/wasm-worker-protocol";
 import {
   createIcuDataLoader,
   icuDataOption,
 } from "../../../packages/gocciascript/src/icu-data";
 import {
+  loadModule as load,
+  ModuleNotLoaded,
+} from "../../../packages/gocciascript/src/load-module";
+import {
   browserSupportsWasmExceptions,
-  compileResponse,
   WASM_EXNREF_MIN_BROWSERS,
 } from "../../../packages/gocciascript/src/wasm-capabilities";
 
@@ -35,25 +37,26 @@ const scope = globalThis as unknown as {
   postMessage: (message: WasmWorkerResponse) => void;
 };
 
+/** The run that waits for the module: the page gives it one at a time. */
+let loadingId = 0;
+
 async function compile(url: string): Promise<WebAssembly.Module> {
-  let response = await fetch(url);
-  // Retry with `cache: "reload"` on 404 in case an earlier deployment or
-  // intermediary cached a 404 under /engines/.
-  if (response.status === 404) response = await fetch(url, { cache: "reload" });
-  if (!response.ok) {
-    throw new ModuleLoadError(
-      `loading ${url} failed: HTTP ${response.status}`,
-      response.status,
-    );
-  }
+  const onProgress = () =>
+    scope.postMessage({ type: "loading", id: loadingId });
   try {
-    return await compileResponse(response);
+    return await load(url, { onProgress }).catch((error) => {
+      if (!(error instanceof ModuleNotLoaded && error.status === 404))
+        throw error;
+      // An earlier deployment or an intermediary may have cached the 404.
+      return load(url, { onProgress, cache: "reload" });
+    });
   } catch (error) {
     if (
-      error instanceof WebAssembly.CompileError &&
+      error instanceof ModuleNotLoaded &&
+      error.cause instanceof WebAssembly.CompileError &&
       !browserSupportsWasmExceptions()
     ) {
-      throw new ModuleLoadError(
+      throw new Error(
         `this browser does not support WebAssembly exception handling (requires ${WASM_EXNREF_MIN_BROWSERS})`,
       );
     }
@@ -69,6 +72,8 @@ scope.onmessage = async (event) => {
   const message = event.data;
   if (message?.type !== "run") return;
   const { id } = message;
+  loadingId = id;
+  scope.postMessage({ type: "loading", id });
   try {
     const module = await loadModule(message.moduleUrl);
     const { icuDataUrl } = message;
@@ -88,7 +93,7 @@ scope.onmessage = async (event) => {
       type: "failed",
       id,
       message: error instanceof Error ? error.message : String(error),
-      ...(error instanceof ModuleLoadError && error.status !== undefined
+      ...(error instanceof ModuleNotLoaded && error.status !== undefined
         ? { status: error.status }
         : {}),
     });
