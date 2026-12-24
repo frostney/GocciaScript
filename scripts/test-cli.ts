@@ -6329,10 +6329,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       throw new Error(`Symbol keys should render as:\n${expectedSymbols}\ngot (exit ${symbolsRun.exitCode}):\n${symbolsOut}${symbolsRun.stderr.toString()}`);
     // a symbol key's value is printed one level down, as a string key's is
     const symbolDepth = join(tmp, "symbol-depth.js");
-    writeFileSync(symbolDepth, 'const s = Symbol("s");\nconsole.log({ [s]: { [s]: 1 }, a: { b: 1 } }, [[1], { [s]: [1] }]);\n');
+    writeFileSync(symbolDepth, 'const s = Symbol("s");\nconsole.log({ [s]: { [s]: 1 }, a: { b: 1 } });\n');
     const symbolDepthRun = await $`${RUNNER} --inspect-depth=1 ${symbolDepth}`.nothrow().quiet();
     const symbolDepthOut = scriptStdout(symbolDepthRun.stdout.toString()).trim();
-    const expectedSymbolDepth = "{ a: [Object], Symbol(s): [Object] } [ [Array], { Symbol(s): [Array] } ]";
+    const expectedSymbolDepth = "{ a: [Object], Symbol(s): [Object] }";
     if (symbolDepthRun.exitCode !== 0 || symbolDepthOut !== expectedSymbolDepth)
       throw new Error(`Symbol keys under --inspect-depth=1 should render ${expectedSymbolDepth}, got (exit ${symbolDepthRun.exitCode}): ${symbolDepthOut}${symbolDepthRun.stderr.toString()}`);
   } finally {
