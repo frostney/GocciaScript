@@ -185,6 +185,24 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("a mapped type with a template literal type in a call's type arguments is a type", () => {
+    const result = parseTypes("const labels = load<{ [K in Kind as `crate-${K}`]-?: Crate }>(shelf);\n");
+    const call = find(result.root, "CallExpression");
+
+    expect(shapeOf(result, call)).toEqual([
+      "Identifier(load)",
+      "TSTypeParameterInstantiation(<{ [K in Kind as `crate-${K}`]-?: Crate }>)",
+      "Identifier(shelf)",
+    ]);
+    expect(treeOf(result, find(call, "TSMappedType"))).toEqual([
+      "TSMappedType({ [K in Kind as `crate-${K}`]-?: Crate })",
+      "TSTypeReference(Kind)",
+      "TSTemplateLiteralType(`crate-${K}`)",
+      "TSTypeReference(K)",
+      "TSTypeReference(Crate)",
+    ]);
+  });
+
   test("the type arguments of a call inside another call's arguments stay with their own call", () => {
     const result = parseTypes("pack<Box>(wrap<Paper>(item));\n");
     const calls = findAll(result.root, "CallExpression");
