@@ -5,6 +5,10 @@ import { proportional, Table } from "@astryxdesign/core/Table";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { Figures } from "@/lib/tables";
 
+/** Room for a column's longest figure on one line, in pixels. */
+const widthFor = (index: number, rows: string[][]) =>
+  Math.max(88, ...rows.map((row) => row[index].length * 8 + 16));
+
 export default function FigureTables({ figures }: { figures: Figures[] }) {
   return (
     <VStack gap={8} paddingBlockStart={4}>
@@ -22,7 +26,7 @@ export default function FigureTables({ figures }: { figures: Figures[] }) {
               width:
                 index === 0
                   ? proportional(2, { minWidth: 130 })
-                  : proportional(1, { minWidth: 88 }),
+                  : proportional(1, { minWidth: widthFor(index, rows) }),
             }))}
             data={rows.map((row) => Object.fromEntries(row.entries()))}
           />
