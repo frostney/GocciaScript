@@ -97,6 +97,10 @@ function InjectInlineGlobal(const Name, ValueText: UnicodeString; var Err: Unico
   module map in JSON, JSON5, TOML or YAML); one definition, "address=source", or address= followed by a JSON descriptor. Relative
   addresses and paths resolve from the declaring file's directory (Base for a definition). False with Err. }
 function DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
+{ the same for a config the host has read already (a pipe, which cannot be read again): Bytes are its contents, and
+  ConfigPath names its format and the directory its relative paths resolve from }
+function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
+  var Err: UnicodeString): Boolean;
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
 type
@@ -2251,14 +2255,22 @@ begin
   end;
 end;
 
+{ a file's bytes as text: UTF-8, without a leading byte order mark }
+function DecodeFileUnicode(const Bytes: RawByteString): UnicodeString;
+var B: RawByteString;
+begin
+  B := Bytes;
+  SetCodePage(B, CP_UTF8, False);
+  Result := UTF8DecodeKeepingNoncharacters(B);
+  if (Result <> '') and (Result[1] = #$FEFF) then Delete(Result, 1, 1);
+end;
+
 function ReadFileUnicode(const Path: UnicodeString; var Text: UnicodeString): Boolean;
 var B: RawByteString;
 begin
   Result := ReadFileBytes(Path, B);
   if not Result then Exit;
-  SetCodePage(B, CP_UTF8, False);
-  Text := UTF8DecodeKeepingNoncharacters(B);
-  if (Text <> '') and (Text[1] = #$FEFF) then Delete(Text, 1, 1);
+  Text := DecodeFileUnicode(B);
 end;
 
 { shared.defineVirtualModules(map, base) }
@@ -2529,7 +2541,7 @@ begin
 end;
 
 function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
-  var Err: UnicodeString): Boolean; forward;
+  var Err: UnicodeString; Held: Boolean = False; const HeldBytes: RawByteString = ''): Boolean; forward;
 
 { the configs a config extends ("extends": a path or an array of paths, against its directory), first }
 function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; var Err: UnicodeString): Boolean;
@@ -2565,14 +2577,22 @@ begin
   Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err);
 end;
 
-function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
   var Err: UnicodeString): Boolean;
+begin
+  Result := DefineConfigVirtualModulesAt(ConfigPath, 0, Err, True, Bytes);
+end;
+
+function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
+  var Err: UnicodeString; Held: Boolean; const HeldBytes: RawByteString): Boolean;
 var Text, Dir, P, W: UnicodeString; Cfg, M, E, S: TValue; I, N: Integer; SavedScope: string;
 begin
   Result := False;
   if Depth > 32 then begin Err := 'Circular or too-deeply-nested extends in virtual module config: ' +
     ShownSpecifier(ConfigPath); Exit; end;
-  if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
+  if Held then
+    Text := DecodeFileUnicode(HeldBytes)
+  else if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
   begin
     Err := TakePendingText;

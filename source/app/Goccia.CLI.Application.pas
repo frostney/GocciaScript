@@ -52,6 +52,8 @@ type
     FRootConfigPath: string;
     FRootConfigExplicit: Boolean;
     FRootConfigEntries: TConfigEntryArray;
+    FRootConfigHeld: Boolean;
+    FRootConfigText: string;
     FWarnLock: TGocciaCriticalSection;
     FWarned: TStringList;
     FTrust: TRepeatableOption;
@@ -295,6 +297,10 @@ type
     property CoverageOptions: TGocciaCoverageOptions read FCoverageOptions;
     property ProfilerOptions: TGocciaProfilerOptions read FProfilerOptions;
     property RootConfigEntries: TConfigEntryArray read FRootConfigEntries;
+    { Whether the root config is not a regular file (a pipe), so it was read
+      once and its text is held: RootConfigText, for every later reader. }
+    property RootConfigHeld: Boolean read FRootConfigHeld;
+    property RootConfigText: string read FRootConfigText;
     property SandboxOptions: TGocciaSandboxOptions read FSandboxOptions;
     property LogFileOpen: Boolean read FLogFileOpen;
     { whether --audit-log is open: a host that makes its own engines installs HandleCapabilityAudit then }
@@ -2042,7 +2048,16 @@ begin
        ShouldApplyRootConfig(Paths, ConfigPath, FConfig.Present) then
     begin
       FRootConfigPath := ConfigPath;
-      RootConfigEntries := ParseConfigFile(ConfigPath);
+      { a pipe can be read once: its text is held for the engines' virtual
+        modules (RootConfigText) }
+      FRootConfigHeld := not HostPathNamesRegularFile(ConfigPath);
+      if FRootConfigHeld then
+      begin
+        FRootConfigText := ReadUTF8FileText(ConfigPath);
+        RootConfigEntries := ParseConfigText(ConfigPath, FRootConfigText);
+      end
+      else
+        RootConfigEntries := ParseConfigFile(ConfigPath);
       FRootConfigEntries := RootConfigEntries;
       { unsafe-* keys are RequiresTrust and skipped here: they reach an
         engine through the governing config's trust verdict. }

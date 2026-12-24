@@ -822,7 +822,7 @@ function TGocciaRunnerApp.DefineVirtualModules(const AEngine: TGocciaEngine; con
   out AError: string): Boolean;
 begin
   Result := Goccia.CLI.FileEngine.DefineVirtualModules(AEngine, RootConfigPath, AFileConfigPath, EngineOptions,
-    AError);
+    AError, RootConfigHeld, RootConfigText);
 end;
 
 function TGocciaRunnerApp.DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; out AError: string): Boolean;

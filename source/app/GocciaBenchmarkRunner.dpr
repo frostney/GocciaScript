@@ -374,7 +374,8 @@ begin
       if not Engine.PrepareHost(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));
       { the file's virtual modules, before its code runs (a failure fails the file) }
-      if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError) then
+      if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
+        RootConfigHeld, RootConfigText) then
       begin
         { an error the host threw keeps its name (a refused read's PermissionDenied) }
         if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then

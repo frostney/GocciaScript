@@ -24660,6 +24660,30 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       if (cfgRes.timedOut || cfgRes.exitCode !== 0 || !containsLine(normalizeLineEndings(cfgRes.stdout), "42"))
         throw new Error(`--config pipe failed (exit ${cfgRes.exitCode}, timedOut=${cfgRes.timedOut}): stdout=${cfgRes.stdout} stderr=${cfgRes.stderr}`);
 
+      // A piped config's "modules" and "module" keys define their virtual modules from the text read once.
+      const useVm = join(tmp, "use-vm.js");
+      writeFileSync(useVm, 'import { hello } from "virtual:hello"; console.log(hello);\n');
+      const cfgKeys: [string, string][] = [
+        ['"modules"', '{"modules": {"virtual:hello": {"content": "export const hello = \\"from-map\\";"}}}\n'],
+        ['"module"', '{"module": "virtual:hello=export const hello = \\"from-map\\";"}\n'],
+      ];
+      for (const [key, payload] of cfgKeys) {
+        const keyRes = await runWithFifoPayload(cfgPipe, payload, [resolve(RUNNER), `--config=${cfgPipe}`, useVm], tmp);
+        if (keyRes.timedOut || keyRes.exitCode !== 0 || !containsLine(normalizeLineEndings(keyRes.stdout), "from-map"))
+          throw new Error(`--config pipe with ${key} failed (exit ${keyRes.exitCode}, timedOut=${keyRes.timedOut}): stdout=${keyRes.stdout} stderr=${keyRes.stderr}`);
+      }
+
+      // A config that extends a pipe is refused, naming the target: the pipe would be read twice.
+      const extendsCfg = join(tmp, "extends-pipe.json");
+      const basePipe = join(tmp, "base-pipe.json");
+      writeFileSync(extendsCfg, '{"extends": "./base-pipe.json"}\n');
+      mkfifo(basePipe);
+      const extRes = await runWithFifoPayload(basePipe, '{"compat-asi": true}\n',
+        [resolve(RUNNER), `--config=${extendsCfg}`, regularJs], tmp);
+      if (extRes.timedOut || extRes.exitCode === 0 ||
+          !extRes.stderr.includes("Config extends target is not a regular file") || !extRes.stderr.includes("base-pipe.json"))
+        throw new Error(`--config extending a pipe was not refused by name (exit ${extRes.exitCode}, timedOut=${extRes.timedOut}): stdout=${extRes.stdout} stderr=${extRes.stderr}`);
+
       const targetMod = join(tmp, "target-mod.js");
       writeFileSync(targetMod, "export const n = 19;\n");
       const useAlias = join(tmp, "use-alias.js");

@@ -641,7 +641,8 @@ begin
   if not AEngine.PrepareHost(Err) then
     raise Exception.Create('test host setup failed: ' + UTF8Encode(Err));
   { the file's virtual modules and globals, before its code runs (a failure fails the file) }
-  if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError) or
+  if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError, RootConfigHeld,
+       RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
     { an error the host threw keeps its name (a refused read's PermissionDenied) }

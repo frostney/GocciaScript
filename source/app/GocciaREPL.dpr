@@ -211,7 +211,8 @@ begin
     else
       Engine.ResultForm := grfREPL;
     { the configs' and the command line's virtual modules, as GocciaREPL's CreateEngine applies them }
-    if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError) then
+    if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
+        RootConfigHeld, RootConfigText) then
     begin
       WriteLn('Error: ', SetupError);
       ExitCode := 1;
