@@ -43,7 +43,7 @@
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 2
   },
   "src/components/console-panel.tsx": {
-    "a `className`: use a component prop or token first": 2
+    "a `className`: use a component prop or token first": 1
   },
   "src/components/docs-mdx.tsx": {
     "a `className`: use a component prop or token first": 3,

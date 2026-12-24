@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ReactElement } from "react";
+import type { KeyboardEvent, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useEditorExit } from "@/components/editor-exit";
 import { Playground } from "@/components/playground";
@@ -54,32 +54,35 @@ describe.each(PAGES)("%s", (_name, page) => {
 });
 
 describe("Tab in an editor", () => {
-  function press(...keys: string[]): boolean {
-    let leaves = false;
+  /** Whether the last of the keys is left to the browser. */
+  function leaves(...keys: string[]): boolean {
+    const handled: string[] = [];
     function Editor() {
-      const exit = useEditorExit();
-      for (const key of keys)
-        if (key === "blur") exit.field.onBlur();
+      const { field } = useEditorExit((e) => handled.push(e.key));
+      for (const key of keys) {
+        handled.length = 0;
+        if (key === "blur") field.onBlur();
         else
-          leaves = exit.leaves({
+          field.onKeyDown({
             key: key.replace("Shift+", ""),
             shiftKey: key.startsWith("Shift+"),
-          });
+          } as KeyboardEvent<HTMLTextAreaElement>);
+      }
       return null;
     }
     renderToStaticMarkup(<Editor />);
-    return leaves;
+    return handled.length === 0;
   }
 
   test("indents", () => {
-    expect(press("a", "Tab")).toBe(false);
+    expect(leaves("a", "Tab")).toBe(false);
   });
 
   test("leaves with Shift, and as the next key after Escape", () => {
-    expect(press("Shift+Tab")).toBe(true);
-    expect(press("Escape", "Tab")).toBe(true);
-    expect(press("Escape", "a", "Tab")).toBe(false);
-    expect(press("Escape", "Tab", "Tab")).toBe(false);
-    expect(press("Escape", "blur", "Tab")).toBe(false);
+    expect(leaves("Shift+Tab")).toBe(true);
+    expect(leaves("Escape", "Tab")).toBe(true);
+    expect(leaves("Escape", "a", "Tab")).toBe(false);
+    expect(leaves("Escape", "Tab", "Tab")).toBe(false);
+    expect(leaves("Escape", "blur", "Tab")).toBe(false);
   });
 });

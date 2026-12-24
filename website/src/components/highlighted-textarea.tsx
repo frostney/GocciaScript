@@ -32,7 +32,24 @@ export function HighlightedTextarea({
   const hlRef = useRef<HTMLPreElement>(null);
   const gutterRef = useRef<HTMLPreElement>(null);
 
-  const exit = useEditorExit();
+  const exit = useEditorExit((e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const target = e.currentTarget;
+      const { selectionStart: s, selectionEnd: en, value: v } = target;
+      const next = `${v.slice(0, s)}  ${v.slice(en)}`;
+      onChange(next);
+      requestAnimationFrame(() => {
+        target.selectionStart = target.selectionEnd = s + 2;
+      });
+    } else if (onSubmit && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      // ⌘/Ctrl+Enter fires the caller's primary action (e.g. Execute).
+      // preventDefault stops the newline from being inserted into the
+      // editor before submission.
+      e.preventDefault();
+      onSubmit();
+    }
+  });
 
   const sync = () => {
     if (taRef.current && hlRef.current) {
@@ -89,29 +106,6 @@ export function HighlightedTextarea({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onScroll={sync}
-          onKeyDown={(e) => {
-            if (exit.leaves(e)) return;
-            if (e.key === "Tab") {
-              e.preventDefault();
-              const target = e.currentTarget;
-              const { selectionStart: s, selectionEnd: en, value: v } = target;
-              const next = `${v.slice(0, s)}  ${v.slice(en)}`;
-              onChange(next);
-              requestAnimationFrame(() => {
-                target.selectionStart = target.selectionEnd = s + 2;
-              });
-            } else if (
-              onSubmit &&
-              e.key === "Enter" &&
-              (e.metaKey || e.ctrlKey)
-            ) {
-              // ⌘/Ctrl+Enter fires the caller's primary action (e.g. Execute).
-              // preventDefault stops the newline from being inserted into the
-              // editor before submission.
-              e.preventDefault();
-              onSubmit();
-            }
-          }}
         />
         {exit.hint}
       </div>

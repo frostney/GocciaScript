@@ -3035,6 +3035,10 @@ a.info-term {
 .tcc-call:focus-visible {
   outline-offset: -2px;
 }
+.code-card-body:focus-visible,
+.console-panel:focus-visible {
+  border-radius: 0;
+}
 
 ::-webkit-scrollbar {
   width: 10px;
@@ -3571,7 +3575,7 @@ a.info-term {
 }
 
 /* How to leave an editor with the keyboard, while the editor has the focus.
-   It stays out of the way of the pointer, and off a touch screen. */
+   It stays out of the way of the pointer, and off a device that has none. */
 [data-editor-hint] {
   display: none;
   position: absolute;
@@ -3588,7 +3592,7 @@ a.info-term {
   line-height: 1.4;
   pointer-events: none;
 }
-@media (hover: hover) {
+@media (any-hover: hover) {
   textarea:focus-visible ~ [data-editor-hint] {
     display: block;
   }

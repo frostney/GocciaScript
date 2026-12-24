@@ -1,31 +1,5 @@
+import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
 import type { ReactNode } from "react";
-
-/** A panel whose content scrolls. It takes the focus, since the arrow keys are
- *  how someone without a pointer reaches the rest. A group, not a region, so
- *  that the page's landmarks stay its larger parts. */
-export function ScrollPanel({
-  label,
-  className,
-  children,
-}: {
-  /** What the panel shows, for a screen reader. */
-  label: string;
-  className: string;
-  children: ReactNode;
-}) {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls.
-    <section
-      role="group"
-      className={className}
-      aria-label={label}
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: a panel that scrolls has to be reachable with the keyboard.
-      tabIndex={0}
-    >
-      {children}
-    </section>
-  );
-}
 
 /** Console-style output wrapper with a zsh/spaceship terminal feel.
  *
@@ -45,8 +19,12 @@ export function ConsolePanel({
   className?: string;
 }) {
   return (
-    <ScrollPanel label={label} className={`console-panel ${className ?? ""}`}>
+    <ScrollableArea
+      axis="both"
+      label={label}
+      className={`console-panel ${className ?? ""}`}
+    >
       {children}
-    </ScrollPanel>
+    </ScrollableArea>
   );
 }

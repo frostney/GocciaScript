@@ -3,12 +3,13 @@
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Heading } from "@astryxdesign/core/Heading";
+import { ScrollableArea } from "@astryxdesign/core/ScrollableArea";
 import { Text } from "@astryxdesign/core/Text";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AnchorH1, AnchorH2 } from "@/components/anchor-heading";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
-import { ConsolePanel, ScrollPanel } from "@/components/console-panel";
+import { ConsolePanel } from "@/components/console-panel";
 import {
   HighlightedCode,
   HighlightedGeneric,
@@ -50,9 +51,9 @@ function CodeCardBody({
   children: React.ReactNode;
 }) {
   return (
-    <ScrollPanel label={label} className="code-card-body">
+    <ScrollableArea axis="both" label={label} className="code-card-body">
       <pre>{children}</pre>
-    </ScrollPanel>
+    </ScrollableArea>
   );
 }
 
@@ -153,15 +154,10 @@ function ToolCallComparison() {
                             </span>
                           </span>
                         </div>
-                        <pre
+                        <ScrollableArea
                           className="tcc-call"
                           data-payload={showPayload ? "true" : "false"}
-                          // A request body is taller than its box and scrolls.
-                          {...(showPayload && {
-                            role: "group",
-                            "aria-label": `Request body ${i + 1}, ${flow.label}`,
-                            tabIndex: 0,
-                          })}
+                          label={`${showPayload ? "Request body" : "Call"} ${i + 1}, ${flow.label}`}
                         >
                           <code>
                             {showPayload ? (
@@ -178,7 +174,7 @@ function ToolCallComparison() {
                               <HighlightedShell code={s.call} />
                             )}
                           </code>
-                        </pre>
+                        </ScrollableArea>
                       </div>
                     </li>
                   ))}
