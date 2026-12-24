@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 860 -->
+<!-- doc-length-limit: 900 -->
 # Embedding the Engine
 
 *For Pascal developers who want to embed the GocciaScript engine in their own applications.*
@@ -66,7 +66,7 @@ end.
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, [`SetHostWork`](#asynchronous-host-work) |
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `FailOnUnhandledRejection`, `Memory` |
-| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
+| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), [`ImportsWaiting`, `ResumeImports`, `PreloadModule`](#modules-that-arrive-later), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
 | Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes` |
 | Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames` |
@@ -559,8 +559,9 @@ The `TGocciaModuleProvider` callback runs on the engine thread when the module f
 
 - `Kind = mpaSource` with `Source`, the module's JavaScript source text, compiled as an imported source module is.
 - `Kind = mpaBytecode` with `Bytecode`, a bytecode file `CompileArtifact` wrote with `SourceKind = gskModule`. It is loaded and verified as an imported `.gbc` file is, and checked against the engine's settings: a file compiled under another profile, or a damaged one, fails the import with `Cannot load bytecode module '<specifier>': <reason>` before any of its code runs, and never falls back to source. Compile one file for each profile the embedder runs scripts under, and answer with the one that matches the engine's settings.
+- `Kind = mpaLater`, for a module the embedder has asked for and does not have yet, such as one it fetches over a network ([Modules that arrive later](#modules-that-arrive-later)).
 
-Either answer links like any other module: its imports, cycles, live bindings and top-level `await` behave alike, and every later import in the same realm shares its namespace without asking again. A provided module has no source phase: `import source` and typed imports fail as they do for a native module, without asking the provider. Return `False` with a pending error when the module cannot be supplied, and never let a Pascal exception escape the callback; `False` with nothing pending fails the import with a `TypeError`. After `False` a later import asks the provider again. An answer the engine refuses (source that does not compile, a bytecode file that fails its checks) stays that module's error for the engine, as a module file's does, and is not asked for again. An answer whose compile the run's deadline stopped is no refusal: the run ends as a timeout, and the next import asks the provider again and loads the module ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). A load that reaches the same module in the same realm while its provider is still running fails with a `TypeError` instead of asking again. So does a link that reaches a module whose imports are still loading, such as the parent of the module being supplied. A provider may define virtual modules while it runs; those calls keep the run's bytecode check and module-source setting. `InjectModuleGlobals`, which arms and disarms the engine's limits, is refused while `Run`, `RunTests` or `RunBenchmarks` is under way. Keep the callback's owner live until the engine is destroyed. Registrations end with that engine.
+A source or bytecode answer links like any other module: its imports, cycles, live bindings and top-level `await` behave alike, and every later import in the same realm shares its namespace without asking again. A provided module has no source phase: `import source` and typed imports fail as they do for a native module, without asking the provider. Return `False` with a pending error when the module cannot be supplied, and never let a Pascal exception escape the callback; `False` with nothing pending fails the import with a `TypeError`. After `False` a later import asks the provider again. An answer the engine refuses (source that does not compile, a bytecode file that fails its checks) stays that module's error for the engine, as a module file's does, and is not asked for again. An answer whose compile the run's deadline stopped is no refusal: the run ends as a timeout, and the next import asks the provider again and loads the module ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). A load that reaches the same module in the same realm while its provider is still running fails with a `TypeError` instead of asking again. So does a link that reaches a module whose imports are still loading, such as the parent of the module being supplied. A provider may define virtual modules while it runs; those calls keep the run's bytecode check and module-source setting. `InjectModuleGlobals`, which arms and disarms the engine's limits, is refused while `Run`, `RunTests` or `RunBenchmarks` is under way. Keep the callback's owner live until the engine is destroyed. Registrations end with that engine.
 
 ```pascal
 function TLibraries.Provide(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
@@ -573,6 +574,39 @@ end;
 if not Engine.DefineModuleProvider('host:streams', Libraries.Provide, Err) then
   WriteLn(ErrOutput, 'provided module: ', UTF8Encode(Err));
 ```
+
+#### Modules that arrive later
+
+An `import()` whose provider answers `mpaLater` waits instead of failing, and timers, promises and other host work go on meanwhile. Each module that can come later is registered with `DefineModuleProvider` under its exact specifier before the run; a relative import resolves to a file and never asks a provider, unless the engine's `Resolver` maps it to a specifier that has one. Fetch modules this way:
+
+1. The provider starts the request the first time it is asked, and answers `mpaLater`. The import still asks for every other module of its graph that it can name so far, so their requests run in parallel.
+2. The [work source](#asynchronous-host-work) reports the requests in `HasPending`. When one ends, it calls `Engine.ResumeImports` from its `Pump`, on the engine's thread.
+3. The waiting imports try again, each in a job of its own. The provider answers with the module it now has, and `mpaLater` again for the ones still under way: it can be asked for the same module many times, so it must not start a second request. For a module that cannot be had it returns `False` with an error, which rejects the import without waiting for the rest.
+
+```pascal
+function TPageModules.Provide(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
+begin
+  if FFailed.Contains(Specifier) then Exit(ThrowTypeError('Cannot fetch ' + Specifier));
+  if not FArrived.TryGetValue(Specifier, Answer.Source) then
+  begin
+    StartRequestOnce(Specifier);
+    Answer.Kind := mpaLater;
+    Exit(True);
+  end;
+  Answer.Kind := mpaSource;
+  Result := True;
+end;
+
+function TPageModules.Pump(TimeoutMs: Cardinal): Boolean;
+begin
+  if TakeEndedRequests(TimeoutMs) then Engine.ResumeImports;  // each ended one is in FArrived or FFailed now
+  Result := True;
+end;
+```
+
+`Engine.PreloadModule(Specifier)` loads a module and everything it imports without running any of it, and answers with a promise. A host uses it to fetch a graph before its turn to run, such as a page's deferred module script, whose modules must not run before the page is parsed. `import.defer()` is no substitute there: it runs the modules with a top-level `await` at once. Call it on the engine's thread during a run, such as from a [native function](#injecting-a-native-function), and root the promise if you keep it past the next allocation. Its specifier is resolved as an entry's would be, so give a specifier with a provider or an absolute path.
+
+Only an `import()` and a preload can wait. A static import in the entry fails the run with a `RuntimeError` whose message names the module, so let the entry import such a module with `import()`; that module's own static imports then wait with it. A load that starts inside a host callback cannot wait either and throws a `TypeError`. `Engine.ImportsWaiting` says whether an import waits. An entry that awaits an import nothing resumes fails as one that awaits any promise that never settles. A failed run drops every waiting import of the engine. After a run that succeeded, an import nothing awaited still waits. `ResumeImports` between two runs queues it, and it goes on in the next run, as a part of it: under that run's limits, and with a rejection nothing handles counted as that run's. [ADR 0321](adr/0321-an-import-waits-for-a-module-its-provider-supplies-later.md) has the reasons.
 
 ### Virtual Modules
 
@@ -674,7 +708,7 @@ if not R.Ok then
 
 Four limits bound a run. Each is a property read by `Run`; 0 means none (`MaxMemory` 0: the default ceiling). Every limit leaves the JIT on: compiled code charges its instructions as the interpreter does (the count is the same with the JIT on and off), polls the timeout's interrupt and the abort handle at its back edges and checks the frame bound at its calls ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The optimizing tier does not run under an instruction budget or a frame bound, and an engine that installed one of its regions runs such runs in the interpreter. A run with `Coverage` or a profile runs without the JIT.
 
-When `Run` or `RunArtifact` returns an `Aborted` reason, fails with an uncaught exception, or its entry does not compile or load, the engine discards the work pending when the run ends, including work the host queued before it: queued jobs, timers and intervals, finalization work, asynchronous waits and [asynchronous host work](#asynchronous-host-work). It stops waiting for outstanding fetches and drops their completions. A request already dispatched may finish on its worker. After an uncaught exception, a module whose asynchronous evaluation the run started and did not finish records the uncaught value as its evaluation error, so a later import rejects with it as it would had the module thrown (ES2026 §16.2.1.6.1.3.5 AsyncModuleExecutionRejected). After an abort of any kind (a timeout, the instruction or memory limit, the abort handle's cancellation), the module evaluations the run started and did not finish load again on a later run instead, whichever run made their records: a later import evaluates such a module afresh, its top-level code and that code's side effects included ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). `InjectModuleGlobals`, `RunTests` and `RunBenchmarks` discard the same work when they fail or abort, and `RunTests` also when the work the tests left ends with an uncaught error after their report, which `LateError` then returns (`LateRejection` is then empty: the discard takes pending rejections with it); a module their failure leaves unfinished records the error they failed with, one their abort cut short loads again, and their `Err` is the limit's message after an abort. Globals and changes made before the failure remain visible to later runs on the same engine. A nested sandbox run (`runScript`) runs on an engine of its own, so a child that fails leaves its caller's work alone.
+When `Run` or `RunArtifact` returns an `Aborted` reason, fails with an uncaught exception, or its entry does not compile or load, the engine discards the work pending when the run ends, including work the host queued before it: queued jobs, [imports that wait for a module](#modules-that-arrive-later), timers and intervals, finalization work, asynchronous waits and [asynchronous host work](#asynchronous-host-work). It stops waiting for outstanding fetches and drops their completions. A request already dispatched may finish on its worker. After an uncaught exception, a module whose asynchronous evaluation the run started and did not finish records the uncaught value as its evaluation error, so a later import rejects with it as it would had the module thrown (ES2026 §16.2.1.6.1.3.5 AsyncModuleExecutionRejected). After an abort of any kind (a timeout, the instruction or memory limit, the abort handle's cancellation), the module evaluations the run started and did not finish load again on a later run instead, whichever run made their records: a later import evaluates such a module afresh, its top-level code and that code's side effects included ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). `InjectModuleGlobals`, `RunTests` and `RunBenchmarks` discard the same work when they fail or abort, and `RunTests` also when the work the tests left ends with an uncaught error after their report, which `LateError` then returns (`LateRejection` is then empty: the discard takes pending rejections with it); a module their failure leaves unfinished records the error they failed with, one their abort cut short loads again, and their `Err` is the limit's message after an abort. Globals and changes made before the failure remain visible to later runs on the same engine. A nested sandbox run (`runScript`) runs on an engine of its own, so a child that fails leaves its caller's work alone.
 
 `ErrorMessage` of an aborted run is the limit's error (`Error: Execution timed out after 2000ms`), wherever in the run the limit was met, and `ErrorName` and `ErrorText` give its name and message.
 

@@ -63,9 +63,9 @@ function PendingJobCount: Integer;
 threadvar
   JobErrorsToHost: Boolean;
   { while a test file's suites are collected, a recorded job error drops the jobs behind it (the runner's own work
-    is not queued yet), and the host the pending timers and fetch tasks too, before the next runs }
+    is not queued yet), and the host the pending timers, fetch tasks and waiting imports too, before the next runs }
   JobErrorsDropWork: Boolean;
-  JobErrorDropsTimers, JobErrorDropsFetchTasks: Boolean;
+  JobErrorDropsTimers, JobErrorDropsHostTasks: Boolean;
 { a pending promise of this engine, and settling one from native code (Goccia.Atomics' waitAsync) }
 function NewPendingPromise: TValue;
 procedure ResolvePendingPromise(P, V: TValue);
@@ -75,6 +75,8 @@ procedure RejectPendingPromise(P, Reason: TValue);
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;
 { a job that calls F with no arguments, after the current job (Goccia.Modules: import()'s loading) }
 procedure EnqueueCallback(F: TValue);
+{ the same in the async context Ctx, a value GetAsyncContext gave }
+procedure EnqueueCallbackIn(F, Ctx: TValue);
 { 27.2.5.4.1 PerformPromiseThen(P, OnF, OnR, Cap) for a promise P of this engine; Cap a pending promise
   (Goccia.ShadowRealm's importValue) }
 procedure PromiseThenNative(P, OnF, OnR, Cap: TValue);
@@ -1372,7 +1374,7 @@ begin
             begin
               DiscardJobs;
               JobErrorDropsTimers := True;
-              JobErrorDropsFetchTasks := True;
+              JobErrorDropsHostTasks := True;
               Exit(True);
             end;
           end;
@@ -1848,7 +1850,7 @@ begin
     JobErrorsToHost := False;
     JobErrorsDropWork := False;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
   end;
   AsyncStartHook := @AsyncStart;
   AsyncGenStartHook := @AsyncGenStart;
@@ -1902,7 +1904,12 @@ end;
 
 procedure EnqueueCallback(F: TValue);
 begin
-  EnqueueJob(jkCallback, F, AsyncCtx, VUndefined);
+  EnqueueCallbackIn(F, AsyncCtx);
+end;
+
+procedure EnqueueCallbackIn(F, Ctx: TValue);
+begin
+  EnqueueJob(jkCallback, F, Ctx, VUndefined);
 end;
 
 procedure ResolvePendingPromise(P, V: TValue);
