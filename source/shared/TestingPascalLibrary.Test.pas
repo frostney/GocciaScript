@@ -45,7 +45,7 @@ type
     procedure TestAfterEachRunsAfterNonExceptionObjectRaise;
     procedure TestAfterAllRunsOnceAndLaterSuitesRun;
     procedure TestAfterAllRunsOnceWhenAfterAllRaises;
-    procedure TestAfterAllRunsOnceWhenATestStopsTheRun;
+    procedure TestAfterAllRunsOnceWhenATestRaises;
     procedure TestAfterAllRunsOnceWhenATestAndAfterAllRaise;
     procedure TestFailingBeforeAllSkipsTestsAndAfterAll;
     procedure TestSilentDefaultsToFalseAndSuppressesOutput;
@@ -108,7 +108,7 @@ begin
   Test('AfterAll runs once and propagates its error when AfterAll raises',
     TestAfterAllRunsOnceWhenAfterAllRaises);
   Test('AfterAll runs once when a test raises a non-Exception object',
-    TestAfterAllRunsOnceWhenATestStopsTheRun);
+    TestAfterAllRunsOnceWhenATestRaises);
   Test('AfterAll runs once and its error leaves the run when a test raised a non-Exception object too',
     TestAfterAllRunsOnceWhenATestAndAfterAllRaise);
   Test('A failing BeforeAll skips the suite''s tests, AfterAll and later suites',
@@ -1462,8 +1462,8 @@ begin
   end;
 end;
 
-{ runs one suite in the scenario and a passing suite after it: the hooks and tests of the first in ALog, what left Run
-  in ARaised, and the number of tests reported, which is one more when the second suite ran }
+// Runs one suite in the scenario and a passing suite after it: the hooks and tests of the first in ALog, what left Run
+// in ARaised, and the number of tests reported, which is one more when the second suite ran
 procedure RunAfterAllScenario(const AScenario: TAfterAllScenario; out ALog, ARaised: string;
   out AResultCount: Integer);
 var
@@ -1514,7 +1514,7 @@ begin
   Expect<Integer>(ResultCount).ToBe(1);
 end;
 
-procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenATestStopsTheRun;
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenATestRaises;
 var
   Log, Raised: string;
   ResultCount: Integer;
