@@ -1715,7 +1715,8 @@ end;
 
 // A script main refused for another reason keeps that error, whichever comes
 // first, as #3341's extra characters do. Guards: these pass on main too, and
-// fail when q's error is given at once.
+// fail when q's error is given at once, and 1,2qp and 1,2q;pp when it is
+// reported before the extra-characters error.
 procedure TTestSandboxShell.TestSedOtherRefusalBeforeQuitAddresses;
 begin
   ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;z''',
