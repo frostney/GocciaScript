@@ -193,8 +193,8 @@ website or the nightly carries is delivered once CI passes.
   joins its path under `docs/` with `-`, a directory's `README.md` is the
   directory, and the root `README.md` is `/docs/overview`: this page is
   `/docs/contributing-workflow`, and `docs/adr/README.md` is `/docs/adr`.
-  [Its place in the menu](../../website/README.md#the-docs-menu) is
-  listed by hand.
+  A page other than an ADR has its
+  [place in the menu](../../website/README.md#the-docs-menu) by hand.
 - **The nightly prerelease**, for a change to what its archives carry: the
   programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
   `nightly.yml` republishes the `nightly` release from a `main` commit whose

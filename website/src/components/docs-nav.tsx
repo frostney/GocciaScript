@@ -17,14 +17,17 @@ type Props = {
 /** The entry of the page on show. A design decision has none of its own: the
  *  page that lists them all is its place. */
 function activeHref(pathname: string): string {
-  return pathname.startsWith("/docs/adr-") ? "/docs/adr" : pathname;
+  return /^\/docs\/adr-\d/.test(pathname) ? "/docs/adr" : pathname;
 }
 
 /** The pages of the docs in their groups: first those for people who use
  *  GocciaScript, then those for people who work on it. The frame is not
  *  Astryx's `SideNav`, which brings the code to resize and collapse a panel, and
  *  the site does neither. */
-export function DocsNav({ parts }: Props) {
+export function DocsNav({
+  parts,
+  onChoose,
+}: Props & { onChoose?: () => void }) {
   const active = activeHref(usePathname());
   const nav = useRef<HTMLElement>(null);
 
@@ -60,6 +63,7 @@ export function DocsNav({ parts }: Props) {
                   href={href}
                   label={title}
                   isSelected={href === active}
+                  onClick={onChoose}
                 />
               ))}
             </SideNavSection>
@@ -70,13 +74,19 @@ export function DocsNav({ parts }: Props) {
   );
 }
 
-/** The same list where there is no room for it beside the page. It is closed
- *  again on the page a reader chose from it. It needs no JavaScript to open. */
+/** The same list where there is no room for it beside the page. Choosing a page
+ *  from it closes it. It needs no JavaScript to open. */
 export function DocsMenu({ parts }: Props) {
+  const menu = useRef<HTMLDetailsElement>(null);
   return (
-    <details key={usePathname()} className="docs-menu">
+    <details ref={menu} className="docs-menu">
       <summary>All pages of the docs</summary>
-      <DocsNav parts={parts} />
+      <DocsNav
+        parts={parts}
+        onChoose={() => {
+          if (menu.current) menu.current.open = false;
+        }}
+      />
     </details>
   );
 }

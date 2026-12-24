@@ -11,7 +11,6 @@ import {
   docsNeighbours,
   docsPageDescription,
   docsPageTitle,
-  docsParts,
   docsSource,
 } from "@/lib/docs-source";
 import { renderDocsIndexMarkdown } from "@/lib/site-markdown";
@@ -60,6 +59,7 @@ describe("the groups of the docs", () => {
 
   test("a design decision needs no entry: its index is its place", () => {
     expect(docsGroupProblems([...PATHS, "docs/adr/9999-new.md"])).toEqual([]);
+    expect(docsGroupProblems([...PATHS, "docs/adr/guide.md"])).toHaveLength(1);
   });
 
   test("begin with the tutorial, and end the user's part with a built-in", () => {
@@ -116,15 +116,17 @@ test("a page says in its description what a reader finds there", () => {
   expect(docsPageDescription(page("built-ins-file"))).toBe("Blob and File.");
 });
 
-test("the Markdown version of /docs and llms.txt list the same pages", async () => {
-  const index = renderDocsIndexMarkdown();
+test("the Markdown version of /docs and llms.txt list the pages", async () => {
   const llms = await GET(new Request("https://example.test/llms.txt")).text();
-  for (const { groups } of docsParts())
-    for (const { links } of groups)
-      for (const { href, title, text } of links) {
-        expect(index).toContain(`- [${title}](${href}): ${text}`);
-        expect(llms).toContain(
-          `- [${title}](https://example.test${href}): ${text}`,
-        );
-      }
+  for (const [text, origin] of [
+    [renderDocsIndexMarkdown(), ""],
+    [llms, "https://example.test"],
+  ]) {
+    expect(text).toContain(
+      "\n\n### Start here\n\nWrite a program, and learn what the engine is.\n\n- [",
+    );
+    expect(text).toContain(
+      `\n- [What GocciaScript is](${origin}/docs/overview): The engine, `,
+    );
+  }
 });

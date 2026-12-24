@@ -7,12 +7,12 @@ import {
 } from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
+import { docsList } from "@/lib/docs-list";
 import {
   DOCS_DESCRIPTION,
   DOCS_TITLE,
   docsPageDescription,
   docsPageTitle,
-  docsParts,
   docsSource,
 } from "@/lib/docs-source";
 import { EXAMPLES, type Example } from "@/lib/examples";
@@ -195,20 +195,8 @@ export function renderDocsIndexMarkdown(): string {
     "",
     DOCS_DESCRIPTION,
     "",
-    ...docsParts().flatMap(({ title, groups }) => [
-      `## ${title}`,
-      "",
-      ...groups.flatMap(({ title, text, links }) => [
-        `### ${title}`,
-        "",
-        text,
-        "",
-        list(
-          links.map(({ href, title, text }) => `[${title}](${href}): ${text}`),
-        ),
-        "",
-      ]),
-    ]),
+    docsList(),
+    "",
   ].join("\n");
 }
 

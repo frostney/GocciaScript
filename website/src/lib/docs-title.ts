@@ -13,7 +13,7 @@ export function plainText(node: Nodes): string {
 export function titleFromMarkdown(source: string, path: string): string {
   const name = path.split("/").at(-1) ?? path;
   const number = ADR_FILE_NAME.exec(name)?.[1];
-  const heading = source.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const heading = source.match(/^#[ \t]+(.+)$/m)?.[1]?.trim();
   if (heading) {
     const title = plainText(fromMarkdown(heading));
     return number

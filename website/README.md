@@ -40,7 +40,7 @@ An external image in the Markdown, such as the README's badges, is sized at buil
 
 ## The docs menu
 
-`src/lib/docs-groups.ts` says where each page belongs: the groups of the menu beside a page, of `/docs` and of `llms.txt`, by what the reader wants to do and in the order they need it. The pages before and after a page follow it too. A new page under `docs/` needs an entry there, with a line that says what the reader finds; `src/__tests__/docs-groups.test.ts` fails and names the page while it has none: run `bun run test`, which reads the list of pages again first. An ADR needs no entry: the page that lists them all is its place. An entry with a `section` is a link to a part of a page that belongs to another group.
+`src/lib/docs-groups.ts` says where each page belongs: the groups of the menu beside a page, of `/docs` and of `llms.txt`, by what the reader wants to do and in the order they need it. The pages before and after a page follow it too. A new page under `docs/` needs an entry there, with a line that says what the reader finds; `src/__tests__/docs-groups.test.ts` fails and names the page while it has none, and so does the page itself: run `bun run test`, which reads the list of pages again first. An ADR needs no entry: the page that lists them all is its place. An entry with a `section` is a link to a part of a page that has its own entry elsewhere.
 
 `/docs` was the README until December 2026. A link to one of its headings, such as `/docs#getting-started`, goes on to `/docs/overview` in the browser (`src/components/docs-moved-anchors.tsx`).
 

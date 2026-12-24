@@ -1,23 +1,21 @@
-import { absoluteUrl } from "./agent-discovery";
 import { docsParts } from "./docs-source";
 
-/** The pages of the docs in their groups, as `/docs` shows them, for
- *  `llms.txt`. */
-export function docsList(origin: string): string {
+/** The pages of the docs in their groups, in Markdown: for the Markdown version
+ *  of `/docs`, and with whole addresses for `llms.txt`. */
+export function docsList(origin = ""): string {
   return docsParts()
-    .map(
-      ({ title, groups }) =>
-        `## Documentation: ${title}\n\n${groups
+    .flatMap(({ title, groups }) => [
+      `## ${title}`,
+      ...groups.flatMap(({ title, text, links }) => [
+        `### ${title}`,
+        text,
+        links
           .map(
-            ({ title, links }) =>
-              `### ${title}\n\n${links
-                .map(
-                  ({ href, title, text }) =>
-                    `- [${title}](${absoluteUrl(origin, href)}): ${text}`,
-                )
-                .join("\n")}`,
+            ({ href, title, text }) =>
+              `- [${title}](${origin}${href}): ${text}`,
           )
-          .join("\n\n")}`,
-    )
+          .join("\n"),
+      ]),
+    ])
     .join("\n\n");
 }

@@ -2,8 +2,8 @@
  *  of `llms.txt`, in the order a reader needs them. Every page has one place.
  *  `docs-groups.test.ts` fails for a page without one. */
 
-/** A page, or with `section` a link to a part of a page that is listed in
- *  another group. */
+/** A page, or with `section` a link to a part of a page that has its own entry
+ *  elsewhere. */
 export type DocsEntry = {
   /** The Markdown file, from the repository root. */
   path: string;
@@ -13,8 +13,8 @@ export type DocsEntry = {
   title?: string;
   /** The id of a heading in the page. */
   section?: string;
-  /** Files whose names start with this belong to this page: it lists them. */
-  holds?: string;
+  /** Files that belong to this page, because it lists them. */
+  holds?: RegExp;
 };
 
 export type DocsGroup = {
@@ -273,7 +273,7 @@ const WORK: DocsGroup[] = [
   {
     id: "test-and-measure",
     title: "Test and measure the engine",
-    text: "The suites a change has to pass.",
+    text: "The test suites, and how speed is measured.",
     entries: [
       {
         path: "docs/testing.md",
@@ -351,7 +351,7 @@ const WORK: DocsGroup[] = [
     entries: [
       {
         path: "docs/adr/README.md",
-        holds: "docs/adr/",
+        holds: /^docs\/adr\/\d{4,}-/,
         text: "Every design decision, with its reasons.",
       },
       {
@@ -408,6 +408,11 @@ const pagesOf = (part: DocsPart) =>
     entries.filter(({ section }) => section === undefined),
   );
 
+const FILE = "website/src/lib/docs-groups.ts";
+
+const noPlace = (path: string) =>
+  `${path} is in no group, so no reader would find it: add { path: "${path}", text: "…" } to the group in ${FILE} whose title says what its reader wants to do`;
+
 /** What is wrong with the groups for the files that are published. */
 export function docsGroupProblems(
   paths: readonly string[],
@@ -420,23 +425,18 @@ export function docsGroupProblems(
   )) {
     if (!paths.includes(path)) {
       problems.push(
-        `${path} is in the groups but not published: remove its entry${section ? ` for #${section}` : ""} from src/lib/docs-groups.ts, or correct its path`,
+        `${path} is in the groups but not published: remove its entry${section ? ` for #${section}` : ""} from ${FILE}, or correct its path`,
       );
     }
   }
   for (const path of paths) {
     const places = listed.filter((entry) => entry.path === path).length;
-    const held = listed.some(
-      ({ holds, path: holder }) =>
-        holds && path.startsWith(holds) && path !== holder,
-    );
+    const held = listed.some(({ holds }) => holds?.test(path));
     if (places + (held ? 1 : 0) === 0) {
-      problems.push(
-        `${path} is in no group, so no reader would find it: add { path: "${path}", text: "…" } to the group in website/src/lib/docs-groups.ts whose title says what its reader wants to do`,
-      );
+      problems.push(noPlace(path));
     } else if (places + (held ? 1 : 0) > 1) {
       problems.push(
-        `${path} is in more than one place: keep one entry in website/src/lib/docs-groups.ts; a link to a part of it has a \`section\``,
+        `${path} is in more than one place: keep one entry in ${FILE}; a link to a part of it has a \`section\``,
       );
     }
   }
@@ -451,9 +451,7 @@ export function docsOrder(
   return parts.map((part) =>
     pagesOf(part).flatMap(({ path, holds }) => [
       path,
-      ...(holds
-        ? paths.filter((held) => held.startsWith(holds) && held !== path).sort()
-        : []),
+      ...(holds ? paths.filter((held) => holds.test(held)).sort() : []),
     ]),
   );
 }
@@ -467,13 +465,10 @@ export function docsPlace(path: string): {
     for (const group of groups) {
       for (const entry of group.entries) {
         if (entry.section !== undefined) continue;
-        if (
-          entry.path === path ||
-          (entry.holds && path.startsWith(entry.holds))
-        )
+        if (entry.path === path || entry.holds?.test(path))
           return { group, entry };
       }
     }
   }
-  throw new Error(`${path} has no place in src/lib/docs-groups.ts`);
+  throw new Error(noPlace(path));
 }
