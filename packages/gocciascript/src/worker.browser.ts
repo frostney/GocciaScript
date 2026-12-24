@@ -1,6 +1,7 @@
 /** The worker in a browser: a synchronous `XMLHttpRequest`, which a worker may
  *  make, reads ICU's data and performs the script's requests. */
 
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { createXhrFetchDevice } from "./fetch-device";
 import { createIcuDataLoader } from "./icu-data";
 import type { RunMessage, WorkerMessage } from "./worker-messages";
@@ -15,6 +16,6 @@ const loadIcu = createIcuDataLoader();
 scope.onmessage = ({ data }) => {
   void runInWorker(data, (message) => scope.postMessage(message), {
     icu: () => (data.icuUrl ? loadIcu(data.icuUrl) : null),
-    fetch: createXhrFetchDevice({}),
+    fetch: createXhrFetchDevice({ net: [onlyTo(data.request.allowNet)] }),
   });
 };

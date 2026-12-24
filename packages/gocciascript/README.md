@@ -44,7 +44,7 @@ other than 0, the error in `stderr`, and the files it wrote until then.
 | `timeoutMs` | The time limit | 5000 |
 | `maxMemory` | The engine's heap limit in bytes | 64 MiB |
 | `maxOutput` | The bytes kept of `stdout`, and of `stderr`. `truncated` says that there was more | 1 MiB |
-| `maxFiles`, `maxFileBytes` | How many files the script may have, and their bytes together | 20,000 and 64 MiB |
+| `maxFiles`, `maxFileBytes` | How many files and directories there may be, and the files' bytes together | 20,000 and 64 MiB |
 | `allowNet` | Where `fetch` may go: `api.example.com`, `*.example.com`, `10.0.0.0/8`, `GET+HEAD api.example.com:8443` | nowhere |
 | `compat` | Older JavaScript forms to switch on ([Syntax](#syntax)) | none |
 
@@ -72,6 +72,9 @@ await bash.exec(`goccia -e 'import data from "./data.json"; console.log(data.len
 `goccia script.ts`, `goccia -e '<code>'` and `goccia < script.ts` all work, in pipes too. When the shell itself is
 stopped with its `signal`, the running script's file changes are lost, because just-bash no longer lets the command
 write. A script that fails or reaches its own time limit keeps them.
+
+Each `goccia` command copies the shell's files for its script, so `maxFiles` and `maxFileBytes` must have room for all
+of them, and a large tree such as `node_modules` makes every command slower.
 
 ## eve
 
@@ -102,9 +105,9 @@ export default defineAgent({
 
 Tell the model how to write scripts: add `guidance` to its instructions ([Syntax](#syntax)).
 
-A session's files are kept in eve's cache directory, or in the directory that the `directory` option names. Where
-neither can be written, as on Vercel Functions, they are kept in the system's temporary directory. **A new instance of
-the function starts without them**, so write what must last to a store of your own.
+A session's files are kept in the directory that the `directory` option names, or without it in eve's cache directory.
+Where that cache cannot be written, as on Vercel Functions, they are kept in the system's temporary directory. **A new
+instance of the function starts without them**, so write what must last to a store of your own.
 
 eve's file tools `glob` and `grep` work in this sandbox.
 
@@ -117,7 +120,8 @@ npx gocciascript < script.ts
 ```
 
 The command is `GocciaRunner` with all its options (`--help` lists them), and it works on your real files. Its
-[permissions](https://www.gocciascript.dev/docs/permissions) decide what a script may read, write and reach.
+[permissions](https://www.gocciascript.dev/docs/permissions) decide what a script may read, write and reach. On Windows
+it sees only the files under the current directory.
 
 ## Syntax
 
@@ -148,8 +152,10 @@ In a browser:
 - A script's `fetch` is the page's: CORS applies, and only the address before and after a redirect is checked.
 - On a page that is not
   [cross-origin isolated](https://developer.mozilla.org/docs/Web/API/Window/crossOriginIsolated), a run stopped by
-  `signal` loses its files. A run that reaches its time limit keeps them everywhere.
-- A content security policy needs `script-src 'wasm-unsafe-eval'` and `worker-src blob:`.
+  `signal` loses its files. A run that reaches its time limit keeps them everywhere. On any page, a run stopped while
+  its `fetch` waits for a slow server can lose them.
+- A content security policy needs `script-src 'wasm-unsafe-eval'` and `worker-src blob:`, and in `connect-src` your own
+  origin and what `allowNet` lists.
 
 On Next.js, a server that imports `just-bash` needs `serverExternalPackages: ["just-bash"]` in `next.config`.
 

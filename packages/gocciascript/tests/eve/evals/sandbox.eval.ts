@@ -42,6 +42,11 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
           "goccia -e 'const a = []; for (const i of Array(1e8).keys()) a.push({ i });'",
         ),
         ["stopped", { command: `goccia -e '${ENDLESS}'`, ms: 100 }],
+        [
+          "piped",
+          { command: "goccia", text: "console.log('ü');", kill: false },
+        ],
+        ["piped", { command: "goccia", text: "console.log('ü');", kill: true }],
         bash("goccia -e 'await fetch(\"https://example.com\");'"),
         bash(
           `goccia -e 'console.log(await (await fetch("http://${site}/script")).text());'`,
@@ -65,6 +70,8 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
       late,
       full,
       stopped,
+      piped,
+      killed,
       refused,
       site1,
       curl,
@@ -82,10 +89,12 @@ console.log(batch.filter((row) => row.amount > mean * 2).map((row) => row.id).jo
     t.check(
       JSON.parse(stopped),
       satisfies(
-        (value) => value.stopped && value.ms < 900,
+        (value) => value.stopped && value.ms > 90 && value.ms < 900,
         "the signal stops the script",
       ),
     );
+    t.check(piped, includes('"stdout":"ü\\n"'));
+    t.check(killed, includes('"exitCode":130,"stdout":""'));
     t.check(refused, includes("PermissionDenied: net"));
     t.check(site1, includes("site answers /script"));
     t.check(curl, includes("site answers /curl"));

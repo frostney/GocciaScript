@@ -193,6 +193,9 @@ export function isPrivateAddress(address) {
   );
 }
 
+/** The rules of a host that allows these scopes and nothing else. @param {readonly string[]} allow @returns {NetLayer} */
+export const onlyTo = (allow) => ({ allowAll: false, allow: [...allow], denyAll: false, deny: [] });
+
 /**
  * @typedef {({ kind: 'private' }
  *   | { kind: 'cidr', address: Address, prefix: number, port: number }

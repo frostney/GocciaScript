@@ -2,6 +2,7 @@
  * `gocciascript` in a browser.
  */
 
+import { once } from "./once";
 import { createRunner, type WorkerHandle } from "./runner";
 import type { RunOptions, RunResult, RunSourceOptions } from "./types";
 import {
@@ -14,8 +15,6 @@ import type { WorkerMessage } from "./worker-messages";
 /** `url` for a request from anywhere: a bundler may have made it relative to
  *  the page, and the worker is not at the page's address. */
 const absolute = (url: URL) => new URL(url.href, globalThis.location.href).href;
-
-let compiled: Promise<WebAssembly.Module> | undefined;
 
 async function compileModule(): Promise<WebAssembly.Module> {
   if (!browserSupportsWasmExceptions())
@@ -56,13 +55,7 @@ function startWorker(): WorkerHandle {
 const runner = createRunner({
   maxWorkers: Math.max(2, globalThis.navigator?.hardwareConcurrency ?? 2),
   startWorker,
-  loadModule() {
-    compiled ??= compileModule().catch((error) => {
-      compiled = undefined;
-      throw error;
-    });
-    return compiled;
-  },
+  loadModule: once(compileModule),
   get icuUrl() {
     return absolute(new URL(ICU_DATA_PATH, import.meta.url));
   },

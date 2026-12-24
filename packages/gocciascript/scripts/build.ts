@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Writes the npm package to a directory `npm pack` and `npm publish` take
- * (docs/contributing/npm-package.md):
+ * (docs/webassembly.md#the-npm-package):
  *
  *   bun scripts/build.ts --version <version> --wasm <directory> --out <directory>
  *

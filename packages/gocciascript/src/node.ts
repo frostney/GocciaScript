@@ -4,17 +4,14 @@
 
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { setFlagsFromString } from "node:v8";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { brotliDecompressSync } from "node:zlib";
-import {
-  networkErrorAnswer,
-  parseFetchDeviceRequest,
-} from "../../../scripts/lib/fetch-device-codec.mjs";
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { answer as performRequest } from "../../../scripts/lib/fetch-device-perform.mjs";
+import { enableWasmExceptions } from "./node-exceptions";
+import { once } from "./once";
 import { createRunner, type WorkerHandle } from "./runner";
 import type { RunOptions, RunResult, RunSourceOptions } from "./types";
-import { browserSupportsWasmExceptions } from "./wasm-capabilities";
 import { CELL, type RunMessage, type WorkerMessage } from "./worker-messages";
 
 /** The file beside this one or, where a bundler left it behind, the same bytes
@@ -32,16 +29,7 @@ async function readAsset(
 }
 
 async function compileModule(): Promise<WebAssembly.Module> {
-  // Node 22 and 24 up to 24.14 have the module's exceptions behind a flag.
-  if (
-    !browserSupportsWasmExceptions() &&
-    Number.parseInt(process.versions.node, 10) >= 22
-  )
-    setFlagsFromString("--experimental-wasm-exnref");
-  if (!browserSupportsWasmExceptions())
-    throw new Error(
-      `gocciascript needs Node 22.12 or newer, and this is ${process.version}`,
-    );
+  enableWasmExceptions();
   const bytes = await readAsset(
     () => new URL("./GocciaRunner.wasm", import.meta.url),
     // @ts-expect-error scripts/build.ts writes the file
@@ -62,17 +50,6 @@ async function readIcuData(): Promise<Uint8Array> {
   return shared;
 }
 
-/** `load`'s result, loaded once; a failed load is tried again. */
-function once<T>(load: () => Promise<T>): () => Promise<T> {
-  let loaded: Promise<T> | undefined;
-  return () => {
-    loaded ??= load().catch((error) => {
-      loaded = undefined;
-      throw error;
-    });
-    return loaded;
-  };
-}
 const icuData = once(readIcuData);
 
 function startWorker(): WorkerHandle {
@@ -110,22 +87,12 @@ const runner = createRunner({
   loadModule: once(compileModule),
   icuUrl: null,
   createCells: () => new Int32Array(new SharedArrayBuffer(8)),
-  async answer(question, { allowNet = [] }, signal) {
+  async answer(question, { allowNet }, signal) {
     if (question.about === "icu") return await icuData();
-    try {
-      const request = parseFetchDeviceRequest(question.request);
-      // The request says what the engine allows; what the host allows holds
-      // whatever a request says.
-      request.net.push({
-        allowAll: false,
-        allow: [...allowNet],
-        denyAll: false,
-        deny: [],
-      });
-      return await performRequest(request, { signal });
-    } catch {
-      return networkErrorAnswer("fetch device failed");
-    }
+    // The request says what the engine allows; what the host allows holds
+    // whatever a request says.
+    const net = [onlyTo(allowNet)];
+    return await performRequest(question.request, { net, signal });
   },
 });
 

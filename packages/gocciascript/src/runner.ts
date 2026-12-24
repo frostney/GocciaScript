@@ -6,6 +6,7 @@
 
 import {
   type RunOutput,
+  type RunRequest,
   resolvePath,
   timeoutOf,
   toRequest,
@@ -46,7 +47,7 @@ export type RunnerHost = {
   /** Answers a worker's question, before `signal` aborts. */
   answer(
     question: Question,
-    options: RunOptions,
+    request: RunRequest,
     signal: AbortSignal,
   ): Promise<Uint8Array | null>;
 };
@@ -66,9 +67,25 @@ export function createRunner(host: RunnerHost) {
   const queue: (() => void)[] = [];
   let running = 0;
 
-  const enter = async () => {
-    if (running < host.maxWorkers) running++;
-    else await new Promise<void>((resolve) => queue.push(resolve));
+  /** Take a place among the running, or `false` once `signal` aborts. */
+  const enter = async (signal: AbortSignal | undefined): Promise<boolean> => {
+    if (signal?.aborted) return false;
+    if (running < host.maxWorkers) {
+      running++;
+      return true;
+    }
+    return await new Promise<boolean>((resolve) => {
+      const go = () => {
+        signal?.removeEventListener("abort", giveUp);
+        resolve(true);
+      };
+      const giveUp = () => {
+        queue.splice(queue.indexOf(go), 1);
+        resolve(false);
+      };
+      signal?.addEventListener("abort", giveUp, { once: true });
+      queue.push(go);
+    });
   };
   const leave = () => {
     const next = queue.shift();
@@ -85,13 +102,13 @@ export function createRunner(host: RunnerHost) {
   };
   const keepWorker = (worker: WorkerHandle) => {
     worker.hold(false);
-    const entry = {
-      worker,
-      end: setTimeout(() => {
-        idle.splice(idle.indexOf(entry), 1);
-        worker.terminate();
-      }, IDLE_MS),
+    const end = () => {
+      clearTimeout(entry.end);
+      idle.splice(idle.indexOf(entry), 1);
+      worker.terminate();
     };
+    const entry = { worker, end: setTimeout(end, IDLE_MS) };
+    worker.onError = end;
     // On Node a timer keeps the process alive too.
     (entry.end as { unref?: () => void }).unref?.();
     idle.push(entry);
@@ -147,7 +164,7 @@ export function createRunner(host: RunnerHost) {
           if (event.type === "started" || !event.waiting)
             timer = setTimeout(expire, limit);
         } else if (event.type === "question") {
-          host.answer(event.question, options, ended.signal).then(
+          host.answer(event.question, message.request, ended.signal).then(
             (bytes) => cells && worker.answer(bytes, cells),
             () => cells && worker.answer(null, cells),
           );
@@ -168,6 +185,7 @@ export function createRunner(host: RunnerHost) {
         }
       };
       signal?.addEventListener("abort", abort);
+      timer = setTimeout(expire, limit);
       worker.post(message);
     });
 
@@ -176,12 +194,10 @@ export function createRunner(host: RunnerHost) {
     options: RunOptions = {},
   ): Promise<RunResult> => {
     const request = toRequest(path, options);
-    const stopped = () => options.signal?.aborted === true;
-    if (stopped()) return toResult(NOTHING, true);
+    if (options.signal?.aborted) return toResult(NOTHING, true);
     const module = await host.loadModule();
-    await enter();
+    if (!(await enter(options.signal))) return toResult(NOTHING, true);
     try {
-      if (stopped()) return toResult(NOTHING, true);
       return await runOn(
         takeWorker(),
         { module, request, cells: host.createCells(), icuUrl: host.icuUrl },

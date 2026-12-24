@@ -33,7 +33,7 @@ export async function runInWorker(
       fileSizeLimit: request.hostFileLimit,
       stop: cells?.subarray(CELL.STOP, CELL.STOP + 1),
       icuData: { name: ICU_DATA_FILE, load: loadIcu },
-      fetchDevice: request.network ? services.fetch : undefined,
+      fetchDevice: request.allowNet.length > 0 ? services.fetch : undefined,
       onHostWait: (waiting) => post({ type: "waiting", waiting }),
       onStart: () => post({ type: "started" }),
     });
