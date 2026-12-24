@@ -279,10 +279,34 @@ describe("a negative number in a conditional type after a comparison chain", () 
   });
 });
 
+describe("a type predicate after a comparison chain", () => {
+  const id = (value) => value;
+  const a = 1;
+  const b = 2;
+
+  test("whose type is in parentheses", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<(x: unknown) => x is (string)>(5)];
+
+    expect(results.pop()).toBe(5);
+  });
+
+  test("whose type is a template literal type", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<(x: unknown) => x is `ready`>(6)];
+
+    expect(results.pop()).toBe(6);
+  });
+});
+
 // An index signature keeps a list from being read as type syntax whole, so the
 // token scan decides each of these.
 describe("type arguments the token scan decides", () => {
   const id = (value) => value;
+
+  test("a type predicate whose type is in parentheses", () => {
+    expect(id<(x: unknown) => x is (string), { [key: string]: number }>(19)).toBe(19);
+  });
 
   test("a conditional type whose checked type has an index signature", () => {
     expect(id<{ [key: string]: number } extends object ? 1 : 2>(20)).toBe(20);

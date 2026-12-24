@@ -244,6 +244,10 @@ describe("type arguments after new", () => {
     expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
   });
 
+  test("a type predicate whose type is in parentheses", () => {
+    expect(new Box<(x: unknown) => x is (string)>().value).toBe(42);
+  });
+
   test("a typeof query naming a delete property", () => {
     const o = {};
     const box = new Box<typeof o.delete>(1);

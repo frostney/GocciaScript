@@ -14359,8 +14359,10 @@ end;
 
 // Whether an operand ends at AToken: a literal, `this`, a closing ')' or ']',
 // or a name. A name after '.' is a member, `obj.keyof`, however it is spelled.
+// An `is` after an operand on its line (AFollowsOperandOnLine) is a type
+// predicate's, `x is (string)`, as no expression goes on with a name there.
 function EndsTypeArgumentOperand(const AToken: TGocciaToken;
-  const AFollowsDot: Boolean): Boolean;
+  const AFollowsDot, AFollowsOperandOnLine: Boolean): Boolean;
 begin
   Result := (AToken.TokenType in [gttString, gttNumber, gttBigInt, gttTrue,
     gttFalse, gttNull, gttThis, gttTemplate, gttRightParen,
@@ -14368,7 +14370,8 @@ begin
     ((AToken.TokenType = gttIdentifier) and
      (AFollowsDot or
       (not IsPrefixTypeOperatorWord(AToken) and
-       (AToken.Lexeme <> KEYWORD_ASSERTS))));
+       (AToken.Lexeme <> KEYWORD_ASSERTS) and
+       not (AFollowsOperandOnLine and (AToken.Lexeme = KEYWORD_IS)))));
 end;
 
 // Whether a literal type may start after AToken at the top level of a type
@@ -18650,8 +18653,9 @@ end;
 // failure the cursor and lexer are back at the '<', and the probe goes on
 // with its usual scan, which then gives up at any template literal: the
 // list had one and is not type syntax, so it is an expression. Without a
-// template this reader accepts one kind of list that scan turns away: one with
-// a negative number at its top level, `f<T extends -1 ? A : B>(x)`.
+// template, a call's scan turns away one kind of list this reader accepts: one
+// with a negative number inside a type at its top level,
+// `f<T extends -1 ? A : B>(x)`.
 function TGocciaParser.TryReadTypeArgumentList(const AConstructor: Boolean;
   const ACallOnly: Boolean): Boolean;
 var
@@ -18838,7 +18842,8 @@ begin
     PreviousStartsType := StartsTypeArgumentLiteral(Token, PreviousIsDot,
       PreviousEndsOperand);
     PreviousIsVoid := (TokenType = gttVoid) and not PreviousIsDot;
-    PreviousEndsOperand := EndsTypeArgumentOperand(Token, PreviousIsDot);
+    PreviousEndsOperand := EndsTypeArgumentOperand(Token, PreviousIsDot,
+      PreviousEndsOperand and not HasLineTerminatorBetween(Previous, Token));
     PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
 
     case TokenType of
@@ -18905,7 +18910,7 @@ function TGocciaParser.TryCollectNewExpressionTypeArguments(
   out ATypeArguments: TGocciaTypeRangeArray;
   const ANotTypeArgumentStarts: THashMap<Integer, Boolean>): Boolean;
 var
-  LexError, EndsAtRejection, CanSkipTemplateRead, KnownNotTypeArguments: Boolean;
+  LexError, EndsAtRejection, CanSkipReader, KnownNotTypeArguments: Boolean;
   SavedCurrent, ScanEnd: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   LookupStarts: THashMap<Integer, Boolean>;
@@ -18938,8 +18943,8 @@ begin
         (FCurrent < FTokens.Count) and
         (FTokens[FCurrent].TokenType = gttLess) and
         LookupStarts.TryGetValue(FTokens[FCurrent].Span.StartOffset,
-          CanSkipTemplateRead);
-      if KnownNotTypeArguments and CanSkipTemplateRead then
+          CanSkipReader);
+      if KnownNotTypeArguments and CanSkipReader then
         Exit;
 
       if FAllowsTypeScriptOnlySyntax and TryReadTypeArgumentList(True) then
@@ -19059,7 +19064,7 @@ function TGocciaParser.TryCollectCallExpressionTypeArguments(
   const ANotTypeArgumentStarts: THashMap<Integer, Boolean>): Boolean;
 var
   LexError, ElementTypeArguments, EndsAtRejection: Boolean;
-  CanSkipTemplateRead, KnownNotTypeArguments: Boolean;
+  CanSkipReader, KnownNotTypeArguments: Boolean;
   SavedCurrent, ScanEnd: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   LookupStarts: THashMap<Integer, Boolean>;
@@ -19098,8 +19103,8 @@ begin
         (FCurrent < FTokens.Count) and
         (FTokens[FCurrent].TokenType = gttLess) and
         LookupStarts.TryGetValue(FTokens[FCurrent].Span.StartOffset,
-          CanSkipTemplateRead);
-      if KnownNotTypeArguments and CanSkipTemplateRead then
+          CanSkipReader);
+      if KnownNotTypeArguments and CanSkipReader then
         Exit;
 
       if not ElementTypeArguments and
@@ -19205,9 +19210,10 @@ end;
 // first reads its list as type syntax (TryReadTypeArgumentList), and only
 // when that fails does it consult what is remembered and scan. That scan
 // gives up at the first template literal, so every scan that reaches one
-// fails there. Lists the reader takes and the scan does not hold a template or
-// a negative number (TryReadTypeArgumentList), so each remembered '<' also
-// says whether neither was seen, and its probe can do without the reader too.
+// fails there. A list the reader takes and the scan does not holds a template,
+// or in a call's a negative number (TryReadTypeArgumentList), so each
+// remembered '<' also says whether neither was seen, and its probe can then do
+// without the reader too.
 //
 // The scan's other rules count only at the top level of the list a probe is
 // in: the denylist, a '?' that no `extends` accounts for, and a
@@ -19346,10 +19352,10 @@ begin
       PreviousEndsOperand := False;
       Continue;
     end;
-    // A '-' that may be a number's sign. An `is` counts as a predicate's
-    // whatever is before it: a needless read only costs time. The list starts
-    // with a '<', so a '-' has a token before it.
-    if (TokenType = gttMinus) and
+    // A '-' that may be a number's sign, which a constructor's scan takes. An
+    // `is` counts as a predicate's whatever is before it: a needless read only
+    // costs time. The list starts with a '<', so a '-' has a token before it.
+    if not AConstructor and (TokenType = gttMinus) and
        StartsTypeArgumentLiteral(FTokens[AFirst + I - 1], (I > 1) and
          (TypeAt(I - 2) in [gttDot, gttOptionalChaining]), True) then
       NeedsReader := True;
@@ -19362,7 +19368,9 @@ begin
         StartsTypeArgumentLiteral(FTokens[AFirst + I], PreviousIsDot,
           PreviousEndsOperand);
       PreviousEndsOperand := EndsTypeArgumentOperand(FTokens[AFirst + I],
-        PreviousIsDot);
+        PreviousIsDot, PreviousEndsOperand and
+        not HasLineTerminatorBetween(FTokens[AFirst + I - 1],
+          FTokens[AFirst + I]));
       PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
     end;
     case TokenType of
