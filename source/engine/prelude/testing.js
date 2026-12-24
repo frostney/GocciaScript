@@ -173,11 +173,7 @@
   const isDataView = brand(dataViewBuffer);
   const setValues = Set.prototype.values;
   const regExpToString = RegExp.prototype.toString;
-  const BOXES = [[brand(BooleanCtor.prototype.valueOf), 'Boolean'], [brand(NumberCtor.prototype.valueOf), 'Number'],
-    [brand(StringCtor.prototype.valueOf), 'String'], [brand(BigIntCtor.prototype.valueOf), 'BigInt']];
   const Int8ArrayCtor = global.Int8Array, TAP = ObjectGetPrototypeOf(global.Int8Array.prototype);
-  const taBuffer = uncurryThis(getOwnPropertyDescriptor(TAP, 'buffer').get);
-  const taByteOffset = uncurryThis(getOwnPropertyDescriptor(TAP, 'byteOffset').get);
   const taLength = uncurryThis(getOwnPropertyDescriptor(TAP, 'length').get);
   const symbolValueOf = Symbol.prototype.valueOf;
   const SetPrototype = Set.prototype, MapPrototype = Map.prototype;
@@ -504,7 +500,7 @@
     // and as a plain object there prints [Object]
     const pastDepth = (ctx) => ctx.depth + 1 > ctx.s.maxDepth;
     const describeStructured = (spec) => ({
-      describe: (ctx) => (pastDepth(ctx) ? '[' + spec.text() + ']' : spec.name + ' ' + sampleText(spec.sample, ctx)),
+      describe: (ctx) => formatContaining(spec, ctx.s, ctx.indentation, ctx.depth, ctx.refs),
     });
     // A failure message prints a matcher with a sample as pretty-format prints it inside a value, under the limits a
     // plain value has at the matcher's place in the message: ctx is where that is, the formatter's settings (s, whose
@@ -1884,13 +1880,13 @@
     const SNAPSHOT_SETTINGS = {
       callToJSON: true, escapeRegex: true, escapeString: false, indent: '  ', maxDepth: Infinity,
       maxWidth: Infinity, min: false, printBasicPrototype: false, printFunctionName: false, spacingInner: '\n',
-      spacingOuter: '\n', messages: false,
+      spacingOuter: '\n', messages: false, mocks: true,
     };
     // Vitest's stringify: pretty-format's defaults to a depth of 10, strings unescaped
     const STRINGIFY_SETTINGS = {
       callToJSON: true, escapeRegex: false, escapeString: false, indent: '  ', maxDepth: 10, maxWidth: Infinity,
       min: false, printBasicPrototype: true, printFunctionName: true, spacingInner: '\n', spacingOuter: '\n', plugins: [],
-      messages: false,
+      messages: false, mocks: false,
     };
     const stringify = (v) => toLF(format(v, STRINGIFY_SETTINGS, '', 0, [], false));
     // a failure message's (messageSettings): pretty-format with min set, as Vitest's stringify(matcher, depth,
@@ -1898,7 +1894,7 @@
     const MESSAGE_SETTINGS = {
       callToJSON: true, escapeRegex: false, escapeString: false, indent: '', maxDepth: 10, maxWidth: Infinity,
       min: true, printBasicPrototype: false, printFunctionName: true, spacingInner: ' ', spacingOuter: '', plugins: [],
-      messages: true,
+      messages: true, mocks: false,
     };
     const quoteString = (s, escape) => '"' + (escape ? replaceMatches(s, /["\\]/g, (m) => '\\' + m[0]) : s) + '"';
     const escapeRegExpText = (s) => replaceMatches(s, /[$()*+.?[\\\]^{|}]/g, (m) => '\\' + m[0]);
@@ -1910,24 +1906,24 @@
       const tag = stringTag(v);
       return tag !== '' ? tag === 'Date' : isDateValue(v);
     }
-    // the name a value prints with: a boxed primitive's type, an Intl object's, a class instance's class, its tag
-    function objectDisplayName(v) {
-      for (let i = 0; i < BOXES.length; i++) if (BOXES[i][0](v)) return BOXES[i][1];
-      let tag = stringTag(v);
-      if (StringPrototypeStartsWith(tag, 'Intl.')) return StringPrototypeSlice(tag, 5);
-      if (tag === 'Generator' || tag === 'AsyncGenerator') return 'Object';
-      if (StringPrototypeIncludes(tag, 'Iterator')) return 'Iterator';
-      let proto;
-      try { proto = ObjectGetPrototypeOf(v); } catch { proto = null; }
-      if (proto !== null && proto !== Object.prototype && proto !== Array.prototype) {
-        const d = getOwnPropertyDescriptor(proto, 'constructor');
-        const ctor = d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') ? d.value : undefined;
-        if (typeof ctor === 'function' && typeof ctor.name === 'string' && ctor.name !== '' &&
-            StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name;
-      }
-      if (tag === '' && isArray(v)) return 'Array';
-      return tag === '' ? 'Object' : tag;
+    // the name an object prints with: its constructor's, as pretty-format's getConstructorName reads it
+    function constructorName(v) {
+      const ctor = v.constructor, name = typeof ctor === 'function' ? ctor.name : '';
+      return name ? String(name) : 'Object';
     }
+    // what pretty-format prints as a list, by its string tag: a typed array of another type, or one that has lost its
+    // tag, prints its properties
+    const LIST_TAGS = ['[object Array]', '[object ArrayBuffer]', '[object DataView]', '[object Float32Array]',
+      '[object Float64Array]', '[object Int8Array]', '[object Int16Array]', '[object Int32Array]',
+      '[object Uint8Array]', '[object Uint8ClampedArray]', '[object Uint16Array]', '[object Uint32Array]'];
+    // the name a list prints with, read from whatever its constructor is. Where a list has none, pretty-format throws,
+    // and here it prints with its tag's
+    function listName(v, tag) {
+      const ctor = v.constructor;
+      return ctor === undefined || ctor === null ? StringPrototypeSlice(tag, 8, -1) : String(ctor.name);
+    }
+    // basic: the type whose name is left out unless the settings ask for it
+    const namePrefix = (name, basic, s) => (name === basic && !s.printBasicPrototype ? '' : name + ' ');
     function formatNumber(n) { return ObjectIs(n, -0) ? '-0' : String(n); }
 
     // the formatter's own serializers after the user's, as GocciaScript lists them (seven that never match, so a
@@ -1992,7 +1988,14 @@
     }
     function formatAsymmetric(m, s, indentation, depth, refs) {
       const spec = specOf(m);
-      if (ArrayPrototypeIncludes(['arrayContaining', 'objectContaining', 'stringContaining', 'stringMatching'], spec.kind))
+      if (spec.kind === 'arrayContaining' || spec.kind === 'objectContaining') {
+        // (a sample that holds the matcher, where pretty-format recurses until the stack runs out)
+        if (ArrayPrototypeIncludes(refs, m)) return '[Circular]';
+        const nextRefs = copyList(refs);
+        append(nextRefs, m);
+        return formatContaining(spec, s, indentation, depth, nextRefs);
+      }
+      if (spec.kind === 'stringContaining' || spec.kind === 'stringMatching')
         return spec.name + ' ' + format(spec.sample, s, indentation, depth, refs, false);
       if (spec.kind === 'schemaMatching') {
         const r = ObjectPrototypeHasOwnProperty(spec, 'validationResult') ? spec.validationResult : undefined;
@@ -2002,10 +2005,19 @@
       }
       return spec.display();
     }
+    // an arrayContaining's or objectContaining's name and the items or properties of its sample, which stand one level
+    // below the matcher: past the depth, its name in brackets
+    function formatContaining(spec, s, indentation, depth, refs) {
+      if (depth + 1 > s.maxDepth) return '[' + spec.name + ']';
+      return spec.name + ' ' + (spec.kind === 'arrayContaining' ?
+        '[' + formatItems(spec.sample, s, indentation, depth + 1, refs) + ']' :
+        '{' + formatProperties(spec.sample, s, indentation, depth + 1, refs) + '}');
+    }
     // the items of a list as pretty-format writes them: spacingInner between them, and a comma after the last one unless
     // min is set. A list is cut at maxWidth and then ends with … alone; a caller passes Infinity for what
     // pretty-format never cuts (an object's properties, a BigInt64Array, BigUint64Array or Float16Array)
     function listBody(count, item, s, indentation, maxWidth = s.maxWidth) {
+      if (!(count > 0)) return '';
       const next = indentation + s.indent;
       let out = s.spacingOuter;
       for (let i = 0; i < count; i++) {
@@ -2015,12 +2027,19 @@
       }
       return out + s.spacingOuter + indentation;
     }
-    function formatBytes(name, view, s, indentation) {
-      const length = taLength(view);
-      const prefix = s.min ? '' : name + ' ';
-      if (length === 0) return prefix + '[]';
-      const signed = new Int8ArrayCtor(taBuffer(view), taByteOffset(view), length);
-      return prefix + '[' + listBody(length, (i) => String(signed[i]), s, indentation) + ']';
+    // a list's items: an ArrayBuffer's and a DataView's are its bytes, signed, and a missing one prints as nothing
+    function formatItems(v, s, indentation, depth, refs) {
+      const items = isArrayBuffer(v) ? new Int8ArrayCtor(v) : !isDataView(v) ? v :
+        new Int8ArrayCtor(apply(dataViewBuffer, v, []), apply(dataViewByteOffset, v, []), apply(dataViewByteLength, v, []));
+      return listBody(items === v ? v.length : taLength(items),
+        (i, next) => (i in items ? format(items[i], s, next, depth, refs, false) : ''), s, indentation);
+    }
+    // an object's own enumerable properties, its string keys sorted
+    function formatProperties(o, s, indentation, depth, refs) {
+      const keys = ArrayPrototypeSort(keysOf(o), (a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const all = concatLists(keys, enumerableSymbols(o));
+      return listBody(all.length, (i, next) => format(all[i], s, next, depth, refs, false) + ': ' +
+        format(o[all[i]], s, next, depth, refs, false), s, indentation, Infinity);
     }
     function format(v, s, indentation, depth, refs, calledToJSON) {
       const fromPlugin = formatWithSerializer(v, s, indentation, depth, refs);
@@ -2036,7 +2055,7 @@
         case 'string': return quoteString(v, s.escapeString);
         case 'symbol': return String(v);
       }
-      if (isMock(v)) return formatMockValue(v, s, indentation, depth, refs);
+      if (s.mocks && isMock(v)) return formatMockValue(v, s, indentation, depth, refs);
       // pretty-format's printFunction: the name only when the settings ask for it, anonymous when it has none
       if (typeof v === 'function') {
         if (!s.printFunctionName) return '[Function]';
@@ -2065,73 +2084,33 @@
       if (ArrayPrototypeIncludes(refs, v)) return '[Circular]';
       const nextRefs = copyList(refs);
       append(nextRefs, v);
-      if (depth + 1 > s.maxDepth) return '[' + objectDisplayName(v) + ']';
+      const tag = apply(objectToString, v, []);
+      const isList = ArrayPrototypeIncludes(LIST_TAGS, tag);
+      const kind = tag === '[object Arguments]' ? 'Arguments' : tag === '[object Map]' && isMap(v) ? 'Map' :
+        tag === '[object Set]' && isSet(v) ? 'Set' : undefined;
+      if (depth + 1 > s.maxDepth) return '[' + (isList ? listName(v, tag) : kind || constructorName(v)) + ']';
       if (s.callToJSON && !calledToJSON && typeof v.toJSON === 'function')
         return format(v.toJSON(), s, indentation, depth + 1, nextRefs, true);
-      if (isArray(v)) {
-        const name = objectDisplayName(v);
-        const prefix = s.min || (!s.printBasicPrototype && name === 'Array') ? '' : name + ' ';
-        if (v.length === 0) return prefix + '[]';
-        return prefix + '[' + listBody(v.length, (i, next) => (i in v ? format(v[i], s, next, depth + 1, nextRefs,
-          false) : ''), s, indentation) + ']';
+      if (isList || kind === 'Arguments') {
+        const prefix = s.min ? '' : namePrefix(isList ? listName(v, tag) : kind, 'Array', s);
+        return prefix + '[' + formatItems(v, s, indentation, depth + 1, nextRefs) + ']';
       }
-      if (apply(objectToString, v, []) === '[object Arguments]') {
-        const len = Math.max(0, Math.trunc(Number(v.length)) || 0);
-        const prefix = s.min ? '' : 'Arguments ';
-        if (len === 0) return prefix + '[]';
-        return prefix + '[' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
-          indentation) + ']';
-      }
-      if (isMap(v)) {
+      if (kind === 'Map') {
         const entries = mapEntries(v);
-        if (entries.length === 0) return 'Map {}';
         return 'Map {' + listBody(entries.length, (i, next) => format(entries[i][0], s, next, depth + 1, nextRefs,
           false) + ' => ' + format(entries[i][1], s, next, depth + 1, nextRefs, false), s, indentation) + '}';
       }
-      if (isSet(v)) {
+      if (kind === 'Set') {
         const items = setMembers(v);
-        if (items.length === 0) return 'Set {}';
         return 'Set {' + listBody(items.length, (i, next) => format(items[i], s, next, depth + 1, nextRefs, false), s,
           indentation) + '}';
       }
-      const kind = typedKind(v);
-      if (kind !== undefined) {
-        const len = v.length;
-        const prefix = s.min ? '' : kind + ' ';
-        if (StringPrototypeStartsWith(kind, 'Big') || kind === 'Float16Array') {
-          if (len === 0) return prefix + '{}';
-          return prefix + '{' + listBody(len, (i, next) => quoteString(String(i), s.escapeString) + ': ' +
-            format(v[i], s, next, depth + 1, nextRefs, false), s, indentation, Infinity) + '}';
-        }
-        if (len === 0) return prefix + '[]';
-        return prefix + '[' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
-          indentation) + ']';
-      }
-      if (isArrayBuffer(v)) return formatBytes('ArrayBuffer', new Uint8Array(v), s, indentation);
-      if (isDataView(v)) {
-        let len;
-        try { len = apply(dataViewByteLength, v, []); } catch { return s.min ? '[]' : 'DataView []'; }
-        return formatBytes('DataView', new Uint8Array(apply(dataViewBuffer, v, []), apply(dataViewByteOffset, v, []),
-          len), s, indentation);
-      }
-      return formatObjectValue(v, s, indentation, depth, nextRefs);
-    }
-    function formatObjectValue(o, s, indentation, depth, refs) {
-      const keys = ArrayPrototypeSort(keysOf(o), (a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      const symbols = filterList(getOwnPropertySymbols(o), (k) => apply(propertyIsEnumerable, o, [k]));
-      const name = objectDisplayName(o);
-      const prefix = s.min || (!s.printBasicPrototype && name === 'Object') ? '' : name + ' ';
-      if (keys.length === 0 && symbols.length === 0) return prefix + '{}';
-      const all = concatLists(keys, symbols);
-      return prefix + '{' + listBody(all.length, (i, next) => {
-        const k = all[i];
-        const label = typeof k === 'symbol' ? String(k) : quoteString(k, s.escapeString);
-        return label + ': ' + format(o[k], s, next, depth + 1, refs, false);
-      }, s, indentation, Infinity) + '}';
+      const prefix = s.min ? '' : namePrefix(constructorName(v), 'Object', s);
+      return prefix + '{' + formatProperties(v, s, indentation, depth + 1, nextRefs) + '}';
     }
     function formatMockValue(fn, s, indentation, depth, refs) {
       const name = String(fn.getMockName());
-      const suffix = name === 'mock' ? '' : ' ' + name;
+      const suffix = name === 'mock' && fn.name === 'Mock' ? '' : ' ' + name;
       const m = fn.mock;
       if (m.calls.length === 0) return '[MockFunction' + suffix + ']';
       const next = indentation + s.indent;
@@ -2760,14 +2739,18 @@
     }
 
     // ---------------- mocks ----------------
+    const nameFunction = (f, value) => ObjectDefineProperty(f, 'name', { __proto__: null, value, configurable: true });
     function mock(...args) {
       if (args.length > 0 && typeof arg(args, 0) !== 'function')
         throw new TypeError('mock() expects a function argument or no arguments');
-      const impl = arg(args, 0);
+      return makeMock(arg(args, 0), 'Mock', 'mock');
+    }
+    // functionName: the function's own name; mockName: what getMockName answers until the mock is given a name
+    function makeMock(impl, functionName, mockName) {
       const state = { calls: [], results: [], instances: [], contexts: [], lastCall: undefined };
       let implementation = impl;
       const once = [];
-      let name = 'mock';
+      let name = mockName;
       const f = function (...args) {
         append(state.calls, args);
         state.lastCall = args;
@@ -2786,6 +2769,7 @@
         }
       };
       ObjectDefineProperty(f, 'mock', { __proto__: null, get: () => state });
+      nameFunction(f, functionName);
       put(f, MOCK, true);
       put(f, 'mockImplementation', (fn) => { implementation = fn; return f; });
       put(f, 'mockImplementationOnce', (fn) => { append(once, fn); return f; });
@@ -2801,13 +2785,18 @@
         state.lastCall = undefined;
         return f;
       });
-      // mockReset reinstates the implementation the mock was made with (a spy's the method it replaced)
-      put(f, 'mockReset', () => { f.mockClear(); implementation = impl; once.length = 0; return f; });
+      // mockReset reinstates the implementation the mock was made with (a spy's the method it replaced) and its name
+      put(f, 'mockReset', () => { f.mockClear(); implementation = impl; once.length = 0; name = mockName; return f; });
       put(f, 'mockRestore', () => { f.mockReset(); if (ObjectPrototypeHasOwnProperty(f, '__restore')) f.__restore(); return f; });
       put(f, 'getMockImplementation', () => implementation);
       put(f, 'mockName', (n) => { name = n; return f; });
-      put(f, 'getMockName', () => name);
+      put(f, 'getMockName', () => name || 'mock');
       return f;
+    }
+    // a spy has the name of the function it replaces, if that has one, and its mock name is the same
+    function spy(orig) {
+      const name = orig.name ? String(orig.name) : 'Mock';
+      return makeMock(orig, name, name);
     }
     function spyOn(...args) {
       if (args.length < 2) requireExactly(args, 2, 'spyOn');
@@ -2819,14 +2808,14 @@
       if (access === 'get' || access === 'set') {
         const d = desc || getOwnPropertyDescriptor(ObjectGetPrototypeOf(obj), key);
         const orig = d !== undefined && ObjectPrototypeHasOwnProperty(d, access) ? d[access] : undefined;
-        const m = orig === undefined ? mock() : mock(orig);
+        const m = orig === undefined ? mock() : spy(orig);
         ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, d, { [access]: m, configurable: true }));
         put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
         return m;
       }
       const orig = obj[key];
       if (typeof orig !== 'function') throw new TypeError(`spyOn: property "${key}" is not a function`);
-      const m = mock(orig);
+      const m = spy(orig);
       obj[key] = m;
       put(m, '__restore', () => { if (desc) ObjectDefineProperty(obj, key, ObjectAssign({ __proto__: null }, desc)); else delete obj[key]; });
       return m;

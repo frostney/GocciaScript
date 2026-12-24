@@ -438,9 +438,8 @@ test("user", () => {
 });
 ```
 
-The first object argument is a snapshot property shape. Matching happens before
-any write, and the stored value replaces shaped fields with their asymmetric
-matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framework API](testing-api.md)), and under a key a value that is not an object, which a shape without keys matches, is stored as it is, as is an array an object shape describes there or at the top. Snapshot shapes support `expect.anything`, `expect.any`,
+The first object argument is a snapshot property shape. Matching happens before any write, and the stored value replaces
+shaped fields with their asymmetric matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framework API](testing-api.md)), and under a key a value that is not an object, which a shape without keys matches, is stored as it is, as is an array an object shape describes there or at the top. Snapshot shapes support `expect.anything`, `expect.any`,
 `expect.closeTo`, `expect.arrayContaining`, `expect.objectContaining`,
 `expect.stringContaining`, `expect.stringMatching`, and
 `expect.schemaMatching`, plus `expect.toBeOneOf`, `expect.toSatisfy`,
@@ -448,15 +447,16 @@ matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framewo
 `expect.not` forms. Snapshot
 assertions themselves do not support `.not`.
 
-Local runs create missing snapshots. Existing mismatches fail until the runner
-is invoked with `-u`, `--update`, or `--update-snapshots`; update mode also
-prunes obsolete entries. Unless an explicit update flag is supplied,
-environments detected as CI by Vitest's `std-env` provider conventions—including
-GitHub Actions, GitLab, TeamCity, Buildkite, CircleCI, `CI`, and
-`CONTINUOUS_INTEGRATION`—do not write snapshots and fail on missing, mismatched,
-or obsolete entries. External snapshots are unavailable for stdin input.
-Existing inline snapshots can be compared from stdin, but they cannot be
-created or updated there. An external snapshot is stored under its test's title, with the suites' names before it and a counter after, so a title that changes leaves the old entry obsolete and its test without one. That includes a `test.each` title, which prints its arguments as a failure message prints them ([Errors in failure messages](testing-api.md#errors-in-failure-messages)): `test.each([[new Error("boom")]])("row %s", …)` stores its snapshot as `row Error: boom 1`. After a title changes, `--update-snapshots` writes the new entry and removes the old one.
+A snapshot names an object by its constructor's `name`, so an instance of `class Bytes extends Uint8Array` prints as
+`Bytes [ … ]`. An `arguments` object, a `Map` and a `Set` print as `Arguments`, `Map` and `Set`; a `Map` or `Set` with a
+`Symbol.toStringTag` of its own prints as an object, without its entries, under its class's name.
+
+Local runs create missing snapshots. Existing mismatches fail until the runner is invoked with `-u`, `--update`, or
+`--update-snapshots`; update mode also prunes obsolete entries. Unless an explicit update flag is supplied, environments
+detected as CI by Vitest's `std-env` provider conventions—including GitHub Actions, GitLab, TeamCity, Buildkite,
+CircleCI, `CI`, and `CONTINUOUS_INTEGRATION`—do not write snapshots and fail on missing, mismatched, or obsolete
+entries. External snapshots are unavailable for stdin input. Existing inline snapshots can be compared from stdin, but
+they cannot be created or updated there. An external snapshot is stored under its test's title, with the suites' names before it and a counter after, so a title that changes leaves the old entry obsolete and its test without one. That includes a `test.each` title, which prints its arguments as a failure message prints them ([Errors in failure messages](testing-api.md#errors-in-failure-messages)): `test.each([[new Error("boom")]])("row %s", …)` stores its snapshot as `row Error: boom 1`. After a title changes, `--update-snapshots` writes the new entry and removes the old one.
 
 Register a Vitest/pretty-format-compatible serializer when a test value needs a
 domain-specific representation. The most recently registered serializer runs
