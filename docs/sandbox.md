@@ -1,5 +1,6 @@
 # Running Code You Don't Trust
 
+<!-- search: untrusted code, safe, isolate, agent, generated code -->
 *For developers who run scripts that a model or a customer wrote, in the sandbox mode of `GocciaRunner`.*
 
 ## Executive Summary
@@ -73,6 +74,7 @@ Set a time limit for every script you did not write. [Limits and units](permissi
 
 ## Call it from your program
 
+<!-- search: use from another language such as C++, C#, Go, Rust, Java or PHP; subprocess, child process -->
 `GocciaRunner` exits with `0` when the script finished and with `1` when the script failed or reached a limit, when its changes could not be written back, or when a limit has a value it cannot read. `2` means that nothing ran, for example because a configuration file was not trusted, and `70` that the engine found a fault in itself, so that no output of the run counts. The reason is on standard error, and [Exit codes](contributing/cli-conventions.md#exit-codes) has the full list. When scripts can run at the same time, give each a directory of its own for `task.ts`.
 
 From Node.js, with the script's text in `script`:
@@ -108,6 +110,8 @@ run = subprocess.run(
     capture_output=True, text=True, check=True)
 print(run.stdout)
 ```
+
+Any other language does the same: write the script to a file, start the program, then read its output and its exit code.
 
 `GocciaRunner` is a reference host: an example of what a program that embeds the engine can build on its permissions and its filesystem in memory. A program written in Free Pascal runs the sandbox inside its own process, without `GocciaRunner`: see [Sandbox filesystem](embedding.md#sandbox-filesystem).
 

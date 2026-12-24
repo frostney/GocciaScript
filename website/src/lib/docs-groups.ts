@@ -267,6 +267,12 @@ const WORK: DocsGroup[] = [
         text: "Keep a heavy run from taking a shared machine down.",
       },
       {
+        path: "docs/webassembly.md",
+        section: "publishing-the-npm-package",
+        title: "Publish the npm package",
+        text: "How a release of the engine becomes one on npm.",
+      },
+      {
         path: "docs/contributing/temp-directories.md",
         text: "Where the benchmark drivers put files, and how to clean up.",
       },

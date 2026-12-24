@@ -40,6 +40,7 @@ To remove GocciaScript, delete the files in that directory whose names start wit
 
 ## What it runs on
 
+<!-- search: platforms, operating systems, processor architecture, deployment -->
 - **macOS** — On Apple silicon and Intel
 - **Linux** — With glibc, 2.29 or later on x64 and 2.17 or later on arm64. The programs do not start on Alpine, which uses musl. HTTPS needs the system's OpenSSL, and `Intl` uses the system's ICU where there is one
 - **Windows** — On x64, and on x86 with a processor that has SSE2: a Pentium 4, an Athlon 64 or later ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md))
