@@ -1,4 +1,11 @@
 import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
+import {
+  compatibilityReading,
+  modesReading,
+  NOT_COVERED,
+  NOT_COVERED_TITLE,
+} from "@/lib/compatibility-text";
+import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import {
   docsPageDescription,
@@ -36,7 +43,6 @@ import {
 } from "@/lib/install-commands";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
-  type Figures,
   HOW_MEASURED,
   HOW_TO_READ,
   performanceClaim,
@@ -65,26 +71,20 @@ import {
   RESULTS_TITLE,
 } from "@/lib/results-text";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
+import type { Figures } from "@/lib/tables";
 import {
+  countShare,
   TEST262_COUNT_NOTE,
-  test262CategoryCount,
   test262CountText,
   test262SummaryCount,
 } from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
-  type Test262CategorySummary,
   type Test262DashboardData,
-  type Test262SuiteSummary,
 } from "@/lib/test262-dashboard";
-import {
-  TEST262_MODE_LABELS,
-  TEST262_MODES,
-  test262ModeRate,
-} from "@/lib/test262-modes";
-import { compatibilityPercent } from "@/lib/test262-percent";
 import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
+import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
@@ -353,132 +353,62 @@ async function installationMarkdown(): Promise<string> {
   ].join("\n");
 }
 
-function compatibilityNumber(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
-/** Per-mode section. A report from before the runner recorded modes gets an
- *  explicit "not available" line instead of a guessed split. */
-function modeBreakdownLines(summary: Test262SuiteSummary): string[] {
-  if (!summary.byMode) {
-    return [
-      "### Strict and non-strict",
-      "",
-      "Per-mode figures are not available for this report: it predates the runner recording the mode of each run.",
-    ];
-  }
-  const byMode = summary.byMode;
-  return [
-    "### Strict and non-strict",
-    "",
-    "These figures count runs: a test that allows both modes runs once non-strict and once strict. Flagged tests run once and count under the mode they run in: `noStrict` and `raw` non-strict, `onlyStrict` strict, and module code counts as strict.",
-    "",
-    "| Mode | Pass rate | Passing runs | Failed | Timeouts |",
-    "|------|-----------|--------------|--------|----------|",
-    ...TEST262_MODES.map((mode) => {
-      const counts = byMode[mode];
-      return `| ${TEST262_MODE_LABELS[mode]} | ${test262ModeRate(
-        byMode,
-        mode,
-      )} | ${compatibilityNumber(counts.passed)} / ${compatibilityNumber(
-        counts.run,
-      )} | ${compatibilityNumber(counts.failed)} | ${compatibilityNumber(
-        counts.timeouts,
-      )} |`;
-    }),
-  ];
-}
-
-function categoryModeCells(category: Test262CategorySummary): string {
-  if (!category.byMode) return "n/a | n/a";
-  return TEST262_MODES.map((mode) =>
-    test262ModeRate(category.byMode, mode),
-  ).join(" | ");
-}
-
-function compatibilityDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toISOString().slice(0, 10);
-}
-
 export function renderCompatibilityMarkdown(
   data: Test262DashboardData,
 ): string {
-  const summary = latestTest262Summary(data);
-  const count = summary && test262SummaryCount(summary);
-  const latest = data.latest;
-  const currentResult =
-    summary && count && latest
-      ? [
-          "## Latest main-branch result",
-          "",
-          `- test262 ${count.unit} passing: **${test262CountText(count)}** (${compatibilityPercent(count.passed, count.total)})`,
-          ...(count.unit === "tests"
-            ? [
-                `- Runs passing: ${test262CountText({ passed: summary.passed, total: summary.totalRun })}`,
-              ]
-            : []),
-          `- Failed runs: ${compatibilityNumber(summary.failed)}`,
-          `- Timed-out runs: ${compatibilityNumber(summary.timeouts)}`,
-          `- Runs with a wrapper infrastructure failure: ${compatibilityNumber(
-            summary.wrapperInfraFailures,
-          )}`,
-          `- Commit: \`${latest.shortSha}\``,
-          `- CI run: [#${latest.runNumber}](${latest.runUrl})`,
-          `- Run date: ${compatibilityDate(latest.createdAt)}`,
-          "",
-          ...modeBreakdownLines(summary),
-          "",
-          "### Top-level test262 groups",
-          "",
-          `| Group | Pass rate | Passing ${count.unit} | Non-strict runs | Strict runs |`,
-          "|-------|-----------|---------------|-----------------|-------------|",
-          ...summary.byCategory.map((category) => {
-            const { passed, total } = test262CategoryCount(category);
-            return `| ${category.category} | ${compatibilityPercent(
-              passed,
-              total,
-            )} | ${compatibilityNumber(passed)} / ${compatibilityNumber(
-              total,
-            )} | ${categoryModeCells(category)} |`;
-          }),
-        ]
-      : [
-          "## Latest main-branch result",
-          "",
-          // The HTML dashboard shows the loader's diagnosis; carry the same one.
-          data.message ??
-            "The current test262 result is temporarily unavailable.",
-          "",
-          "Open the HTML dashboard or CI workflow for status.",
-        ];
-
+  const latest = latestTest262Summary(data) && data.latest;
+  const [areas, lowest] = latest
+    ? compatibilityFigures(data, latest, [], [], "")
+    : [];
   return [
     frontmatter(
-      "ECMAScript Compatibility - GocciaScript",
-      "Live test262 compatibility summary generated from the same data as the GocciaScript compatibility dashboard.",
+      "Compatibility - GocciaScript",
+      "The latest test262 result of GocciaScript, area by area, and what it does not cover, from the same data as the Compatibility page.",
     ),
     "",
-    "# ECMAScript Compatibility",
+    `# ${conformanceClaim(latest?.summary ?? null)}`,
     "",
-    "This is the concise Markdown representation of the authoritative GocciaScript compatibility page. It is generated from the same published main-branch test262 data as the HTML dashboard; it is not a second scorecard.",
+    ...(latest && areas && lowest
+      ? [
+          compatibilityReading(latest),
+          "",
+          ...figureTable(areas),
+          ...(lowest.rows.length > 0 ? figureTable(lowest) : []),
+          list([
+            `Share of ${test262SummaryCount(latest.summary).unit} passing: ${countShare(test262SummaryCount(latest.summary))}`,
+            `Runs passing: ${test262CountText({ passed: latest.summary.passed, total: latest.summary.totalRun })}`,
+            `Failed runs: ${latest.summary.failed.toLocaleString("en-US")}`,
+            `Timed-out runs: ${latest.summary.timeouts.toLocaleString("en-US")}`,
+            `Runs with a wrapper infrastructure failure: ${latest.summary.wrapperInfraFailures.toLocaleString("en-US")}`,
+            `Commit: \`${latest.shortSha}\``,
+            `CI run: [#${latest.runNumber}](${latest.runUrl}), ${dayAndTime(latest.createdAt)}`,
+          ]),
+        ]
+      : // The page shows the loader's diagnosis; carry the same one.
+        [data.message ?? RESULT_UNREADABLE]),
     "",
-    "The overall count describes this pinned test262 run. Read the top-level groups separately when evaluating core language, built-ins, Annex B, ECMA-402, or staging coverage.",
+    `## ${NOT_COVERED_TITLE}`,
     "",
-    `${TEST262_COUNT_NOTE} Reports published before the runner recorded the mode ran each test once and carry no strict or non-strict split.`,
+    list(
+      NOT_COVERED.map(
+        ({ title, text, link }) =>
+          `**${title}.** ${text} [${link.label}](${link.href})`,
+      ),
+    ),
     "",
-    ...currentResult,
+    "## How it is counted",
     "",
+    TEST262_COUNT_NOTE,
+    "",
+    ...(latest ? [modesReading(latest), ""] : []),
     "## Links",
     "",
     list([
-      "[Open the dashboard](/compatibility)",
-      "[test262 harness docs](/docs/test262)",
+      "[Compatibility page, with charts](/compatibility)",
+      "[How test262 is run](/docs/test262)",
+      ...(latest ? [`[The latest result as JSON](${latest.jsonUrl})`] : []),
       `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
     ]),
-    "",
-    "The dashboard and this Markdown alternate build the view from published Vercel Blob reports with CDN caching. The dashboard remains the canonical human-facing page.",
   ].join("\n");
 }
 

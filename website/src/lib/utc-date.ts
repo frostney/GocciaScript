@@ -44,9 +44,9 @@ export function shortDay(at: string | number): string {
   return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()].slice(0, 3)}`;
 }
 
-/** "21 December, 14:05 UTC". */
+/** "21 December, 14:05 UTC", with the year if it is not this one. */
 export function dayAndTime(at: string | number): string {
-  return `${dayAndMonth(at)}, ${new Date(at).toISOString().slice(11, 16)} UTC`;
+  return `${dayIn(at)}, ${new Date(at).toISOString().slice(11, 16)} UTC`;
 }
 
 /** "20 to 23 December", or "29 November to 2 December". */

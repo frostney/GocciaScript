@@ -4984,6 +4984,9 @@ console.log("Assertion failure text...");
           "Promise rejected: Error { message: 7 }",
         ],
         ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
+        // an asymmetric matcher inside a value prints by name, as it does on its own
+        ["thrown object holding a matcher", "throw { n: expect.any(Number) };", "{ n: Any<Number> }"],
+        ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", "Promise rejected: [ StringContaining ]"],
       ]],
     ];
     const errorSrc = join(tmp, "error-values.test.js");
@@ -5007,6 +5010,9 @@ console.log("Assertion failure text...");
         "describe('each', () => {",
         "  test.each([[boom()]])('row %s', () => { expect(1).toBe(2); });",
         "  test.each([{ e: new TypeError('bad') }])('named $e', () => { expect(1).toBe(2); });",
+        "  test.each([[{ n: expect.any(Number) }]])('matcher %s', () => { expect(1).toBe(2); });",
+        "  test.each([[new Set([expect.closeTo(1)])]])('matcher %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: { n: expect.anything() } }])('named matcher $m', () => { expect(1).toBe(2); });",
         "});",
         "",
       ].join("\n"),
@@ -5033,7 +5039,35 @@ console.log("Assertion failure text...");
       'Test "before each" in suite "hook": Callback threw an exception: Error: boom { code: 1 }',
       'Test "row Error: boom" in suite "each": Expected 1 to be 2',
       'Test "named TypeError: bad" in suite "each": Expected 1 to be 2',
+      'Test "matcher { n: Any<Number> }" in suite "each": Expected 1 to be 2',
+      'Test "matcher Set(1) { NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
+      'Test "named matcher { n: Anything }" in suite "each": Expected 1 to be 2',
     ]);
+    // console.log prints in util.inspect's shapes: an object by its own
+    // enumerable properties, of which an asymmetric matcher has none. Only the
+    // test library's display, which messages and titles use, names a matcher,
+    // also while a getter it reads calls console.log.
+    const consoleMatcherSrc = join(tmp, "console-matcher.test.js");
+    writeFileSync(
+      consoleMatcherSrc,
+      [
+        "test('log', () => {",
+        "  console.log({ n: expect.any(Number) });",
+        "  const logging = { get g() { console.log([expect.any(Number)]); return 1; } };",
+        "  let message;",
+        "  try { expect(logging).toEqual(2); } catch (e) { message = e.message; }",
+        "  expect(message).toBe('Expected { g: 1 } to equal 2');",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const consoleMatcher = spawnSync([resolve(TESTRUNNER), "-P", consoleMatcherSrc, "--no-progress"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const consoleMatcherOut = consoleMatcher.stdout.toString();
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]"))
+      throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".
     const errorDepthSrc = join(tmp, "error-depth.test.js");

@@ -2,8 +2,9 @@
 /**
  * Installs the built package from its tarball, as npm would, and uses it:
  *
- *   bun scripts/test.ts --package <directory scripts/build.ts wrote> [node|bun|eve|browser]...
+ *   bun scripts/test.ts --package <package> [node|bun|eve|browser]...
  *
+ * `<package>` is the directory scripts/build.ts wrote, or a tarball of it.
  * `node` and `bun` run the package's tests on that runtime, `eve` an agent in
  * development and as a deployment, and `browser` the pages of a Vite and a
  * Next.js project in the browsers `BROWSERS` names (all three without it),
@@ -55,13 +56,13 @@ const run = (
     shell,
   });
 
-execFileSync("npm", ["pack", "--pack-destination", scratch], {
-  cwd: path.resolve(values.package),
-  stdio: "inherit",
-  shell,
-});
-const [name] = readdirSync(scratch);
-const tarball = path.join(scratch, name);
+function pack(directory: string): string {
+  run(directory, "npm", ["pack", "--pack-destination", scratch]);
+  const [name] = readdirSync(scratch);
+  return path.join(scratch, name);
+}
+const given = path.resolve(values.package);
+const tarball = given.endsWith(".tgz") ? given : pack(given);
 cpSync(path.join(tests, "site.mjs"), path.join(scratch, "site.mjs"));
 
 /** A copy of the project `tests/<name>`, with the package installed. */
