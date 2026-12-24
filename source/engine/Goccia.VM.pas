@@ -995,7 +995,7 @@ type
     it looks at the clock (FireLimitTimerIfDue). It is a thread of the system unit's (BeginThread) and not a TThread,
     whose WaitFor cannot simply wait for the thread's end on the main thread (StopLimitTimer) }
   TLimitTimer = class
-    Thread: TThreadID;
+    Thread: TThreadHandle;
     { set by the engine's thread, which then wakes this one: the thread ends }
     Stopping: Boolean;
     Deadline: QWord;
@@ -1629,7 +1629,7 @@ begin
     T.KQ := MakeTimerQueue;
     {$ENDIF}
     if LimitTimerFailsStart <> 3 then T.Thread := BeginThread(@RunLimitTimer, T);
-    if T.Thread = TThreadID(0) then raise EThread.Create('The deadline''s timer could not be started');
+    if T.Thread = TThreadHandle(0) then raise EThread.Create('The deadline''s timer could not be started');
     Made := True;
   finally
     if not Made then FreeLimitTimer(T, Locks);
