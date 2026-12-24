@@ -2983,6 +2983,11 @@ describe("the keys deep equality lists", () => {
     const a = new Uint8Array([1]), b = new Uint8Array([1]);
     Object.defineProperty(a, Symbol.iterator, { value: ({ *values() { a.x = 1; b.x = 1; yield 1; } }).values });
     expect(a).toMatchObject(b);
+    const c = new Uint8Array([1]);
+    Object.defineProperty(c, "constructor", {
+      get() { c[0] = 2; c[Symbol.iterator] = ({ *values() { c[0] = 1; yield 1; } }).values; return Uint8Array; },
+    });
+    expect(c).toMatchObject(new Uint8Array([1]));
   });
 
   test("toMatchObject hands objectContaining and arrayContaining its subset rule", () => {

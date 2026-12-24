@@ -1495,11 +1495,12 @@
     }
     // two typed arrays in toMatchObject's walk, by Vitest's iterableEquality with subsetEquality among its testers:
     // the constructors first, read even on an unmodified pair, as an own constructor can tell two of one kind apart
-    // there, then the elements, and the entries listed only after the iterator has run, as Object.entries lists them
+    // there, and before the pair is judged unmodified, as a constructor getter can install an iterator; then the
+    // elements, and the entries listed only after the iterator has run, as Object.entries lists them
     function partialTyped(a, b, iterablePairs, memberShapes) {
       if (typedKind(a) !== typedKind(b)) return false;
-      const plain = isPlainTyped(a) && isPlainTyped(b);
       if (a.constructor !== b.constructor) return false;
+      const plain = isPlainTyped(a) && isPlainTyped(b);
       const paired = pairedIterable(iterablePairs, a, b);
       if (paired !== undefined) {
         shapeHits++;

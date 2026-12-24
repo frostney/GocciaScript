@@ -1768,6 +1768,18 @@ describe("toMatchObject with two typed arrays matches their entries as shapes, a
     const [c, d] = pair();
     expect({ k: c }).toMatchObject({ k: d });
   });
+
+  test("a constructor getter that installs an iterator has it used", () => {
+    const relabel = () => {
+      const a = new Uint8Array([1]);
+      Object.defineProperty(a, "constructor", {
+        get() { a[0] = 2; a[Symbol.iterator] = ({ *values() { a[0] = 1; yield 1; } }).values; return Uint8Array; },
+      });
+      return a;
+    };
+    expect(relabel()).toMatchObject(new Uint8Array([1]));
+    expect({ k: relabel() }).toMatchObject({ k: new Uint8Array([1]) });
+  });
 });
 
 // Vitest's objectContaining and arrayContaining compare with the testers they are handed, and toMatchObject hands
