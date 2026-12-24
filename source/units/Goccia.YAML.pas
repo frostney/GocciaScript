@@ -59,8 +59,8 @@ type
     function ComposeNode(const AEvent: TGocciaYAMLEvent): TGocciaDataNode;
     procedure MergeMappingValue(const ATarget, AValue: TGocciaDataNode;
       const AMark: TGocciaYAMLMarker);
-    procedure CheckKeyText(const ALength: Integer);
-    procedure CountKeyText(const AKey: TGocciaDataNode; const AText: string);
+    procedure TakeKeyText(const ALength: Integer);
+    procedure TakeSeparators(const ACount: Integer);
     function CanonicalizeKeyValue(const AValue: TGocciaDataNode;
       const AInComposite: Boolean = False): string;
     function KeyName(const AEvent: TGocciaYAMLEvent;
@@ -706,10 +706,7 @@ begin
         if (Key.Kind = dnkNumber) or (Key.Kind = dnkBoolean) then
           Identity := Name
         else
-        begin
           Identity := KeyIdentity(Key);
-          CountKeyText(Key, Identity);
-        end;
         if KeyIsValue then
           See(SEEN_VALUE + Identity);
         RecordKeyIdentity(Mapping, Name, Identity);
@@ -801,21 +798,19 @@ begin
   MergeMapping(Source);
 end;
 
-procedure TGocciaYAMLParser.CheckKeyText(const ALength: Integer);
+{ takes text off what the keys of the stream may still have: each piece as it
+  is made and once, whatever the depth it is made at }
+procedure TGocciaYAMLParser.TakeKeyText(const ALength: Integer);
 begin
   if ALength > FKeyTextLeft then
     RaiseError(FKeyMark, 'The text of the collection keys is too long.');
+  Dec(FKeyTextLeft, ALength);
 end;
 
-{ takes the text of a key that is a collection off what the stream has left }
-procedure TGocciaYAMLParser.CountKeyText(const AKey: TGocciaDataNode;
-  const AText: string);
+{ a collection's brackets, and the comma and the space between two entries }
+procedure TGocciaYAMLParser.TakeSeparators(const ACount: Integer);
 begin
-  if not (AKey.IsContainer or
-     ((AKey.Kind = dnkTagged) and AKey.TaggedValue.IsContainer)) then
-    Exit;
-  CheckKeyText(Length(AText));
-  Dec(FKeyTextLeft, Length(AText));
+  TakeKeyText(2 * Max(1, ACount));
 end;
 
 { a key that is a collection as a stable JSON-like string }
@@ -823,6 +818,7 @@ function TGocciaYAMLParser.CanonicalizeKeyValue(const AValue: TGocciaDataNode;
   const AInComposite: Boolean): string;
 var
   I, PollLeft: Integer;
+  EntryKey: string;
   KeyNames: TArray<string>;
 begin
   if AValue.Kind = dnkTagged then
@@ -838,6 +834,7 @@ begin
       CheckDataLimits;
       if AValue.Kind = dnkArray then
       begin
+        TakeSeparators(AValue.Count);
         Result := '[';
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to AValue.Count - 1 do
@@ -846,7 +843,6 @@ begin
           if I > 0 then
             Result := Result + ', ';
           Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
-          CheckKeyText(Length(Result));
         end;
         Result := Result + ']';
       end
@@ -854,15 +850,17 @@ begin
       begin
         Result := '{';
         KeyNames := AValue.OwnKeys;
+        TakeSeparators(Length(KeyNames));
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to Length(KeyNames) - 1 do
         begin
           StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
-          Result := Result + EscapeCompositeKeyString(KeyNames[I]) + ': ' +
+          EntryKey := EscapeCompositeKeyString(KeyNames[I]) + ': ';
+          TakeKeyText(Length(EntryKey));
+          Result := Result + EntryKey +
             CanonicalizeKeyValue(AValue.GetProperty(KeyNames[I]), True);
-          CheckKeyText(Length(Result));
         end;
         Result := Result + '}';
       end;
@@ -873,8 +871,11 @@ begin
   end;
 
   Result := AValue.ToText;
-  if AInComposite and (AValue.Kind = dnkString) then
+  if not AInComposite then
+    Exit;
+  if AValue.Kind = dnkString then
     Result := EscapeCompositeKeyString(Result);
+  TakeKeyText(Length(Result));
 end;
 
 function TGocciaYAMLParser.KeyName(const AEvent: TGocciaYAMLEvent;
@@ -884,7 +885,6 @@ begin
      not AEvent.HasTag and (AEvent.Value = '') then
     Exit('');
   Result := CanonicalizeKeyValue(AKey);
-  CountKeyText(AKey, Result);
 end;
 
 { a key as a string that two keys share only when they are equal (3.2.1.3):
@@ -895,13 +895,17 @@ function TGocciaYAMLParser.KeyIdentity(const AKey: TGocciaDataNode): string;
 var
   Entries, KeyNames: TArray<string>;
   EntryKey: string;
-  I, PollLeft, TextLength: Integer;
+  I, PollLeft: Integer;
   Recorded: TOrderedStringMap<string>;
 begin
   case AKey.Kind of
     dnkTagged:
-      Exit('!' + EscapeCompositeKeyString(AKey.TagName) + ' ' +
-        KeyIdentity(AKey.TaggedValue));
+      begin
+        Result := '!' + EscapeCompositeKeyString(AKey.TagName) + ' ';
+        TakeKeyText(Length(Result));
+        Result := Result + KeyIdentity(AKey.TaggedValue);
+        Exit;
+      end;
     dnkArray, dnkObject:
       ;
   else
@@ -915,16 +919,14 @@ begin
     // CanonicalizeKeyValue
     CheckDataLimits;
     PollLeft := DATA_WORK_POLL_NODES;
-    TextLength := 0;
     if AKey.Kind = dnkArray then
     begin
+      TakeSeparators(AKey.Count);
       SetLength(Entries, AKey.Count);
       for I := 0 to AKey.Count - 1 do
       begin
         StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
         Entries[I] := KeyIdentity(AKey.Items[I]);
-        Inc(TextLength, Length(Entries[I]));
-        CheckKeyText(TextLength);
       end;
       Result := '[' + string.Join(', ', Entries) + ']';
       Exit;
@@ -932,15 +934,15 @@ begin
     if not FKeyIdentities.TryGetValue(AKey, Recorded) then
       Recorded := nil;
     KeyNames := AKey.OwnKeys;
+    TakeSeparators(Length(KeyNames));
     SetLength(Entries, Length(KeyNames));
     for I := 0 to Length(KeyNames) - 1 do
     begin
       StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       if not (Assigned(Recorded) and Recorded.TryGetValue(KeyNames[I], EntryKey)) then
         EntryKey := EscapeCompositeKeyString(KeyNames[I]);
+      TakeKeyText(Length(EntryKey) + 2);
       Entries[I] := EntryKey + ': ' + KeyIdentity(AKey.GetProperty(KeyNames[I]));
-      Inc(TextLength, Length(Entries[I]));
-      CheckKeyText(TextLength);
     end;
     TArrayHelper<string>.Sort(Entries);
     Result := '{' + string.Join(', ', Entries) + '}';
