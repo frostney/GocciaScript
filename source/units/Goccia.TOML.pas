@@ -402,8 +402,8 @@ var
 begin
   { A dotted key or table header nests a level for every part, with no limit on
     the parts. Freeing a child inside its parent's destructor would use the
-    native stack once a level, so a node gives its children to this list first
-    and has none left when it is freed. }
+    native stack once a level, so a node first gives its children to the list
+    that starts at ToFree and has none left when it is freed. }
   ToFree := nil;
   MoveChildrenTo(ToFree);
   while Assigned(ToFree) do

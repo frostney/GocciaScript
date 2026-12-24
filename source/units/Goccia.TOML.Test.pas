@@ -41,15 +41,16 @@ begin
     TestParseDocumentPreservesUnicodeKeysAndValues);
   Test('ParseDocument cleans abrupt container nodes',
     TestParseDocumentCleansAbruptContainerNodes);
-  Test('a key or header of many parts is parsed and freed',
+  Test('ParseDocument parses and frees a key or header of many parts',
     TestKeyOfManyPartsIsParsedAndFreed);
-  Test('an error after a key of many parts is a parse error',
+  Test('ParseDocument raises a parse error after a key of many parts',
     TestErrorAfterKeyOfManyPartsIsAParseError);
 end;
 
 const
   { freeing one nested table inside the other overflowed an 8 MiB native stack
-    at a quarter of this, in a development and in a production build }
+    at a quarter of this on macOS arm64, in a development and in a production
+    build }
   MANY_PARTS = 100000;
 
 function KeyOfManyParts: string;
