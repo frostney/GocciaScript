@@ -160,6 +160,10 @@ type
     FPlainLeadingBreak: string;
     FPlainTrailingBreaks: string;
     FWorkPollLeft: Integer;
+    { the tokens left before the next uncharged poll: never reset, so that a
+      run of tokens that makes no event, such as document markers or
+      directives, still stops at a run's limits }
+    FTokenPollLeft: Integer;
 
     procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
     procedure RaiseError(const AMark: TGocciaYAMLMarker; const AMessage: string);
@@ -440,6 +444,7 @@ begin
   FIndent := -1;
   FLeadingWhitespace := True;
   FWorkPollLeft := DATA_WORK_POLL_CHARS;
+  FTokenPollLeft := DATA_WORK_POLL_NODES;
   RejectControlCharacters;
 end;
 
@@ -1111,6 +1116,7 @@ begin
   { each token's scan, with the blanks and comments before it, counts its own
     code units: only a long one is charged (StepWork) }
   FWorkPollLeft := DATA_WORK_POLL_CHARS;
+  StepDataLimits(FTokenPollLeft, DATA_WORK_POLL_NODES);
   SkipToNextToken;
   StaleSimpleKeys;
   UnrollIndent(FMark.Column);

@@ -31,6 +31,8 @@ type
     procedure TestYAMLMergeOfManyKeysPollsWithoutACharge;
     procedure TestOwnKeysPollsWithoutACharge;
     procedure TestYAMLKeyWalksPollWithoutACharge;
+    procedure TestYAMLTokensWithoutEventsLookAtTheLimits;
+    procedure TestYAMLMergeOfASequenceSharesOneCountdown;
     procedure TestYAMLLongNumberIsChargedForItsDigits;
   public
     procedure SetupTests; override;
@@ -98,6 +100,10 @@ begin
     TestOwnKeysPollsWithoutACharge);
   Test('the walks over a large mapping''s keys charge nothing',
     TestYAMLKeyWalksPollWithoutACharge);
+  Test('YAML tokens that make no event look at the limits',
+    TestYAMLTokensWithoutEventsLookAtTheLimits);
+  Test('a merge of a sequence of small mappings looks at the limits across them',
+    TestYAMLMergeOfASequenceSharesOneCountdown);
   Test('a long YAML number is charged for each pass over its digits',
     TestYAMLLongNumberIsChargedForItsDigits);
 end;
@@ -467,10 +473,11 @@ end;
   document charges what the same events charge with a plain key }
 procedure TDataTreeTests.TestYAMLKeyWalksPollWithoutACharge;
 const
-  Lasts: array[0..2] of string = ('~: 2', '<<: {m: 1}', '? [SEQ]' + #10 + ': 2');
+  Lasts: array[0..3] of string = ('~: 2', '<<: {m: 1}', '? [SEQ]' + #10 + ': 2', '? [LONG]' + #10 + ': 2');
+  WalkLooks: array[0..3] of Integer = (2, 2, 8, 6);
 var
-  Base, Items, Last, Plain: string;
-  Expected, I: Integer;
+  Base, Items, Last, Long, Plain: string;
+  Expected, I, PlainFree: Integer;
   Parser: TGocciaYAMLParser;
 begin
   Base := '';
@@ -483,13 +490,18 @@ begin
       Items := Items + ', ';
     Items := Items + IntToStr(I);
   end;
+  // a key that holds a string longer than DATA_WORK_POLL_CHARS: the scan of
+  // its token is charged, building the key's canonical text is not
+  Long := '"' + StringOfChar('x', 5000) + '"';
   Parser := TGocciaYAMLParser.Create;
   try
     for I := 0 to High(Lasts) do
     begin
-      Last := StringReplace(Lasts[I], 'SEQ', Items, []);
+      Last := StringReplace(StringReplace(Lasts[I], 'SEQ', Items, []), 'LONG', Long, []);
       // the same events with a plain key and value of the same kind
-      if I = 2 then
+      if I = 3 then
+        Plain := 'z: [' + Long + ']'
+      else if I = 2 then
         Plain := 'z: [' + Items + ']'
       else if I = 1 then
         Plain := 'z: {m: 1}'
@@ -499,13 +511,91 @@ begin
       try
         Parser.Parse(Base + Plain + #10).Free;
         Expected := GChargedPolls;
+        PlainFree := GFreePolls;
         GChargedPolls := 0;
+        GFreePolls := 0;
         Parser.Parse(Base + Last + #10).Free;
       finally
         EndCountingPolls;
       end;
       Expect<Integer>(GChargedPolls).ToBe(Expected);
+      // the walks over the key look at the limits all the same
+      // the walks over the key look at the limits all the same: OwnKeys over
+      // the 3,001 keys twice; and for a sequence key, its canonical string
+      // and its identity, each once per container and once per 1,024 items
+      // or 4,096 code units of a string
+      Expect<Integer>(GFreePolls - PlainFree).ToBe(WalkLooks[I]);
     end;
+  finally
+    Parser.Free;
+  end;
+end;
+
+{ a run of document end markers makes no event, and the event parser skips
+  its tokens: the scanner looks at the limits every DATA_WORK_POLL_NODES
+  tokens, uncharged, where comment lines of the same length make no token }
+procedure TDataTreeTests.TestYAMLTokensWithoutEventsLookAtTheLimits;
+var
+  Comments, Markers: string;
+  CommentFree, I: Integer;
+  Parser: TGocciaYAMLParser;
+begin
+  Markers := '';
+  Comments := '';
+  for I := 1 to 3000 do
+  begin
+    Markers := Markers + '...' + #10;
+    Comments := Comments + '# c' + #10;
+  end;
+  Parser := TGocciaYAMLParser.Create;
+  try
+    BeginCountingPolls(0);
+    try
+      Parser.Parse(Comments + 'a: 1' + #10).Free;
+      CommentFree := GFreePolls;
+      GFreePolls := 0;
+      Parser.Parse(Markers + 'a: 1' + #10).Free;
+    finally
+      EndCountingPolls;
+    end;
+    // 3,000 markers and the document's few tokens
+    Expect<Integer>(GFreePolls - CommentFree).ToBe(3000 div DATA_WORK_POLL_NODES);
+  finally
+    Parser.Free;
+  end;
+end;
+
+{ each mapping a merge copies from a sequence goes on with the merge's one
+  countdown: 700 small mappings make 2,800 steps, two looks at the limits,
+  where a countdown restarted for each mapping would make none }
+procedure TDataTreeTests.TestYAMLMergeOfASequenceSharesOneCountdown;
+var
+  Aliases: string;
+  AliasedFree, I, Plain: Integer;
+  Parser: TGocciaYAMLParser;
+begin
+  Aliases := '';
+  for I := 1 to 700 do
+  begin
+    if I > 1 then
+      Aliases := Aliases + ', ';
+    Aliases := Aliases + '*m';
+  end;
+  Parser := TGocciaYAMLParser.Create;
+  try
+    BeginCountingPolls(0);
+    try
+      Parser.Parse('m: &m {a: 1, b: 2, c: 3}' + #10 + 'copy:' + #10 + '  z: [' + Aliases + ']' + #10).Free;
+      Plain := GChargedPolls;
+      AliasedFree := GFreePolls;
+      GChargedPolls := 0;
+      GFreePolls := 0;
+      Parser.Parse('m: &m {a: 1, b: 2, c: 3}' + #10 + 'copy:' + #10 + '  <<: [' + Aliases + ']' + #10).Free;
+    finally
+      EndCountingPolls;
+    end;
+    Expect<Integer>(GChargedPolls).ToBe(Plain);
+    Expect<Integer>(GFreePolls - AliasedFree).ToBe(2);
   finally
     Parser.Free;
   end;

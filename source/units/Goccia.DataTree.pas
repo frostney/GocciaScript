@@ -28,9 +28,9 @@ uses
 
 const
   DATA_TREE_MAX_DEPTH = 256;
-  { the code units a data-format scan reads between two CheckDataWork polls }
+  { the code units a data-format scan reads between two polls }
   DATA_WORK_POLL_CHARS = 4096;
-  { the nodes or entries a data-tree walk visits between two CheckDataWork polls }
+  { the nodes or entries a data-tree walk visits between two polls }
   DATA_WORK_POLL_NODES = 1024;
 
 type
@@ -349,8 +349,8 @@ begin
   SetLength(Indices, Count);
   TArrayHelper<Cardinal>.Sort(Indices);
   SetLength(Result, Count + J);
-  // each key was charged above: writing the index keys' text looks at the
-  // limits without a charge
+  // writing the index keys' text looks at the limits without a charge, as
+  // the listing above does
   for I := 0 to Count - 1 do
   begin
     if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
@@ -590,12 +590,7 @@ begin
     Index := 0;
     while Index < Order.Count do
     begin
-      Dec(NodePollLeft);
-      if NodePollLeft = 0 then
-      begin
-        NodePollLeft := DATA_WORK_POLL_NODES;
-        CheckDataLimits;
-      end;
+      StepDataLimits(NodePollLeft, DATA_WORK_POLL_NODES);
       Node := Order[Index];
       if Index > 0 then
         Buffer.AppendChar(',');
@@ -629,12 +624,7 @@ begin
             Buffer.Append('[1');
             for I := 0 to Node.Count - 1 do
             begin
-              Dec(NodePollLeft);
-              if NodePollLeft = 0 then
-              begin
-                NodePollLeft := DATA_WORK_POLL_NODES;
-                CheckDataLimits;
-              end;
+              StepDataLimits(NodePollLeft, DATA_WORK_POLL_NODES);
               Buffer.AppendChar(',');
               Buffer.Append(IntToStr(IdOf(Node.Items[I])));
             end;
@@ -645,12 +635,7 @@ begin
             Buffer.Append('[2');
             for Pair in Node.Properties do
             begin
-              Dec(NodePollLeft);
-              if NodePollLeft = 0 then
-              begin
-                NodePollLeft := DATA_WORK_POLL_NODES;
-                CheckDataLimits;
-              end;
+              StepDataLimits(NodePollLeft, DATA_WORK_POLL_NODES);
               Buffer.AppendChar(',');
               AppendJSONString(Buffer, Pair.Key, CharPollLeft);
               Buffer.AppendChar(',');

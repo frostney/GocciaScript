@@ -245,10 +245,13 @@ begin
   Text := '';
   for I := 1 to 2000 do
     Text := Text + 'k' + IntToStr(I) + ': v' + IntToStr(I) + ' # c' + #10;
-  // the parser charges its events; the scanner adds nothing for short tokens
+  // the parser charges its events; the scanner adds nothing for short tokens,
+  // and looks at the limits without a charge in its control-character scan
+  // and every 1,024 tokens it fetches: three a line (the key, the value
+  // indicator and the value), five looks for 2,000 lines
   Expect<Boolean>(ScanCountingPolls(Text, 0, 0)).ToBe(False);
   Expect<Integer>(GChargedPolls).ToBe(0);
-  Expect<Integer>(GFreePolls).ToBe((Length(Text) - 1) div DATA_WORK_POLL_CHARS);
+  Expect<Integer>(GFreePolls).ToBe((Length(Text) - 1) div DATA_WORK_POLL_CHARS + 5);
 end;
 
 begin

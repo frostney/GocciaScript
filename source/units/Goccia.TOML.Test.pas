@@ -27,6 +27,8 @@ type
     procedure TestCommentLinesChargeEveryPollChars;
     procedure TestShortLinesChargeOnlyTheirItems;
     procedure TestShortSpansOfOneLineChargeOnlyTheLine;
+    procedure TestLongKeyPartsLookAtTheLimits;
+    procedure TestMultilineCRLFCountsTwoCodeUnits;
     procedure TestLongNumbersChargeTheirValueScans;
   public
     procedure SetupTests; override;
@@ -112,6 +114,10 @@ begin
     TestLongNumbersChargeTheirValueScans);
   Test('a line of spans shorter than 4,096 code units is charged once, however long the line',
     TestShortSpansOfOneLineChargeOnlyTheLine);
+  Test('a dotted key of long parts looks at the limits every 4,096 code units of them',
+    TestLongKeyPartsLookAtTheLimits);
+  Test('a CRLF in a multi-line string counts as two code units',
+    TestMultilineCRLFCountsTwoCodeUnits);
   Test('short lines are charged once each and no more',
     TestShortLinesChargeOnlyTheirItems);
 end;
@@ -431,7 +437,8 @@ begin
   Expect<Boolean>(ParseCountingPolls('a = "' + StringOfChar('x', 3000) + '"' + #10 + Comments, 0, 0)).ToBe(False);
   Expect<Integer>(GChargedPolls).ToBe(1);
   // a dotted key of 2,049 parts looks at the limits without a charge as it
-  // reads them and as it walks the tables they name, twice each, beside the
+  // reads them, once per 1,024 parts and once per 4,096 code units of them
+  // (two each), and as it walks the tables they name (twice), beside the
   // control-character scan's looks
   Key := 'p';
   for I := 1 to 2048 do
@@ -440,7 +447,40 @@ begin
   Expect<Boolean>(ParseCountingPolls(Key, 0, 0)).ToBe(False);
   Expect<Boolean>(GParseFailed).ToBe(False);
   Expect<Integer>(GChargedPolls).ToBe(1);
-  Expect<Integer>(GFreePolls).ToBe((Length(Key) - 1) div DATA_WORK_POLL_CHARS + 4);
+  Expect<Integer>(GFreePolls).ToBe((Length(Key) - 1) div DATA_WORK_POLL_CHARS + 6);
+end;
+
+{ each part of a dotted key is a span of its own, so parts shorter than
+  4,096 code units charge nothing; the key looks at the limits, uncharged,
+  once its parts have read DATA_WORK_POLL_CHARS code units: three parts of
+  3,000 look once, beside the control-character scan's looks }
+procedure TTOMLParserTests.TestLongKeyPartsLookAtTheLimits;
+var
+  Key: string;
+begin
+  Key := StringOfChar('a', 3000) + '.' + StringOfChar('b', 3000) + '.' + StringOfChar('c', 3000) + ' = 1' + #10;
+  Expect<Boolean>(ParseCountingPolls(Key, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Integer>(GFreePolls).ToBe((Length(Key) - 1) div DATA_WORK_POLL_CHARS + 1);
+end;
+
+{ a multi-line string of 2,200 CRLF line breaks is 4,400 code units: a span
+  of more than 4,096, charged one more step than its line }
+procedure TTOMLParserTests.TestMultilineCRLFCountsTwoCodeUnits;
+var
+  Breaks: string;
+  I: Integer;
+begin
+  Breaks := '';
+  for I := 1 to 2200 do
+    Breaks := Breaks + #13#10;
+  Expect<Boolean>(ParseCountingPolls('a = """' + Breaks + '"""' + #10, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(2);
+  Expect<Boolean>(ParseCountingPolls('a = ' + #39#39#39 + Breaks + #39#39#39 + #10, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(2);
 end;
 
 { a number's token is read as a span, and then its digits are checked and

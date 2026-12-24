@@ -417,7 +417,8 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
-    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
+    // a key's text, read again to build its canonical string: no charge
+    StepDataLimits(PollLeft, DATA_WORK_POLL_CHARS);
     case AText[I] of
       '\':
         Result := Result + '\\';
@@ -451,6 +452,9 @@ begin
     // a key that contains itself has no string: the depth guard stops it
     EnterDataDepth(DATA_DEPTH_OPERATION);
     try
+      // each container the walk enters looks at the limits, so a key that
+      // aliases repeat many times over stops in time
+      CheckDataLimits;
       if AValue.Kind = dnkArray then
       begin
         Result := '[';
@@ -804,11 +808,14 @@ end;
   only, so a sequence that holds itself through an alias is no cycle here. }
 procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaDataNode;
   const AMark: TGocciaYAMLMarker);
+var
+  { one countdown for the whole merge: each mapping of a sequence goes on
+    with it }
+  PollLeft: Integer;
 
   procedure MergeMapping(const AMapping: TGocciaDataNode);
   var
     Identity, Key: string;
-    PollLeft: Integer;
     Recorded: TOrderedStringMap<string>;
     Source: TGocciaDataNode;
   begin
@@ -819,7 +826,6 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
       RaiseError(AMark, 'Merge keys must reference a mapping or a sequence of mappings.');
     if not FKeyIdentities.TryGetValue(Source, Recorded) then
       Recorded := nil;
-    PollLeft := DATA_WORK_POLL_NODES;
     for Key in Source.OwnKeys do
     begin
       StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
@@ -834,15 +840,15 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
   end;
 
 var
-  I, PollLeft: Integer;
+  I: Integer;
   Source: TGocciaDataNode;
 begin
+  PollLeft := DATA_WORK_POLL_NODES;
   Source := AValue;
   if Source.Kind = dnkTagged then
     Source := Source.TaggedValue;
   if Source.Kind = dnkArray then
   begin
-    PollLeft := DATA_WORK_POLL_NODES;
     for I := 0 to Source.Count - 1 do
     begin
       StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
@@ -886,6 +892,9 @@ begin
   // a key that contains itself has no identity: the depth guard stops it
   EnterDataDepth(DATA_DEPTH_OPERATION);
   try
+    // each container the walk enters looks at the limits, as in
+    // CanonicalizeKeyValue
+    CheckDataLimits;
     PollLeft := DATA_WORK_POLL_NODES;
     if AKey.Kind = dnkArray then
     begin

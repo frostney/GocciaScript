@@ -39,7 +39,7 @@ const
   JSON_POLL_CHARS = 4096;
   { the code units of a whitespace run read inline before the loop that polls takes over (JWs) }
   JSON_WS_INLINE = 32;
-  { a number longer than this many code units is read by JNumberLong, which polls as it scans and hands
+  { a number of at least this many code units is read by JNumberLong, which polls as it scans and hands
     StringToNumber a short text: its first JSON_MAX_SIGNIFICANT_DIGITS significant digits, a sticky '1' when a later
     digit is not zero, and the exponent. StringToNumber keeps 768 significant digits and a sticky digit (NumericText),
     fewer than these, so its cut and its rounding decide the value, as they do for the whole text }
@@ -304,7 +304,7 @@ begin
   Result := True;
 end;
 
-{ converts a JSON number longer than JSON_LONG_NUMBER_CHARS from the components JNumberLong already scanned }
+{ converts a JSON number of at least JSON_LONG_NUMBER_CHARS code units from the components JNumberLong already scanned }
 function JNumberLongValue(var J: TJParser; Neg: Boolean; IntStart, IntEnd, FracStart, FracEnd, FirstFracNonZero: Integer;
   HasSticky, HasExp, ExpNeg: Boolean; ExpVal: Int64; var Res: TValue): Boolean; noinline;
 var

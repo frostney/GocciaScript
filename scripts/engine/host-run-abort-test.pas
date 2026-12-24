@@ -628,13 +628,18 @@ end;
 { The handle ends a JSON.parse inside the copy of its text that it makes before it reads (#2999): the copy goes in
   pieces with a look at the limits between them. The argument's toString says the run is ready and hands over a text
   whose first code unit fails the parse, so the parse's time is the copy's. That time is taken without a request as
-  the fastest of three runs, the text doubling until it is 100 ms; the request comes halfway through the copy, and the
-  stopped run must end within a quarter of the copy's time after it, where a copy read whole goes on for half of it.
+  the fastest of three runs, the text doubling until it is 60 ms or 256 million code units; the request comes halfway
+  through the copy, and the stopped run must end within a quarter of the copy's time after it, where a copy read whole
+  goes on for half of it.
   A request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
 procedure CheckAbortDuringJSONCopy(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 32000000;
-  LAST_COUNT = 512000000;
+  { the text and the copy JSON.parse makes of it take 1 GiB at this length }
+  LAST_COUNT = 256000000;
+  { the copy's time the text doubles towards, and the least it may take at the longest text }
+  WANTED_COPY_MS = 60;
+  LEAST_COPY_MS = 20;
 var
   Clock: TReadyClock;
   Requester: TAbortRequester;
@@ -662,16 +667,16 @@ begin
           'the copy without a request failed: ' + RunResult.ResultText + RunResult.ErrorMessage);
         SampleMs := FinishedAt - Clock.ReadyAt;
         if SampleMs < CopyMs then CopyMs := SampleMs;
-        if (CopyMs < 100) and (Count < LAST_COUNT) then Break;
+        if (CopyMs < WANTED_COPY_MS) and (Count < LAST_COUNT) then Break;
       end;
-      if (CopyMs >= 100) or (Count >= LAST_COUNT) then Break;
+      if (CopyMs >= WANTED_COPY_MS) or (Count >= LAST_COUNT) then Break;
       Count := Count * 2;
     until False;
   finally
     AEngine.OnConsole := nil;
     Clock.Free;
   end;
-  Check(CopyMs >= 40, 'the longest copy takes ' + IntToStr(CopyMs) + ' ms: too short to time a request against');
+  Check(CopyMs >= LEAST_COPY_MS, 'the longest copy takes ' + IntToStr(CopyMs) + ' ms: too short to time a request against');
   for Attempt := 1 to 3 do
   begin
     Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', CopyMs div 2);
@@ -707,6 +712,9 @@ procedure CheckAbortDuringDataSpan(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 10000000;
   LAST_COUNT = 160000000;
+  { the span's time the text doubles towards, and the least it may take at the longest text }
+  WANTED_SPAN_MS = 100;
+  LEAST_SPAN_MS = 40;
   Names: array[0..1] of UnicodeString = ('yaml', 'toml');
   Opens: array[0..1] of UnicodeString = ('"a: "', '"a = \""');
   SpanEnds: array[0..1] of UnicodeString = ('"\n]"', '""');
@@ -760,14 +768,14 @@ begin
         ScanEndMs := Fastest(ScanSource);
         if SpanEndMs > ScanEndMs then SpanMs := SpanEndMs - ScanEndMs
         else SpanMs := 0;
-        if (SpanMs >= 100) or (Count >= LAST_COUNT) then Break;
+        if (SpanMs >= WANTED_SPAN_MS) or (Count >= LAST_COUNT) then Break;
         Count := Count * 2;
       until False;
     finally
       AEngine.OnConsole := nil;
       Clock.Free;
     end;
-    Check(SpanMs >= 40, 'the longest ' + Names[I] + ' span takes ' + IntToStr(SpanMs) +
+    Check(SpanMs >= LEAST_SPAN_MS, 'the longest ' + Names[I] + ' span takes ' + IntToStr(SpanMs) +
       ' ms: too short to time a request against');
     for Attempt := 1 to 3 do
     begin

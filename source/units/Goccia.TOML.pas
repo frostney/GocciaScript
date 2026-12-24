@@ -754,7 +754,7 @@ function TGocciaTOMLParser.ParseBasicString(const AMultiline,
   AIsKey: Boolean): string;
 var
   Buffer: string;
-  QuoteRun, RunEnd, StartIndex: Integer;
+  NewlineStart, QuoteRun, RunEnd, StartIndex: Integer;
 begin
   RestartSpan;
   Buffer := '';
@@ -877,8 +877,10 @@ begin
     begin
       if not AMultiline then
         RaiseParseError('Single-line basic strings cannot contain newlines.');
+      NewlineStart := FIndex;
       Buffer := Buffer + NormalizeMultilineNewline(FText, FIndex);
-      StepWork;
+      // a CRLF is two code units
+      StepWork(FIndex - NewlineStart);
       Continue;
     end;
 
@@ -904,7 +906,7 @@ function TGocciaTOMLParser.ParseLiteralString(const AMultiline,
   AIsKey: Boolean): string;
 var
   Buffer: string;
-  QuoteRun, RunEnd: Integer;
+  NewlineStart, QuoteRun, RunEnd: Integer;
 begin
   RestartSpan;
   Buffer := '';
@@ -946,8 +948,10 @@ begin
     begin
       if not AMultiline then
         RaiseParseError('Single-line literal strings cannot contain newlines.');
+      NewlineStart := FIndex;
       Buffer := Buffer + NormalizeMultilineNewline(FText, FIndex);
-      StepWork;
+      // a CRLF is two code units
+      StepWork(FIndex - NewlineStart);
       Continue;
     end;
 
@@ -985,11 +989,17 @@ end;
 function TGocciaTOMLParser.ParseKeyPath: TArray<string>;
 var
   Key: string;
+  PartStart, PathChars: Integer;
 begin
   SetLength(Result, 0);
   SkipWhitespace(False);
+  { each part's span restarts its own count, so the path counts the code
+    units its parts read and looks at the limits, uncharged, every
+    DATA_WORK_POLL_CHARS of them as well as every DATA_WORK_POLL_NODES parts }
+  PathChars := 0;
   while True do
   begin
+    PartStart := FIndex;
     if CurrentChar = '"' then
       Key := ParseQuotedKey
     else if CurrentChar = '''' then
@@ -999,14 +1009,17 @@ begin
 
     SetLength(Result, Length(Result) + 1);
     Result[Length(Result) - 1] := Key;
-    if (Length(Result) mod DATA_WORK_POLL_NODES) = 0 then
-      CheckDataLimits;
-
     SkipWhitespace(False);
     if CurrentChar <> '.' then
       Break;
     Advance;
     SkipWhitespace(False);
+    Inc(PathChars, FIndex - PartStart);
+    if (PathChars >= DATA_WORK_POLL_CHARS) or ((Length(Result) mod DATA_WORK_POLL_NODES) = 0) then
+    begin
+      PathChars := 0;
+      CheckDataLimits;
+    end;
   end;
 end;
 
