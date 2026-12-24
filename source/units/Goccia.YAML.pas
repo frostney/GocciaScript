@@ -98,6 +98,9 @@ const
   MERGE_KEY = '<<';
   BASE64_BLOCK_LENGTH = 4;
   DATA_DEPTH_OPERATION = 'YAML parsing';
+  { the longest special float, '+.inf' or '-.inf', once its separators are
+    removed }
+  SPECIAL_FLOAT_MAX_LENGTH = 5;
 
 function RemoveNumericSeparators(const AText: string): string;
 var
@@ -286,7 +289,7 @@ begin
      not CharInSet(Sanitized[1], ['0'..'9', '+', '-', '.']) then
     Exit(False);
 
-  if Length(Sanitized) <= 5 then
+  if Length(Sanitized) <= SPECIAL_FLOAT_MAX_LENGTH then
   begin
     Lowered := LowerCase(Sanitized);
     if (Lowered = '.inf') or (Lowered = '+.inf') then
@@ -454,7 +457,7 @@ begin
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to AValue.Count - 1 do
         begin
-          StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
           Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
@@ -468,7 +471,7 @@ begin
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to Length(KeyNames) - 1 do
         begin
-          StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
           Result := Result + EscapeCompositeKeyString(KeyNames[I]) + ': ' +
@@ -819,7 +822,7 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
     PollLeft := DATA_WORK_POLL_NODES;
     for Key in Source.OwnKeys do
     begin
-      StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+      StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       if not ATarget.HasProperty(Key) then
       begin
         ATarget.SetProperty(Key, Source.GetProperty(Key));
@@ -842,7 +845,7 @@ begin
     PollLeft := DATA_WORK_POLL_NODES;
     for I := 0 to Source.Count - 1 do
     begin
-      StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+      StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       MergeMapping(Source.Items[I]);
     end;
     Exit;
@@ -889,7 +892,7 @@ begin
       SetLength(Entries, AKey.Count);
       for I := 0 to AKey.Count - 1 do
       begin
-        StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+        StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
         Entries[I] := KeyIdentity(AKey.Items[I]);
       end;
       Result := '[' + string.Join(', ', Entries) + ']';
@@ -901,7 +904,7 @@ begin
     SetLength(Entries, Length(KeyNames));
     for I := 0 to Length(KeyNames) - 1 do
     begin
-      StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+      StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       if not (Assigned(Recorded) and Recorded.TryGetValue(KeyNames[I], EntryKey)) then
         EntryKey := EscapeCompositeKeyString(KeyNames[I]);
       Entries[I] := EntryKey + ': ' + KeyIdentity(AKey.GetProperty(KeyNames[I]));

@@ -137,10 +137,15 @@ procedure CheckDataWork;
 { CheckDataWork without a charge, for a pass over the whole text or tree
   (a control-character scan, DataTreeToJSON) }
 procedure CheckDataLimits;
-{ one step of a scan that polls once per AEvery steps (DATA_WORK_POLL_CHARS
-  or DATA_WORK_POLL_NODES) through CheckDataWork, so that only a long scan is
-  charged; ALeft counts down from AEvery }
+{ one step of a scan over a value's text that polls once per AEvery code
+  units (DATA_WORK_POLL_CHARS) through CheckDataWork, so that only a value
+  that long is charged; ALeft counts down from AEvery }
 procedure StepDataWork(var ALeft: Integer; const AEvery: Integer); {$IFDEF FPC}inline;{$ENDIF}
+{ one step of a walk over keys, entries or merged mappings that polls once per
+  AEvery steps (DATA_WORK_POLL_NODES) through CheckDataLimits: the walk stops
+  at a run's limits and charges nothing, so a document's count is the one its
+  events and long spans make }
+procedure StepDataLimits(var ALeft: Integer; const AEvery: Integer); {$IFDEF FPC}inline;{$ENDIF}
 
 { The tree under ANode as compact JSON for an engine that rebuilds it in
   script: an array of entries, the node first and each other node it reaches
@@ -209,6 +214,16 @@ begin
   begin
     ALeft := AEvery;
     CheckDataWork;
+  end;
+end;
+
+procedure StepDataLimits(var ALeft: Integer; const AEvery: Integer);
+begin
+  Dec(ALeft);
+  if ALeft = 0 then
+  begin
+    ALeft := AEvery;
+    CheckDataLimits;
   end;
 end;
 
@@ -319,7 +334,7 @@ begin
   PollLeft := DATA_WORK_POLL_NODES;
   for Pair in FProperties do
   begin
-    StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+    StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
     if TryParseArrayIndex(Pair.Key, Index) then
     begin
       Indices[Count] := Index;
@@ -375,7 +390,7 @@ begin
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to FItems.Count - 1 do
         begin
-          StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ',';
           if FItems[I].Kind <> dnkNull then

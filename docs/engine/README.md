@@ -208,15 +208,16 @@ budget is spent or the host aborts ends at its next poll with the limit's error 
 
 The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their file imports charge one step per YAML event,
 and one per TOML table header, key-value line, array, inline table and entry of either (`CheckDataWork`, through
-`CheckNativeWork`). A token longer than 4,096 code units charges one more step for each 4,096 it reads: a YAML scalar
-or other token, with the blank lines and comments before it, a TOML string, or a run of TOML comment lines. A YAML
-merge charges two steps per 1,024 keys, one as it lists them and one as it copies them. Short tokens and small merges
-charge nothing more, so a document without a long span counts the steps it counted before.
+`CheckNativeWork`). A span of 4,096 code units or more charges one more step for each 4,096 it reads: a YAML scalar or
+other token, with the blank lines and comments before it; a TOML string, bare key, bare value, or run of white space,
+blank and comment lines, each counted on its own; and each pass over the digits of a long number. Nothing else is
+charged, so a document without such a span counts the steps it counted before.
 
-Two passes over the whole text or tree look at the limits without a charge (`CheckDataLimits`, through
-`CheckNativeLimits`): the scan for control characters that each parser makes before it starts, every 4,096 code units,
-and the conversion of the parsed tree into the JSON text the engine builds its values from (`DataTreeToJSON`), every
-1,024 nodes and every 4,096 code units of a string. So an import of a 20 MB file that holds one YAML scalar stops
+Other passes look at the limits without a charge (`CheckDataLimits`, through `CheckNativeLimits`): the scan for control
+characters that each parser makes before it starts, every 4,096 code units; the walks over a mapping's keys, the keys a
+YAML merge copies and the parts of a dotted TOML key, every 1,024; and the conversion of the parsed tree into the JSON
+text the engine builds its values from (`DataTreeToJSON`), every 1,024 nodes and every 4,096 code units of a string.
+So an import of a 20 MB file that holds one YAML scalar stops
 within about 30 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
 up to 1.4 s past the deadline.
 

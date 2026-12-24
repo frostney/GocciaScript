@@ -161,7 +161,7 @@ type
     FPlainTrailingBreaks: string;
     FWorkPollLeft: Integer;
 
-    procedure StepWork(const ACount: Integer = 1);
+    procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
     procedure RaiseError(const AMark: TGocciaYAMLMarker; const AMessage: string);
     procedure RejectControlCharacters;
     function Peek(const AOffset: Integer = 0): Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -618,12 +618,7 @@ begin
   Inc(FPosition);
   Inc(FMark.Index);
   Inc(FMark.Column);
-  Dec(FWorkPollLeft);
-  if FWorkPollLeft <= 0 then
-  begin
-    FWorkPollLeft := DATA_WORK_POLL_CHARS;
-    CheckDataWork;
-  end;
+  StepWork;
 end;
 
 procedure TGocciaYAMLScanner.SkipNonBlank;
@@ -633,12 +628,7 @@ begin
   Inc(FMark.Index);
   Inc(FMark.Column);
   FLeadingWhitespace := False;
-  Dec(FWorkPollLeft);
-  if FWorkPollLeft <= 0 then
-  begin
-    FWorkPollLeft := DATA_WORK_POLL_CHARS;
-    CheckDataWork;
-  end;
+  StepWork;
 end;
 
 { ACount ASCII characters }
@@ -660,12 +650,7 @@ begin
   FMark.Column := 0;
   Inc(FMark.Line);
   FLeadingWhitespace := True;
-  Dec(FWorkPollLeft);
-  if FWorkPollLeft <= 0 then
-  begin
-    FWorkPollLeft := DATA_WORK_POLL_CHARS;
-    CheckDataWork;
-  end;
+  StepWork;
 end;
 
 { a line break (CR, LF or CRLF), if one is next }

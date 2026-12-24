@@ -80,6 +80,7 @@ type
 
     procedure Advance(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
     procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
+    procedure RestartSpan; {$IFDEF FPC}inline;{$ENDIF}
     procedure PollWork;
     function TextRunEnd(const AStop: Char): Integer;
     procedure AppendCodePoint(var ATarget: string;
@@ -162,6 +163,11 @@ uses
   Math,
 
   NumericText;
+
+const
+  { the most quotes in a row a multi-line string may end with: its closing
+    three and two of its own }
+  MULTILINE_STRING_MAX_QUOTE_RUN = 5;
 
 function IsSpaceOrTab(const AChar: Char): Boolean;
 begin
@@ -601,12 +607,20 @@ begin
     PollWork;
 end;
 
+{ a span (a string, a bare key or value, a run of white space, blank and
+  comment lines) counts its own code units: the count starts again where one
+  begins and where it ends, so only a span of DATA_WORK_POLL_CHARS code units
+  or more is charged, one unit per DATA_WORK_POLL_CHARS, and the punctuation
+  between spans is not }
+procedure TGocciaTOMLParser.RestartSpan;
+begin
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
+end;
+
 procedure TGocciaTOMLParser.Advance(const ACount: Integer);
 begin
   Inc(FIndex, ACount);
-  Dec(FWorkPollLeft, ACount);
-  if FWorkPollLeft <= 0 then
-    PollWork;
+  StepWork(ACount);
 end;
 
 function TGocciaTOMLParser.MatchText(const AText: string): Boolean;
@@ -616,6 +630,7 @@ end;
 
 procedure TGocciaTOMLParser.SkipWhitespace(const AAllowNewlines: Boolean);
 begin
+  RestartSpan;
   while not IsAtEnd do
   begin
     if IsSpaceOrTab(CurrentChar) then
@@ -629,6 +644,7 @@ begin
     else
       Break;
   end;
+  RestartSpan;
 end;
 
 function TGocciaTOMLParser.ConsumeNewline: Boolean;
@@ -668,6 +684,7 @@ end;
 
 procedure TGocciaTOMLParser.SkipBlankLinesAndComments;
 begin
+  RestartSpan;
   while not IsAtEnd do
   begin
     while IsSpaceOrTab(CurrentChar) do
@@ -681,16 +698,19 @@ begin
       Continue;
     Break;
   end;
+  RestartSpan;
 end;
 
 function TGocciaTOMLParser.ParseBareKey: string;
 begin
+  RestartSpan;
   Result := '';
   while IsBareKeyCharacter(CurrentChar) do
   begin
     Result := Result + CurrentChar;
     Advance;
   end;
+  RestartSpan;
   if Result = '' then
     RaiseParseError('Expected a TOML key.');
 end;
@@ -736,6 +756,7 @@ var
   Buffer: string;
   QuoteRun, RunEnd, StartIndex: Integer;
 begin
+  RestartSpan;
   Buffer := '';
   if AMultiline then
     Advance(3)
@@ -753,19 +774,21 @@ begin
       if MatchText('"""') then
       begin
         QuoteRun := 0;
-        while (QuoteRun <= 5) and (PeekChar(QuoteRun) = '"') do
+        while (QuoteRun <= MULTILINE_STRING_MAX_QUOTE_RUN) and (PeekChar(QuoteRun) = '"') do
           Inc(QuoteRun);
-        if QuoteRun > 5 then
+        if QuoteRun > MULTILINE_STRING_MAX_QUOTE_RUN then
           RaiseParseError('Multiline basic strings cannot contain three consecutive quotes.');
         if QuoteRun > 3 then
           Buffer := Buffer + Copy(FText, FIndex, QuoteRun - 3);
         Advance(QuoteRun);
+        RestartSpan;
         Exit(Buffer);
       end;
     end
     else if CurrentChar = '"' then
     begin
       Advance;
+      RestartSpan;
       Exit(Buffer);
     end;
 
@@ -883,6 +906,7 @@ var
   Buffer: string;
   QuoteRun, RunEnd: Integer;
 begin
+  RestartSpan;
   Buffer := '';
   if AMultiline then
     Advance(3)
@@ -900,19 +924,21 @@ begin
       if MatchText('''''''') then
       begin
         QuoteRun := 0;
-        while (QuoteRun <= 5) and (PeekChar(QuoteRun) = '''') do
+        while (QuoteRun <= MULTILINE_STRING_MAX_QUOTE_RUN) and (PeekChar(QuoteRun) = '''') do
           Inc(QuoteRun);
-        if QuoteRun > 5 then
+        if QuoteRun > MULTILINE_STRING_MAX_QUOTE_RUN then
           RaiseParseError('Multiline literal strings cannot contain three consecutive quotes.');
         if QuoteRun > 3 then
           Buffer := Buffer + Copy(FText, FIndex, QuoteRun - 3);
         Advance(QuoteRun);
+        RestartSpan;
         Exit(Buffer);
       end;
     end
     else if CurrentChar = '''' then
     begin
       Advance;
+      RestartSpan;
       Exit(Buffer);
     end;
 
@@ -973,6 +999,8 @@ begin
 
     SetLength(Result, Length(Result) + 1);
     Result[Length(Result) - 1] := Key;
+    if (Length(Result) mod DATA_WORK_POLL_NODES) = 0 then
+      CheckDataLimits;
 
     SkipWhitespace(False);
     if CurrentChar <> '.' then
@@ -1073,7 +1101,7 @@ begin
     for I := 0 to Length(APath) - 2 do
     begin
       if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
-        CheckDataWork;
+        CheckDataLimits;
       Context := EnsureDottedKeyTable(Context, APath[I], AAllowSealed);
     end;
 
@@ -1112,7 +1140,7 @@ begin
   for I := 0 to Length(APath) - 1 do
   begin
     if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
-      CheckDataWork;
+      CheckDataLimits;
     if Context.Sealed then
       RaiseParseError(Format(
         'Inline table "%s" is fully defined and cannot be extended.',
@@ -1178,7 +1206,7 @@ begin
   for I := 0 to Length(APath) - 2 do
   begin
     if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
-      CheckDataWork;
+      CheckDataLimits;
     Existing := GetChild(Context, APath[I]);
     if not Assigned(Existing) then
     begin
@@ -1261,11 +1289,13 @@ begin
     FCurrentTable := ParseRegularTable(Path);
   end;
 
+  RestartSpan;
   while IsSpaceOrTab(CurrentChar) do
     Advance;
   if ConsumeComment then
   begin
   end;
+  RestartSpan;
   if not IsAtEnd and not ConsumeNewline then
     RaiseParseError('Table headers must be followed by a newline or EOF.');
 end;
@@ -1285,11 +1315,13 @@ begin
   ValueNode := ParseValue('');
   AssignValue(FCurrentTable, KeyPath, ValueNode, False);
 
+  RestartSpan;
   while IsSpaceOrTab(CurrentChar) do
     Advance;
   if ConsumeComment then
   begin
   end;
+  RestartSpan;
   if not IsAtEnd and not ConsumeNewline then
     RaiseParseError('Key/value pairs must be followed by a newline or EOF.');
 end;
@@ -1449,6 +1481,7 @@ var
   StartIndex: Integer;
   Token: string;
 begin
+  RestartSpan;
   StartIndex := FIndex;
   while not IsAtEnd do
   begin
@@ -1458,6 +1491,7 @@ begin
       Break;
     Advance;
   end;
+  RestartSpan;
 
   Token := Trim(Copy(FText, StartIndex, FIndex - StartIndex));
   if Token = '' then

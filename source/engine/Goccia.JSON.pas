@@ -304,7 +304,7 @@ begin
   Result := True;
 end;
 
-{ converts a JSON number longer than JSON_LONG_NUMBER_CHARS from the components JNumberSlow already scanned }
+{ converts a JSON number longer than JSON_LONG_NUMBER_CHARS from the components JNumberLong already scanned }
 function JNumberLongValue(var J: TJParser; Neg: Boolean; IntStart, IntEnd, FracStart, FracEnd, FirstFracNonZero: Integer;
   HasSticky, HasExp, ExpNeg: Boolean; ExpVal: Int64; var Res: TValue): Boolean; noinline;
 var

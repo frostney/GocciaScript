@@ -28,8 +28,9 @@ type
     procedure TestObjectHasNoText;
     procedure TestDataTreeToJSONPollsLongStringsWithoutACharge;
     procedure TestDataTreeToJSONPollsLargeContainersWithoutACharge;
-    procedure TestYAMLMergeOfManyKeysIsCharged;
-    procedure TestOwnKeysChargesEachKeyOnce;
+    procedure TestYAMLMergeOfManyKeysPollsWithoutACharge;
+    procedure TestOwnKeysPollsWithoutACharge;
+    procedure TestYAMLKeyWalksPollWithoutACharge;
     procedure TestYAMLLongNumberIsChargedForItsDigits;
   public
     procedure SetupTests; override;
@@ -91,9 +92,12 @@ begin
     TestDataTreeToJSONPollsLongStringsWithoutACharge);
   Test('DataTreeToJSON looks at the limits across large containers, without a charge',
     TestDataTreeToJSONPollsLargeContainersWithoutACharge);
-  Test('a YAML merge of many keys is charged as it copies them',
-    TestYAMLMergeOfManyKeysIsCharged);
-  Test('OwnKeys charges each key once', TestOwnKeysChargesEachKeyOnce);
+  Test('a YAML merge of many keys looks at the limits as it copies them, without a charge',
+    TestYAMLMergeOfManyKeysPollsWithoutACharge);
+  Test('OwnKeys looks at the limits across many keys, without a charge',
+    TestOwnKeysPollsWithoutACharge);
+  Test('the walks over a large mapping''s keys charge nothing',
+    TestYAMLKeyWalksPollWithoutACharge);
   Test('a long YAML number is charged for each pass over its digits',
     TestYAMLLongNumberIsChargedForItsDigits);
 end;
@@ -395,10 +399,10 @@ begin
   end;
 end;
 
-procedure TDataTreeTests.TestYAMLMergeOfManyKeysIsCharged;
+procedure TDataTreeTests.TestYAMLMergeOfManyKeysPollsWithoutACharge;
 var
   Aliased, Base, Merged: string;
-  I, Plain: Integer;
+  I, Plain, PlainFree: Integer;
   Parser: TGocciaYAMLParser;
 begin
   Base := 'base: &b' + #10;
@@ -413,19 +417,23 @@ begin
     try
       Parser.Parse(Aliased).Free;
       Plain := GChargedPolls;
+      PlainFree := GFreePolls;
       GChargedPolls := 0;
+      GFreePolls := 0;
       Parser.Parse(Merged).Free;
     finally
       EndCountingPolls;
     end;
-    // 2,049 keys listed and 2,049 copied: one unit per 1,024 of each
-    Expect<Integer>(GChargedPolls - Plain).ToBe(4);
+    // 2,049 keys listed and 2,049 copied: a look at the limits per 1,024 of
+    // each, and the count the events make
+    Expect<Integer>(GChargedPolls).ToBe(Plain);
+    Expect<Integer>(GFreePolls - PlainFree).ToBe(4);
   finally
     Parser.Free;
   end;
 end;
 
-procedure TDataTreeTests.TestOwnKeysChargesEachKeyOnce;
+procedure TDataTreeTests.TestOwnKeysPollsWithoutACharge;
 var
   I: Integer;
   Keys: TArray<string>;
@@ -445,12 +453,61 @@ begin
     end;
     Expect<Integer>(Length(Keys)).ToBe(DATA_WORK_POLL_NODES * 2 + 1);
     Expect<string>(Keys[0]).ToBe('0');
-    // 2,049 keys listed: one unit per 1,024; writing the index keys' text
-    // looks at the limits as often and charges nothing more
-    Expect<Integer>(GChargedPolls).ToBe(2);
-    Expect<Integer>(GFreePolls).ToBe(2);
+    // 2,049 keys listed, and the index keys' text written: a look at the
+    // limits per 1,024 of each, and no charge
+    Expect<Integer>(GChargedPolls).ToBe(0);
+    Expect<Integer>(GFreePolls).ToBe(4);
   finally
     Tree.Free;
+  end;
+end;
+
+{ a mapping of 3,000 keys, then a null key, a one-key merge or a key that is a
+  sequence of 2,200 items: each walks keys or items many times 1,024, and the
+  document charges what the same events charge with a plain key }
+procedure TDataTreeTests.TestYAMLKeyWalksPollWithoutACharge;
+const
+  Lasts: array[0..2] of string = ('~: 2', '<<: {m: 1}', '? [SEQ]' + #10 + ': 2');
+var
+  Base, Items, Last, Plain: string;
+  Expected, I: Integer;
+  Parser: TGocciaYAMLParser;
+begin
+  Base := '';
+  for I := 0 to 2999 do
+    Base := Base + 'k' + IntToStr(I) + ': 1' + #10;
+  Items := '';
+  for I := 0 to 2199 do
+  begin
+    if I > 0 then
+      Items := Items + ', ';
+    Items := Items + IntToStr(I);
+  end;
+  Parser := TGocciaYAMLParser.Create;
+  try
+    for I := 0 to High(Lasts) do
+    begin
+      Last := StringReplace(Lasts[I], 'SEQ', Items, []);
+      // the same events with a plain key and value of the same kind
+      if I = 2 then
+        Plain := 'z: [' + Items + ']'
+      else if I = 1 then
+        Plain := 'z: {m: 1}'
+      else
+        Plain := 'z: 2';
+      BeginCountingPolls(0);
+      try
+        Parser.Parse(Base + Plain + #10).Free;
+        Expected := GChargedPolls;
+        GChargedPolls := 0;
+        Parser.Parse(Base + Last + #10).Free;
+      finally
+        EndCountingPolls;
+      end;
+      Expect<Integer>(GChargedPolls).ToBe(Expected);
+    end;
+  finally
+    Parser.Free;
   end;
 end;
 

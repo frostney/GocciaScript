@@ -179,24 +179,26 @@ begin
   Result := True;
 end;
 
-procedure CheckNativeWork;
+{ the work hook with AUnits units: CheckNativeWork's and CheckNativeLimits'
+  one body }
+procedure PollNativeWork(const AUnits: QWord);
 var
   H: TNativeWorkHook;
 begin
   { one threadvar read, and the call through the local copy }
   H := NativeWorkHook;
-  if Assigned(H) and not H(1) then
+  if Assigned(H) and not H(AUnits) then
     raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
 end;
 
-procedure CheckNativeLimits;
-var
-  H: TNativeWorkHook;
+procedure CheckNativeWork;
 begin
-  { one threadvar read, and the call through the local copy }
-  H := NativeWorkHook;
-  if Assigned(H) and not H(0) then
-    raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
+  PollNativeWork(1);
+end;
+
+procedure CheckNativeLimits;
+begin
+  PollNativeWork(0);
 end;
 
 procedure CheckCompileLimits(var ACountdown: Integer);

@@ -26,6 +26,7 @@ type
     procedure TestLongStringsChargeEveryPollChars;
     procedure TestCommentLinesChargeEveryPollChars;
     procedure TestShortLinesChargeOnlyTheirItems;
+    procedure TestShortSpansOfOneLineChargeOnlyTheLine;
     procedure TestLongNumbersChargeTheirValueScans;
   public
     procedure SetupTests; override;
@@ -109,6 +110,8 @@ begin
     TestCommentLinesChargeEveryPollChars);
   Test('a long number is charged for each pass over its digits',
     TestLongNumbersChargeTheirValueScans);
+  Test('a line of spans shorter than 4,096 code units is charged once, however long the line',
+    TestShortSpansOfOneLineChargeOnlyTheLine);
   Test('short lines are charged once each and no more',
     TestShortLinesChargeOnlyTheirItems);
 end;
@@ -403,6 +406,41 @@ begin
   Expect<Boolean>(ParseCountingPolls(Text, 0, 0)).ToBe(False);
   Expect<Integer>(GChargedPolls).ToBe(3000);
   Expect<Integer>(GFreePolls).ToBe((Length(Text) - 1) div DATA_WORK_POLL_CHARS);
+end;
+
+procedure TTOMLParserTests.TestShortSpansOfOneLineChargeOnlyTheLine;
+var
+  Comments, Key, Value: string;
+  I: Integer;
+begin
+  // each span counts its own code units: a key and a value of 2,100 each,
+  // more than 4,096 together, charge what a short line charges
+  Key := StringOfChar('k', 2100);
+  Value := '"' + StringOfChar('x', 2100) + '"';
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Boolean>(ParseCountingPolls(Key + ' = ' + Value + #10, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Boolean>(ParseCountingPolls('a = ' + Value + ' # ' + StringOfChar('c', 2100) + #10, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  // a string of 3,000 and then 100 short comment lines: two short spans
+  Comments := '';
+  for I := 1 to 100 do
+    Comments := Comments + '# c' + #10;
+  Expect<Boolean>(ParseCountingPolls('a = "' + StringOfChar('x', 3000) + '"' + #10 + Comments, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  // a dotted key of 2,049 parts looks at the limits without a charge as it
+  // reads them and as it walks the tables they name, twice each, beside the
+  // control-character scan's looks
+  Key := 'p';
+  for I := 1 to 2048 do
+    Key := Key + '.p' + IntToStr(I);
+  Key := Key + ' = 1' + #10;
+  Expect<Boolean>(ParseCountingPolls(Key, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(1);
+  Expect<Integer>(GFreePolls).ToBe((Length(Key) - 1) div DATA_WORK_POLL_CHARS + 4);
 end;
 
 { a number's token is read as a span, and then its digits are checked and

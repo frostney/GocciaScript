@@ -19,22 +19,32 @@ type
     FRequestedAt: QWord;
     FReadyAt: QWord;
     FReadyFile: string;
+    FDelayMs: Cardinal;
+    FTolerant: Boolean;
+    FOtherOutput: UnicodeString;
   protected
     procedure Execute; override;
   public
-    constructor Create(const AHandle: IGocciaAbortHandle; const AReadyFile: string = '');
+    { the request comes ADelayMs after the run prints "ready", or once AReadyFile exists. Other output raises, or,
+      ATolerant, is kept in OtherOutput }
+    constructor Create(const AHandle: IGocciaAbortHandle; const AReadyFile: string = ''; ADelayMs: Cardinal = 25;
+      ATolerant: Boolean = False);
     destructor Destroy; override;
     procedure Console(const AMethod, ALine: UnicodeString);
     property RequestedAt: QWord read FRequestedAt;
     { when the run printed "ready"; 0 while it has not }
     property ReadyAt: QWord read FReadyAt;
+    property OtherOutput: UnicodeString read FOtherOutput;
   end;
 
-constructor TAbortRequester.Create(const AHandle: IGocciaAbortHandle; const AReadyFile: string);
+constructor TAbortRequester.Create(const AHandle: IGocciaAbortHandle; const AReadyFile: string; ADelayMs: Cardinal;
+  ATolerant: Boolean);
 begin
   inherited Create(True);
   FHandle := AHandle;
   FReadyFile := AReadyFile;
+  FDelayMs := ADelayMs;
+  FTolerant := ATolerant;
   FGate := RTLEventCreate;
   Start;
 end;
@@ -51,7 +61,7 @@ procedure TAbortRequester.Execute;
 var Deadline: QWord;
 begin
   RTLEventWaitFor(FGate);
-  if FReadyFile = '' then Sleep(25)
+  if FReadyFile = '' then Sleep(FDelayMs)
   else
   begin
     Deadline := GetTickCount64 + 3000;
@@ -68,6 +78,7 @@ begin
     FReadyAt := GetTickCount64;
     RTLEventSetEvent(FGate);
   end
+  else if FTolerant then FOtherOutput := FOtherOutput + ALine + ' '
   else raise Exception.Create('Unexpected script output: ' + ALine);
 end;
 
@@ -617,9 +628,9 @@ end;
 { The handle ends a JSON.parse inside the copy of its text that it makes before it reads (#2999): the copy goes in
   pieces with a look at the limits between them. The argument's toString says the run is ready and hands over a text
   whose first code unit fails the parse, so the parse's time is the copy's. That time is taken without a request as
-  the fastest of three runs, the text doubling until it is 100 ms; the request comes 25 ms after the run says it is
-  ready, and the stopped run must end within a quarter of the copy's time after it. A request or a run that a busy
-  machine delayed proves nothing, so such an attempt is made again, three in all. }
+  the fastest of three runs, the text doubling until it is 100 ms; the request comes halfway through the copy, and the
+  stopped run must end within a quarter of the copy's time after it, where a copy read whole goes on for half of it.
+  A request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
 procedure CheckAbortDuringJSONCopy(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 32000000;
@@ -663,7 +674,7 @@ begin
   Check(CopyMs >= 40, 'the longest copy takes ' + IntToStr(CopyMs) + ' ms: too short to time a request against');
   for Attempt := 1 to 3 do
   begin
-    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle);
+    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', CopyMs div 2);
     try
       AEngine.OnConsole := Requester.Console;
       RunResult := AEngine.Run('copy.js', Source);
@@ -676,33 +687,65 @@ begin
       AEngine.OnConsole := nil;
       Requester.Free;
     end;
-    Check(RunResult.Aborted = gaHostAbort, 'a request in the copy of a JSON.parse was not a cancellation: ' +
-      RunResult.ResultText + RunResult.ErrorMessage);
-    if RanOnMs < CopyMs div 4 then Break;
+    { a request that came after the copy finds the run ended without a cancellation: an attempt made again }
+    if (RunResult.Aborted = gaHostAbort) and (RanOnMs < CopyMs div 4) then Break;
     Check(Attempt < 3, 'a request in the copy of ' + IntToStr(Count) + ' code units that a JSON.parse makes, a copy of ' +
-      IntToStr(CopyMs) + ' ms, did not end it there: the run ended ' + IntToStr(RanOnMs) + ' ms after the request');
+      IntToStr(CopyMs) + ' ms, did not end it there: the run ended ' + IntToStr(RanOnMs) + ' ms after the request (' +
+      RunResult.ResultText + RunResult.ErrorMessage + ')');
   end;
 end;
 
 { The handle ends a YAML.parse or TOML.parse inside one long scalar or string (#2999), and the engine then parses
-  again. The parse is timed without a request as the fastest of three runs, its text doubling until that run takes
-  200 ms; the request comes 25 ms after the run says it is ready, and the stopped run must end within half the parse's
-  time after it, with no catch or finally run. A request or a run that a busy machine delayed proves nothing, so such
-  an attempt is made again, three in all. }
+  again. Two texts mark where the span is read: one ends right after it with a parse error (YAML: a "]" on the next
+  line; TOML: no closing quote), so its run reads the span and stops; the other ends with a control character, which
+  the scan before the parse refuses, so its run ends before the span. Each is timed without a request as the fastest of
+  three runs, the span doubling until the difference, the span's own time, is 100 ms. The request comes halfway
+  through the span, in the first text's run, and the stopped run must end within a quarter of the span's time after
+  it, where a span read whole goes on for half of it, with no catch or finally run. A request or a run that a busy
+  machine delayed proves nothing, so such an attempt is made again, three in all. }
 procedure CheckAbortDuringDataSpan(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 10000000;
   LAST_COUNT = 160000000;
   Names: array[0..1] of UnicodeString = ('yaml', 'toml');
   Opens: array[0..1] of UnicodeString = ('"a: "', '"a = \""');
-  Closes: array[0..1] of UnicodeString = ('"\n"', '"\"\n"');
+  SpanEnds: array[0..1] of UnicodeString = ('"\n]"', '""');
+  ScanEnds: array[0..1] of UnicodeString = ('"\n\u0001"', '"\"\n\u0001"');
 var
   Clock: TReadyClock;
   Requester: TAbortRequester;
   RunResult: TGocciaRunResult;
-  Source: UnicodeString;
-  Count, Attempt, Sample, I: Integer;
-  ParseMs, SampleMs, FinishedAt, RanOnMs: QWord;
+  SpanSource, ScanSource, Other: UnicodeString;
+  Count, Attempt, I: Integer;
+  SpanEndMs, ScanEndMs, SpanMs, FinishedAt, RanOnMs: QWord;
+
+  function SourceOf(const AEnd: UnicodeString): UnicodeString;
+  begin
+    { a script, so that its text goes with the run: the engine keeps a module and its bindings by name }
+    Result := '{ const text = ' + Opens[I] + ' + "x".repeat(' + IntToStr(Count) + ') + ' + AEnd + ';' +
+      'import("goccia:' + Names[I] + '").then(({ parse }) => { console.log("ready");' +
+      'try { parse(text); } catch { console.log("caught"); } finally { console.log("finally"); } }); }';
+  end;
+
+  { the fastest of three runs of ASource, from its "ready" to its end }
+  function Fastest(const ASource: UnicodeString): QWord;
+  var
+    Sample: Integer;
+    SampleMs: QWord;
+  begin
+    Result := High(QWord);
+    for Sample := 1 to 3 do
+    begin
+      Clock.ReadyAt := 0;
+      RunResult := AEngine.Run(Names[I] + '-span.js', ASource);
+      FinishedAt := GetTickCount64;
+      Check(RunResult.Ok and (Clock.ReadyAt <> 0), 'the ' + Names[I] + ' parse without a request failed: ' +
+        RunResult.ErrorMessage);
+      SampleMs := FinishedAt - Clock.ReadyAt;
+      if SampleMs < Result then Result := SampleMs;
+    end;
+  end;
+
 begin
   for I := 0 to High(Names) do
   begin
@@ -711,51 +754,42 @@ begin
     try
       AEngine.OnConsole := Clock.Console;
       repeat
-        { a script, so that its text goes with the run: the engine keeps a module and its bindings by name }
-        Source := '{ const text = ' + Opens[I] + ' + "x".repeat(' + IntToStr(Count) + ') + ' + Closes[I] + ';' +
-          'import("goccia:' + Names[I] + '").then(({ parse }) => { console.log("ready");' +
-          'try { parse(text).a.length; } catch { console.log("caught"); } finally { console.log("finally"); } }); }';
-        ParseMs := High(QWord);
-        for Sample := 1 to 3 do
-        begin
-          Clock.ReadyAt := 0;
-          RunResult := AEngine.Run(Names[I] + '-span.js', Source);
-          FinishedAt := GetTickCount64;
-          Check(RunResult.Ok and (Clock.ReadyAt <> 0), 'the ' + Names[I] + ' parse without a request failed: ' +
-            RunResult.ErrorMessage);
-          SampleMs := FinishedAt - Clock.ReadyAt;
-          if SampleMs < ParseMs then ParseMs := SampleMs;
-          if (ParseMs < 200) and (Count < LAST_COUNT) then Break;
-        end;
-        if (ParseMs >= 200) or (Count >= LAST_COUNT) then Break;
+        SpanSource := SourceOf(SpanEnds[I]);
+        ScanSource := SourceOf(ScanEnds[I]);
+        SpanEndMs := Fastest(SpanSource);
+        ScanEndMs := Fastest(ScanSource);
+        if SpanEndMs > ScanEndMs then SpanMs := SpanEndMs - ScanEndMs
+        else SpanMs := 0;
+        if (SpanMs >= 100) or (Count >= LAST_COUNT) then Break;
         Count := Count * 2;
       until False;
     finally
       AEngine.OnConsole := nil;
       Clock.Free;
     end;
-    Check(ParseMs >= 100, 'the longest ' + Names[I] + ' parse takes ' + IntToStr(ParseMs) +
+    Check(SpanMs >= 40, 'the longest ' + Names[I] + ' span takes ' + IntToStr(SpanMs) +
       ' ms: too short to time a request against');
     for Attempt := 1 to 3 do
     begin
-      Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle);
+      Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', ScanEndMs + SpanMs div 2, True);
       try
         AEngine.OnConsole := Requester.Console;
-        RunResult := AEngine.Run(Names[I] + '-span.js', Source);
+        RunResult := AEngine.Run(Names[I] + '-span.js', SpanSource);
         FinishedAt := GetTickCount64;
         Check(Requester.ReadyAt <> 0, 'the run never reached its ' + Names[I] + ' parse: ' + RunResult.ErrorMessage);
         Requester.WaitFor;
         if FinishedAt > Requester.RequestedAt then RanOnMs := FinishedAt - Requester.RequestedAt
         else RanOnMs := 0;
+        Other := Requester.OtherOutput;
       finally
         AEngine.OnConsole := nil;
         Requester.Free;
       end;
-      Check(RunResult.Aborted = gaHostAbort, 'a request in a ' + Names[I] + ' parse was not a cancellation: ' +
-        RunResult.ErrorMessage);
-      if RanOnMs < ParseMs div 2 then Break;
-      Check(Attempt < 3, 'a request in a ' + Names[I] + ' parse that takes ' + IntToStr(ParseMs) +
-        ' ms did not end it there: the run ended ' + IntToStr(RanOnMs) + ' ms after the request');
+      { a request that came after the span finds a catch or finally run, or the run ended: an attempt made again }
+      if (RunResult.Aborted = gaHostAbort) and (Other = '') and (RanOnMs < SpanMs div 4) then Break;
+      Check(Attempt < 3, 'a request in a ' + Names[I] + ' span of ' + IntToStr(Count) + ' code units, read in ' +
+        IntToStr(SpanMs) + ' ms after ' + IntToStr(ScanEndMs) + ' ms, did not end it there: the run ended ' +
+        IntToStr(RanOnMs) + ' ms after the request (' + Other + RunResult.ErrorMessage + ')');
     end;
   end;
   RunResult := AEngine.Run('parse-reuse.mjs', 'import { parse as y } from "goccia:yaml";' +
