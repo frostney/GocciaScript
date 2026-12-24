@@ -18,8 +18,8 @@ An embedder's run that prints one line from a cloned engine, one after another o
 
 | Build | Elapsed in the run | Processor time, user and system | Page faults |
 |---|---|---|---|
-| `main` | 5.75 ms | 2.45 + 3.90 ms | 1,031 |
-| `main` with the arenas kept | 3.52 ms | 2.22 + 1.89 ms | 370 |
+| `main` | 6.33 ms | 2.71 + 4.45 ms | 1,032 |
+| `main` with the arenas kept | 4.28 ms | 2.56 + 2.46 ms | 342 |
 
 ## Decision
 

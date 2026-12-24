@@ -103,7 +103,7 @@ function EngineCloneArenasHeld: Integer;
 { the arenas no engine holds that are kept for the next clones of their images }
 function EngineCloneArenasKept: Integer;
 { for tests: a hash of the arena the calling thread's engine was cloned into; 0 when that engine is no clone. Right
-  after Clone it is the same for every clone in that arena, fresh or kept }
+  after Clone it is the same for every clone the thread makes in that arena, fresh or kept }
 function EngineCloneArenaHash: QWord;
 { the arenas left mapped for good because a capture's blocks outlived its teardown }
 function EngineCloneArenasBroken: Integer;
