@@ -5,8 +5,7 @@ import { DocsSearchButton } from "@/components/docs-search-button";
 import { docsParts } from "@/lib/docs-source";
 
 /** The search and the list of pages beside the page, or above it on a narrow
- *  screen. Moving
- *  from page to page keeps it, and where it was scrolled to. */
+ *  screen. Moving from page to page keeps the list where it was scrolled to. */
 export default function DocsLayout({ children }: { children: ReactNode }) {
   const parts = docsParts().map(({ title, groups }) => ({
     title,

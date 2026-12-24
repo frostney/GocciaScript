@@ -3,8 +3,53 @@
 import { Button } from "@astryxdesign/core/Button";
 import { Icon } from "@astryxdesign/core/Icon";
 import { Kbd } from "@astryxdesign/core/Kbd";
+import { usePathname } from "next/navigation";
 import { type ComponentType, useCallback, useEffect, useState } from "react";
 import type { DocsSearchDialogProps } from "@/components/docs-search-dialog";
+
+/** Whether a key press opens the search: Cmd+K, Ctrl+K, or a slash that is not
+ *  typed into a field. */
+export function opensSearch({
+  key,
+  metaKey,
+  ctrlKey,
+  altKey,
+  shiftKey,
+  target,
+}: Pick<
+  KeyboardEvent,
+  "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "target"
+>): boolean {
+  if (altKey) return false;
+  // A browser that fills in a form sends an event without a key.
+  if (metaKey || ctrlKey) return !shiftKey && key?.toLowerCase() === "k";
+  return (
+    key === "/" &&
+    !(target as Element | null)?.closest?.(
+      "input, textarea, select, [contenteditable]",
+    )
+  );
+}
+
+/** The result a reader chose, until its page is on show. */
+let chosen: string | undefined;
+
+/** Reads on at the place a result leads to, as after a link in the page:
+ *  closing the search has put the focus back on its button. */
+function goOnAtChosen(pathname: string) {
+  if (!chosen) return;
+  const [page, id] = chosen.split("#");
+  if (page !== pathname) return;
+  chosen = undefined;
+  const heading = id
+    ? document.getElementById(id)
+    : document.querySelector<HTMLElement>("main h1");
+  if (!heading) return;
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+  // The router does not scroll to a section that is in the address already.
+  if (id) heading.scrollIntoView();
+}
 
 /** Opens the search of the docs. What the search is made of is loaded then,
  *  not with the page. */
@@ -12,6 +57,11 @@ export function DocsSearchButton({ width }: { width?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [Dialog, setDialog] =
     useState<ComponentType<DocsSearchDialogProps> | null>(null);
+
+  const pathname = usePathname();
+  useEffect(() => {
+    if (!isOpen) goOnAtChosen(pathname);
+  }, [isOpen, pathname]);
 
   const open = useCallback(() => {
     setIsOpen(true);
@@ -23,20 +73,7 @@ export function DocsSearchButton({ width }: { width?: string }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const isShortcut =
-        event.key.toLowerCase() === "k" &&
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey;
-      const isSlash =
-        event.key === "/" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !(event.target as Element).closest?.(
-          "input, textarea, select, [contenteditable]",
-        );
-      if (event.defaultPrevented || !(isShortcut || isSlash)) return;
+      if (event.defaultPrevented || !opensSearch(event)) return;
       event.preventDefault();
       open();
     };
@@ -52,11 +89,21 @@ export function DocsSearchButton({ width }: { width?: string }) {
         width={width}
         icon={<Icon icon="search" size="sm" />}
         endContent={<Kbd keys="mod+k" />}
+        // Without it the keys are part of the name, also where they are hidden.
+        aria-label="Search the docs"
         aria-haspopup="dialog"
         aria-keyshortcuts="Meta+K Control+K /"
         onClick={open}
       />
-      {Dialog && <Dialog isOpen={isOpen} onOpenChange={setIsOpen} />}
+      {Dialog && (
+        <Dialog
+          isOpen={isOpen}
+          onOpenChange={setIsOpen}
+          onChoose={(href) => {
+            chosen = href;
+          }}
+        />
+      )}
     </>
   );
 }

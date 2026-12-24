@@ -1,9 +1,12 @@
 import { type StructureOptions, structure } from "fumadocs-core/mdx-plugins";
+import type { Root } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { ADR_FILE_NAME } from "../../../scripts/lib/adr-index";
 import { DOCS_PARTS, type DocsEntry } from "./docs-groups";
 import type { DocsSection } from "./docs-search";
 import { docsSource } from "./docs-source";
 import { plainText, titleFromMarkdown } from "./docs-title";
+import { nameDocLinks } from "./remark-doc-links";
 
 const PARTS: StructureOptions = {
   types: ["heading", "paragraph", "blockquote", "tableCell", "code"],
@@ -18,8 +21,13 @@ export async function docsSections(): Promise<DocsSection[]> {
       source: await data.getText("raw"),
     })),
   );
+  const titles = new Map(
+    pages.map(({ path, source }) => [path, titleFromMarkdown(source, path)]),
+  );
   return pages
-    .flatMap(({ path, url, source }) => pageSections(path, url, source))
+    .flatMap(({ path, url, source }) =>
+      pageSections(path, url, source, (file) => titles.get(file)),
+    )
     .map((section, id) => ({ id, ...section }));
 }
 
@@ -31,19 +39,22 @@ function pageSections(
   path: string,
   url: string,
   source: string,
+  titleOf: (path: string) => string | undefined,
 ): Omit<DocsSection, "id">[] {
   const placeOf = (section?: string) =>
     ENTRIES.find(
       ({ entry }) => entry.path === path && entry.section === section,
     );
   const place = placeOf();
-  const title = place?.entry.title ?? titleFromMarkdown(source, path);
+  const title = place?.entry.title ?? titleOf(path) ?? "";
 
-  const { headings, contents } = structure(source, [], PARTS);
+  // As on the page, a link says the title of the page it leads to.
+  const nameLinks = () => (tree: Root) => nameDocLinks(tree, path, titleOf);
+  const { headings, contents } = structure(source, [nameLinks], PARTS);
   // The first heading is the page's title.
   const [top, ...rest] = headings;
   const section = (
-    entry: DocsEntry | undefined,
+    here: { entry: DocsEntry; part: number } | undefined,
     href: string,
     heading: string,
     isHere: (id: string | undefined) => boolean,
@@ -51,22 +62,22 @@ function pageSections(
     href,
     page: title,
     heading,
-    name: entry?.title ?? "",
-    about: entry?.text ?? "",
+    name: here?.entry.title ?? "",
+    about: here?.entry.text ?? "",
     text: contents
       .filter(({ heading }) => isHere(heading))
       .map(({ content }) => plain(content))
       .join(" · "),
-    rank: (place?.part ?? 2) as DocsSection["rank"],
+    rank: ((here ?? place)?.part ?? 2) as DocsSection["rank"],
   });
-  const page = section(place?.entry, url, title, (id) => !id || id === top?.id);
-  // A decision is also known by its number, which its title leaves out.
-  const [, adr] = /adr\/(\d{4,})-/.exec(path) ?? [];
+  const page = section(place, url, title, (id) => !id || id === top?.id);
+  // A decision is looked for by its number, not only by its title.
+  const [, adr] = ADR_FILE_NAME.exec(path.split("/").at(-1) ?? "") ?? [];
   return [
     adr ? { ...page, name: `ADR ${adr}` } : page,
     ...rest.map(({ id, content }) =>
       section(
-        placeOf(id)?.entry,
+        placeOf(id),
         `${url}#${id}`,
         plain(content),
         (heading) => heading === id,

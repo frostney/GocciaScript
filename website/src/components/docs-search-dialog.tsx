@@ -18,6 +18,8 @@ import type { DocsMatch } from "@/lib/docs-search";
 export type DocsSearchDialogProps = {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
+  /** Hears where the reader goes, before the page changes. */
+  onChoose: (href: string) => void;
 };
 
 type Item = SearchableItem<{ group: string; match: DocsMatch }>;
@@ -43,7 +45,10 @@ function docsSearch(setHasFailed: (hasFailed: boolean) => void) {
     search: async (typed: string): Promise<Item[]> => {
       const query = typed.trim().toLowerCase();
       const known = answers.get(query);
-      if (known) return known;
+      if (known) {
+        setHasFailed(false);
+        return known;
+      }
       request = new AbortController();
       const { signal } = request;
       await new Promise((resolve) => setTimeout(resolve, REST_MS));
@@ -72,6 +77,7 @@ function docsSearch(setHasFailed: (hasFailed: boolean) => void) {
 export function DocsSearchDialog({
   isOpen,
   onOpenChange,
+  onChoose,
 }: DocsSearchDialogProps) {
   const router = useRouter();
   const [hasFailed, setHasFailed] = useState(false);
@@ -86,31 +92,23 @@ export function DocsSearchDialog({
       searchSource={source}
       value=""
       onValueChange={(href) => {
-        if (href) router.push(href);
+        if (!href) return;
+        onChoose(href);
+        router.push(href);
       }}
       input={<SearchInput />}
       footer={
         hasKeyboard ? undefined : (
           <CommandPaletteFooter>
-            <Button
-              label="Close"
-              variant="ghost"
-              onClick={() => onOpenChange(false)}
-            />
+            <CloseButton />
           </CommandPaletteFooter>
         )
       }
       renderItem={(item) =>
         item.auxiliaryData && <Match match={item.auxiliaryData.match} />
       }
-      emptyBootstrapText="Type a word, an option such as --max-memory, or an error."
-      emptySearchText={
-        hasFailed ? (
-          "The search did not answer. Try it again."
-        ) : (
-          <NothingFound />
-        )
-      }
+      emptyBootstrapText="Type a word, an option such as --max-memory, or an error message."
+      emptySearchText={<NoResults hasFailed={hasFailed} />}
     />
   );
 }
@@ -137,6 +135,7 @@ function SearchInput() {
         opensBest.current = false;
       }}
       onKeyDown={(event) => {
+        opensBest.current = false;
         if (
           event.key !== "Enter" ||
           event.nativeEvent.isComposing ||
@@ -152,12 +151,22 @@ function SearchInput() {
   );
 }
 
-function NothingFound() {
-  const query = useCommandPaletteContext()?.search.trim();
+function CloseButton() {
+  const palette = useCommandPaletteContext();
+  return (
+    <Button label="Close" variant="ghost" onClick={() => palette?.onClose()} />
+  );
+}
+
+function NoResults({ hasFailed }: { hasFailed: boolean }) {
+  const palette = useCommandPaletteContext();
+  // The answer is on its way. The space keeps the line's height.
+  if (palette?.isBusy) return "\u00a0";
+  if (hasFailed) return "The search did not answer. Try it again.";
   return (
     <>
-      Nothing found for “{query}”. Try one word of it, or another name for the
-      same thing.
+      Nothing found for “{palette?.search.trim()}”. Try one word of it, or
+      another name for the same thing.
     </>
   );
 }

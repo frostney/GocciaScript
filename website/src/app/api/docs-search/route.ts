@@ -11,10 +11,10 @@ export function GET(request: Request) {
     { matches: searchDocs(docsIndex(), query) },
     {
       headers: {
-        // The CDN keeps an answer for one deployment, whose docs do not
-        // change. An empty query has to reach the function each time.
+        // The CDN keeps an answer until the next deployment: the docs do not
+        // change before that. An empty query has to reach the function each time.
         "cache-control": query
-          ? "public, max-age=300, s-maxage=86400"
+          ? "public, max-age=300, s-maxage=31536000"
           : "no-store",
       },
     },

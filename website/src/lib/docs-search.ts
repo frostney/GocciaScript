@@ -36,14 +36,17 @@ const MAX_PER_PAGE = 3;
 const EXCERPT = 160;
 
 /** Words, operators such as `==`, and names with a dot or a hyphen, such as
- *  `goccia.json` and `--max-memory`, whole and in their parts. */
+ *  `console.log` and `--max-memory`, whole and in their parts. The type of a
+ *  file is no part: `goccia.json` is not about JSON. */
 function tokenize(text: string): string[] {
   const words =
     text.match(/[\p{L}\p{N}_$]+(?:[-.:/][\p{L}\p{N}_$]+)*|[=!<>?&|]{2,3}/gu) ??
     [];
   return words.flatMap((word) => {
-    const parts = word.split(/[-.:/]/);
-    return parts.length > 1 ? [word, ...parts] : parts;
+    const parts = word
+      .replace(/\.(?:json|md|[cm]?[jt]sx?|pas|wasm)$/, "")
+      .split(/[-.:/]/);
+    return parts[0] === word ? parts : [word, ...parts];
   });
 }
 
@@ -104,12 +107,11 @@ export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
       boost: { page: 1.5, heading: 3, name: 4, about: 4 },
       boostDocument: (_id, _term, stored) => {
         const { rank, name, heading, href } = stored as unknown as DocsSection;
-        const isTop = rank < 2 && (name || !href.includes("#"));
+        const isTop = rank < 2 && !href.includes("#");
         return (
           [1, 0.3, 0.1][rank] *
-          // The top of a page, and what the menu lists beside the pages.
           (isTop ? 1.7 : 1) *
-          (name && startsAsAsked(name) ? 2 : 1) *
+          (name && startsAsAsked(name) ? 3 : 1) *
           (isTop && startsAsAsked(heading) ? 1.3 : 1)
         );
       },
@@ -175,9 +177,13 @@ function bestStretch(
 
   // A few words before the first match, from the start of a word.
   let from = Math.max(0, best - 40);
-  if (from > 0) from = text.indexOf(" ", from) + 1;
+  if (from > 0) {
+    const space = text.indexOf(" ", from);
+    from = space < 0 || space >= best ? best : space + 1;
+  }
   let to = Math.min(text.length, from + EXCERPT);
-  if (to < text.length) to = Math.max(text.lastIndexOf(" ", to), best);
+  const lastSpace = text.lastIndexOf(" ", to);
+  if (to < text.length && lastSpace > best) to = lastSpace;
 
   const pieces: string[] = [];
   let at = from;

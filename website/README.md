@@ -32,7 +32,7 @@ The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme
 A build **fails** when a page loads over 5% more JavaScript or CSS at first than `page-weight.json` records for it, in KB as Brotli sends it (`scripts/check-page-weight.ts`, part of `build`). Vercel builds every pull request that changes the site, and `main`, so the deployment fails with it. `bunx next experimental-analyze` shows what a page is made of. Four things keep the pages light, and each is easy to undo by accident:
 
 - Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. Home's limits are a `SelectableCardGroup`, because each choice is a row with its flag and a sentence. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
-- What only some visitors need is loaded with `import()`: the phone menu, PostHog, and the tools for an agent in the browser. So is Zod, which only those tools need in the browser.
+- What only some visitors need is loaded with `import()`: the phone menu, the docs search, PostHog, and the tools for an agent in the browser. So is Zod, which only those tools need in the browser.
 - `Section`, `VStack`, `Grid`, `Card` and `Badge` cost no JavaScript when a server component renders them.
 - Astryx has one stylesheet for all of its components. `scripts/lib/used-astryx-styles.mjs`, a PostCSS step of production builds, leaves out the rules for classes that no Astryx module the site can load names. It needs each component imported from its own path (`@astryxdesign/core/Card`), and stops the build otherwise. `scripts/check-component-styles.ts`, part of `build` too, fails when a class in the built code has lost its rule.
 
@@ -51,10 +51,10 @@ Where the text of a link is the name of a file of the docs, such as `testing.md`
 "Search the docs", ⌘K, Ctrl+K and `/` open the search on every docs page and on `/docs`. A page only has the button: the dialog, about 35 KB, is loaded when the search is opened, and an answer is about 3 KB.
 
 - **The index.** `scripts/build-docs-search.ts` cuts every page at its headings (`src/lib/docs-sections.ts`) and writes the sections and their index to `src/generated/docs-search.json`. `dev` and `build` run it first, so while the dev server runs, restart it to find what you just wrote.
-- **The answers.** `/api/docs-search?q=` reads that file once and answers from memory (`src/lib/docs-search.ts`, [MiniSearch](https://github.com/lucaong/minisearch)). The CDN keeps each answer for the life of a deployment. The index, 6 MB, never goes to the browser.
-- **The order.** A word in a heading, or in the name or line `docs-groups.ts` gives a page, counts more than one in the text. Pages for users come before those for contributors, and decision records last. `src/__tests__/docs-search.test.ts` lists queries and what has to come first for each: add one there when you change the order, and look at the others.
+- **The answers.** `/api/docs-search?q=` reads that file once and answers from memory (`src/lib/docs-search.ts`, [MiniSearch](https://github.com/lucaong/minisearch)). The CDN keeps each answer until the next deployment. The index, 6 MB, never goes to the browser.
+- **The order.** A word in a heading, or in the name or line `docs-groups.ts` gives a page, counts more than one in the text. A match on a page for users counts more than one on a page for contributors, and one in a decision record least. `src/__tests__/docs-search.test.ts` lists queries and what has to come first for each: add one there when you change the order, and look at the others.
 
-It was compared with three others in December 2026, over 380 pages and 47 queries a reader could type. Fumadocs' own search had the right page or section first for 10 of them, with 4.6 MB to download as a static index, or none through its route handler. Pagefind had 20, with 80 to 200 KB for a first search and 11 MB of files in the deployment. MiniSearch in the browser had 34, with 0.4 to 1.5 MB to download. On the server, with the order above, it has 42; that order was set with the same queries.
+[ADR 0320](../docs/adr/0320-the-docs-search-answers-from-an-index-on-the-server.md) records why the index stays on the server, and what it was compared with.
 
 ## Playground engines
 
@@ -93,13 +93,13 @@ that version without `wasm`.
 A build also **fails** after `next build` when an API route's function is not
 fit to deploy (`scripts/check-function-traces.ts`, part of `build`): its trace
 (`.next/server/app/api/**/*.nft.json`) lists a file outside `.next/`,
-`node_modules/` and `vendor/`, a traced file is missing, its files add up to
-more than 200 MB (Vercel refuses a function over 250 MB), or no API route was
-traced at all. A file outside those directories is the mark of Turbopack
+`node_modules/` and `vendor/` that is not the index of the docs search, a
+traced file is missing, its files add up to more than 200 MB (Vercel refuses a
+function over 250 MB), or no API route was traced at all. Any other file is the mark of Turbopack
 tracing the whole project into the function (#2661): find the file-system or
 `child_process` call whose path it cannot bound rather than widening the
 check. A route handler that needs a project file names it in
-`outputFileTracingIncludes`, and the check's list of directories follows.
+`outputFileTracingIncludes`, and the check's list follows.
 
 A build **fails** when the vendored set has no stable release, or none that
 advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both

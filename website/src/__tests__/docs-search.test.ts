@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, mock, test } from "bun:test";
+import { opensSearch } from "@/components/docs-search-button";
 import { DOCS_PARTS } from "@/lib/docs-groups";
 import {
   buildDocsIndex,
@@ -10,6 +11,10 @@ import {
 } from "@/lib/docs-search";
 import { docsSections } from "@/lib/docs-sections";
 import { docsSource } from "@/lib/docs-source";
+
+// The route reads the file of the build, which a test run does not have.
+mock.module("@/lib/docs-search-server", () => ({ docsIndex: () => index }));
+const { GET } = await import("@/app/api/docs-search/route");
 
 let sections: DocsSection[];
 let index: DocsIndex;
@@ -130,10 +135,11 @@ describe("the search of the docs", () => {
     }
   });
 
-  test("reads a query of any length without delay", () => {
-    const start = performance.now();
-    searchDocs(index, "(a+)+ temporal ".repeat(10_000));
-    expect(performance.now() - start).toBeLessThan(1000);
+  test("reads the first hundred characters of a query", () => {
+    const start = `temporal ${"now ".repeat(23)}`.slice(0, 100);
+    expect(hrefs(`${start}${"plutonium ".repeat(10_000)}`)).toEqual(
+      hrefs(start),
+    );
   });
 
   test("marks the words it found in the excerpt", () => {
@@ -143,11 +149,91 @@ describe("the search of the docs", () => {
     expect(text(match).length).toBeLessThan(170);
   });
 
+  test("shows the word it found also after a long address", () => {
+    const address = `https://example.com/${"a".repeat(60)}`;
+    const section: DocsSection = {
+      id: 0,
+      href: "/docs/a",
+      page: "A",
+      heading: "A",
+      name: "",
+      about: "",
+      text: "",
+      rank: 0,
+    };
+    for (const text of [
+      `See ${address} plutonium core`,
+      `${address}/plutonium/${"b".repeat(200)}`,
+    ]) {
+      const [match] = searchDocs(
+        buildDocsIndex([{ ...section, text }]),
+        "plutonium",
+      );
+      expect(match.excerpt[1]).toBe("plutonium");
+    }
+  });
+
+  test("a part of a contributor page that the user menu lists is for users", () => {
+    for (const query of ["goccia.json", "snapshot test", "coverage"]) {
+      expect(searchDocs(index, query)[0].rank).toBe(0);
+    }
+  });
+
   test("shows the heading, and the page where that is another", () => {
     const [section] = searchDocs(index, "snapshot test");
     expect(section.heading).toBe("Snapshot Testing");
     expect(section.page).toBeTruthy();
     const [page] = searchDocs(index, "permissions");
     expect(page.page).toBeUndefined();
+  });
+});
+
+describe("/api/docs-search", () => {
+  const get = (query: string) =>
+    GET(new Request(`https://example.com/api/docs-search${query}`));
+
+  test("answers with what fits, which the CDN keeps", async () => {
+    const response = get("?q=memory%20limit");
+    expect(await response.json()).toEqual({
+      matches: searchDocs(index, "memory limit"),
+    });
+    expect(response.headers.get("cache-control")).toContain("s-maxage=");
+  });
+
+  test("an empty query always reaches the function, to have it ready", async () => {
+    for (const query of ["", "?q="]) {
+      const response = get(query);
+      expect(await response.json()).toEqual({ matches: [] });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+});
+
+describe("the search opens", () => {
+  const press = (key: string, more = {}) =>
+    opensSearch({
+      key,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: null,
+      ...more,
+    });
+  const field = { closest: () => ({}) } as unknown as Element;
+
+  test("with Cmd+K and Ctrl+K, also in a field", () => {
+    expect(press("k", { metaKey: true })).toBe(true);
+    expect(press("K", { ctrlKey: true, target: field })).toBe(true);
+    expect(press("k", { ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(press("k")).toBe(false);
+  });
+
+  test("with a slash, but not one typed into a field", () => {
+    expect(press("/")).toBe(true);
+    // Where the slash is a shifted key.
+    expect(press("/", { shiftKey: true })).toBe(true);
+    expect(press("/", { target: field })).toBe(false);
+    expect(press("/", { ctrlKey: true })).toBe(false);
   });
 });

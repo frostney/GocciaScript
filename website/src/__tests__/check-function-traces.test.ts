@@ -10,7 +10,7 @@ import {
 const MB = 1000 * 1000;
 
 describe("traceViolations", () => {
-  test("a route that carries only its build output, dependencies and vendored engines passes", () => {
+  test("a route that carries only its build output, dependencies, vendored engines and the docs index passes", () => {
     expect(
       traceViolations([
         {
@@ -20,6 +20,7 @@ describe("traceViolations", () => {
             { path: "node_modules/next/package.json", bytes: 1 },
             { path: "node_modules/some-pkg/public/asset.js", bytes: 1 },
             { path: "vendor/0.20.0/GocciaRunner", bytes: 17 * MB },
+            { path: "src/generated/docs-search.json", bytes: 6 * MB },
           ],
         },
       ]),

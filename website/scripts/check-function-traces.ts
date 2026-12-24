@@ -6,8 +6,8 @@
  * engines into `api/execute` and over that limit on some builds only (#2661).
  *
  * An API route's function needs only its own build output (`.next/`), its
- * dependencies (`node_modules/`) and the vendored engines (`vendor/`, through
- * `outputFileTracingIncludes`). A route fails the check when its trace reaches
+ * dependencies (`node_modules/`), and the vendored engines (`vendor/`) or the
+ * index of the docs search, through `outputFileTracingIncludes`. A route fails the check when its trace reaches
  * any other file of the project (the mark of a whole-project trace, whatever
  * `outputFileTracingExcludes` then removed from it), when a traced file is
  * missing, or when its files add up to more than FUNCTION_BUDGET_BYTES. The
@@ -23,7 +23,7 @@ import path from "node:path";
 /** Well under Vercel's 250 MB, with room for the vendored engines to grow. */
 export const FUNCTION_BUDGET_BYTES = 200 * 1000 * 1000;
 
-/** The project directories an API route's function may carry files from. */
+/** The start of the path of each file an API route's function may carry. */
 const API_TRACE_ROOTS = [
   "node_modules/",
   "vendor/",

@@ -1,3 +1,5 @@
+import "server-only";
+
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { type DocsIndex, loadDocsIndex } from "./docs-search";
@@ -9,7 +11,10 @@ let index: DocsIndex | undefined;
 export function docsIndex(): DocsIndex {
   index ??= loadDocsIndex(
     readFileSync(
-      path.join(process.cwd(), "src/generated/docs-search.json"),
+      path.join(
+        /* turbopackIgnore: true */ process.cwd(),
+        "src/generated/docs-search.json",
+      ),
       "utf8",
     ),
   );

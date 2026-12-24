@@ -206,6 +206,10 @@ html {
   vertical-align: middle;
 }
 .anchor-heading:hover .heading-anchor,
+/* Focused only by the search, which leads to it. */
+  .anchor-heading:focus {
+  outline: none;
+}
 .anchor-heading:focus-within .heading-anchor,
 .anchor-heading .heading-anchor:focus-visible {
   opacity: 1;
