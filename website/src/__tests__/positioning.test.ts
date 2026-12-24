@@ -107,6 +107,7 @@ describe("GocciaScript positioning", () => {
   test("names no engine setting that was removed", async () => {
     const texts = [
       "../../../VISION.md",
+      "../../../CONTEXT.md",
       "../lib/positioning.ts",
       "../lib/agent-discovery.ts",
       "../lib/landing-data.ts",

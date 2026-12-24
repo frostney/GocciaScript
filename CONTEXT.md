@@ -279,10 +279,6 @@ _Avoid_: Generic VM bytecode.
 The planned bytecode artifact a host ships instead of source, part of 1.0 ([Vision](VISION.md#performance)). It is not shipped yet and is distinct from today's `.gbc` artifact.
 _Avoid_: `.gbc`, bundle, snapshot.
 
-**Eval engine option**:
-The engine knob, `EnableEval`, that installs the `eval()` global; it is off by default and exists only in the engine API, with no CLI flag or config key ([ADR 0179](docs/adr/0179-eval-is-an-engine-only-opt-in-installer.md)).
-_Avoid_: Eval flag, `--unsafe-eval`, eval config key.
-
 **Goccia VM**:
 The virtual machine that executes Goccia bytecode for GocciaScript.
 _Avoid_: Generic VM layer.
@@ -618,7 +614,7 @@ A class or object shorthand function that receives its call-site receiver as `th
 _Avoid_: Arrow method.
 
 **Compatibility flag**:
-An explicit boolean switch, a member of `Engine.Compatibility` in the engine and a canonical `compat-*` CLI flag or config key on the CLI hosts, that enables an ECMAScript form the recommended profile leaves out or a new Annex B surface ([ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md)). It is supported customization, not an escape hatch.
+An explicit boolean switch, a field of the engine's `Profile` and a canonical `compat-*` CLI flag or config key on the CLI hosts, that enables an ECMAScript form the recommended profile leaves out or a new Annex B surface ([ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md)). It is supported customization, not an escape hatch.
 _Avoid_: Feature flag when the option exists for compatibility semantics.
 
 **Compatibility flag set**:
