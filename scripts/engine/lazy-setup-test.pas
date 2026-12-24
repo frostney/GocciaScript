@@ -13,8 +13,9 @@ program LazySetupTest;
   same.
 
   Then the limits around a build, which a script cannot reach: a build slowed past the run's deadline (the deadline
-  waits for it), a host's abort requested inside a build (Intl's, which builds Temporal's inside it: the request is
-  held until the outer build ends, then ends the run), a run the host ended before its first use (it ends there, as
+  waits for it), a host's abort requested inside a build, and inside a build another build runs (Intl's, in the one
+  that defines toLocaleString on Temporal's prototypes): the request is held until the outer build ends, then ends the
+  run, a run the host ended before its first use (it ends there, as
   the engine without deferred set-up ends it at its next call), and a memory refusal waiting for the next call when
   the first use comes (thrown at that call, not at the read). Prints "Lazy set-up: passed".
 
@@ -87,7 +88,7 @@ const
     'Number.prototype.propertyIsEnumerable("toLocaleString"), Object.isFrozen(Number.prototype), Object.isSealed(Date.prototype), ' +
     'Object.isExtensible(globalThis)].join();' + LineEnding;
 
-  PROBES: array[0..47] of TProbe = (
+  PROBES: array[0..49] of TProbe = (
     (Name: 'keys and attribute tests, then the first use';
      Source: 'const before = listing(), testsBefore = tests();' + LineEnding +
        'log(before); log(testsBefore);' + LineEnding +
@@ -204,6 +205,15 @@ const
      Source: 'const d = Temporal.PlainDate.from("2020-01-02");' + LineEnding +
        'log(keys(Temporal.PlainDate.prototype)); log(keys(Temporal.Duration.prototype));' + LineEnding +
        'log(d.toLocaleString("en"), Temporal.Duration.from("PT1H").toLocaleString("en"), new Intl.DateTimeFormat("en").format(d));'; CompatOnly: False),
+    (Name: 'the first use of Temporal by Intl';
+     Source: 'const F = new Intl.DateTimeFormat("en", { timeZone: "UTC" }), D = new Date(0);' + LineEnding +
+       'log(F.format(0), F.format(D), F.format({ valueOf: () => 0 }), F.formatRange(0, D));' + LineEnding +
+       'log(new Intl.DateTimeFormat("en-u-ca-chinese", { month: "numeric", timeZone: "UTC" }).format(1679486400000));' + LineEnding +
+       'log(new Intl.DurationFormat("en").format({ hours: 1 }), new Intl.DurationFormat("en").format("PT2M"), listing());'; CompatOnly: False),
+    (Name: 'a Temporal prototype''s locale method first, its Intl not used yet';
+     Source: 'const M = Temporal.PlainDate.prototype.toLocaleString; log(typeof M, M.length, M.name);' + LineEnding +
+       'log(delete Temporal.PlainTime.prototype.toLocaleString, keys(Temporal.PlainTime.prototype));' + LineEnding +
+       'log(M.call(Temporal.PlainDate.from("2020-01-02"), "en"), Temporal.Duration.from("PT1H").toLocaleString("en"), listing());'; CompatOnly: False),
     (Name: 'Intl first, then Temporal';
      Source: 'log(new Intl.DateTimeFormat("en", { timeZone: "UTC" }).format(new Date(0)), keys(Intl));' + LineEnding +
        'log(Temporal.PlainDate.from("2020-01-02").toLocaleString("en"), keys(Temporal.PlainDate.prototype));' + LineEnding +
@@ -623,6 +633,14 @@ begin
   Result := True;
 end;
 
+{ arm(): the hook waits for this call in a source that has it (RunLimited) }
+function ArmNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Armed := True;
+  Res := VUndefined;
+  Result := True;
+end;
+
 type
   TLimitOutcome = record
     Output, Error, After: UnicodeString;
@@ -631,7 +649,8 @@ type
     Calls: Integer;
   end;
 
-{ Source run with deferred set-up or without, under TimeoutMs (0: none), the hook armed: sleeping SleepPer ms a call,
+{ Source run with deferred set-up or without, under TimeoutMs (0: none), the hook armed from the start, or from Source's
+  arm() when it has one: sleeping SleepPer ms a call,
   and requesting the run's abort at its first call when AbortInBuild. After: what a second run in the same engine
   prints, Temporal and Intl used (the builds finished) }
 function RunLimited(Lazy: Boolean; const Source: UnicodeString; TimeoutMs, SleepPer: Integer;
@@ -649,13 +668,15 @@ begin
     if not E.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
     if not InjectGlobalBinding('requestAbort', NewNativeFunction(@RequestAbortNative, 'requestAbort', 0)) then
       raise Exception.Create('could not install requestAbort');
+    if not InjectGlobalBinding('arm', NewNativeFunction(@ArmNative, 'arm', 0)) then
+      raise Exception.Create('could not install arm');
     RunAbort := E.CaptureAbortHandle;
     if AbortInBuild then AbortAt := E.CaptureAbortHandle else AbortAt := nil;
     HookCalls := 0;
     SleepMs := SleepPer;
     SavedLazyCompile := LazyCompileHook;
     LazyCompileHook := @LazyCompileWatch;
-    Armed := True;
+    Armed := Pos(UnicodeString('arm()'), Source) = 0;
     try
       R := E.Run('/limits.js', Source);
     finally
@@ -700,6 +721,9 @@ const
   AFTER_LINE = 'log: function 1,234.5 2' + LineEnding;
   FIRST_USE = 'console.log("before"); const f = new Intl.NumberFormat("en"); ' +
     'console.log(f.format(1234.5), Temporal.PlainDate.from("2020-01-02").day);';
+
+  NESTED_USE = 'console.log("before"); const P = Temporal.PlainDate.prototype; arm(); const f = P.toLocaleString; ' +
+    'console.log(typeof f);';
 
 { the listing as the engine printed it before deferred set-up existed, with deferred set-up and without }
 procedure CheckListing;
@@ -753,13 +777,18 @@ begin
       Fail('deadline: a build slowed past the deadline ended the run: deferred "' + L.Error + '" ' + L.Output +
         ', eager "' + Eg.Error + '"');
     if L.After <> AFTER_LINE then Fail('deadline: the engine after the run printed ' + L.After);
-    { a host's abort inside Intl's build, which builds Temporal's inside it: held until the outer build ends, then
-      the run ends as the host asked, the builds whole }
+    { a host's abort inside a build: held until the build ends, then the run ends as the host asked, the build whole }
     L := RunLimited(True, FIRST_USE, 0, 0, True);
     if L.Calls = 0 then Fail('abort in a build: the builds never called the prototype-change hook')
     else if (L.Aborted <> gaHostAbort) or (L.Output <> 'log: before' + LineEnding) then
       Fail('abort in a build: the run ended with "' + L.Error + '" after printing ' + L.Output);
     if L.After <> AFTER_LINE then Fail('abort in a build: the engine after the run printed ' + L.After);
+    { the same inside a build that another build runs: held until the outer one ends }
+    L := RunLimited(True, NESTED_USE, 0, 0, True);
+    if L.Calls = 0 then Fail('abort in a nested build: Intl''s build never called the prototype-change hook')
+    else if (L.Aborted <> gaHostAbort) or (L.Output <> 'log: before' + LineEnding) then
+      Fail('abort in a nested build: the run ended with "' + L.Error + '" after printing ' + L.Output);
+    if L.After <> AFTER_LINE then Fail('abort in a nested build: the engine after the run printed ' + L.After);
     { a run the host ended before its first use ends there, as the engine without deferred set-up ends it at its next
       call; the build has not run }
     Eg := RunLimited(False, 'console.log("a"); requestAbort(); const t = typeof Temporal; console.log(t);', 0, 0, False);

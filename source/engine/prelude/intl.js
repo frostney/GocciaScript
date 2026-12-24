@@ -37,8 +37,8 @@
   var DateNow = Date.now;
   var NumberProto = Number.prototype, BigIntProto = BigInt.prototype, DateProto = Date.prototype, StringProto = String.prototype;
   // Temporal: temporal is its prelude's handle (its group and whenBuilt) here, and the internals its build returns
-  // once Intl's build has forced it. What Intl reads of Temporal comes from the build as it ran, before a script could
-  // change it: the namespace, Duration.from and Duration.prototype's getters
+  // once something in Intl has needed them (temporalInternals). What Intl reads of Temporal comes from the build as it
+  // ran, before a script could change it: the namespace, Duration.from and Duration.prototype's getters
   var temporalHandle = temporal, temporalProtos, temporalDurationFrom, temporalDurationGetters;
   temporal = undefined;
   // %IteratorPrototype%, the prototype of %SegmentIteratorPrototype%: reached through an array's iterator, whose
@@ -46,9 +46,12 @@
   var IteratorPrototype = ObjectGetPrototypeOf(ObjectGetPrototypeOf([][Sym.iterator]()));
 
   // The rest builds Intl on its first use (deferred set-up, ADR 0266): globalThis.Intl, the locale-sensitive methods
-  // of Number, BigInt, Date and String and the Temporal prototypes' toLocaleString are placeholders until then
+  // of Number, BigInt, Date and String are placeholders until then (ADR 0326: it does not set Temporal up)
   var group = lazy.group(function build() {
-    if (temporalHandle !== undefined) temporal = lazy.force(temporalHandle.group);
+    // Temporal's internals, or undefined without Temporal. Its set-up is twice Intl's, so only what can meet a Temporal
+    // value or computes with Temporal asks for them: a script that sorts or formats numbers does not wait for it
+    // (it forces each time: a test of temporal first would count instructions that depend on what was set up before)
+    function temporalInternals() { return temporalHandle === undefined ? undefined : temporal = lazy.force(temporalHandle.group); }
     // an Object: typeof says "object" or "function", or "undefined" for an [[IsHTMLDDA]] object (B.3.6)
     function isObject(v) {
       var t = typeof v;
@@ -1432,7 +1435,7 @@
       if (!GlobalIsFinite(t) || MathAbs(t) > 8.64e15) return NaN;
       return t < 0 ? -MathFloor(-t) + 0 : MathFloor(t) + 0;
     }
-    function temporalKind(v) { return temporal !== undefined && isObject(v) ? temporal.kind(v) : undefined; }
+    function temporalKind(v) { return isObject(v) && temporalInternals() !== undefined ? temporal.kind(v) : undefined; }
     // ToDateTimeFormattable: a Temporal object stays one, anything else becomes a Number
     function dateArg(date) {
       if (date === undefined) return DateNow();
@@ -1471,7 +1474,7 @@
     // code (M06L: the leap sixth month) and the leap marker ("6bis" in English) from ICU: from that month, or from a
     // known leap month when ICU does not count the month as one.
     function lunisolarMonthWidth(s, h) {
-      if (temporal === undefined || s.calendar !== "chinese" && s.calendar !== "dangi") return undefined;
+      if (temporalHandle === undefined || s.calendar !== "chinese" && s.calendar !== "dangi") return undefined;
       var w = h.format.month;
       return w === "numeric" || w === "2-digit" ? w : undefined;
     }
@@ -1499,7 +1502,7 @@
     function lunisolarMonth(s, opts, width, tz, ms, value) {
       var m = splitMonthPart(value), mc;
       if (m === null) return value;
-      try { mc = temporal.monthCode(s.calendar, tz, ms); } catch (e) { return value; }
+      try { mc = temporalInternals().monthCode(s.calendar, tz, ms); } catch (e) { return value; }
       var n = Num(StringPrototypeSlice(mc, 1, 3)), leap = mc.length > 3, num = width === "2-digit" && n < 10 ? "0" + n : "" + n;
       if (leap === (m[0] + m[2] !== "")) return m[0] + num + m[2];
       if (!leap) return num;
@@ -1618,34 +1621,6 @@
     lazy.resolve(DateProto, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) { return dateLocale(this, locales, options, "any", "all"); } }.toLocaleString);
     lazy.resolve(DateProto, "toLocaleDateString", { toLocaleDateString(locales = undefined, options = undefined) { return dateLocale(this, locales, options, "date", "date"); } }.toLocaleDateString);
     lazy.resolve(DateProto, "toLocaleTimeString", { toLocaleTimeString(locales = undefined, options = undefined) { return dateLocale(this, locales, options, "time", "time"); } }.toLocaleTimeString);
-    // the Temporal prototypes' toLocaleString (the Temporal proposal's ECMA-402 amendments)
-    if (temporal !== undefined) {
-      // the prototypes as Temporal's build made them (whenBuilt below): the namespace's properties are a script's to change
-      var TP = temporalProtos;
-      var tls = function (cls, kind, required, defaults) {
-        lazy.resolve(TP[cls], "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
-          if (temporal.kind(this) !== kind) throw typeError("Temporal." + cls + ".prototype.toLocaleString called on an incompatible receiver");
-          return FormatDateTime(CreateDateTimeFormat(locales, options, required, defaults), this);
-        } }.toLocaleString);
-      };
-      tls("Instant", "Instant", "any", "all");
-      tls("PlainDate", "PlainDate", "date", "date");
-      tls("PlainDateTime", "PlainDateTime", "any", "all");
-      tls("PlainMonthDay", "PlainMonthDay", "date", "date");
-      tls("PlainTime", "PlainTime", "time", "time");
-      tls("PlainYearMonth", "PlainYearMonth", "date", "date");
-      lazy.resolve(TP.ZonedDateTime, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
-        if (temporal.kind(this) !== "ZonedDateTime") throw typeError("Temporal.ZonedDateTime.prototype.toLocaleString called on an incompatible receiver");
-        var tz = temporal.timeZone(this);
-        var s = CreateDateTimeFormat(locales, options, "any", "all", tz);
-        var cal = temporal.calendar(this);
-        if (cal !== "iso8601" && cal !== s.calendar) throw rangeError("calendar " + cal + " does not match the formatter's " + s.calendar);
-        var h = rec();
-        h.ms = temporal.ms(this); h.format = s.tInstant; h.plain = false;
-        var r = formatValue(s, h, optsFor(s, s.tInstant, false));
-        return r === undefined ? "" + h.ms : r;
-      } }.toLocaleString);
-    }
 
     // ---------------- 10 Collator ----------------
     function coData(locale, key) {
@@ -2045,8 +2020,6 @@
       ["milliseconds", ["long", "short", "narrow", "numeric"], "numeric", "millisecond"],
       ["microseconds", ["long", "short", "narrow", "numeric"], "numeric", "microsecond"],
       ["nanoseconds", ["long", "short", "narrow", "numeric"], "numeric", "nanosecond"]];
-    var TemporalDurationFrom = temporalDurationFrom;
-    var durationGetters = temporalDurationGetters !== undefined ? temporalDurationGetters : rec();
     // 13.5.6 GetDurationUnitOptions
     function GetDurationUnitOptions(unit, options, baseStyle, styles, digitalBase, prevStyle, twoDigitHours) {
       var style = GetOption(options, unit, "string", styles, undefined), displayDefault = "always";
@@ -2097,10 +2070,10 @@
     }
     makeService(DurationFormat, "DurationFormat", 0, DurationFormatProto);
     function durationRecord(d) {
-      if (TemporalDurationFrom === undefined) throw typeError("Temporal is not available");
-      var td = TemporalDurationFrom(d), r = rec();
-      for (var i = 0; i < DURATION_UNITS.length; i++) r[DURATION_UNITS[i][0]] = ReflectApply(durationGetters[DURATION_UNITS[i][0]], td, []);
-      r.sign = ReflectApply(durationGetters.sign, td, []);
+      if (temporalInternals() === undefined) throw typeError("Temporal is not available");
+      var td = temporalDurationFrom(d), r = rec();
+      for (var i = 0; i < DURATION_UNITS.length; i++) r[DURATION_UNITS[i][0]] = ReflectApply(temporalDurationGetters[DURATION_UNITS[i][0]], td, []);
+      r.sign = ReflectApply(temporalDurationGetters.sign, td, []);
       return r;
     }
     // a decimal string of seconds-like value + the fractional units: exact (BigInt nanoseconds)
@@ -2258,17 +2231,46 @@
       return r;
     } }.resolvedOptions);
 
-    if (temporal !== undefined) {
+    lazy.resolve(G, "Intl", Intl);
+
+    // the Temporal prototypes' toLocaleString (the Temporal proposal's ECMA-402 amendments), for their own group's build
+    return function () {
+      temporalInternals();
+      // the prototypes as Temporal's build made them (whenBuilt below): the namespace's properties are a script's to change
+      var TP = temporalProtos;
+      var tls = function (cls, kind, required, defaults) {
+        lazy.resolve(TP[cls], "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
+          if (temporal.kind(this) !== kind) throw typeError("Temporal." + cls + ".prototype.toLocaleString called on an incompatible receiver");
+          return FormatDateTime(CreateDateTimeFormat(locales, options, required, defaults), this);
+        } }.toLocaleString);
+      };
+      tls("Instant", "Instant", "any", "all");
+      tls("PlainDate", "PlainDate", "date", "date");
+      tls("PlainDateTime", "PlainDateTime", "any", "all");
+      tls("PlainMonthDay", "PlainMonthDay", "date", "date");
+      tls("PlainTime", "PlainTime", "time", "time");
+      tls("PlainYearMonth", "PlainYearMonth", "date", "date");
+      lazy.resolve(TP.ZonedDateTime, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
+        if (temporal.kind(this) !== "ZonedDateTime") throw typeError("Temporal.ZonedDateTime.prototype.toLocaleString called on an incompatible receiver");
+        var tz = temporal.timeZone(this);
+        var s = CreateDateTimeFormat(locales, options, "any", "all", tz);
+        var cal = temporal.calendar(this);
+        if (cal !== "iso8601" && cal !== s.calendar) throw rangeError("calendar " + cal + " does not match the formatter's " + s.calendar);
+        var h = rec();
+        h.ms = temporal.ms(this); h.format = s.tInstant; h.plain = false;
+        var r = formatValue(s, h, optsFor(s, s.tInstant, false));
+        return r === undefined ? "" + h.ms : r;
+      } }.toLocaleString);
       lazy.resolve(TP.Duration, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
         if (temporal.kind(this) !== "Duration") throw typeError("Temporal.Duration.prototype.toLocaleString called on an incompatible receiver");
         var df = new DurationFormat(locales, options), p = PartitionDurationFormatPattern(Slots.get(df), durationRecord(this)), r = "";
         for (var i = 0; i < p.length; i++) r += p[i][1];
         return r;
       } }.toLocaleString);
-    }
-
-    lazy.resolve(G, "Intl", Intl);
+    };
   });
+  // a group of their own: Temporal's prototypes exist only once its build has run, which Intl's does not wait for
+  var temporalMethods = temporalHandle === undefined ? undefined : lazy.group(function build() { lazy.force(group)(); });
   lazy.property(group, NumberProto, "toLocaleString", 5);
   lazy.property(group, BigIntProto, "toLocaleString", 5);
   lazy.property(group, DateProto, "toLocaleString", 5);
@@ -2286,7 +2288,7 @@
     temporalDurationFrom = ns.Duration.from;
     temporalDurationGetters = ObjectCreate(null);
     for (i = 0; i < units.length; i++) temporalDurationGetters[units[i]] = ObjectGetOwnPropertyDescriptor(dp, units[i]).get;
-    for (i = 0; i < classes.length; i++) lazy.property(group, ns[classes[i]].prototype, "toLocaleString", 5);
+    for (i = 0; i < classes.length; i++) lazy.property(temporalMethods, ns[classes[i]].prototype, "toLocaleString", 5);
   });
   lazy.property(group, G, "Intl", 5);
 })
