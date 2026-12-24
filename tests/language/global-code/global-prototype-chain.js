@@ -208,6 +208,16 @@ describe("strict global name a Proxy on globalThis's prototype chain owns", () =
     ["a logical assignment", () => { __strictStaying &&= 5; }, [has, has, get, has, set(5)]],
     ["an increment", () => __strictStaying++, [has, has, get, has, set(2)]],
     ["a destructuring assignment of an array literal", () => { [__strictStaying] = [6]; }, [has, has, set(6)]],
+    [
+      "a name in an object pattern",
+      () => { ({ a: __strictStaying } = { get a() { calls.push(["getter"]); return 7; } }); },
+      [has, ["getter"], has, set(7)],
+    ],
+    [
+      "a name in an array pattern with a default",
+      () => { [__strictStaying = (calls.push(["default"]), 8)] = []; },
+      [has, ["default"], has, set(8)],
+    ],
   ])("sees the trap calls of %s in the standard's order", (_name, run, expected) => {
     withGlobalPrototype(staying, () => {
       for (const _ of iterations) {
@@ -335,6 +345,50 @@ describe("strict assignment to a global name its right-hand side changes", () =>
       expect(globalThis.__strictAppears).toBe(1);
     } finally {
       delete globalThis.__strictAppears;
+    }
+  });
+});
+
+describe("strict assignment to a global name its pattern's source changes", () => {
+  test("throws a ReferenceError when the source's getter creates the name", () => {
+    const source = {
+      get a() {
+        globalThis.__strictPattern = 1;
+        return 2;
+      },
+    };
+    const assign = () => {
+      ({ a: __strictPattern } = source);
+    };
+    try {
+      for (const _ of iterations) {
+        expect(assign).toThrow(ReferenceError);
+        expect(globalThis.__strictPattern).toBe(1);
+        delete globalThis.__strictPattern;
+      }
+    } finally {
+      delete globalThis.__strictPattern;
+    }
+  });
+
+  test("throws a ReferenceError when the source's getter deletes the name", () => {
+    const source = {
+      get a() {
+        delete globalThis.__strictPattern;
+        return 2;
+      },
+    };
+    const assign = () => {
+      ({ a: __strictPattern } = source);
+    };
+    try {
+      for (const _ of iterations) {
+        globalThis.__strictPattern = 1;
+        expect(assign).toThrow(ReferenceError);
+        expect(Object.hasOwn(globalThis, "__strictPattern")).toBe(false);
+      }
+    } finally {
+      delete globalThis.__strictPattern;
     }
   });
 });
