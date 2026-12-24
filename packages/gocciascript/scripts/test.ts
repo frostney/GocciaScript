@@ -2,8 +2,9 @@
 /**
  * Installs the built package from its tarball, as npm would, and uses it:
  *
- *   bun scripts/test.ts --package <directory scripts/build.ts wrote> [node|bun|eve|browser]...
+ *   bun scripts/test.ts --package <package> [node|bun|eve|browser]...
  *
+ * `<package>` is the directory scripts/build.ts wrote, or a tarball of it.
  * `node` and `bun` run the package's tests on that runtime, `eve` an agent in
  * development and as a deployment, and `browser` the pages of a Vite and a
  * Next.js project in the browsers `BROWSERS` names (all three without it),
@@ -55,17 +56,21 @@ const run = (
     shell,
   });
 
-const packed = JSON.parse(
-  execFileSync("npm", ["pack", "--json", "--pack-destination", scratch], {
-    cwd: path.resolve(values.package),
-    encoding: "utf8",
-    shell,
-  }),
-);
-const tarball = path.join(scratch, packed[0].filename);
-console.log(
-  `${packed[0].filename}: ${packed[0].files.length} files, ${packed[0].size} bytes, ${packed[0].unpackedSize} unpacked`,
-);
+function pack(directory: string): string {
+  const [packed] = JSON.parse(
+    execFileSync("npm", ["pack", "--json", "--pack-destination", scratch], {
+      cwd: directory,
+      encoding: "utf8",
+      shell,
+    }),
+  );
+  console.log(
+    `${packed.filename}: ${packed.files.length} files, ${packed.size} bytes, ${packed.unpackedSize} unpacked`,
+  );
+  return path.join(scratch, packed.filename);
+}
+const given = path.resolve(values.package);
+const tarball = given.endsWith(".tgz") ? given : pack(given);
 cpSync(path.join(tests, "site.mjs"), path.join(scratch, "site.mjs"));
 
 /** A copy of the project `tests/<name>`, with the package installed. */

@@ -10,6 +10,10 @@ name: npm package
 # no token. It must stay the workflow that is started, as npm checks the
 # calling workflow's name.
 #
+# A release whose run failed, or never started, is published by hand on its tag:
+#
+#   gh workflow run npm-publish.yml --ref 0.22.0 -f release=0.22.0
+#
 # A run for a version that npm has already does nothing and succeeds.
 
 on:
@@ -33,9 +37,10 @@ run-name: npm package ${{ inputs.version || inputs.release }}${{ inputs.dry-run 
 permissions:
   contents: read
 
-# One at a time, as a version's tag depends on what npm has.
+# One at a time and each in its turn, as a version's tag depends on what npm has.
 concurrency:
   group: npm-publish
+  queue: max
 
 jobs:
   # Without the permission to publish, as it runs the development dependencies.
@@ -90,9 +95,8 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun scripts/build.ts --version "$VERSION" --wasm "$RUNNER_TEMP/archive" --out "$RUNNER_TEMP/package"
-          bun scripts/test.ts --package "$RUNNER_TEMP/package" node bun
-          cd "$RUNNER_TEMP/package"
-          npm pack --pack-destination "$RUNNER_TEMP"
+          npm pack "$RUNNER_TEMP/package" --pack-destination "$RUNNER_TEMP"
+          bun scripts/test.ts --package "$RUNNER_TEMP/gocciascript-$VERSION.tgz" node bun
 
       - name: Upload the package
         if: steps.plan.outputs.published == 'false'

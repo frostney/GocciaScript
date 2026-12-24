@@ -36,7 +36,8 @@ test("a trial takes latest only while there is no release", () => {
   expect(planPublish(trial("0.22.0-pre.2"), ["0.22.0-pre.1"]).tag).toBe(
     "latest",
   );
-  expect(planPublish(trial("0.23.0-pre.1"), ["0.22.0"]).tag).toBe("next");
+  for (const version of ["0.23.0-pre.1", "0.23.0-0", "0.23.0-0a.10"])
+    expect(planPublish(trial(version), ["0.22.0"]).tag).toBe("next");
 });
 
 test("a version that is on npm is not published again", () => {
@@ -56,7 +57,10 @@ test("a release's version comes from its release and tag only", () => {
 });
 
 test("anything else is not a version", () => {
-  for (const version of ["", "nightly", "v0.22.0", "0.22", "0.22.0-pre 1"])
+  for (const version of [
+    ...["", "nightly", "v0.22.0", "0.22", "0.22.0-pre 1"],
+    ...["01.2.3-a", "1.2.3-01", "1.2.3-pre.01", "1.2.3-pre."],
+  ])
     expect(() => planPublish({ ...trial(version) }, [])).toThrow(
       /not a package version/,
     );

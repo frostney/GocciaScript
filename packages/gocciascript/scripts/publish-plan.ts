@@ -9,8 +9,11 @@
 import { appendFileSync } from "node:fs";
 
 const PACKAGE_URL = "https://registry.npmjs.org/gocciascript";
-const STABLE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
-const PRERELEASE = /^\d+\.\d+\.\d+-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/;
+// semver's: a number has no zero in front
+const NUMBERS = String.raw`(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}`;
+const NAME = String.raw`(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)`;
+const STABLE = new RegExp(`^${NUMBERS}$`);
+const PRERELEASE = new RegExp(`^${NUMBERS}-${NAME}(?:\\.${NAME})*$`);
 
 export type Plan = { version: string; tag: string; published: boolean };
 
@@ -37,7 +40,7 @@ export function planPublish(
     (inputs.release !== version || inputs.ref !== `refs/tags/${version}`)
   )
     throw new Error(
-      `${version} is published from the release and the tag ${version} only; a trial needs a version such as ${version}-pre.1`,
+      `${version} is published from the release and the tag ${version} only (gh workflow run npm-publish.yml --ref ${version} -f release=${version}); a trial needs a version such as ${version}-pre.1`,
     );
   const releases = published.filter((other) => STABLE.test(other));
   // npm gives a package's first version `latest` whatever its tag, and that
