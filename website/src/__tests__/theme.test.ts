@@ -174,3 +174,81 @@ test("the generated theme files match gocciaTheme.ts", async () => {
     data: { upToDate: true, stale: [] },
   });
 });
+
+describe("text contrast", () => {
+  const theme = readFileSync(
+    path.join(import.meta.dir, "../themes/goccia/goccia.css"),
+    "utf8",
+  );
+  /** A colour's light and dark value. */
+  const color = (name: string) => {
+    const [, light = "", dark = light] =
+      theme.match(
+        new RegExp(` --${name}: (?:light-dark\\()?(#\\w{6})(?:, (#\\w{6}))?`),
+      ) ?? [];
+    return [light, dark];
+  };
+  /** WCAG 2.2's relative luminance. */
+  const luminance = (hex: string) =>
+    [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+      const channel = Number.parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+      const v = channel / 255;
+      return (
+        sum + weight * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      );
+    }, 0);
+  const contrast = (a: string, b: string) => {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+    return (high + 0.05) / (low + 0.05);
+  };
+
+  // Text and its ground. Filled buttons are the first pair the other way round.
+  test.each([
+    ["amber", "paper"],
+    ["amber-2", "paper-2"],
+    ["amber-2", "paper-3"],
+    ["ink-2", "paper-3"],
+    ["ink-3", "paper"],
+  ])("%s reads on %s in both themes", (text, ground) => {
+    for (const mode of [0, 1])
+      expect(contrast(color(text)[mode], color(ground)[mode])).toBeGreaterThan(
+        4.5,
+      );
+  });
+
+  test("the light grey reads on a card, and a code panel's on its header", () => {
+    expect(contrast(color("ink-3")[0], color("paper-2")[0])).toBeGreaterThan(
+      4.5,
+    );
+    expect(contrast(color("code-dim")[0], color("paper-3")[1])).toBeGreaterThan(
+      4.5,
+    );
+    for (const token of ["comment", "punctuation"])
+      expect(theme).toContain(`--color-syntax-${token}: var(--code-dim);`);
+  });
+
+  test("a place with a darker ground takes the colours that read there", () => {
+    const css = readFileSync(
+      path.join(import.meta.dir, "../app/globals.css"),
+      "utf8",
+    );
+    const declaring = (declaration: string) =>
+      css
+        .split("}")
+        .filter((rule) => rule.includes(`${declaration};`))
+        .join();
+    // Grey on a code panel.
+    for (const panel of [".tcc-call", ".astryx-code-block"])
+      expect(declaring("--ink-3: var(--code-dim)")).toContain(panel);
+    // Links on a tinted box.
+    const links = declaring(
+      "--accent: light-dark(var(--amber-2), var(--amber))",
+    );
+    for (const box of [
+      ".prestable-banner",
+      ".docs-main th",
+      ".docs-mobile-nav",
+    ])
+      expect(links).toContain(box);
+  });
+});

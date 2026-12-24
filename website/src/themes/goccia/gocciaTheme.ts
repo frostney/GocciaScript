@@ -9,14 +9,18 @@ const palette = {
   "paper-3": ["#e5d8b4", "#2c241b"],
   ink: ["#2a2419", "#ede3c8"],
   "ink-2": ["#4d4330", "#c7b896"],
-  "ink-3": ["#7a6b4f", "#8f8160"],
+  "ink-3": ["#72644a", "#8f8160"],
   rule: ["#c9b98e", "#3a2f22"],
   "rule-soft": ["#ddc9a0", "#2c241b"],
   forest: ["#2d4a2b", "#7ea77a"],
   "forest-2": ["#1f3620", "#a5c9a1"],
   "forest-light": ["#4a6b47", "#9bc196"],
-  amber: ["#b8651b", "#e6a25c"],
+  // Reads at just over 4.5:1 on `paper`, and under `paper` text on a filled
+  // button. The logo's brighter amber does not.
+  amber: ["#a55616", "#e6a25c"],
   "amber-2": ["#8f4a13", "#f0b57a"],
+  // The logo's drop.
+  "logo-drop": ["#b8651b", "#e6a25c"],
   espresso: ["#3a2515", "#d4a074"],
   violet: ["#8a4a9c", "#c79ad6"],
 } satisfies Record<string, [light: string, dark: string]>;
@@ -40,8 +44,8 @@ const syntax = defineSyntaxTheme({
     function: "var(--espresso)",
     type: "var(--espresso)",
     operator: "var(--ink-2)",
-    punctuation: "var(--ink-3)",
-    comment: "var(--ink-3)",
+    punctuation: "var(--code-dim)",
+    comment: "var(--code-dim)",
   },
 });
 
@@ -54,6 +58,8 @@ export const gocciaTheme = defineTheme({
     ) as Record<`--${string}`, [string, string]>),
     // A console is a shade darker than the dark panel around it.
     "--console-bg": "#13100b",
+    // The grey of comments and labels on a code panel, where `ink-3` is too dark.
+    "--code-dim": "#a08f6d",
   },
   tokens: {
     // Amber is what can be clicked.
