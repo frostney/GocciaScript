@@ -168,11 +168,6 @@ uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages, NativeStackBounds;
 
-const
-  { the native stack a compile may take below where it starts, however little is left (TCompiler.SetStackFloor): half of
-    Goccia.Core's NATIVE_STACK_MARGIN }
-  COMPILE_STACK = 256 * 1024;
-
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
     function, arrow, method, accessor or class, declared or an expression), eval (a direct call), arguments (a
@@ -727,10 +722,10 @@ type
     { the statements and expressions left to compile before the next look at the run's deadline
       (Goccia.NativeLimits CheckCompileLimits) }
     LimitCountdown: Integer;
-    { the native stack address Stmt and ExprTo, which every level of the tree goes through, do not go below (SetStackFloor;
-      0: unguarded) }
+    { the native stack address the code generation does not go below (NativeStackWalkLimit; 0: unguarded), checked in
+      Stmt, ExprTo, BindPattern and MatchTest: every level of the tree goes through one of them. The parser refuses
+      source nested too deep for the stack it leaves, but a level can take more stack here than there }
     StackFloor: PtrUInt;
-    procedure SetStackFloor;
     procedure RaiseStackExhausted(Node: TGocciaASTNode); noinline;
     { one step of a pass over the tree that runs once per function (the declaration and Annex B walks): counts
       LimitCountdown down and looks at the run's limits when it runs out }
@@ -5981,6 +5976,7 @@ procedure TCompiler.MatchTest(Subj: Integer; P: TGocciaMatchPattern; var FailL: 
 var Save, R, K, V, Ex, I, J: Integer; Op: TOp; F, OkL: TJumpList; Names: TStringList; Snap, Regs: array of Integer;
   Prop: TGocciaObjectMatchProperty; HasRest: Boolean;
 begin
+  if NativeStackPosition < StackFloor then RaiseStackExhausted(P);
   Save := FS.FreeReg;
   if P is TGocciaWildcardMatchPattern then Exit;
   if P is TGocciaBindingMatchPattern then
@@ -6495,19 +6491,6 @@ begin
   Stmt(B);
   Emit(Ins(opMov, FS.CplP1 - 1, Sv, 0));
   FreeTo(Sv);
-end;
-
-{ The parser refuses source nested too deep for the stack it leaves, but a level can take more stack here than there:
-  nested arrow functions take about 2.2 KiB. A compile that starts below the guard, or close above it, still gets half
-  the guard's margin. }
-procedure TCompiler.SetStackFloor;
-var Start: PtrUInt;
-begin
-  {$IFNDEF GOCCIA_HIDDEN_CALL_STACK}
-  StackFloor := NativeGuardLimit;
-  Start := NativeStackPosition - NativeStackShare(COMPILE_STACK);
-  if StackFloor > Start then StackFloor := Start;
-  {$ENDIF}
 end;
 
 procedure TCompiler.RaiseStackExhausted(Node: TGocciaASTNode);
@@ -10540,6 +10523,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
     end;
   end;
 begin
+  if NativeStackPosition < StackFloor then RaiseStackExhausted(P);
   InitStores := NsInitializing;
   NsInitializing := False;
   { declared names get their registers before any temporary is taken }
@@ -11392,7 +11376,7 @@ var C: TCompiler; Outer: TFuncState; OT: PFuncTemplate; St: PLazyStub; I: Intege
 begin
   St := PLazyStub(Stub);
   C := TCompiler.Create;
-  C.SetStackFloor;
+  C.StackFloor := NativeStackWalkLimit;
   Outer := TFuncState.Create;
   New(OT);
   FillChar(OT^, SizeOf(TFuncTemplate), 0);
@@ -11474,7 +11458,7 @@ var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocci
   K, P1, D, Ser: Integer; Done: Boolean;
 begin
   C := TCompiler.Create;
-  C.SetStackFloor;
+  C.StackFloor := NativeStackWalkLimit;
   C.CurProg := Prog;
   C.SourceName := SourceName;
   if ProfileSourceName <> '' then C.ProfName := ProfileSourceName else C.ProfName := SourceName;

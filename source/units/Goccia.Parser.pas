@@ -1125,6 +1125,7 @@ uses
   Math,
   SysUtils,
 
+  NativeStackBounds,
   NumericText,
   StringBuffer,
   TextEncoding,
@@ -6470,6 +6471,10 @@ var
 begin
   if not Assigned(APattern) then
     Exit;
+  // A level takes more stack here than in the parse of a `not`, which has
+  // already let the pattern through.
+  if NativeStackPosition < NativeStackWalkLimit then
+    RaiseNestingLimitExceeded;
 
   if APattern is TGocciaBindingMatchPattern then
   begin

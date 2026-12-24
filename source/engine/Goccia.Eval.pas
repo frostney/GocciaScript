@@ -83,7 +83,7 @@ implementation
 uses
   Classes, TimingUtils, TextSemantics, OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
   Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
-  Goccia.ThreadState, Goccia.Error.Messages;
+  Goccia.ThreadState, Goccia.Error.Messages, NativeStackBounds;
 
 function ParseFailureName(E: Exception): UnicodeString;
 begin
@@ -1000,8 +1000,9 @@ begin
         if IsEngineFault(Ex) then raise;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
-        { the function is valid, only its first call came too deep in the native stack: any call's error there }
-        if Ex.Message = SErrorNestingStackExhausted then
+        { a first call deep in a recursion, which left the function too little native stack: any call's error there. Near
+          the top of the stack it is the function that is nested too deep }
+        if (Ex.Message = SErrorNestingStackExhausted) and NativeStackQuarterUsed then
         begin
           Msg := SErrorMaxCallStackExceeded;
           ErrorName := 'RangeError';

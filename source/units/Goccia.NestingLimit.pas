@@ -73,7 +73,13 @@ const
   // The native stack a level of a tall tree takes, at most, in the passes that
   // walk it after the parse: 695 bytes measured on arm64 and 451 on x86-64 in
   // a production build, about 900 in a development build.
-  TREE_LEVEL_STACK = {$IFDEF PRODUCTION}768{$ELSE}1024{$ENDIF};
+  {$IF NOT DEFINED(PRODUCTION)}
+  TREE_LEVEL_STACK = 1024;
+  {$ELSEIF DEFINED(CPUX86_64) AND NOT DEFINED(MSWINDOWS)}
+  TREE_LEVEL_STACK = 512;
+  {$ELSE}
+  TREE_LEVEL_STACK = 768;
+  {$IFEND}
 
   // Nesting no deeper than this is not checked against the native stack: it
   // uses about 32 KiB at most, less than the reserve the VM keeps free below
@@ -85,24 +91,24 @@ const
   NESTING_ACCEPTED_DEPTH = 32;
 
 // True when ADepth levels of nesting are more than the engine accepts: more
-// than MAX_NESTING_DEPTH, or, past NESTING_UNCHECKED_DEPTH, so many that less
-// than NATIVE_STACK_RESERVE of the calling thread's native stack is left. The
-// second case covers source parsed or a pattern compiled while the native
+// than MAX_NESTING_DEPTH, or so many that the calling thread's native stack is
+// nearly exhausted (NestingStackExhausted). The second case covers source parsed or a pattern compiled while the native
 // stack is already deep, such as `new RegExp` in a getter that recursion has
 // re-entered many times.
 function NestingDepthExceeded(const ADepth: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-// True when, past NESTING_UNCHECKED_DEPTH levels, less than
-// NATIVE_STACK_RESERVE of the calling thread's native stack is left.
+// True when, past NESTING_UNCHECKED_DEPTH levels on a small stack and
+// NESTING_ACCEPTED_DEPTH on any other, less than NATIVE_STACK_RESERVE of the
+// calling thread's native stack is left.
 function NestingStackExhausted(const ADepth: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 // True when less than NATIVE_STACK_RESERVE of the calling thread's native
 // stack is left for ADepth levels. False where the bounds of the stack cannot
 // be found, and for the levels the reserve itself holds
 // (NESTING_ACCEPTED_DEPTH).
 function NativeStackNearlyExhausted(const ADepth: Integer): Boolean;
-// True when the native stack left above that reserve does not hold a walk over
-// a tree AHeight levels tall. The passes after the parse recurse once per
-// level, the compiler's closure scan and the freeing of the tree without a
-// check of their own, so the parser refuses such a tree.
+// True when NativeStackNearlyExhausted is, or when the native stack left does
+// not hold a walk over a tree AHeight levels tall. The passes after the parse
+// recurse once per level, the compiler's closure scan and the freeing of the
+// tree without a check of their own, so the parser refuses such a tree.
 function TreeTooTallForNativeStack(const AHeight: Integer): Boolean;
 
 implementation
@@ -125,25 +131,22 @@ function NativeStackNearlyExhausted(const ADepth: Integer): Boolean;
 var
   Limit: NativeUInt;
 begin
+  if (ADepth <= NESTING_ACCEPTED_DEPTH) and not NativeStackIsSmall then
+    Exit(False);
   Limit := NativeStackLimit;
   // Stacks grow down on every target the engine builds for.
-  Result := (Limit <> 0) and (NativeStackPosition < Limit) and
-    ((ADepth > NESTING_ACCEPTED_DEPTH) or NativeStackIsSmall);
+  Result := (Limit <> 0) and (NativeStackPosition < Limit);
 end;
 
 function TreeTooTallForNativeStack(const AHeight: Integer): Boolean;
 var
   Limit: NativeUInt;
 begin
-  Limit := NativeStackLimit;
-  {$IFNDEF GOCCIA_HIDDEN_CALL_STACK}
-  // There the walk uses the host's call stack, whose end is not known here;
-  // MAX_TREE_HEIGHT is set for it.
-  if Limit <> 0 then
-    Limit := Limit + NativeUInt(AHeight) * TREE_LEVEL_STACK;
-  {$ENDIF}
-  Result := (Limit <> 0) and (NativeStackPosition < Limit) and
-    ((AHeight > NESTING_ACCEPTED_DEPTH) or NativeStackIsSmall);
+  if NativeStackNearlyExhausted(AHeight) then
+    Exit(True);
+  Limit := NativeStackWalkLimit;
+  Result := (Limit <> 0) and
+    (NativeStackPosition < Limit + NativeUInt(AHeight) * TREE_LEVEL_STACK);
 end;
 
 end.

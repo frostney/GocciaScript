@@ -683,13 +683,13 @@ begin
     ((TypeAt(1) = gttQuestion) and (TypeAt(2) = gttColon)));
 end;
 
-{ A type: a function or constructor type, or a union, which a conditional
-  type extends. }
 function TTypeReader.TooDeep: Boolean;
 begin
   Result := (FDepth >= MAX_TYPE_DEPTH) or NestingStackExhausted(FDepth);
 end;
 
+{ A type: a function or constructor type, or a union, which a conditional
+  type extends. }
 function TTypeReader.ParseType(const AAllowConditional: Boolean): Boolean;
 var
   First, Node: Integer;
