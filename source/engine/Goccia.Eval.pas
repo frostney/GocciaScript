@@ -433,6 +433,7 @@ begin
       else if N is TGocciaExportFunctionDeclaration then D := TGocciaExportFunctionDeclaration(N).Declaration
       else if N is TGocciaExportClassDeclaration then D := TGocciaExportClassDeclaration(N).Declaration
       else if N is TGocciaExportEnumDeclaration then D := TGocciaExportEnumDeclaration(N).Declaration
+      else if N is TGocciaExportNamespaceDeclaration then D := TGocciaExportNamespaceDeclaration(N).Declaration
       else if N is TGocciaExportDeclaration then
       begin
         Prog.Body.Delete(I);

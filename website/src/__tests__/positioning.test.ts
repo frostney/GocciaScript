@@ -211,6 +211,7 @@ describe("GocciaScript positioning", () => {
       /\.js, \.jsx, \.ts, \.tsx, \.mjs and \.mts/,
       /types-as-comments/i,
       /createElement/,
+      /Namespaces run as the code tsc emits/,
       /does not type-check/i,
     ]);
   });
