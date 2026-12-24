@@ -248,6 +248,18 @@ describe("type arguments after new", () => {
     expect(new Box<(x: unknown) => x is (string)>().value).toBe(42);
   });
 
+  test("a type predicate on a parameter named from", () => {
+    expect(new Box<(from: unknown) => from is (string)>().value).toBe(42);
+  });
+
+  test("an assertion predicate whose type is in parentheses", () => {
+    expect(new Box<(x: unknown) => asserts x is (string)>().value).toBe(42);
+  });
+
+  test("a type predicate of a method signature", () => {
+    expect(new Box<{ isReady(x: unknown): x is (string) }>().value).toBe(42);
+  });
+
   test("a typeof query naming a delete property", () => {
     const o = {};
     const box = new Box<typeof o.delete>(1);
@@ -353,6 +365,19 @@ test("long nested constructor comparisons with trailing unary minus evaluate the
   ];
 
   expect(result).toEqual([true, false, false, false, false]);
+});
+
+test("a call of a function named is in a for-of head after new keeps the comparison reading", () => {
+  class One {
+    valueOf() {
+      return 1;
+    }
+  }
+  const is = (value) => [value];
+  const v = 3;
+
+  // prettier-ignore
+  expect(new One < (() => { for (const x of is (v)) {} }) > (v)).toBe(false);
 });
 
 test("a number on the next line after a new expression's comparisons continues them in JavaScript", () => {

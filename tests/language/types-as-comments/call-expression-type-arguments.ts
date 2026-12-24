@@ -89,6 +89,15 @@ test("an arithmetic operator disqualifies the type-argument reading", () => {
   expect(a < b - 1).toBe(false);
 });
 
+test("a call of a function named is in a for-of head keeps the comparison reading", () => {
+  const identity = (value) => value;
+  const is = (value) => [value];
+  const v = 3;
+
+  // prettier-ignore
+  expect(identity < (() => { for (const x of is (v)) {} }) > (v)).toBe(false);
+});
+
 test("a long comparison chain compares each pair in turn", () => {
   const chain = (p, q) => p < q < p < q < p < q < p < q < p < q < p < q < p;
 

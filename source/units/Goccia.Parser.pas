@@ -14353,16 +14353,42 @@ begin
       ((PreviousToken.TokenType = gttRightParen) and AClosesImportType)));
 end;
 
-// The two things ScanTypeArgumentList keeps about the token before the one it
-// is at. RememberNotTypeArguments works them out again for every token a
-// failed probe lexed, so both go through these.
+// What ScanTypeArgumentList keeps about the token before the one it is at.
+// RememberNotTypeArguments works out again what it needs of it for every token
+// a failed probe lexed, so both go through these.
+
+type
+  // Where a token stands in a type predicate, `x is T` or `asserts x is T`,
+  // which is a function type's or a method signature's return type: it may be
+  // just before the name the predicate is about, or be that name.
+  TGocciaPredicatePlace = (tppNone, tppBeforeName, tppName);
+
+// The place of AToken, given that of the token before it. The name has to
+// follow a '=>', a ':' or a leading `asserts`, so the `of` in
+// `for (const x of is (b))` is none.
+function PredicatePlaceAfter(const APrevious: TGocciaPredicatePlace;
+  const AToken: TGocciaToken): TGocciaPredicatePlace;
+begin
+  if AToken.TokenType in [gttArrow, gttColon] then
+    Result := tppBeforeName
+  else if APrevious <> tppBeforeName then
+    Result := tppNone
+  else if (AToken.TokenType = gttIdentifier) and
+          (AToken.Lexeme = KEYWORD_ASSERTS) then
+    Result := tppBeforeName
+  else if AToken.TokenType in [gttIdentifier, gttAs, gttFrom, gttStatic,
+    gttThis] then
+    Result := tppName
+  else
+    Result := tppNone;
+end;
 
 // Whether an operand ends at AToken: a literal, `this`, a closing ')' or ']',
 // or a name. A name after '.' is a member, `obj.keyof`, however it is spelled.
-// An `is` after an operand on its line (AFollowsOperandOnLine) is a type
-// predicate's, `x is (string)`, as no expression goes on with a name there.
+// The `is` of a type predicate, `x is (string)`, which follows the name it is
+// about on its line (AFollowsPredicateName), is no operand.
 function EndsTypeArgumentOperand(const AToken: TGocciaToken;
-  const AFollowsDot, AFollowsOperandOnLine: Boolean): Boolean;
+  const AFollowsDot, AFollowsPredicateName: Boolean): Boolean;
 begin
   Result := (AToken.TokenType in [gttString, gttNumber, gttBigInt, gttTrue,
     gttFalse, gttNull, gttThis, gttTemplate, gttRightParen,
@@ -14371,7 +14397,7 @@ begin
      (AFollowsDot or
       (not IsPrefixTypeOperatorWord(AToken) and
        (AToken.Lexeme <> KEYWORD_ASSERTS) and
-       not (AFollowsOperandOnLine and (AToken.Lexeme = KEYWORD_IS)))));
+       not (AFollowsPredicateName and (AToken.Lexeme = KEYWORD_IS)))));
 end;
 
 // Whether a literal type may start after AToken at the top level of a type
@@ -14379,19 +14405,19 @@ end;
 // list's '<' or ',', a union or intersection, the parts of a conditional
 // type, a function type's '=>', `keyof`, `readonly` and `unique`, and the
 // `is` of a type predicate, which follows the name it is about
-// (AFollowsOperand). After anything else the '-' subtracts, a variable named
+// (AFollowsPredicateName). After anything else the '-' subtracts, a variable named
 // `out` or `is` included. A JavaScript file may name a variable `keyof`,
 // `readonly` or `unique`, and a '-' after one is a sign all the same:
 // `new Foo < keyof - 1 > (v)` constructs a Foo.
 function StartsTypeArgumentLiteral(const AToken: TGocciaToken;
-  const AFollowsDot, AFollowsOperand: Boolean): Boolean;
+  const AFollowsDot, AFollowsPredicateName: Boolean): Boolean;
 begin
   Result := not AFollowsDot and
     ((AToken.TokenType in [gttLess, gttComma, gttBitwiseOr, gttBitwiseAnd,
        gttQuestion, gttColon, gttExtends, gttArrow]) or
      (IsPrefixTypeOperatorWord(AToken) and (AToken.Lexeme <> KEYWORD_INFER)) or
      ((AToken.TokenType = gttIdentifier) and
-      (AToken.Lexeme = KEYWORD_IS) and AFollowsOperand));
+      (AToken.Lexeme = KEYWORD_IS) and AFollowsPredicateName));
 end;
 
 // Whether the `[` at ABracketIndex opens an index signature (`[key: T]`) or a
@@ -18739,7 +18765,8 @@ const
 var
   BracketDepth, Depth, PendingExtends: Integer;
   HasTypeArgument, PreviousEndsOperand, PreviousIsDot, PreviousIsVoid,
-    PreviousStartsType, NumberOwed, IsAs: Boolean;
+    PreviousStartsType, NumberOwed, IsAs, FollowsPredicateName: Boolean;
+  PredicatePlace: TGocciaPredicatePlace;
   // The brackets open in the list, innermost last: '{', '[' or '('.
   OpenBrackets: string;
   Innermost: Char;
@@ -18755,6 +18782,7 @@ begin
   PreviousEndsOperand := False;
   PreviousIsDot := False;
   PreviousIsVoid := False;
+  PredicatePlace := tppNone;
   PreviousStartsType := False;
   NumberOwed := False;
   OpenBrackets := '';
@@ -18839,11 +18867,14 @@ begin
         Exit;
       end;
     end;
+    FollowsPredicateName := (PredicatePlace = tppName) and
+      not HasLineTerminatorBetween(Previous, Token);
+    PredicatePlace := PredicatePlaceAfter(PredicatePlace, Token);
     PreviousStartsType := StartsTypeArgumentLiteral(Token, PreviousIsDot,
-      PreviousEndsOperand);
+      FollowsPredicateName);
     PreviousIsVoid := (TokenType = gttVoid) and not PreviousIsDot;
     PreviousEndsOperand := EndsTypeArgumentOperand(Token, PreviousIsDot,
-      PreviousEndsOperand and not HasLineTerminatorBetween(Previous, Token));
+      FollowsPredicateName);
     PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
 
     case TokenType of
@@ -19247,7 +19278,8 @@ var
   // for, the next such '?' linked through QuestionBelow; and the first such
   // '?' after the ',' that ends that type argument.
   DenyAt, QuestionAt, QuestionAfterComma: THashMap<Int64, Integer>;
-  Decided, PreviousIsDot, PreviousEndsOperand, NeedsReader: Boolean;
+  Decided, PreviousIsDot, NeedsReader, FollowsPredicateName: Boolean;
+  PredicatePlace: TGocciaPredicatePlace;
   Starts: THashMap<Integer, Boolean>;
 
   function TypeAt(const AIndex: Integer): TGocciaTokenType; {$IFDEF FPC}inline;{$ENDIF}
@@ -19318,7 +19350,7 @@ begin
   TemplateLevel := 0;
   OpenTemplate := -1;
   PreviousIsDot := False;
-  PreviousEndsOperand := False;
+  PredicatePlace := tppNone;
   NeedsReader := False;
   for I := 0 to Count - 1 do
   begin
@@ -19349,7 +19381,7 @@ begin
       ArgumentCounts[I] := Arguments;
       // No scan gets past a template, so none reads these after one.
       PreviousIsDot := False;
-      PreviousEndsOperand := False;
+      PredicatePlace := tppNone;
       Continue;
     end;
     // A '-' that may be a number's sign, which a constructor's scan takes. An
@@ -19364,13 +19396,14 @@ begin
       // A '-' right after a '<' is at the top level of the scan that began
       // at that '<' and of no other, and that scan has seen no '.' before
       // it.
+      FollowsPredicateName := (PredicatePlace = tppName) and
+        not HasLineTerminatorBetween(FTokens[AFirst + I - 1],
+          FTokens[AFirst + I]);
+      PredicatePlace := PredicatePlaceAfter(PredicatePlace,
+        FTokens[AFirst + I]);
       StartsLiteral[I] := (TokenType = gttLess) or
         StartsTypeArgumentLiteral(FTokens[AFirst + I], PreviousIsDot,
-          PreviousEndsOperand);
-      PreviousEndsOperand := EndsTypeArgumentOperand(FTokens[AFirst + I],
-        PreviousIsDot, PreviousEndsOperand and
-        not HasLineTerminatorBetween(FTokens[AFirst + I - 1],
-          FTokens[AFirst + I]));
+          FollowsPredicateName);
       PreviousIsDot := TokenType in [gttDot, gttOptionalChaining];
     end;
     case TokenType of
