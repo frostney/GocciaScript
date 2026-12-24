@@ -1,0 +1,195 @@
+#!/usr/bin/env bun
+/**
+ * Installs the built package from its tarball, as npm would, and uses it:
+ *
+ *   bun scripts/test.ts --package <directory scripts/build.ts wrote> [node|bun|eve|browser]...
+ *
+ * `node` and `bun` run the package's tests on that runtime, `eve` an agent in
+ * development and as a deployment, and `browser` the pages of a Vite and a
+ * Next.js project in the browsers `BROWSERS` names (all three without it),
+ * which `npx playwright install` gets. All four without a name.
+ */
+
+import { execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { startSite } from "../tests/site.mjs";
+
+const { values, positionals } = parseArgs({
+  options: { package: { type: "string" } },
+  allowPositionals: true,
+});
+if (!values.package) throw new Error("--package is needed");
+const tests = path.resolve(import.meta.dirname, "../tests");
+const browsers = (process.env.BROWSERS ?? "chromium firefox webkit").split(" ");
+/** npm's commands are scripts there, which only a shell starts. */
+const shell = process.platform === "win32";
+const scratch = mkdtempSync(path.join(tmpdir(), "gocciascript-test-"));
+
+const quiet = {
+  EVE_TELEMETRY_DISABLED: "1",
+  NEXT_TELEMETRY_DISABLED: "1",
+  npm_config_audit: "false",
+  npm_config_fund: "false",
+  npm_config_update_notifier: "false",
+};
+const run = (
+  cwd: string,
+  command: string,
+  args: string[],
+  env: Record<string, string> = {},
+) =>
+  execFileSync(command, args, {
+    cwd,
+    env: { ...process.env, ...quiet, ...env },
+    stdio: "inherit",
+    shell,
+  });
+
+execFileSync("npm", ["pack", "--pack-destination", scratch], {
+  cwd: path.resolve(values.package),
+  stdio: "inherit",
+  shell,
+});
+const [name] = readdirSync(scratch);
+const tarball = path.join(scratch, name);
+cpSync(path.join(tests, "site.mjs"), path.join(scratch, "site.mjs"));
+
+/** A copy of the project `tests/<name>`, with the package installed. */
+function install(name: string): string {
+  const project = path.join(scratch, name);
+  cpSync(path.join(tests, name), project, {
+    recursive: true,
+    filter: (file) => path.basename(file) !== "node_modules",
+  });
+  run(project, "npm", ["install", "--no-package-lock", tarball]);
+  return project;
+}
+
+const groups: Record<string, () => Promise<void> | void> = {
+  node() {
+    const project = install("node");
+    const files = readdirSync(project).filter((file) =>
+      file.endsWith(".test.mjs"),
+    );
+    run(project, "node", ["--test", ...files]);
+  },
+
+  bun() {
+    const project = install("node");
+    // Bun's node:wasi gives a module no standard input, so not the command
+    run(project, "bun", [
+      // Bun gives a test 5 s, and one here makes 300 runs
+      ...["test", "--timeout", "60000"],
+      ...["./core.test.mjs", "./just-bash.test.mjs"],
+    ]);
+  },
+
+  async eve() {
+    const project = install("eve");
+    const site = await startSite();
+    const env = { SITE_HOST: site.host };
+    const evaluate = (...args: string[]) =>
+      new Promise<void>((resolve, reject) => {
+        // not execFileSync, which would stop the site too
+        spawn("npx", ["eve", "eval", "--strict", ...args], {
+          cwd: project,
+          env: { ...process.env, ...quiet, ...env },
+          stdio: "inherit",
+        }).on("close", (code) =>
+          code === 0 ? resolve() : reject(new Error(`eve eval: ${code}`)),
+        );
+      });
+    let server: ReturnType<typeof spawn> | undefined;
+    const deployed = path.join(scratch, "deployed");
+    const cache = path.join(project, ".eve/sandbox-cache");
+    try {
+      await evaluate();
+      run(project, "npx", ["eve", "build"], env);
+      // As a serverless function has it: the build's files alone, no cache to
+      // write to, which eve has at the project's path, and a directory for
+      // temporary files.
+      cpSync(path.join(project, ".output"), path.join(deployed, ".output"), {
+        recursive: true,
+      });
+      rmSync(cache, { recursive: true, force: true });
+      mkdirSync(cache, { recursive: true });
+      chmodSync(cache, 0o555);
+      const temporary = path.join(scratch, "temporary");
+      mkdirSync(temporary);
+      const port = 20_000 + Math.floor(Math.random() * 20_000);
+      server = spawn("node", [".output/server/index.mjs"], {
+        cwd: deployed,
+        env: {
+          PATH: process.env.PATH,
+          HOME: temporary,
+          TMPDIR: temporary,
+          PORT: `${port}`,
+          ...quiet,
+          ...env,
+        },
+        stdio: "inherit",
+      });
+      const url = `http://127.0.0.1:${port}`;
+      for (let tries = 0; tries < 100; tries++) {
+        if (
+          await fetch(url).then(
+            () => true,
+            () => false,
+          )
+        )
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      await evaluate("--url", url);
+      if (
+        !readdirSync(temporary).some((name) => name.startsWith("gocciascript-"))
+      )
+        throw new Error(
+          "the deployment kept no sandbox in the temporary directory",
+        );
+      chmodSync(cache, 0o755);
+    } finally {
+      server?.kill();
+      await site.close();
+    }
+  },
+
+  browser() {
+    const project = install("browser");
+    // On a developer's machine this would remove browsers other projects use.
+    if (process.env.CI)
+      run(project, "npx", [
+        "playwright",
+        "install",
+        "--with-deps",
+        ...browsers,
+      ]);
+    run(project, "node", ["node_modules/vite/bin/vite.js", "build"]);
+    run(project, "node", ["node_modules/next/dist/bin/next", "build"]);
+    run(project, "node", ["--test", "browser.test.mjs"], {
+      BROWSERS: browsers.join(" "),
+    });
+  },
+};
+
+try {
+  for (const name of positionals.length > 0
+    ? positionals
+    : Object.keys(groups)) {
+    if (!groups[name]) throw new Error(`no tests are named ${name}`);
+    console.log(`\n== ${name}`);
+    await groups[name]();
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

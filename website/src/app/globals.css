@@ -144,7 +144,8 @@ body {
 }
 
 /* The rules for links, headings and paragraphs are for the site's own. An
-   Astryx component has the look the theme gives it. */
+   Astryx component has the look the theme gives it, but for `AnchorH1` to
+   `AnchorH3`, which stand among the site's own headings. */
 a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;
@@ -167,6 +168,15 @@ a:where(:not([class*="astryx-"])) {
   --accent: light-dark(var(--amber-2), var(--amber));
 }
 a:where(:not([class*="astryx-"])):hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Links inside a sentence, which their colour alone does not set apart. */
+.prestable-banner a,
+.install-method p a:not(.install-link),
+.install-next p a,
+.tcc-toggle-note a {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -242,10 +252,10 @@ pre,
   font-feature-settings: "liga" 0;
 }
 
-h1:where(:not([class*="astryx-"])),
-h2:where(:not([class*="astryx-"])),
-h3:where(:not([class*="astryx-"])),
-h4:where(:not([class*="astryx-"])) {
+h1:where(:not([class*="astryx-"]), .anchor-heading),
+h2:where(:not([class*="astryx-"]), .anchor-heading),
+h3:where(:not([class*="astryx-"]), .anchor-heading),
+h4:where(:not([class*="astryx-"]), .anchor-heading) {
   font-family: var(--display);
   font-weight: 400;
   letter-spacing: -0.01em;
@@ -253,17 +263,17 @@ h4:where(:not([class*="astryx-"])) {
   line-height: 1.08;
   color: var(--ink);
 }
-h1:where(:not([class*="astryx-"])) {
+h1:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: clamp(3rem, 7vw, 5.5rem);
 }
-h2:where(:not([class*="astryx-"])) {
+h2:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: clamp(2rem, 4vw, 3.25rem);
 }
-h3:where(:not([class*="astryx-"])) {
+h3:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: clamp(1.4rem, 2.2vw, 1.85rem);
   letter-spacing: -0.005em;
 }
-h4:where(:not([class*="astryx-"])) {
+h4:where(:not([class*="astryx-"]), .anchor-heading) {
   font-size: 1.15rem;
   font-family: var(--body);
   font-weight: 600;
@@ -1127,6 +1137,10 @@ p:where(:not([class*="astryx-"])) {
 .compat-range-buttons button[aria-checked="true"] {
   color: var(--accent-ink);
   background: var(--accent);
+}
+/* `.compat-timeline-control span` would leave the label grey on the amber. */
+.compat-range-buttons button[aria-checked="true"] * {
+  color: inherit;
 }
 .compat-section {
   margin-top: clamp(2.5rem, 5vw, 4rem);
@@ -2572,10 +2586,15 @@ a.info-term {
   border: 1px solid var(--rule-soft);
   color: var(--accent);
 }
-.sb-node h4 {
+.sb-title {
+  font-size: clamp(2rem, 4vw, 3.25rem);
+}
+.sb-node > .astryx-text {
   font-family: var(--display);
   font-size: 1.2rem;
   font-weight: 400;
+  line-height: 1.08;
+  letter-spacing: -0.005em;
   margin-bottom: 0.2rem;
 }
 .sb-node p {
@@ -2652,10 +2671,12 @@ a.info-term {
   align-items: center;
   gap: 1rem;
 }
-.sb-demo-head h4 {
+.sb-demo-head h2 {
   font-family: var(--display);
   font-size: 1.25rem;
   font-weight: 400;
+  line-height: 1.08;
+  letter-spacing: -0.005em;
   margin-bottom: 0.25rem;
 }
 .sb-demo-head .pg-run {
@@ -2797,6 +2818,17 @@ a.info-term {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 6px;
+}
+
+/* Inside the edge, where the card around the panel does not clip it. */
+.code-card-body:focus-visible,
+.console-panel:focus-visible,
+.tcc-call:focus-visible {
+  outline-offset: -2px;
+}
+.code-card-body:focus-visible,
+.console-panel:focus-visible {
+  border-radius: 0;
 }
 
 ::-webkit-scrollbar {
@@ -3333,6 +3365,30 @@ a.info-term {
   display: flex;
 }
 
+/* How to leave an editor with the keyboard, while the editor has the focus.
+   It stays out of the way of the pointer, and off a device that has none. */
+[data-editor-hint] {
+  display: none;
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 1;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--rule-soft);
+  border-radius: 6px;
+  background: var(--paper-3);
+  color: var(--ink-2);
+  font-family: var(--body);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  pointer-events: none;
+}
+@media (any-hover: hover) {
+  textarea:focus-visible ~ [data-editor-hint] {
+    display: block;
+  }
+}
+
 /* JSON tokens */
 .tok-key {
   color: var(--accent);
@@ -3408,6 +3464,7 @@ a.info-term {
   font-family: var(--display);
   font-size: 1.25rem;
   font-weight: 400;
+  line-height: 1.08;
   letter-spacing: -0.01em;
   margin: 0;
 }

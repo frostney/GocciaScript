@@ -1,5 +1,5 @@
 // The net capability's verdict on one destination, for a fetch-device host
-// that follows redirects and resolves names itself (wasi-fetch-device-request.mjs):
+// that follows redirects and resolves names itself (fetch-device-perform.mjs):
 // a port of the engine's rules (source/units/Goccia.Capabilities.pas,
 // NetRequestVerdict, and source/shared/NetworkAddress.pas) over the net rules
 // a request carries (its `net` field, TGocciaCapabilities.NetRulesJSON), so the
@@ -192,6 +192,9 @@ export function isPrivateAddress(address) {
     ipv6Prefix(address, 16, [0x3f, 0xfe])
   );
 }
+
+/** The rules of a host that allows these scopes and nothing else. @param {readonly string[]} allow @returns {NetLayer} */
+export const onlyTo = (allow) => ({ allowAll: false, allow: [...allow], denyAll: false, deny: [] });
 
 /**
  * @typedef {({ kind: 'private' }

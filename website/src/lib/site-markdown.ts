@@ -1,3 +1,4 @@
+import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import {
   docsPageDescription,
@@ -49,6 +50,19 @@ import {
   TYPE_ANNOTATIONS_ANSWER,
 } from "@/lib/positioning";
 import { linkServedLogo } from "@/lib/readme-logo";
+import {
+  ABOUT_TEST262,
+  CHECKS_TITLE,
+  checkState,
+  checksSummary,
+  conformanceClaim,
+  conformanceDay,
+  linkText,
+  performanceRange,
+  RESULT_UNREADABLE,
+  RESULTS_READING,
+  RESULTS_TITLE,
+} from "@/lib/results-text";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import {
   TEST262_COUNT_NOTE,
@@ -78,6 +92,7 @@ export type MarkdownRoute =
   | { kind: "installation" }
   | { kind: "compatibility" }
   | { kind: "performance" }
+  | { kind: "results" }
   | { kind: "playground" }
   | { kind: "sandbox" };
 
@@ -158,6 +173,7 @@ export function resolveMarkdownRoute(
   if (section === "installation") return { kind: "installation" };
   if (section === "compatibility") return { kind: "compatibility" };
   if (section === "performance") return { kind: "performance" };
+  if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
   return null;
@@ -557,6 +573,59 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
   ].join("\n");
 }
 
+export function renderResultsMarkdown(
+  test262: Test262DashboardData,
+  performance: PerformanceView,
+  checks: CheckResult[],
+): string {
+  const summary = latestTest262Summary(test262);
+  const run = summary && test262.latest;
+  const { awfy } = performance.suites;
+  const summaryOfChecks = checksSummary(checks);
+  return [
+    frontmatter(
+      "Results - GocciaScript",
+      "What GocciaScript is tested on and how the latest runs went, from the same data as the Results page.",
+    ),
+    "",
+    `# ${RESULTS_TITLE}`,
+    "",
+    RESULTS_READING,
+    "",
+    `## ${conformanceClaim(summary)}`,
+    "",
+    ABOUT_TEST262,
+    "",
+    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
+    "",
+    list([
+      "[Results by area](/compatibility)",
+      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
+    ]),
+    "",
+    `## ${performanceClaim(performance)}`,
+    "",
+    (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
+    "",
+    list([
+      "[Every CPU, workload and engine](/performance)",
+      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
+    ]),
+    "",
+    `## ${CHECKS_TITLE}`,
+    "",
+    ...(summaryOfChecks ? [summaryOfChecks, ""] : []),
+    list(
+      checks.map(
+        (check) =>
+          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+      ),
+    ),
+    "",
+    "[How GocciaScript is tested](/docs/testing)",
+  ].join("\n");
+}
+
 function playgroundMarkdown(searchParams: URLSearchParams): string {
   const requested = searchParams.get("example");
   const example = pickExample(requested, "coffee-typed");
@@ -688,6 +757,14 @@ export async function createSiteMarkdown(
     }
     case "performance": {
       return renderPerformanceMarkdown(await loadPerformanceView());
+    }
+    case "results": {
+      const [test262, performance, checks] = await Promise.all([
+        loadTest262DashboardData(),
+        loadPerformanceView(),
+        loadCheckResults(),
+      ]);
+      return renderResultsMarkdown(test262, performance, checks);
     }
     case "playground":
       return playgroundMarkdown(searchParams);

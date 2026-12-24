@@ -4,12 +4,14 @@ import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
+import { VisuallyHidden } from "@astryxdesign/core/VisuallyHidden";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { captureClientEvent } from "@/components/analytics";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
+import { useEditorExit } from "@/components/editor-exit";
 import { HighlightedCode } from "@/components/highlighted-code";
 import {
   CopyIcon,
@@ -1170,6 +1172,161 @@ export function Playground({
     return true;
   };
 
+  const editorExit = useEditorExit((e) => {
+    const target = e.currentTarget;
+    const s = target.selectionStart;
+    const en = target.selectionEnd;
+    const value = target.value;
+
+    // Tab accepts the ghost when one is showing.
+    if (e.key === "Tab" && visibleGhost) {
+      e.preventDefault();
+      acceptGhost();
+      return;
+    }
+    // Tab without ghost = indent two spaces.
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const next = `${value.slice(0, s)}  ${value.slice(en)}`;
+      setCode(next);
+      setGhostDismissed(false);
+      requestAnimationFrame(() => {
+        target.selectionStart = target.selectionEnd = s + 2;
+        setCaret(s + 2);
+      });
+      return;
+    }
+    if (e.key === "Escape" && visibleGhost) {
+      setGhostDismissed(true);
+    }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      run();
+      return;
+    }
+
+    // ── Auto-indent on Enter ────────────────────────────
+    // Mirrors the leading whitespace of the current line, with
+    // an extra two spaces after an opener (`{`, `[`, `(`).
+    // When the caret sits between a matching opener/closer
+    // (`{|}`, `[|]`, `(|)`), splits into three lines and
+    // places the caret on the indented middle line.
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey
+    ) {
+      const lineStart = value.lastIndexOf("\n", s - 1) + 1;
+      const indentMatch = value.slice(lineStart, s).match(/^[ \t]*/);
+      const indent = indentMatch ? indentMatch[0] : "";
+      const prevCh = s > 0 ? value[s - 1] : "";
+      const nextCh = value[s] ?? "";
+      const OPEN_TO_CLOSE: Record<string, string> = {
+        "{": "}",
+        "[": "]",
+        "(": ")",
+      };
+      const opensBlock = prevCh in OPEN_TO_CLOSE;
+      const splitsPair = opensBlock && OPEN_TO_CLOSE[prevCh] === nextCh;
+      const extra = opensBlock ? "  " : "";
+      e.preventDefault();
+      if (splitsPair) {
+        const insert = `\n${indent}${extra}\n${indent}`;
+        const next = value.slice(0, s) + insert + value.slice(en);
+        setCode(next);
+        setGhostDismissed(false);
+        const caretPos = s + 1 + indent.length + extra.length;
+        requestAnimationFrame(() => {
+          target.selectionStart = target.selectionEnd = caretPos;
+          setCaret(caretPos);
+        });
+        return;
+      }
+      const insert = `\n${indent}${extra}`;
+      const next = value.slice(0, s) + insert + value.slice(en);
+      setCode(next);
+      setGhostDismissed(false);
+      const caretPos = s + insert.length;
+      requestAnimationFrame(() => {
+        target.selectionStart = target.selectionEnd = caretPos;
+        setCaret(caretPos);
+      });
+      return;
+    }
+
+    // ── Smart bracket / quote handling ──────────────────
+    // Skip when modifier keys are held — let normal browser
+    // shortcuts (Cmd+A, Ctrl+C, etc.) through untouched.
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const PAIRS: Record<string, string> = {
+      "(": ")",
+      "[": "]",
+      "{": "}",
+      '"': '"',
+      "'": "'",
+      "`": "`",
+    };
+    const CLOSERS = new Set([")", "]", "}", '"', "'", "`"]);
+    // 1. Auto-close: typing an opener inserts the matching
+    //    closer and leaves the caret between them. With a
+    //    selection, wrap it.
+    if (PAIRS[e.key]) {
+      e.preventDefault();
+      const open = e.key;
+      const close = PAIRS[open];
+      // For symmetric quotes, don't auto-close if we're
+      // already next to one (typing `"` after `"foo` should
+      // just close the string).
+      if (open === close) {
+        if (value[s] === open && s === en) {
+          target.selectionStart = target.selectionEnd = s + 1;
+          setGhostDismissed(false);
+          setCaret(s + 1);
+          return;
+        }
+      }
+      const selected = value.slice(s, en);
+      const next = `${value.slice(0, s)}${open}${selected}${close}${value.slice(en)}`;
+      setCode(next);
+      setGhostDismissed(false);
+      requestAnimationFrame(() => {
+        const newPos = s + 1 + selected.length;
+        target.selectionStart = s + 1;
+        target.selectionEnd = newPos;
+        setCaret(newPos);
+      });
+      return;
+    }
+    // 2. Close-over: typing a closer when the next character
+    //    is already that closer just steps over it.
+    if (CLOSERS.has(e.key) && s === en && value[s] === e.key) {
+      e.preventDefault();
+      setGhostDismissed(false);
+      target.selectionStart = target.selectionEnd = s + 1;
+      setCaret(s + 1);
+      return;
+    }
+    // 3. Backspace over an empty pair removes both halves:
+    //    `(|)` + Backspace → `|`.
+    if (e.key === "Backspace" && s === en && s > 0) {
+      const prev = value[s - 1];
+      const nextCh = value[s];
+      if (PAIRS[prev] && PAIRS[prev] === nextCh) {
+        e.preventDefault();
+        const next = value.slice(0, s - 1) + value.slice(s + 1);
+        setCode(next);
+        setGhostDismissed(false);
+        requestAnimationFrame(() => {
+          target.selectionStart = target.selectionEnd = s - 1;
+          setCaret(s - 1);
+        });
+        return;
+      }
+    }
+  });
+
   const selectExample = (id: string) => {
     setExId(id);
     setHoveredExampleId(null);
@@ -1310,6 +1467,7 @@ export function Playground({
 
   return (
     <div className="pg-shell pg-full">
+      <VisuallyHidden as="h1">Playground</VisuallyHidden>
       <div className="pg-toolbar">
         <div className="pg-toolbar-icons">
           <IconButton
@@ -1573,6 +1731,7 @@ export function Playground({
                   ref={taRef}
                   id={editorId}
                   aria-label={`GocciaScript editor — ${example.label}`}
+                  {...editorExit.field}
                   spellCheck={false}
                   value={code}
                   onChange={(e) => {
@@ -1585,166 +1744,8 @@ export function Playground({
                     setCaret(e.currentTarget.selectionStart);
                   }}
                   onScroll={syncScroll}
-                  onKeyDown={(e) => {
-                    const target = e.currentTarget;
-                    const s = target.selectionStart;
-                    const en = target.selectionEnd;
-                    const value = target.value;
-
-                    // Tab accepts the ghost when one is showing.
-                    if (e.key === "Tab" && visibleGhost) {
-                      e.preventDefault();
-                      acceptGhost();
-                      return;
-                    }
-                    // Tab without ghost = indent two spaces.
-                    if (e.key === "Tab") {
-                      e.preventDefault();
-                      const next = `${value.slice(0, s)}  ${value.slice(en)}`;
-                      setCode(next);
-                      setGhostDismissed(false);
-                      requestAnimationFrame(() => {
-                        target.selectionStart = target.selectionEnd = s + 2;
-                        setCaret(s + 2);
-                      });
-                      return;
-                    }
-                    if (e.key === "Escape" && visibleGhost) {
-                      setGhostDismissed(true);
-                    }
-                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                      e.preventDefault();
-                      run();
-                      return;
-                    }
-
-                    // ── Auto-indent on Enter ────────────────────────────
-                    // Mirrors the leading whitespace of the current line, with
-                    // an extra two spaces after an opener (`{`, `[`, `(`).
-                    // When the caret sits between a matching opener/closer
-                    // (`{|}`, `[|]`, `(|)`), splits into three lines and
-                    // places the caret on the indented middle line.
-                    if (
-                      e.key === "Enter" &&
-                      !e.shiftKey &&
-                      !e.altKey &&
-                      !e.metaKey &&
-                      !e.ctrlKey
-                    ) {
-                      const lineStart = value.lastIndexOf("\n", s - 1) + 1;
-                      const indentMatch = value
-                        .slice(lineStart, s)
-                        .match(/^[ \t]*/);
-                      const indent = indentMatch ? indentMatch[0] : "";
-                      const prevCh = s > 0 ? value[s - 1] : "";
-                      const nextCh = value[s] ?? "";
-                      const OPEN_TO_CLOSE: Record<string, string> = {
-                        "{": "}",
-                        "[": "]",
-                        "(": ")",
-                      };
-                      const opensBlock = prevCh in OPEN_TO_CLOSE;
-                      const splitsPair =
-                        opensBlock && OPEN_TO_CLOSE[prevCh] === nextCh;
-                      const extra = opensBlock ? "  " : "";
-                      e.preventDefault();
-                      if (splitsPair) {
-                        const insert = `\n${indent}${extra}\n${indent}`;
-                        const next =
-                          value.slice(0, s) + insert + value.slice(en);
-                        setCode(next);
-                        setGhostDismissed(false);
-                        const caretPos = s + 1 + indent.length + extra.length;
-                        requestAnimationFrame(() => {
-                          target.selectionStart = target.selectionEnd =
-                            caretPos;
-                          setCaret(caretPos);
-                        });
-                        return;
-                      }
-                      const insert = `\n${indent}${extra}`;
-                      const next = value.slice(0, s) + insert + value.slice(en);
-                      setCode(next);
-                      setGhostDismissed(false);
-                      const caretPos = s + insert.length;
-                      requestAnimationFrame(() => {
-                        target.selectionStart = target.selectionEnd = caretPos;
-                        setCaret(caretPos);
-                      });
-                      return;
-                    }
-
-                    // ── Smart bracket / quote handling ──────────────────
-                    // Skip when modifier keys are held — let normal browser
-                    // shortcuts (Cmd+A, Ctrl+C, etc.) through untouched.
-                    if (e.metaKey || e.ctrlKey || e.altKey) return;
-                    const PAIRS: Record<string, string> = {
-                      "(": ")",
-                      "[": "]",
-                      "{": "}",
-                      '"': '"',
-                      "'": "'",
-                      "`": "`",
-                    };
-                    const CLOSERS = new Set([")", "]", "}", '"', "'", "`"]);
-                    // 1. Auto-close: typing an opener inserts the matching
-                    //    closer and leaves the caret between them. With a
-                    //    selection, wrap it.
-                    if (PAIRS[e.key]) {
-                      e.preventDefault();
-                      const open = e.key;
-                      const close = PAIRS[open];
-                      // For symmetric quotes, don't auto-close if we're
-                      // already next to one (typing `"` after `"foo` should
-                      // just close the string).
-                      if (open === close) {
-                        if (value[s] === open && s === en) {
-                          target.selectionStart = target.selectionEnd = s + 1;
-                          setGhostDismissed(false);
-                          setCaret(s + 1);
-                          return;
-                        }
-                      }
-                      const selected = value.slice(s, en);
-                      const next = `${value.slice(0, s)}${open}${selected}${close}${value.slice(en)}`;
-                      setCode(next);
-                      setGhostDismissed(false);
-                      requestAnimationFrame(() => {
-                        const newPos = s + 1 + selected.length;
-                        target.selectionStart = s + 1;
-                        target.selectionEnd = newPos;
-                        setCaret(newPos);
-                      });
-                      return;
-                    }
-                    // 2. Close-over: typing a closer when the next character
-                    //    is already that closer just steps over it.
-                    if (CLOSERS.has(e.key) && s === en && value[s] === e.key) {
-                      e.preventDefault();
-                      setGhostDismissed(false);
-                      target.selectionStart = target.selectionEnd = s + 1;
-                      setCaret(s + 1);
-                      return;
-                    }
-                    // 3. Backspace over an empty pair removes both halves:
-                    //    `(|)` + Backspace → `|`.
-                    if (e.key === "Backspace" && s === en && s > 0) {
-                      const prev = value[s - 1];
-                      const nextCh = value[s];
-                      if (PAIRS[prev] && PAIRS[prev] === nextCh) {
-                        e.preventDefault();
-                        const next = value.slice(0, s - 1) + value.slice(s + 1);
-                        setCode(next);
-                        setGhostDismissed(false);
-                        requestAnimationFrame(() => {
-                          target.selectionStart = target.selectionEnd = s - 1;
-                          setCaret(s - 1);
-                        });
-                        return;
-                      }
-                    }
-                  }}
                 />
+                {editorExit.hint}
               </div>
             </div>
           </div>
@@ -1770,7 +1771,7 @@ export function Playground({
                 {output.length} lines
               </span>
             </div>
-            <ConsolePanel>
+            <ConsolePanel label="Output">
               <AnimatedOutput
                 // Run id derived from the output identity — bumping the
                 // banner / clearing for a new execution remounts the

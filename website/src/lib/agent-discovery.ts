@@ -222,6 +222,7 @@ export function buildLlmsTxt(origin: string) {
 
 - Homepage: ${absoluteUrl(origin, "/")}
 - Language policy: ${absoluteUrl(origin, "/docs/language")}
+- What is tested, with the latest results: ${absoluteUrl(origin, "/results")}
 - Live ECMAScript compatibility dashboard: ${absoluteUrl(origin, "/compatibility")}
 - Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN_PATH)}
 - FreePascal embedding API: ${absoluteUrl(origin, "/docs/embedding")}

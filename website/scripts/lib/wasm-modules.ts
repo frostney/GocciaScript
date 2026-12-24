@@ -11,10 +11,9 @@ import {
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzipSync } from "node:zlib";
-
+import { WASI_IMPORTS } from "../../../packages/gocciascript/src/wasi-shim";
 import { encodeEnginePathSegment } from "../../src/lib/engine-compression.mjs";
 import type { VendorWasmModules } from "../../src/lib/vendor-manifest";
-import { WASI_IMPORTS } from "../../src/lib/wasi-shim";
 
 const brotliCompressAsync = promisify(brotliCompress);
 

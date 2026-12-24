@@ -19,15 +19,17 @@ import {
   FETCH_DEVICE_DEADLINE_SLACK_MS,
   type FetchDeviceRequest,
   parseFetchDeviceRequest,
-} from "@/lib/fetch-device";
+} from "../../../packages/gocciascript/src/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import {
   ACCEPTED_CONTENT_CODINGS_HTTP,
   ACCEPTED_CONTENT_CODINGS_HTTPS,
+  answer as answerOnNode,
   CONTENT_CODINGS,
   MAXIMUM_CONTENT_CODINGS,
   perform as performNodeFetch,
-} from "../../../scripts/lib/wasi-fetch-device-request.mjs";
+} from "../../../scripts/lib/fetch-device-perform.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();
@@ -58,7 +60,7 @@ function device(routes: Record<string, StubRoute>) {
   const stub = stubXhr(routes);
   return {
     handle: createXhrFetchDevice({
-      allowedHosts: ALLOWED,
+      net: [onlyTo(ALLOWED)],
       XMLHttpRequest: stub.XMLHttpRequest,
     }),
     calls: stub.calls,
@@ -597,6 +599,40 @@ describe("the XMLHttpRequest device", () => {
     expect(answer(["GET+DELETE jokes.example"])).toMatchObject({ ok: true });
   });
 
+  test("the host's own net rules hold whatever a request says", () => {
+    const stub = stubXhr({ "https://a.example/": { status: 200, body: "" } });
+    const handle = createXhrFetchDevice({
+      net: [onlyTo(["a.example"])],
+      XMLHttpRequest: stub.XMLHttpRequest,
+    });
+    const net = [{ allowAll: true, allow: [], denyAll: false, deny: [] }];
+    const ask = (url: string) => decode(handle(request({ url, net }))).head;
+    expect(ask("https://a.example/")).toMatchObject({ ok: true });
+    expect(ask("https://b.example/")).toMatchObject({
+      ok: false,
+      deniedScope: "b.example",
+    });
+  });
+
+  test("on Node, the host's own net rules and its signal hold before a name is looked up", async () => {
+    const net = [{ allowAll: true, allow: [], denyAll: false, deny: [] }];
+    const ask = async (url: string, signal?: AbortSignal) =>
+      decode(
+        await answerOnNode(request({ url, net }), {
+          net: [onlyTo(["a.example"])],
+          signal,
+        }),
+      ).head;
+    expect(await ask("https://b.example/")).toMatchObject({
+      ok: false,
+      deniedScope: "b.example",
+    });
+    expect(await ask("https://a.example/", AbortSignal.abort())).toEqual({
+      ok: false,
+      error: DEVICE_MESSAGES.timedOut,
+    });
+  });
+
   test("browser XHR device refuses a redirected GET whose target only allows POST", () => {
     const stub = stubXhr({
       "https://a.example/start": {
@@ -606,7 +642,7 @@ describe("the XMLHttpRequest device", () => {
       },
     });
     const handle = createXhrFetchDevice({
-      allowedHosts: ["a.example", "b.example"],
+      net: [onlyTo(["a.example", "b.example"])],
       XMLHttpRequest: stub.XMLHttpRequest,
     });
     const { head } = decode(
@@ -641,7 +677,7 @@ describe("the XMLHttpRequest device", () => {
       },
     });
     const handle = createXhrFetchDevice({
-      allowedHosts: ["a.example", "b.example"],
+      net: [onlyTo(["a.example", "b.example"])],
       XMLHttpRequest: stub.XMLHttpRequest,
     });
     const { head } = decode(
@@ -677,7 +713,7 @@ describe("the XMLHttpRequest device", () => {
       },
     });
     const handle = createXhrFetchDevice({
-      allowedHosts: ["a.example"],
+      net: [onlyTo(["a.example"])],
       XMLHttpRequest: stub.XMLHttpRequest,
     });
     const { head } = decode(
@@ -839,7 +875,7 @@ describe("the XMLHttpRequest device", () => {
   });
 
   test("without XMLHttpRequest every request is a network error", () => {
-    const handle = createXhrFetchDevice({ allowedHosts: ALLOWED });
+    const handle = createXhrFetchDevice({ net: [onlyTo(ALLOWED)] });
     const original = (globalThis as { XMLHttpRequest?: unknown })
       .XMLHttpRequest;
     expect(original).toBeUndefined();

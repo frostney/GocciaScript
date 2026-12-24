@@ -1,7 +1,7 @@
 // The host side of the fetch device's contract (ADR 0237,
 // docs/webassembly.md#fetch-through-the-host), shared by every host that
 // offers the device: the Node test host (wasi-fetch-device.js) and the
-// playground's browser runner (website/src/lib/fetch-device.ts). The engine's
+// playground's browser runner (packages/gocciascript/src/fetch-device.ts). The engine's
 // side is source/units/Goccia.FetchDevice.Protocol.pas.
 //
 // A request is one UTF-8 JSON object; an answer is one line of UTF-8 JSON
