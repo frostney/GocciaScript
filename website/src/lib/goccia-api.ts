@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import path, { basename } from "node:path";
 import { NextResponse } from "next/server";
 import { WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
+import { MAX_GOCCIA_CODE_BYTES } from "@/lib/goccia-code-limit";
 import {
-  MAX_GOCCIA_CODE_BYTES,
   MAX_GOCCIA_TOOL_REQUEST_BYTES,
   validateGocciaToolInput,
 } from "@/lib/goccia-tool-schema";

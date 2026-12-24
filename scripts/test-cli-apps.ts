@@ -12404,55 +12404,65 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // accepts and never answers hold every slot, plus four waiting their turn;
   // once all are aborted, a request to a server that answers starts and is
   // answered at once. Over https the aborted requests wait in their TLS
-  // handshakes (OpenSSL, SecureTransport or SChannel). The first runs have no
-  // deadline, so the hung sockets have no timeout; the last has a run
-  // deadline, which sends each connection attempt through a thread of its own.
+  // handshakes (OpenSSL, SecureTransport or SChannel), each to an origin of its
+  // own: where the client offers HTTP/2, requests to one https origin wait for
+  // the first one's handshake (ADR 0316), which is the case after it. The
+  // first runs have no deadline, so the hung sockets have no timeout; the last
+  // has a run deadline, which sends each connection attempt through a thread of
+  // its own.
   // Then the same through the test runner's per-test timeout.
   //
   // The aborts wait until the server has seen the sixteen connections that fit
-  // the slots, however long the runner takes to open them: the server writes
-  // signal/ready.json at the sixteenth, and the script polls for it with a
+  // the slots (one, where the requests wait for the first one's handshake),
+  // however long the runner takes to open them: the server writes
+  // signal/ready.json at the last of them, and the script polls for it with a
   // computed import, which needs a read grant for that directory only.
   let connections = 0;
+  let awaited = 16;
   const tmp = makeNativeTmp();
   // Set up inside the try, so a listener that fails to start still leaves no
   // temporary directory and no other listener behind.
-  let silent: ReturnType<typeof Bun.listen> | undefined;
+  const silents: ReturnType<typeof Bun.listen>[] = [];
   let answering: ReturnType<typeof Bun.serve> | undefined;
   try {
     const signalDir = join(tmp, "signal");
     mkdirSync(signalDir);
     const ready = join(signalDir, "ready.json");
-    silent = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        open() {
-          if (++connections !== 16) return;
-          // Renamed into place, so the script never reads a half-written file.
-          writeFileSync(`${ready}.part`, "{}");
-          renameSync(`${ready}.part`, ready);
+    for (let i = 0; i < 20; i++)
+      silents.push(Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open() {
+            if (++connections !== awaited) return;
+            // Renamed into place, so the script never reads a half-written file.
+            writeFileSync(`${ready}.part`, "{}");
+            renameSync(`${ready}.part`, ready);
+          },
+          data() {},
         },
-        data() {},
-      },
-    });
+      }));
     answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
-    const cases: [string, string[]][] = [
-      ["http", []],
-      ["https", []],
-      ["http", ["--timeout=20000"]],
+    const cases: { scheme: string; origins: number; extra: string[] }[] = [
+      { scheme: "http", origins: 1, extra: [] },
+      { scheme: "https", origins: 20, extra: [] },
+      { scheme: "https", origins: 1, extra: [] },
+      { scheme: "http", origins: 1, extra: ["--timeout=20000"] },
     ];
-    for (const [scheme, extra] of cases) {
+    for (const { scheme, origins, extra } of cases) {
+      const shared = scheme === "https" && origins === 1;
       connections = 0;
+      awaited = shared ? 1 : 16;
       rmSync(ready, { force: true });
-      const hung = `${scheme}://127.0.0.1:${silent.port}/`;
+      const hung = silents.slice(0, origins).map(({ port }) => `${scheme}://127.0.0.1:${port}/`);
       writeFileSync(
         join(tmp, "slots.js"),
         [
           "const controllers = Array.from({ length: 20 }, () => new AbortController());",
-          `const aborted = controllers.map((c) => fetch(${JSON.stringify(hung)}, { signal: c.signal }).then(() => "ok", (e) => e.name));`,
+          `const hung = ${JSON.stringify(hung)};`,
+          'const aborted = controllers.map((c, i) => fetch(hung[i % hung.length], { signal: c.signal }).then(() => "ok", (e) => e.name));',
           // Wait, in 50 ms steps for at most 15 s (inside the last case's
-          // 20 s deadline), until the sixteen running requests have connected.
+          // 20 s deadline), until the running requests have connected.
           'const ready = "./signal/ready.json";',
           "const waitStart = Date.now();",
           "let connected = false;",
@@ -12481,12 +12491,14 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
       await run.exited;
       recordSpawned(command, run, out, err);
       const lines = normalizeLineEndings(out).split("\n").slice(0, 2);
-      const label = `${scheme} ${extra.join(" ")}`.trim();
+      const label = [`${scheme} to ${origins} origin(s)`, ...extra].join(" ");
       if (lines[0] === "not connected")
-        throw new Error(`${label}: the sixteen running requests should have connected within 15 s before the aborts: ${connections} connections ${err}`);
+        throw new Error(`${label}: ${awaited} connection(s) should have been open within 15 s before the aborts: ${connections} connections ${err}`);
       if (JSON.stringify(lines) !== JSON.stringify(["true", "200 true"]))
         throw new Error(`${label}: the request after the aborted ones should be answered at once: got ${JSON.stringify(lines)} ${err}`);
-      if (connections !== 16)
+      // Requests that waited for the first one's handshake may connect once it
+      // is aborted, so only the other cases have a fixed number.
+      if (!shared && connections !== 16)
         throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${connections} connections`);
     }
 
@@ -12497,7 +12509,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     const suite = join(tmp, "slots.test.js");
     const lines = ['describe("slots", () => {'];
     for (const i of Array.from({ length: 16 }, (_, k) => k))
-      lines.push(`  test("hangs ${i}", async () => { await fetch("http://127.0.0.1:${silent.port}/${i}"); });`);
+      lines.push(`  test("hangs ${i}", async () => { await fetch("http://127.0.0.1:${silents[0].port}/${i}"); });`);
     lines.push(`  test("still fetches", async () => { expect((await fetch("http://127.0.0.1:${answering.port}/")).status).toBe(200); });`);
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
@@ -12512,7 +12524,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     if (report.failed !== 16 || report.passed !== 1)
       throw new Error(`16 tests timed out on a silent server should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
   } finally {
-    silent?.stop(true);
+    for (const silent of silents) silent.stop(true);
     answering?.stop(true);
     clean(tmp);
   }
@@ -14543,6 +14555,51 @@ await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take 
     const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
     if (JSON.stringify(actual) !== JSON.stringify(expected))
       throw new Error(`Expected each pattern, cut -c and tr to take U+1F600 as one character, as they take U+2603:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ sed reads the flags of s as GNU sed reads them (#3328)...", async () => {
+  // One number, g and p once each, a number by its value and blanks before a
+  // flag, as GNU sed 4.9 reads them; a refusal exits 2.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"echo aaaa | sed s/a/b/2p3\",",
+          "  \"echo aaaa | sed s/a/b/gg\",",
+          "  \"echo aaaa | sed s/a/b/02\",",
+          "  \"echo aaaa | sed 's/a/b/2 g'\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed flag test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: repeated s occurrence count: 3\n"],
+      [2, "", "sed: repeated s flag: g\n"],
+      [0, "abaa\n", ""],
+      [0, "abbb\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to read the flags of s as GNU sed does:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
   } finally {
     clean(tmp);
   }

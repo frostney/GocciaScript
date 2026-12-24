@@ -71,13 +71,6 @@ html:not([data-theme]) {
   color-scheme: light;
 }
 
-/* Until the page's scripts run, Astryx's wrapper has the server's light theme
-   while `<html>` already has the visitor's. `color-scheme: inherit` would say
-   it for both, but Turbopack builds that as `normal`. */
-[data-theme="dark"] > body > [data-astryx-theme] {
-  color-scheme: dark;
-}
-
 /* Code is on a dark panel in both themes. Every palette colour is a
    `light-dark()` pair, so the panel's own scheme picks the dark one of each.
    Astryx's CodeBlock gets the same from the theme. */
@@ -91,16 +84,16 @@ html:not([data-theme]) {
 .tcc-call {
   color-scheme: dark;
   color: var(--ink);
+  --ink-3: var(--code-dim);
+}
+.astryx-code-block {
+  --ink-3: var(--code-dim);
 }
 
 /* ---------- base ---------- */
-/* Astryx's wrapper and the theme give plain text the sizes of Astryx's `Text`
-   and `Heading`. The site's own elements take theirs from what is around them,
-   from `body` down. */
-body > [data-astryx-theme] {
-  font-size: inherit;
-  line-height: inherit;
-}
+/* The theme gives plain text the sizes of Astryx's `Text` and `Heading`. The
+   site's own elements take theirs from what is around them, from `body`
+   down. */
 @layer base {
   h1,
   h2,
@@ -150,26 +143,34 @@ body {
   overflow-x: hidden;
 }
 
-/* Paper grain */
-body[data-grain="true"]::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1;
-  opacity: 0.35;
-  mix-blend-mode: multiply;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.16  0 0 0 0 0.14  0 0 0 0 0.1  0 0 0 0.08 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
-}
-
-[data-theme="dark"] body[data-grain="true"]::before {
-  mix-blend-mode: screen;
-  opacity: 0.12;
-}
-
 a {
   color: var(--accent);
   text-decoration: none;
+}
+/* Amber reads at 4.5:1 on the light theme's paper, not on a darker ground. */
+a[aria-current="page"] {
+  color: light-dark(var(--ink), var(--amber));
+}
+.prestable-note,
+.prestable-banner,
+.install-next,
+.feature-card,
+.arch-card,
+.content-section.border-y,
+.tcc-toggle-note,
+.tcc-flow-goccia,
+.docs-main blockquote,
+.docs-main th,
+.docs-mobile-nav,
+.compat-group-table,
+.perf-data-details,
+.install-method-featured,
+.nav-conformance {
+  --accent: light-dark(var(--amber-2), var(--amber));
+}
+/* A component's link gets a grey ground under the pointer. */
+a[class*="astryx-"]:is(:hover, :active) {
+  --accent: light-dark(var(--amber-2), var(--amber));
 }
 a:hover {
   text-decoration: underline;
@@ -206,7 +207,7 @@ html {
   font-family: var(--mono);
   font-size: 0.85rem;
   font-weight: 500;
-  color: var(--ink-3);
+  color: var(--ink-2);
   text-decoration: none;
   opacity: 0;
   transition:
@@ -289,12 +290,32 @@ p {
   flex-direction: column;
 }
 
-/* Astryx owns the generic shell behavior; these selectors only carry the
-   project-specific wordmark and paper treatment. */
-.site-top-nav {
+.shell > a[href="#content"] {
+  position: absolute;
+  inset-block-start: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 60;
+  padding: 0.55rem 1rem;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--paper);
+}
+.shell > a[href="#content"]:not(:focus) {
+  clip-path: inset(50%);
+}
+#content {
+  outline: none;
+  overflow-x: clip;
+}
+.shell > header {
   position: sticky;
   top: 0;
   z-index: 50;
+  border-bottom: 1px solid var(--rule-soft);
+}
+/* Astryx owns the generic bar; these selectors only carry the
+   project-specific wordmark and paper treatment. */
+.site-top-nav {
   width: 100%;
   padding-inline: clamp(1.25rem, 3vw, 2.5rem);
   background: color-mix(in oklab, var(--paper) 90%, transparent);
@@ -309,9 +330,13 @@ p {
   font-size: 1.5rem;
   letter-spacing: -0.015em;
   white-space: nowrap;
+  text-decoration: none;
+}
+.site-brand:hover {
+  text-decoration: none;
 }
 .site-brand em {
-  color: var(--accent);
+  color: var(--logo-drop);
   font-style: italic;
 }
 .site-desktop-nav,
@@ -322,6 +347,7 @@ p {
 }
 .site-desktop-nav {
   gap: 0.5rem;
+  margin-inline-start: 0.5rem;
 }
 .site-desktop-actions,
 .site-nav-actions {
@@ -369,8 +395,13 @@ p {
     display: none;
   }
 }
-/* 1024px, here and in the two blocks below, is where AppShell swaps its menu
-   button for the links (`breakpoint: "lg"` in site-shell.tsx). */
+/* 1024px, here and in the two blocks below, is where the menu button takes the
+   place of the links (`PHONE_MENU` in site-shell.tsx). */
+@media (min-width: 1024px) {
+  .site-nav-actions > [aria-haspopup="dialog"] {
+    display: none;
+  }
+}
 @media (min-width: 1024px) and (max-width: 1150px) {
   .site-top-nav {
     padding-inline: 1rem;
@@ -393,6 +424,10 @@ p {
 @media (max-width: 767px) {
   .site-brand {
     font-size: 1.3rem;
+  }
+  /* The logo's amber reads only in large text. */
+  .site-brand em {
+    color: var(--accent);
   }
   .site-brand svg {
     width: 30px;
@@ -534,34 +569,13 @@ p {
   color: var(--ink-3);
   user-select: none;
 }
-.install-version {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.55rem;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 8%, var(--paper-2));
-  border: 1px solid color-mix(in oklab, var(--accent) 30%, var(--rule-soft));
-  border-radius: 999px;
-  text-decoration: none;
-  transition:
-    background 0.15s,
-    border-color 0.15s;
-}
-.install-version:hover {
-  text-decoration: none;
-  background: color-mix(in oklab, var(--accent) 14%, var(--paper-2));
-  border-color: var(--accent);
-}
 
 /* Pre-1.0 stability note */
 .prestable-note {
   display: inline-block;
   margin-top: 0.75rem;
   padding: 0.4rem 0.7rem;
-  background: color-mix(in oklab, var(--amber) 12%, var(--paper-2));
+  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
   border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
   border-radius: 8px;
   color: var(--ink-2);
@@ -580,7 +594,7 @@ p {
   max-width: 70ch;
   margin: 0;
   padding: 1rem 1.25rem;
-  background: color-mix(in oklab, var(--amber) 12%, var(--paper-2));
+  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
   border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
   border-radius: 12px;
   color: var(--ink);
@@ -677,17 +691,6 @@ p {
   border-bottom: 0;
   border-radius: 12px 12px 0 0;
 }
-.cmd-tabs [role="radio"][aria-checked="true"] {
-  color: var(--ink);
-  background: var(--paper);
-  font-weight: 600;
-}
-.cmd-tabs [role="radio"] svg {
-  flex-shrink: 0;
-}
-.cmd-tabs-wrap[data-command-set="os"] .cmd-tabs [role="radio"] {
-  min-width: 6rem;
-}
 .cmd-tabs-wrap [role="tabpanel"] pre {
   border-start-start-radius: 0;
 }
@@ -769,7 +772,7 @@ p {
   margin-top: 0.85rem;
   margin-bottom: 0;
   font-size: 0.85rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .install-block {
   position: relative;
@@ -955,8 +958,7 @@ p {
   }
 }
 /* Brand-mark shape inside any section-head heading — `Goccia<em>Script</em>`
-   (italic + accent), mirroring the nav `.brand em` and OG image
-   treatment so the wordmark stays consistent across surfaces. */
+   (italic + accent). */
 .section-head h1 em,
 .section-head h2 em {
   font-style: italic;
@@ -2169,7 +2171,7 @@ a.info-term {
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .pg-select {
   font-family: var(--body);
@@ -2216,57 +2218,6 @@ a.info-term {
   color: var(--accent-2);
   border-color: var(--accent-2);
   box-shadow: inset 0 -2px 0 var(--accent-2);
-}
-.pg-segmented {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  margin: 0;
-  padding: 0.18rem;
-  background: var(--paper);
-  border: 1px solid var(--rule-soft);
-  border-radius: 8px;
-  min-inline-size: 13.5rem;
-  position: relative;
-  isolation: isolate;
-}
-.pg-segmented-indicator {
-  position: absolute;
-  inset-block: 0.18rem;
-  inset-inline-start: 0.18rem;
-  z-index: -1;
-  width: calc((100% - 0.36rem) / 2);
-  border-radius: 6px;
-  background: var(--accent);
-  transform: translateX(0);
-  transition: transform 0.18s ease;
-}
-.pg-segmented[data-active="bytecode"] .pg-segmented-indicator {
-  transform: translateX(100%);
-}
-@media (prefers-reduced-motion: reduce) {
-  .pg-segmented-indicator {
-    transition: none;
-  }
-}
-.pg-segmented button {
-  flex: 1 0 0;
-  min-height: 2rem;
-  padding: 0.35rem 0.9rem;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  transition:
-    color 0.14s ease,
-    background 0.14s ease;
-}
-.pg-segmented button[aria-checked="true"] {
-  background: var(--accent);
-  color: var(--accent-ink);
 }
 .pg-flags {
   display: inline-flex;
@@ -2420,7 +2371,7 @@ a.info-term {
   padding: 0.7rem 0.9rem;
   font-family: var(--mono);
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   text-transform: uppercase;
   letter-spacing: 0.12em;
   background: var(--paper-3);
@@ -2472,7 +2423,7 @@ a.info-term {
 .pg-example-button small {
   display: block;
   margin-top: 0.25rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 0.74rem;
   line-height: 1.35;
   overflow: hidden;
@@ -2843,6 +2794,9 @@ a.info-term {
   color: var(--ink-3);
   margin: 0;
   line-height: 1.45;
+}
+.sb-node.center p {
+  color: var(--ink-2);
 }
 .sb-node.center {
   border-color: var(--accent);
@@ -3726,6 +3680,9 @@ a.info-term {
   transform: translateY(-1px);
   border-color: var(--ink-3);
 }
+.arch-node.is-active .arch-small {
+  color: var(--ink-2);
+}
 .arch-node.is-active {
   border-color: var(--accent);
   background: color-mix(in oklab, var(--accent) 8%, var(--paper));
@@ -4116,7 +4073,7 @@ a.info-term {
   font-family: var(--mono);
   font-size: 0.78rem;
   line-height: 1.55;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .mermaid-block-loading pre,
 .mermaid-block-error pre {
@@ -4160,7 +4117,7 @@ a.info-term {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  color: var(--accent);
+  color: light-dark(var(--amber-2), var(--amber));
   font-size: 0.78rem;
   font-weight: 600;
   animation: copiedPop 0.32s ease-out both;
@@ -4347,7 +4304,7 @@ a.info-term {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ink-3);
+  color: var(--ink-2);
   margin-top: 0.15rem;
 }
 .tcc-flow-goccia .tcc-step-num {
@@ -4421,7 +4378,7 @@ a.info-term {
 }
 .tcc-toggle-note {
   font-size: 0.78rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .tcc-toggle-note code {
   font-family: var(--mono);
@@ -4448,7 +4405,7 @@ a.info-term {
 .tcc-role {
   font-family: var(--body);
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-style: italic;
 }
 .tcc-call {

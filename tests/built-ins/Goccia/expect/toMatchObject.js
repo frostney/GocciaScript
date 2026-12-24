@@ -1,3 +1,5 @@
+import { arrayHolding, objectHolding, lengthTwo } from "./helpers/self-holding.js";
+
 class Point {
   constructor(x) {
     this.x = x;
@@ -1531,5 +1533,46 @@ describe("toMatchObject compares two arrays with toEqual's key step, as Vitest d
   test("a shape key holding a matcher is still asked about a received key holding undefined", () => {
     expect({ a: undefined }).toMatchObject({ a: expect.toBeOneOf([undefined, 1]) });
     expect([{ a: undefined }]).toMatchObject([{ a: expect.toBeOneOf([undefined, 1]) }]);
+  });
+});
+
+describe("toMatchObject with matchers whose samples hold themselves", () => {
+  test("two arrayContaining matchers are equal", () => {
+    expect({ k: arrayHolding() }).toMatchObject({ k: arrayHolding() });
+    expect([arrayHolding()]).toMatchObject([arrayHolding()]);
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect({ k: objectHolding() }).toMatchObject({ k: objectHolding() });
+  });
+
+  // Vitest's comparison finds this pair, and the cycles of length one and two below, unequal too, but its
+  // toMatchObject then overflows the stack building the subset it prints
+  test("two of different polarity are not equal", () => {
+    expect({ k: arrayHolding() }).not.toMatchObject({ k: arrayHolding(expect.not) });
+  });
+
+  test("two cycles of length two are equal", () => {
+    expect({ k: lengthTwo() }).toMatchObject({ k: lengthTwo() });
+  });
+
+  test("cycles of length one and two are not equal", () => {
+    expect({ k: arrayHolding() }).not.toMatchObject({ k: lengthTwo() });
+  });
+});
+
+// Vitest compares two matchers under toMatchObject as a subset, each key in a fresh equals, and passes both of these
+describe("toMatchObject compares two matchers' samples in full", () => {
+  test("a sample with one more key does not match", () => {
+    expect({ k: expect.objectContaining({ a: 1, b: 2 }) }).not.toMatchObject({ k: expect.objectContaining({ a: 1 }) });
+  });
+
+  test("a matcher met again beside a different partner does not match", () => {
+    const A = { m: null }, D = { m: null }, C = { m: null }, B = { m: null };
+    A.m = expect.objectContaining({ back: A });
+    D.m = A.m;
+    C.m = expect.objectContaining({ back: D });
+    B.m = expect.objectContaining({ back: C });
+    expect(A).not.toMatchObject(B);
   });
 });
