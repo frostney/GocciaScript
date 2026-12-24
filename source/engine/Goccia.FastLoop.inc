@@ -613,6 +613,15 @@ LSetPropSlow:
           end
           else goto LBail;
         end;
+      { an assignment's reference: a name the cache holds is there }
+      opHasGlobalRef:
+        if FastHasGlobal(@ICs[(PCardinal(PByte(IP) - 4)^ shr 8)]) then R[A] := VTrue else goto LBail;
+      { the cached slot of the global object, for opSetGlobalRef where opHasGlobalRef found the name }
+      opSetGlobal:
+        if not FastSetGlobal(@ICs[(PCardinal(PByte(IP) - 4)^ shr 8)], R[A]) then goto LBail;
+      opSetGlobalRef:
+        if (R[PWord(PByte(IP) - 5)^] <> VTrue) or
+           not FastSetGlobal(@ICs[(PCardinal(PByte(IP) - 4)^ shr 8)], R[A]) then goto LBail;
       opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI:
         begin
           VA := R[PWord(PByte(IP) - 5)^];

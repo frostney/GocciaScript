@@ -606,6 +606,10 @@ type
   end;
 
   TJumpList = array of Integer;
+  { a name's reference (6.2.5), resolved before the value it is assigned runs. Env: the register that holds the with
+    object the name was found in, else undefined (-1: no with object can hold it). Found: the register that says
+    whether the global environment has the name (-1: its static binding is another), and IC its cache }
+  TNameRef = record Env, Found, IC: Integer; end;
 
   TLoopClosures = (lcUnknown, lcNone, lcSome);
 
@@ -865,7 +869,8 @@ type
     procedure CompileWith(S: TGocciaWithStatement);
     procedure LoadIdentStatic(const N: UnicodeString; Dest: Integer; Node: TGocciaASTNode);
     procedure LoadIdentInternal(const N: UnicodeString; Dest: Integer);
-    { N resolves to the global environment: no local, upvalue, import, arguments object or global lexical }
+    { N's static binding, the one outside every with object, is the global environment's: no local, upvalue, import,
+      arguments object or global lexical }
     function IsGlobalRef(const N: UnicodeString): Boolean;
     procedure StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean; Resolved: Boolean = False);
     procedure LoadIdentThis(const N: UnicodeString; Dest, ThisReg: Integer; ForCall: Boolean; Node: TGocciaASTNode);
@@ -1059,8 +1064,10 @@ type
       SuperNode: TGocciaASTNode);
     procedure EvalSuperRef(const Key: UnicodeString; KeyExpr: TGocciaExpression; var Base, KeyOp: Integer;
       SuperNode: TGocciaASTNode);
-    procedure StoreIdentRef(const N: UnicodeString; Env, Src: Integer; Resolved: Boolean = False);
-    procedure ResolveWithEnv(const N: UnicodeString; Env: Integer; Node: TGocciaASTNode);
+    procedure StoreIdentRef(const N: UnicodeString; const Rf: TNameRef; Src: Integer; Resolved: Boolean = False);
+    procedure StoreRefStatic(const N: UnicodeString; const Rf: TNameRef; Src: Integer; Resolved: Boolean);
+    function NeedsResolve(const N: UnicodeString): Boolean;
+    procedure ResolveName(const N: UnicodeString; Node: TGocciaASTNode; out Rf: TNameRef);
     function HomeRegister(SuperNode: TGocciaASTNode): Integer;
     function NewTargetRegister: Integer;
     function NewTargetOutside: Boolean;
@@ -2690,11 +2697,20 @@ begin
   for I := 0 to High(Ends) do PatchHere(Ends[I]);
 end;
 
-{ PutValue to the reference LoadIdentThis resolved: Env the with object that held N, undefined for N's static
-  binding (a compound assignment resolves its reference once, before its right-hand side runs) }
-procedure TCompiler.StoreIdentRef(const N: UnicodeString; Env, Src: Integer; Resolved: Boolean = False);
+{ a reference LoadIdentThis resolved, its with object (or undefined) in Env }
+function WithRef(Env: Integer): TNameRef;
+begin
+  Result.Env := Env;
+  Result.Found := -1;
+  Result.IC := -1;
+end;
+
+{ PutValue to a reference ResolveName or LoadIdentThis resolved before the value ran. Resolved: LoadIdentThis's, whose
+  read found the static binding }
+procedure TCompiler.StoreIdentRef(const N: UnicodeString; const Rf: TNameRef; Src: Integer; Resolved: Boolean = False);
 var J, J2, T, C: Integer; Idx: array[0..63] of Integer;
 begin
+  if Rf.Env < 0 then begin StoreRefStatic(N, Rf, Src, Resolved); Exit; end;
   C := WithsFor(N, Idx);
   if (C > 0) and (WithKinds[Idx[0]] = 5) then
   begin
@@ -2702,7 +2718,7 @@ begin
     if not NsInitializing and (WithConsts[Idx[0]] <> nil) and (WithConsts[Idx[0]].IndexOf(N) >= 0) then
       Emit(Ins(opThrowConst, 0, 0, AtomConst(N)))
     else
-      Emit(Ins(opSetProp, Env, Src, NewIC(N)));
+      Emit(Ins(opSetProp, Rf.Env, Src, NewIC(N)));
     Exit;
   end;
   { a namespace's exported const behind a with statement in its body: Env is the namespace's object when no with
@@ -2713,37 +2729,60 @@ begin
     begin
       T := AllocReg;
       LoadIdentInternal(WithNames[Idx[J]], T);
-      Emit(Ins(opSEq, T, T, Env));
+      Emit(Ins(opSEq, T, T, Rf.Env));
       J2 := EmitJ(opJF, T, 0);
       Emit(Ins(opThrowConst, 0, 0, AtomConst(N)));
       PatchHere(J2);
       FreeTo(T);
       Break;
     end;
-  J := EmitJ(opJUndef, Env, 0);
+  J := EmitJ(opJUndef, Rf.Env, 0);
   { 9.1.1.2.5 SetMutableBinding of an object environment }
-  Emit(Ins(opWithSet, Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
+  Emit(Ins(opWithSet, Rf.Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
   J2 := EmitJ(opJmp, 0, 0);
   PatchHere(J);
-  StoreIdentStatic(N, Src, False, Resolved);
+  StoreRefStatic(N, Rf, Src, Resolved);
   PatchHere(J2);
 end;
 
-{ ResolveBinding(N) where with objects can hold it: Env the with object that has N, else undefined (N's static
-  binding), for StoreIdentRef }
-procedure TCompiler.ResolveWithEnv(const N: UnicodeString; Env: Integer; Node: TGocciaASTNode);
-var Idx: array[0..63] of Integer; C, I, T, J: Integer; Ends: TJumpList;
+procedure TCompiler.StoreRefStatic(const N: UnicodeString; const Rf: TNameRef; Src: Integer; Resolved: Boolean);
+begin
+  if Rf.Found < 0 then begin StoreIdentStatic(N, Src, False, Resolved); Exit; end;
+  NoteWrite(N);
+  Emit(Ins(opSetGlobalRef, Src, Rf.Found, Rf.IC));
+end;
+
+{ whether an assignment to N of a value that runs code has to resolve N before the value: where a with object can hold
+  N, or N is the global environment's. Any other binding is known when the code is compiled }
+function TCompiler.NeedsResolve(const N: UnicodeString): Boolean;
+begin
+  Result := (WithsFor(N, WithIdxScratch) > 0) or IsGlobalRef(N);
+end;
+
+{ ResolveBinding(N) (9.4.2) for StoreIdentRef, in registers of its own }
+procedure TCompiler.ResolveName(const N: UnicodeString; Node: TGocciaASTNode; out Rf: TNameRef);
+var Idx: array[0..63] of Integer; C, I, T, J: Integer; Ends: TJumpList; Namespace: Boolean;
 begin
   CheckIdent(N, Node);
   SetLength(Ends, 0);
   C := WithsFor(N, Idx);
+  Namespace := False;
+  for I := 0 to C - 1 do Namespace := Namespace or (WithKinds[Idx[I]] = 5);
+  Rf := WithRef(-1);
+  if C > 0 then Rf.Env := AllocReg;
+  { (a namespace's export is always there, so its name goes no further out) }
+  if not Namespace and IsGlobalRef(N) then
+  begin
+    Rf.Found := AllocReg;
+    Rf.IC := NewIC(N);
+  end;
   for I := 0 to C - 1 do
   begin
     T := AllocRegs(2);
     LoadIdentInternal(WithNames[Idx[I]], T);
     if WithKinds[Idx[I]] = 5 then
     begin
-      Emit(Ins(opMov, Env, T, 0));
+      Emit(Ins(opMov, Rf.Env, T, 0));
       SetLength(Ends, Length(Ends) + 1);
       Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
       FreeTo(T);
@@ -2751,13 +2790,14 @@ begin
     end;
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
-    Emit(Ins(opMov, Env, T, 0));
+    Emit(Ins(opMov, Rf.Env, T, 0));
     SetLength(Ends, Length(Ends) + 1);
     Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
     PatchHere(J);
     FreeTo(T);
   end;
-  Emit(Ins(opLoadUndef, Env, 0, 0));
+  if C > 0 then Emit(Ins(opLoadUndef, Rf.Env, 0, 0));
+  if Rf.Found >= 0 then Emit(Ins(opHasGlobalRef, Rf.Found, 0, Rf.IC));
   for I := 0 to High(Ends) do PatchHere(Ends[I]);
 end;
 
@@ -2925,8 +2965,7 @@ function TCompiler.IsGlobalRef(const N: UnicodeString): Boolean;
 var R: Integer;
 begin
   Result := not ResolveLocal(FS, N, R) and (ResolveUpval(FS, N) < 0) and not (ModImportsVisible and (ModImportSlot(N) >= 0)) and
-    not ((N = 'arguments') and ArgumentsBound) and (GLexIndex(AtomOf(N)) < 0) and
-    ((WithCount = 0) or (WithsFor(N, WithIdxScratch) = 0));
+    not ((N = 'arguments') and ArgumentsBound) and (GLexIndex(AtomOf(N)) < 0);
 end;
 
 procedure TCompiler.StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean; Resolved: Boolean = False);
@@ -6658,7 +6697,7 @@ begin
 end;
 
 procedure TCompiler.CompileVarDecl(D: TGocciaVariableDeclaration);
-var I, R, T, Own: Integer; V: TGocciaVariableInfo;
+var I, R, T, Own: Integer; V: TGocciaVariableInfo; Rf: TNameRef;
 begin
   for I := 0 to High(D.Variables) do
   begin
@@ -6694,14 +6733,18 @@ begin
       MarkInitialized(V.Name);
       Continue;
     end;
-    if V.HasInitializer and (WithsFor(V.Name, WithIdxScratch) > 0) then
+    if V.HasInitializer and ((WithsFor(V.Name, WithIdxScratch) > 0) or
+       ((Goal = 2) and not PureRead(V.Initializer) and IsGlobalRef(V.Name))) then
     begin
       { 14.3.2.1: the initializer goes to ResolveBinding(name), resolved before it runs, which a with object
-        around it can hold }
-      T := FS.FreeReg; AllocRegs(2);
-      ResolveWithEnv(V.Name, T + 1, D);
+        around it can hold. The initializer can delete eval code's var; a Script's stays, so resolving it first shows
+        nothing }
+      T := AllocReg;
+      ResolveName(V.Name, D, Rf);
       CompileFieldValue(V.Initializer, T, V.Name);
-      StoreIdentRef(V.Name, T + 1, T);
+      Own := StrictTypeCode(V.TypeAnnotation, V.Initializer);
+      if (Own <> 0) and (Rf.Env < 0) then Emit(Ins(opCheckType, T, 0, Own));
+      StoreIdentRef(V.Name, Rf, T);
       FreeTo(T);
       Continue;
     end;
@@ -9662,7 +9705,7 @@ procedure TCompiler.CompileAssign(E: TGocciaExpression; Dest: Integer);
 var Save, O, K, V, R, J: Integer; A: TGocciaAssignmentExpression; PA: TGocciaPropertyAssignmentExpression;
   CA: TGocciaComputedPropertyAssignmentExpression; CO: TGocciaCompoundAssignmentExpression;
   PC: TGocciaPropertyCompoundAssignmentExpression; CC: TGocciaComputedPropertyCompoundAssignmentExpression;
-  Op: TGocciaTokenType; IC: Integer; AName: UnicodeString; Discard: Boolean; BOp: TOp;
+  Op: TGocciaTokenType; IC: Integer; AName: UnicodeString; Discard: Boolean; BOp: TOp; Rf: TNameRef;
   { Name: the identifier a logical assignment assigns to, for the NamedEvaluation of an anonymous function or class
     (13.15.2: &&=, ||= and ??= only) }
   procedure Combine(Op: TGocciaTokenType; Cur, ValE: TGocciaExpression; CurReg, Dst: Integer; out ShortJ: Integer;
@@ -9701,15 +9744,14 @@ begin
       else ExprTo(A.Value, R);
       if (Dest <> R) and not Discard then Emit(Ins(opMov, Dest, R, 0));
     end
-    else if WithsFor(A.Name, WithIdxScratch) > 0 then
+    else if (WithsFor(A.Name, WithIdxScratch) > 0) or (not PureRead(A.Value) and IsGlobalRef(A.Name)) then
     begin
       { a namespace's export is tsc's N.x = ..., a property assignment that names no function }
-      if WithKinds[WithIdxScratch[0]] = 5 then AName := '';
+      if (WithsFor(A.Name, WithIdxScratch) > 0) and (WithKinds[WithIdxScratch[0]] = 5) then AName := '';
       { 13.15.2 step 1.a: the reference is resolved before the value is evaluated }
-      K := AllocReg;
-      ResolveWithEnv(A.Name, K, AssignTargetNode(A));
+      ResolveName(A.Name, AssignTargetNode(A), Rf);
       CompileFieldValue(A.Value, Dest, AName);
-      StoreIdentRef(A.Name, K, Dest);
+      StoreIdentRef(A.Name, Rf, Dest);
     end
     else if ResolveLocal(FS, A.Name, R) and (R = Dest) then
     begin
@@ -9719,18 +9761,6 @@ begin
       CompileFieldValue(A.Value, V, AName);
       StoreIdent(A.Name, V, False, AssignTargetNode(A));
       Emit(Ins(opMov, Dest, V, 0));
-    end
-    else if FS.Tpl^.IsStrict and not PureRead(A.Value) and IsGlobalRef(A.Name) then
-    begin
-      { 13.15.2 step 1.a: a strict assignment's reference is resolved before the value runs: a global the value
-        creates leaves it unresolvable (6.2.5.6 PutValue step 2.a: a ReferenceError) }
-      V := AllocReg;
-      Emit(Ins(opHasGlobalRef, V, 0, NewIC(A.Name)));
-      CompileFieldValue(A.Value, Dest, AName);
-      K := EmitJ(opJT, V, 0);
-      Emit(Ins(opThrowConst, 0, 2, AtomConst(A.Name)));
-      PatchHere(K);
-      StoreIdent(A.Name, Dest, False, AssignTargetNode(A), True);
     end
     else
     begin
@@ -9825,7 +9855,7 @@ begin
       K := AllocReg;
       LoadIdentThis(CO.Name, R, K, False, AssignTargetNode(CO));
       Combine(CO.Operator, nil, CO.Value, R, R, J, AName);
-      StoreIdentRef(CO.Name, K, R, True);
+      StoreIdentRef(CO.Name, WithRef(K), R, True);
     end
     else if not (CO.Operator in [gttLogicalAndAssign, gttLogicalOrAssign, gttNullishCoalescingAssign]) and
        ResolveLocal(FS, CO.Name, K) and not BindingIsConst(CO.Name) and not InTDZ(CO.Name) and (BindingType(CO.Name) = 0) and not ParamInTDZ(CO.Name, K) then
@@ -9977,7 +10007,7 @@ begin
       LoadIdentThis(Name, Cur, K, False, E.Operand);
       Emit(Ins(opToNumeric, Cur, Cur, 0));
       Emit(Ins(opIncI, Nw, Cur, Delta));
-      StoreIdentRef(Name, K, Nw, True);
+      StoreIdentRef(Name, WithRef(K), Nw, True);
     end
     else
     begin
@@ -10343,8 +10373,9 @@ end;
 
 procedure TCompiler.BindPattern(P: TGocciaDestructuringPattern; Src: Integer; Declare: Boolean; IsConst: Boolean);
 type
-  TRef = record Kind, O, K: Integer; end;   { Kind 0: none, 1 named property (K the IC), 2 computed, 3 private,
-                                               4 super (EvalSuperRef: O the base, K the key operand) }
+  TRef = record Kind, O, K: Integer; Name: TNameRef; end;   { Kind 0: none, 1 named property (K the IC), 2 computed,
+                                               3 private, 4 super (EvalSuperRef: O the base, K the key operand), 5 a
+                                               name (Name its reference) }
 var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuringPattern; AP: TGocciaArrayDestructuringPattern;
   Prop: TGocciaDestructuringProperty; Name: UnicodeString; Keys, CompKeys: array of Integer; R: Integer; HasRest: Boolean;
   Ref: TRef; Idx: Boolean; Slow, Done: Integer;
@@ -10359,12 +10390,11 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
     if Declare then Exit;
     if Pat is TGocciaRestDestructuringPattern then Pat := TGocciaRestDestructuringPattern(Pat).Argument;
     if Pat is TGocciaAssignmentDestructuringPattern then Pat := TGocciaAssignmentDestructuringPattern(Pat).Left;
-    { an identifier a with object may hold: ResolveBinding before the value is read (Kind 5: O its environment) }
-    if (Pat is TGocciaIdentifierDestructuringPattern) and (WithCount > 0) and
-       (WithsFor(TGocciaIdentifierDestructuringPattern(Pat).Name, WithIdxScratch) > 0) then
+    { a name that a with object or the global environment can hold: ResolveBinding before the value is read }
+    if Pat is TGocciaIdentifierDestructuringPattern then
     begin
-      Result.O := AllocReg;
-      ResolveWithEnv(TGocciaIdentifierDestructuringPattern(Pat).Name, Result.O, Pat);
+      if not NeedsResolve(TGocciaIdentifierDestructuringPattern(Pat).Name) then Exit;
+      ResolveName(TGocciaIdentifierDestructuringPattern(Pat).Name, Pat, Result.Name);
       Result.Kind := 5;
       Exit;
     end;
@@ -10408,7 +10438,9 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
   begin
     if Pat is TGocciaAssignmentDestructuringPattern then Pat := TGocciaAssignmentDestructuringPattern(Pat).Left;
     Result := not Declare and ((Pat is TGocciaMemberExpressionDestructuringPattern) or
-      (Pat is TGocciaPrivateMemberExpressionDestructuringPattern));
+      (Pat is TGocciaPrivateMemberExpressionDestructuringPattern) or
+      ((Pat is TGocciaIdentifierDestructuringPattern) and
+       NeedsResolve(TGocciaIdentifierDestructuringPattern(Pat).Name)));
   end;
   procedure PutRef(const Rf: TRef; ValReg: Integer);
   begin
@@ -10437,7 +10469,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
   begin
     if Rf.Kind = 5 then
     begin
-      { 13.15.5.5 / 13.15.5.6: an identifier through the with chain; PutValue last }
+      { 13.15.5.5 / 13.15.5.6: a name resolved before the value was read; PutValue last }
       if Pat is TGocciaAssignmentDestructuringPattern then
       begin
         AD := TGocciaAssignmentDestructuringPattern(Pat);
@@ -10446,14 +10478,14 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
         CompilePatternDefault(AD, ValReg);
         PatchHere(Sk);
         NsInitializing := InitStores;
-        StoreIdentRef(TGocciaIdentifierDestructuringPattern(AD.Left).Name, Rf.O, ValReg);
+        StoreIdentRef(TGocciaIdentifierDestructuringPattern(AD.Left).Name, Rf.Name, ValReg);
         NsInitializing := False;
       end
       else
       begin
         if Pat is TGocciaRestDestructuringPattern then Pat := TGocciaRestDestructuringPattern(Pat).Argument;
         NsInitializing := InitStores;
-        StoreIdentRef(TGocciaIdentifierDestructuringPattern(Pat).Name, Rf.O, ValReg);
+        StoreIdentRef(TGocciaIdentifierDestructuringPattern(Pat).Name, Rf.Name, ValReg);
         NsInitializing := False;
       end;
     end
@@ -10532,8 +10564,17 @@ begin
     SetLength(CompKeys, 0);
     HasRest := (OP.Properties.Count > 0) and (OP.Properties[OP.Properties.Count - 1].Pattern is TGocciaRestDestructuringPattern);
     { the first property read does the check, unless a key expression or a reference is evaluated before it }
-    if (OP.Properties.Count = 0) or OP.Properties[0].Computed or
-       (OP.Properties[0].Pattern is TGocciaRestDestructuringPattern) or IsRefTarget(OP.Properties[0].Pattern) then
+    if (OP.Properties.Count > 0) and not OP.Properties[0].Computed and IsRefTarget(OP.Properties[0].Pattern) then
+    begin
+      { the first property's read, for its message, where there is nothing to read from }
+      V := AllocReg;
+      J := EmitJ(opJNotNullish, Src, 0);
+      Emit(Ins(opGetProp, V, Src, NewIC(OP.Properties[0].Key)));
+      PatchHere(J);
+      FreeTo(V);
+    end
+    else if (OP.Properties.Count = 0) or OP.Properties[0].Computed or
+       (OP.Properties[0].Pattern is TGocciaRestDestructuringPattern) then
     begin
       { 14.3.3.1 / 8.6.2: RequireObjectCoercible, with no property read to do it }
       V := AllocReg;

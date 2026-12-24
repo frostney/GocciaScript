@@ -9600,6 +9600,42 @@ begin
   PopRoots(1);
 end;
 
+{ opHasGlobalRef where its cache does not answer: §9.1.1.4.1 HasBinding(N) of the global environment }
+function XHasGlobalRef(Key: PStr; var Found: Boolean): Boolean; noinline;
+var O: PObj; Observable: Boolean;
+begin
+  O := ObjOf(GlobalObj);
+  Found := (GLexFind(Key) >= 0) or (ShapeLookup(O^.Shape, Key) >= 0);
+  Result := Found or InheritedHasV(O, Key, Found, Observable);
+end;
+
+{ opSetGlobalRef where its cache does not answer: §6.2.5.6 PutValue(V, W) for the reference opHasGlobalRef resolved.
+  Found: the global environment had the name then. A name it did not have is a ReferenceError in strict code (step 2.a)
+  and becomes a property of the global object in non-strict code (step 2.c), whatever the value has declared since }
+function XSetGlobalRef(IC: PPropIC; V: TValue; Found, Strict: Boolean): Boolean; noinline;
+var CI: Integer; O: PObj;
+begin
+  if not Found then
+  begin
+    if Strict then Exit(XThrowNotDefined(IC^.Key));
+    Exit(SetVS(GlobalObj, IC^.Key, V, False));
+  end;
+  CI := GLexFind(IC^.Key);
+  if CI >= 0 then Exit(GLexSet(CI, V));
+  O := ObjOf(GlobalObj);
+  CI := ShapeLookup(O^.Shape, IC^.Key);
+  if CI < 0 then Exit(XGlobalSetInherited(IC^.Key, V, True, Strict));
+  { (as opSetGlobal caches it: never a strict-types typed var's) }
+  if ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and (GlobalVarType(IC^.Key) = 0) then
+  begin
+    IC^.Shape := O^.Shape;
+    IC^.Slot := CI;
+    SetSlot(O, CI, V);
+    Exit(True);
+  end;
+  Result := SetVS(GlobalObj, IC^.Key, V, Strict);
+end;
+
 { a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
 function XPrivateKey(Name: PStr; Flags: Word): PStr; noinline;
 begin
@@ -10046,12 +10082,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..84] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -10082,6 +10118,21 @@ begin
   for N := 0 to A^.Len - 1 do
     if P[N] <> Q[N] then Exit(False);
   Result := True;
+end;
+
+{ FastLoop's opHasGlobalRef and opSetGlobal, out of line for its registers: whether the global object still has the
+  cached shape, so the name is there; and the store to its cached slot }
+function FastHasGlobal(IC: PPropIC): Boolean; noinline;
+begin
+  Result := ObjOf(GlobalObj)^.Shape = IC^.Shape;
+end;
+
+function FastSetGlobal(IC: PPropIC; V: TValue): Boolean; noinline;
+var O: PObj;
+begin
+  O := ObjOf(GlobalObj);
+  Result := O^.Shape = IC^.Shape;
+  if Result then SetSlot(O, IC^.Slot, V);
 end;
 
 { FastLoop's opGetElem past its fast paths, as Execute's: GetElemV, its result in Dst^ }
@@ -10879,7 +10930,7 @@ var
   Counted: Boolean;
   {$IFDEF GOCCIA_NO_THREADS}CountedFast: Boolean;{$ENDIF}
   Key: PStr;
-  Bool, Obs: Boolean;
+  Bool: Boolean;
   H: ^THandler;
   Done: Boolean;
   Ok: Boolean;
@@ -12938,25 +12989,34 @@ LReload:
       opHasGlobalRef:
         begin
           IC := @Tpl^.ICs[I shr 40];
-          O := ObjOf(GlobalObj);
-          Bool := (GLexFind(IC^.Key) >= 0) or (ShapeLookup(O^.Shape, IC^.Key) >= 0);
-          if not Bool then
+          if ObjOf(GlobalObj)^.Shape = IC^.Shape then R[A] := VTrue
+          else
           begin
             Fr^.PC := PC;
-            if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
+            if not XHasGlobalRef(IC^.Key, Bool) then goto LThrow;
+            R[A] := MkBool(Bool);
           end;
-          R[A] := MkBool(Bool);
+        end;
+      opSetGlobalRef:
+        begin
+          IC := @Tpl^.ICs[I shr 40];
+          B := (I shr 24) and $FFFF;
+          O := ObjOf(GlobalObj);
+          if (R[B] = VTrue) and (O^.Shape = IC^.Shape) then SetSlot(O, IC^.Slot, R[A])
+          else
+          begin
+            Fr^.PC := PC;
+            if not XSetGlobalRef(IC, R[A], R[B] = VTrue, Tpl^.IsStrict) then goto LThrow;
+          end;
         end;
       opThrowConst:
         begin
           Fr^.PC := PC;
-          { B = 1: 13.5.1.2 delete of a super reference; 2: a strict assignment to a binding (Consts[C]) its object
-            environment lost; 3: a ReferenceError with the message Consts[C] (Annex B call assignment targets); 4: a
-            TypeError with the message Consts[C] (an enum member with no initializer after a member that is no
-            Number) }
+          { B = 1: 13.5.1.2 delete of a super reference; 3: a ReferenceError with the message Consts[C] (Annex B call
+            assignment targets); 4: a TypeError with the message Consts[C] (an enum member with no initializer after a
+            member that is no Number) }
           case (I shr 24) and $FFFF of
             1: ThrowError('ReferenceError', 'Unsupported reference to ''super''');
-            2: XThrowNotDefined(PStr(PtrOf(K[I shr 40])));
           else XThrowConstMessage((I shr 24) and $FFFF, PStr(PtrOf(K[I shr 40])));
           end;
           goto LThrow;

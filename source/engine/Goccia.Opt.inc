@@ -611,7 +611,7 @@ begin
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI:
       begin R(B); WFrom := A; WTo := A; end;
     opGetMethod: begin R(B); WFrom := A; WTo := A + 1; end;
-    opSetProp, opDefProp, opDefField, opArrPush: begin R(A); R(B); end;
+    opSetProp, opDefProp, opDefField, opArrPush, opSetGlobalRef: begin R(A); R(B); end;
     opArrHole, opSetGlobal, opSetUpv: R(A);
     opMov: begin R(B); WFrom := A; WTo := A; end;
     opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opClosure: begin WFrom := A; WTo := A; end;
@@ -621,7 +621,7 @@ begin
     opShr, opUShr, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe:
       begin R(B); R(C); WFrom := A; WTo := A; end;
     opSetElem, opDefFieldC: begin R(A); R(B); R(C); end;
-    opGetGlobal, opTypeofGlobal, opGetUpv, opNewObj, opLoadHole: begin WFrom := A; WTo := A; end;
+    opGetGlobal, opTypeofGlobal, opHasGlobalRef, opGetUpv, opNewObj, opLoadHole: begin WFrom := A; WTo := A; end;
     { an import binding (the cell table in B) }
     opModGet: begin R(B); WFrom := A; WTo := A; end;
     { an import read through its cache register (C shr 12) and the table in B, or through upvalues: the baseline's
@@ -3121,12 +3121,12 @@ var I: QWord;
 begin
   I := OIns(PC);
   case OOpOf(I) of
-    opNop, opSetUpv, opSetGlobal, opSetGLex, opSetProp, opSetElem, opArrPush, opCheckHole, opRet, opRetUndef,
+    opNop, opSetUpv, opSetGlobal, opSetGlobalRef, opSetGLex, opSetProp, opSetElem, opArrPush, opCheckHole, opRet, opRetUndef,
     opThrow, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
     opJNSEq, opJSEq, opJNotArrIdx: Result := False;
     opGetMethod: Result := (OA(I) = R) or (OA(I) + 1 = R);
     opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv, opGetGlobal,
-    opTypeofGlobal, opGetGLex, opGetProp, opGetElem, opGetLength, opIn, opInstanceof,
+    opTypeofGlobal, opHasGlobalRef, opGetGLex, opGetProp, opGetElem, opGetLength, opIn, opInstanceof,
     opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
     opNeg, opBitNot, opNot, opTypeof, opToNum, opToNumeric, opToStr, opToPropKey,
