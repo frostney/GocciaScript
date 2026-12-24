@@ -241,7 +241,6 @@ branches on `WASI`.
 | `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
 | `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
-| `GOCCIA_NO_LIBM` | C math library | `FdLibm`, a port of fdlibm 5.3, computes `Math`'s functions, and `Goccia.NumberRemainder` `%` |
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).

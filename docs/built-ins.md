@@ -37,8 +37,8 @@ The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CL
 
 | Built-ins | Implementation |
 |-----------|----------------|
-| Object, Function, Array constructor, String, Number, Boolean, Symbol, Map, Set, error constructors, Math, JSON object, `globalThis`, `parseInt` and the other global functions | `Goccia.Builtins` |
-| Number formatting, Math extras, `Math.pow` (`Goccia.NumberExponentiation`), URI functions, `eval` | `Goccia.Builtins4` |
+| Object, Function, Array constructor, String, Number, Boolean, Symbol, Map, Set, error constructors, Math, `Math.pow` (over `Goccia.NumberExponentiation`), JSON object, `globalThis`, `parseInt` and the other global functions | `Goccia.Builtins` |
+| Number formatting, Math extras, URI functions, `eval` | `Goccia.Builtins4` |
 | BigInt, generators, `__proto__` | `Goccia.Builtins2` |
 | `Symbol.for`, WeakMap, WeakSet, property descriptors, Proxy, Reflect | `Goccia.Builtins3`, with the object model in `Goccia.ObjModel` and weak entries in `Goccia.Weak` |
 | `Array.prototype` and the Array statics | `Goccia.ArrayProto` |
@@ -105,7 +105,9 @@ Implements the [ECMAScript Math object](https://developer.mozilla.org/en-US/docs
 
 **Full standard compliance** — all standard constants and methods are available.
 
-**`Math.pow` and `**`** — both compute ES2026 §6.1.6.1.3 `Number::exponentiate` through one function, `Goccia.Core`'s `NumberExponentiate`. The cases ECMAScript fixes come first: a NaN exponent, and a base of magnitude 1 with an infinite exponent, give `NaN`. For a positive finite base, `x ** 0.5` is `Math.sqrt(x)`, correctly rounded on every target. `x ** -1` is the correctly rounded `1 / x` on every target (`Goccia.NumberExponentiation`), which a `pow` within one ULP misses for about one base in a thousand; for a base of magnitude 2^1022 or more, whose reciprocal is subnormal or the smallest normal, it is rounded in integer arithmetic. Every other exponent goes to the C library's `pow` (glibc, or the Universal CRT on Windows), except on macOS, whose libm rounds a subnormal result differently: there it is `Goccia.NumberExponentiation`, a port of the `pow` of Arm's optimized-routines (the algorithm of glibc and musl), within 0.54 ULP of the exact value. FPC's i386 builds compute doubles in SSE2, so a product or quotient rounds once there too ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
+**The same result on every platform** — the transcendental functions, `cbrt` and `hypot` of two arguments come from `FdLibm`, the engine's own port of fdlibm, and never from the platform's C library, so a script computes the same numbers on Linux, macOS, Windows and WebAssembly ([ADR 0323](adr/0323-every-target-computes-math-with-the-engine-s-own-ports.md)). fdlibm is also what V8's `Math` derives from. The results of most functions are V8's too, bit for bit; `cbrt`, `log10`, `hypot`, `**` and rarely `tanh` can differ in the last bit, and `cosh` and `sinh` between 709.78 and their overflow at 710.48.
+
+**`Math.pow` and `**`** — both compute ES2026 §6.1.6.1.3 `Number::exponentiate` through one function, `NumberExponentiation` (`Goccia.NumberExponentiation`). The cases ECMAScript fixes come first: a NaN exponent, and a base of magnitude 1 with an infinite exponent, give `NaN`. For a positive finite base, `x ** 0.5` is `Math.sqrt(x)`, correctly rounded. `x ** -1` is the correctly rounded `1 / x`, which a `pow` within one ULP misses for about one base in a thousand; for a base of magnitude 2^1022 or more, whose reciprocal is subnormal or the smallest normal, it is rounded in integer arithmetic. Every other exponent goes through a port of the `pow` of Arm's optimized-routines (the algorithm of glibc and musl), within 0.54 ULP of the exact value. FPC's i386 builds compute doubles in SSE2, so a product or quotient rounds once there too ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 **Extras:**
 

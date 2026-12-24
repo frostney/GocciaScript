@@ -17,6 +17,7 @@ const
   INFINITY_BITS_SHIFTED: UInt64 = UInt64($7FF) shl 53;
   FRACTION_MASK: UInt64 = $000FFFFFFFFFFFFF;
   HIDDEN_BIT: UInt64 = $0010000000000000;
+  FREE_BITS = 11; // above a 53-bit significand in 64 bits
 
 { Copyright (C) 2005-2020 Rich Felker, et al.
 
@@ -38,14 +39,15 @@ const
   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
   IN THE SOFTWARE.
 
-  Bit-level port of musl libc src/math/fmod.c, blob
-  6849722bac50e477b9210f57f0271dcdabd8ae0c. }
+  Port of musl libc src/math/fmod.c, blob
+  6849722bac50e477b9210f57f0271dcdabd8ae0c, with its division a word at a time.
+  The remainder is exact, so the result is the same. }
 
 // ES2026 §6.1.6.1.6 Number::remainder(n, d)
 function NumberRemainder(const ANumerator, ADenominator: Double): Double;
 var
   NumeratorBits, DenominatorBits, ShiftedBits: UInt64;
-  NumeratorExponent, DenominatorExponent: Integer;
+  NumeratorExponent, DenominatorExponent, QuotientBits, StepBits: Integer;
   NumeratorSign: UInt64;
 begin
   NumeratorBits := DoubleToBits(ANumerator);
@@ -94,30 +96,38 @@ begin
   else
     DenominatorBits := (DenominatorBits and FRACTION_MASK) or HIDDEN_BIT;
 
-  while NumeratorExponent > DenominatorExponent do
+  // musl divides one bit of the quotient at a time. A division here gives as
+  // many as fit in 64 bits: all of them for operands of similar size.
+  QuotientBits := NumeratorExponent - DenominatorExponent;
+  NumeratorExponent := DenominatorExponent;
+  if QuotientBits <= FREE_BITS then
+    NumeratorBits := (NumeratorBits shl QuotientBits) mod DenominatorBits
+  else
   begin
-    if NumeratorBits >= DenominatorBits then
+    // A denominator whose fraction ends in zeros, such as an integer, divides
+    // with fewer bits, which leaves more for each step.
+    StepBits := BsfQWord(DenominatorBits);
+    if StepBits > QuotientBits then
+      StepBits := QuotientBits;
+    DenominatorBits := DenominatorBits shr StepBits;
+    Dec(QuotientBits, StepBits);
+    Inc(NumeratorExponent, StepBits);
+    NumeratorBits := NumeratorBits mod DenominatorBits;
+    StepBits := 63 - BsrQWord(DenominatorBits);
+    while QuotientBits > 0 do
     begin
-      if NumeratorBits = DenominatorBits then
-        Exit(BitsToDouble(NumeratorSign));
-      NumeratorBits := NumeratorBits - DenominatorBits;
+      if StepBits > QuotientBits then
+        StepBits := QuotientBits;
+      NumeratorBits := (NumeratorBits shl StepBits) mod DenominatorBits;
+      Dec(QuotientBits, StepBits);
     end;
-    NumeratorBits := NumeratorBits shl 1;
-    Dec(NumeratorExponent);
   end;
+  if NumeratorBits = 0 then
+    Exit(BitsToDouble(NumeratorSign));
 
-  if NumeratorBits >= DenominatorBits then
-  begin
-    if NumeratorBits = DenominatorBits then
-      Exit(BitsToDouble(NumeratorSign));
-    NumeratorBits := NumeratorBits - DenominatorBits;
-  end;
-
-  while (NumeratorBits shr 52) = 0 do
-  begin
-    NumeratorBits := NumeratorBits shl 1;
-    Dec(NumeratorExponent);
-  end;
+  StepBits := 52 - BsrQWord(NumeratorBits);
+  NumeratorBits := NumeratorBits shl StepBits;
+  Dec(NumeratorExponent, StepBits);
 
   if NumeratorExponent > 0 then
     NumeratorBits := (NumeratorBits - HIDDEN_BIT) or

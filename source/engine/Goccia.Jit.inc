@@ -2608,7 +2608,7 @@ begin
         VStack[Fr^.Base + A] := V;
       end;
     opPow:
-      if IsNumber(VA) and IsNumber(VB) then R[A] := MkNumber(NumberExponentiate(NumOf(VA), NumOf(VB)))
+      if IsNumber(VA) and IsNumber(VB) then R[A] := MkNumber(NumberExponentiation(NumOf(VA), NumOf(VB)))
       else
       begin
         if not ArithSlow(opPow, VA, VB, V) then Exit(False);

@@ -31,7 +31,7 @@ implementation
 
 uses
   NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
-  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath,
+  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, FdLibm, Goccia.NumberExponentiation,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -2777,19 +2777,19 @@ begin
     2: D := DCeil(D);
     3: D := DRound(D);
     4: D := Sqrt(D);
-    5: D := c_sin(D);
-    6: D := c_cos(D);
-    7: D := c_tan(D);
-    8: D := c_atan(D);
-    9: D := c_exp(D);
-    10: D := c_log(D);
+    5: D := FdlibmSin(D);
+    6: D := FdlibmCos(D);
+    7: D := FdlibmTan(D);
+    8: D := FdlibmAtan(D);
+    9: D := FdlibmExp(D);
+    10: D := FdlibmLog(D);
     11: D := DTrunc(D);
     12: if D > 0 then D := 1 else if D < 0 then D := -1;
-    13: D := c_asin(D);
-    14: D := c_acos(D);
-    15: D := c_log2(D);
-    16: D := c_log10(D);
-    17: D := c_cbrt(D);
+    13: D := FdlibmAsin(D);
+    14: D := FdlibmAcos(D);
+    15: D := FdlibmLog2(D);
+    16: D := FdlibmLog10(D);
+    17: D := FdlibmCbrt(D);
   end;
   Res := MkNumber(D);
   Result := True;
@@ -2878,7 +2878,7 @@ var A, B: Double;
 begin
   if not NumArg(Args, Argc, 1, A) then Exit(False);
   if not NumArg(Args, Argc, 2, B) then Exit(False);
-  Res := MkNumber(NumberExponentiate(A, B));
+  Res := MkNumber(NumberExponentiation(A, B));
   Result := True;
 end;
 
@@ -2887,7 +2887,7 @@ var A, B: Double;
 begin
   if not NumArg(Args, Argc, 1, A) then Exit(False);
   if not NumArg(Args, Argc, 2, B) then Exit(False);
-  Res := MkNumber(c_atan2(A, B));
+  Res := MkNumber(FdlibmAtan2(A, B));
   Result := True;
 end;
 
@@ -2908,7 +2908,7 @@ begin
   if Inf then begin Res := MkDouble(Infinity); Exit(True); end;
   if NaNSeen then begin Res := MkDouble(NaN); Exit(True); end;
   if M = 0 then begin Res := MkInt(0); Exit(True); end;
-  if Argc = 2 then begin Res := MkNumber(c_hypot(Vals[0], Vals[1])); Exit(True); end;
+  if Argc = 2 then begin Res := MkNumber(FdlibmHypot(Vals[0], Vals[1])); Exit(True); end;
   S := 0;
   for I := 0 to Argc - 1 do S := S + Sqr(Vals[I] / M);
   Res := MkNumber(Sqrt(S) * M);
