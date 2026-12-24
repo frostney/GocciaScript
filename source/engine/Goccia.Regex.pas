@@ -102,7 +102,7 @@ type
       Backward, Scan: Boolean): Boolean;
     function Candidate(P: Integer): Integer;
     function AnalyzeAnchor: Integer;
-    procedure AnalyzeFirst;
+    procedure AnalyzeFirst(TableBytes: Int64);
     procedure AnalyzePossessive(TableBytes: Int64);
     procedure Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
     function Execute(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
@@ -526,7 +526,7 @@ begin
     Int64(Length(FLits)) * SizeOf(UnicodeString) + Int64(Length(FLitFrom)) * SizeOf(Integer);
   Inc(Bytes, SynthesizedRangeBytes);
   for I := 0 to High(FLits) do Inc(Bytes, Int64(Length(FLits[I])) * SizeOf(WideChar));
-  AnalyzeFirst;
+  AnalyzeFirst(Bytes);
   AnalyzePossessive(Bytes);   { its search's tables beside the matcher's }
   if not FCharge.TryGrow(Bytes) then RaiseRegExpMemoryLimit;
   if GetEnvironmentVariable('GOCCIA_REDBG') <> '' then
@@ -1419,6 +1419,7 @@ type
   TPathsToFollow = record
     Items: array of Integer;
     Count: Integer;
+    TableBytes: Int64;   { what is held beside the list, for the memory limit }
     procedure Add(PC: Integer);
     function Take(out PC: Integer): Boolean;
   end;
@@ -1428,7 +1429,7 @@ begin
   if Count = Length(Items) then
   begin
     { the old block may stay while the RTL copies it into the new one }
-    CheckRegExpWorkspace((Int64(Count) * 3 + 16) * SizeOf(Integer));
+    CheckRegExpWorkspace(TableBytes + (Int64(Count) * 3 + 16) * SizeOf(Integer));
     SetLength(Items, Count * 2 + 16);
   end;
   Items[Count] := PC;
@@ -1449,6 +1450,7 @@ begin
   if FEmpty or (FCodeLen = 0) then Exit(0);
   SetLength(Seen, FCodeLen);
   Paths := Default(TPathsToFollow);
+  Paths.TableBytes := Int64(FCodeLen) * (SizeOf(UInt32) + SizeOf(Boolean));
   Paths.Add(0);
   Result := 1;
   while Paths.Take(PC) do
@@ -1470,7 +1472,7 @@ end;
 
 { the set of code units a match can start with, from every path's first consuming instruction; off when a
   path can match without consuming (or starts with something this does not follow) }
-procedure TRegexMatcher.AnalyzeFirst;
+procedure TRegexMatcher.AnalyzeFirst(TableBytes: Int64);
 var Seen: array of Boolean; Paths: TPathsToFollow; I: Integer;
   { the path from PC to its first consuming instruction, whose code units join the set; False when it can match
     without consuming, or meets something this does not follow }
@@ -1526,6 +1528,7 @@ begin
   if FEmpty or (FCodeLen = 0) then Exit;
   SetLength(Seen, FCodeLen);
   Paths := Default(TPathsToFollow);
+  Paths.TableBytes := TableBytes + FCodeLen;
   Paths.Add(0);
   FFirstOn := True;
   while FFirstOn and Paths.Take(I) do FFirstOn := Follow(I);

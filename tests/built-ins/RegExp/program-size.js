@@ -1,5 +1,5 @@
 /*---
-description: A regular expression whose compiled program does not fit the VM's operands is a SyntaxError
+description: A regular expression whose compiled program does not fit the VM's operands is a SyntaxError, and one with a million choices needs no native stack for them
 features: [RegExp, Goccia]
 ---*/
 
@@ -47,7 +47,8 @@ describe.runIf(is64Bit)("regular expression program size", () => {
 // Each item compiles to a split, a choice between two ways on. The passes that
 // look for a pattern's possible starts used to recurse at each split, so
 // 1,500,000 of them overflowed the 64 MiB stack a test file runs on (#2824).
-// Other targets have less memory and a smaller stack: fewer items did it there.
+// A 32-bit process has less memory, and WebAssembly a smaller stack too, which
+// 300,000 items overflowed.
 const gcStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
 describe.skipIf(gcStress)("a pattern with a split for each of its items", () => {
   const ITEMS = is64Bit ? 1500000 : 300000;
@@ -58,9 +59,15 @@ describe.skipIf(gcStress)("a pattern with a split for each of its items", () => 
     expect(re.test("c")).toBe(false);
   });
 
-  // Matching these takes more steps than the engine allows, or more instructions than a program holds at 1,500,000.
-  test.each([["[ab]?", ITEMS], ["(?=a)?", 300000]])("%s repeated %i times compiles", (item, count) => {
-    expect(new RegExp(item.repeat(count) + "b")).toBeInstanceOf(RegExp);
+  // An item with a lookahead takes more instructions: a program holds no 1,400,000 of them.
+  test("an optional lookahead repeated, then b", () => {
+    const re = new RegExp("(?=a)?".repeat(is64Bit ? 1300000 : 300000) + "b");
+    expect(re.exec("cb").index).toBe(1);
+  });
+
+  // Matching this one takes more steps than the engine allows.
+  test("an optional character class repeated compiles", () => {
+    expect(new RegExp("[ab]?".repeat(ITEMS) + "b")).toBeInstanceOf(RegExp);
   });
 
   test("^ in each of them still matches at the start only", () => {
