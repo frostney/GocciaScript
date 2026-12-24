@@ -122,8 +122,9 @@ test("an error from a nested array's getter leaves flat usable", () => {
 const is64Bit = typeof Goccia !== "undefined" &&
   ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
 
-test.runIf(is64Bit && !gcStress)("flat flattens an array nested 200,000 deep", () => {
-  expect(nest(200000, 7).flat(Infinity)).toEqual([7]);
+// The guard sees 8 MiB of a file thread's 64 MiB on Linux and 16 MiB on Windows (#3461).
+test.runIf(is64Bit && !gcStress)("flat flattens an array nested 50,000 deep", () => {
+  expect(nest(50000, 7).flat(Infinity)).toEqual([7]);
 });
 
 describe("an array nested deeper than the native stack", () => {
