@@ -244,11 +244,7 @@ describe("text contrast", () => {
     const links = declaring(
       "--accent: light-dark(var(--amber-2), var(--amber))",
     );
-    for (const box of [
-      ".prestable-banner",
-      ".docs-main th",
-      ".docs-mobile-nav",
-    ])
+    for (const box of [".prestable-banner", ".docs-prose th"])
       expect(links).toContain(box);
   });
 });

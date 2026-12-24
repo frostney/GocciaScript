@@ -138,9 +138,10 @@ describe("resolveMarkdownRoute", () => {
   test("maps HTML page paths to markdown routes", () => {
     expect(resolveMarkdownRoute(undefined)).toEqual({ kind: "home" });
     expect(resolveMarkdownRoute([])).toEqual({ kind: "home" });
-    expect(resolveMarkdownRoute(["docs"])).toEqual({
+    expect(resolveMarkdownRoute(["docs"])).toEqual({ kind: "docs-index" });
+    expect(resolveMarkdownRoute(["docs", "overview"])).toEqual({
       kind: "docs",
-      id: "readme",
+      id: "overview",
     });
     expect(resolveMarkdownRoute(["docs", "language"])).toEqual({
       kind: "docs",

@@ -7,7 +7,10 @@ import {
 } from "@/lib/compatibility-text";
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
+import { docsList } from "@/lib/docs-list";
 import {
+  DOCS_DESCRIPTION,
+  DOCS_TITLE,
   docsPageDescription,
   docsPageTitle,
   docsSource,
@@ -91,6 +94,7 @@ import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
+  | { kind: "docs-index" }
   | { kind: "docs"; id: string }
   | { kind: "installation" }
   | { kind: "compatibility" }
@@ -142,7 +146,7 @@ function releaseSummary(release: ReleaseInfo | null): string {
 }
 
 function docPageForId(id: string) {
-  return docsSource.getPage(id === "readme" ? undefined : [id]);
+  return docsSource.getPage([id]);
 }
 
 function pickExample(
@@ -166,7 +170,7 @@ export function resolveMarkdownRoute(
 
   const [section, id] = path;
   if (section === "docs") {
-    if (path.length === 1) return { kind: "docs", id: "readme" };
+    if (path.length === 1) return { kind: "docs-index" };
     if (path.length === 2 && id && docPageForId(id)) {
       return { kind: "docs", id };
     }
@@ -180,6 +184,20 @@ export function resolveMarkdownRoute(
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
   return null;
+}
+
+/** `/docs`: every page of the docs in its group. */
+export function renderDocsIndexMarkdown(): string {
+  return [
+    frontmatter(`${DOCS_TITLE} - GocciaScript`, DOCS_DESCRIPTION),
+    "",
+    `# ${DOCS_TITLE}`,
+    "",
+    DOCS_DESCRIPTION,
+    "",
+    docsList(),
+    "",
+  ].join("\n");
 }
 
 async function docsMarkdown(id: string): Promise<string | null> {
@@ -662,6 +680,8 @@ export async function createSiteMarkdown(
   switch (route.kind) {
     case "home":
       return homeMarkdown();
+    case "docs-index":
+      return renderDocsIndexMarkdown();
     case "docs":
       return docsMarkdown(route.id);
     case "installation":

@@ -4,7 +4,7 @@ import { docsSource } from "@/lib/docs-source";
 
 describe("Fumadocs repository source", () => {
   test("derives the established routes from repository Markdown paths", () => {
-    expect(docsSource.getPage(undefined)?.path).toBe("README.md");
+    expect(docsSource.getPage(["overview"])?.path).toBe("README.md");
     expect(docsSource.getPage(["language"])?.path).toBe("docs/language.md");
     expect(docsSource.getPage(["contributing-workflow"])?.path).toBe(
       "docs/contributing/workflow.md",
