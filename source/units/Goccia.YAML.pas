@@ -109,11 +109,11 @@ const
   { A collection key becomes text, and inside another key that text is escaped,
     so it can double with each level, as it can with each alias. The keys of a
     stream may take this much text and KEY_TEXT_PER_SOURCE_CHAR times the
-    stream's length, the text KeyIdentity builds included, and KEY_TEXT_MAX at
-    most, which keeps every length in an Integer. }
+    stream's length, the text KeyIdentity builds included. KEY_TEXT_MAX stops
+    a long stream from buying seconds of that work. }
   KEY_TEXT_BASE = 1024 * 1024;
   KEY_TEXT_PER_SOURCE_CHAR = 16;
-  KEY_TEXT_MAX = 512 * 1024 * 1024;
+  KEY_TEXT_MAX = 16 * 1024 * 1024;
   { the longest special float, '+.inf' or '-.inf', once its separators are
     removed }
   SPECIAL_FLOAT_MAX_LENGTH = 5;

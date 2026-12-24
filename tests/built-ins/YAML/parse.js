@@ -1186,41 +1186,54 @@ database:
     expect(() => YAML.parse(" ".repeat(10000) + "\x01")).toThrow(SyntaxError);
   });
 
-  test("refuses collection keys whose text grows past the bound", () => {
-    const parseError = (source) => {
-      try {
-        YAML.parse(source);
-      } catch (error) {
-        return [error.name, error.message];
-      }
-      return undefined;
+  describe("the text of collection keys", () => {
+    const expectTooLong = (source) => {
+      expect(() => YAML.parse(source)).toThrow(SyntaxError);
+      expect(() => YAML.parse(source)).toThrow("The text of the collection keys is too long.");
     };
-    // a key inside a key is escaped again: its text doubles with each level
-    expect(Object.keys(YAML.parse("? ? ? 1"))).toEqual(['{"{\\"1\\": null}": null}']);
-    expect(Object.keys(YAML.parse("? ".repeat(16) + "1"))[0].length).toBe(65655);
-    expect(parseError("? ".repeat(60) + "1")).toEqual([
-      "SyntaxError",
-      expect.stringContaining("The text of the collection keys is too long"),
-    ]);
-    expect(parseError("? ".repeat(250) + "1")[0]).toBe("SyntaxError");
-    // so does an alias of a collection of aliases
-    const levels = Array.from({ length: 40 }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]\n`);
-    const doubled = "a0: &a0 [x, x]\n" + levels.join("");
-    expect(parseError(doubled + "? *a40\n: 1\n")[0]).toBe("SyntaxError");
-    expect(parseError(doubled + "? {b: *a40}\n: 1\n")[0]).toBe("SyntaxError");
-    expect(parseError(doubled + "? !t {b: *a40}\n: 1\n")[0]).toBe("SyntaxError");
-    // the bound is on all keys together, wherever they stand
-    const many = Array.from({ length: 2000 }, (_, i) => `- ? [*a10, ${i}]\n`);
-    expect(parseError(doubled + "keys:\n" + many.join(""))[0]).toBe("SyntaxError");
-  });
+    // each level holds the one below twice
+    const aliases = (levels) =>
+      "a0: &a0 [x, x]\n" +
+      Array.from({ length: levels }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]\n`).join("");
+    const manyKeys = (tag) =>
+      aliases(10) + "keys:\n" + Array.from({ length: 2000 }, (_, i) => `- ? ${tag}[*a10, ${i}]\n`).join("");
 
-  test("keeps long and many collection keys that are written out", () => {
-    const items = Array.from({ length: 100000 }, (_, i) => (i % 2 === 0 ? "~" : "'\"\\'"));
-    const long = YAML.parse("? [" + items.join(",") + "]\n: 1\n");
-    expect(Object.keys(long)[0]).toBe(
-      "[" + items.map((item) => (item === "~" ? "null" : '"\\"\\\\"')).join(", ") + "]",
-    );
-    const many = Array.from({ length: 20000 }, (_, i) => `? {a: [${i}]}\n: ${i}\n`);
-    expect(Object.values(YAML.parse(many.join(""))).length).toBe(20000);
+    test("doubles with each key inside a key", () => {
+      expect(Object.keys(YAML.parse("? ? ? 1"))).toEqual(['{"{\\"1\\": null}": null}']);
+      expect(Object.keys(YAML.parse("? ".repeat(16) + "1"))[0].length).toBe(65655);
+    });
+
+    test.each([20, 60, 250])("is refused past the bound with %i keys inside each other", (depth) => {
+      expectTooLong("? ".repeat(depth) + "1");
+    });
+
+    test.each(["*a40", "{b: *a40}", "!t {b: *a40}"])("is refused past the bound in the key %s", (key) => {
+      expectTooLong(aliases(40) + `? ${key}\n: 1\n`);
+    });
+
+    test("counts twice, once for the check for equal keys", () => {
+      expect(Object.keys(YAML.parse(aliases(15) + "? *a15\n: 1\n"))[16].length).toBe(458748);
+      expectTooLong(aliases(16) + "? *a16\n: 1\n");
+    });
+
+    test.each(["", "!t "])("is bounded for all keys of a stream together, with the tag %j", (tag) => {
+      expectTooLong(manyKeys(tag));
+    });
+
+    test("is bounded in a long stream too", () => {
+      const long = "# " + "x".repeat(2000000) + "\n" + aliases(20) + "? *a20\n: 1\n";
+
+      expect(() => YAML.parse(long)).toThrow("The text of the collection keys is too long.");
+    });
+
+    test("of long and many keys written out stays below the bound", () => {
+      const items = Array.from({ length: 100000 }, (_, i) => (i % 2 === 0 ? "~" : "'\"\\'"));
+      const long = YAML.parse("? [" + items.join(",") + "]\n: 1\n");
+      expect(Object.keys(long)[0]).toBe(
+        "[" + items.map((item) => (item === "~" ? "null" : '"\\"\\\\"')).join(", ") + "]",
+      );
+      const many = Array.from({ length: 20000 }, (_, i) => `? {a: [${i}]}\n: ${i}\n`);
+      expect(Object.values(YAML.parse(many.join(""))).length).toBe(20000);
+    });
   });
 });
