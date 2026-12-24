@@ -20,7 +20,9 @@ import {
   checkState,
   checksSummary,
   conformanceClaim,
+  conformanceDay,
   linkText,
+  OUTCOME_TEXT,
   performanceRange,
   RESULT_UNREADABLE,
   RESULTS_READING,
@@ -30,7 +32,12 @@ import {
   latestTest262Summary,
   type Test262DashboardData,
 } from "@/lib/test262-dashboard";
-import { dayAndMonth } from "@/lib/utc-date";
+
+const DOTS = {
+  passed: "success",
+  failed: "error",
+  unfinished: "warning",
+} as const;
 
 /** The Results page: what is tested, how it last went, and where to read on. */
 export function Results({
@@ -60,11 +67,7 @@ export function Results({
 
       <Result title={conformanceClaim(summary)}>
         <Prose>{ABOUT_TEST262}</Prose>
-        <Prose>
-          {run
-            ? `The latest run was on ${dayAndMonth(run.createdAt)}.`
-            : RESULT_UNREADABLE}
-        </Prose>
+        <Prose>{run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE}</Prose>
         <HStack gap={5} wrap="wrap">
           <TextLink href="/compatibility">Results by area</TextLink>
           {run && <TextLink href={run.runUrl}>Latest test262 run</TextLink>}
@@ -127,8 +130,8 @@ function CheckOutcome({ check }: { check: CheckResult }) {
       <HStack gap={2} vAlign="center">
         {latest && (
           <StatusDot
-            variant={latest.passed ? "success" : "error"}
-            label={latest.passed ? "Passed" : "Failed"}
+            variant={DOTS[latest.outcome]}
+            label={OUTCOME_TEXT[latest.outcome]}
           />
         )}
         <Text type="large" weight="normal">

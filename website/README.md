@@ -280,7 +280,8 @@ Two settings live outside this repo:
   as for an expired token) is sent again without it. Both steps log the
   variable's name and the status GitHub answered the token with, so a build
   shows whether the stored token still works. The pages' own lookups at
-  request time (`src/lib/github.ts`) read `GITHUB_TOKEN` only. Without a
+  request time (`src/lib/github.ts`: the release, and the runs that `/results`
+  shows) read `GITHUB_TOKEN` only. Without a
   usable token the build's calls share a limit of 60/hour per IP with every
   other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;

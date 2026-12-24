@@ -1,9 +1,7 @@
 import { unstable_cache } from "next/cache";
-import { GITHUB_REPO_URL } from "@/lib/github";
+import { fetchFromGitHub, GITHUB_REPO_URL } from "@/lib/github";
 
 // The checks that run on every change or by the clock, and how each last went.
-
-const API = "https://api.github.com/repos/frostney/GocciaScript";
 
 /** GitHub allows 60 requests an hour from one address without a token, and an
  *  address on the hosting service is shared. */
@@ -16,6 +14,8 @@ export type Check = {
   what: string;
   /** What a run of it is called in a link. */
   run: string;
+  /** The next push cancels its run, which then says nothing. */
+  isCancelledByPush?: boolean;
 };
 
 export const CHECKS: readonly Check[] = [
@@ -24,6 +24,7 @@ export const CHECKS: readonly Check[] = [
     when: "Every change",
     what: "40,000+ JavaScript tests, on macOS, Linux and Windows and on the WebAssembly build. test262 and the benchmarks run with them.",
     run: "CI run",
+    isCancelledByPush: true,
   },
   {
     workflow: "fuzz.yml",
@@ -45,65 +46,68 @@ export const CHECKS: readonly Check[] = [
   },
 ];
 
-export type CheckRun = { passed: boolean; at: string; url: string };
+export type CheckRun = {
+  outcome: "passed" | "failed" | "unfinished";
+  at: string;
+  url: string;
+};
 
-/** `latest` is null when GitHub did not say. */
+/** `latest` is null when there is no result, or GitHub did not give one. */
 export type CheckResult = Check & { runsUrl: string; latest: CheckRun | null };
 
-type Run = { created_at?: unknown; html_url?: unknown };
+type Run = { conclusion: string | null; created_at: string; html_url: string };
 
-async function newestRun(
-  workflow: string,
-  status: "success" | "failure",
-): Promise<{ at: string; url: string } | null> {
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  if (process.env.GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
-  const response = await fetch(
-    `${API}/actions/workflows/${workflow}/runs?branch=main&status=${status}&per_page=1`,
-    { headers, cache: "no-store", signal: AbortSignal.timeout(5000) },
+const OUTCOMES: Record<string, CheckRun["outcome"]> = {
+  success: "passed",
+  failure: "failed",
+  startup_failure: "failed",
+};
+
+/** The newest run on main that ended. A run that ended in another way than
+ *  passing or failing, as at its time limit, did not finish. */
+export async function loadUncachedCheckRun({
+  workflow,
+  isCancelledByPush = false,
+}: Pick<Check, "workflow" | "isCancelledByPush">): Promise<CheckRun | null> {
+  // On a busy day a dozen runs in a row are cancelled by the next push.
+  const count = isCancelledByPush ? 50 : 1;
+  const response = await fetchFromGitHub(
+    `actions/workflows/${workflow}/runs?branch=main&status=completed&exclude_pull_requests=true&per_page=${count}`,
+    { cache: "no-store", signal: AbortSignal.timeout(5000) },
   );
   if (!response.ok) {
     throw new Error(`GitHub answered ${response.status} for ${workflow}`);
   }
-  const body = (await response.json()) as { workflow_runs?: Run[] };
-  const run = body.workflow_runs?.[0];
-  return typeof run?.created_at === "string" && typeof run.html_url === "string"
-    ? { at: run.created_at, url: run.html_url }
+  const { workflow_runs: runs } = (await response.json()) as {
+    workflow_runs: Run[];
+  };
+  const run = runs.find(
+    ({ conclusion }) => !(isCancelledByPush && conclusion === "cancelled"),
+  );
+  return run
+    ? {
+        outcome: OUTCOMES[run.conclusion ?? ""] ?? "unfinished",
+        at: run.created_at,
+        url: run.html_url,
+      }
     : null;
-}
-
-/** The newest run that passed or failed. Most CI runs on main are cancelled by
- *  the next push, and those say nothing. */
-export async function loadUncachedCheckRun(
-  workflow: string,
-): Promise<CheckRun | null> {
-  const [passed, failed] = await Promise.all([
-    newestRun(workflow, "success"),
-    newestRun(workflow, "failure"),
-  ]);
-  if (failed && (!passed || failed.at > passed.at)) {
-    return { passed: false, ...failed };
-  }
-  return passed && { passed: true, ...passed };
 }
 
 // A failed read throws out of the cached function: the last good answer is
 // then served until a read succeeds.
-const loadCachedCheckRun = unstable_cache(loadUncachedCheckRun, ["check-run"], {
-  revalidate: CACHE_SECONDS,
-});
+const loadCachedCheckRun = unstable_cache(
+  loadUncachedCheckRun,
+  // A change to what is kept needs a new version.
+  ["check-run", "1"],
+  { revalidate: CACHE_SECONDS },
+);
 
 export function loadCheckResults(): Promise<CheckResult[]> {
   return Promise.all(
     CHECKS.map(async (check) => ({
       ...check,
       runsUrl: `${GITHUB_REPO_URL}/actions/workflows/${check.workflow}?query=branch%3Amain`,
-      latest: await loadCachedCheckRun(check.workflow).catch(() => null),
+      latest: await loadCachedCheckRun(check).catch(() => null),
     })),
   );
 }
