@@ -16,12 +16,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { BrowserEngine, createWasmRunnerWorker } from "@/lib/browser-engine";
 import { TIMEOUT_MS, WALL_CLOCK_LIMIT_MS } from "@/lib/engine-args";
-import { FETCH_DEVICE_DEADLINE_SLACK_MS } from "@/lib/fetch-device";
 import { formatMemorySegments, type MemoryJson } from "@/lib/format-memory";
 import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
-import { WASI_IMPORTS } from "@/lib/wasi-shim";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import { killedRunBody } from "@/lib/wasm-worker-protocol";
+import { FETCH_DEVICE_DEADLINE_SLACK_MS } from "../../../packages/gocciascript/src/fetch-device";
+import { WASI_IMPORTS } from "../../../packages/gocciascript/src/wasi-shim";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 import {
   WASM_MODULES_AVAILABLE as available,

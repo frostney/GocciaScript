@@ -1,6 +1,6 @@
 /**
- * The fetch device of the playground's browser runner
- * (docs/webassembly.md#fetch-through-the-host, ADR 0237): how a script's
+ * The fetch device of a browser's worker, in the npm package and the website's
+ * playground (docs/webassembly.md#fetch-through-the-host, ADR 0237): how a script's
  * `fetch()` reaches the network when the WebAssembly module runs in the
  * browser.
  *
@@ -25,6 +25,7 @@ import {
   type FetchDeviceAnswer,
   type FetchDeviceRequest,
   isReadOnlyMethod,
+  type NetLayer,
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from "../../../scripts/lib/fetch-device-codec.mjs";
@@ -85,7 +86,7 @@ export const DEVICE_MESSAGES = {
     ),
   /** The audit reason of a host the page does not allow; the script sees
    *  PermissionDenied for the denied scope. */
-  notAllowed: "the playground's fetch device does not allow this host",
+  notAllowed: "the browser's fetch device does not allow this host",
 };
 
 /** A URL's host without the brackets an IPv6 literal has in it. */
@@ -113,19 +114,19 @@ function parseHeaders(text: string): [string, string][] {
 }
 
 /** A handler that performs each request with a synchronous
- *  `XMLHttpRequest`, for hosts in `allowedHosts` only: the engine checks
- *  them first, and this keeps anything else that writes to the device to
- *  the same hosts. */
+ *  `XMLHttpRequest`, for the destinations the request's own net rules allow
+ *  and those of the host's own rules in `net` only: the engine checks them
+ *  first, and this keeps anything else that writes to the device to the same
+ *  ones. */
 export function createXhrFetchDevice(options: {
-  allowedHosts: readonly string[];
+  net: readonly NetLayer[];
   XMLHttpRequest?: XhrConstructor;
 }): FetchDeviceHandler {
   const Xhr =
     options.XMLHttpRequest ??
     (globalThis as { XMLHttpRequest?: XhrConstructor }).XMLHttpRequest;
   const allowed = (url: URL) =>
-    (url.protocol === "http:" || url.protocol === "https:") &&
-    options.allowedHosts.includes(url.hostname);
+    url.protocol === "http:" || url.protocol === "https:";
 
   const netRefusedScope = (
     request: FetchDeviceRequest,
@@ -268,6 +269,7 @@ export function createXhrFetchDevice(options: {
     let request: FetchDeviceRequest;
     try {
       request = parseFetchDeviceRequest(bytes);
+      request.net.push(...options.net);
     } catch (error) {
       return networkErrorAnswer(
         CLIENT_MESSAGES.malformedRequest(

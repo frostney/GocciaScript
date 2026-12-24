@@ -1,34 +1,34 @@
 {
   "/": {
-    "js": 319,
-    "css": 44
+    "js": 320,
+    "css": 45
   },
   "/compatibility": {
     "js": 352,
-    "css": 44
+    "css": 45
   },
   "/docs/[[...slug]]": {
     "js": 306,
-    "css": 44
+    "css": 45
   },
   "/installation": {
-    "js": 287,
-    "css": 44
+    "js": 289,
+    "css": 45
   },
   "/performance": {
     "js": 352,
-    "css": 44
+    "css": 45
   },
   "/playground": {
-    "js": 323,
-    "css": 44
+    "js": 325,
+    "css": 45
   },
   "/results": {
     "js": 257,
-    "css": 44
+    "css": 45
   },
   "/sandbox": {
-    "js": 304,
-    "css": 44
+    "js": 307,
+    "css": 45
   }
 }

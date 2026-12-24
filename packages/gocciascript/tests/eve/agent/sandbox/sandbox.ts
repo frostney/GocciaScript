@@ -1,0 +1,9 @@
+import { defineSandbox } from "eve/sandbox";
+import { GocciaSandbox } from "gocciascript/eve";
+
+export const environment = GocciaSandbox.environment({
+  timeoutMs: 1000,
+  // scripts/test.ts starts the site
+  allowNet: [process.env.SITE_HOST ?? "127.0.0.1:9"],
+});
+export default defineSandbox(() => environment.open());

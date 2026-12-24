@@ -4,7 +4,10 @@
  * following any redirect itself.
  */
 
-import type { XhrConstructor, XhrLike } from "@/lib/fetch-device";
+import type {
+  XhrConstructor,
+  XhrLike,
+} from "../../../packages/gocciascript/src/fetch-device";
 
 type StubResponse = {
   status: number;

@@ -1,13 +1,17 @@
 /**
- * A WASI preview 1 host for the playground's WebAssembly runners, covering
- * the `wasi_snapshot_preview1` imports `GocciaRunner.wasm` and
- * `GocciaTestRunner.wasm` use (`WASI_IMPORTS`) and nothing else:
+ * The WASI preview 1 host of the npm package and of the website's
+ * playground, covering the `wasi_snapshot_preview1` imports
+ * `GocciaRunner.wasm` and `GocciaTestRunner.wasm` use (`WASI_IMPORTS`) and
+ * nothing else:
  *
  *   - stdin is a byte buffer; stdout and stderr are captured up to a cap.
- *     Past the cap on stdout the run is stopped, as the API route kills the
- *     native binary; past it on stderr the rest is dropped.
+ *     Past the cap on stdout the run is stopped, as the playground's API
+ *     route kills the native binary, unless the caller asks to drop the rest
+ *     (`stdoutOverflow`); past it on stderr the rest is dropped.
  *   - one preopened directory, held in memory, which starts with the files
  *     the caller gives and ends with whatever the module wrote there.
+ *   - optionally a stop cell in shared memory, with which another thread
+ *     ends the run (`stop`).
  *   - optionally ICU's data: a preopened directory, `/.goccia/icu`, holding
  *     one read-only file whose bytes the caller's loader gives when the
  *     module first opens it (`docs/webassembly.md#icu`).
@@ -31,7 +35,7 @@ import {
   FETCH_DEVICE_DIRECTORY,
   FETCH_DEVICE_NAME,
   type FetchDeviceHandler,
-} from "@/lib/fetch-device";
+} from "./fetch-device";
 
 const ERRNO = {
   SUCCESS: 0,
@@ -114,10 +118,21 @@ export type WasiHostOptions = {
   args: string[];
   env: Record<string, string>;
   stdin: Uint8Array;
-  /** The one preopened directory: its guest path and starting files. */
+  /** The one preopened directory: its guest path and starting files, by
+   *  their paths inside it (`a/b.txt`). A path that ends in `/` is an empty
+   *  directory. */
   preopen: { path: string; files: Record<string, Uint8Array> };
   stdoutLimit: number;
   stderrLimit: number;
+  /** What happens to a run that writes more to stdout than `stdoutLimit`:
+   *  the host stops it (the default), or drops the rest and lets it run. */
+  stdoutOverflow?: "stop" | "drop";
+  /** A cell of shared memory. Once another thread stores a value other than
+   *  0 in it and wakes it (`Atomics.store`, `Atomics.notify`), the monotonic
+   *  clock reads far ahead and a sleep ends, so an engine that runs with a
+   *  `--timeout` ends the run as at its time limit, with what it does then:
+   *  sandbox mode still writes its diff. */
+  stop?: Int32Array<SharedArrayBuffer>;
   /** The most a file in the preopened directory may grow to. */
   fileSizeLimit: number;
   /** Offer the fetch device, answering each request with this handler. */
@@ -147,7 +162,8 @@ export type WasiOutput = {
   stdout: Uint8Array;
   stderr: Uint8Array;
   stdoutTruncated: boolean;
-  /** The preopened directory's files, by name. */
+  stderrTruncated: boolean;
+  /** The preopened directory's files, by their paths inside it. */
   files: Record<string, Uint8Array>;
 };
 
@@ -195,14 +211,24 @@ class OutputSink {
   }
 }
 
-function sleepUntil(deadline: () => boolean, remainingMs: () => number): void {
+/** How far the monotonic clock jumps ahead once a run is told to stop: 100
+ *  years, past any time limit. */
+const STOP_JUMP_NS = BigInt(100 * 366 * 86_400) * BigInt(1_000_000_000);
+
+function sleepUntil(
+  deadline: () => boolean,
+  remainingMs: () => number,
+  stop?: Int32Array<SharedArrayBuffer>,
+): void {
   // A worker may block. `Atomics.wait` sleeps without spinning where a
   // SharedArrayBuffer exists (Node, a cross-origin-isolated page); elsewhere
-  // the wait spins on the clock.
+  // the wait spins on the clock. Waiting on the stop cell ends the sleep when
+  // the run is told to stop.
   let cell =
-    typeof SharedArrayBuffer === "function"
+    stop ??
+    (typeof SharedArrayBuffer === "function"
       ? new Int32Array(new SharedArrayBuffer(4))
-      : null;
+      : null);
   while (!deadline()) {
     if (!cell) continue;
     try {
@@ -225,13 +251,29 @@ export function createWasiHost(options: WasiHostOptions) {
   // The monotonic clock leaves out the time the host spent loading a file
   // for the module (`icuData`), which is not the script's to account for.
   let hostWaitNs = BigInt(0);
+  const stopped = () =>
+    options.stop !== undefined && Atomics.load(options.stop, 0) !== 0;
   const monotonic = () =>
-    BigInt(Math.round(performance.now() * 1_000_000)) - hostWaitNs;
+    BigInt(Math.round(performance.now() * 1_000_000)) -
+    hostWaitNs +
+    (stopped() ? STOP_JUMP_NS : BigInt(0));
   const startedAt = now();
 
   const root: DirNode = { kind: "dir", ino: nextIno++, entries: new Map() };
-  for (const [name, data] of Object.entries(options.preopen.files)) {
-    root.entries.set(name, {
+  for (const [path, data] of Object.entries(options.preopen.files)) {
+    const parts = path.split("/");
+    const name = parts.pop() ?? "";
+    let dir = root;
+    for (const part of parts) {
+      let next = dir.entries.get(part);
+      if (next?.kind !== "dir") {
+        next = { kind: "dir", ino: nextIno++, entries: new Map() };
+        dir.entries.set(part, next);
+      }
+      dir = next;
+    }
+    if (name === "") continue;
+    dir.entries.set(name, {
       kind: "file",
       ino: nextIno++,
       data: data.slice(),
@@ -640,7 +682,7 @@ export function createWasiHost(options: WasiHostOptions) {
       let total = 0;
       for (const iov of iovecs(iovs, count)) {
         if (d.kind === "stdout") {
-          if (!stdout.write(iov)) {
+          if (!stdout.write(iov) && options.stdoutOverflow !== "drop") {
             throw new WasiKill("stdout reached its limit");
           }
         } else if (d.kind === "stderr") {
@@ -928,10 +970,11 @@ export function createWasiHost(options: WasiHostOptions) {
           b.end - nowFor(b.clock) < a.end - nowFor(a.clock) ? b : a,
         );
         sleepUntil(
-          () => nowFor(first.clock) >= first.end,
+          () => stopped() || nowFor(first.clock) >= first.end,
           () => Number(first.end - nowFor(first.clock)) / 1_000_000,
+          options.stop,
         );
-        ready = subs.filter((s) => nowFor(s.clock) >= s.end);
+        ready = subs.filter((s) => stopped() || nowFor(s.clock) >= s.end);
       }
       const mem = view();
       ready.forEach((s, i) => {
@@ -966,13 +1009,19 @@ export function createWasiHost(options: WasiHostOptions) {
     },
     output: (): WasiOutput => {
       const files: Record<string, Uint8Array> = {};
-      for (const [name, node] of root.entries) {
-        if (node.kind === "file") files[name] = node.data.slice(0, node.size);
-      }
+      const collect = (dir: DirNode, prefix: string) => {
+        for (const [name, node] of dir.entries) {
+          if (node.kind === "file")
+            files[prefix + name] = node.data.slice(0, node.size);
+          else if (node.kind === "dir") collect(node, `${prefix}${name}/`);
+        }
+      };
+      collect(root, "");
       return {
         stdout: stdout.contents(),
         stderr: stderr.contents(),
         stdoutTruncated: stdout.truncated,
+        stderrTruncated: stderr.truncated,
         files,
       };
     },

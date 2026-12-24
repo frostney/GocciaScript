@@ -1,0 +1,11 @@
+{
+  "name": "gocciascript-test-eve",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ai": "7.1.20",
+    "eve": "1.27.0",
+    "just-bash": "3.6.5",
+    "zod": "4.6.7"
+  }
+}

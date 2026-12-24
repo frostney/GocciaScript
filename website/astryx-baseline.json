@@ -29,10 +29,8 @@
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
   },
   "src/components/anchor-heading.tsx": {
-    "a `className`: use a component prop or token first": 3,
-    "raw `<a>`: use `Link`": 1,
-    "raw `<h2>`: use `Heading`": 1,
-    "raw `<h3>`: use `Heading`": 1
+    "a `className`: use a component prop or token first": 2,
+    "raw `<a>`: use `Link`": 1
   },
   "src/components/animated-output.tsx": {
     "a `className`: use a component prop or token first": 17,
@@ -45,8 +43,7 @@
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 2
   },
   "src/components/console-panel.tsx": {
-    "a `className`: use a component prop or token first": 2,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
+    "a `className`: use a component prop or token first": 1
   },
   "src/components/docs-mdx.tsx": {
     "a `className`: use a component prop or token first": 3,
@@ -119,12 +116,11 @@
     "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1
   },
   "src/components/sandbox.tsx": {
-    "a `className`: use a component prop or token first": 93,
+    "a `className`: use a component prop or token first": 92,
     "an inline `style`: use a component prop or token first": 3,
     "raw `<a>`: use `Link`": 1,
     "raw `<button>`: use `Button` or `IconButton`": 2,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 52,
-    "raw `<h4>`: use `Heading`": 5,
     "raw `<li>`: use `ListItem`": 2,
     "raw `<ol>`: use `List`": 1,
     "raw `<p>`: use `Text`": 8,
