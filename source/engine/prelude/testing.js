@@ -496,8 +496,8 @@
       return new AsymmetricMatcher(MATCHER_KEY, spec);
     }
     // the text of the sample of stringContaining, stringMatching, arrayContaining and objectContaining after their
-    // name, and toBeOneOf's in angle brackets, as Vitest prints them in a message (its pretty-format with min set, on
-    // one line where Vitest's toBeOneOf breaks its sample over lines)
+    // name, as Vitest prints them in a message (its pretty-format with min set), and toBeOneOf's in angle brackets: on
+    // one line with min set too, where Vitest breaks its sample over lines and names the arrays in it
     const describeSample = (spec) => ({ describe: (ctx) => spec.name + ' ' + sampleText(spec.sample, ctx) });
     // arrayContaining's, objectContaining's, toBeOneOf's and an expect.extend matcher's text past the depth a plain
     // value stops at in the matcher's place: its name in brackets, as pretty-format prints an ArrayContaining there
@@ -2003,7 +2003,8 @@
       return spec.display();
     }
     // the items of a list as pretty-format writes them: spacingInner between them, and a comma after the last one unless
-    // min is set. It cuts a list at maxWidth, but never an object's properties
+    // min is set. A list is cut at maxWidth and then ends with … alone; a caller passes Infinity for what
+    // pretty-format never cuts (an object's properties, a BigInt64Array, BigUint64Array or Float16Array)
     function listBody(count, item, s, indentation, maxWidth = s.maxWidth) {
       const next = indentation + s.indent;
       let out = s.spacingOuter;

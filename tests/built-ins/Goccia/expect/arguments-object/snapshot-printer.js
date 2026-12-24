@@ -1,9 +1,10 @@
 // The texts are Vitest 4.1.10's.
 test.each([
-  [true, "[1, 2]"],
-  [false, "Arguments [1, 2,]"],
-])("a snapshot serializer's printer with min %s prints an arguments object as %s", (min, text) => {
-  const args = (function () { return arguments; })(1, 2);
+  [true, [1, 2], "[1, 2]"],
+  [true, [], "[]"],
+  [false, [1, 2], "Arguments [1, 2,]"],
+])("a snapshot serializer's printer with min %s prints the arguments object of %j as %s", (min, values, text) => {
+  const args = (function () { return arguments; })(...values);
   let printed;
   expect.addSnapshotSerializer({
     test: (v) => v === args,

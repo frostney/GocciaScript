@@ -109,6 +109,7 @@ describe("the printer a snapshot serializer gets", () => {
     ["a typed array", new Uint8Array([1, 2]), "[1, 2]"],
     ["an empty typed array", new Uint8Array([]), "[]"],
     ["a BigInt64Array", new BigInt64Array([1n]), '{"0": 1n}'],
+    ["an empty BigInt64Array", new BigInt64Array([]), "{}"],
     ["a Float16Array", new Float16Array([1]), '{"0": 1}'],
     ["an ArrayBuffer", new Uint8Array([1, 255]).buffer, "[1, -1]"],
     ["an empty ArrayBuffer", new ArrayBuffer(0), "[]"],
@@ -150,7 +151,7 @@ describe("the printer a snapshot serializer gets", () => {
     expect(printedWith(settings, value)).toBe(text);
   });
 
-  test("ends a list cut at maxWidth with spacingOuter", () => {
+  test("ends a list cut at maxWidth with … and spacingOuter without min", () => {
     expect(printedWith({ maxWidth: 1 }, [1, 2, 3])).toBe("[\n  1,\n  …\n]");
   });
 
