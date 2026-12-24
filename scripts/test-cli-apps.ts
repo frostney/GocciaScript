@@ -12647,6 +12647,9 @@ function writeImportCase(tmp: string, name: string, body: string): string {
 function expectParseEndsNearDeadline(
   label: string,
   write: (scale: number) => { script: string; control: string; args: string[] },
+  // the shortest parse a limit is set inside: a case whose text is held to a size a 32-bit target can allocate may
+  // need less than the default
+  minParseMs = 200,
 ): void {
   const unlimited = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
     const whole = parseTimedRun([file, ...args]);
@@ -12669,7 +12672,7 @@ function expectParseEndsNearDeadline(
   expectInOneOfThreeAttempts(`${label} should end near its --timeout, inside the parse, not when the parse is done`, () => {
     let full = fastest(files.script, files.args, true);
     let control = fastest(files.control, files.args, false);
-    while (full.runMs - control.runMs < 200) {
+    while (full.runMs - control.runMs < minParseMs) {
       if (scale >= 16)
         throw new Error(`${label}: the parse takes ${Math.round(full.runMs - control.runMs)} ms at the largest size (scale ${scale}), ` +
           "too short to set a limit inside it");
@@ -12817,10 +12820,12 @@ await section("Runner: JSON.parse white space between tokens ends at --timeout (
   const tmp = makeNativeTmp();
   try {
     expectParseEndsNearDeadline("JSON.parse white space", (scale) => {
-      const count = Math.min(480_000_000, 40_000_000 * scale);
+      // at most 240,000,000 code units, which the text and the parser's copy of it hold in under 1 GB on a 32-bit
+      // target; carriage returns, the white space the parser tells apart last, so the parse is long enough there
+      const count = Math.min(240_000_000, 30_000_000 * scale);
       // a mebibyte of the character, repeated: a fifteenth of the time one repeat of a single character takes, so the
       // text is built well before the limit and a busy machine's slower build does not reach it
-      const build = `const text = " ".repeat(1048576).repeat(${Math.ceil(count / 1048576)});`;
+      const build = `const text = "\\r".repeat(1048576).repeat(${Math.ceil(count / 1048576)});`;
       const script = join(tmp, "ws.js");
       const control = join(tmp, "ws-control.js");
       // The unlimited run skips every space and throws SyntaxError at EOF; the
@@ -12835,7 +12840,7 @@ await section("Runner: JSON.parse white space between tokens ends at --timeout (
       ].join("\n"));
       writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
       return { script, control, args: [] };
-    });
+    }, 100);
   } finally {
     clean(tmp);
   }
@@ -12845,7 +12850,8 @@ await section("Runner: JSON.parse digits of one number end at --timeout (#2999).
   const tmp = makeNativeTmp();
   try {
     expectParseEndsNearDeadline("JSON.parse number digits", (scale) => {
-      const count = Math.min(480_000_000, 40_000_000 * scale);
+      // at most 200,000,000 code units, which a 32-bit target holds with the parser's copy
+      const count = Math.min(200_000_000, 40_000_000 * scale);
       const build = `const text = "1".repeat(1048576).repeat(${Math.ceil(count / 1048576)});`;
       const script = join(tmp, "num.js");
       const control = join(tmp, "num-control.js");
@@ -12858,7 +12864,7 @@ await section("Runner: JSON.parse digits of one number end at --timeout (#2999).
       ].join("\n"));
       writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
       return { script, control, args: [] };
-    });
+    }, 100);
   } finally {
     clean(tmp);
   }
@@ -12926,7 +12932,8 @@ await section("Runner: TOML PrepareInput and YAML control-character scans end at
       ["YAML control-character scan", "goccia:yaml", "YAML"],
     ]) {
       expectParseEndsNearDeadline(label, (scale) => {
-        const count = Math.min(480_000_000, 50_000_000 * scale);
+        // at most 200,000,000 code units, which a 32-bit target holds with the parser's UTF-8 copy
+        const count = Math.min(200_000_000, 50_000_000 * scale);
         const build = `import * as P from "${mod}";\nconst text = " ".repeat(1048576).repeat(${Math.ceil(count / 1048576)}) + "\\x01";`;
         const script = join(tmp, `${name.toLowerCase()}-prep.js`);
         const control = join(tmp, `${name.toLowerCase()}-prep-control.js`);
@@ -12942,7 +12949,7 @@ await section("Runner: TOML PrepareInput and YAML control-character scans end at
         ].join("\n"));
         writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
         return { script, control, args: [] };
-      });
+      }, 100);
     }
   } finally {
     clean(tmp);
