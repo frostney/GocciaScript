@@ -24,6 +24,7 @@ import {
   PROGRAMS,
   type RunOutput,
   type RunSample,
+  sandboxRequest,
 } from "@/lib/sandbox";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
 
@@ -91,20 +92,17 @@ export function RunPanel({
       let startedAt = performance.now();
       const output = await runSandbox(
         engine,
-        {
-          kind: "sandbox",
-          args: [files[0].name, ...option.args],
-          files: Object.fromEntries(
-            files.map((one) => [one.name, textOf(one)]),
-          ),
-          allowNet: [...(option.allowNet ?? [])],
-        },
+        sandboxRequest(sample, option, textOf),
         () => {
           startedAt = performance.now();
           show({ state: "running" });
         },
       );
-      show({ state: "ended", output, ms: performance.now() - startedAt });
+      show(
+        output
+          ? { state: "ended", output, ms: performance.now() - startedAt }
+          : NONE,
+      );
     } catch (error) {
       show({
         state: "failed",

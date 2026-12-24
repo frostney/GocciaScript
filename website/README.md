@@ -125,6 +125,12 @@ whose `linux-x64` binaries need more than the build image's glibc
 
 ### Running in the browser
 
+The [Sandbox page](https://www.gocciascript.dev/sandbox) runs its scripts in the
+browser only, with the module of the release the playground starts with
+(`src/lib/sandbox-engine.ts`). Without a module, it shows the recorded output
+and no **Run** button. The rest of this section is about the playground, and
+what it says of a browser run holds for both.
+
 For a version with `wasm`, the playground runs scripts in the browser by
 default and shows **Run in browser**, ticked
 ([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md),

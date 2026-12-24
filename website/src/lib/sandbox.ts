@@ -1,5 +1,6 @@
 import type { CodeSample, OutputLine } from "@/lib/home";
 import { LLM_CALL_TOKENS } from "@/lib/tool-call-comparison";
+import type { SandboxRunRequest } from "@/lib/wasm-worker-protocol";
 
 // The words, the code and the output of the Sandbox page, shared by the page
 // and its Markdown alternate. Release 0.21.0 printed every output here, in a
@@ -27,7 +28,6 @@ export type RunOption = {
   label: string;
   /** What follows the script's name on the command line. */
   args: readonly string[];
-  allowNet?: readonly string[];
   output: RunOutput;
 };
 
@@ -151,7 +151,7 @@ console.log(fs.existsSync("/etc/passwd"));
     id: "changes",
     label: "Changes",
     flag: "--diff",
-    text: "What it writes stays in memory, 16 MiB at most. You see it as a diff. A file you copy with --copy-rw is written back after a run that succeeds.",
+    text: "Its files, your copies included, stay in memory: 16 MiB at most. You see what it changed as a diff. A file you copy with --copy-rw is written back after a run that succeeds.",
     files: [
       {
         name: "edit.ts",
@@ -181,7 +181,7 @@ fs.writeFileSync("/note.txt", note.toUpperCase());
     id: "network",
     label: "Network",
     flag: "--allow-net",
-    text: "It reaches only the hosts you name, and none until you name one.",
+    text: "It reaches the hosts you name. Without the option it reaches none, and --allow-net alone opens every public host.",
     choice: "Hosts it may reach",
     files: [
       {
@@ -199,7 +199,6 @@ console.log(await reach("example.com"));
       {
         label: "icanhazdadjoke.com",
         args: ["--sandbox", "--allow-net=icanhazdadjoke.com"],
-        allowNet: ["icanhazdadjoke.com"],
         output: printed("200\nPermissionDenied: net: example.com\n"),
       },
       {
@@ -272,6 +271,22 @@ console.log(\`\${orders.length} orders in memory\`);
 export const commandLine = ({ files }: RunSample, { args }: RunOption) =>
   ["GocciaRunner", files[0].name, ...args].join(" ");
 
+/** What the page asks the engine for: the first file run with the option, and
+ *  each file with the text the page has for it now. */
+export const sandboxRequest = (
+  { files }: RunSample,
+  { args }: RunOption,
+  textOf = (file: SandboxFile) => file.text,
+): SandboxRunRequest => ({
+  kind: "sandbox",
+  args: [files[0].name, ...args],
+  files: Object.fromEntries(files.map((file) => [file.name, textOf(file)])),
+  allowNet: args.flatMap((arg) =>
+    arg.startsWith(ALLOW_NET) ? arg.slice(ALLOW_NET.length).split(",") : [],
+  ),
+});
+const ALLOW_NET = "--allow-net=";
+
 /** The lines a run printed, coloured by what they say: standard error of a
  *  failed run, and the lines of a diff. */
 export function outputLines({
@@ -298,7 +313,7 @@ export function outputLines({
 
 export const HOSTS_TITLE = "Call it from your program";
 export const HOSTS_TEXT =
-  "Start one GocciaRunner for each script. It exits with 0 when the script finished, and with 1 when the script failed or reached a limit. The reason is then on standard error.";
+  "Start one GocciaRunner for each script. It exits with 0 when the script finished, and with 1 when the script failed or reached a limit. The reason is then on standard error. GocciaRunner is a reference host, an example of what your own program can do when it embeds the engine.";
 export const HOSTS_LINK = {
   href: "/docs/sandbox",
   label: "Guide to the sandbox",

@@ -5,7 +5,7 @@
 ## Executive Summary
 
 - **Copies** — The script sees copies of the files you name, in a filesystem in memory; you read its changes as a diff
-- **Limits** — No network until you name a host; a time limit when you set one; memory has a limit from the start
+- **Limits** — No network until you open it; a time limit when you set one; memory has a limit from the start
 - **From a program** — Start one `GocciaRunner` per script; the exit code says whether it succeeded, standard error says why not
 - **One call** — A model sends one script instead of one command after another, so it reads and writes less
 - **Not a wall** — The engine has had no outside audit; put a container or a virtual machine around code from strangers
@@ -61,8 +61,8 @@ GocciaRunner task.ts --copy batch.json --diff=unified
 | | Without an option | Your option |
 |---|---|---|
 | Files | The script itself | `--copy`, `--copy-rw` |
-| What it writes | Stays in memory: 16 MiB and 4,096 files and directories | `--max-fs-bytes`, `--max-fs-nodes` |
-| Network | Nothing | `--allow-net=<host>` |
+| All files of the sandbox, copies included | In memory: 16 MiB, 4,096 files and directories | `--max-fs-bytes`, `--max-fs-nodes` |
+| Network | Nothing | `--allow-net=<host>`; `--allow-net` alone opens every public host |
 | Time | No limit | `--timeout=2s` |
 | Memory for its data | Half of the memory available, at most 8 GB | `--max-memory=64MiB` |
 | Programs, native libraries | Nothing | None; the sandbox cannot start or load any |
@@ -71,7 +71,7 @@ Set a time limit for every script you did not write. [Limits and units](permissi
 
 ## Call it from your program
 
-`GocciaRunner` exits with `0` when the script finished, with `1` when the script failed or reached a limit, and with `2` when an option was wrong or a configuration file was not trusted. The reason is on standard error. When scripts can run at the same time, give each a directory of its own for `task.ts`.
+`GocciaRunner` exits with `0` when the script finished and with `1` when the script failed or reached a limit, or when a limit has a value it cannot read. `2` means that nothing ran, for example because a configuration file was not trusted, and `70` that the engine found a fault in itself, so that no output of the run counts. The reason is on standard error, and [Exit codes](contributing/cli-conventions.md#exit-codes) has the full list. When scripts can run at the same time, give each a directory of its own for `task.ts`.
 
 From Node.js, with the script's text in `script`:
 
@@ -107,7 +107,7 @@ run = subprocess.run(
 print(run.stdout)
 ```
 
-A program written in Free Pascal runs the sandbox inside its own process, without `GocciaRunner`: see [Sandbox filesystem](embedding.md#sandbox-filesystem).
+`GocciaRunner` is a reference host: an example of what a program that embeds the engine can build on its permissions and its filesystem in memory. A program written in Free Pascal runs the sandbox inside its own process, without `GocciaRunner`: see [Sandbox filesystem](embedding.md#sandbox-filesystem).
 
 ## Keep the options in a file
 
@@ -128,7 +128,7 @@ A file that came with somebody's project must not open your disk to a script, so
 
 ## Run commands and a second script
 
-Inside the sandbox, `"fs"` has the methods of Node.js for files, and `"goccia"` has a shell, `$`, and `runScript`, which runs another script. With `sandbox: true`, that one gets a filesystem of its own with only the files you list. With the `goccia.json` above, `main.js` writes a summary, and `tools/audit.js` reads it without being able to change it:
+Inside the sandbox, `"fs"` has a part of the file methods of Node.js, and `"goccia"` has a shell, `$`, and `runScript`, which runs another script. With `sandbox: true`, that one gets a filesystem of its own with only the files you list. With the `goccia.json` above, `main.js` writes a summary, and `tools/audit.js` reads it without being able to change it:
 
 ```js
 import fs from "fs";
@@ -239,6 +239,7 @@ The counts are for the requests that lead to these tool calls, as JSON, with the
 
 - **A wall around the process.** Nobody outside the project has audited the engine. Run code from strangers in a container, in a virtual machine or as a user with few rights. [Vision](../VISION.md#reference-host-a-sandbox-for-ai-agents) says what the sandbox promises.
 - **A limit on the whole process.** `--max-memory` counts the script's data, not all that the process uses. For a hard limit, set one in the operating system or the container too.
+- **No code from strings.** The sandbox counts on `--unsafe-function-constructor` and `--unsafe-shadowrealm` being off, as they are without an option. Leave them off for code you do not trust.
 - **A fixed version.** GocciaScript is pre-1.0, and options can change between releases. Install a version you tested, and read the [changelog](../CHANGELOG.md) before you upgrade.
 
 ## Related documents

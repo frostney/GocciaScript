@@ -1,5 +1,6 @@
 import {
   BrowserEngine,
+  BrowserEngineStopped,
   createWasmRunnerWorker,
   fetchDeployedBrowserEngine,
   runWithRedeployRetry,
@@ -24,19 +25,19 @@ export type SandboxEngine = {
 let engine: BrowserEngine | null = null;
 
 /** Runs GocciaRunner's sandbox mode in this page. A run that is still going is
- *  stopped, and its promise rejects. `onStarted` is called when the module is
+ *  stopped, and has no output. `onStarted` is called when the module is
  *  loaded. */
 export async function runSandbox(
   { version, module }: SandboxEngine,
   request: SandboxRunRequest,
   onStarted: () => void,
-): Promise<RunOutput> {
+): Promise<RunOutput | null> {
   if (!browserCanRunModules())
     throw new Error(
       `this browser cannot run the engine, which needs ${WASM_EXNREF_MIN_BROWSERS}`,
     );
-  engine?.dispose();
   engine ??= new BrowserEngine(createWasmRunnerWorker);
+  engine.stop();
   const body = (await runWithRedeployRetry(engine, module, request, {
     onStarted,
     currentModuleUrl: async () => {
@@ -48,7 +49,13 @@ export async function runSandbox(
         }
       );
     },
-  })) as RunOutput & { exitCode: number | null; signal: string | null };
+  }).catch((error) => {
+    if (error instanceof BrowserEngineStopped) return null;
+    throw error;
+  })) as
+    | (RunOutput & { exitCode: number | null; signal: string | null })
+    | null;
+  if (!body) return null;
   const { stdout, exitCode, signal } = body;
   const stderr =
     signal === "SIGKILL"

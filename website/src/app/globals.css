@@ -143,8 +143,8 @@ body {
 }
 
 /* The rules for links, headings and paragraphs are for the site's own. An
-   Astryx component has the look the theme gives it, but for `AnchorH1` and
-   `AnchorH2`, which stand among the site's own headings. */
+   Astryx component has the look the theme gives it, but for
+   `AnchorH2`, which stands among the site's own headings. */
 a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;

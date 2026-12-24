@@ -8,6 +8,7 @@ import {
   outputLines,
   PROGRAMS,
   type RunSample,
+  sandboxRequest,
   TASK,
 } from "@/lib/sandbox";
 import { LLM_CALL_TOKENS, TOOL_CALL_FLOWS } from "@/lib/tool-call-comparison";
@@ -128,14 +129,7 @@ describe.skipIf(!WASM_MODULES_AVAILABLE)("the engine", () => {
     });
     const { stdout, stderr, exitCode } = await runWasmRequest(
       module(),
-      {
-        kind: "sandbox",
-        args: [sample.files[0].name, ...option.args],
-        files: Object.fromEntries(
-          sample.files.map(({ name, text }) => [name, text]),
-        ),
-        allowNet: [...(option.allowNet ?? [])],
-      },
+      sandboxRequest(sample, option),
       { XMLHttpRequest },
     );
     expect({ stdout, stderr, exitCode }).toEqual(option.output);

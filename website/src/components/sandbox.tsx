@@ -99,9 +99,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
 
       <PageSection>
         <VStack gap={8}>
-          <SectionHeading id="limits-of-the-sandbox">
-            {ADD_TITLE}
-          </SectionHeading>
+          <SectionHeading id="what-to-add-yourself">{ADD_TITLE}</SectionHeading>
           <Grid columns={{ minWidth: 300, max: 3 }} columnGap={10} rowGap={8}>
             {ADD.map(({ title, text, link }) => (
               <VStack key={title} gap={2} hAlign="start">

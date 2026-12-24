@@ -279,14 +279,16 @@ export class BrowserEngine {
     });
   }
 
+  /** Stop a run in progress, which rejects. An idle worker stays, with the
+   *  module it compiled. */
+  stop(): void {
+    this.cancelPending?.();
+  }
+
   /** Stop the worker, e.g. when the page goes away; a run in progress
    *  rejects. */
   dispose(): void {
-    const cancel = this.cancelPending;
-    if (cancel) {
-      cancel();
-      return;
-    }
+    this.stop();
     this.worker?.terminate();
     this.worker = null;
   }
