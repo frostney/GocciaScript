@@ -206,8 +206,10 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost of loops, empty grou
     expect(growth(loopsBeforeTail, 300, 3000)).toBeLessThan(30);
   });
 
+  // About 12 here and above 120 when each loop measures its body again; the
+  // one loop compiles 12 times a round so both halves take about as long.
   test("500 loops nested around a body of 20,000 characters cost less than 60 times one loop around it", () => {
-    expect(costRatio(nestedLoops(1, 20000), nestedLoops(500, 20000), 1)).toBeLessThan(60);
+    expect(costRatio(nestedLoops(1, 20000), nestedLoops(500, 20000), 12)).toBeLessThan(60);
   });
 });
 
@@ -385,19 +387,43 @@ describe("loops", () => {
     expect(/(?:a?)*b/.exec("aab")[0]).toBe("aab");
     expect(/(?:(?:a|b)?)*c/.exec("abc")[0]).toBe("abc");
     expect(new RegExp(optionalLoops(3000) + "b").exec("aab")[0]).toBe("aab");
+  });
+
+  test("a loop whose body always consumes matches every iteration", () => {
+    expect(/(?:ab)*c/.exec("ababc")[0]).toBe("ababc");
     expect(new RegExp(consumingLoops(3000) + "c").exec("ababc")[0]).toBe("ababc");
   });
 
   test("a captured loop keeps the capture of its last iteration", () => {
     expect(Array.from(/(a?)*/.exec("aa"))).toEqual(["aa", "a"]);
     expect(Array.from(/(a)*(a)*/.exec("aaa"))).toEqual(["aaa", "a", undefined]);
+    expect(Array.from(/((a?)*)*/.exec("aa"))).toEqual(["aa", "aa", "a"]);
+  });
+
+  test("a capture inside a loop is reset on each iteration", () => {
     expect(Array.from(/((a)|(b))*/.exec("ab"))).toEqual(["ab", "b", undefined, "b"]);
     expect(Array.from(/(?:x|(a|b))*/.exec("axb"))).toEqual(["axb", "b"]);
-    expect(Array.from(/((a?)*)*/.exec("aa"))).toEqual(["aa", "aa", "a"]);
-    const many = new RegExp(capturedLoops(3000)).exec("aa");
-    expect(many.length).toBe(3001);
-    expect(many[1]).toBe("a");
-    expect(many[2]).toBe(undefined);
+  });
+
+  // The programs below are large enough for the passes' tables (SCAN_WORK in
+  // Goccia.Regex.pas), where the small ones above take one candidate at a time.
+  test("3,000 captured loops keep the capture of their last iteration", () => {
+    const loops = new RegExp(capturedLoops(3000)).exec("aa");
+    expect(loops.length).toBe(3001);
+    expect(loops[1]).toBe("a");
+    expect(loops[2]).toBe(undefined);
+    const optional = new RegExp(capturedOptionalLoops(3000)).exec("aa");
+    expect(optional.length).toBe(3001);
+    expect(optional[1]).toBe("a");
+    expect(optional[2]).toBe(undefined);
+    expect(optional[3000]).toBe(undefined);
+  });
+
+  test("900 loops of alternative captures reset them on each iteration", () => {
+    const match = new RegExp("((a)|(b))*".repeat(900)).exec("ab");
+    expect(match.length).toBe(2701);
+    expect(Array.from(match).slice(0, 5)).toEqual(["ab", "b", undefined, "b", undefined]);
+    expect(match[2700]).toBe(undefined);
   });
 
   test("3,000 empty groups each capture the empty string", () => {

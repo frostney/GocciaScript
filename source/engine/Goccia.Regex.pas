@@ -1250,7 +1250,8 @@ begin
         end;
         { the body (X, E] is entered only at X, and leaves only through E (or by failing): nothing outside it
           jumps into it, nothing in it jumps out, and it holds no MATCH. Bodies are taken in as the stack meets
-          them; one that crosses the body around it sends R3 back to one CLEAR at a time. }
+          them; one that crosses the body around it sends R3 back to one CLEAR at a time (the compiler emits no
+          such bodies, so that only keeps the pass exact if it ever does). }
         Sp := 0;
         S := 0;
         Crossed := False;
@@ -1621,8 +1622,16 @@ var
     end;
   end;
   { answers the component whose first instruction is Pending[From] and closes it }
+  function SameBits(const A, B: TClassBits): Boolean;
+  var J: Integer;
+  begin
+    if A.HasHigh <> B.HasHigh then Exit(False);
+    for J := 0 to 7 do
+      if A.Bits[J] <> B.Bits[J] then Exit(False);
+    Result := True;
+  end;
   procedure Answer(From: Integer);
-  var J, W, Member, Single, Each: Integer; Many, Unknown: Boolean; Joined: TClassBits;
+  var J, W, Member, Single, Each: Integer; Many, Unknown, Found: Boolean; Joined, Other: TClassBits;
   begin
     for J := From to Top - 1 do Order[Pending[J]] := -2;
     Single := FOLLOW_NOTHING;
@@ -1650,8 +1659,32 @@ var
         end;
       end;
     end;
+    { a join equal to one of its parts is that part: a run of optional items after a loop, each joining its
+      character with the same set after it, keeps one answer instead of one per item }
+    Found := False;
+    if Many and not Unknown then
+      for J := From to Top - 1 do
+      begin
+        Member := Pending[J];
+        for W := 0 to Successors(Member) - 1 do
+        begin
+          Each := Successor(Member, W);
+          if Walked(Each) and (Order[Each] = -2) then Continue;
+          Each := AnswerAt(Each);
+          if Each = FOLLOW_NOTHING then Continue;
+          FillChar(Other, SizeOf(Other), 0);
+          AddBits(Each, Other);
+          if SameBits(Other, Joined) then
+          begin
+            Single := Each;
+            Found := True;
+            Break;
+          end;
+        end;
+        if Found then Break;
+      end;
     if Unknown then Single := FOLLOW_UNKNOWN
-    else if Many then
+    else if Many and not Found then
     begin
       if AnswerCount >= Length(Answers) then
       begin
