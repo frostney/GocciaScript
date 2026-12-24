@@ -91,6 +91,10 @@ html:not([data-theme]) {
 .tcc-call {
   color-scheme: dark;
   color: var(--ink);
+  --ink-3: var(--code-dim);
+}
+.astryx-code-block {
+  --ink-3: var(--code-dim);
 }
 
 /* ---------- base ---------- */
@@ -170,6 +174,21 @@ body[data-grain="true"]::before {
 a {
   color: var(--accent);
   text-decoration: none;
+}
+/* Amber reads at 4.5:1 on the light theme's paper, not on a darker ground. */
+a[aria-current="page"] {
+  color: light-dark(var(--ink), var(--amber));
+}
+.prestable-note,
+.prestable-banner,
+.install-next,
+.install-version,
+.feature-card,
+.arch-card,
+.content-section.border-y,
+.tcc-toggle-note,
+.tcc-flow-goccia {
+  --accent: light-dark(var(--amber-2), var(--amber));
 }
 a:hover {
   text-decoration: underline;
@@ -311,7 +330,7 @@ p {
   white-space: nowrap;
 }
 .site-brand em {
-  color: var(--accent);
+  color: var(--logo-drop);
   font-style: italic;
 }
 .site-desktop-nav,
@@ -561,7 +580,7 @@ p {
   display: inline-block;
   margin-top: 0.75rem;
   padding: 0.4rem 0.7rem;
-  background: color-mix(in oklab, var(--amber) 12%, var(--paper-2));
+  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
   border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
   border-radius: 8px;
   color: var(--ink-2);
@@ -580,7 +599,7 @@ p {
   max-width: 70ch;
   margin: 0;
   padding: 1rem 1.25rem;
-  background: color-mix(in oklab, var(--amber) 12%, var(--paper-2));
+  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
   border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
   border-radius: 12px;
   color: var(--ink);
@@ -769,7 +788,7 @@ p {
   margin-top: 0.85rem;
   margin-bottom: 0;
   font-size: 0.85rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .install-block {
   position: relative;
@@ -2169,7 +2188,7 @@ a.info-term {
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .pg-select {
   font-family: var(--body);
@@ -2420,7 +2439,7 @@ a.info-term {
   padding: 0.7rem 0.9rem;
   font-family: var(--mono);
   font-size: 0.75rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   text-transform: uppercase;
   letter-spacing: 0.12em;
   background: var(--paper-3);
@@ -2472,7 +2491,7 @@ a.info-term {
 .pg-example-button small {
   display: block;
   margin-top: 0.25rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
   font-size: 0.74rem;
   line-height: 1.35;
   overflow: hidden;
@@ -2843,6 +2862,9 @@ a.info-term {
   color: var(--ink-3);
   margin: 0;
   line-height: 1.45;
+}
+.sb-node.center p {
+  color: var(--ink-2);
 }
 .sb-node.center {
   border-color: var(--accent);
@@ -3726,6 +3748,9 @@ a.info-term {
   transform: translateY(-1px);
   border-color: var(--ink-3);
 }
+.arch-node.is-active .arch-small {
+  color: var(--ink-2);
+}
 .arch-node.is-active {
   border-color: var(--accent);
   background: color-mix(in oklab, var(--accent) 8%, var(--paper));
@@ -4421,7 +4446,7 @@ a.info-term {
 }
 .tcc-toggle-note {
   font-size: 0.78rem;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 .tcc-toggle-note code {
   font-family: var(--mono);
