@@ -286,6 +286,10 @@ jobs:
             test "$(printf '%s\n' "$out" | tail -1)" = ok
           done
 
+      - name: Direct eval resolves a global name before the assigned value runs
+        # of the engine's programs only goccia has eval, so the JavaScript suite cannot hold this (#3396)
+        run: test "$(build/engine/goccia scripts/engine/regress/eval-global-name-order.js | tail -1)" = ok
+
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 

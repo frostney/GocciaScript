@@ -168,6 +168,11 @@ that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `in
   thread (a stack's address) is set when a clone attaches, in the unit's `...AttachClone` procedure, and listed in
   its `...AttachedVars` (`Goccia.Engine` `EngineAttachClone`). Otherwise the image's capture refuses the image and
   names the threadvar, and engines are built.
+- The system zeroes every threadvar for each thread a process starts, with an engine or without one. So a table of tens
+  of kilobytes is not a threadvar but a pointer to memory made on first use and freed when the engine ends, as the
+  Chinese and Dangi calendars' caches are (`LunisolarCachesMade` in `Goccia.Temporal.Calendar`). On x86_64 Linux
+  `scripts/engine/engine-image-test.pas` fails in CI when the registered threadvars an engine image restores pass 128 KB
+  together, and names the largest registered one. It does not count thread-owned threadvars or those set at attach.
 - A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
   values per thread, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
 - A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
@@ -187,7 +192,7 @@ This distinction is critical in the codebase. Defining creates a property or bin
 |--------|--------|--------|
 | Object property | `DefineOwn` (native set-up: an own property with the given flags), `DefinePropertyOrThrow` (`Goccia.ObjModel`, `[[DefineOwnProperty]]` with validation), `opDefProp` and `opDefField` (object literals and class fields: CreateDataPropertyOrThrow), `opDefEnumMember` (enum members: DefinePropertyOrThrow, non-writable and non-configurable) | `SetV`, `SetVS`, `SetVT`, `SetElemV` and `opSetProp` / `opSetElem`: `[[Set]]`, which walks the prototype chain, runs setters and proxy traps, and in strict code throws where `[[Set]]` returns false |
 | Global lexical binding | `opMakeGLex` (a Script's `let`, `const`, `class`), `InjectGlobalBinding` (a host's `--global`), `BindGlobalImport` (an explicit Script's imports) | `opSetGLex` (`GLexSet`): a `TypeError` for a `const`, a `ReferenceError` in the temporal dead zone |
-| Global `var` and function | `opDeclGlobals`, `opDefGlobalFunc` (ES2026 §16.1.7 GlobalDeclarationInstantiation) | `opSetGlobal` |
+| Global `var` and function | `opDeclGlobals`, `opDefGlobalFunc` (ES2026 §16.1.7 GlobalDeclarationInstantiation) | `opSetGlobal`, `opSetGlobalRef` |
 | Module binding | `opMakeModCell` (an export's cell) | An import binding is immutable |
 
 ## Design Rationale

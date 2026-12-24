@@ -14068,7 +14068,8 @@ await section("TestRunner: the prelude tripwire watches Temporal's and Intl's bu
     const dir = "tests/built-ins/prelude-intrinsics";
     const uses: Record<string, string[]> = {
       "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
-      "lazy-setup-intl-first.js": ["Intl"],
+      // Temporal after Intl: Intl's set-up does not run Temporal's (ADR 0326)
+      "lazy-setup-intl-first.js": ["Intl", "Temporal"],
     };
     const BUILD_BYTES = 32 * 1024;
     for (const [mode, env, args] of [

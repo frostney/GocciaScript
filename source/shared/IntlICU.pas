@@ -418,6 +418,7 @@ uses
   Math,
   SysUtils,
 
+  BCP47,
   DynamicLibraries,
   ICU,
   NumericText,
@@ -1851,13 +1852,17 @@ begin
 end;
 
 // ICU's available locales as BCP 47 tags: uloc_getAvailable gives ICU locale
-// IDs (ar_EG, zh_Hant_TW), which are not language tags, so each goes through
-// uloc_toLanguageTag (ar-EG, zh-Hant-TW); an ID it cannot convert is ''.
+// IDs (ar_EG, zh_Hant_TW), which are not language tags (ar-EG, zh-Hant-TW). An
+// ID of only a language, script and region is its tag once hyphenated;
+// uloc_toLanguageTag, which would take milliseconds for all of them, converts
+// the rest (en_US_POSIX), and an ID it cannot convert is ''.
 function TryICUGetAvailableLocales(out ALocales: IntlTypes.TStringArray): Boolean;
 var
   Count, I, ResultLen: LongInt;
   LocalePtr: PAnsiChar;
   Status: TICUErrorCode;
+  Tag: string;
+  Parsed: TBcp47Tag;
   TagBuf: array[0..LOCALE_ID_CAPACITY - 1] of AnsiChar;
 begin
   Result := False;
@@ -1877,6 +1882,14 @@ begin
     LocalePtr := IntlFunctions.UlocGetAvailable(I);
     if not Assigned(LocalePtr) then
       Continue;
+    Tag := StringReplace(DecodeASCIIZ(LocalePtr), '_', '-', [rfReplaceAll]);
+    Parsed := ParseBcp47Tag(Tag);
+    if Parsed.IsValid and (Length(Parsed.Variants) = 0) and
+       (Length(Parsed.Extensions) = 0) and (Parsed.PrivateUse = '') then
+    begin
+      ALocales[I] := Tag;
+      Continue;
+    end;
     FillChar(TagBuf, SizeOf(TagBuf), 0);
     Status := ICU_SUCCESS;
     ResultLen := IntlFunctions.UlocToLanguageTag(LocalePtr, @TagBuf[0],
@@ -2575,7 +2588,8 @@ end;
 function IsEnInLocale(const ALocale: string): Boolean;
 begin
   Result := SameText(ALocale, 'en-IN') or
-    SameText(Copy(ALocale, 1, 6), 'en-IN-');
+    SameText(Copy(ALocale, 1, 6), 'en-IN-') or
+    SameText(Copy(ALocale, 1, 6), 'en-IN@');
 end;
 
 function NeedsEnInCompactThousandsFallback(const ALocale: string;
