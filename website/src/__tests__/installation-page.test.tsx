@@ -55,7 +55,7 @@ describe.each([
       expect(html).toContain(`id="${id}"`);
   });
 
-  test("holds the command of every tab without JavaScript", () => {
+  test("holds the command of every tab in its HTML", () => {
     const text = html
       .replace(/<[^>]+>/g, "")
       .replaceAll("&#x27;", "'")

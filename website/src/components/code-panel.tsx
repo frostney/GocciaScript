@@ -113,8 +113,8 @@ export function PanelCode({
 }
 
 /** Code on a dark panel, with what it printed under it. With `tabs`, one of
- *  several samples: the page holds the others too, for a reader without
- *  JavaScript. */
+ *  several samples: the page's HTML holds the others too, for a search engine
+ *  or another program that reads it. */
 export function CodePanel({
   sample,
   tabs,

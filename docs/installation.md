@@ -63,7 +63,7 @@ On macOS, on Apple silicon:
 
 ```sh
 curl -fsSLO https://github.com/frostney/GocciaScript/releases/download/0.21.0/gocciascript-0.21.0-macos-arm64.zip
-unzip -q gocciascript-0.21.0-macos-arm64.zip
+unzip -oq gocciascript-0.21.0-macos-arm64.zip
 sudo mkdir -p /usr/local/bin
 sudo mv gocciascript-0.21.0-macos-arm64/Goccia* /usr/local/bin/
 ```
@@ -80,7 +80,7 @@ On Windows, in PowerShell. Keep the programs and the `icu` files in one director
 
 ```powershell
 Invoke-WebRequest https://github.com/frostney/GocciaScript/releases/download/0.21.0/gocciascript-0.21.0-windows-x64.zip -OutFile gocciascript.zip
-Expand-Archive gocciascript.zip -DestinationPath .
+Expand-Archive -Force gocciascript.zip -DestinationPath .
 $bin = "$env:USERPROFILE\bin"
 New-Item -ItemType Directory -Force $bin | Out-Null
 Move-Item -Force gocciascript-0.21.0-windows-x64\Goccia*.exe, gocciascript-0.21.0-windows-x64\icu* $bin
