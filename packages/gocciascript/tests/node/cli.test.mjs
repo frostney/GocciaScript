@@ -30,6 +30,7 @@ before(async () => {
   site = await startSite();
   directory = mkdtempSync(path.join(tmpdir(), "gocciascript cli-"));
   mkdirSync(path.join(directory, "sub"));
+  mkdirSync(path.join(directory, "beside"));
   writeFileSync(path.join(directory, "sub/data.json"), '{ "n": 41 }');
   writeFileSync(
     path.join(directory, "sub/main.ts"),
@@ -84,8 +85,10 @@ test("a file runs, by relative and absolute path, with its imports", async () =>
     await cli([path.join(directory, "sub/main.ts")]),
     ok("42\n"),
   );
-  const cwd = path.join(directory, "sub");
-  assert.deepEqual(await cli(["../sub/main.ts"], { cwd }), ok("42\n"));
+  // outside the current directory
+  const cwd = path.join(directory, "beside");
+  for (const file of ["../sub/main.ts", path.join(directory, "sub/main.ts")])
+    assert.deepEqual(await cli([file], { cwd }), ok("42\n"));
 });
 
 test("-e and standard input run, with Intl's locales", async () => {
