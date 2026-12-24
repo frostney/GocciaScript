@@ -1336,6 +1336,7 @@ type
 
 function FlattenInto(var F: TFlatten; SourceRoot: Integer; SourceLen: Int64): Boolean;
 var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue;
+  LevelRoot: Integer;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}SavedNesting: Integer; Ok: Boolean;{$ENDIF}
 begin
   SI := 0;
@@ -1363,15 +1364,17 @@ begin
         SavedNesting := FlattenNesting;
         if SavedNesting >= FLATTEN_NESTING_MAX then
           Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        LevelRoot := TempTop;
         PushRoot(V);
         FlattenNesting := SavedNesting + 1;
-        Ok := LengthOfArrayLike(V, ELen) and FlattenInto(F, SourceRoot + 1, ELen);
+        Ok := LengthOfArrayLike(V, ELen) and FlattenInto(F, LevelRoot, ELen);
         FlattenNesting := SavedNesting;
         PopRoots(1);
         if not Ok then Exit(False);
         {$ELSE}
+        LevelRoot := TempTop;
         PushRoot(V);
-        if not LengthOfArrayLike(V, ELen) or not FlattenInto(F, SourceRoot + 1, ELen) then
+        if not LengthOfArrayLike(V, ELen) or not FlattenInto(F, LevelRoot, ELen) then
         begin
           PopRoots(1);
           Exit(False);

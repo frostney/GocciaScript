@@ -118,24 +118,25 @@ test("an error from a nested array's getter leaves flat usable", () => {
   expect([[1, [2]], [3]].flat(Infinity)).toEqual([1, 2, 3]);
 });
 
+// A 32-bit process has no memory to spare for hundreds of thousands of nested arrays, and GC stress no time.
+const is64Bit = typeof Goccia !== "undefined" &&
+  ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
+
+test.runIf(is64Bit && !gcStress)("flat flattens an array nested 200,000 deep", () => {
+  expect(nest(200000, 7).flat(Infinity)).toEqual([7]);
+});
+
 describe("an array nested deeper than the native stack", () => {
   const cyclic = [];
   cyclic.push(cyclic);
 
-  // 1,200,000 levels end a 64 MiB stack; a 32-bit process has no memory to spare for them, and GC stress no time.
-  const is64Bit = typeof Goccia !== "undefined" &&
-    ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
-
+  // 1,200,000 levels end a 64 MiB stack.
   test("flat of an array that contains itself throws RangeError", () => {
     expect(() => cyclic.flat(Infinity)).toThrow(new RangeError("Maximum call stack size exceeded"));
   });
 
   test.runIf(is64Bit && !gcStress)("flat of an array nested 1,200,000 deep throws RangeError", () => {
     expect(() => nest(1200000, 0).flat(Infinity)).toThrow(RangeError);
-  });
-
-  test.runIf(is64Bit && !gcStress)("an array nested 200,000 deep still fits", () => {
-    expect(nest(200000, 7).flat(Infinity)).toEqual([7]);
   });
 
   test("flat and the collector still work after the RangeError", () => {

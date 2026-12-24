@@ -378,7 +378,10 @@ describe("Reflect.set up a long prototype chain", () => {
 
   // Each way a set reaches the walk; it returns the object the property was set on.
   const routes = [
-    ["Reflect.set", (object) => { Reflect.set(object, "x", 1); return object; }],
+    ["Reflect.set", (object) => {
+      expect(Reflect.set(object, "x", 1)).toBe(true);
+      return object;
+    }],
     ["a super assignment", (object) => {
       const holder = { __proto__: object, m() { super.x = 1; } };
       holder.m();
