@@ -207,7 +207,8 @@ const
        'log(d.toLocaleString("en"), Temporal.Duration.from("PT1H").toLocaleString("en"), new Intl.DateTimeFormat("en").format(d));'; CompatOnly: False),
     (Name: 'the first use of Temporal by Intl';
      Source: 'const F = new Intl.DateTimeFormat("en", { timeZone: "UTC" }), D = new Date(0);' + LineEnding +
-       'log(F.format(0), F.format(D), F.format({ valueOf: () => 0 }), F.formatRange(0, D));' + LineEnding +
+       'log(F.format(0), F.format(D), F.formatRange(0, D), F.format({ valueOf: () => 0 }));' + LineEnding +
+       'Object.defineProperty(D, Symbol.toPrimitive, { value: () => 86400000 }); log(F.format(D));' + LineEnding +
        'log(new Intl.DateTimeFormat("en-u-ca-chinese", { month: "numeric", timeZone: "UTC" }).format(1679486400000));' + LineEnding +
        'log(new Intl.DurationFormat("en").format({ hours: 1 }), new Intl.DurationFormat("en").format("PT2M"), listing());'; CompatOnly: False),
     (Name: 'a Temporal prototype''s locale method first, its Intl not used yet';
@@ -215,7 +216,7 @@ const
        'log(delete Temporal.PlainTime.prototype.toLocaleString, keys(Temporal.PlainTime.prototype));' + LineEnding +
        'log(M.call(Temporal.PlainDate.from("2020-01-02"), "en"), Temporal.Duration.from("PT1H").toLocaleString("en"), listing());'; CompatOnly: False),
     (Name: 'Intl first, then Temporal';
-     Source: 'log(new Intl.DateTimeFormat("en", { timeZone: "UTC" }).format(new Date(0)), keys(Intl));' + LineEnding +
+     Source: 'log(new Intl.DateTimeFormat("en", { timeZone: "UTC" }).format(new Date(0)), keys(Intl), (1.5).toLocaleString("de"));' + LineEnding +
        'log(Temporal.PlainDate.from("2020-01-02").toLocaleString("en"), keys(Temporal.PlainDate.prototype));' + LineEnding +
        'log(new Intl.DurationFormat("en").format(Temporal.Duration.from("PT1H")));'; CompatOnly: False),
     (Name: 'a locale method first';
@@ -589,10 +590,10 @@ end;
 
 var
   { while Armed, the prototype-change hook (which a build calls as it defines accessors on its prototypes) sleeps
-    SleepMs and, once, requests AbortAt's abort }
+    SleepMs and, at its call number AbortCall, requests AbortAt's abort }
   Armed: Boolean;
   HookCalls: Integer;
-  SleepMs: Integer;
+  SleepMs, AbortCall: Integer;
   AbortAt: IGocciaAbortHandle;
   RunAbort: IGocciaAbortHandle;
   SavedProtoHook: procedure;
@@ -604,7 +605,7 @@ begin
   begin
     Inc(HookCalls);
     if SleepMs > 0 then Sleep(SleepMs);
-    if AbortAt <> nil then
+    if (AbortAt <> nil) and (HookCalls = AbortCall) then
     begin
       AbortAt.Request;
       AbortAt := nil;
@@ -651,10 +652,10 @@ type
 
 { Source run with deferred set-up or without, under TimeoutMs (0: none), the hook armed from the start, or from Source's
   arm() when it has one: sleeping SleepPer ms a call,
-  and requesting the run's abort at its first call when AbortInBuild. After: what a second run in the same engine
+  and requesting the run's abort at its call number AbortInBuild (0: never). After: what a second run in the same engine
   prints, Temporal and Intl used (the builds finished) }
-function RunLimited(Lazy: Boolean; const Source: UnicodeString; TimeoutMs, SleepPer: Integer;
-  AbortInBuild: Boolean): TLimitOutcome;
+function RunLimited(Lazy: Boolean; const Source: UnicodeString; TimeoutMs, SleepPer,
+  AbortInBuild: Integer): TLimitOutcome;
 var E: TGocciaEngine; Sink: TSink; R: TGocciaRunResult; Err: UnicodeString;
 begin
   SetLazySetup(Lazy);
@@ -671,7 +672,8 @@ begin
     if not InjectGlobalBinding('arm', NewNativeFunction(@ArmNative, 'arm', 0)) then
       raise Exception.Create('could not install arm');
     RunAbort := E.CaptureAbortHandle;
-    if AbortInBuild then AbortAt := E.CaptureAbortHandle else AbortAt := nil;
+    AbortCall := AbortInBuild;
+    if AbortInBuild > 0 then AbortAt := E.CaptureAbortHandle else AbortAt := nil;
     HookCalls := 0;
     SleepMs := SleepPer;
     SavedLazyCompile := LazyCompileHook;
@@ -762,14 +764,14 @@ begin
 end;
 
 procedure CheckLimits;
-var L, Eg: TLimitOutcome;
+var L, Eg: TLimitOutcome; Whole, AbortIn: Integer;
 begin
   SavedProtoHook := ProtoChangeHook;
   ProtoChangeHook := @ProtoHook;
   try
     { the deadline waits while a build runs: 200 ms, and builds slowed well past it }
-    Eg := RunLimited(False, FIRST_USE, 200, 25, False);
-    L := RunLimited(True, FIRST_USE, 200, 25, False);
+    Eg := RunLimited(False, FIRST_USE, 200, 25, 0);
+    L := RunLimited(True, FIRST_USE, 200, 25, 0);
     if L.Calls * 25 <= 400 then
       Fail('deadline: the builds called the prototype-change hook ' + IntToStr(L.Calls) + ' times, too few to pass ' +
         'the deadline')
@@ -778,21 +780,29 @@ begin
         ', eager "' + Eg.Error + '"');
     if L.After <> AFTER_LINE then Fail('deadline: the engine after the run printed ' + L.After);
     { a host's abort inside a build: held until the build ends, then the run ends as the host asked, the build whole }
-    L := RunLimited(True, FIRST_USE, 0, 0, True);
+    L := RunLimited(True, FIRST_USE, 0, 0, 1);
     if L.Calls = 0 then Fail('abort in a build: the builds never called the prototype-change hook')
     else if (L.Aborted <> gaHostAbort) or (L.Output <> 'log: before' + LineEnding) then
       Fail('abort in a build: the run ended with "' + L.Error + '" after printing ' + L.Output);
     if L.After <> AFTER_LINE then Fail('abort in a build: the engine after the run printed ' + L.After);
     { the same inside a build that another build runs: held until the outer one ends }
-    L := RunLimited(True, NESTED_USE, 0, 0, True);
-    if L.Calls = 0 then Fail('abort in a nested build: Intl''s build never called the prototype-change hook')
-    else if (L.Aborted <> gaHostAbort) or (L.Output <> 'log: before' + LineEnding) then
-      Fail('abort in a nested build: the run ended with "' + L.Error + '" after printing ' + L.Output);
-    if L.After <> AFTER_LINE then Fail('abort in a nested build: the engine after the run printed ' + L.After);
+    Whole := RunLimited(True, NESTED_USE, 0, 0, 0).Calls;
+    { the hook's first call is in the outer build, before it runs Intl's, and the middle one in Intl's }
+    for AbortIn in TArray<Integer>.Create(1, Whole div 2) do
+    begin
+      L := RunLimited(True, NESTED_USE, 0, 0, AbortIn);
+      if (Whole < 10) or (L.Calls <> Whole) then
+        Fail('abort in a nested build, at hook call ' + IntToStr(AbortIn) + ': the builds made ' + IntToStr(L.Calls) +
+          ' calls, ' + IntToStr(Whole) + ' without an abort')
+      else if (L.Aborted <> gaHostAbort) or (L.Output <> 'log: before' + LineEnding) then
+        Fail('abort in a nested build, at hook call ' + IntToStr(AbortIn) + ': the run ended with "' + L.Error +
+          '" after printing ' + L.Output);
+      if L.After <> AFTER_LINE then Fail('abort in a nested build: the engine after the run printed ' + L.After);
+    end;
     { a run the host ended before its first use ends there, as the engine without deferred set-up ends it at its next
       call; the build has not run }
-    Eg := RunLimited(False, 'console.log("a"); requestAbort(); const t = typeof Temporal; console.log(t);', 0, 0, False);
-    L := RunLimited(True, 'console.log("a"); requestAbort(); const t = typeof Temporal; console.log(t);', 0, 0, False);
+    Eg := RunLimited(False, 'console.log("a"); requestAbort(); const t = typeof Temporal; console.log(t);', 0, 0, 0);
+    L := RunLimited(True, 'console.log("a"); requestAbort(); const t = typeof Temporal; console.log(t);', 0, 0, 0);
     if (L.Aborted <> gaHostAbort) or (Eg.Aborted <> gaHostAbort) or (L.Output <> Eg.Output) then
       Fail('abort before the first use: deferred ' + L.Output + L.Error + ', eager ' + Eg.Output + Eg.Error);
     if L.Calls <> 0 then Fail('abort before the first use: a build ran');

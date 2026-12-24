@@ -1435,7 +1435,10 @@
       if (!GlobalIsFinite(t) || MathAbs(t) > 8.64e15) return NaN;
       return t < 0 ? -MathFloor(-t) + 0 : MathFloor(t) + 0;
     }
-    function temporalKind(v) { return isObject(v) && temporalInternals() !== undefined ? temporal.kind(v) : undefined; }
+    // v's Temporal type, or undefined. A Date is asked about first: it is no Temporal value, and most dates formatted are
+    function temporalKind(v) {
+      return isObject(v) && !intlOp(32, v) && temporalInternals() !== undefined ? temporal.kind(v) : undefined;
+    }
     // ToDateTimeFormattable: a Temporal object stays one, anything else becomes a Number
     function dateArg(date) {
       if (date === undefined) return DateNow();

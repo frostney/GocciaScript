@@ -399,7 +399,7 @@ initialization
   AvailableLocalesCache.Init;
 
 finalization
-  AvailableLocalesCache.Data.Free;
+  FreeAndNil(AvailableLocalesCache.Data);
   AvailableLocalesCache.Done;
 
 end.

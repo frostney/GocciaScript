@@ -15,8 +15,8 @@ instructions, 5.7 million of them Temporal's, in every engine an embedder makes 
 ## Decision
 
 - **Intl's build does not force Temporal's.** `temporalInternals()` in `intl.js` forces it where Intl's built-ins need
-  it: for an object given to a date format (it can be a Temporal value), for the month numbers of the chinese and dangi
-  calendars, and for a duration.
+  it: for an object other than a `Date` given to a date format (it can be a Temporal value), for the month numbers of
+  the chinese and dangi calendars, and for a duration.
 - **It forces on every call.** No charged code branches on whether Temporal is set up, so a call counts the same
   instructions with deferred set-up and without, as ADR 0269 requires of groups that reach each other.
 - **The Temporal prototypes' `toLocaleString` is a group of its own.** Temporal's build declares those properties
@@ -25,8 +25,7 @@ instructions, 5.7 million of them Temporal's, in every engine an embedder makes 
 
 ## Consequences
 
-- A script that compares strings or formats numbers by locale sets up Intl alone, a third of the instructions.
-- A `Date` given to `Intl.DateTimeFormat.prototype.format` still sets Temporal up, because it is an object. The
-  `Date.prototype` locale methods pass a number and do not.
+- A script that compares strings, or formats numbers or a `Date`, by locale sets up Intl alone, a third of the
+  instructions.
 - `lazy-setup-intl-first.js` measures what the first use of Temporal allocates after Intl's, and a `test-cli-apps.ts`
   section requires a build's worth: it fails when Intl's set-up runs Temporal's again, on a machine of any load.

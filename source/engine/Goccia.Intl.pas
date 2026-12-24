@@ -28,6 +28,7 @@ unit Goccia.Intl;
     27 systemTimeZone()                     -> String
     28 selectPluralDecimal(locale, opts, decimalString, ordinal) -> category as opts round it, or undefined
     29 hasAvailableLocales()                -> Boolean, false without ICU
+    32 isDate(value)                        -> Boolean (has [[DateValue]])
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
     41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1
@@ -57,6 +58,9 @@ uses
   IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
+
+const
+  okDate = 18;
 
 type
   TArgs = PValue;
@@ -588,6 +592,7 @@ begin
       end
       else if TryICUFormatDateTimeRange(SArg(Args, Argc, 2), DArg(Args, Argc, 4), DArg(Args, Argc, 5),
         DTOpts(Args[3]), S) then Res := UStr(S);
+    32: Res := MkBool((Argc >= 2) and IsObject(Args[2]) and (ObjOf(Args[2])^.OKind = okDate));
     23:
       if TryGetLocaleTimeZones(SArg(Args, Argc, 2), A) then Res := StrArray(A);
     24:
