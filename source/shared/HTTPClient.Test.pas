@@ -10,6 +10,7 @@ uses
   SysUtils,
 
   HTTPClient,
+  HTTPConnections,
   HTTPTypes,
   NetworkAddress,
   NetworkCancellation,
@@ -55,7 +56,9 @@ type
     procedure TestResetReusedTLSConnectionIsReplaced;
     procedure TestSendOnResetTLSConnectionIsRetried;
     procedure TestChangedTrustStoreIsUsed;
+    procedure TestIdleTLSConnectionAfterAFailedHandshake;
     procedure TestBrotliIsAcceptedOverTLS;
+    procedure TestRequestsShareATLSConnection;
     {$IFEND}
     procedure TestRejectsAmbiguousAuthority;
     procedure TestAcceptsValidIPv6Literals;
@@ -110,6 +113,18 @@ type
     procedure TestMethodHostCheckRechecksGetAfter303OnReusedConnection;
     procedure TestMethodHostCheckRefusesPostAfter307Redirect;
     procedure TestHostCheckFallbackWhenMethodHostCheckUnset;
+    procedure TestRequestsShareAConnection;
+    procedure TestRequestsThatFollowNothingShareAConnection;
+    procedure TestConnectionsOfARedirectAreShared;
+    procedure TestPostNeverTakesAnIdleConnection;
+    procedure TestClosedIdleConnectionIsNotUsed;
+    procedure TestLostRequestOnAnIdleConnectionIsSentAgain;
+    procedure TestIdleConnectionWithStrayBytesIsNotUsed;
+    procedure TestIdleConnectionServesItsOriginOnly;
+    procedure TestIdleConnectionIsCheckedAgain;
+    procedure TestIdleConnectionDropsItsOldTimeout;
+    procedure TestIdleConnectionsAreLimited;
+    procedure TestClosedConnectionsKeepNothing;
     {$IFDEF LINUX}
     procedure TestReusedHopChecksTheApprovedIPv6Winner;
     {$ENDIF}
@@ -384,19 +399,28 @@ end;
 { Accepts one connection within 10 s, or returns -1, so a server thread
   whose client never connected still ends and the test can join it. The
   connection's receives and sends are bounded by 10 s each too. }
-function AcceptWithin(const AListener: cint): cint;
+function AcceptWithin(const AListener: cint;
+  const AGivenUp: PBoolean = nil): cint;
 const
   FIXTURE_TIMEOUT_MILLISECONDS = 10000;
+  POLL_MILLISECONDS = 10;
 var
   Descriptor: TPollFd;
   Timeout: TTimeVal;
+  Waited: Integer;
 begin
   Result := -1;
   Descriptor.fd := AListener;
   Descriptor.events := POLLIN;
   Descriptor.revents := 0;
-  if fpPoll(@Descriptor, 1, FIXTURE_TIMEOUT_MILLISECONDS) <= 0 then
-    Exit;
+  Waited := 0;
+  while fpPoll(@Descriptor, 1, POLL_MILLISECONDS) <= 0 do
+  begin
+    Inc(Waited, POLL_MILLISECONDS);
+    if (Waited >= FIXTURE_TIMEOUT_MILLISECONDS) or
+       (Assigned(AGivenUp) and AGivenUp^) then
+      Exit;
+  end;
   Result := fpAccept(AListener, nil, nil);
   if Result < 0 then
     Exit;
@@ -1211,7 +1235,11 @@ begin
     TestSendOnResetTLSConnectionIsRetried);
   Test('A changed SSL_CERT_FILE is the trust store of the next connection',
     TestChangedTrustStoreIsUsed);
+  Test('A failed TLS handshake does not end an idle connection''s request',
+    TestIdleTLSConnectionAfterAFailedHandshake);
   Test('A request over TLS accepts br too', TestBrotliIsAcceptedOverTLS);
+  Test('Requests share an idle TLS connection',
+    TestRequestsShareATLSConnection);
   {$IFEND}
   Test('Rejects ambiguous authority', TestRejectsAmbiguousAuthority);
   Test('Accepts valid IPv6 literals', TestAcceptsValidIPv6Literals);
@@ -1309,6 +1337,30 @@ begin
     TestMethodHostCheckRefusesPostAfter307Redirect);
   Test('HostCheck remains active when MethodHostCheck is unset',
     TestHostCheckFallbackWhenMethodHostCheckUnset);
+  Test('Requests share an idle connection',
+    TestRequestsShareAConnection);
+  Test('Requests that can follow no redirect share a connection too',
+    TestRequestsThatFollowNothingShareAConnection);
+  Test('A redirect leaves its connections to later requests',
+    TestConnectionsOfARedirectAreShared);
+  Test('A POST request never takes an idle connection',
+    TestPostNeverTakesAnIdleConnection);
+  Test('An idle connection the server closed is not used',
+    TestClosedIdleConnectionIsNotUsed);
+  Test('A request lost on an idle connection is sent once more',
+    TestLostRequestOnAnIdleConnectionIsSentAgain);
+  Test('An idle connection with bytes no request asked for is not used',
+    TestIdleConnectionWithStrayBytesIsNotUsed);
+  Test('An idle connection serves its own origin only',
+    TestIdleConnectionServesItsOriginOnly);
+  Test('A request on an idle connection has its name and address checked',
+    TestIdleConnectionIsCheckedAgain);
+  Test('A request on an idle connection has its own timeout',
+    TestIdleConnectionDropsItsOldTimeout);
+  Test('Idle connections are limited in number and time',
+    TestIdleConnectionsAreLimited);
+  Test('Closed connections keep nothing',
+    TestClosedConnectionsKeepNothing);
   {$IFDEF LINUX}
   Test('A refused IPv4 candidate is skipped and the reused hop checks IPv6',
     TestReusedHopChecksTheApprovedIPv6Winner);
@@ -2107,7 +2159,8 @@ begin
 end;
 
 type
-  { A TLS server that answers each of its connections 200 and closes it.
+  { A TLS server that answers ARequests requests 200 on each of its
+    connections and closes it.
     Counts the handshakes that failed, as one the client refuses does. }
   TAnsweringTLSServer = class(TThread)
   private
@@ -2115,25 +2168,29 @@ type
     FCertificateFile: string;
     FKeyFile: string;
     FConnections: Integer;
+    FRequests: Integer;
   protected
     procedure Execute; override;
   public
     Port: Word;
+    { How long it waits before each answer. }
+    AnswerMilliseconds: Integer;
     FailedHandshakes: Integer;
     Failure: string;
     LastRequest: RawByteString;
     constructor Create(const ACertificateFile, AKeyFile: string;
-      const AConnections: Integer);
+      const AConnections: Integer; const ARequests: Integer = 1);
     destructor Destroy; override;
   end;
 
 constructor TAnsweringTLSServer.Create(const ACertificateFile,
-  AKeyFile: string; const AConnections: Integer);
+  AKeyFile: string; const AConnections: Integer; const ARequests: Integer);
 begin
   FListener := -1;
   FCertificateFile := ACertificateFile;
   FKeyFile := AKeyFile;
   FConnections := AConnections;
+  FRequests := ARequests;
   FListener := CreateLoopbackListener(Port);
   inherited Create(False);
 end;
@@ -2150,7 +2207,7 @@ var
   Context: PSSL_CTX;
   Request: array[0..4095] of Byte;
   Session: PSSL;
-  Count, I: Integer;
+  Count, I, J: Integer;
 begin
   Context := nil;
   try
@@ -2173,14 +2230,15 @@ begin
         if SslAccept(Session) <> 1 then
           Inc(FailedHandshakes)
         else
-        begin
-          Count := SslRead(Session, @Request[0], SizeOf(Request));
-          if Count > 0 then
+          for J := 1 to FRequests do
           begin
+            Count := SslRead(Session, @Request[0], SizeOf(Request));
+            if Count <= 0 then
+              Break;
             SetString(LastRequest, PAnsiChar(@Request[0]), Count);
+            Sleep(AnswerMilliseconds);
             SslWrite(Session, @KEEP_ALIVE_DONE[1], Length(KEEP_ALIVE_DONE));
           end;
-        end;
       finally
         if Assigned(Session) then
           SslFree(Session);
@@ -2248,6 +2306,49 @@ begin
   end;
 end;
 
+{ A failed handshake leaves its error in the thread's OpenSSL queue, where the
+  next request on an open connection must not take it for its own when it has
+  to wait. The first server takes one connection, so a request sent again
+  would fail. }
+procedure THTTPClientTests.TestIdleTLSConnectionAfterAFailedHandshake;
+var
+  CertificateFile, KeyFile, EmptyFile, Untrusted, URL: string;
+  Other, Server: TAnsweringTLSServer;
+  Policy: THTTPRequestPolicy;
+begin
+  TrustTestCertificate(CertificateFile, KeyFile);
+  EmptyFile := UniqueTempFileName('goccia-tls-none-');
+  WriteTestFile(EmptyFile, '');
+  Policy := DefaultHTTPPolicy;
+  Policy.Connections := CreateHTTPConnections;
+  Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1, 2);
+  Other := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1);
+  try
+    Server.AnswerMilliseconds := 50;
+    URL := 'https://localhost:%d/';
+    Expect<Integer>(HTTPGet(Format(URL, [Server.Port]), nil, nil, 10000,
+      Policy).StatusCode).ToBe(200);
+    Setenv('SSL_CERT_FILE', PAnsiChar(AnsiString(EmptyFile)), 1);
+    Untrusted := '';
+    try
+      HTTPGet(Format(URL, [Other.Port]), nil, nil, 10000, Policy);
+    except
+      on E: Exception do
+        Untrusted := E.Message;
+    end;
+    Expect<Boolean>(Untrusted <> '').ToBe(True);
+    Expect<Integer>(HTTPGet(Format(URL, [Server.Port]), nil, nil, 10000,
+      Policy).StatusCode).ToBe(200);
+  finally
+    Policy.Connections.Free;
+    Other.Free;
+    Server.Free;
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+    DeleteFile(EmptyFile);
+  end;
+end;
+
 procedure THTTPClientTests.TestBrotliIsAcceptedOverTLS;
 var
   CertificateFile, KeyFile: string;
@@ -2272,6 +2373,39 @@ begin
       Server.Free;
     end;
   finally
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestRequestsShareATLSConnection;
+var
+  CertificateFile, KeyFile: string;
+  I: Integer;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TAnsweringTLSServer;
+begin
+  Log := TExchangeLog.Create;
+  TrustTestCertificate(CertificateFile, KeyFile);
+  Policy := DefaultHTTPPolicy;
+  Policy.OnExchange := Log.Add;
+  Policy.Connections := CreateHTTPConnections;
+  try
+    Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1, 3);
+    try
+      for I := 1 to 3 do
+        HTTPGet(Format('https://localhost:%d/', [Server.Port]), nil, nil,
+          10000, Policy);
+      Server.WaitFor;
+      Expect<string>(Log.Summary).ToBe('GET 200 new LCTSWR|' +
+        'GET 200 reused ---SWR|GET 200 reused ---SWR');
+    finally
+      Server.Free;
+    end;
+  finally
+    Policy.Connections.Free;
     DeleteFile(CertificateFile);
     DeleteFile(KeyFile);
     Log.Free;
@@ -3526,13 +3660,15 @@ type
     accepts another. A marker at the start of an answer ends its connection
     once the answer is sent: the close marker closes it without saying so,
     and the reset marker resets it when the client asks (RequestReset). The
-    part of an answer after the late marker is sent 20 ms after the rest.
+    part of an answer after the late marker is sent LateMilliseconds after
+    the rest. An empty answer sends nothing.
     Counts the connections it accepted and the answers it sent.
     TCannedResponseServer instead takes one request per connection and
     records each request. }
   TKeepAliveServer = class(TResettableServer)
   private
     FListener: cint;
+    FGivenUp: Boolean;
     FResponses: array of RawByteString;
   protected
     procedure Execute; override;
@@ -3540,6 +3676,11 @@ type
     Port: Word;
     Connections: Integer;
     Served: Integer;
+    { The parts after a late marker it sent, and the connections it closed. }
+    LateParts: Integer;
+    Closes: Integer;
+    { 20 unless set. }
+    LateMilliseconds: Integer;
     { Serves on an ephemeral 127.0.0.1 port. }
     constructor Create(const AResponses: array of RawByteString); overload;
     { Serves on AListener, a listening socket on APort, which it takes over:
@@ -3568,6 +3709,7 @@ begin
   FListener := AListener;
   AListener := -1;
   Port := APort;
+  LateMilliseconds := 20;
   SetLength(FResponses, Length(AResponses));
   for I := 0 to High(AResponses) do
     FResponses[I] := AResponses[I];
@@ -3576,8 +3718,10 @@ end;
 
 destructor TKeepAliveServer.Destroy;
 begin
-  CloseListener(FListener);
+  { it may still wait for a connection no test makes }
+  FGivenUp := True;
   inherited Destroy;
+  CloseListener(FListener);
 end;
 
 procedure TKeepAliveServer.Execute;
@@ -3598,7 +3742,7 @@ begin
   try
     while Served <= High(FResponses) do
     begin
-      Connection := AcceptWithin(FListener);
+      Connection := AcceptWithin(FListener, @FGivenUp);
       if Connection < 0 then
         Exit;
       Inc(Connections);
@@ -3615,21 +3759,23 @@ begin
           if Pos('{port}', Reply) > 0 then
             Reply := RawByteString(StringReplace(string(Reply),
               '{port}', IntToStr(Port), [rfReplaceAll]));
-          { The part after a late marker follows 20 ms later, in a segment
-            of its own. }
+          { The part after a late marker follows later, in a segment of its
+            own. }
           Late := '';
           if Pos('{late}', Reply) > 0 then
           begin
             Late := Copy(Reply, Pos('{late}', Reply) + 6, MaxInt);
             Reply := Copy(Reply, 1, Pos('{late}', Reply) - 1);
           end;
-          fpSend(Connection, @Reply[1], Length(Reply),
-            {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+          if Reply <> '' then
+            fpSend(Connection, @Reply[1], Length(Reply),
+              {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
           if Late <> '' then
           begin
-            Sleep(20);
+            Sleep(LateMilliseconds);
             fpSend(Connection, @Late[1], Length(Late),
               {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+            Inc(LateParts);
           end;
           if ResetAfter then
           begin
@@ -3644,6 +3790,7 @@ begin
       finally
         if Connection >= 0 then
           CloseSocket(Connection);
+        Inc(Closes);
       end;
     end;
   finally
@@ -4261,6 +4408,420 @@ begin
   end;
 end;
 
+{ Requests that share their connections (THTTPRequestPolicy.Connections). }
+
+type
+  { A server, and requests to it that share their connections and are logged. }
+  TSharedConnections = class
+  public
+    Log: TExchangeLog;
+    Policy: THTTPRequestPolicy;
+    Server: TKeepAliveServer;
+    constructor Create(const AResponses: array of RawByteString);
+    destructor Destroy; override;
+    { The outcomes of ARequests GET requests, one after another. }
+    function Get(const ARequests: Integer): string;
+  end;
+
+constructor TSharedConnections.Create(
+  const AResponses: array of RawByteString);
+begin
+  inherited Create;
+  Log := TExchangeLog.Create;
+  Policy := DefaultHTTPPolicy;
+  Policy.OnExchange := Log.Add;
+  Policy.Connections := CreateHTTPConnections;
+  Server := TKeepAliveServer.Create(AResponses);
+end;
+
+destructor TSharedConnections.Destroy;
+begin
+  { closes what is idle, so the server's thread ends }
+  Policy.Connections.Free;
+  Server.Free;
+  Log.Free;
+  inherited;
+end;
+
+function TSharedConnections.Get(const ARequests: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to ARequests do
+    Result := Result + FetchKeepAlive(Server, Policy) + ';';
+end;
+
+{ Waits, at most 10 s, until the server's thread counted ACounter to AValue. }
+function Reaches(const ACounter: PInteger; const AValue: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to 1000 do
+  begin
+    if ACounter^ >= AValue then
+      Exit(True);
+    Sleep(10);
+  end;
+  Result := False;
+end;
+
+procedure THTTPClientTests.TestRequestsShareAConnection;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE,
+    'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<string>(FetchKeepAlive(Shared.Server, Shared.Policy, True))
+      .ToBe('200|');
+    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+      'GET 200 reused ---SWR|HEAD 200 reused ---SWR');
+    { The server keeps the connection open only when it is not told to close
+      it. }
+    Expect<string>(FindHeader(Shared.Log.Exchanges[0].RequestHeaders,
+      'connection')).ToBe('');
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestConnectionsOfARedirectAreShared;
+const
+  SEE_OTHER: RawByteString = 'HTTP/1.1 303 See Other'#13#10 +
+    'Location: /next'#13#10'Content-Length: 0'#13#10#13#10;
+var
+  Shared: TSharedConnections;
+begin
+  { The connection of a POST is used again too, by a GET. }
+  Shared := TSharedConnections.Create([SEE_OTHER, KEEP_ALIVE_HOP,
+    KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    HTTPPost(Format('http://127.0.0.1:%d/', [Shared.Server.Port]), nil, nil,
+      nil, 5000, Shared.Policy);
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<string>(Shared.Log.Summary).ToBe('POST 303 new LC-SWR|' +
+      'GET 302 reused ---SWR|GET 200 reused ---SWR|GET 200 reused ---SWR');
+  finally
+    Shared.Free;
+  end;
+end;
+
+{ A request that can follow no redirect keeps its connection too. }
+procedure THTTPClientTests.TestRequestsThatFollowNothingShareAConnection;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_HOP, KEEP_ALIVE_HOP]);
+  try
+    Shared.Policy.RedirectMode := hrmManual;
+    Expect<string>(Shared.Get(2)).ToBe('302|;302|;');
+    Expect<string>(FindHeader(Shared.Log.Exchanges[0].RequestHeaders,
+      'connection')).ToBe('');
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+{ A request that changes something is sent once, so it never risks a
+  connection that may turn out dead. The server is busy with its first
+  connection, so the POST request's own waits unanswered. }
+procedure THTTPClientTests.TestPostNeverTakesAnIdleConnection;
+var
+  Outcome: string;
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Outcome := 'answered';
+    try
+      HTTPPost(Format('http://127.0.0.1:%d/', [Shared.Server.Port]), nil, nil,
+        nil, 200, Shared.Policy);
+    except
+      on E: EHTTPError do
+        Outcome := 'unanswered';
+    end;
+    Expect<string>(Outcome).ToBe('unanswered');
+    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+      'POST 0 new LC-SW-');
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestClosedIdleConnectionIsNotUsed;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create(['{close}' + KEEP_ALIVE_DONE,
+    KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Expect<Boolean>(Reaches(@Shared.Server.Closes, 1)).ToBe(True);
+    Expect<Boolean>((Shared.Policy.Connections as THTTPConnectionPool).Take(
+      Format('http://127.0.0.1:%d', [Shared.Server.Port])) = nil).ToBe(True);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestLostRequestOnAnIdleConnectionIsSentAgain;
+var
+  Shared: TSharedConnections;
+begin
+  { The server reads the second request and closes without an answer. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, '{close}',
+    KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Integer>(Shared.Server.Served).ToBe(3);
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+      'GET 200 new LC-SWR');
+  finally
+    Shared.Free;
+  end;
+  { The same for one a 408 answers: the server had ended the connection. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE,
+    '{close}HTTP/1.1 408 Request Timeout'#13#10'Connection: close'#13#10 +
+    'Content-Length: 0'#13#10#13#10, KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+  finally
+    Shared.Free;
+  end;
+  { Once: the second loss is the request's error. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, '{close}', '{close}',
+    KEEP_ALIVE_DONE]);
+  try
+    Expect<Boolean>(Pos('200|ok;error: ', Shared.Get(2)) = 1).ToBe(True);
+    Expect<Integer>(Shared.Server.Served).ToBe(3);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestIdleConnectionWithStrayBytesIsNotUsed;
+var
+  Shared: TSharedConnections;
+begin
+  { A second response no request asked for, which would answer the next
+    request: with the first one, and after it. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE +
+    'HTTP/1.1 200 OK'#13#10'Content-Length: 5'#13#10#13#10'stray',
+    KEEP_ALIVE_DONE + '{late}HTTP/1.1 200 OK'#13#10'Content-Length: 5' +
+    #13#10#13#10'stray', KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Boolean>(Reaches(@Shared.Server.LateParts, 1)).ToBe(True);
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<Integer>(Shared.Server.Connections).ToBe(3);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestIdleConnectionServesItsOriginOnly;
+var
+  Other: TKeepAliveServer;
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Other := TKeepAliveServer.Create(
+      ['HTTP/1.1 200 OK'#13#10'Content-Length: 5'#13#10#13#10'other']);
+    try
+      Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+      Expect<string>(FetchKeepAlive(Other, Shared.Policy)).ToBe('200|other');
+      Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+      Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+        'GET 200 new LC-SWR|GET 200 reused ---SWR');
+    finally
+      { its thread ends with its last answer }
+      Other.Free;
+    end;
+  finally
+    Shared.Free;
+  end;
+end;
+
+{ The request that takes a connection runs its own checks. }
+procedure THTTPClientTests.TestIdleConnectionIsCheckedAgain;
+var
+  Gate: THopGate;
+  Shared: TSharedConnections;
+begin
+  { The name is refused before anything is looked up. }
+  Gate := THopGate.Create;
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Gate.DenyNameCheck := 1;
+    Shared.Policy.HostCheck := Gate.Check;
+    Expect<string>(Shared.Get(1)).ToBe(Format('error: fetch destination not ' +
+      'allowed: 127.0.0.1:%d (denied by the test);', [Shared.Server.Port]));
+    Expect<Integer>(Gate.AddressChecks).ToBe(0);
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+    Gate.Free;
+  end;
+  { The address of the connection is refused, the one the lookup finds is
+    not. }
+  Gate := THopGate.Create;
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Gate.DenyAddressCheck := 1;
+    Shared.Policy.HostCheck := Gate.Check;
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<Integer>(Gate.NameChecks).ToBe(1);
+    Expect<Integer>(Gate.AddressChecks).ToBe(2);
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+  finally
+    Shared.Free;
+    Gate.Free;
+  end;
+  { Every address is refused. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Shared.Policy.DenyPrivateRanges := True;
+    Expect<string>(Shared.Get(1)).ToBe('error: fetch destination not allowed: '
+      + '127.0.0.1 resolves to private address 127.0.0.1;');
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestIdleConnectionDropsItsOldTimeout;
+var
+  Response: THTTPResponse;
+  Shared: TSharedConnections;
+  URL: string;
+begin
+  { The second request has no timeout, and its answer comes later than the
+    first one's timeout allowed. The third answer is for a request sent
+    again, which would show as a second connection. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE,
+    '{late}' + KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Server.LateMilliseconds := 1500;
+    URL := Format('http://127.0.0.1:%d/', [Shared.Server.Port]);
+    HTTPGet(URL, nil, nil, 1000, Shared.Policy);
+    Response := HTTPGet(URL, nil, nil, 0, Shared.Policy);
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+type
+  { A connection to a socket of the test's own. }
+  TPairedConnection = record
+    Connection: THTTPConnection;
+    Peer: cint;
+    { The connection was closed. }
+    function IsClosed: Boolean;
+  end;
+
+function TPairedConnection.IsClosed: Boolean;
+var
+  Received: Byte;
+begin
+  Result := HasPendingInput(Peer) and
+    (fpRecv(Peer, @Received, SizeOf(Received), 0) = 0);
+end;
+
+function PairConnection(const AOrigin: string): TPairedConnection;
+var
+  Pair: array[0..1] of cint;
+begin
+  if fpSocketPair(AF_UNIX, SOCK_STREAM, 0, @Pair[0]) <> 0 then
+    raise Exception.Create('socketpair failed');
+  Result.Connection := THTTPConnection.Create(AOrigin, '127.0.0.1', Pair[0]);
+  Result.Peer := Pair[1];
+end;
+
+procedure THTTPClientTests.TestIdleConnectionsAreLimited;
+const
+  A_SECOND = Int64(1000000000);
+var
+  I: Integer;
+  Pairs: array[0..IDLE_CONNECTIONS_MAXIMUM] of TPairedConnection;
+  Pool: THTTPConnectionPool;
+begin
+  Pool := THTTPConnectionPool.Create;
+  try
+    for I := 0 to High(Pairs) do
+    begin
+      Pairs[I] := PairConnection('http://' + IntToStr(I));
+      Pool.Give(Pairs[I].Connection);
+    end;
+    { One too many: the one idle the longest is closed. }
+    Expect<Boolean>(Pairs[0].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[1].IsClosed).ToBe(False);
+    Expect<Boolean>(Pool.Take('http://0') = nil).ToBe(True);
+
+    { Two that were idle too long are closed by the next request, whatever
+      its origin. }
+    for I := 1 to 2 do
+      Pairs[I].Connection.IdleSinceNanoseconds := GetNanoseconds -
+        (IDLE_CONNECTION_LIMIT_SECONDS + 1) * A_SECOND;
+    Expect<Boolean>(Pool.Take('http://1') = nil).ToBe(True);
+    Expect<Boolean>(Pairs[1].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[2].IsClosed).ToBe(True);
+
+    { One idle for almost as long as it may be is used. }
+    Pairs[3].Connection.IdleSinceNanoseconds := GetNanoseconds -
+      (IDLE_CONNECTION_LIMIT_SECONDS - 5) * A_SECOND;
+    Expect<Boolean>(Pool.Take('http://3') = Pairs[3].Connection).ToBe(True);
+    Expect<Boolean>(Pool.Take('http://3') = nil).ToBe(True);
+
+    { A request that leaves its connection closes them too. }
+    Pairs[4].Connection.IdleSinceNanoseconds := GetNanoseconds -
+      (IDLE_CONNECTION_LIMIT_SECONDS + 1) * A_SECOND;
+    Pool.Give(Pairs[3].Connection);
+    Expect<Boolean>(Pairs[4].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[3].IsClosed).ToBe(False);
+  finally
+    Pool.Free;
+    for I := 0 to High(Pairs) do
+      CloseSocket(Pairs[I].Peer);
+  end;
+end;
+
+procedure THTTPClientTests.TestClosedConnectionsKeepNothing;
+var
+  Idle, Used: TPairedConnection;
+  Pool: THTTPConnectionPool;
+begin
+  Pool := THTTPConnectionPool.Create;
+  try
+    Idle := PairConnection('http://idle');
+    Used := PairConnection('http://used');
+    Pool.Give(Idle.Connection);
+    Pool.Close;
+    Expect<Boolean>(Idle.IsClosed).ToBe(True);
+    { The request that still used one gives it back to a closed pool. }
+    Expect<Boolean>(Used.IsClosed).ToBe(False);
+    Pool.Give(Used.Connection);
+    Expect<Boolean>(Used.IsClosed).ToBe(True);
+    CloseSocket(Idle.Peer);
+    CloseSocket(Used.Peer);
+  finally
+    Pool.Free;
+  end;
+end;
+
 {$IFDEF LINUX}
 procedure THTTPClientTests.TestReusedHopChecksTheApprovedIPv6Winner;
 var
@@ -4409,7 +4970,7 @@ begin
   Log := TExchangeLog.Create;
   Gate := THopGate.Create;
   { the first hop, the second on the connection it lost, and that one again }
-  Gate.DenyNameCheck := 3;
+  Gate.DenyAddressCheck := 3;
   Server := TKeepAliveServer.Create(['{close}' + KEEP_ALIVE_HOP]);
   try
     Policy := DefaultHTTPPolicy;
@@ -4424,8 +4985,10 @@ begin
         Outcome := E.Scope;
     end;
     Server.WaitFor;
-    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 0 new ------');
+    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 0 new L-----');
     Expect<string>(Log.Exchanges[1].DeniedScope).ToBe(Outcome);
+    { its name was not asked for again }
+    Expect<Integer>(Gate.NameChecks).ToBe(2);
     Expect<Integer>(Length(Log.Exchanges[1].RequestHeaders)).ToBe(0);
     Expect<Integer>(Log.Exchanges[1].RequestHeaderBytes).ToBe(0);
     Expect<string>(Log.Exchanges[1].RemoteAddress).ToBe('');

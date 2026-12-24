@@ -7,14 +7,14 @@ program FetchTransportTest;
   was taken; a raising transport; the requests fetch() or the client refuses before the transport; the 16-request
   cap and the order requests reach the transport; a pooled thread's next engine going to the network; a sandbox
   child with no transport unless its host gives it one; and FetchOverNetwork forwarding to the network with the
-  redirect mode and the hop checks, and reporting its hops. Builds against the runner target (the sandbox host); takes the fetch test
+  redirect mode and the hop checks, reporting its hops, with connections a host keeps and a cancel. Builds against the runner target (the sandbox host); takes the fetch test
   server's base URL (scripts/fetch_test_server.py); prints "Fetch transport: passed". }
 
 {$mode delphiunicode}{$H+}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, HTTPTypes,
+  Classes, SysUtils, HTTPClient, HTTPTypes, NetworkCancellation,
   Goccia.CapabilityAudit,
   Goccia.Capabilities,
   Goccia.CLI.SandboxHost,
@@ -42,6 +42,9 @@ type
     Threads: TList;
     { mForward: "<path> <status>;" for each hop FetchOverNetwork reported }
     Hops: string;
+    { mForward: what FetchOverNetwork is given besides }
+    Connections: THTTPConnections;
+    Cancellation: TNetworkCancellation;
     { mTwice: what the first and the second answer returned }
     FirstTaken, SecondTaken: Boolean;
     constructor Create(AMode: TMode);
@@ -220,7 +223,7 @@ end;
 
 procedure TForwardThread.Execute;
 begin
-  FetchOverNetwork(Request, Responder, AddHop);
+  FetchOverNetwork(Request, Responder, AddHop, Transport.Connections, Transport.Cancellation);
   Responder := nil;
 end;
 
@@ -685,6 +688,52 @@ begin
   T.WaitThreads;
 end;
 
+type
+  { cancels a request 100 ms after its start }
+  TCancelThread = class(TThread)
+  public
+    Cancellation: TNetworkCancellation;
+    procedure Execute; override;
+  end;
+
+procedure TCancelThread.Execute;
+begin
+  Sleep(100);
+  Cancellation.Cancel;
+end;
+
+{ FetchOverNetwork with connections the host keeps across engines, and a cancel from another thread }
+procedure CheckForwardShared;
+const READ_PORT_SCRIPT = 'return await (await fetch(base + "/connection")).text();';
+var T: TTestTransport; Ref: IGocciaFetchTransport; First: string; Canceller: TCancelThread;
+begin
+  T := TTestTransport.Create(mForward);
+  Ref := T;
+  T.Connections := CreateHTTPConnections;
+  try
+    First := RunWith(Ref, READ_PORT_SCRIPT);
+    Expect(RunWith(Ref, READ_PORT_SCRIPT), First, 'the next engine''s request uses the connection the first one left');
+    T.Connections.Close;
+    Check(RunWith(Ref, READ_PORT_SCRIPT) <> First, 'closed connections are not used again');
+    T.Cancellation := TNetworkCancellation.Create;
+    Canceller := TCancelThread.Create(True);
+    try
+      Canceller.Cancellation := T.Cancellation;
+      Canceller.Start;
+      Expect(RunWith(Ref, 'await fetch(base + "/sleep/5000/cancelled");'), 'threw TypeError: HTTP request cancelled',
+        'a cancelled forwarded request');
+      Canceller.WaitFor;
+    finally
+      Canceller.Free;
+      T.WaitThreads;
+      T.Cancellation.Release;
+    end;
+  finally
+    T.WaitThreads;
+    T.Connections.Free;
+  end;
+end;
+
 begin
   if ParamCount < 1 then
   begin
@@ -707,6 +756,7 @@ begin
     CheckNextEngine;
     CheckSandboxChild;
     CheckForward;
+    CheckForwardShared;
     WriteLn('Fetch transport: passed');
   except
     on E: Exception do

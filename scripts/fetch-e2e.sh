@@ -882,6 +882,29 @@ const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json',
 console.log('outer', new URL(outer.url).pathname)
 " "outer /text"
 
+# A GET or HEAD request takes a connection an earlier request left open (ADR 0315); the server answers with the
+# client's port.
+check "requests to one origin share their connections" 0 "
+const port = async (path = '/connection') => (await fetch('${BASE}' + path)).text()
+await fetch('${BASE}/arrivals-reset')
+const first = await port()
+const second = await port()
+const together = new Set(await Promise.all(Array.from({ length: 4 }, () => port('/connection/4'))))
+const later = new Set([await port(), await port(), await port()])
+console.log(first === second, together.has(first), together.size, [...later].every((p) => together.has(p)))
+" "true true 4 true"
+
+# Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
+echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
+PORTS="$("$RUNNER" "$ALLOW_HOST" --jobs=1 "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
+if [ "$PORTS" -eq 2 ]; then
+  echo "  PASS: engines do not share connections"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: engines do not share connections ($PORTS client ports for two engines)"
+  FAIL=$((FAIL + 1))
+fi
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

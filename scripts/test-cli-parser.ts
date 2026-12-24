@@ -387,6 +387,11 @@ console.log("Language early errors use the CLI parser...");
       args: ["--compat-label"],
     },
     {
+      desc: "unlabeled break in a labeled block outside a loop or switch",
+      source: "block: { break; }\n",
+      args: ["--compat-label"],
+    },
+    {
       desc: "label targeting a lexical declaration",
       source: "label: let value = 1;\n",
       args: ["--compat-label", "--compat-non-strict-mode"],
