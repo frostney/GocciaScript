@@ -113,8 +113,8 @@ type
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
     procedure TestPostRedirectPreservesBodyOn307_308;
-    procedure TestPutPatchDeleteFraming;
-    procedure TestPutPatchDeleteRedirects;
+    procedure TestPutPatchDeleteOptionsFraming;
+    procedure TestPutPatchDeleteOptionsRedirects;
     procedure TestRequestRefusesOtherMethods;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
@@ -1284,7 +1284,7 @@ begin
     TestRequestsAtOnceWithoutHTTP2);
   Test('A request an HTTP/2 server refused is sent again',
     TestHTTP2RequestTheServerRefused);
-  Test('Only GET and HEAD are sent again when an HTTP/2 connection is lost',
+  Test('Only GET, HEAD and OPTIONS are sent again when an HTTP/2 connection is lost',
     TestLostHTTP2Connection);
   Test('An HTTP/2 connection the server ends takes no more requests',
     TestHTTP2ServerThatGoesAway);
@@ -1365,17 +1365,17 @@ begin
     TestPostRedirectDropsBodyOn301_302_303);
   Test('POST redirects 307 and 308 preserve POST, body and content headers',
     TestPostRedirectPreservesBodyOn307_308);
-  Test('PUT, PATCH and DELETE send their body, and state a length without one but for DELETE',
-    TestPutPatchDeleteFraming);
-  Test('PUT, PATCH and DELETE keep method and body across a redirect but a 303',
-    TestPutPatchDeleteRedirects);
+  Test('PUT, PATCH, DELETE and OPTIONS send their body, and only PUT and PATCH state a length without one',
+    TestPutPatchDeleteOptionsFraming);
+  Test('PUT, PATCH, DELETE and OPTIONS keep method and body across a redirect but a 303',
+    TestPutPatchDeleteOptionsRedirects);
   Test('HTTPRequest refuses a method it does not send',
     TestRequestRefusesOtherMethods);
   Test('An empty Location resolves to the response URL and is followed',
     TestEmptyLocationIsFollowed);
   Test('Redirects within the origin share one connection',
     TestSameOriginRedirectsShareAConnection);
-  Test('A method other than GET and HEAD never rides a used connection',
+  Test('A method other than GET, HEAD and OPTIONS never rides a used connection',
     TestOtherMethodsNeverReuseAConnection);
   Test('A reused connection the server closed is replaced once',
     TestSilentlyClosedConnectionIsReplaced);
@@ -3127,6 +3127,16 @@ begin
     Fixture.Free;
   end;
 
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/lost', 'OPTIONS')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish)
+      .ToBe('2 GET /ok;OPTIONS /lost;OPTIONS /lost;');
+  finally
+    Fixture.Free;
+  end;
+
   { Not on a connection that never answered, and only once. }
   Fixture := THTTP2Fixture.Create;
   try
@@ -4591,9 +4601,9 @@ begin
   end;
 end;
 
-procedure THTTPClientTests.TestPutPatchDeleteFraming;
+procedure THTTPClientTests.TestPutPatchDeleteOptionsFraming;
 const
-  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+  METHODS: array[0..3] of string = ('PUT', 'PATCH', 'DELETE', 'OPTIONS');
 var
   Method: string;
   Response: THTTPResponse;
@@ -4617,9 +4627,9 @@ begin
       Expect<RawByteString>(Server.RequestBody(1)).ToBe(#0#$FF);
       { RFC 9110 section 8.6 }
       Expect<Boolean>(Pos('Content-Length: 0'#13#10,
-        Server.RequestHead(2)) > 0).ToBe(Method <> 'DELETE');
+        Server.RequestHead(2)) > 0).ToBe((Method = 'PUT') or (Method = 'PATCH'));
       Expect<Boolean>(Pos('Content-Length:', Server.RequestHead(2)) > 0)
-        .ToBe(Method <> 'DELETE');
+        .ToBe((Method = 'PUT') or (Method = 'PATCH'));
     finally
       Server.Free;
     end;
@@ -4627,9 +4637,9 @@ begin
 end;
 
 { WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. }
-procedure THTTPClientTests.TestPutPatchDeleteRedirects;
+procedure THTTPClientTests.TestPutPatchDeleteOptionsRedirects;
 const
-  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+  METHODS: array[0..3] of string = ('PUT', 'PATCH', 'DELETE', 'OPTIONS');
   CODES: array[0..4] of Integer = (301, 302, 303, 307, 308);
 var
   Code: Integer;
@@ -4676,7 +4686,7 @@ var
   Method: string;
   Refused: Boolean;
 begin
-  for Method in ['', 'OPTIONS', 'put', 'GET / HTTP/1.1'#13#10'X: y'] do
+  for Method in ['', 'options', 'TRACE', 'put', 'GET / HTTP/1.1'#13#10'X: y'] do
   begin
     Refused := False;
     try
@@ -4910,8 +4920,8 @@ begin
 end;
 
 { A reused connection may have closed, and a request lost on one is sent once
-  more, so only GET and HEAD may ride one. The last case shows that the server
-  would have taken the second request on the first connection. }
+  more, so only GET, HEAD and OPTIONS may ride one. The last two cases show that
+  the server would have taken the second request on the first connection. }
 procedure THTTPClientTests.TestOtherMethodsNeverReuseAConnection;
 const
   REDIRECT: RawByteString = 'HTTP/1.1 307 Temporary Redirect'#13#10 +
@@ -4922,7 +4932,7 @@ var
   Response: THTTPResponse;
   Server: TKeepAliveServer;
 begin
-  for Method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'] do
+  for Method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET', 'OPTIONS'] do
   begin
     Server := TKeepAliveServer.Create([REDIRECT, KEEP_ALIVE_DONE]);
     try
@@ -4932,7 +4942,7 @@ begin
       Server.WaitFor;
       Expect<Integer>(Response.StatusCode).ToBe(200);
       Expect<Integer>(Server.Served).ToBe(2);
-      if Method = 'GET' then
+      if (Method = 'GET') or (Method = 'OPTIONS') then
         Connections := 1
       else
         Connections := 2;

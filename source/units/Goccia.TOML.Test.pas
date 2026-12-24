@@ -30,6 +30,8 @@ type
     procedure TestLongKeyPartsLookAtTheLimits;
     procedure TestMultilineCRLFCountsTwoCodeUnits;
     procedure TestLongNumbersChargeTheirValueScans;
+    procedure TestKeyOfManyPartsIsParsedAndFreed;
+    procedure TestErrorAfterKeyOfManyPartsIsAParseError;
   public
     procedure SetupTests; override;
   end;
@@ -120,6 +122,91 @@ begin
     TestMultilineCRLFCountsTwoCodeUnits);
   Test('short lines are charged once each and no more',
     TestShortLinesChargeOnlyTheirItems);
+  Test('ParseDocument parses and frees a key or header of many parts',
+    TestKeyOfManyPartsIsParsedAndFreed);
+  Test('ParseDocument raises a parse error after a key of many parts',
+    TestErrorAfterKeyOfManyPartsIsAParseError);
+end;
+
+const
+  { freeing one nested table inside the other overflowed an 8 MiB native stack
+    at a quarter of this on macOS arm64, in a development and in a production
+    build }
+  MANY_PARTS = 100000;
+
+function KeyOfManyParts: string;
+var
+  I: Integer;
+begin
+  SetLength(Result, MANY_PARTS * 2 - 1);
+  for I := 1 to Length(Result) do
+    if Odd(I) then
+      Result[I] := 'a'
+    else
+      Result[I] := '.';
+end;
+
+procedure TTOMLParserTests.TestKeyOfManyPartsIsParsedAndFreed;
+var
+  Depth, I: Integer;
+  Documents: array[0..3] of string;
+  Node, Root: TGocciaTOMLNode;
+  Parser: TGocciaTOMLParser;
+begin
+  Documents[0] := KeyOfManyParts + ' = 1';
+  Documents[1] := '[' + KeyOfManyParts + ']';
+  Documents[2] := '[[' + KeyOfManyParts + ']]';
+  Documents[3] := '[[a]]' + sLineBreak + KeyOfManyParts + ' = [{ ' +
+    KeyOfManyParts + ' = 1 }]';
+  Parser := TGocciaTOMLParser.Create;
+  try
+    for I := Low(Documents) to High(Documents) do
+    begin
+      Root := Parser.ParseDocument(Documents[I]);
+      try
+        Depth := 0;
+        Node := Root;
+        repeat
+          if Assigned(Node.Items) then
+            Node := Node.Items[0]
+          else
+          begin
+            Node := GetChildOrFail(Node, 'a');
+            Inc(Depth);
+          end;
+        until not Assigned(Node.Items) and
+          (not Assigned(Node.Children) or (Node.Children.Count = 0));
+        if I = High(Documents) then
+          Expect<Integer>(Depth).ToBe(2 * MANY_PARTS + 1)
+        else
+          Expect<Integer>(Depth).ToBe(MANY_PARTS);
+      finally
+        Root.Free;
+      end;
+    end;
+  finally
+    Parser.Free;
+  end;
+end;
+
+procedure TTOMLParserTests.TestErrorAfterKeyOfManyPartsIsAParseError;
+var
+  Parser: TGocciaTOMLParser;
+  RaisedExpected: Boolean;
+begin
+  RaisedExpected := False;
+  Parser := TGocciaTOMLParser.Create;
+  try
+    try
+      Parser.ParseDocument(KeyOfManyParts + ' = 1' + sLineBreak + '!').Free;
+    except
+      on EGocciaTOMLParseError do
+        RaisedExpected := True;
+    end;
+  finally
+    Parser.Free;
+  end;
+  Expect<Boolean>(RaisedExpected).ToBe(True);
 end;
 
 procedure TTOMLParserTests.TestParseDocumentCleansAbruptContainerNodes;

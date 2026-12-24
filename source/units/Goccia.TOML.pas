@@ -23,7 +23,7 @@ type
 
   TGocciaTOMLNode = class;
   TGocciaTOMLNodeMap = TOrderedStringMap<TGocciaTOMLNode>;
-  TGocciaTOMLNodeList = TObjectList<TGocciaTOMLNode>;
+  TGocciaTOMLNodeList = TList<TGocciaTOMLNode>;
   TGocciaTOMLScalarKind = (tskString, tskInteger, tskFloat, tskBool,
     tskDateTime, tskDateTimeLocal, tskDateLocal, tskTimeLocal);
   TGocciaTOMLNodeKind = (tnkScalar, tnkArray, tnkTable, tnkArrayOfTables);
@@ -38,9 +38,12 @@ type
     FHeaderDefined: Boolean;
     FItems: TGocciaTOMLNodeList;
     FKind: TGocciaTOMLNodeKind;
+    { the next node waiting to be freed, while a tree of nodes is being freed }
+    FNextToFree: TGocciaTOMLNode;
     FScalarKind: TGocciaTOMLScalarKind;
     FSealed: Boolean;
     FTree: TGocciaDataTree;
+    procedure MoveChildrenTo(var AToFree: TGocciaTOMLNode);
   public
     { AData is the node's value in the parse's data tree, which owns it }
     constructor CreateScalar(const AData: TGocciaDataNode;
@@ -392,7 +395,7 @@ begin
   inherited Create;
   FKind := tnkArray;
   FData := AData;
-  FItems := TGocciaTOMLNodeList.Create(True);
+  FItems := TGocciaTOMLNodeList.Create;
 end;
 
 constructor TGocciaTOMLNode.CreateTable(
@@ -416,22 +419,53 @@ begin
   FKind := tnkArrayOfTables;
   FData := AData;
   FSealed := ASealed;
-  FItems := TGocciaTOMLNodeList.Create(True);
+  FItems := TGocciaTOMLNodeList.Create;
 end;
 
 destructor TGocciaTOMLNode.Destroy;
 var
+  Node, ToFree: TGocciaTOMLNode;
+begin
+  { A dotted key or table header nests a level for every part, with no limit on
+    the parts. Freeing a child inside its parent's destructor would use the
+    native stack once a level, so a node first gives its children to the list
+    that starts at ToFree and has none left when it is freed. }
+  ToFree := nil;
+  MoveChildrenTo(ToFree);
+  while Assigned(ToFree) do
+  begin
+    Node := ToFree;
+    ToFree := Node.FNextToFree;
+    Node.MoveChildrenTo(ToFree);
+    Node.Free;
+  end;
+  FTree.Free;
+  inherited;
+end;
+
+procedure TGocciaTOMLNode.MoveChildrenTo(var AToFree: TGocciaTOMLNode);
+var
+  I: Integer;
   Pair: TGocciaTOMLNodeMap.TKeyValuePair;
 begin
   if Assigned(FChildren) then
   begin
     for Pair in FChildren do
-      Pair.Value.Free;
-    FChildren.Free;
+    begin
+      Pair.Value.FNextToFree := AToFree;
+      AToFree := Pair.Value;
+    end;
+    FreeAndNil(FChildren);
   end;
-  FItems.Free;
-  FTree.Free;
-  inherited;
+  if Assigned(FItems) then
+  begin
+    for I := 0 to FItems.Count - 1 do
+    begin
+      FItems[I].FNextToFree := AToFree;
+      AToFree := FItems[I];
+    end;
+    FreeAndNil(FItems);
+  end;
 end;
 
 function TGocciaTOMLNode.ExtractTree: TGocciaDataTree;

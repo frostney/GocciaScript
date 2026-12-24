@@ -135,11 +135,11 @@ type
 
   { Connections that stay open between requests. A request whose policy names
     one leaves its connection there when its response ended cleanly, and a
-    GET or HEAD request to the same origin takes it, after the checks of the
-    policy it carries. Requests on any thread may share one. The caller keeps
-    it until every request that uses it has ended; freeing it closes what is
-    idle. Only HTTPClient.CreateHTTPConnections makes one the client can
-    use. }
+    GET, HEAD or OPTIONS request to the same origin takes it, after the checks
+    of the policy it carries. Requests on any thread may share one. The caller
+    keeps it until every request that uses it has ended; freeing it closes
+    what is idle. Only HTTPClient.CreateHTTPConnections makes one the client
+    can use. }
   THTTPConnections = class
   public
     { Closes every idle connection, and from then on each one a request still
@@ -242,9 +242,8 @@ function ParseHTTPURL(const AURL: string;
   const AAllowUserInfo: Boolean = False): THTTPParsedURL;
 function HTTPURLHost(const AURL: string): string;
 function HTTPURLAuditHost(const AURL: string): string;
-{ True for GET and HEAD, in upper case: the methods a request may be sent
-  again for, as they change nothing on the server, and the ones fetch() sends
-  without a body. }
+{ True for GET and HEAD, in upper case: the methods of fetch() that change
+  nothing on the server, and the ones it sends without a body. }
 function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
 function IsRedirectStatus(const AStatus: Integer): Boolean;
 { Whether a response with AStatus has no body whatever its fields say (RFC 9112
