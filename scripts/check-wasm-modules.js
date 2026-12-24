@@ -243,8 +243,9 @@ function checkDirectoryNames(runner, testRunner) {
       ['js', [], [...cases, [runner, ['/js/main.js'], 0, [output]], [runner, ['same-js.js'], 0, ['same true']]]],
       ['/js', [], [...cases, [runner, ['/js/main.js'], 0, [output]], [runner, ['same-js.js'], 0, ['same true']]]],
       ['/', [], [...cases, ...rooted]],
-      // above the current directory, so its name is /
+      // two levels or more above /host/cwd, so its name is /
       ['../..', [], [...cases, ...rooted]],
+      ['../../..', [], [...cases, ...rooted]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::../beside`],
         [[runner, ['--allow-read', 'outside.js'], 0, ['beside 6']]]],
       ['.', ['--dir', `${path.join(dir, 'beside')}::shared`],
@@ -260,8 +261,8 @@ function checkDirectoryNames(runner, testRunner) {
         }
       }
     }
-    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, / or ../.., ` +
-      'and from others beside and below it');
+    console.log(`${runner}, ${testRunner}: imports load from a directory preopened as ., app, /app, js, /js, /, ../.. ` +
+      'or ../../.., and from others beside and below it');
   });
 }
 
