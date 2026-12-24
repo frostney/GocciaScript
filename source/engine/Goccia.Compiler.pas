@@ -966,11 +966,12 @@ type
     function LastChildUsesHome: Boolean;
     procedure CompileDeleteIdent(const N: UnicodeString; Dest: Integer);
     function BuildEvalDesc: UnicodeString;
-    function CatchHidesEvalConflict(const N: UnicodeString; At, From: Integer): Boolean;
+    function CatchHidesEvalConflict(const N: UnicodeString; At: Integer): Boolean;
     { a direct eval at a Script's (or global eval code's) top level inside blocks: the block bindings and this, and
       in non-strict code the global object as the eval's variable environment }
     function BuildEvalDescTop: UnicodeString;
     function TopLevelBlockBindings: Boolean;
+    function TopLevelEvalSees(I, J: Integer): Boolean;
     function EmitConstStore(const N: UnicodeString): Boolean;
     procedure EvalDeclarations(Nodes: TList<TGocciaASTNode>; Names: TStringList; Strict: Boolean);
     function EvalOuterFlags(const N: UnicodeString): Integer;
@@ -4334,21 +4335,25 @@ begin
   else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
 
-{ 19.2.1.1 PerformEval for a direct eval in function code: every binding the call site sees, innermost first, as a
-  local register of this function or one of its upvalues (resolving an outer binding captures it), with what
-  EvalDeclarationInstantiation needs to know about it }
-function TCompiler.TopLevelBlockBindings: Boolean;
-var I, J, From: Integer; N: UnicodeString;
+{ a direct eval at the top level names the binding J of block scope I to the code it evaluates: any named one of a
+  block. Of the top level's own scope, all of isolated code (goal 0: a strict direct eval's) and of a module, whose
+  vars are registers too, the let, const and class declarations of non-strict global eval code, which that code
+  keeps in an environment of its own (19.2.1.1), and none of a Script, whose declarations are global }
+function TCompiler.TopLevelEvalSees(I, J: Integer): Boolean;
+var N: UnicodeString;
 begin
-  Result := False;
-  { isolated code (goal 0: a strict direct eval's) and a module's top level keep their vars in registers too }
-  if Goal in [0, 3] then From := 0 else From := 1;
-  for I := From to FS.ScopeCount - 1 do
+  N := FS.Scopes[I].Bindings[J].Name;
+  if (N = '') or ((N[1] = '%') and (Copy(N, 1, 5) <> '%with')) then Exit(False);
+  Result := (I > 0) or (Goal in [0, 3]) or ((Goal = 2) and FS.Scopes[0].Bindings[J].IsLexical);
+end;
+
+function TCompiler.TopLevelBlockBindings: Boolean;
+var I, J: Integer;
+begin
+  for I := 0 to FS.ScopeCount - 1 do
     for J := 0 to FS.Scopes[I].Count - 1 do
-    begin
-      N := FS.Scopes[I].Bindings[J].Name;
-      if (N <> '') and ((N[1] <> '%') or (Copy(N, 1, 5) = '%with')) then Exit(True);
-    end;
+      if TopLevelEvalSees(I, J) then Exit(True);
+  Result := False;
 end;
 
 { binding J of the block scope Sc is a function declaration's (HoistBlock declares it initialized) }
@@ -4361,10 +4366,10 @@ end;
 { the binding N of the current function's catch clause at block scope At hides one that an eval's var of the name
   conflicts with: a block's of the same function, or, in eval code that shares its caller's variable environment, the
   caller's. EvalDeclarationInstantiation goes on past the catch clause (B.3.4), so it meets that one }
-function TCompiler.CatchHidesEvalConflict(const N: UnicodeString; At, From: Integer): Boolean;
+function TCompiler.CatchHidesEvalConflict(const N: UnicodeString; At: Integer): Boolean;
 var I, J: Integer; Sc: TScope;
 begin
-  for I := At - 1 downto From do
+  for I := At - 1 downto Ord((FS.Parent = nil) and (Goal = 1)) do   { a Script's own scope is global }
   begin
     Sc := FS.Scopes[I];
     J := Sc.Find(N);
@@ -4378,7 +4383,7 @@ begin
 end;
 
 function TCompiler.BuildEvalDescTop: UnicodeString;
-var Seen: TStringList; I, J, Fl, From: Integer; Sc: TScope;
+var Seen: TStringList; I, J, Fl: Integer; Sc: TScope;
   procedure Add(const N: UnicodeString; Kind, Idx, Flags: Integer);
   begin
     Result := Result + N + #2 + IntToStr(Kind) + #2 + IntToStr(Idx) + #2 + IntToStr(Flags) + #2 + '0' + #1;
@@ -4389,7 +4394,6 @@ begin
   try
     { 19.2.1.1 step 5.a: no new.target outside a function }
     Add('%nonewtarget', 0, 0, 0);
-    if Goal in [0, 3] then From := 0 else From := 1;
     { a module's top level: its imports, read through its cell table ('%modcells', a register of the module
       function), by slot }
     if (Goal = 3) and (ModImportNames <> nil) then
@@ -4403,14 +4407,12 @@ begin
           Add('%modimport ' + IntToStr(I) + ' ' + ModImportNames[I], 0, 0, 0);
       end;
     end;
-    for I := FS.ScopeCount - 1 downto From do
+    for I := FS.ScopeCount - 1 downto 0 do
     begin
       Sc := FS.Scopes[I];
       for J := Sc.Count - 1 downto 0 do
       begin
-        if (Sc.Bindings[J].Name = '') or
-           ((Sc.Bindings[J].Name[1] = '%') and (Copy(Sc.Bindings[J].Name, 1, 5) <> '%with')) then Continue;
-        if Seen.IndexOf(Sc.Bindings[J].Name) >= 0 then Continue;
+        if not TopLevelEvalSees(I, J) or (Seen.IndexOf(Sc.Bindings[J].Name) >= 0) then Continue;
         Seen.Add(Sc.Bindings[J].Name);
         Fl := efSameFunc;
         if Sc.Bindings[J].IsConst then Fl := Fl or efConst;
@@ -4424,7 +4426,7 @@ begin
         end
         else Fl := Fl or efInitialized;
         if J < Sc.CatchBindings then
-          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I, From) then Fl := Fl or efBlockFunc
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efBlockFunc
           else Fl := Fl or efCatch;
         if not Sc.Bindings[J].IsLexical then
           if I = 0 then Fl := Fl or efVarLevel
@@ -4443,6 +4445,9 @@ begin
   end;
 end;
 
+{ 19.2.1.1 PerformEval for a direct eval in function code: every binding the call site sees, innermost first, as a
+  local register of this function or one of its upvalues (resolving an outer binding captures it), with what
+  EvalDeclarationInstantiation needs to know about it }
 function TCompiler.BuildEvalDesc: UnicodeString;
 var Seen: TStringList; I, J, K, U, Fl, D, VJ: Integer; F: TFuncState; Sc: TScope;
   procedure Add(const N: UnicodeString; Kind, Idx, Flags: Integer; Depth: Integer = 0);
@@ -4524,7 +4529,7 @@ begin
         end
         else Fl := Fl or efInitialized;
         if J < Sc.CatchBindings then
-          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I, 0) then Fl := Fl or efBlockFunc
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efBlockFunc
           else Fl := Fl or efCatch;
         if (I = 0) and not Sc.Bindings[J].IsLexical then
         begin
@@ -4944,7 +4949,7 @@ begin
       T^.SourceRange := FD.FunctionExpression.SourceRange;
       if GlobalTop then
       begin
-        { 16.1.7 step 16 / 19.2.1.3 step 15: CreateGlobalFunctionBinding, in declaration order (the last one wins) }
+        { 16.1.7 step 16 / 19.2.1.3 step 17.c.i: CreateGlobalFunctionBinding, in declaration order (the last one wins) }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
         Emit(Ins(opDefGlobalFunc, R, Ord(Goal <> 1), AtomConst(FD.Name)));
@@ -4953,7 +4958,7 @@ begin
       end;
       if not ResolveLocal(FS, FD.Name, R) then
       begin
-        { goal 4: a direct eval's function bound in its caller's variable environment (19.2.1.3 step 15.c.ii:
+        { goal 4: a direct eval's function bound in its caller's variable environment (19.2.1.3 step 17.d.iii:
           SetMutableBinding on varEnv directly, bypassing with objects): the caller's var (also under a catch
           binding of the same name, B.3.4 '%var N') or its eval variable environment }
         R := FS.FreeReg; AllocReg;

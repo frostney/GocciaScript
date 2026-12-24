@@ -59,8 +59,9 @@ runs calls of plain bytecode functions and their returns, so a call does not end
 get TDZ checks only where a read can precede the declaration. Modules compile to a generator over a table of
 binding cells. A direct eval in function code, or in global code inside a block or `with` statement, compiles
 its source as an arrow inside a stand-in for the caller: the call site records every binding and `with` object
-it sees, and the eval code reaches them as upvalues, while non-strict global direct eval still declares `var`
-and `function` bindings on the global environment.
+it sees that is not global (evaluated global code's own `let`, `const` and `class` are not), and the eval code
+reaches them as upvalues, while non-strict global direct eval still declares `var` and `function` bindings on the
+global environment.
 
 ## Built-ins
 
