@@ -308,19 +308,19 @@ describe("using declarations in evaluated scripts", () => {
 /* The code evaluate runs is eval code, whose var is a deletable property of the realm's global object. A var's
    name is resolved before its initializer runs (ES2026 §14.3.2.1), as an assignment's is before its value. */
 describe("ShadowRealm.prototype.evaluate of code that assigns a global name", () => {
-  const evaluateIn = (name, source) => {
+  const evaluateIn = (source) => {
     const realm = new ShadowRealm();
     return realm.evaluate(`
       globalThis.calls = [];
       globalThis.saved = Object.getPrototypeOf(globalThis);
       Object.setPrototypeOf(globalThis, new Proxy({}, {
         has(target, key) {
-          if (key !== "${name}") return false;
+          if (key !== "gone") return false;
           calls.push("has");
           return true;
         },
         set(target, key, value) {
-          if (key === "${name}") calls.push("set " + value);
+          if (key === "gone") calls.push("set " + value);
           return true;
         },
       }));
@@ -339,6 +339,6 @@ describe("ShadowRealm.prototype.evaluate of code that assigns a global name", ()
     ],
     ["name = value, not declared", "gone = (calls.push('value'), 3);", "has value has set 3"],
   ])("asks for the name in the standard's order: %s", (_text, source, expected) => {
-    expect(evaluateIn("gone", source)).toBe(expected);
+    expect(evaluateIn(source)).toBe(expected);
   });
 });

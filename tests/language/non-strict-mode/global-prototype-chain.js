@@ -234,6 +234,9 @@ describe("non-strict global name assigned a value that runs code", () => {
     ["({ a: name } = source)", () => { ({ a: __sloppyOrder } = source); }, ["getter"], "set 1"],
     ["({ name } = source)", () => { ({ __sloppyOrder } = named); }, ["getter"], "set 1"],
     ["({ name = value() } = {})", () => { ({ __sloppyOrder = value(1) } = {}); }, ["value"], "set 1"],
+    ["with ({}) name = value()", () => { with ({}) __sloppyOrder = value(1); }, ["value"], "set 1"],
+    ["with ({}) [name] = iterable", () => { with ({}) [__sloppyOrder] = iterable; }, ["next"], "set undefined", ["return"]],
+    ["with ({}) ({ a: name } = source)", () => { with ({}) ({ a: __sloppyOrder } = source); }, ["getter"], "set 1"],
     ["({ ...name } = source)", () => { ({ ...__sloppyOrder } = source); }, ["getter"], "set [object Object]"],
   ];
 

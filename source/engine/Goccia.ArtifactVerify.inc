@@ -268,7 +268,10 @@ begin
       opTry: begin Reg(A); OneOf(B, 0, 1, 'handler kind'); Jump(CS); end;
       opEndTry: ;
       opThrowConst:
-        if B <> 1 then KonstStr(C);
+        begin
+          if not (B in [0, 1, 3, 4]) then Bad(Format('unknown throw kind %d', [B]));
+          if B <> 1 then KonstStr(C);
+        end;
       opTemplateObj: begin Reg(A); OneOf(B, 0, 1, 'template object mode'); end;
       opYield, opAwait: begin Reg(A); Reg(B); end;
       opRegExp:

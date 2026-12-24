@@ -4,7 +4,8 @@ program InjectedGlobalsTest;
   heap flat: the list of the names a host injected belongs to the engine and goes with it. Within one engine a host may
   inject a name again, which replaces its value, and in the next engine injecting a name that engine's script declared
   with let is still the TypeError for overriding a global, which leaves the binding as it was, whatever an earlier engine
-  injected. Prints "Injected globals: passed". }
+  injected. A Script's var finds a property the host or an earlier Script put on the global object, and resolves its name
+  before its initializer runs, which can delete that property (#3396). Prints "Injected globals: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -102,10 +103,46 @@ begin
   end;
 end;
 
+{ ES2026 14.3.2.1: `var x = value` resolves x before value runs. The property is there then, so a Proxy on the global
+  object's prototype chain is asked for x only by the store, once value has deleted the property }
+procedure VarIsResolvedBeforeItsInitializer;
+const
+  Vars: array[0..1] of UnicodeString = ('var zz = (delete globalThis.zz, calls.push("value"), 1);',
+    'var { zz } = { get zz() { delete globalThis.zz; calls.push("value"); return 1; } };');
+var
+  E: TGocciaEngine;
+  R: TGocciaRunResult;
+  Profile: TLangProfile;
+  I: Integer;
+begin
+  for I := 0 to High(Vars) do
+  begin
+    E := NewEngine;
+    try
+      Profile := E.Profile;
+      Profile.VarDecl := True;
+      E.Profile := Profile;
+      R := E.Run('/first.js', 'globalThis.calls = []; globalThis.zz = 0; ' +
+        'globalThis.saved = Object.getPrototypeOf(globalThis); Object.setPrototypeOf(globalThis, new Proxy({}, { ' +
+        'has(target, key) { if (key !== "zz") return false; calls.push("has"); return true; }, ' +
+        'set(target, key, value) { calls.push("set " + value); return true; } }));');
+      Check(R.Ok, 'the first script: ' + R.ErrorMessage);
+      R := E.Run('/second.js', Vars[I]);
+      Check(R.Ok, Vars[I] + ': ' + R.ErrorMessage);
+      R := E.Run('/third.js', 'Object.setPrototypeOf(globalThis, saved); ' +
+        'if (calls.join(" ") !== "value has set 1") throw new Error(calls.join(" "));');
+      Check(R.Ok, Vars[I] + ' asked in another order: ' + R.ErrorMessage);
+    finally
+      E.Free;
+    end;
+  end;
+end;
+
 begin
   try
     HeapStaysFlat;
     EarlierInjectionDoesNotCarryOver;
+    VarIsResolvedBeforeItsInitializer;
     WriteLn('Injected globals: passed');
   except
     on Ex: Exception do

@@ -6734,11 +6734,11 @@ begin
       Continue;
     end;
     if V.HasInitializer and ((WithsFor(V.Name, WithIdxScratch) > 0) or
-       ((Goal = 2) and not PureRead(V.Initializer) and IsGlobalRef(V.Name))) then
+       ((Goal in [1, 2]) and not PureRead(V.Initializer) and IsGlobalRef(V.Name))) then
     begin
       { 14.3.2.1: the initializer goes to ResolveBinding(name), resolved before it runs, which a with object
-        around it can hold. The initializer can delete eval code's var; a Script's stays, so resolving it first shows
-        nothing }
+        around it can hold. The initializer can delete the global property: eval code's var is deletable, and a
+        Script's var keeps a deletable property the global object already had }
       T := AllocReg;
       ResolveName(V.Name, D, Rf);
       CompileFieldValue(V.Initializer, T, V.Name);
