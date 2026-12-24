@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { CONTROLS, HOSTS, SANDBOX } from "@/lib/home";
+import { homeFigures } from "@/lib/home-figures";
 import {
   acceptsMarkdown,
   estimateMarkdownTokens,
@@ -6,10 +8,7 @@ import {
   markdownResponseHeaders,
 } from "@/lib/markdown-negotiation";
 import { performanceView } from "@/lib/performance-view";
-import {
-  NATIVE_PLATFORM_DESCRIPTION,
-  PRODUCTION_READY_ANSWER,
-} from "@/lib/positioning";
+import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
 import {
   createSiteMarkdown,
   renderCompatibilityMarkdown,
@@ -201,7 +200,7 @@ describe("createSiteMarkdown", () => {
     expect(flow).not.toMatch(/globals/i);
   });
 
-  test("home Markdown leads with live evidence and production guidance", () => {
+  test("home Markdown has what the page shows", () => {
     const markdown = renderHomeMarkdown(
       {
         tagName: "v0.15.0",
@@ -210,78 +209,37 @@ describe("createSiteMarkdown", () => {
         publishedAt: "2026-10-01T00:00:00Z",
         name: "GocciaScript 0.15.0",
       },
-      compatibilityData,
-    );
-    const { passed, totalRun } = compatibilityData.latest.summary;
-
-    expect(markdown.indexOf("## Evidence")).toBeLessThan(
-      markdown.indexOf("## Quick install"),
-    );
-    expect(markdown).toContain(
-      `${passed} of ${totalRun} tests passing; see results`,
-    );
-    expect(markdown).toContain(
-      "The latest published report, Annex B excluded, has",
-    );
-    expect(markdown).toContain(
-      "by area on the compatibility dashboard](/compatibility)",
-    );
-    expect(markdown).toContain(
-      "40,000+ JavaScript tests run on every pull request that changes the engine",
-    );
-    expect(markdown).toContain("checked against Bun and Vitest");
-    expect(markdown).toContain("/actions/workflows/fuzz.yml");
-    expect(markdown).toContain("/actions/workflows/gc-stress.yml");
-    expect(markdown).toContain(
-      "Shotcup's hosted sandboxes](https://shotcup.dev)",
-    );
-    expect(markdown).toContain("**Prebuilt for six targets.**");
-    expect(markdown).toContain(PRODUCTION_READY_ANSWER);
-    expect(markdown).toContain(NATIVE_PLATFORM_DESCRIPTION);
-    expect(markdown).toContain(
-      "Pre-1.0: the host API and flags may change between releases; pin a version.",
-    );
-  });
-
-  test("home Markdown names the Annex B exclusion only while the run leaves annexB out", () => {
-    const summary = compatibilityData.latest.summary;
-    const markdown = renderHomeMarkdown(null, {
-      ...compatibilityData,
-      latest: {
-        ...compatibilityData.latest,
-        summary: {
-          ...summary,
-          byCategory: [
-            ...summary.byCategory,
-            {
-              category: "annexB",
-              run: 10,
-              passed: 10,
-              failed: 0,
-              wrapperInfra: 0,
-              timeouts: 0,
-            },
-          ],
+      [
+        {
+          value: "99",
+          text: "of 100 tests pass",
+          link: { href: "/compatibility", label: "Results by area" },
         },
-      },
-    });
+      ],
+    );
 
-    expect(markdown).toContain("The latest published report has ");
-    expect(markdown).not.toContain("Annex B excluded");
+    expect(markdown).toContain(`# ${HOME_TITLE}\n\n${HOME_INTRO}\n`);
+    for (const { code, output } of [...HOSTS, SANDBOX.sample, ...CONTROLS]) {
+      expect(markdown).toContain(`\n${code}\n`);
+      for (const { text } of output ?? []) expect(markdown).toContain(text);
+    }
+    expect(markdown).toContain(
+      "- **99** of 100 tests pass. [Results by area](/compatibility)",
+    );
+    expect(markdown).toContain(
+      "Version 0.15.0. It is pre-1.0 and can still change, so pin a version.",
+    );
+    expect(markdown).toContain(
+      "/releases/download/v0.15.0/gocciascript-0.15.0-wasm32-wasip1.tar.gz",
+    );
+    expect(markdown).toContain("(/docs/questions)");
   });
 
-  test("home Markdown links to conformance evidence without inventing a result", () => {
-    const markdown = renderHomeMarkdown(null, {
-      ...compatibilityData,
-      status: "empty",
-      latest: null,
-    });
-
-    expect(markdown).toContain(
-      "by area on the compatibility dashboard](/compatibility)",
-    );
-    expect(markdown).not.toContain(" passing; see results");
-    expect(markdown).not.toContain("undefined");
+  test("home Markdown without a release or a result makes none up", () => {
+    const markdown = renderHomeMarkdown(null, homeFigures(null, null));
+    expect(markdown).not.toMatch(/undefined|null|NaN/);
+    expect(markdown).not.toContain("wasm32-wasip1.tar.gz");
+    expect(markdown).toContain("[Results by area](/compatibility)");
   });
 
   test("renders a concise live compatibility alternate from dashboard data", () => {
@@ -356,9 +314,6 @@ describe("createSiteMarkdown", () => {
     );
     expect(markdown).toContain("# 3,999 of 4,000 tests of test262 pass");
     expect(markdown).toContain("- Share of tests passing: >99.9%\n");
-    expect(renderHomeMarkdown(null, withModes)).toContain(
-      "has 3,999 of 4,000 tests passing; see results",
-    );
   });
 
   test("renders the performance page's figures", () => {

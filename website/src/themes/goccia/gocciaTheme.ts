@@ -54,11 +54,34 @@ const syntax = defineSyntaxTheme({
   },
 });
 
-/** A page is 1160px of content, or the window with a gutter on each side. */
 const page = {
   backgroundColor: "transparent",
-  paddingInline: "max(24px, calc((100% - 1160px) / 2))",
+  paddingInline: "var(--page-gutter)",
 };
+
+/** Two parts of a page's section side by side, on a screen wide enough. */
+const split = {
+  ...page,
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 1fr)",
+  gap: "36px",
+  alignItems: "start",
+};
+const line = {
+  borderBlockStart: "1px solid var(--rule)",
+  paddingBlock: "clamp(64px, 7vw, 88px)",
+};
+
+/** A panel of code is dark in both themes. */
+const codePanel = {
+  colorScheme: "dark",
+  color: "var(--ink)",
+  backgroundColor: "var(--paper-2)",
+  borderColor: "var(--rule-soft)",
+};
+
+/** `=>` and `==` as they are typed. */
+const noLigatures = { fontVariantLigatures: "none" };
 
 const display = {
   fontFamily: "var(--font-family-heading)",
@@ -76,6 +99,7 @@ export const gocciaTheme = defineTheme({
     "--console-bg": "#13100b",
     // The grey of comments and labels on a code panel, where `ink-3` is too dark.
     "--code-dim": "#a08f6d",
+    "--code-error": "#f0a08a",
   },
   tokens: {
     // Amber is what can be clicked.
@@ -137,16 +161,53 @@ export const gocciaTheme = defineTheme({
   components: {
     card: {
       base: { borderColor: "var(--rule-soft)", borderRadius: "14px" },
+      "variant:code": codePanel,
+      "variant:code-first": codePanel,
+      // One of a list to choose from. The one chosen is a shade darker and has
+      // a line in the text colour at its start.
+      "variant:row": {
+        backgroundColor: "transparent",
+        borderColor: "var(--rule)",
+        borderWidth: "1px 0",
+        // The hairline between two rows is theirs together.
+        marginBlockEnd: "-1px",
+        borderRadius: "0",
+        "--selectable-card-ring-color": "transparent",
+      },
+    },
+    "selectable-card-group": { base: { gap: "0" } },
+    "selectable-card": {
+      "selected:true": {
+        backgroundColor: "var(--paper-2)",
+        boxShadow: "inset 3px 0 0 var(--ink)",
+      },
+    },
+    text: {
+      "type:figure": {
+        ...display,
+        fontSize: "clamp(38px, 5.4vw, 62px)",
+        lineHeight: "1",
+        fontVariantNumeric: "lining-nums",
+      },
+      "type:code": noLigatures,
+      "color:passed": { color: "var(--forest)" },
+      "color:failed": { color: "var(--code-error)" },
+      "color:dimmed": { color: "var(--code-dim)" },
     },
     // The parts a page is made of, one below the other, each with a hairline
     // above it but the first. `PageSection` uses them.
     section: {
-      "variant:page": {
+      "variant:page": { ...page, ...line },
+      "variant:page-top": { ...page, paddingBlock: "44px 64px" },
+      "variant:page-foot": {
         ...page,
         borderBlockStart: "1px solid var(--rule)",
-        paddingBlock: "clamp(64px, 7vw, 88px)",
+        paddingBlock: "22px",
       },
-      "variant:page-top": { ...page, paddingBlock: "44px 64px" },
+      "variant:page-hero": { ...split, paddingBlock: "44px 64px" },
+      "variant:page-split": { ...split, ...line },
+      // The code is on the left, and under the text where there is one column.
+      "variant:page-code-first": { ...split, ...line },
     },
     // Two or three links of which one is the page on show, in a ButtonGroup.
     button: {
@@ -161,6 +222,15 @@ export const gocciaTheme = defineTheme({
         border: "1px solid var(--ink)",
       },
     },
+    // The menu is in ink, with a line under the page on show.
+    "top-nav-item": {
+      base: { color: "var(--ink)", backgroundColor: "transparent" },
+      "selected:selected": {
+        textDecoration: "underline",
+        textDecorationColor: "var(--amber)",
+        textUnderlineOffset: "4px",
+      },
+    },
     // A link in the colour of the text around it is known by its line.
     link: { base: { textDecorationColor: "var(--amber)" } },
     // Page and section headings are in the serif, the smaller ones in the text
@@ -173,7 +243,7 @@ export const gocciaTheme = defineTheme({
     },
     // Code is on a dark panel in both themes.
     "code-block": {
-      base: { colorScheme: "dark", color: "var(--ink)" },
+      base: { colorScheme: "dark", color: "var(--ink)", ...noLigatures },
     },
     "collapsible-trigger": {
       base: { minHeight: "3.25rem", padding: "0.85rem 1rem" },
@@ -183,5 +253,34 @@ export const gocciaTheme = defineTheme({
     "collapsible-content": {
       base: { padding: "0 1rem 1rem" },
     },
+  },
+  adaptations: {
+    widthBreakpoints: { md: 860 },
+    rules: [
+      {
+        when: { width: { from: "md" } },
+        value: {
+          components: {
+            section: {
+              "variant:page-hero": {
+                gridTemplateColumns: "minmax(0, 1.02fr) minmax(0, 1fr)",
+                gap: "56px",
+                paddingBlock: "72px 88px",
+                alignItems: "center",
+              },
+              "variant:page-split": {
+                gridTemplateColumns: "minmax(0, 0.85fr) minmax(0, 1fr)",
+                gap: "64px",
+              },
+              "variant:page-code-first": {
+                gridTemplateColumns: "minmax(0, 1.35fr) minmax(0, 0.85fr)",
+                gap: "48px",
+              },
+            },
+            card: { "variant:code-first": { order: "-1" } },
+          },
+        },
+      },
+    ],
   },
 });

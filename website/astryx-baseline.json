@@ -20,9 +20,9 @@
     "raw `<p>`: use `Text`": 2
   },
   "src/app/opengraph-image.tsx": {
-    "an inline `style`: use a component prop or token first": 16,
+    "an inline `style`: use a component prop or token first": 13,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 7,
-    "raw `<span>`: use `Text`": 9
+    "raw `<span>`: use `Text`": 6
   },
   "src/app/template.tsx": {
     "a `className`: use a component prop or token first": 1,
@@ -61,7 +61,7 @@
     "raw `<textarea>`: use the matching form control": 1
   },
   "src/components/icons.tsx": {
-    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 11
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 10
   },
   "src/components/install.tsx": {
     "a `className`: use a component prop or token first": 23,
@@ -70,24 +70,6 @@
     "raw `<h1>`: use `Heading`": 1,
     "raw `<h2>`: use `Heading`": 1,
     "raw `<p>`: use `Text`": 9
-  },
-  "src/components/landing.tsx": {
-    "a `className`: use a component prop or token first": 170,
-    "an inline `style`: use a component prop or token first": 1,
-    "raw `<a>`: use `Link`": 5,
-    "raw `<button>`: use `Button` or `IconButton`": 7,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 61,
-    "raw `<h1>`: use `Heading`": 1,
-    "raw `<h4>`: use `Heading`": 1,
-    "raw `<li>`: use `ListItem`": 1,
-    "raw `<p>`: use `Text`": 12,
-    "raw `<span>`: use `Text`": 29,
-    "raw `<table>`: use `Table`": 1,
-    "raw `<td>`: use `Table`": 4,
-    "raw `<textarea>`: use the matching form control": 1,
-    "raw `<th>`: use `Table`": 6,
-    "raw `<tr>`: use `Table`": 2,
-    "raw `<ul>`: use `List`": 2
   },
   "src/components/latest-version.tsx": {
     "a `className`: use a component prop or token first": 2,
@@ -128,10 +110,9 @@
     "raw `<ul>`: use `List`": 1
   },
   "src/components/site-shell.tsx": {
-    "a `className`: use a component prop or token first": 17,
-    "raw `<a>`: use `Link`": 1,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 10,
-    "raw `<span>`: use `Text`": 4
+    "a `className`: use a component prop or token first": 5,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 3,
+    "raw `<span>`: use `Text`": 1
   },
   "src/lib/fonts.ts": {
     "imports the stylesheet `../fonts/fonts.css`: use component props and tokens": 1

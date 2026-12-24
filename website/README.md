@@ -21,7 +21,7 @@ The collection's directory is `../docs`, and the repository's `README.md`, the d
 
 Fonts (Instrument Serif, IBM Plex Sans, and JetBrains Mono) are self-hosted: the font files live in `src/fonts` and are loaded through `next/font/local` in `src/lib/fonts.ts`, so builds make no requests to Google Fonts. The OG image generator (`src/app/opengraph-image.tsx`) reads the matching display and body fonts from `src/fonts/og`. See `src/fonts/README.md`.
 
-The logo's sources are SVG: `logo.svg` and `logo-dark.svg` in the repository root, which the README shows, and `src/app/icon.svg`, the tab icon drawn for small sizes. The header, footer, docs index, share image and `src/app/apple-icon.tsx` draw it with `src/components/logo-mark.tsx`. After changing a source, run `bun scripts/build-logo.ts` from the repository root to redraw `public/logo.png` and `src/app/favicon.ico`.
+The logo's sources are SVG: `logo.svg` and `logo-dark.svg` in the repository root, which the README shows, and `src/app/icon.svg`, the tab icon drawn for small sizes. The header, docs index, share image and `src/app/apple-icon.tsx` draw it with `src/components/logo-mark.tsx`. After changing a source, run `bun scripts/build-logo.ts` from the repository root to redraw `public/logo.png` and `src/app/favicon.ico`.
 
 The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme.ts`: each colour is a light and a dark value, amber marks the main action, links in text and the focus ring, green is what passed, and navigation and choices are in the text colour. Text needs 4.5:1 against its ground: amber has it on `paper`, `amber-2` on the darker grounds, and `theme.test.ts` checks both. Grey text on a code panel is `code-dim`. The logo's drop has a colour of its own. After a change, run `bunx astryx theme build src/themes/goccia/gocciaTheme.ts`, which writes the `goccia.*` files beside it (`src/__tests__/theme.test.ts` fails when they are stale). `globals.css` uses the same colours by name. Code is on a dark panel in both themes: a panel sets `color-scheme: dark`, which picks the dark value of every colour inside it.
 
@@ -31,7 +31,7 @@ The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme
 
 A build **fails** when a page loads over 5% more JavaScript or CSS at first than `page-weight.json` records for it, in KB as Brotli sends it (`scripts/check-page-weight.ts`, part of `build`). Vercel builds every pull request that changes the site, and `main`, so the deployment fails with it. `bunx next experimental-analyze` shows what a page is made of. Four things keep the pages light, and each is easy to undo by accident:
 
-- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
+- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. Home's limits are a `SelectableCardGroup`, because each choice is a row with its flag and a sentence. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
 - What only some visitors need is loaded with `import()`: the phone menu, PostHog, and the tools for an agent in the browser. So is Zod, which only those tools need in the browser.
 - `Section`, `VStack`, `Grid`, `Card` and `Badge` cost no JavaScript when a server component renders them.
 - Astryx has one stylesheet for all of its components. `scripts/lib/used-astryx-styles.mjs`, a PostCSS step of production builds, leaves out the rules for classes that no Astryx module the site can load names. It needs each component imported from its own path (`@astryxdesign/core/Card`), and stops the build otherwise. `scripts/check-component-styles.ts`, part of `build` too, fails when a class in the built code has lost its rule.
@@ -145,8 +145,7 @@ default and shows **Run in browser**, ticked
   page's life. A run the visitor sent to the browser explicitly shows the
   error and how to untick the checkbox instead, and a run that failed after
   its module started is never repeated.
-- The landing page's quick run and the WebMCP tools
-  (`src/lib/webmcp.ts`) always use the API, as ADR 0247
+- The WebMCP tools (`src/lib/webmcp.ts`) always use the API, as ADR 0247
   explains.
 
 A browser run never reaches the API:
@@ -288,9 +287,10 @@ Two settings live outside this repo:
   to `api.github.com` only. A request GitHub refuses with it (401, 403 or 429,
   as for an expired token) is sent again without it. Both steps log the
   variable's name and the status GitHub answered the token with, so a build
-  shows whether the stored token still works. The pages' own lookups at
-  request time (`src/lib/github.ts`: the release, and the runs that `/results`
-  shows) read `GITHUB_TOKEN` only. Without a usable token the build's calls
+  shows whether the stored token still works. The deployed pages' own
+  lookups (`src/lib/github.ts`: the release, kept for 30 minutes, and the runs
+  that `/results` shows) read `GITHUB_TOKEN` only. Home, like the other pages with
+  results, is rendered per request from data that is cached for 15 minutes. Without a usable token the build's calls
   share a limit of 60/hour per IP with every other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
