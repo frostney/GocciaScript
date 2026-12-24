@@ -2,10 +2,10 @@ import {
   GITHUB_RELEASES_URL,
   isPreStable,
   type ReleaseInfo,
+  versionOfTag,
 } from "@/lib/github";
 import {
-  HOMEBREW_INSTALL_COMMAND,
-  QUICK_INSTALL_COMMANDS,
+  INSTALL_WAYS,
   SOURCE_BUILD_COMMANDS,
   wasmDownload,
 } from "@/lib/install-commands";
@@ -197,24 +197,15 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
   const wasm = release && wasmDownload(release.tagName);
   return [
     {
-      id: "unix",
-      label: "macOS and Linux",
-      language: "bash",
-      code: QUICK_INSTALL_COMMANDS.macos,
+      ...INSTALL_WAYS.unix,
       text: "Installs the runner, the test runner and the interactive prompt.",
     },
     {
-      id: "homebrew",
-      label: "Homebrew",
-      language: "bash",
-      code: HOMEBREW_INSTALL_COMMAND,
+      ...INSTALL_WAYS.homebrew,
       text: "For macOS and Linux. Homebrew also handles upgrades.",
     },
     {
-      id: "windows",
-      label: "Windows",
-      language: "powershell",
-      code: QUICK_INSTALL_COMMANDS.windows,
+      ...INSTALL_WAYS.windows,
       text: "In PowerShell, on 64-bit and 32-bit Windows.",
     },
     ...(wasm
@@ -223,7 +214,7 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
             id: "wasm",
             label: "WebAssembly",
             language: "bash" as const,
-            code: `${wasm.command}\ncd ${wasm.directory}`,
+            code: `${wasm.commands.unix}\ncd ${wasm.directory}`,
             text: "The runner and the test runner as modules for a WASI runtime, such as Wasmtime.",
           },
         ]
@@ -241,7 +232,7 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
 export function versionText(release: ReleaseInfo | null): string {
   if (!release)
     return "Pin a version, and read the changelog before you upgrade.";
-  const version = `Version ${release.tagName.replace(/^v/, "")}.`;
+  const version = `Version ${versionOfTag(release.tagName)}.`;
   return isPreStable(release)
     ? `${version} It is pre-1.0 and can still change, so pin a version.`
     : version;

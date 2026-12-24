@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 export { AGENT_DISCOVERY_LINK_HEADER } from "./agent-discovery-header.mjs";
 
+import { versionOfTag } from "./github";
 import { MAX_GOCCIA_CODE_BYTES } from "./goccia-code-limit";
 import { gocciaRunInputSchema } from "./goccia-tool-schema";
 import { FACTS, GOCCIASCRIPT_SUMMARY } from "./positioning";
@@ -123,7 +124,7 @@ export function buildMcpServerCard(origin: string, version = "nightly") {
 
 export function versionFromReleaseTag(tagName: string | null | undefined) {
   if (!tagName) return "nightly";
-  return tagName.replace(/^v/i, "");
+  return versionOfTag(tagName);
 }
 
 const facts = (origin: string) =>

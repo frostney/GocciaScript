@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { detectOs } from "@/lib/os";
+import { detectOs, type OsKey } from "@/lib/os";
 
 /** The visitor's system. It is macOS until the page knows, so that the first
  *  render is the server's. */
 export function useVisitorOs() {
-  const [os, setOs] = useState<ReturnType<typeof detectOs>>("macos");
+  const [os, setOs] = useState<OsKey>("macos");
   useEffect(() => setOs(detectOs(navigator.userAgent)), []);
   return os;
 }

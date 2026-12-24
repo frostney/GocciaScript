@@ -18,6 +18,9 @@ export function fetchFromGitHub(
   return fetch(`${GITHUB_API_URL}/${path}`, { ...init, headers });
 }
 
+/** The version a release's tag names: older tags begin with a `v`. */
+export const versionOfTag = (tag: string) => tag.replace(/^v/i, "");
+
 export type ReleaseInfo = {
   tagName: string;
   name: string | null;
@@ -79,7 +82,7 @@ export type Semver = {
   tag: string;
 };
 
-export function parseSemverTag(t: string): Semver | null {
+function parseSemverTag(t: string): Semver | null {
   const s = t.replace(/^v/, "");
   const m = s.match(/^(\d+)\.(\d+)\.(\d+)/);
   if (!m) return null;

@@ -1,4 +1,5 @@
-import { GITHUB_REPO_URL } from "@/lib/github";
+import { GITHUB_REPO_URL, versionOfTag } from "@/lib/github";
+import type { System } from "@/lib/os";
 import { CANONICAL_SITE_URL } from "@/lib/site-url";
 
 // Resolved against the canonical URL rather than appended to it: the canonical
@@ -45,6 +46,33 @@ instantfpc build.pas runner testrunner repl
 export const HOMEBREW_INSTALL_COMMAND =
   "brew install frostney/tap/gocciascript";
 
+export const SYSTEM_LABELS = {
+  unix: "macOS and Linux",
+  windows: "Windows",
+} as const satisfies Record<System, string>;
+
+/** Each way to install with one command. A page adds what it says of it. */
+export const INSTALL_WAYS = {
+  unix: {
+    id: "unix",
+    label: SYSTEM_LABELS.unix,
+    language: "bash",
+    code: QUICK_INSTALL_COMMANDS.macos,
+  },
+  homebrew: {
+    id: "homebrew",
+    label: "Homebrew",
+    language: "bash",
+    code: HOMEBREW_INSTALL_COMMAND,
+  },
+  windows: {
+    id: "windows",
+    label: SYSTEM_LABELS.windows,
+    language: "powershell",
+    code: QUICK_INSTALL_COMMANDS.windows,
+  },
+} as const;
+
 /** The same command for one version and another directory. */
 export const pinnedInstallCommands = (version: string) => ({
   unix: `curl -fsSL ${installScriptUrl("/install")} |
@@ -54,11 +82,17 @@ $env:GOCCIA_INSTALL_DIR = "$HOME\\goccia"
 irm ${installScriptUrl("/install.ps1")} | iex`,
 });
 
-/** Gets the WebAssembly modules of a release into a directory of its name. */
+/** Gets the WebAssembly modules of a release into a directory of its name. In
+ *  PowerShell, `curl` can be another program, and a pipe can change the bytes
+ *  of an archive. */
 export function wasmDownload(tag: string) {
-  const directory = `gocciascript-${tag.replace(/^v/, "")}-wasm32-wasip1`;
+  const directory = `gocciascript-${versionOfTag(tag)}-wasm32-wasip1`;
+  const url = `${GITHUB_REPO_URL}/releases/download/${tag}/${directory}.tar.gz`;
   return {
     directory,
-    command: `curl -L ${GITHUB_REPO_URL}/releases/download/${tag}/${directory}.tar.gz | tar xz`,
+    commands: {
+      unix: `curl -L ${url} | tar xz`,
+      windows: `curl.exe -LO ${url}\ntar xzf ${directory}.tar.gz`,
+    } satisfies Record<System, string>,
   };
 }

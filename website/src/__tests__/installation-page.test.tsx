@@ -4,7 +4,14 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Install } from "@/components/install";
 import type { ReleaseInfo } from "@/lib/github";
-import { downloads, installWays, PIN, SOURCE, WASM } from "@/lib/installation";
+import {
+  downloads,
+  installWays,
+  PIN,
+  SOURCE,
+  shownWay,
+  WASM,
+} from "@/lib/installation";
 import { renderInstallationMarkdown } from "@/lib/site-markdown";
 
 const REPOSITORY = path.join(import.meta.dir, "../../..");
@@ -48,6 +55,21 @@ describe.each([
       expect(html).toContain(`id="${id}"`);
   });
 
+  test("holds the command of every tab without JavaScript", () => {
+    const text = html
+      .replace(/<[^>]+>/g, "")
+      .replaceAll("&#x27;", "'")
+      .replaceAll("&quot;", '"')
+      .replaceAll("&amp;", "&");
+    for (const { code } of [
+      ...installWays(release),
+      ...PIN.samples(release),
+      ...WASM.samples(release),
+      ...SOURCE.samples,
+    ])
+      for (const line of code.split("\n")) expect(text).toContain(line);
+  });
+
   test("tells nobody to install a package that npm does not have", () => {
     expect(`${html}${renderInstallationMarkdown(release)}`).not.toMatch(
       /\bnpm\b|\bnpx\b|\bbunx\b/,
@@ -65,11 +87,11 @@ describe("a release", () => {
   });
 
   test("is the version in every command and output that names one", () => {
-    const { command, directory } = {
-      command: WASM.sample(RELEASE).code,
-      directory: "gocciascript-0.99.0-wasm32-wasip1",
-    };
-    expect(command).toContain(`/download/0.99.0/${directory}.tar.gz`);
+    for (const { code } of WASM.samples(RELEASE)) {
+      const directory = "gocciascript-0.99.0-wasm32-wasip1";
+      expect(code).toContain(`/download/0.99.0/${directory}.tar.gz`);
+      expect(code).toContain(` ${directory}/GocciaRunner.wasm `);
+    }
     for (const { code } of PIN.samples(RELEASE))
       expect(code).toContain("0.99.0");
     for (const { output } of installWays(RELEASE))
@@ -83,6 +105,16 @@ describe("a release", () => {
   });
 });
 
+test("a way stays on show until the page changes to a system it is not for", () => {
+  const ways = installWays(null);
+  const shown = (...args: [string | null, "unix" | "windows"]) =>
+    shownWay(ways, ...args).id;
+  expect(shown(null, "unix")).toBe("unix");
+  expect(shown(null, "windows")).toBe("windows");
+  expect(shown("homebrew", "unix")).toBe("homebrew");
+  expect(shown("homebrew", "windows")).toBe("windows");
+});
+
 test("Markdown has what the page shows", () => {
   const markdown = renderInstallationMarkdown(RELEASE);
   for (const { code, text } of installWays(RELEASE)) {
@@ -92,7 +124,7 @@ test("Markdown has what the page shows", () => {
   for (const { code } of [
     ...PIN.samples(RELEASE),
     ...SOURCE.samples,
-    WASM.sample(RELEASE),
+    ...WASM.samples(RELEASE),
   ])
     expect(markdown).toContain(`\n${code}\n`);
   for (const { url } of RELEASE.assets) expect(markdown).toContain(`(${url})`);

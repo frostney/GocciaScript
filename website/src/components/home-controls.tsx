@@ -18,6 +18,7 @@ import {
   MOVED_SECTIONS,
 } from "@/lib/home";
 import { QUICK_INSTALL_COMMANDS } from "@/lib/install-commands";
+import { systemOf } from "@/lib/os";
 
 const byId = <Item extends { id: string }>(
   items: readonly Item[],
@@ -79,8 +80,8 @@ export function InstallMethods({
   children: ReactNode;
 }) {
   const [chosen, setChosen] = useState<string | null>(null);
-  const isWindows = useVisitorOs() === "windows";
-  const method = byId(methods, chosen ?? (isWindows ? "windows" : "unix"));
+  const system = systemOf(useVisitorOs());
+  const method = byId(methods, chosen ?? system);
   return (
     <>
       <VStack gap={6}>

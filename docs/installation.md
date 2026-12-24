@@ -36,7 +36,7 @@ curl -fsSL https://www.gocciascript.dev/install | GOCCIA_VERSION=0.21.0 INSTALL_
 echo 'Goccia.version;' | GocciaRunner --print
 ```
 
-To remove GocciaScript, delete the three programs, and on Windows the files that start with `icu`. With Homebrew, run `brew uninstall gocciascript`.
+To remove GocciaScript, delete the files in that directory whose names start with `Goccia`, and on Windows those that start with `icu` too. With Homebrew, run `brew uninstall gocciascript`.
 
 ## What it runs on
 
@@ -81,8 +81,11 @@ Expand-Archive gocciascript.zip -DestinationPath .
 $bin = "$env:USERPROFILE\bin"
 New-Item -ItemType Directory -Force $bin
 Move-Item gocciascript-0.21.0-windows-x64\Goccia*.exe, gocciascript-0.21.0-windows-x64\icu* $bin
-[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$bin", "User")
+$path = [Environment]::GetEnvironmentVariable("Path", "User")
+if (($path -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", (($path, $bin | Where-Object { $_ }) -join ";"), "User") }
 ```
+
+Open a new terminal after it, which has the new `PATH`.
 
 ### When a browser downloaded it on macOS
 

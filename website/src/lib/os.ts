@@ -1,5 +1,11 @@
 export type OsKey = "macos" | "linux" | "windows";
 
+/** The systems that differ in their commands. */
+export type System = "unix" | "windows";
+
+export const systemOf = (os: OsKey): System =>
+  os === "windows" ? "windows" : "unix";
+
 /** Best-guess `OsKey` from a navigator user-agent string. Falls back
  *  to `"macos"` when the UA can't be classified — most likely on
  *  embedded WebViews where the user is heading to a desktop machine

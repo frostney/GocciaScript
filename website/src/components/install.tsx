@@ -75,7 +75,7 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
           <Prose>{PIN.text}</Prose>
           <TextLink href={PIN.link.href}>{PIN.link.label}</TextLink>
         </VStack>
-        <SystemCommands samples={PIN.samples(release)} />
+        <SystemCommands samples={PIN.samples(release)} isFirst />
       </Section>
 
       <PageSection>
@@ -120,7 +120,7 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
           <Prose>{WASM.text}</Prose>
           <TextLink href={WASM.link.href}>{WASM.link.label}</TextLink>
         </VStack>
-        <CodePanel sample={WASM.sample(release)} hasCopyButton />
+        <SystemCommands samples={WASM.samples(release)} />
       </Section>
 
       <Section variant="page-code-first">
@@ -129,7 +129,7 @@ export function Install({ release }: { release: ReleaseInfo | null }) {
           <Prose>{SOURCE.text}</Prose>
           <TextLink href={SOURCE.link.href}>{SOURCE.link.label}</TextLink>
         </VStack>
-        <SystemCommands samples={SOURCE.samples} />
+        <SystemCommands samples={SOURCE.samples} isFirst />
       </Section>
     </SystemChoice>
   );

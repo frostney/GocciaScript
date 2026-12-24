@@ -6,26 +6,62 @@ import {
   type ReactNode,
   use,
   useEffect,
+  useEffectEvent,
   useMemo,
   useState,
 } from "react";
 import { CodePanel } from "@/components/code-panel";
 import { Prose, TextLink } from "@/components/page-section";
 import { useVisitorOs } from "@/components/visitor-system";
-import type { InstallWay, System, SystemSample } from "@/lib/installation";
+import {
+  type InstallWay,
+  type SystemSample,
+  shownWay,
+} from "@/lib/installation";
+import { type OsKey, type System, systemOf } from "@/lib/os";
 
 const SystemContext = createContext<{
   system: System;
+  /** Changes the system for this visit. */
+  show: (system: System) => void;
+  /** Changes it for the next visits too. */
   choose: (system: System) => void;
-}>({ system: "unix", choose: () => {} });
+}>({ system: "unix", show: () => {}, choose: () => {} });
+
+/** Where a browser keeps the system the visitor chose. */
+const CHOICE_KEY = "goccia.install.os";
 
 /** The system whose commands every panel in it shows: the visitor's, until they
- *  choose the other one in any panel. */
+ *  choose the other one in any panel. The choice holds for the next visit. */
 export function SystemChoice({ children }: { children: ReactNode }) {
-  const visitors = useVisitorOs() === "windows" ? "windows" : "unix";
-  const [chosen, choose] = useState<System | null>(null);
+  const visitors = systemOf(useVisitorOs());
+  const [chosen, setChosen] = useState<System | null>(null);
+  useEffect(() => {
+    try {
+      const os = localStorage.getItem(CHOICE_KEY);
+      // The page wrote `macos` and `linux` before.
+      // A `#homebrew` link has its say first.
+      if (os) setChosen((current) => current ?? systemOf(os as OsKey));
+    } catch {
+      // Storage is off: the page shows the visitor's own system.
+    }
+  }, []);
   const system = chosen ?? visitors;
-  const value = useMemo(() => ({ system, choose }), [system]);
+  const value = useMemo(
+    () => ({
+      system,
+      show: setChosen,
+      choose: (next: System) => {
+        setChosen(next);
+        try {
+          localStorage.setItem(CHOICE_KEY, next);
+        } catch {
+          // Storage is off: the choice holds for this visit.
+        }
+      },
+    }),
+    [system],
+  );
   return <SystemContext value={value}>{children}</SystemContext>;
 }
 
@@ -42,26 +78,21 @@ export function InstallWays({
   heading: ReactNode;
   children: ReactNode;
 }) {
-  const { system, choose } = use(SystemContext);
-  const [id, setId] = useState<string>(system);
-  const byId = (id: string) => ways.find((way) => way.id === id);
-  const chosen = byId(id);
-  // Another panel can have changed the system since.
-  const way = (chosen?.system === system && chosen) || byId(system) || ways[0];
-  const show = (id: string) => {
-    setId(id);
-    choose(byId(id)?.system ?? system);
-  };
+  const { system, show, choose } = use(SystemContext);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const way = shownWay(ways, chosen, system);
+  const systemFor = (id: string) =>
+    ways.find((way) => way.id === id)?.system ?? system;
+  const follow = useEffectEvent(() => {
+    if (window.location.hash !== `#${LINKED_WAY}`) return;
+    setChosen(LINKED_WAY);
+    show(systemFor(LINKED_WAY));
+  });
   useEffect(() => {
-    const follow = () => {
-      if (window.location.hash !== `#${LINKED_WAY}`) return;
-      setId(LINKED_WAY);
-      choose("unix");
-    };
     follow();
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [choose]);
+  }, []);
   return (
     <>
       <VStack gap={6}>
@@ -73,7 +104,14 @@ export function InstallWays({
       <VStack id={LINKED_WAY} width="100%">
         <CodePanel
           sample={way}
-          tabs={{ label: "Way to install", samples: ways, onChange: show }}
+          tabs={{
+            label: "Way to install",
+            samples: ways,
+            onChange: (id) => {
+              setChosen(id);
+              choose(systemFor(id));
+            },
+          }}
           hasCopyButton
         />
       </VStack>
@@ -84,8 +122,10 @@ export function InstallWays({
 /** Commands for the visitor's system, with the other system's a tab away. */
 export function SystemCommands({
   samples,
+  isFirst,
 }: {
   samples: readonly SystemSample[];
+  isFirst?: boolean;
 }) {
   const { system, choose } = use(SystemContext);
   return (
@@ -96,7 +136,7 @@ export function SystemCommands({
         samples,
         onChange: (id) => choose(id as System),
       }}
-      isFirst
+      isFirst={isFirst}
       hasCopyButton
     />
   );

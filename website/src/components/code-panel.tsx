@@ -22,10 +22,17 @@ const LANGUAGES = {
   pascal,
 } as const;
 
-/** What a run printed, in a code panel. */
-export function PanelOutput({ lines }: { lines: readonly OutputLine[] }) {
+/** What a run printed, in a code panel. The output of a run the visitor starts
+ *  is `isLive`: a screen reader reads it out. */
+export function PanelOutput({
+  lines,
+  isLive = false,
+}: {
+  lines: readonly OutputLine[];
+  isLive?: boolean;
+}) {
   return (
-    <VStack padding={4} aria-live="polite">
+    <VStack padding={4} aria-live={isLive ? "polite" : undefined}>
       {lines.map(({ text, tone }, index) => (
         <Text key={index} type="code" display="block" color={tone ?? "primary"}>
           {text}
@@ -106,7 +113,8 @@ export function PanelCode({
 }
 
 /** Code on a dark panel, with what it printed under it. With `tabs`, one of
- *  several samples. */
+ *  several samples: the page holds the others too, for a reader without
+ *  JavaScript. */
 export function CodePanel({
   sample,
   tabs,
@@ -131,17 +139,21 @@ export function CodePanel({
       label={sample.label}
       isFirst={isFirst}
     >
-      <PanelCode
-        code={sample.code}
-        language={sample.language}
-        hasCopyButton={hasCopyButton}
-      />
-      {sample.output && (
-        <>
-          <Divider />
-          <PanelOutput lines={sample.output} />
-        </>
-      )}
+      {(tabs?.samples ?? [sample]).map(({ id, code, language, output }) => (
+        <VStack key={id} hidden={id !== sample.id}>
+          <PanelCode
+            code={code}
+            language={language}
+            hasCopyButton={hasCopyButton}
+          />
+          {output && (
+            <>
+              <Divider />
+              <PanelOutput lines={output} />
+            </>
+          )}
+        </VStack>
+      ))}
     </PanelFrame>
   );
 }

@@ -1,13 +1,19 @@
-import type { ReleaseInfo } from "@/lib/github";
+import {
+  GITHUB_RELEASES_URL,
+  GITHUB_REPO_URL,
+  type ReleaseInfo,
+  versionOfTag,
+} from "@/lib/github";
 import type { CodeSample, OutputLine } from "@/lib/home";
 import {
-  HOMEBREW_INSTALL_COMMAND,
+  INSTALL_WAYS,
   pinnedInstallCommands,
-  QUICK_INSTALL_COMMANDS,
   SOURCE_BUILD_COMMANDS,
   SOURCE_BUILD_COMMANDS_WINDOWS,
+  SYSTEM_LABELS,
   wasmDownload,
 } from "@/lib/install-commands";
+import type { System } from "@/lib/os";
 
 // The words and the code of the Installation page, shared by the page and its
 // Markdown alternate. The outputs are those of release 0.21.0, with the version
@@ -20,8 +26,6 @@ export const INSTALLATION_INTRO =
 export const INSTALLATION_DESCRIPTION =
   "Install GocciaScript with one command on macOS, Linux or Windows, download a release, or build it from source.";
 
-export type System = "unix" | "windows";
-
 type Link = { href: string; label: string };
 
 /** A way to install, for one system. */
@@ -31,22 +35,17 @@ export type InstallWay = CodeSample & {
   link: Link;
 };
 
-const SYSTEMS = { unix: "macOS and Linux", windows: "Windows" } as const;
-
 /** What a page shows as the version when it cannot read the latest one. */
 const EXAMPLE_VERSION = "0.21.0";
-const versionOf = (release: ReleaseInfo | null) =>
-  release?.tagName.replace(/^v/, "") ?? EXAMPLE_VERSION;
+const tagOf = (release: ReleaseInfo | null) =>
+  release?.tagName ?? EXAMPLE_VERSION;
 
 export function installWays(release: ReleaseInfo | null): InstallWay[] {
-  const version = versionOf(release);
+  const version = versionOfTag(tagOf(release));
   return [
     {
-      id: "unix",
+      ...INSTALL_WAYS.unix,
       system: "unix",
-      label: SYSTEMS.unix,
-      language: "bash",
-      code: QUICK_INSTALL_COMMANDS.macos,
       text: "The script gets the build for your computer and puts the programs in /usr/local/bin. It uses sudo only when it cannot write there. Run it again to upgrade.",
       link: { href: "/install", label: "Read the script" },
       output: [
@@ -55,11 +54,8 @@ export function installWays(release: ReleaseInfo | null): InstallWay[] {
       ],
     },
     {
-      id: "homebrew",
+      ...INSTALL_WAYS.homebrew,
       system: "unix",
-      label: "Homebrew",
-      language: "bash",
-      code: HOMEBREW_INSTALL_COMMAND,
       text: "For macOS and Linux. It also installs the bundler and the benchmark runner, and brew upgrade gets the next release.",
       link: {
         href: "https://github.com/frostney/homebrew-tap",
@@ -67,11 +63,8 @@ export function installWays(release: ReleaseInfo | null): InstallWay[] {
       },
     },
     {
-      id: "windows",
+      ...INSTALL_WAYS.windows,
       system: "windows",
-      label: SYSTEMS.windows,
-      language: "powershell",
-      code: QUICK_INSTALL_COMMANDS.windows,
       text: "Run it in PowerShell. The script puts the programs in the bin directory of your user and adds it to your PATH. Run it again to upgrade.",
       link: { href: "/install.ps1", label: "Read the script" },
       output: [
@@ -86,6 +79,17 @@ export function installWays(release: ReleaseInfo | null): InstallWay[] {
     },
   ];
 }
+
+/** The way on show: the one chosen last, unless the page has changed to a
+ *  system it is not for since. */
+export const shownWay = (
+  ways: readonly InstallWay[],
+  chosen: string | null,
+  system: System,
+): InstallWay =>
+  ways.find((way) => way.id === chosen && way.system === system) ??
+  ways.find((way) => way.system === system) ??
+  ways[0];
 
 /** What hello.ts prints, and how long the runner says it took. */
 const helloOutput = (times: string): OutputLine[] => [
@@ -121,25 +125,35 @@ console.log(\`Hello from \${name}\`);`,
 /** Commands that differ between the systems. */
 export type SystemSample = CodeSample & { id: System };
 
-const perSystem = (code: Record<System, string>): SystemSample[] => [
-  { id: "unix", label: SYSTEMS.unix, language: "bash", code: code.unix },
+const perSystem = (
+  code: Record<System, string>,
+  output?: CodeSample["output"],
+): SystemSample[] => [
+  {
+    id: "unix",
+    label: SYSTEM_LABELS.unix,
+    language: "bash",
+    code: code.unix,
+    output,
+  },
   {
     id: "windows",
-    label: SYSTEMS.windows,
+    label: SYSTEM_LABELS.windows,
     language: "powershell",
     code: code.windows,
+    output,
   },
 ];
 
 export const PIN = {
   title: "Stay on one version",
-  text: "GocciaScript is pre-1.0, and options can change between releases. Name the version you tested, in CI above all. You can also choose the directory.",
+  text: "Options can change between releases. Name the version you tested, in CI above all. You can also choose the directory.",
   link: {
-    href: "https://github.com/frostney/GocciaScript/blob/main/CHANGELOG.md",
+    href: `${GITHUB_REPO_URL}/blob/main/CHANGELOG.md`,
     label: "What changed in each release",
   },
   samples: (release: ReleaseInfo | null) =>
-    perSystem(pinnedInstallCommands(release?.tagName ?? EXAMPLE_VERSION)),
+    perSystem(pinnedInstallCommands(tagOf(release))),
 } as const;
 
 export const DOWNLOADS = {
@@ -151,7 +165,7 @@ export const DOWNLOADS = {
       label: "How to install from an archive",
     },
     {
-      href: "https://github.com/frostney/GocciaScript/releases",
+      href: GITHUB_RELEASES_URL,
       label: "All releases and the nightly build",
     },
   ],
@@ -213,18 +227,16 @@ export const WASM = {
   title: "Run it as WebAssembly",
   text: "The runner is also a WebAssembly module. It reaches only the directories you give it. This is with Wasmtime, 47 or later.",
   link: { href: "/docs/webassembly", label: "Browsers and other runtimes" },
-  sample: (release: ReleaseInfo | null): CodeSample => {
-    const { command, directory } = wasmDownload(
-      release?.tagName ?? EXAMPLE_VERSION,
+  samples: (release: ReleaseInfo | null) => {
+    const { commands, directory } = wasmDownload(tagOf(release));
+    const run = `wasmtime run --dir . ${directory}/GocciaRunner.wasm hello.ts`;
+    return perSystem(
+      {
+        unix: `${commands.unix}\n${run}`,
+        windows: `${commands.windows}\n${run}`,
+      },
+      helloOutput("73.08µs | Execute: 332.67µs | Total: 2.73ms"),
     );
-    return {
-      id: "wasm",
-      label: "WebAssembly",
-      language: "bash",
-      code: `${command}
-wasmtime run --dir . ${directory}/GocciaRunner.wasm hello.ts`,
-      output: helloOutput("73.08µs | Execute: 332.67µs | Total: 2.73ms"),
-    };
   },
 } as const;
 
