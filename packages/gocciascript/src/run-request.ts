@@ -24,7 +24,8 @@ export type RunRequest = {
   hostDirectory: string;
   outputLimit: number;
   hostFileLimit: number;
-  network: boolean;
+  /** Where the script's requests may go: nowhere when empty. */
+  allowNet: string[];
 };
 
 /** What the worker answers. */
@@ -62,19 +63,40 @@ function positive(name: string, value: number | undefined, fallback: number) {
   return value;
 }
 
-/** The host's `allowNet`, checked against the engine's scope grammar. */
+/** The host's `allowNet`, checked against the engine's scope grammar, its names
+ *  in the ASCII form a URL has them in. */
 export function checkedAllowNet(allowNet: readonly string[] = []): string[] {
-  for (const scope of allowNet) {
-    if (
-      typeof scope !== "string" ||
-      scope.includes(",") ||
-      !parseNetScope(scope)
-    )
-      throw new TypeError(
-        `allowNet: ${JSON.stringify(scope)} is not a host, address or range such as "api.example.com"`,
+  return allowNet.map((scope) => {
+    try {
+      const ascii = scope.replace(
+        /[^\s*:/]*[^\0-\x7f][^\s*:/]*/,
+        (name) => new URL(`http://${name}`).hostname,
       );
+      if (!ascii.includes(",") && parseNetScope(ascii)) return ascii;
+    } catch {
+      // not a string, or not a name
+    }
+    throw new TypeError(
+      `allowNet: ${JSON.stringify(scope)} is not a host, address or range such as "api.example.com"`,
+    );
+  });
+}
+
+/** Refuses a map in which one path is both a file and a directory. */
+function checkFiles(files: Record<string, Uint8Array>): void {
+  for (const path of Object.keys(files)) {
+    for (
+      let end = path.lastIndexOf("/");
+      end > 0;
+      end = path.lastIndexOf("/", end - 1)
+    ) {
+      const parent = path.slice(0, end);
+      if (Object.hasOwn(files, parent))
+        throw new TypeError(
+          `files: ${JSON.stringify(parent.slice(FILES.length))} is both a file and a directory`,
+        );
+    }
   }
-  return [...allowNet];
 }
 
 /** The time limit a run gets when its host names none. */
@@ -90,6 +112,7 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
   };
   for (const [path, contents] of Object.entries(options.files ?? {}))
     files[FILES + resolvePath(cwd, path)] = bytesOf(contents);
+  checkFiles(files);
   const compat = options.compat ?? [];
   for (const name of compat) {
     if (!COMPAT_NAMES.includes(name))
@@ -122,7 +145,7 @@ export function toRequest(entry: string, options: RunOptions): RunRequest {
     outputLimit: positive("maxOutput", options.maxOutput, MIB),
     // the diff holds the files in base64, beside their names
     hostFileLimit: maxFileBytes * 2 + 16 * MIB,
-    network: allowNet.length > 0,
+    allowNet,
   };
 }
 
@@ -158,9 +181,15 @@ export function toResult(output: RunOutput, aborted: boolean): RunResult {
   const decoder = new TextDecoder();
   const files: Record<string, Uint8Array> = {};
   const deleted: string[] = [];
-  const changes: Change[] = output.diff
-    ? JSON.parse(decoder.decode(output.diff)).changes
-    : [];
+  let { exitCode, note } = output;
+  let changes: Change[] = [];
+  try {
+    if (output.diff) changes = JSON.parse(decoder.decode(output.diff)).changes;
+  } catch {
+    // Cut off where the engine could not write the rest.
+    exitCode ||= 1;
+    note = "gocciascript: the script's files could not be read, and are lost";
+  }
   for (const { kind, path, contents } of changes) {
     if (kind === "delete" || kind === "replace") deleted.push(path);
     if (contents !== undefined) files[path] = decodeBase64(contents);
@@ -168,10 +197,9 @@ export function toResult(output: RunOutput, aborted: boolean): RunResult {
       files[`${path}/`] = new Uint8Array(0);
   }
   return {
-    exitCode: output.exitCode ?? 1,
+    exitCode: exitCode ?? 1,
     stdout: decoder.decode(output.stdout),
-    stderr:
-      decoder.decode(output.stderr) + (output.note ? `${output.note}\n` : ""),
+    stderr: decoder.decode(output.stderr) + (note ? `${note}\n` : ""),
     truncated: output.truncated,
     aborted,
     files,

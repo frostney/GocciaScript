@@ -25,6 +25,7 @@ import {
   isReadOnlyMethod,
   MAX_REDIRECTS,
   networkErrorAnswer,
+  parseFetchDeviceRequest,
 } from './fetch-device-codec.mjs';
 import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
 
@@ -143,8 +144,19 @@ const bareHost = (url) => url.hostname.replace(/^\[(.*)\]$/, '$1');
 /** @param {URL} url */
 const portOf = (url) => (url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80);
 
+/** `promise`'s result, unless `signal` aborts first: a name lookup itself cannot be stopped. */
+function beforeAbort(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const timedOut = () => reject(new DeviceError(CLIENT_MESSAGES.timedOut));
+    if (signal.aborted) timedOut();
+    signal.addEventListener('abort', timedOut, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', timedOut));
+  });
+}
+
 /** The addresses a hop may connect to: every one the name resolves to that the net rules allow. */
-async function allowedAddresses(net, url, method) {
+async function allowedAddresses(net, url, method, signal) {
   const host = bareHost(url);
   const port = portOf(url);
   if (netVerdict(net, host, port, undefined, method) !== 'allowed') {
@@ -160,8 +172,10 @@ async function allowedAddresses(net, url, method) {
   else if (host === 'invalid' || host.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
   else {
     try {
-      candidates = (await dns.lookup(host, { all: true, verbatim: true })).map((entry) => entry.address);
-    } catch {
+      const entries = await beforeAbort(dns.lookup(host, { all: true, verbatim: true }), signal);
+      candidates = entries.map((entry) => entry.address);
+    } catch (error) {
+      if (error instanceof DeviceError) throw error;
       throw new DeviceError(CLIENT_MESSAGES.resolveFailed(host));
     }
   }
@@ -248,7 +262,7 @@ export async function perform(request, deps = {}) {
       throw new DeviceError(CLIENT_MESSAGES.unsupportedScheme(url.protocol.slice(0, -1)));
     }
     if (url.origin !== origin) headers = headers.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase()));
-    const addresses = await resolveAddresses(request.net, url, method);
+    const addresses = await resolveAddresses(request.net, url, method, signal);
     let response = null;
     let failure = '';
     for (const address of addresses) {
@@ -323,9 +337,19 @@ export async function perform(request, deps = {}) {
   }
 }
 
-/** The answer's bytes for a parsed request: the response, or the network error that ended it. */
-export async function answer(request, deps = {}) {
+/** The answer's bytes for a request's bytes: the response, or the network error that ended it. `deps.net` holds rules
+ * of the host's own, which a request meets besides those it carries.
+ * @param {Uint8Array} bytes
+ * @param {{ net?: import('./fetch-device-codec.mjs').NetLayer[], signal?: AbortSignal }} [deps] */
+export async function answer(bytes, deps = {}) {
+  let request;
   try {
+    request = parseFetchDeviceRequest(bytes);
+  } catch (error) {
+    return networkErrorAnswer(CLIENT_MESSAGES.malformedRequest(error.message));
+  }
+  try {
+    request.net.push(...(deps.net ?? []));
     return encodeFetchDeviceAnswer(await perform(request, deps));
   } catch (error) {
     if (error instanceof DeviceError) return networkErrorAnswer(error.message, error.deniedScope);

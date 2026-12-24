@@ -1,6 +1,7 @@
 /** `gocciascript` itself, as an installed package. */
 
 import assert from "node:assert/strict";
+import { availableParallelism } from "node:os";
 import { after, before, test } from "node:test";
 import { guidance, run, runFile } from "gocciascript";
 import { startSite } from "../site.mjs";
@@ -179,12 +180,34 @@ for (const [what, code] of [
 test("a signal stops a script that waits for the network", async () => {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 100);
-  const result = await run(`await fetch("${site.url}/slow");`, {
-    allowNet: [site.host],
-    signal: controller.signal,
-    timeoutMs: 30_000,
-  });
+  const started = performance.now();
+  const result = await run(
+    `import fs from 'fs'; fs.writeFileSync('kept', '1'); await fetch("${site.url}/slow");`,
+    {
+      allowNet: [site.host],
+      signal: controller.signal,
+      timeoutMs: 30_000,
+    },
+  );
+  assert.ok(performance.now() - started < 1500);
   assert.equal(result.aborted, true);
+  assert.deepEqual(text(result.files), { "/kept": "1" });
+});
+
+test("a signal stops a run that waits for its turn", async () => {
+  const all = new AbortController();
+  const last = new AbortController();
+  const options = { signal: all.signal, timeoutMs: 30_000 };
+  const others = Array.from(
+    { length: Math.max(2, availableParallelism()) },
+    () => run(ENDLESS, options),
+  );
+  const waiting = run(ENDLESS, { ...options, signal: last.signal });
+  setTimeout(() => last.abort(), 200);
+  assert.equal((await waiting).aborted, true);
+  all.abort();
+  assert.ok((await Promise.all(others)).every(({ aborted }) => aborted));
+  assert.equal((await run("console.log(1);")).stdout, "1\n");
 });
 
 test("a run whose signal has aborted does not start", async () => {
@@ -258,6 +281,10 @@ test("a wrong option is a TypeError that names it", async () => {
   await assert.rejects(run("1", { compat: ["vars"] }), /compat: "vars"/);
   await assert.rejects(run("1", { allowNet: ["https://x"] }), /allowNet/);
   await assert.rejects(run("1", { timeoutMs: 0 }), /timeoutMs/);
+  await assert.rejects(
+    run("1", { files: { a: "1", "a/b": "2" } }),
+    /files: "\/a" is both a file and a directory/,
+  );
 });
 
 test("runs share nothing", async () => {

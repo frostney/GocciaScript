@@ -21,9 +21,11 @@ import {
   parseFetchDeviceRequest,
 } from "../../../packages/gocciascript/src/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import {
   ACCEPTED_CONTENT_CODINGS_HTTP,
   ACCEPTED_CONTENT_CODINGS_HTTPS,
+  answer as answerOnNode,
   CONTENT_CODINGS,
   MAXIMUM_CONTENT_CODINGS,
   perform as performNodeFetch,
@@ -595,6 +597,40 @@ describe("the XMLHttpRequest device", () => {
       deniedScope: "GET jokes.example",
     });
     expect(answer(["GET+DELETE jokes.example"])).toMatchObject({ ok: true });
+  });
+
+  test("the host's own net rules hold whatever a request says", () => {
+    const stub = stubXhr({ "https://a.example/": { status: 200, body: "" } });
+    const handle = createXhrFetchDevice({
+      net: [onlyTo(["a.example"])],
+      XMLHttpRequest: stub.XMLHttpRequest,
+    });
+    const net = [{ allowAll: true, allow: [], denyAll: false, deny: [] }];
+    const ask = (url: string) => decode(handle(request({ url, net }))).head;
+    expect(ask("https://a.example/")).toMatchObject({ ok: true });
+    expect(ask("https://b.example/")).toMatchObject({
+      ok: false,
+      deniedScope: "b.example",
+    });
+  });
+
+  test("on Node, the host's own net rules and its signal hold before a name is looked up", async () => {
+    const net = [{ allowAll: true, allow: [], denyAll: false, deny: [] }];
+    const ask = async (url: string, signal?: AbortSignal) =>
+      decode(
+        await answerOnNode(request({ url, net }), {
+          net: [onlyTo(["a.example"])],
+          signal,
+        }),
+      ).head;
+    expect(await ask("https://b.example/")).toMatchObject({
+      ok: false,
+      deniedScope: "b.example",
+    });
+    expect(await ask("https://a.example/", AbortSignal.abort())).toEqual({
+      ok: false,
+      error: DEVICE_MESSAGES.timedOut,
+    });
   });
 
   test("browser XHR device refuses a redirected GET whose target only allows POST", () => {

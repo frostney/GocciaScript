@@ -25,6 +25,7 @@ import {
   type FetchDeviceAnswer,
   type FetchDeviceRequest,
   isReadOnlyMethod,
+  type NetLayer,
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from "../../../scripts/lib/fetch-device-codec.mjs";
@@ -114,11 +115,12 @@ function parseHeaders(text: string): [string, string][] {
 
 /** A handler that performs each request with a synchronous
  *  `XMLHttpRequest`, for the destinations the request's own net rules allow
- *  and, when `allowedHosts` is given, for those hosts only: the engine checks
- *  them first, and this keeps anything else that writes to the device to
- *  the same hosts. */
+ *  and, when the host names its own in `allowedHosts` or `net`, for those
+ *  only: the engine checks them first, and this keeps anything else that writes
+ *  to the device to the same ones. */
 export function createXhrFetchDevice(options: {
   allowedHosts?: readonly string[];
+  net?: readonly NetLayer[];
   XMLHttpRequest?: XhrConstructor;
 }): FetchDeviceHandler {
   const Xhr =
@@ -269,6 +271,7 @@ export function createXhrFetchDevice(options: {
     let request: FetchDeviceRequest;
     try {
       request = parseFetchDeviceRequest(bytes);
+      request.net.push(...(options.net ?? []));
     } catch (error) {
       return networkErrorAnswer(
         CLIENT_MESSAGES.malformedRequest(

@@ -25,6 +25,7 @@ import {
   SandboxSessionGoneError,
 } from "eve/sandbox/provider";
 import type { BashOptions, Command, IFileSystem } from "just-bash";
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 import { perform } from "../../../scripts/lib/fetch-device-perform.mjs";
 import { goccia } from "./just-bash.package";
 import { checkedAllowNet } from "./run-request";
@@ -91,7 +92,7 @@ function networkFor(
   allowNet: string[],
 ): NonNullable<BashOptions["fetch"]> | undefined {
   if (allowNet.length === 0) return undefined;
-  const net = [{ allowAll: false, allow: allowNet, denyAll: false, deny: [] }];
+  const net = [onlyTo(allowNet)];
   // While a command runs, just-bash blocks timers in its asynchronous context.
   const outside = AsyncLocalStorage.snapshot();
   return async (url, options = {}) => {
@@ -154,19 +155,25 @@ async function connect(
   return {
     async spawn({ command, workingDirectory, env, signal, stdin }) {
       const killed = new AbortController();
+      const stop = signal
+        ? AbortSignal.any([signal, killed.signal])
+        : killed.signal;
       const input = stdin
         ? new TransformStream<Uint8Array, Uint8Array>()
         : null;
       const exec = async () => {
+        // through a second stream, as a pipe ends when `stop` aborts
         const piped = input
-          ? new Uint8Array(await new Response(input.readable).arrayBuffer())
+          ? await new Response(
+              input.readable.pipeThrough(new TransformStream(), {
+                signal: stop,
+              }),
+            ).arrayBuffer()
           : null;
         return await bash.exec(command, {
           cwd: workingDirectory,
           env: { ...env },
-          signal: signal
-            ? AbortSignal.any([signal, killed.signal])
-            : killed.signal,
+          signal: stop,
           ...(piped && {
             stdin: Buffer.from(piped).toString("latin1"),
             stdinKind: "bytes" as const,
@@ -176,7 +183,7 @@ async function connect(
       const run = exec().catch((error: unknown) => ({
         stdout: "",
         stderr: `${error instanceof Error ? error.message : error}\n`,
-        exitCode: signal?.aborted || killed.signal.aborted ? 130 : 1,
+        exitCode: stop.aborted ? 130 : 1,
       }));
       const stream = (name: "stdout" | "stderr") =>
         new ReadableStream<Uint8Array>({

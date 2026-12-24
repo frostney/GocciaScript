@@ -16,13 +16,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { setFlagsFromString } from "node:v8";
 import {
   createFetchDevice,
   FETCH_DEVICE_DIRECTORY,
 } from "../../../scripts/lib/wasi-fetch-device.js";
+import { enableWasmExceptions } from "./node-exceptions";
 import { ICU_DATA_DIRECTORY } from "./wasi-shim";
-import { browserSupportsWasmExceptions } from "./wasm-capabilities";
 
 const HELP = `gocciascript ${PACKAGE_VERSION}: GocciaRunner as WebAssembly, on Node.
 
@@ -61,22 +60,17 @@ function silenceWarnings(): void {
 
 async function main(args: string[]): Promise<number> {
   silenceWarnings();
-  if (
-    !browserSupportsWasmExceptions() &&
-    Number.parseInt(process.versions.node, 10) >= 22
-  )
-    setFlagsFromString("--experimental-wasm-exnref");
-  if (!browserSupportsWasmExceptions()) {
-    console.error(
-      `gocciascript needs Node 22.12 or newer, and this is ${process.version}`,
-    );
+  try {
+    enableWasmExceptions();
+  } catch (error) {
+    console.error((error as Error).message);
     return 1;
   }
   if (process.versions.bun && (args[0] ?? "-").match(/^-e?$/)) {
     console.error(
       "gocciascript: Bun's WASI gives a module no standard input; pass a file, or use Node",
     );
-    return 1;
+    return 2;
   }
   const { WASI } = await import("node:wasi");
   const scratch = mkdtempSync(join(tmpdir(), "gocciascript-"));
