@@ -612,7 +612,7 @@ legacyString: yes
     expect(value.legacyString).toBe("yes");
   });
 
-  // 2^63 - 1, 2^63, 2^64 + 5, and around the middle of two doubles: 2^64 + 2048 rounds down to the even one,
+  // 2^63 - 1, 2^63, 2^64, 2^64 + 5, and around the middle of two doubles: 2^64 + 2048 rounds down to the even one,
   // 2^64 + 2049 up, and the middle 2^64 + 6144 up to the even one
   test.each([
     ["9223372036854775807", 2 ** 63],
@@ -621,6 +621,10 @@ legacyString: yes
     ["0x8000000000000000", 2 ** 63],
     ["0o1000000000000000000000", 2 ** 63],
     ["0b1" + "0".repeat(63), 2 ** 63],
+    ["18446744073709551616", 2 ** 64],
+    ["0x10000000000000000", 2 ** 64],
+    ["0o2000000000000000000000", 2 ** 64],
+    ["0b1" + "0".repeat(64), 2 ** 64],
     ["18446744073709551621", 2 ** 64],
     ["0x1_0000_0000_0000_0005", 2 ** 64],
     ["0o2000000000000000000005", 2 ** 64],

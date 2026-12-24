@@ -177,18 +177,24 @@ end;
 
 { the value of ADigits, digits of ABase that IsValidDigitRun accepted, without
   their separators: exact within a signed 64-bit integer, and past it the
-  double nearest to it, which the whole text after APrefix is converted to }
+  double nearest to it, which the whole text after APrefix is converted to.
+  Every digit is counted against the run's limits here either way: the
+  conversion of the text looks at them only every 2^20 digits }
 function UnsignedIntegerValue(const APrefix, ADigits: string;
   const ABase: Integer): Double;
 var
   DigitValue, I, PollLeft: Integer;
   Value: Int64;
+  Fits: Boolean;
 begin
   Value := 0;
+  Fits := True;
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(ADigits) do
   begin
     StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
+    if not Fits then
+      Continue;
     case ADigits[I] of
       '0'..'9':
         DigitValue := Ord(ADigits[I]) - Ord('0');
@@ -198,16 +204,17 @@ begin
       DigitValue := Ord(ADigits[I]) - Ord('A') + 10;
     end;
 
-    if Value > (High(Int64) - DigitValue) div ABase then
-    begin
-      if ABase = 10 then
-        Exit(DecimalTextToNumber(ADigits, @CheckDataWork));
-      Exit(NonDecimalIntegerTextToNumber(APrefix + ADigits, @CheckDataWork));
-    end;
-    Value := Value * ABase + DigitValue;
+    Fits := Value <= (High(Int64) - DigitValue) div ABase;
+    if Fits then
+      Value := Value * ABase + DigitValue;
   end;
 
-  Result := Value;
+  if Fits then
+    Result := Value
+  else if ABase = 10 then
+    Result := DecimalTextToNumber(ADigits, @CheckDataWork)
+  else
+    Result := NonDecimalIntegerTextToNumber(APrefix + ADigits, @CheckDataWork);
 end;
 
 function TryParseYAMLInteger(const AText: string; out AValue: Double): Boolean;

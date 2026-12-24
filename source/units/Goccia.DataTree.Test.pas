@@ -635,9 +635,9 @@ begin
   end;
 end;
 
-{ past a signed 64-bit integer the digits are converted as a number's text,
-  which looks at the limits every 2^20 digits: more charges than the two
-  passes that check and strip them }
+{ past a signed 64-bit integer the three passes over the digits are charged as
+  within one, and the conversion of the text looks at the limits as well, every
+  2^20 digits }
 procedure TDataTreeTests.TestYAMLNumberPast64BitsIsChargedForItsConversion;
 const
   Forms: array[0..3] of string = ('0o', '0x', '0b', '');
@@ -652,14 +652,17 @@ begin
   try
     BeginCountingPolls(0);
     try
-      Parser.Parse('a: ' + StringOfChar('x', DIGIT_COUNT) + #10).Free;
-      Letters := GChargedPolls;
       for I := 0 to High(Forms) do
       begin
+        // a plain scalar of the same length that is no number: the scan alone
+        GChargedPolls := 0;
+        Parser.Parse('a: ' + StringOfChar('x', Length(Forms[I]) + DIGIT_COUNT) +
+          #10).Free;
+        Letters := GChargedPolls;
         GChargedPolls := 0;
         Parser.Parse('a: ' + Forms[I] + Digits + #10).Free;
         Expect<Boolean>(GChargedPolls - Letters >
-          2 * (DIGIT_COUNT div DATA_WORK_POLL_CHARS)).ToBe(True);
+          3 * (DIGIT_COUNT div DATA_WORK_POLL_CHARS)).ToBe(True);
       end;
     finally
       EndCountingPolls;
