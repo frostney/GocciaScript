@@ -36,7 +36,11 @@ runs that yielded, and in none of the 5,030 that slept on an event instead.
   | 3 | 19 ms | 68 ms | 18 ms | 60 ms |
   | 8 | 121 ms | 201 ms | 18 ms | 166 ms |
 
-- A run can still end late while more processes want the CPUs than there are. That is the system's sharing, and the
-  engine takes no part in it.
+- A run can still end late while more processes want the CPUs than there are.
+- With the CPUs free, 4 of 794 runs of a `split` still ended more than 25 ms after the timer had fired. A trace showed the program
+  itself busy in the system: 416 of 472 ms in one of them, with hundreds to thousands of page faults and no collection
+  to speak of. The limit had come while `String.prototype.repeat` wrote a text of up to 20 MB into fresh memory, each
+  new page of which cost about 0.1 ms on that virtual machine. `repeat` and the two pads now look at the limits every
+  65,536 code units.
 - A run that ends before its limit gets the same join. In 300 pairs of short runs on an Apple silicon desktop the
   median stayed at 9.7 to 9.9 ms.

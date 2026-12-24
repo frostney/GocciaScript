@@ -265,6 +265,11 @@ script code called for each match, and `matchAll` hands out one match each time 
 as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
 which does too.
 
+`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, look at the limits after
+each and charge one step for it (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
+busy or virtual machine the system can take long to hand it out ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
+
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
 which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has

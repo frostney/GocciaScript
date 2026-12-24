@@ -33,3 +33,20 @@ test("padStart does not coerce the filler when there is nothing to pad (22.1.3.1
   expect("abc".padStart(5, fill)).toBe("xxabc");
   expect(calls).toBe(1);
 });
+
+// built in pieces: lengths around the 65,536 code units of one, and the copies of what is written already
+const pattern = (length) =>
+  Array.from({ length }, (_, i) => String.fromCharCode(33 + ((i * 7 + (i >> 8)) % 90))).join("");
+
+test.each([
+  [1, 3, 200000],
+  [3, 1, 65539],
+  [100000, 7, 300001],
+  [2, 70000, 200000],
+  [70000, 70001, 200000],
+])("pads a string of %i code units with one of %i to %i", (length, fillLength, target) => {
+  const text = pattern(length);
+  const fill = pattern(fillLength).toLowerCase();
+  const filler = Array.from({ length: target - length }, (_, i) => fill[i % fillLength]).join("");
+  expect(text.padStart(target, fill) === filler + text).toBe(true);
+});

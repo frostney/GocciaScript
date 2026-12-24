@@ -1957,8 +1957,47 @@ begin
 end;
 
 { 22.1.3.19 String.prototype.repeat ( count ) }
+const
+  { the code units a native copy into a string writes between two looks at the run's limits }
+  COPY_POLL_UNITS = 65536;
+
+{ Writes Count code units at ADest: the ASourceLen (above 0) code units at ASource over and over, the last time in
+  part. What is written already is copied on, so a short source costs no more than a long one. A look at the run's
+  limits, one instruction unit, after every COPY_POLL_UNITS: writing hundreds of millions of code units into fresh
+  memory takes long. A look never collects, so both pointers may be into heap strings. False with the abort pending }
+function RepeatCodeUnits(ADest, ASource: PWideChar; ASourceLen, ACount: Int64): Boolean;
+var
+  Done, Offset, Run: Int64;
+  Left, Owed: Integer;
+  From: PWideChar;
+begin
+  Done := 0;
+  Owed := 0;
+  while Done < ACount do
+  begin
+    if Done < ASourceLen then
+    begin
+      From := ASource + Done;
+      Run := ASourceLen - Done;
+    end
+    else
+    begin
+      Offset := Done mod ASourceLen;
+      From := ADest + Offset;
+      Run := Done - Offset;
+    end;
+    Run := Min(Min(Run, COPY_POLL_UNITS), ACount - Done);
+    Move(From^, ADest[Done], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Run < COPY_POLL_UNITS) or (Done = ACount) then Continue;
+    Inc(Owed);
+    if not PollMatchLoop(Left, Owed) then Exit(False);
+  end;
+  Result := True;
+end;
+
 function StrProto_Repeat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, R: PStr; D: Double; N, L: Int64; I: SizeInt;
+var S, R: PStr; D: Double; N, L: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then D := 0
@@ -1974,13 +2013,14 @@ begin
   if not ReserveHeap(StringBytes(L * N)) then Exit(False);
   R := NewString(L * N);
   S := StrOf(Args[0]);
-  for I := 0 to N - 1 do Move(StrChars(S)[0], StrChars(R)[I * L], L * SizeOf(WideChar));
+  if not RepeatCodeUnits(StrChars(R), StrChars(S), L, L * N) then Exit(False);
   Res := MkPtr(R);
   Result := True;
 end;
 
 function StrProto_Pad(Args: TArgs; Argc: Integer; var Res: TValue; AtStart: Boolean): Boolean;
-var S, F, R: PStr; N: Int64; I: SizeInt; TL, PL, At: Integer; Fill: UnicodeString;
+const SPACE: WideChar = ' ';
+var S, F, R: PStr; N: Int64; TL, PL, FillLen: Integer; Fill, Pad, Text: PWideChar;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not IntArg(Args, Argc, 1, 0, N) then Exit(False);
@@ -1990,10 +2030,10 @@ begin
   if (Argc >= 2) and (Args[2] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 2, F) then Exit(False);
-    Fill := StrToUnicode(F);
+    FillLen := F^.Len;
   end
-  else Fill := ' ';
-  if Fill = '' then begin Res := Args[0]; Exit(True); end;
+  else FillLen := 1;
+  if FillLen = 0 then begin Res := Args[0]; Exit(True); end;
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   { built in the heap string itself, refused before it is made when it does not fit: the filler repeated and
     truncated to N - TL code units, before or after the string }
@@ -2001,10 +2041,12 @@ begin
   R := NewString(N);
   S := StrOf(Args[0]);
   PL := N - TL;
-  if AtStart then At := 0 else At := TL;
-  for I := 0 to PL - 1 do StrChars(R)[At + I] := Fill[I mod Length(Fill) + 1];
-  if AtStart then At := PL else At := 0;
-  if TL > 0 then Move(StrChars(S)[0], StrChars(R)[At], TL * SizeOf(WideChar));
+  { read again: the reservation can collect }
+  if (Argc >= 2) and (Args[2] <> VUndefined) then Fill := @StrChars(StrOf(Args[2]))[0] else Fill := @SPACE;
+  Pad := @StrChars(R)[0];
+  Text := Pad;
+  if AtStart then Inc(Text, PL) else Inc(Pad, TL);
+  if not RepeatCodeUnits(Pad, Fill, FillLen, PL) or not RepeatCodeUnits(Text, @StrChars(S)[0], TL, TL) then Exit(False);
   Res := MkPtr(R);
   Result := True;
 end;

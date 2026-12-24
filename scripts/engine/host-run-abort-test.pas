@@ -202,6 +202,42 @@ begin
       NewNativeFunction(@RequestAbortInTimeZone, 'requestAbortInTimeZone', 0)), 'could not install abort natives');
 end;
 
+{ a long text that repeat or a pad writes is charged one instruction for each look at the run's limits, one per 65,536
+  code units (#3408): 1,024 of them for 2^26. The time a look would save cannot be told from a slow machine's, the
+  charge can }
+procedure CheckLongFillsLook(AEngine: TGocciaEngine);
+const
+  UNITS = 1 shl 26;
+  LOOKS = UNITS div 65536;
+  { the last one writes the text twice: repeated, and copied beside its padding }
+  Fills: array[0..3] of UnicodeString = ('"ab".repeat(COUNT / 2)', '"x".padStart(COUNT + 1, "abc")',
+    '"x".padEnd(COUNT + 1)', '"ab".repeat(COUNT / 2).padEnd(COUNT + 1)');
+  Written: array[0..3] of Integer = (1, 1, 1, 2);
+var
+  I: Integer;
+  Charged: array[Boolean] of QWord;
+  Long: Boolean;
+  Source: UnicodeString;
+  RunResult: TGocciaRunResult;
+begin
+  AEngine.MeasureInstructions := True;
+  for I := 0 to High(Fills) do
+  begin
+    for Long := False to True do
+    begin
+      if Long then Source := IntToStr(UNITS) else Source := '8';
+      Source := '{ const COUNT = ' + Source + '; const text = ' + Fills[I] + '; text.length; }';
+      RunResult := AEngine.Run('fill.js', Source);
+      Check(RunResult.Ok and RunResult.HasInstructionCount, 'a fill failed: ' + RunResult.ErrorMessage);
+      Charged[Long] := RunResult.InstructionCount;
+    end;
+    { the first copies, each twice the one before, and the last one have no look of their own }
+    Check(Charged[True] >= Charged[False] + Written[I] * (LOOKS - 2), Fills[I] + ' of ' + IntToStr(UNITS) + ' code units was charged ' +
+      IntToStr(Int64(Charged[True]) - Int64(Charged[False])) + ' instructions for its looks');
+  end;
+  AEngine.MeasureInstructions := False;
+end;
+
 { A request while the completion value converts: the run is cancelled and has no value. }
 { the matches of a loop such as split's share one countdown to the matcher's next look (#3408): with the interrupt set,
   a few searches go through, each shorter than the 65,536 steps between two looks, and then one stops }
@@ -1058,6 +1094,7 @@ begin
     InstallAbortNatives(Engine);
     CheckActiveAbort(Engine, 'console.log("ready"); waitForRunEvent(); markEntered();');
     CheckMatchesShareCountdown(Engine);
+    CheckLongFillsLook(Engine);
     CheckAbortDuringResult(Engine);
     CheckPreStartKeepsEarlierWork(Engine);
     CheckNativeRequestThenThrow(Engine);
