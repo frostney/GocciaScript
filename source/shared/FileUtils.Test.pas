@@ -153,8 +153,6 @@ begin
     TestReadFileBytesReadsNamedPipe);
   Test('ReadStreamHandleBytes enforces its byte limit on a pipe',
     TestReadStreamHandleBytesEnforcesLimitOnPipe);
-  Test('ReadFileBytes refuses a directory with its path and reason',
-    TestReadFileBytesRefusesDirectoryWithPathAndReason);
   {$ELSE}
   Skip('FindAllFiles skips a FIFO and a directory whose name matches the ' +
     'extension while keeping symlinks to regular files',
@@ -166,10 +164,9 @@ begin
   Skip('ReadStreamHandleBytes enforces its byte limit on a pipe',
     TestReadStreamHandleBytesEnforcesLimitOnPipe,
     'POSIX pipes are not available on this platform');
-  Skip('ReadFileBytes refuses a directory with its path and reason',
-    TestReadFileBytesRefusesDirectoryWithPathAndReason,
-    'POSIX directory open check applies only on UNIX');
   {$ENDIF}
+  Test('ReadFileBytes refuses a directory with its path and reason',
+    TestReadFileBytesRefusesDirectoryWithPathAndReason);
   Test('RemoveHostTreeBeneath removes a tree and refuses to climb',
     TestRemoveHostTreeBeneathRemovesATree);
   Test('RemoveHostTreeBeneath refuses a path ending in ..',
@@ -1922,7 +1919,6 @@ end;
 {$ENDIF}
 
 procedure TFileUtilsTests.TestReadFileBytesRefusesDirectoryWithPathAndReason;
-{$IFDEF UNIX}
 var
   Raised, HasPath, HasRangeCheck: Boolean;
   MessageText: string;
@@ -1946,10 +1942,7 @@ begin
   Expect<Boolean>(HasPath).ToBe(True);
   Expect<Boolean>(HasRangeCheck).ToBe(False);
 end;
-{$ELSE}
-begin
-end;
-{$ENDIF}
+
 procedure TFileUtilsTests.TestEmbeddedNulPathIsRefusedByHostFileCalls;
 var
   Bytes: TBytes;

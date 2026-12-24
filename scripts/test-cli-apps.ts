@@ -24537,7 +24537,8 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
     ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> => {
       const payloadFile = join(tmp, `payload-${Math.random().toString(36).slice(2)}.bin`);
       writeFileSync(payloadFile, payload);
-      const writerCmd = ["sh", "-c", 'cat "$2" > "$1"', "_", fifoPath, payloadFile];
+      // exec: the writer is cat itself, so killing it leaves no child blocked opening the FIFO
+      const writerCmd = ["sh", "-c", 'exec cat "$2" > "$1"', "_", fifoPath, payloadFile];
       const writer = Bun.spawn(writerCmd, { stdout: "pipe", stderr: "pipe" });
       const proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
       let timedOut = false;
@@ -24602,6 +24603,54 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       const err = proc.stderr.toString();
       if (proc.exitCode !== 0 || !containsLine(out, "1") || err.includes("Range check error"))
         throw new Error(`/dev/stdin failed (exit ${proc.exitCode}): stdout=${out} stderr=${err}`);
+    }
+
+    // 3b. A script from a pipe that throws reports its code frame from the text read once.
+    {
+      const proc = spawnSync(
+        ["bash", "-c", '"$1" <(printf "%s\\n" "const x = 1;" "throw new Error(\\"boom\\");")', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+      if (proc.exitCode !== 1 || !out.includes("Error: boom") || !out.includes('2 | throw new Error("boom");'))
+        throw new Error(`A throw from a process substitution has no code frame (exit ${proc.exitCode}): ${out}`);
+    }
+
+    // 3c. --coverage of a pipe says why it has no line listing; the summary still counts the pipe's lines.
+    {
+      const proc = spawnSync(
+        ["bash", "-c", '"$1" --coverage <(printf "%s\\n" "console.log(1);")', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString());
+      if (proc.exitCode !== 0 || !out.includes("1/1 (100.0%)") || !out.includes("No line listing for"))
+        throw new Error(`--coverage of a pipe (exit ${proc.exitCode}): ${out}${proc.stderr.toString()}`);
+    }
+
+    // 3d. An input each file's engine reads again is refused as a pipe when two files run, and read once for one.
+    {
+      const one = join(tmp, "one.js");
+      const two = join(tmp, "two.js");
+      writeFileSync(one, "console.log(typeof answer);\n");
+      writeFileSync(two, "console.log(typeof answer);\n");
+      const globalsPipe = join(tmp, "globals-pipe.json");
+      mkfifo(globalsPipe);
+      const single = await runWithFifoPayload(globalsPipe, '{"answer": 42}\n',
+        [resolve(RUNNER), `--globals=${globalsPipe}`, one], tmp);
+      if (single.timedOut || single.exitCode !== 0 || !containsLine(normalizeLineEndings(single.stdout), "number"))
+        throw new Error(`--globals pipe with one file (exit ${single.exitCode}, timedOut=${single.timedOut}): ${single.stdout}${single.stderr}`);
+      const refusals: [string, string[]][] = [
+        ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, one, two]],
+        ["--import-map", [resolve(TESTRUNNER), `--import-map=${globalsPipe}`, "--no-progress", one, two]],
+      ];
+      for (const [flag, command] of refusals) {
+        // nothing opens the pipe, so no writer is needed: a hang here is the failure
+        const proc = spawnSync(command, { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+        const out = proc.stdout.toString() + proc.stderr.toString();
+        if (proc.exitedDueToTimeout || proc.exitCode === 0 ||
+            !out.includes(`${flag}: "${globalsPipe}" is not a regular file`))
+          throw new Error(`${flag} pipe with two files was not refused by name (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): ${out}`);
+      }
     }
 
     // 4. Imported named pipe (ESM export) + imported named pipe that throws (must not hang re-opening for code frame).
@@ -24680,8 +24729,9 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       mkfifo(basePipe);
       const extRes = await runWithFifoPayload(basePipe, '{"compat-asi": true}\n',
         [resolve(RUNNER), `--config=${extendsCfg}`, regularJs], tmp);
+      const extOut = extRes.stdout + extRes.stderr;
       if (extRes.timedOut || extRes.exitCode === 0 ||
-          !extRes.stderr.includes("Config extends target is not a regular file") || !extRes.stderr.includes("base-pipe.json"))
+          !extOut.includes(`Config extends target is not a regular file: ${basePipe}`))
         throw new Error(`--config extending a pipe was not refused by name (exit ${extRes.exitCode}, timedOut=${extRes.timedOut}): stdout=${extRes.stdout} stderr=${extRes.stderr}`);
 
       const targetMod = join(tmp, "target-mod.js");
@@ -24779,7 +24829,7 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
         [resolve(TESTRUNNER), testPipe, "--no-progress"],
         tmp,
       );
-      if (testRes.timedOut || testRes.exitCode !== 0)
+      if (testRes.timedOut || testRes.exitCode !== 0 || !/Passed: 1\b/.test(testRes.stdout))
         throw new Error(`GocciaTestRunner named pipe failed (exit ${testRes.exitCode}, timedOut=${testRes.timedOut}): ${testRes.stdout}${testRes.stderr}`);
 
       const benchPipe = join(tmp, "pipe.bench.js");
@@ -24804,16 +24854,19 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       );
       if (bundleRes.timedOut || bundleRes.exitCode !== 0 || !existsSync(bundleOut))
         throw new Error(`GocciaBundler named pipe failed (exit ${bundleRes.exitCode}, timedOut=${bundleRes.timedOut}): ${bundleRes.stdout}${bundleRes.stderr}`);
+      const bundledRun = spawnSync([resolve(RUNNER), bundleOut], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (bundledRun.exitCode !== 0 || !containsLine(normalizeLineEndings(bundledRun.stdout.toString()), "73"))
+        throw new Error(`The bundle of a named pipe does not run the pipe's program (exit ${bundledRun.exitCode}): ${bundledRun.stdout.toString()}${bundledRun.stderr.toString()}`);
 
       const fuzzPipe = join(tmp, "fuzz.js");
       mkfifo(fuzzPipe);
       const fuzzRes = await runWithFifoPayload(
         fuzzPipe,
-        "1 + 2;\n",
+        'throw new Error("fuzz-from-pipe");\n',
         [resolve(FUZZHARNESS), "--verbose", fuzzPipe],
         tmp,
       );
-      if (fuzzRes.timedOut || fuzzRes.exitCode !== 0 || fuzzRes.stderr.includes("Range check error"))
+      if (fuzzRes.timedOut || fuzzRes.exitCode !== 0 || !(fuzzRes.stdout + fuzzRes.stderr).includes("script-throw: Error: fuzz-from-pipe"))
         throw new Error(`GocciaFuzzHarness named pipe failed (exit ${fuzzRes.exitCode}, timedOut=${fuzzRes.timedOut}): ${fuzzRes.stdout}${fuzzRes.stderr}`);
 
       // Oversized pipe input into FuzzHarness stops at FUZZ_MAX_INPUT_BYTES (1 MiB).

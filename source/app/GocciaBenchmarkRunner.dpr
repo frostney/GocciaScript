@@ -97,6 +97,7 @@ type
     function DefaultJobCount: Integer; override;
     procedure Configure; override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
     procedure AfterExecute; override;
     function UsageLine: string; override;
     function StdinUsage: TGocciaStdinUsage; override;
@@ -226,6 +227,12 @@ begin
 end;
 
 { --profile-format implies --profile=functions, --profile-deterministic --profile=all }
+{ the inputs each file's engine reads: the engine options' }
+procedure TGocciaBenchmarkRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+begin
+  AddEngineOptionInputs(AInputs);
+end;
+
 procedure TGocciaBenchmarkRunnerApp.Validate;
 begin
   inherited Validate;

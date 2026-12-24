@@ -163,6 +163,7 @@ type
     function ShouldApplyRootConfig(const APaths: TStringList; const AConfigPath: string;
       const AExplicitConfig: Boolean): Boolean; override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
   end;
 
   { one test file on a thread of its own: an engine's state is its thread's, so each file gets a fresh engine }
@@ -271,6 +272,13 @@ begin
 end;
 
 { a coverage format or output asks for coverage }
+{ the inputs each file's engine reads: the engine options', then --globals }
+procedure TGocciaTestRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+begin
+  AddEngineOptionInputs(AInputs);
+  AddOptionInputs(AInputs, FGlobalFiles);
+end;
+
 procedure TGocciaTestRunnerApp.Validate;
 begin
   inherited Validate;
@@ -1255,7 +1263,10 @@ begin
         end;
       end
       else if HostPathNamesRegularFile(AFiles[0]) then
-        PrintCoverageDetail(FCoverageMain, AFiles[0]);
+        PrintCoverageDetail(FCoverageMain, AFiles[0])
+      else
+        WriteLn('No line listing for ', EngineOptions.ShownPath(AFiles[0]),
+          ': it is not a regular file, and it was read once.');
     end;
   end;
   if CoverageOptions.Format.Matches(cfLcov) and (CoverageOptions.OutputPath.ValueOr('') <> '') then

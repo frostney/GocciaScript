@@ -69,7 +69,7 @@ end.
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, [`SetHostWork`](#asynchronous-host-work) |
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `FailOnUnhandledRejection`, `Memory` |
-| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), [`ImportsWaiting`, `ResumeImports`, `PreloadModule`](#modules-that-arrive-later), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
+| Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), [`ImportsWaiting`, `ResumeImports`, `PreloadModule`](#modules-that-arrive-later), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineConfigVirtualModulesFromBytes`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
 | Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes` |
 | Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames` |
@@ -655,7 +655,7 @@ if not Engine.DefineInlineVirtualModule('host:config=export const answer = 41;',
   WriteLn(ErrOutput, 'virtual module: ', UTF8Encode(Err));
 ```
 
-A definition is `address=source` or `address=` followed by a JSON descriptor; relative addresses resolve from the base directory. The content is held in the engine's heap from the definition on, and counts against its memory limit whether a script imports the module or not; a [provided module](#provided-modules)'s content stays out of the heap until it is imported. `DefineManifestVirtualModules(Path, Err)` reads a module map in JSON, JSON5, TOML or YAML, `DefineModuleManifestVirtualModules(Path, Err)` takes the default export of a JavaScript or TypeScript module, and `DefineConfigVirtualModules(ConfigPath, Err)` applies a config file's `"modules"` and `"module"` keys.
+A definition is `address=source` or `address=` followed by a JSON descriptor; relative addresses resolve from the base directory. The content is held in the engine's heap from the definition on, and counts against its memory limit whether a script imports the module or not; a [provided module](#provided-modules)'s content stays out of the heap until it is imported. `DefineManifestVirtualModules(Path, Err)` reads a module map in JSON, JSON5, TOML or YAML, `DefineModuleManifestVirtualModules(Path, Err)` takes the default export of a JavaScript or TypeScript module, and `DefineConfigVirtualModules(ConfigPath, Err)` applies a config file's `"modules"` and `"module"` keys. `DefineConfigVirtualModulesFromBytes(ConfigPath, Bytes, Err)` does the same for a config the host has read already, such as a pipe, which cannot be read again: `ConfigPath` still names its format and the directory its paths resolve from.
 
 ### Custom Content Provider
 

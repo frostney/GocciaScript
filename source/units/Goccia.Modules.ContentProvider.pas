@@ -322,7 +322,6 @@ begin
     if not ReadStreamHandleBytes(Stream.Handle, APath, AMaxBytes, Result,
        ExceededLimit) then
       raise EStreamError.Create('Module byte limit exceeded');
-    CheckedNativeByteSize(Length(Result), 1);
   finally
     Stream.Free;
   end;

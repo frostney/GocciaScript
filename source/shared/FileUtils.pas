@@ -1846,6 +1846,8 @@ end;
 
 const
   STREAM_READ_CHUNK_BYTES = 65536;
+  { poll(2)'s POLLNVAL, the same bit on Linux and the BSDs }
+  POLL_INVALID_DESCRIPTOR = $0020;
   MAX_SINGLE_READ_BYTES = $40000000;
   MAX_FILE_READ_BYTES = Int64(High(SizeInt)) - STREAM_READ_CHUNK_BYTES;
 
@@ -1874,7 +1876,18 @@ begin
       PollDescriptor.fd := cint(AHandle);
       PollDescriptor.events := POLLIN;
       PollDescriptor.revents := 0;
-      FpPoll(@PollDescriptor, 1, -1);
+      if FpPoll(@PollDescriptor, 1, -1) < 0 then
+      begin
+        ErrorCode := LastOSErrorCode;
+        if ErrorCode = ESysEINTR then
+          Continue;
+        raise EReadError.CreateFmt('Unable to read file "%s": %s',
+          [APath, OSErrorMessage(ErrorCode)]);
+      end;
+      { a descriptor poll cannot wait on would wake it again at once }
+      if (PollDescriptor.revents and POLL_INVALID_DESCRIPTOR) <> 0 then
+        raise EReadError.CreateFmt('Unable to read file "%s": %s',
+          [APath, OSErrorMessage(ESysEBADF)]);
       Continue;
     end;
     {$IFEND}
@@ -1988,13 +2001,21 @@ begin
     end;
   end;
   {$ELSE}
-  StartPosition := FileSeek(AHandle, Int64(0), fsFromCurrent);
+  StartPosition := -1;
+  {$IFDEF MSWINDOWS}
+  { only a disk file has a size: SetFilePointer is not meant for a pipe or a
+    console, and may not fail on one }
+  if GetFileType(AHandle) = FILE_TYPE_DISK then
+  {$ENDIF}
+    StartPosition := FileSeek(AHandle, Int64(0), fsFromCurrent);
   if StartPosition >= 0 then
   begin
     EndPosition := FileSeek(AHandle, Int64(0), fsFromEnd);
+    if FileSeek(AHandle, StartPosition, fsFromBeginning) <> StartPosition then
+      raise EReadError.CreateFmt('Unable to read file "%s": %s',
+        [APath, OSErrorMessage(LastOSErrorCode)]);
     if EndPosition >= StartPosition then
     begin
-      FileSeek(AHandle, StartPosition, fsFromBeginning);
       KnownSize := EndPosition - StartPosition;
       if KnownSize = 0 then
         Exit(True);

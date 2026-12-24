@@ -107,8 +107,8 @@ function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConf
 { a file's virtual modules (GocciaRunner's ApplyConfiguredVirtualModules): the root config's, the file's own
   config's when it has another, then the command line's }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
-  const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean = False;
-  const ARootConfigText: string = ''): Boolean;
+  const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;
+  const ARootConfigText: string): Boolean;
 { the command line's --modules manifests and --module definitions, the user's own }
 function DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
   out AError: string): Boolean;
@@ -455,24 +455,30 @@ end;
 function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
   Lines: TStringList;
+  Bytes: TBytesStream;
 begin
   { A host call reads a name only up to an embedded NUL, so such a path would
     read the file named before it. }
   if HostPathHasNul(APath) then
     raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
+  Bytes := nil;
   try
     try
-      Lines.LoadFromFile(APath);
+      { read to the end, which a pipe has only once (TStrings.LoadFromFile
+        stops at a pipe's first short read) }
+      Bytes := TBytesStream.Create(ReadFileBytes(APath));
     except
-      on E: EFOpenError do
+      on E: EStreamError do
       begin
         E.Message := MessageNamingFileAs(E.Message, APath, HiddenDiagnosticPath(APath, ARoot));
         raise;
       end;
     end;
+    Lines.LoadFromStream(Bytes);
     Result := UTF8DecodeKeepingNoncharacters(Lines.Text);
   finally
+    Bytes.Free;
     Lines.Free;
   end;
 end;

@@ -190,6 +190,7 @@ type
     function ExtraHelpText: string; override;
     procedure ValidateCommandLine(const APaths: TStringList); override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
     function InstallModeActive: Boolean;
     function ExclusiveModeName: string; override;
     procedure ValidateInstallMode(const APaths: TStringList);
@@ -638,6 +639,15 @@ end;
 { A root-config sandbox section switches sandbox mode on too; decided here so a host-mode option gets the
   sandbox-mode error rather than a host-mode check's. Its trust is checked in ExecuteWithPaths, once the audit log
   is open. --ignore-config-permissions ignores the section. }
+{ the inputs each file's engine reads: the engine options', then --globals and --host-environment }
+procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+begin
+  AddEngineOptionInputs(AInputs);
+  AddOptionInputs(AInputs, FGlobalFiles);
+  if FHostEnvironmentModule.Present then
+    AInputs.Add(FHostEnvironmentModule.LongName + '=' + FHostEnvironmentModule.Value);
+end;
+
 procedure TGocciaRunnerApp.Validate;
 var
   Verdict: TGocciaConfigTrustVerdict;
@@ -2022,6 +2032,7 @@ procedure TGocciaRunnerApp.AfterExecute;
 var
   Mode: Goccia.CLI.Options.TGocciaProfileMode;
   Opcodes, Functions, Compile: Boolean;
+  Source: TStringList;
 begin
   { the profile reports, as GocciaRunner prints and writes them (host mode only) }
   if (not FSandboxActive) and ProfilerOptions.Mode.Present and Assigned(FProfiler) then
@@ -2058,10 +2069,25 @@ begin
     if not IsJsonOutput then
     begin
       PrintCoverageSummary(FCoverageMain);
-      { the line listing reads the entry as source text: a bytecode file or pipe is not }
-      if (FCoveragePaths.Count = 1) and HostPathNamesRegularFile(FCoveragePaths[0]) and
-         not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
-        PrintCoverageDetail(FCoverageMain, FCoveragePaths[0]);
+      { the line listing reads the entry as source text: a bytecode file is not, and a pipe is read once, so its
+        listing comes from the text a --multifile run registered for it }
+      if (FCoveragePaths.Count = 1) and not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
+      begin
+        if SourceRegistry.IsRegistered(FCoveragePaths[0]) then
+        begin
+          Source := LoadSourceFile(FCoveragePaths[0]);
+          try
+            PrintCoverageDetail(FCoverageMain, FCoveragePaths[0], Source);
+          finally
+            Source.Free;
+          end;
+        end
+        else if HostPathNamesRegularFile(FCoveragePaths[0]) then
+          PrintCoverageDetail(FCoverageMain, FCoveragePaths[0])
+        else
+          WriteLn('No line listing for ', EngineOptions.ShownPath(FCoveragePaths[0]),
+            ': it is not a regular file, and it was read once.');
+      end;
     end;
     if CoverageOptions.Format.Matches(cfLcov) and (CoverageOptions.OutputPath.ValueOr('') <> '') then
       WriteCoverageLcov(FCoverageMain, CoverageOptions.OutputPath.Value);

@@ -563,9 +563,9 @@ begin
   Result := True;
 end;
 
-{ Reads a file whose on-disk length is checked against the cap before any of
-  it is read, from the handle that was checked, so the path cannot be
-  swapped for a larger file in between. }
+{ Reads a file through one handle, refusing it once it passes the cap: a
+  regular file's length is checked before any of it is read, a pipe's as it
+  arrives, so the path cannot be swapped for a larger file in between. }
 function ReadBoundedFile(const AFileName: string; out ABytes: TBytes;
   out ADetail: string): Boolean;
 var

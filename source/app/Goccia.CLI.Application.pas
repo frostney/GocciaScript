@@ -260,6 +260,17 @@ type
     function DefaultJobCount: Integer; virtual;
     { True iff --multifile was passed (or set in goccia.json). }
     function MultifileEnabled: Boolean;
+    { The inputs each file's engine reads for itself, as "option=path"
+      lines: none by default. A tool whose engines each read them overrides
+      it (AddEngineOptionInputs adds --import-map and --modules). }
+    procedure AddPerFileInputs(const AInputs: TStrings); virtual;
+    procedure AddEngineOptionInputs(const AInputs: TStrings);
+    { each value of AOption as an "option=path" line }
+    procedure AddOptionInputs(const AInputs: TStrings; const AOption: TRepeatableOption);
+    { A pipe can be read once: a per-file input that is not a regular file
+      is refused, naming its option and path, when APaths can run more than
+      one file (more than one path, a directory, or --multifile). }
+    procedure RefuseRereadPipeInputs(const APaths: TStrings);
     { Single canonical source text loader.  All runners and workers should
       load source text through this method instead of calling
       CreateFileTextLines(ReadUTF8FileText(...)) directly.
@@ -1687,6 +1698,58 @@ begin
   Result := Assigned(FMultifile) and FMultifile.Present;
 end;
 
+procedure TGocciaCLIApplication.AddPerFileInputs(const AInputs: TStrings);
+begin
+end;
+
+procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
+  const AOption: TRepeatableOption);
+var
+  I: Integer;
+begin
+  for I := 0 to AOption.Values.Count - 1 do
+    AInputs.Add(AOption.LongName + '=' + AOption.Values[I]);
+end;
+
+procedure TGocciaCLIApplication.AddEngineOptionInputs(const AInputs: TStrings);
+begin
+  if FEngineOptions.ImportMap.Present then
+    AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
+      FEngineOptions.ImportMap.Value);
+  AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+end;
+
+procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);
+var
+  Inputs: TStringList;
+  ManyFiles: Boolean;
+  I: Integer;
+  InputPath: string;
+begin
+  ManyFiles := (APaths.Count > 1) or MultifileEnabled;
+  for I := 0 to APaths.Count - 1 do
+    if HostDirectoryExists(APaths[I]) then
+      ManyFiles := True;
+  if not ManyFiles then
+    Exit;
+  Inputs := TStringList.Create;
+  try
+    AddPerFileInputs(Inputs);
+    for I := 0 to Inputs.Count - 1 do
+    begin
+      InputPath := Inputs.ValueFromIndex[I];
+      if HostFileExists(InputPath) and
+         not HostPathNamesRegularFile(InputPath) then
+        raise TCLIUsageError.CreateFmt(
+          '--%s: "%s" is not a regular file, which can be read only once, ' +
+          'and this run can run more than one file, each reading it',
+          [Inputs.Names[I], InputPath]);
+    end;
+  finally
+    Inputs.Free;
+  end;
+end;
+
 function TGocciaCLIApplication.SourceRegistry: TGocciaSourceRegistry;
 begin
   // Eagerly constructed in Create — guaranteed non-nil, no race.
@@ -1723,6 +1786,18 @@ var
   FullSource: TStringList;
   Sections: TObjectList<TStringList>;
   Section: TStringList;
+
+  { A pipe cannot be read a second time: its text is registered under its
+    name, and the registry owns it. }
+  procedure HoldPipeSource;
+  begin
+    if not HostPathNamesRegularFile(FileName) then
+    begin
+      SourceRegistry.Register(FileName, FullSource);
+      FullSource := nil;
+    end;
+  end;
+
 begin
   Result := TStringList.Create;
   try
@@ -1767,12 +1842,7 @@ begin
         // incorrectly fall through to the pass-through branch.
         if not ContainsMultifileSeparator(FullSource) then
         begin
-          { Non-regular inputs such as pipes cannot be opened a second time. }
-          if not HostPathNamesRegularFile(FileName) then
-          begin
-            SourceRegistry.Register(FileName, FullSource);
-            FullSource := nil;
-          end;
+          HoldPipeSource;
           Result.Add(FileName);
           Continue;
         end;
@@ -1784,11 +1854,7 @@ begin
         // matches pre-fix behaviour for that edge case.
         if Sections.Count = 0 then
         begin
-          if not HostPathNamesRegularFile(FileName) then
-          begin
-            SourceRegistry.Register(FileName, FullSource);
-            FullSource := nil;
-          end;
+          HoldPipeSource;
           Result.Add(FileName);
           Continue;
         end;
@@ -2094,6 +2160,7 @@ begin
 
     Validate;
     ValidateOutputPaths;
+    RefuseRereadPipeInputs(Paths);
 
     if FLog.Present then
       OpenLogFile;
