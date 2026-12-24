@@ -1,7 +1,8 @@
 # Permissions
 
-<!-- doc-length-limit: 1040 -->
+<!-- doc-length-limit: 1050 -->
 <!-- The single reference for grants, config trust, and sandbox mode (ADR 0122). -->
+<!-- search: security, allow, deny, block or restrict file and network access -->
 
 *The capability model: what an engine may reach outside its process, how grants and denies combine, and how a denial surfaces.*
 

@@ -8,6 +8,7 @@ import {
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import { docsList } from "@/lib/docs-list";
+import { withoutSearchWords } from "@/lib/docs-search-words";
 import {
   DOCS_DESCRIPTION,
   DOCS_TITLE,
@@ -213,7 +214,10 @@ async function docsMarkdown(id: string): Promise<string | null> {
   if (!page) return null;
   const markdown = await page.data.getText("processed");
   if (markdown) {
-    return linkServedLogo(resolveRepositoryLinks(markdown, page), page.path);
+    return linkServedLogo(
+      resolveRepositoryLinks(withoutSearchWords(markdown), page),
+      page.path,
+    );
   }
 
   return [

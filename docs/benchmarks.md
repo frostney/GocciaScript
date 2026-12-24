@@ -667,6 +667,7 @@ leaves diagnostic report data.
 
 ### The Performance Page
 
+<!-- search: how fast, speed, compared with other engines, V8 -->
 [`/performance`](https://www.gocciascript.dev/performance) shows the AWFY and JetStream results of the main branch.
 
 - **What a figure is** — An engine's time for the same work, with QuickJS as `1.00×`: lower is faster (AWFY: `engine time / QuickJS time`). A JetStream score is higher when the engine is faster, so there it is `QuickJS score / engine score`, which reads the same way. A suite's figure is the geometric mean over its workloads.
