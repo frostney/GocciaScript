@@ -391,8 +391,8 @@ put the second one in your shell's profile too. With another FPC on the `PATH`,
 leave both `--default` and the second line out.
 
 On Windows, PowerShell installs it, puts it on the `PATH` of the session and
-builds. Name the targets, as here: the build of everything ends with a test
-fixture that needs a C compiler and a Unix shell.
+builds. The library that the FFI tests load needs `sh` and `gcc`, which MSYS2
+has; without them, `build.pas` says so and leaves it out:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
