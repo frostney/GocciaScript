@@ -2531,6 +2531,13 @@ describe("toEqual compares two iterables as Vitest's iterableEquality does", () 
     expect(tagged(new Map([[1, 1], [2, 2]]))).not.toEqual(new Map([[2, 2], [1, 1]]));
   });
 
+  test("a Set or a Map whose iterator was removed compares by its class and own keys", () => {
+    const noIterator = (c) => Object.defineProperty(c, Symbol.iterator, { value: undefined });
+    expect(noIterator(new Set([1]))).toEqual(noIterator(new Set([2])));
+    expect(noIterator(new Map([[1, 1]]))).toEqual(noIterator(new Map([[1, 2]])));
+    expect(Object.assign(noIterator(new Set([1])), { x: 1 })).not.toEqual(noIterator(new Set([1])));
+  });
+
   test("a Set whose size is undefined compares in order", () => {
     class Unsized extends Set {
       get size() {
@@ -2669,5 +2676,50 @@ describe("toEqual compares every own enumerable key of an array, as Vitest does"
       get: (t, k, r) => (k === "0" ? 1 : Reflect.get(t, k, r)),
     });
     expect(Object.setPrototypeOf([, 2], proto)).not.toEqual([1, 2]);
+  });
+});
+
+describe("a failure whose two sides print alike says that the difference is not printed", () => {
+  const messageOf = (f) => {
+    try {
+      f();
+    } catch (e) {
+      return e.message;
+    }
+    return undefined;
+  };
+  const named = () => Object.assign([1], { x: 1 });
+
+  test("an array's named key", () => {
+    expect(messageOf(() => expect(named()).toEqual([1]))).toBe("Expected [ 1 ] to equal [ 1 ] (the difference is not printed)");
+  });
+
+  test("under toStrictEqual and toMatchObject too", () => {
+    expect(messageOf(() => expect(named()).toStrictEqual([1]))).toBe(
+      "Expected [ 1 ] to strictly equal [ 1 ] (the difference is not printed)",
+    );
+    expect(messageOf(() => expect(named()).toMatchObject([1]))).toBe(
+      "Expected [ 1 ] to match object [ 1 ] (the difference is not printed)",
+    );
+  });
+
+  test("an inherited cause", () => {
+    class Caused extends Error {
+      #cause;
+      constructor(cause) {
+        super("e");
+        this.#cause = cause;
+      }
+      get cause() {
+        return this.#cause;
+      }
+    }
+    expect(messageOf(() => expect(new Caused(2)).toEqual(new Caused(1)))).toBe(
+      "Expected Error: e to equal Error: e (the difference is not printed)",
+    );
+  });
+
+  test("a negated failure, whose two sides are equal, gets no note", () => {
+    expect(messageOf(() => expect([1]).not.toEqual([1]))).toBe("Expected [ 1 ] not to equal [ 1 ]");
   });
 });

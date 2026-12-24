@@ -822,6 +822,10 @@
     //     return-value matchers, toThrow with an asymmetric matcher, and a direct asymmetricMatch call
     // An asymmetric matcher compares with the testers of the comparison that reached it. Without iterableEquality a Set
     // or Map still compares its members or entries, where Vitest's takes any two Sets, or any two Maps, as equal.
+    // Smaller departures, on inputs no test is known to meet: two containers of different kinds (a Set and a Map, an
+    // Int8Array and a Uint8Array) never compare equal, even when a script gave them one constructor; an unmodified
+    // typed array, Set or Map is read through the intrinsics, so a size getter or method a script put on its
+    // prototype, or a getter that changes it while it is compared, is not seen.
     const LOOSE_RUN = { iters: null, sparse: false, types: false, sub: undefined, plain: false };
     const STRICT_RUN = { iters: null, sparse: true, types: true, sub: undefined, plain: false };
     const PLAIN_RUN = { iters: null, sparse: false, types: false, sub: undefined, plain: true };
@@ -1209,10 +1213,10 @@
         return iterablesEqual(a, b, ak, bk, aKind, bKind, strict, run);
       if (run.types && !typesFirst && a.constructor !== b.constructor) return false;
       // sparseArrayEquality lists the keys of both arrays, then compares them through a fresh equals, whose
-      // typeEquality reads the constructors again
+      // typeEquality reads the constructors again, and once that holds, the two lists, in order (sparseKeys)
+      let sparseKeys = null;
       if (run.sparse && aArray && bArray) {
-        keysOf(a);
-        keysOf(b);
+        sparseKeys = [keysOf(a), keysOf(b)];
         if (a.constructor !== b.constructor) return false;
       }
       if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
@@ -1227,8 +1231,9 @@
         ObjectPrototypeToString(b);
         return false;
       }
-      // without iterableEquality a Set or Map still compares its members or entries (see the matchers above)
-      if (ak !== 0) return collectionsEqual(a, b, ak, strict, run);
+      // without iterableEquality a Set or Map still compares its members or entries (see the matchers above); with it,
+      // one that reaches here has no iterator, and compares by its class and keys, as Vitest's eq compares it
+      if (ak !== 0 && run.plain) return collectionsEqual(a, b, ak, strict, run);
       // compare by Object.prototype.toString class first, as Vitest's eq does: values of different classes never equal,
       // and boxed primitives, Dates, RegExps and Temporal objects compare by what they hold (including functions whose
       // Symbol.toStringTag names one of these classes, before the function check below)
@@ -1305,12 +1310,21 @@
         const ac = ownCopy(a), bc = ownCopy(b);
         if (!keysEqual(ac, bc, keysOf(ac), strict, null, below, run)) return false;
       } else if (!keysEqual(a, b, keysOf(a), strict, null, below, run, length)) return false;
+      if (sparseKeys !== null && !sameList(sparseKeys[0], sparseKeys[1])) return false;
       remember(a, b, strict, run, sparse, taint, visits);
       return true;
     }
-    // Vitest's hasIterator, which decides whether two objects meet its iterableEquality; a Set or Map by its slot,
-    // whatever its prototype holds. ak is v's collection kind and kind its typed array kind
-    const hasIter = (v, ak, kind) => ak !== 0 || isPlainString(v) || iterates(v, kind);
+    function sameList(x, y) {
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+      return true;
+    }
+    // Vitest's hasIterator, which decides whether two objects meet its iterableEquality; an unmodified Set or Map by its
+    // slot, whatever its prototype holds, and any other by its iterator. ak is v's collection kind and kind its typed
+    // array kind
+    const hasIter = (v, ak, kind) => (ak !== 0 ? collectionIterates(v) : isPlainString(v) || iterates(v, kind));
+    // a Set or Map has an iterator unless a script removed it: an unmodified one is asked nothing
+    const collectionIterates = (v) => plainCollection(v) || !!v[SymbolIterator];
     // Vitest's iterableEquality for two objects that both have an iterator and are not arrays: the same constructor
     // first, before its own stack, which checks the actual side alone; then, for two String objects, the comparison
     // iterableStringsEqual makes; for two Sets or two Maps, the same size and members or entries in any order; for any
@@ -1438,7 +1452,8 @@
         equalTaint++;
         return paired;
       }
-      const aPlain = plainCollection(a), bPlain = plainCollection(b);
+      // (in a plain comparison, one whose iterator a script removed is read through the intrinsics too)
+      const aPlain = plainCollection(a) || !collectionIterates(a), bPlain = plainCollection(b) || !collectionIterates(b);
       if ((aPlain ? sizeOf(a) : a.size) !== (bPlain ? sizeOf(b) : b.size)) return false;
       if (remembered(a, b, strict, run, run.sparse)) return true;
       const taint = equalTaint, visits = ++equalVisits;
@@ -1455,7 +1470,7 @@
     // an object a Set or Map holds on both sides is not walked, so the memo cannot keep the pair above it
     const taintHeld = (x) => { if (isObject(x)) equalTaint++; };
     // what Vitest's iterableEquality compares: an object with an iterator that is not an array
-    const isIterableKind = (v) => collectionKind(v) !== 0 ||
+    const isIterableKind = (v) => (collectionKind(v) !== 0 && collectionIterates(v)) ||
       (typeof v === 'object' && !isArray(v) && (isPlainString(v) || iterates(v, typedKind(v))));
     // f for each member of a Set, or each entry of a Map as [key, value], until f returns false: an unmodified one's
     // through the captured intrinsics, any other one's from its iterator, read live
@@ -1591,10 +1606,11 @@
           return result;
         }
       }
-      // what a shape cannot describe a subset of compares in full: two matchers, toBeOneOf, errors and Dates, with the
-      // iterables under comparison on iterableEquality's stack. A typed array without an iterator is a shape of its
+      // what a shape cannot describe a subset of compares in full: two matchers, toBeOneOf, errors, Dates and a Set or
+      // Map that meets no iterableEquality (one side has no iterator), with the iterables under comparison on
+      // iterableEquality's stack. A typed array without an iterator is a shape of its
       // keys, as any other object is
-      if (am || bm || bError || isDateProto(b))
+      if (am || bm || bError || isDateProto(b) || (!iterable && isObject(b) && collectionKind(b) !== 0))
         return iterablePairs === null ? looseEquals(a, b) :
           equalsFresh(a, b, false, { iters: iterablePairs, sparse: false, types: false, sub: undefined, plain: false });
       if (member || shapeMemo === null || !isObject(a) || !isObject(b))

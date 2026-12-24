@@ -1892,6 +1892,9 @@ describe("toMatchObject takes any expected value, as Vitest does", () => {
     expect(5).not.toMatchObject(6);
     expect({}).not.toMatchObject(5);
     expect(new Number(5)).not.toMatchObject(5);
+  });
+
+  test("a negated match of a primitive fails with its message", () => {
     expect(() => expect(5).not.toMatchObject(5)).toThrow(Error);
     expect(() => expect(5).not.toMatchObject(5)).toThrow(expect.objectContaining({ message: "Expected 5 not to match object 5" }));
   });
@@ -1900,6 +1903,12 @@ describe("toMatchObject takes any expected value, as Vitest does", () => {
 describe("toMatchObject compares two iterables as Vitest's iterableEquality does", () => {
   const iterable = (xs) => ({ *[Symbol.iterator]() { yield* xs; } });
   class SubSet extends Set {}
+
+  test("a Set whose iterator was removed compares by its class and own keys", () => {
+    const noIterator = (c) => Object.defineProperty(c, Symbol.iterator, { value: undefined });
+    expect(noIterator(new Set([1]))).toMatchObject(noIterator(new Set([2])));
+    expect({ s: noIterator(new Set([1])) }).toMatchObject({ s: noIterator(new Set([2])) });
+  });
 
   test("a Set whose tag was changed compares in order", () => {
     const tagged = (c) => Object.defineProperty(c, Symbol.toStringTag, { value: "X" });
