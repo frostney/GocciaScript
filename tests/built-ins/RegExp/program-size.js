@@ -47,13 +47,20 @@ describe.runIf(is64Bit)("regular expression program size", () => {
 // Each item compiles to a split, a choice between two ways on. The passes that
 // look for a pattern's possible starts used to recurse at each split, so
 // 1,500,000 of them overflowed the 64 MiB stack a test file runs on (#2824).
-describe.runIf(is64Bit && !Goccia.build.gcStress)("a pattern with 1,500,000 splits", () => {
-  const ITEMS = 1500000;
+// Other targets have less memory and a smaller stack: fewer items did it there.
+const gcStress = typeof Goccia !== "undefined" && Goccia.build.gcStress;
+describe.skipIf(gcStress)("a pattern with a split for each of its items", () => {
+  const ITEMS = is64Bit ? 1500000 : 300000;
 
-  test.each(["a?", "a*", "a??", "ab|"])("%s repeated, then b", (item) => {
+  test.each(["a?", "a*", "a??", "(?:a)?", "a{0,1}", "ab|"])("%s repeated, then b", (item) => {
     const re = new RegExp(item.repeat(ITEMS) + "b");
     expect(re.exec("cb").index).toBe(1);
     expect(re.test("c")).toBe(false);
+  });
+
+  // Matching these takes more steps than the engine allows, or more instructions than a program holds at 1,500,000.
+  test.each([["[ab]?", ITEMS], ["(?=a)?", 300000]])("%s repeated %i times compiles", (item, count) => {
+    expect(new RegExp(item.repeat(count) + "b")).toBeInstanceOf(RegExp);
   });
 
   test("^ in each of them still matches at the start only", () => {

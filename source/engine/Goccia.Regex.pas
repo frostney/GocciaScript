@@ -1413,8 +1413,9 @@ begin
 end;
 
 type
-  { the instructions a walk over a program's paths has still to follow: one is added for each split it passes, so a walk
-    by recursion would need native stack for every item of a pattern such as a?a?a? }
+  { the instructions a walk over a program's paths has still to follow: one is added for each split or jump over an
+    undefined capture it passes, so a walk by recursion would need native stack for every item of a pattern such as
+    a?a?a? }
   TPathsToFollow = record
     Items: array of Integer;
     Count: Integer;
@@ -1424,7 +1425,12 @@ type
 
 procedure TPathsToFollow.Add(PC: Integer);
 begin
-  if Count = Length(Items) then SetLength(Items, Count * 2 + 16);
+  if Count = Length(Items) then
+  begin
+    { the old block may stay while the RTL copies it into the new one }
+    CheckRegExpWorkspace((Int64(Count) * 3 + 16) * SizeOf(Integer));
+    SetLength(Items, Count * 2 + 16);
+  end;
   Items[Count] := PC;
   Inc(Count);
 end;

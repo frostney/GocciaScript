@@ -333,7 +333,7 @@ check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum cal
   'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
 # a pattern with many choices compiles without native stack for each of them (#2824)
 for item in 'a?' 'a*' '(?:a)?' '[ab]?' 'a{0,1}' 'a??' 'ab|' '(?=a)?'; do
-  check_small_stack regexp-many-choices 'compiled' \
+  check_small_stack "regexp-many-choices $item" 'compiled' \
     "new RegExp('$item'.repeat(300000) + 'b'); console.log('compiled');"
 done
 
