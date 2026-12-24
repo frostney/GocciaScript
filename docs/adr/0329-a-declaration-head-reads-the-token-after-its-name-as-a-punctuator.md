@@ -11,9 +11,9 @@ open. The rest of ADR 0298 stands.
 
 ## Context
 
-ADR 0298 has a declaration's head read the token after a class's type parameter list, so a `/` there is an operator in
-the wrong place. After the name of a class, a class member, an enum or a type alias, and everywhere in a function's
-head, a `/` still started a regular expression. `class C / 2 {}` and `function f<T> / 2 () {}` were
+ADR 0298 has a declaration's head read the token after a class's or a method's type parameter list, so a `/` there is
+an operator in the wrong place. After the name of a class, a class member, an enum or a type alias, and everywhere in a
+function's head, a `/` still started a regular expression. `class C / 2 {}` and `function f<T> / 2 () {}` were
 `Unterminated regular expression literal` at the end of the line (#3136).
 
 The lexer takes the longest operator, so a list closed right before another operator ends in `>>`, `>=` or `>>=`. A list
@@ -40,7 +40,7 @@ away from the mistake.
 - A source that a head refuses is refused as before; only the message and its place change. No source that ran stops
   running.
 - The new reading lets two valid heads through that were refused: a class method named `async` with type parameters
-  (`async<T>(a: T) {}`), and the expression `function* <T>() {}` in a `.tsx` file.
+  (`async<T>(a: T) {}`), and the expression `function* <T>() {}`, `async` or not, in a `.tsx` file.
 - A type alias's list keeps its own message, `Unexpected ">>" in type syntax`, and a `/` in a field's type still starts a
   regular expression.
 - A reader of its own skips the head of a `declare function`, and of a function that `--warning-unsupported-features`

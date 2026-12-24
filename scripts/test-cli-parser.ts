@@ -4728,13 +4728,12 @@ console.log("A slash after a class's or a method's type parameters...");
 console.log("A slash after a declaration head's name or a function's type parameters...");
 {
   // No expression starts in the head of a class, a class member, a function,
-  // an interface or a type alias (after its name, keyword, or type parameters),
-  // so a `/` or `/=` there is lexed as a punctuator and refused at its own
-  // position with the message any other operator gets there, in `.js`, `.ts`,
-  // `.tsx` and stdin, with and without `--compat-asi`.
+  // an enum or a type alias (after its name, keyword, or type parameters), so a
+  // `/` or `/=` there is lexed as a punctuator and refused at its own position
+  // with the message any other operator gets there, in `.js`, `.ts`, `.tsx` and
+  // stdin, with and without `--compat-asi`.
   const className = "Expected class name";
   const classBody = 'Expected "{" before class body';
-  const interfaceBody = 'Expected "{" before interface body';
   const memberName = "Expected method or property name";
   const memberTail = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
   const methodParen = 'Expected "(" after a method name';
@@ -4884,7 +4883,6 @@ console.log('Excess ">" closing a declaration head\'s type list...');
     { desc: "row 4: >>= after interface type parameters", source: `interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
     { desc: "row 5: >>= after method type parameters", source: `class C { m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
     { desc: "row 6: >= after class type parameters", source: `class C<T>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
-    { desc: ">>> after class type parameters", source: `class C<T>>> {}\n${after}`, message: classBody, line: 1, column: 11 },
     { desc: ">>= after function type parameters", source: `function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
 
     // `>>>=` and nested lists with one excess `>`

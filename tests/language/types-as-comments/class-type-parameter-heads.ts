@@ -7,7 +7,7 @@ features: [types-as-comments]
 // parameters, or after the type arguments of its `extends` and `implements`
 // clauses, as no expression's start: a `/` there is refused where the head
 // stands (scripts/test-cli-parser.ts). What follows the head is read as before.
-describe("the token after the type parameters of a class or a method", () => {
+describe("the token after the type parameters of a declaration", () => {
   test("a regular expression on the line after a generic class's body runs", () => {
     let matched = false;
     class Box<T> {}
