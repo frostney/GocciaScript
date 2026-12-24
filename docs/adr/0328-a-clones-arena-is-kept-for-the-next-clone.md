@@ -13,7 +13,8 @@ A clone copies its image into an arena, a range of fresh pages, and the pages go
 has ended. The system maps and zeroes a fresh page when it is first written, so each clone paid for every page of its
 copy, and for the nursery its script filled, one fault at a time.
 
-The same one-line run as in [ADR 0327](0327-a-deadlines-timer-waits-for-the-next-run.md#context), measured with it:
+The same one-line run, measured the same way as in
+[ADR 0327](0327-a-deadlines-timer-waits-for-the-next-run.md#context):
 
 | Build | Elapsed in the run | Processor time, user and system | Page faults |
 |---|---|---|---|
