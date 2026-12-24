@@ -164,8 +164,9 @@ default and shows **Run in browser**, ticked
   `localStorage` (`goccia.playground.engine.v1`), and a stored choice wins
   over the default for every version.
 - A default run whose module does not start (the worker cannot be created,
-  the module does not download or compile within the load deadline, or a
-  redeploy removed it) goes to the server instead, with a line above the
+  the module does not compile, its download breaks or brings nothing for 20
+  seconds ([ADR 0322](../docs/adr/0322-a-browser-stops-an-engine-download-that-has-gone-silent.md)),
+  or a redeploy removed it) goes to the server instead, with a line above the
   output saying so, and that version runs on the server for the rest of the
   page's life. A run the visitor sent to the browser explicitly shows the
   error and how to untick the checkbox instead, and a run that failed after
@@ -190,8 +191,8 @@ A browser run never reaches the API:
   `/.goccia/icu` ([WebAssembly — ICU](../docs/webassembly.md#icu)). The
   module opens it on its first use of ICU (Intl, or a Temporal calendar
   other than ISO 8601), and only then does `packages/gocciascript/src/icu-data.ts` read it,
-  with a synchronous `XMLHttpRequest` in the worker, once for the worker's
-  life. The run's time stands still while it does: the module's clock and
+  with a synchronous `XMLHttpRequest` in the worker, and keeps it for the
+  worker's life. The run's time stands still while it does: the module's clock and
   the page's kill timer pause. A run that never uses ICU never downloads it;
   one whose read fails, or takes more than 120 s, runs without locale data,
   and the next run reads the file again.

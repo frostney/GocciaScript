@@ -161,7 +161,8 @@ The module is 13 MB (3.4 MB compressed), and the locale data for `Intl` is 9.6 M
 only when a script first uses it.
 
 The first run in a browser loads the module. It rejects when the download fails or brings nothing for 20 seconds, and the
-next run loads it again. A slow download has no limit; `signal` ends the wait.
+next run loads it again. A slow download of the module has no limit; `signal` ends the wait. The locale data has 120
+seconds, after which the script runs without it.
 
 In a browser:
 
