@@ -25,9 +25,10 @@ import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   type Figures,
   HOW_MEASURED,
+  HOW_TO_READ,
   performanceClaim,
   performanceFigures,
-  performanceReading,
+  whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
 import {
@@ -509,10 +510,12 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
       return [
         `## ${label}`,
         "",
-        ...figureTable(cpus),
-        ...figureTable(workloads),
-        workloadsReading(suite),
+        whatIsShown(suite),
         "",
+        ...figureTable(cpus),
+        ...(suite.workloads.length > 0
+          ? [...figureTable(workloads), workloadsReading(suite), ""]
+          : []),
         `[CI run #${suite.latest.runNumber}](${suite.latest.runUrl}), commit \`${suite.latest.commit}\`.`,
         "",
       ];
@@ -527,7 +530,7 @@ export function renderPerformanceMarkdown(view: PerformanceView): string {
     "",
     `# ${performanceClaim(view)}`,
     "",
-    performanceReading(view.suites.awfy ?? view.suites.jetstream),
+    HOW_TO_READ,
     "",
     ...(view.status === "ready"
       ? suites

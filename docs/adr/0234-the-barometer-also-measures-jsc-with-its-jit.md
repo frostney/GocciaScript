@@ -59,3 +59,5 @@ Goccia with its JIT a ratio over each JSC mode.
   dominate both lanes, and no job installs anything new.
 - `jsc` and `jsc-jit` run one shell, so they always record the same version,
   and the barometer's existing break on a JSC version change covers both.
+
+**Superseded in part by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** JSC with its JIT is a bar beside GocciaScript's, a median on one CPU, in place of a line of its own.

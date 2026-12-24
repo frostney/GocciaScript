@@ -20,13 +20,11 @@ export function performanceClaim(view: PerformanceView): string {
     : "GocciaScript's speed next to QuickJS";
 }
 
-export function performanceReading(suite: PerformanceSuiteView | null): string {
-  const reading =
-    "Each figure is the time GocciaScript takes for the same work, with QuickJS as 1.00×. Lower is faster.";
-  return suite
-    ? `${reading} Linux x64, median of the runs since ${dayAndMonth(suite.since)}.`
-    : reading;
-}
+export const HOW_TO_READ =
+  "Each figure is the time GocciaScript takes for the same work, with QuickJS as 1.00×. Lower is faster.";
+
+export const whatIsShown = ({ since }: PerformanceSuiteView) =>
+  `Linux x64, median of the runs since ${dayAndMonth(since)}.`;
 
 const list = new Intl.ListFormat("en", { type: "conjunction" });
 

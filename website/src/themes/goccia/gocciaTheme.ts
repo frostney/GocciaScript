@@ -23,7 +23,7 @@ const palette = {
   // two are told apart with every kind of colour vision, on either paper.
   "series-1": ["#2a5fb0", "#5a8fd8"],
   "series-2": ["#8a5a14", "#b8763a"],
-  "series-other": ["#b9a67c", "#5f5240"],
+  "series-other": ["#958360", "#74664f"],
 } satisfies Record<string, [light: string, dark: string]>;
 
 const mix = (color: string, percent: number) =>

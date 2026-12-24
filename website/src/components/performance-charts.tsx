@@ -1,10 +1,18 @@
 import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { Fragment } from "react";
-import { Dots, HALO, Plot, percent, SERIES, TEXT } from "@/components/plot";
+import {
+  Dots,
+  HALO,
+  Plot,
+  percent,
+  SERIES,
+  scaleStep,
+  TEXT,
+} from "@/components/plot";
 import { times } from "@/lib/ratio";
 
-/** What the two colours stand for. */
+/** What the two kinds of dot stand for. */
 export function SeriesKey({
   jit = SERIES.jit.name,
   interpreter = SERIES.interpreter.name,
@@ -21,8 +29,10 @@ export function SeriesKey({
         ] as const
       ).map(([series, name]) => (
         <HStack key={series} gap={2} vAlign="center">
-          <Plot width={10} height={10} aria-hidden>
-            <circle cx={5} cy={5} r={5} fill={SERIES[series].color} />
+          <Plot width={14} height={14} aria-hidden>
+            <Dots series={series}>
+              <circle cx={7} cy={7} r={5} />
+            </Dots>
           </Plot>
           <Text color="secondary">{name}</Text>
         </HStack>
@@ -74,7 +84,7 @@ function DotRows({
   );
   // Room after the largest value for its label.
   const max = Math.max(1.25, Math.ceil((largest + 0.2) * 4) / 4);
-  const step = max > 3 ? 1 : max > 1.5 ? 0.5 : 0.25;
+  const step = scaleStep(max);
   const x = (value: number) => percent(value / max);
   const px = (value: number) => (value / max) * width;
   const rowY = (index: number) =>
@@ -158,7 +168,7 @@ function DotRows({
             const value = row[series];
             return (
               value !== null && (
-                <circle key={row.name} cx={x(value)} cy={rowY(index)} r={7} />
+                <circle key={row.name} cx={x(value)} cy={rowY(index)} r={6} />
               )
             );
           })}
@@ -170,33 +180,35 @@ function DotRows({
           if (jit === null && interpreter === null) {
             return (
               <text key={name} x={8} y={y}>
-                No result in this run
+                No result
               </text>
             );
           }
-          // Before the dot where there is room, after it where the next dot
-          // is far enough, and else above the line.
-          const before = jit !== null && px(jit) > (narrow ? 40 : 12);
-          const after =
-            jit !== null &&
-            (interpreter === null || px(interpreter) - px(jit) > 68);
+          // The larger value goes after its dot. The smaller goes before its
+          // own where there is room, after it where the next dot is far
+          // enough, and else above the line.
+          const larger = Math.max(jit ?? 0, interpreter ?? 0);
+          const smaller =
+            jit !== null && interpreter !== null
+              ? Math.min(jit, interpreter)
+              : null;
+          const before = smaller !== null && px(smaller) > (narrow ? 40 : 12);
+          const after = smaller !== null && px(larger) - px(smaller) > 68;
           return (
             <Fragment key={name}>
-              {jit !== null && (
+              {smaller !== null && (
                 <text
-                  x={x(jit)}
+                  x={x(smaller)}
                   y={before || after ? y : y - 16}
                   dx={before ? -12 : after ? 12 : 0}
                   textAnchor={before ? "end" : undefined}
                 >
-                  {times(jit)}
+                  {times(smaller)}
                 </text>
               )}
-              {interpreter !== null && (
-                <text x={x(interpreter)} dx={12} y={y}>
-                  {times(interpreter)}
-                </text>
-              )}
+              <text x={x(larger)} dx={12} y={y}>
+                {times(larger)}
+              </text>
             </Fragment>
           );
         })}

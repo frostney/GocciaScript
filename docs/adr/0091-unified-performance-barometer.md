@@ -49,4 +49,4 @@ Consequences:
 
 **Superseded in part by [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md):** the barometer adds `node-jitless` and `jsc` (JavaScriptCore with its JIT off) ratios beside the QuickJS and Node.js ones, both lanes run six repetitions, and engines alternate their order in both lanes.
 
-**Refined by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** the page shows a median for each CPU, draws only GocciaScript over time, and says when GocciaScript is faster than QuickJS on every CPU.
+**Superseded in part by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** the page says when GocciaScript is faster than QuickJS on every measured CPU, in place of making no such claim, and a new Node.js version no longer breaks a line, because only GocciaScript is drawn over time.

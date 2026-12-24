@@ -3,7 +3,15 @@
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { type KeyboardEvent, type PointerEvent, useState } from "react";
-import { Dots, Plot, percent, SERIES, TEXT } from "@/components/plot";
+import {
+  Dots,
+  HALO,
+  Plot,
+  percent,
+  SERIES,
+  scaleStep,
+  TEXT,
+} from "@/components/plot";
 import type { TrendPoint } from "@/lib/performance-view";
 import { times } from "@/lib/ratio";
 import { dayAndTime, shortDay } from "@/lib/utc-date";
@@ -53,12 +61,26 @@ export function TrendChart({
     .filter((tick) => tick < days - every / 2)
     .map((tick) => start + tick * DAY_MS)
     .concat(end);
+  const gridStep = scaleStep(max);
   const grid = Array.from(
-    { length: Math.round(max / 0.25) + 1 },
-    (_, index) => index * 0.25,
+    { length: Math.floor(max / gridStep) + 1 },
+    (_, index) => index * gridStep,
   ).filter((value) => value !== 1);
 
   const last = runs.length - 1;
+  // The latest value of each series, at the right. The two texts stay a line
+  // apart, however close the values are.
+  const endY = {
+    jit: y(runs[last]?.jit ?? 0),
+    interpreter: y(runs[last]?.interpreter ?? 0),
+  };
+  const [upper, lower] =
+    endY.interpreter <= endY.jit
+      ? (["interpreter", "jit"] as const)
+      : (["jit", "interpreter"] as const);
+  const overlap = Math.max(0, 16 - (endY[lower] - endY[upper])) / 2;
+  endY[upper] -= overlap;
+  endY[lower] += overlap;
   const run = picked === null ? null : runs[picked];
   const read = (index: number) => {
     const { at, jit, interpreter } = points[index];
@@ -128,9 +150,6 @@ export function TrendChart({
             strokeWidth={1.5}
             strokeDasharray="6 4"
           />
-          <text {...TEXT.reference} x="100%" y={y(1) + 18} textAnchor="end">
-            QuickJS 1.00×
-          </text>
           {ticks.map((time) => (
             <text
               {...TEXT.axis}
@@ -169,16 +188,26 @@ export function TrendChart({
               stroke="var(--ink-2)"
             />
           )}
+          <text
+            {...TEXT.reference}
+            {...HALO}
+            x="100%"
+            y={y(1) + 18}
+            textAnchor="end"
+          >
+            QuickJS 1.00×
+          </text>
           {SERIES_KEYS.map((series) => {
             const final = runs[last][series];
             return (
               <Dots key={series} series={series}>
                 {runs.map((run, index) => {
                   const value = run[series];
-                  // A run alone on its line, and the one that is read.
-                  const isAlone =
-                    runs[index - 1]?.line !== run.line &&
-                    runs[index + 1]?.line !== run.line;
+                  // A run with no other to draw a line to, and the one that
+                  // is read.
+                  const isAlone = [runs[index - 1], runs[index + 1]].every(
+                    (next) => next?.line !== run.line || next[series] === null,
+                  );
                   const isShown = index === (picked ?? last);
                   return (
                     value !== null &&
@@ -187,7 +216,7 @@ export function TrendChart({
                         key={run.at}
                         cx={x(run.time)}
                         cy={y(value)}
-                        r={isShown ? 6 : 4}
+                        r={isShown ? 5 : 3.5}
                       />
                     )
                   );
@@ -198,7 +227,7 @@ export function TrendChart({
                     stroke="none"
                     x={x(runs[last].time)}
                     dx={10}
-                    y={y(final) + 5}
+                    y={endY[series] + 5}
                   >
                     {times(final)}
                   </text>
@@ -222,13 +251,16 @@ export function TrendChart({
           onKeyDown={step}
           onPointerDown={point}
           onPointerMove={point}
-          onPointerLeave={() => setPicked(null)}
+          // A finger that lifts leaves the chart too, and the reading stays.
+          onPointerLeave={(event) => {
+            if (event.pointerType === "mouse") setPicked(null);
+          }}
           onBlur={() => setPicked(null)}
         />
       </Plot>
       <Text color="secondary" hasTabularNumbers>
         {picked === null
-          ? "Point at the chart, or use the arrow keys on it, to read one run. A line stops where the workloads or the method changed."
+          ? "Point at the chart, or use the arrow keys on it, to read one run. A line stops where a run failed or was measured in another way."
           : read(picked)}
       </Text>
     </VStack>

@@ -8,7 +8,7 @@ import { Performance, performanceHref } from "@/components/performance";
 import {
   performanceClaim,
   performanceFigures,
-  performanceReading,
+  whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
 import {
@@ -91,7 +91,48 @@ describe("performance view", () => {
       "AMD EPYC 7763 · Azure",
       "AMD EPYC 7763 · AWS m8id.xlarge",
     ]);
-    expect(new Set(cpus.map(({ slug }) => slug)).size).toBe(2);
+    expect(cpus.map(({ slug }) => slug)).toEqual([
+      "amd-epyc-7763-azure",
+      "amd-epyc-7763-aws-m8id-xlarge",
+    ]);
+  });
+
+  test("adds to a name only what tells it from the others", () => {
+    const names = (...machines: Parameters<typeof cpu>[1][]) =>
+      viewOf(
+        suite(
+          machines.map((machine) =>
+            run("2026-12-23T13:00:00Z", { ...EPYC, ...machine }, 0.2, 0.6),
+          ),
+        ),
+      ).cpus.map(({ name }) => name);
+    expect(names({ cpus: 4 }, { cpus: 8 }, { cloud: "aws" })).toEqual([
+      "AMD EPYC 7763 64-Core Processor · 4 vCPU · Azure",
+      "AMD EPYC 7763 64-Core Processor · 8 vCPU · Azure",
+      "AMD EPYC 7763 · AWS",
+    ]);
+    const [first, second] = names({ cpuModelId: 1 }, { cpuModelId: 17 });
+    expect([first.endsWith("model 1"), second.endsWith("model 17")]).toEqual([
+      true,
+      true,
+    ]);
+  });
+
+  test("keeps two versions of another engine out of one figure", () => {
+    const [{ ratios }] = viewOf(
+      suite([
+        run("2026-12-22T10:00:00Z", EPYC, 0.4, 0.8, {
+          engineVersions: { node: "v26" },
+          nodeOverQuickjs: 0.1,
+        }),
+        run("2026-12-23T10:00:00Z", EPYC, 0.2, 0.6, {
+          engineVersions: { node: "v27" },
+          nodeOverQuickjs: 0.05,
+        }),
+      ]),
+    ).cpus;
+    expect(ratios.node).toBe(0.05);
+    expect(ratios.jit).toBeCloseTo(0.3);
   });
 
   test("breaks a line and starts the median again where the method changed", () => {
@@ -156,7 +197,7 @@ describe("performance page texts", () => {
   });
 
   test("dates the medians", () => {
-    expect(performanceReading(viewOf(awfy))).toEndWith(
+    expect(whatIsShown(viewOf(awfy))).toBe(
       "Linux x64, median of the runs since 20 December.",
     );
   });
@@ -207,6 +248,12 @@ describe("performance page", () => {
     const other = page({ suite: "jetstream" });
     expect(other).toContain("hash-map");
     expect(other).not.toContain("Sieve");
+    // What the page's elements carry is what is sent. This run is on the Xeon.
+    const sent = (cpu: string) =>
+      JSON.stringify(Performance({ view, suite: "awfy", cpu }));
+    const run = "2026-12-19T23:59:00Z";
+    expect(sent("intel-xeon-platinum-8573c")).toContain(run);
+    expect(sent("amd-epyc-7763")).not.toContain(run);
   });
 
   test("links each suite, and keeps the CPU the visitor chose", () => {

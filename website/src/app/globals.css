@@ -167,8 +167,8 @@ body[data-grain="true"]::before {
   opacity: 0.12;
 }
 
-/* These rules are for the site's own elements. An Astryx component has the
-   look the theme gives it, so each leaves its elements alone. */
+/* The rules for links, headings and paragraphs are for the site's own. An
+   Astryx component has the look the theme gives it. */
 a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;
@@ -1446,10 +1446,11 @@ p:where(:not([class*="astryx-"])) {
   cursor: crosshair;
   touch-action: pan-y;
 }
+/* The focus ring goes around the whole chart. */
 [data-plot] [role="slider"]:focus {
   outline: none;
 }
-[data-plot] [role="slider"]:focus-visible {
+[data-plot]:has([role="slider"]:focus-visible) {
   outline: 2px solid var(--amber);
   outline-offset: 4px;
 }

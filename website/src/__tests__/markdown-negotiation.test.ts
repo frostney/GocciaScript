@@ -375,6 +375,28 @@ describe("createSiteMarkdown", () => {
     expect(markdown).not.toMatch(/\btarget\b/i);
   });
 
+  test("names the workloads the newest run has no result for", () => {
+    const markdown = renderPerformanceMarkdown(
+      performanceView(
+        performanceData(
+          suite(
+            [
+              run("2026-12-20T14:00:00Z", EPYC, 0.25, 0.76),
+              run("2026-12-23T14:00:00Z", EPYC, 0, 0, { complete: false }),
+            ],
+            [workload("Richards", null, null)],
+          ),
+          suite([run("2026-12-23T14:00:00Z", EPYC, 0.1, 0.6)]),
+        ),
+      ),
+    );
+    // The medians are from the last complete run, the workloads from this one.
+    expect(markdown).toContain("median of the runs since 17 December.");
+    expect(markdown).toContain("1 of 1 has no complete result.");
+    // JetStream's run has no workloads, so no table of them either.
+    expect(markdown.match(/### Workloads/g)).toHaveLength(1);
+  });
+
   test("keeps the performance page's diagnosis when there is no data", () => {
     const suites = { awfy: null, jetstream: null };
     const message = "Failed to read performance reports: fetch failed";

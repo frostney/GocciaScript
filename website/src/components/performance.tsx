@@ -21,9 +21,10 @@ import type { PerformanceSuite } from "@/lib/performance-dashboard";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
+  HOW_TO_READ,
   performanceClaim,
   performanceFigures,
-  performanceReading,
+  whatIsShown,
   workloadsReading,
 } from "@/lib/performance-text";
 import {
@@ -66,7 +67,7 @@ export function Performance({
                 {performanceClaim(view)}
               </Heading>
             }
-            text={performanceReading(data)}
+            text={data ? `${HOW_TO_READ} ${whatIsShown(data)}` : HOW_TO_READ}
           >
             <ButtonGroup label="Benchmark suite" size="lg">
               {SUITES.map((key) => (
@@ -88,7 +89,7 @@ export function Performance({
                 interpreter="Interpreter only, as on every other platform"
               />
               <DotPlot
-                label={`${PERFORMANCE_SUITE_LABELS[suite]}: GocciaScript's time on ${data.cpus.length} CPUs, with QuickJS as 1.00×`}
+                label={`${PERFORMANCE_SUITE_LABELS[suite]}: GocciaScript's time on ${data.cpus.length === 1 ? "one CPU" : `${data.cpus.length} CPUs`}, with QuickJS as 1.00×`}
                 rows={data.cpus.map(({ name, runs, ratios }) => ({
                   name,
                   jit: ratios.jit,
@@ -100,7 +101,7 @@ export function Performance({
           ) : (
             <Text as="p" color="secondary">
               {view.message ??
-                `There is no complete result for ${PERFORMANCE_SUITE_LABELS[suite]} yet.`}
+                `There is no complete result for ${PERFORMANCE_SUITE_LABELS[suite]} on a recorded CPU yet.`}
             </Text>
           )}
         </VStack>
@@ -256,11 +257,7 @@ function TextLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 function ChartTitle({ children }: { children: ReactNode }) {
-  return (
-    <Text as="h3" display="block" type="large" weight="semibold">
-      {children}
-    </Text>
-  );
+  return <Heading level={3}>{children}</Heading>;
 }
 
 function engineGroups(ratios: EngineRatios): BarGroup[] {

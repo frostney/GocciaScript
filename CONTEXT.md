@@ -522,7 +522,7 @@ A test262 result class for a run that failed outside the conformance contract �
 _Avoid_: Conformance fail, flaky test, harness error.
 
 **Performance Barometer**:
-The public view of GocciaScript performance against selected reference engines using retained, versioned benchmark reports. It charts each engine relative to QuickJS and measures GocciaScript twice: as the interpreter (`GOCCIA_JIT=0`) and as the default build, which runs its JIT on Linux x86-64. See [ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md).
+The public view of GocciaScript performance against selected reference engines using retained, versioned benchmark reports. It shows each engine relative to QuickJS, on one CPU at a time, and measures GocciaScript twice: as the interpreter (`GOCCIA_JIT=0`) and as the default build, which runs its JIT on Linux x86-64. Its page is the Performance page, `/performance`. See [ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md) and [ADR 0318](docs/adr/0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md).
 _Avoid_: Leaderboard, competitor ranking.
 
 **Reference engine**:
@@ -542,11 +542,11 @@ The benchmark repetition scheme in which each repetition runs the engines in the
 _Avoid_: Randomized order, fixed order.
 
 **Reference ratio**:
-A dimensionless comparison normalized so `1.00×` means aligned performance and a value above `1.00×` means GocciaScript was proportionally slower. For elapsed-time suites it is Goccia time divided by reference time; for score suites it is reference score divided by Goccia score. The Performance Barometer charts the same comparison with QuickJS as the reference and each engine in Goccia's place, so QuickJS is the `1.00×` line ([ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)).
+A dimensionless comparison normalized so `1.00×` means aligned performance and a value above `1.00×` means GocciaScript was proportionally slower. For elapsed-time suites it is Goccia time divided by reference time; for score suites it is reference score divided by Goccia score. The Performance Barometer shows the same comparison with QuickJS as the reference and each engine in Goccia's place, so QuickJS is the `1.00×` line ([ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)).
 _Avoid_: Speedup, ranking score.
 
 **Performance trend**:
-The retained direction of compatible reference-ratio measurements over time. A trend line breaks when the corpus, subset, driver, reference-engine version, measured engine set, or measurement protocol changes, and a Goccia line where the default build gained its JIT, rather than implying continuity across different measurement contracts.
+GocciaScript's time relative to QuickJS over the retained runs on one CPU. A trend line breaks where the corpus, subset, driver, QuickJS version, measured engine set or measurement protocol changed, where the default build gained its JIT, and at a run that did not finish, rather than implying continuity across different measurement contracts.
 _Avoid_: North-star trend, per-PR gate, competitive ranking.
 
 **Compile profile**:

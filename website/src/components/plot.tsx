@@ -20,8 +20,34 @@ export const SERIES = {
   interpreter: { color: "var(--series-2)", name: "Interpreter only" },
 } as const;
 
+/** The dots of a series. The interpreter's are rings, so that the two differ
+ *  without their colours, and paper around the others keeps two that touch
+ *  apart. */
+export function Dots({
+  series,
+  children,
+}: {
+  series: keyof typeof SERIES;
+  children: ReactNode;
+}) {
+  const { color } = SERIES[series];
+  return (
+    <g
+      {...(series === "jit"
+        ? { fill: color, stroke: "var(--paper)", strokeWidth: 2 }
+        : { fill: "var(--paper)", stroke: color, strokeWidth: 3 })}
+    >
+      {children}
+    </g>
+  );
+}
+
 export const percent = (share: number) =>
   `${Number((share * 100).toFixed(2))}%`;
+
+/** The step of a scale up to `max` that leaves its labels apart. */
+export const scaleStep = (max: number) =>
+  max > 6 ? Math.ceil(max / 6) : max > 3 ? 1 : max > 1.5 ? 0.5 : 0.25;
 
 /** The text styles of a chart. Text is always in a text colour: the mark
  *  beside it carries the series. */
@@ -39,19 +65,3 @@ export const HALO = {
   strokeWidth: 5,
   strokeLinejoin: "round",
 } as const;
-
-/** The dots of a series, each with a ring of paper that keeps two that touch
- *  apart. */
-export function Dots({
-  series,
-  children,
-}: {
-  series: keyof typeof SERIES;
-  children: ReactNode;
-}) {
-  return (
-    <g fill={SERIES[series].color} stroke="var(--paper)" strokeWidth={2}>
-      {children}
-    </g>
-  );
-}

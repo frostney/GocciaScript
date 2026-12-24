@@ -9,6 +9,7 @@ import {
   performanceLoadFailure,
 } from "@/lib/performance-dashboard";
 import {
+  hardwareClassLabel,
   hardwareClassShortLabel,
   isRecordedSingleHardware,
   shortCpuName,
@@ -142,8 +143,7 @@ function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
     if (points) points.push(point);
     else byCpu.set(point.hardwareClassKey, [point]);
   }
-  const names = [...byCpu.values()].map((points) => cpuName(points[0]));
-  const taken = new Map<string, number>();
+  const classes = [...byCpu.values()].map(([first]) => first);
   const cpus = [...byCpu.values()]
     .flatMap((points): PerformanceCpu[] => {
       const inWindow = points.filter(
@@ -156,29 +156,30 @@ function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
       const recent = inWindow.filter(
         (point) => point.compatibilityKey === last.compatibilityKey,
       );
-      const short = cpuName(points[0]);
-      // Two classes can share a CPU and differ in the machine around it.
-      const name =
-        names.filter((other) => other === short).length > 1
-          ? hardwareClassShortLabel(points[0].hardware)
-          : short;
-      const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      const count = (taken.get(base) ?? 0) + 1;
-      taken.set(base, count);
-      const of = (field: RatioField) =>
-        median(recent.map((point) => point[field]));
+      // That key leaves out the version of an engine beside GocciaScript.
+      const of = (field: RatioField, engine?: string) =>
+        median(
+          recent
+            .filter(
+              ({ engineVersions }) =>
+                !engine ||
+                engineVersions[engine] === last.engineVersions[engine],
+            )
+            .map((point) => point[field]),
+        );
+      const name = nameAmong(classes, points[0]);
       return [
         {
           name,
-          slug: count === 1 ? base : `${base}-${count}`,
+          slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
           runs: recent.length,
           ratios: {
             jit: of("gocciaJitOverQuickjs"),
             interpreter: of("gocciaInterpreterOverQuickjs"),
-            node: of("nodeOverQuickjs"),
-            nodeJitless: of("nodeJitlessOverQuickjs"),
-            jsc: of("jscJitOverQuickjs"),
-            jscJitless: of("jscOverQuickjs"),
+            node: of("nodeOverQuickjs", "node"),
+            nodeJitless: of("nodeJitlessOverQuickjs", "node-jitless"),
+            jsc: of("jscJitOverQuickjs", "jsc-jit"),
+            jscJitless: of("jscOverQuickjs", "jsc"),
           },
           trend: trendOf(points),
         },
@@ -223,6 +224,27 @@ function cpuName(point: PerformanceTimelinePoint): string {
   return point.hardware?.cpuModel ? shortCpuName(point.hardware.cpuModel) : "";
 }
 
+const modelName = (point: PerformanceTimelinePoint) =>
+  `${hardwareClassLabel(point.hardware)} · family ${point.hardware?.cpuFamily}, model ${point.hardware?.cpuModelId}`;
+
+const NAMES: ((point: PerformanceTimelinePoint) => string)[] = [
+  cpuName,
+  ({ hardware }) => hardwareClassShortLabel(hardware),
+  ({ hardware }) => hardwareClassLabel(hardware),
+];
+
+/** The shortest name no other class has: two can share a CPU and differ in the
+ *  machine around it. */
+function nameAmong(
+  classes: PerformanceTimelinePoint[],
+  one: PerformanceTimelinePoint,
+): string {
+  const nameOf = NAMES.find(
+    (name) => classes.filter((other) => name(other) === name(one)).length === 1,
+  );
+  return (nameOf ?? modelName)(one);
+}
+
 export function performanceView(
   data: PerformanceDashboardData,
 ): PerformanceView {
@@ -253,7 +275,7 @@ export function selectedCpu(
 
 /** Faster than QuickJS as the page prints it, so 0.996 (1.00×) is not. */
 export const isFaster = (ratio: number | null) =>
-  ratio !== null && ratio < 0.995;
+  ratio !== null && Number(ratio.toFixed(2)) < 1;
 
 /** Whether GocciaScript is faster on every CPU, in both suites, with and
  *  without its JIT. Without a figure for any of them there is no answer. */
