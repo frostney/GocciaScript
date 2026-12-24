@@ -107,11 +107,6 @@ type
     Other: string;
   end;
 
-  TIntlResolvedLocale = record
-    Locale: string;
-    Extension: string;
-  end;
-
   TIntlBreakIterator = record
     Handle: Pointer;
     Text: string;

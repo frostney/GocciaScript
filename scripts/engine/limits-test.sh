@@ -342,6 +342,11 @@ check_small_stack reflect-set-long-chain-small-stack 'true true true true' \
   'let o = {}; for (let i = 0; i < 40000; i++) o = Object.create(o); const r1 = Object.create(o); const ok1 = Reflect.set(r1, "x", 1) && Object.hasOwn(r1, "x"); const s = { __proto__: o, m() { super.x = 2; } }; s.m(); const ok2 = Object.hasOwn(s, "x"); const pt = Object.create(o); new Proxy(pt, {}).x = 3; const ok3 = Object.hasOwn(pt, "x"); const pp = Object.create(new Proxy(o, {})); pp.x = 4; const ok4 = Object.hasOwn(pp, "x"); console.log(ok1, ok2, ok3, ok4);'
 check_small_stack reflect-set-proxy-chain-small-stack 'RangeError: Maximum call stack size exceeded;RangeError: Maximum call stack size exceeded;true' \
   'const cyc = {}; Object.setPrototypeOf(cyc, new Proxy(Object.create(cyc), {})); let m1 = "ok"; try { Reflect.set(cyc, "x", 1); } catch (e) { m1 = e.name + ": " + e.message; } let p = {}; for (let i = 0; i < 40000; i++) p = new Proxy(Object.create(p), {}); let m2 = "ok"; try { Reflect.set(p, "x", 1); } catch (e) { m2 = e.name + ": " + e.message; } const after = {}; console.log(m1 + ";" + m2 + ";" + Reflect.set(after, "k", 1));'
+# a pattern with many choices compiles without native stack for each of them (#2824)
+for item in 'a?' 'a*' '(?:a)?' '[ab]?' 'a{0,1}' 'a??' 'ab|' '(?=a)?'; do
+  check_small_stack "regexp-many-choices $item" 'compiled' \
+    "new RegExp('$item'.repeat(300000) + 'b'); console.log('compiled');"
+done
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?

@@ -85,3 +85,6 @@ building the same engine three times and comparing the builds, not by describing
   call them, because they read it with no barrier. A program that installs its own manager after start-up gets no
   image (`scripts/engine/engine-image-manager-test.pas`); one installed in an earlier unit's initialization, such as
   `cmem` or `heaptrc`, is wrapped.
+
+**Refined by [ADR 0328](0328-a-clones-arena-is-kept-for-the-next-clone.md):** on Linux, up to eight emptied arenas are
+kept for the next clones of their images.

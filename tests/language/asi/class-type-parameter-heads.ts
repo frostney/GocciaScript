@@ -51,4 +51,22 @@ describe("a line break after the type parameters of a class or a method", () => 
     }
     expect(new Box().echo(4)).toBe(4)
   });
+
+  test("nested lists that end in >> or >>> with the rest of the head on the next line", () => {
+    interface Wrap<T> { value: T }
+    class Base<T> {
+      value = 7
+    }
+    class Derived<T extends Wrap<Wrap<number>>>
+    extends Base<Wrap<T>>
+    {
+      echo<U extends Wrap<string>>
+      (v: U): U {
+        return v
+      }
+    }
+    const d = new Derived()
+    expect(d.value).toBe(7)
+    expect(d.echo({ value: "hi" }).value).toBe("hi")
+  });
 });
