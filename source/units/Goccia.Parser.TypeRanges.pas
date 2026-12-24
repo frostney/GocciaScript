@@ -58,11 +58,14 @@ implementation
 
 uses
   Goccia.Constants.TypeNames,
-  Goccia.Keywords.Contextual;
+  Goccia.Keywords.Contextual,
+  Goccia.NestingLimit;
 
 const
   { Past this a type's remaining structure is not read. A type nested this
-    deep is generated text, and reading it would recurse without bound. }
+    deep is generated text, and reading it would recurse without bound. The
+    same goes for a type nested deeper than the native stack left can read
+    (TooDeep). }
   MAX_TYPE_DEPTH = 256;
 
   { What HeadFollows has answered for a `<<`. }
@@ -128,6 +131,7 @@ type
       collector counts every `<<` as two lists. }
     FAssertion: Boolean;
 
+    function TooDeep: Boolean;
     function TokenAt(const AOffset: Integer): TGocciaToken;
     function TypeAt(const AOffset: Integer): TGocciaTokenType;
     function HeadFollows(const AIndex: Integer): Boolean;
@@ -681,6 +685,11 @@ end;
 
 { A type: a function or constructor type, or a union, which a conditional
   type extends. }
+function TTypeReader.TooDeep: Boolean;
+begin
+  Result := (FDepth >= MAX_TYPE_DEPTH) or NestingStackExhausted(FDepth);
+end;
+
 function TTypeReader.ParseType(const AAllowConditional: Boolean): Boolean;
 var
   First, Node: Integer;
@@ -690,7 +699,7 @@ begin
   Result := False;
   if AtEnd then
     Exit;
-  if FDepth >= MAX_TYPE_DEPTH then
+  if TooDeep then
   begin
     Mark := Here;
     SkipOpaqueType;
@@ -786,7 +795,7 @@ begin
       WordIs(0, KEYWORD_READONLY)) and StartsType(1) then
   begin
     { `keyof keyof T` nests without passing through ParseType. }
-    if FDepth >= MAX_TYPE_DEPTH then
+    if TooDeep then
     begin
       SkipOpaqueType;
       Exit(True);

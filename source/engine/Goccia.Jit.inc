@@ -123,7 +123,8 @@ threadvar
 const
   JIT_HOT = 20;                    { a template's entries before it is compiled (GOCCIA_JIT_HOT overrides) }
   JIT_MAX_DEPTH = 256;             { code activations nested on the native stack where its bounds are unknown }
-  JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit }
+  JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit; less on a
+                                     small stack (NativeStackShare) }
   JIT_UNKNOWN_STACK = 192 * 1024;  { where the stack's bounds are unknown: the native stack compiled code may take
                                      below the frame that first set the thread's bounds up }
 
@@ -1110,7 +1111,7 @@ begin
   L := NativeStackLimit;
   if L <> 0 then
   begin
-    JitStackFloor := L + JIT_STACK_MARGIN;
+    JitStackFloor := L + NativeStackShare(JIT_STACK_MARGIN);
     JitDepthMax := MaxInt;
   end
   else

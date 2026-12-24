@@ -2309,7 +2309,7 @@ LAttempt:
           end;
           for J := 0 to SlotCount - 1 do NC^.Slots[J] := Slots[J];
           Dec(NextPoll, SlotCount shr 2);
-          if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted then begin FErr := 3; Exit(False); end;
+          if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted(Depth + 1) then begin FErr := 3; Exit(False); end;
           { the lookaround goes on with this run's countdown, and this run with what the lookaround left of it, so a
             lookaround inside a lookaround counts its steps too }
           FPollLeft := NextPoll - StepCount;

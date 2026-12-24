@@ -6294,10 +6294,11 @@ threadvar
     function }
   DelegationDepth: Integer;
 
-{ one more nested forward, or a RangeError past MAX_PROXY_DELEGATION of them; LeaveDelegation undoes it }
+{ one more nested forward, or a RangeError past MAX_PROXY_DELEGATION of them or where the native stack ends first;
+  LeaveDelegation undoes it }
 function EnterDelegation: Boolean;
 begin
-  if DelegationDepth >= MAX_PROXY_DELEGATION then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (DelegationDepth >= MAX_PROXY_DELEGATION) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(DelegationDepth);
   Result := True;
 end;
@@ -7626,8 +7627,8 @@ begin
   { Goccia.Core's guard, not NativeStackBounds' NativeStackLimit (a smaller reserve): a re-entry is refused above the
     point where a built-in's call is }
   ReentryFloor := NativeGuardLimit;
-  if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + REENTRY_HEADROOM;
-  if ReentryFloor > REENTRY_BACKSTOP_SLACK then ReentryBackstop := ReentryFloor - REENTRY_BACKSTOP_SLACK
+  if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + NativeStackShare(REENTRY_HEADROOM);
+  if ReentryFloor <> 0 then ReentryBackstop := ReentryFloor - NativeStackShare(REENTRY_BACKSTOP_SLACK)
   else ReentryBackstop := 0;
   ReentryFloorSet := True;
 end;
@@ -7640,7 +7641,8 @@ procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
 var Lowered: PtrUInt;
 begin
   if not ReentryFloorSet then SetReentryFloor;
-  L.Limit := NativeGuardLend(REALM_STACK_LOAN);
+  Lowered := NativeStackShare(REALM_STACK_LOAN);
+  L.Limit := NativeGuardLend(Lowered);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   L.DepthLent := NativeDepthLend;
   L.DepthGrant := ReentryDepthGrant;
@@ -7651,8 +7653,7 @@ begin
   L.FloorSet := ReentryFloorSet;
   { a realm's set-up keeps the headroom above the lowered guard; a lazy build starts wherever its first use was, so
     it may enter the interpreter down to the lowered guard itself (still inside NATIVE_STACK_MARGIN) }
-  Lowered := REALM_STACK_LOAN;
-  if Setup then Lowered := REENTRY_HEADROOM + REALM_STACK_LOAN;
+  if Setup then Lowered := Lowered + NativeStackShare(REENTRY_HEADROOM);
   if L.Floor > Lowered then ReentryFloor := L.Floor - Lowered;
   if L.Backstop > Lowered then ReentryBackstop := L.Backstop - Lowered;
 end;

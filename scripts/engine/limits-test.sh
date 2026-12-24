@@ -307,14 +307,13 @@ check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); 
 # it). Every value nests deeper than the 10,000-level bound: how many levels fit in the stack differs by target and by
 # build, so a shallower value can end in the stack check on one and print ok on another. Past the bound a build answers
 # with the RangeError from whichever comes first, and one that has lost a stack check overflows wherever 10,000 levels
-# do not fit. The stack is small so that they do not fit even when a build makes a level cheap, and above 1 MiB, at or
-# below which the engine leaves its stack guard off.
+# do not fit. The stack is small so that they do not fit even when a build makes a level cheap.
 check_small_stack() {
-  local name=$1 want=$2 src=$3 got rc
+  local name=$1 want=$2 src=$3 kib=${4:-1536} got rc
   printf '%s\n' "$src" > "$D/$name.js"
-  got=$( (ulimit -s 1536 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+  got=$( (ulimit -s "$kib" && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
   if [ "$got" != "$want" ] || [ $rc -ne 0 ]; then
-    echo "FAIL $name (ulimit -s 1536): exit $rc, output: $got (want exit 0: $want)"
+    echo "FAIL $name (ulimit -s $kib): exit $rc, output: $got (want exit 0: $want)"
     fails=$((fails + 1))
   fi
 }
@@ -331,6 +330,27 @@ check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack 
 # the reviver walk meets a deep value only when the reviver puts one in: the parser refuses deep text before the walk starts
 check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
   'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+# a stack of 1 MiB or less keeps a quarter of itself free (#3451); 128 KiB is the smallest the engine supports
+for kib in 1024 512 128; do
+  check_small_stack "callback-$kib" 'RangeError: Maximum call stack size exceeded' \
+    'const f = (n) => [n].map((x) => f(x + 1)); try { f(0); } catch (e) { console.log(e.name + ": " + e.message); }' "$kib"
+  check_small_stack "getter-$kib" 'RangeError: Maximum call stack size exceeded' \
+    'const o = { get x() { return this.x + 1; } }; try { o.x; } catch (e) { console.log(e.name + ": " + e.message); }' "$kib"
+  check_small_stack "json-stringify-$kib" 'RangeError: Maximum call stack size exceeded' \
+    'const v = Array(12000).fill(0).reduce((c) => [c], 0); try { JSON.stringify(v); } catch (e) { console.log(e.name + ": " + e.message); }' "$kib"
+  check_small_stack "bound-instanceof-$kib" 'done' \
+    'class A {} const b = Array(900).fill(0).reduce((f) => f.bind(null), A); try { new A() instanceof b; } catch (e) { if (e.name !== "RangeError") throw e; } console.log("done");' "$kib"
+  # first calls of functions the engine compiles only then, at the bottom of a recursion through callbacks: each
+  # returns, or throws what any call does where the stack ends
+  check_small_stack "lazy-compile-$kib" '40 RangeError' \
+    "$(python3 -c '
+fns = ",\n".join("function f%d() { const b = %s%d%s; const pad = \"%s\"; return b; }" % (i, "[" * 40, i, "]" * 40, "x" * 60) for i in range(40))
+print("const lazy = [\n%s];" % fns)
+print("const names = new Set(); let i = 0;")
+print("const call = () => { if (i < lazy.length) try { lazy[i++](); } catch (e) { names.add(e.name); } };")
+print("const down = () => { try { [1].forEach(down); } catch (e) { names.add(e.name); } call(); };")
+print("down(); console.log(i, [...names].join());")')" "$kib"
+done
 
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?
@@ -460,6 +480,29 @@ for name in preparse-parens preparse-blocks preparse-unary-bang preparse-new-cha
     echo "FAIL $name (ulimit -s 1024): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
     fails=$((fails + 1))
   fi
+done
+# Accepted by an 8 MiB stack, too tall or too deep for these: the passes after the parse take more native stack for a
+# level of them than the parse does.
+python3 - "$D" <<'PY'
+import sys
+d = sys.argv[1]
+for name, src in {
+    "stack-arrows": "const f = " + "() => " * 1000 + "1;",
+    "stack-objects": "const o = " + "{a:" * 1000 + "1" + "}" * 1000 + ";",
+    "stack-sum": "const n = 1" + " + 1" * 4000 + ";",
+    "stack-calls": "const f = () => f; f" + "()" * 4000 + ";",
+}.items():
+    open(f"{d}/{name}.js", "w").write(src)
+PY
+for name in stack-arrows stack-objects stack-sum stack-calls; do
+  for kib in 1024 512 128; do
+    got=$( (ulimit -s "$kib" && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+    if [ "$got" != "$STACK_MSG" ] || [ $rc -ne 2 ]; then
+      echo "FAIL $name (ulimit -s $kib): exit $rc, output: $got (want exit 2: $STACK_MSG)"
+      fails=$((fails + 1))
+    fi
+  done
+  timeout 20 "$ENGINE" "$D/$name.js" > /dev/null 2>&1 || { echo "FAIL $name (default stack)"; fails=$((fails + 1)); }
 done
 got=$( (ulimit -s 512 && timeout 20 "$ENGINE" "$D/preparse-parens.js") 2>&1 ); rc=$?
 if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then

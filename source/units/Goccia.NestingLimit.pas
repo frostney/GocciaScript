@@ -70,11 +70,19 @@ const
   MAX_TREE_HEIGHT = 4096;
   {$ENDIF}
 
-  // Nesting no deeper than this is not checked against the native stack:
-  // it uses a few hundred kilobytes at most, less than the NATIVE_STACK_RESERVE
-  // the VM keeps free below the deepest native re-entry. So code that does
+  // The native stack a level of a tall tree takes, at most, in the passes that
+  // walk it after the parse: 695 bytes measured on arm64 and 451 on x86-64 in
+  // a production build, about 900 in a development build.
+  TREE_LEVEL_STACK = {$IFDEF PRODUCTION}768{$ELSE}1024{$ENDIF};
+
+  // Nesting no deeper than this is not checked against the native stack: it
+  // uses about 32 KiB at most, less than the reserve the VM keeps free below
+  // the deepest native re-entry, also on a stack of 128 KiB. So code that does
   // not nest deeply never looks up the bounds of the thread's stack.
-  NESTING_UNCHECKED_DEPTH = 32;
+  NESTING_UNCHECKED_DEPTH = 8;
+  // The same on a stack that is not small (NativeStackBounds): this much uses
+  // a few hundred kilobytes at most, less than what such a stack keeps free.
+  NESTING_ACCEPTED_DEPTH = 32;
 
 // True when ADepth levels of nesting are more than the engine accepts: more
 // than MAX_NESTING_DEPTH, or, past NESTING_UNCHECKED_DEPTH, so many that less
@@ -84,14 +92,18 @@ const
 // re-entered many times.
 function NestingDepthExceeded(const ADepth: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 // True when, past NESTING_UNCHECKED_DEPTH levels, less than
-// NATIVE_STACK_RESERVE of the calling thread's native stack is left. The
-// bytecode compiler checks its walk over the tree with this: the parser has
-// already bounded how tall the tree is, so only a compile that starts on an
-// already deep native stack can come near its end.
+// NATIVE_STACK_RESERVE of the calling thread's native stack is left.
 function NestingStackExhausted(const ADepth: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 // True when less than NATIVE_STACK_RESERVE of the calling thread's native
-// stack is left. False where the bounds of the stack cannot be found.
-function NativeStackNearlyExhausted: Boolean;
+// stack is left for ADepth levels. False where the bounds of the stack cannot
+// be found, and for the levels the reserve itself holds
+// (NESTING_ACCEPTED_DEPTH).
+function NativeStackNearlyExhausted(const ADepth: Integer): Boolean;
+// True when the native stack left above that reserve does not hold a walk over
+// a tree AHeight levels tall. The passes after the parse recurse once per
+// level, the compiler's closure scan and the freeing of the tree without a
+// check of their own, so the parser refuses such a tree.
+function TreeTooTallForNativeStack(const AHeight: Integer): Boolean;
 
 implementation
 
@@ -101,21 +113,37 @@ uses
 function NestingDepthExceeded(const ADepth: Integer): Boolean;
 begin
   Result := (ADepth > NESTING_UNCHECKED_DEPTH) and
-    ((ADepth > MAX_NESTING_DEPTH) or NativeStackNearlyExhausted);
+    ((ADepth > MAX_NESTING_DEPTH) or NativeStackNearlyExhausted(ADepth));
 end;
 
 function NestingStackExhausted(const ADepth: Integer): Boolean;
 begin
-  Result := (ADepth > NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted;
+  Result := (ADepth > NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted(ADepth);
 end;
 
-function NativeStackNearlyExhausted: Boolean;
+function NativeStackNearlyExhausted(const ADepth: Integer): Boolean;
 var
   Limit: NativeUInt;
 begin
   Limit := NativeStackLimit;
   // Stacks grow down on every target the engine builds for.
-  Result := (Limit <> 0) and (NativeStackPosition < Limit);
+  Result := (Limit <> 0) and (NativeStackPosition < Limit) and
+    ((ADepth > NESTING_ACCEPTED_DEPTH) or NativeStackIsSmall);
+end;
+
+function TreeTooTallForNativeStack(const AHeight: Integer): Boolean;
+var
+  Limit: NativeUInt;
+begin
+  Limit := NativeStackLimit;
+  {$IFNDEF GOCCIA_HIDDEN_CALL_STACK}
+  // There the walk uses the host's call stack, whose end is not known here;
+  // MAX_TREE_HEIGHT is set for it.
+  if Limit <> 0 then
+    Limit := Limit + NativeUInt(AHeight) * TREE_LEVEL_STACK;
+  {$ENDIF}
+  Result := (Limit <> 0) and (NativeStackPosition < Limit) and
+    ((AHeight > NESTING_ACCEPTED_DEPTH) or NativeStackIsSmall);
 end;
 
 end.
