@@ -76,6 +76,7 @@ uses
   Goccia.ShadowRealm,
   Goccia.Shared,
   Goccia.Temporal,
+  Goccia.Temporal.Calendar,
   Goccia.ThreadState,
   Goccia.Typed,
   Goccia.TypedArrays,
@@ -171,6 +172,7 @@ begin
   FreeAllTemplates;
   FreeLazySources;
   RegExpDone;
+  FreeLunisolarCaches;
 end;
 
 function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
