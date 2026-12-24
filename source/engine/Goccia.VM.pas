@@ -4693,7 +4693,8 @@ begin
     Exit;
   end;
   PushRoot(F); PushRoot(V);
-  if Old^.IsDict then NS := NewDictShape(Old^.Proto)
+  { a non-extensible object stays off the tree shapes extensible objects share (see DeleteProperty) }
+  if Old^.IsDict or ((O^.OFlags and 8) <> 0) then NS := NewDictShape(Old^.Proto)
   else NS := RootShapeFor(Old^.Proto);
   for I := 0 to InsPos - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
   NS := ShapeAdd(NS, AtomPrototype, pfWritable);
@@ -8034,7 +8035,7 @@ begin
         Res := FunctionPrototypeOf(MkPtr(P));
         Exit(True);
       end;
-      { a non-prototype callable (arrow, method, async) shares its shape and kind (okFunction) with an ordinary
+      { a non-prototype callable (arrow, method, async) may share its shape and kind (okFunction) with an ordinary
         function whose prototype has not been materialized yet, so do not cache a walk past it }
       Cacheable := False;
     end;

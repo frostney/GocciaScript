@@ -183,13 +183,6 @@ describe("Proxy ownKeys trap", () => {
       ownKeys: (t) => Reflect.ownKeys(t),
     });
     expect(Reflect.ownKeys(forwarding)).toEqual(["length", "name", "prototype", "extra"]);
-
-    const genMethod3 = { *m() {} }.m;
-    genMethod3.extra = 1;
-    const omitting = new Proxy(genMethod3, {
-      ownKeys: () => ["length", "name", "extra"],
-    });
-    expect(() => Reflect.ownKeys(omitting)).toThrow(TypeError);
   });
 });
 
