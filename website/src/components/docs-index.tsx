@@ -3,6 +3,7 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { DocsMovedAnchors } from "@/components/docs-moved-anchors";
+import { DocsSearchButton } from "@/components/docs-search-button";
 import { PageHead, PageSection, TextLink } from "@/components/page-section";
 import { DOCS_DESCRIPTION, DOCS_TITLE, docsParts } from "@/lib/docs-source";
 
@@ -23,7 +24,9 @@ export function DocsIndex() {
               </Heading>
             }
             text={DOCS_DESCRIPTION}
-          />
+          >
+            <DocsSearchButton />
+          </PageHead>
           <DocsGroups groups={use.groups} level={2} />
         </VStack>
       </PageSection>

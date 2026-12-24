@@ -159,6 +159,11 @@ export const gocciaTheme = {
         "--selectable-card-ring-color": "transparent"
       }
     },
+    "dialog": {
+      "base": {
+        "marginBlock": "clamp(1rem, 12dvh, 8rem) auto"
+      }
+    },
     "selectable-card-group": {
       "base": {
         "gap": "0"

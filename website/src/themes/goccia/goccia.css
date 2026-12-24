@@ -239,6 +239,10 @@
     --_container-radius-end-end: initial;
   }
 
+  .astryx-dialog {
+    margin-block: clamp(1rem, 12dvh, 8rem) auto;
+  }
+
   .astryx-selectable-card-group {
     gap: 0;
   }

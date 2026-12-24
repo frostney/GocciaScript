@@ -72,6 +72,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     "/api/execute/**": ["./vendor/**"],
     "/api/test/**": ["./vendor/**"],
+    "/api/docs-search/**": ["./src/generated/docs-search.json"],
   },
   // No API route handler reads `public/` (its 130 MB of playground engines are
   // static files; `/install`, which is not under `/api`, reads `install.sh`),
