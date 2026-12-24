@@ -232,13 +232,18 @@ begin
       Charged[Long] := RunResult.InstructionCount;
     end;
     { the first copies, each twice the one before, and the last one have no look of their own }
-    Check(Charged[True] >= Charged[False] + Written[I] * (LOOKS - 2), Fills[I] + ' of ' + IntToStr(UNITS) + ' code units was charged ' +
+    Check((Charged[True] >= Charged[False] + Written[I] * (LOOKS - 2)) and
+      (Charged[True] <= Charged[False] + Written[I] * LOOKS), Fills[I] + ' of ' + IntToStr(UNITS) + ' code units was charged ' +
       IntToStr(Int64(Charged[True]) - Int64(Charged[False])) + ' instructions for its looks');
+    { a budget the short run fits in ends the long one }
+    AEngine.MaxInstructions := Int64(Charged[False]) + 10;
+    RunResult := AEngine.Run('fill-capped.js', Source);
+    AEngine.MaxInstructions := 0;
+    Check(RunResult.Aborted = gaInstructionLimit, 'a fill went past its instruction limit: ' + Fills[I]);
   end;
   AEngine.MeasureInstructions := False;
 end;
 
-{ A request while the completion value converts: the run is cancelled and has no value. }
 { the matches of a loop such as split's share one countdown to the matcher's next look (#3408): with the interrupt set,
   a few searches go through, each shorter than the 65,536 steps between two looks, and then one stops }
 procedure CheckMatchesShareCountdown(AEngine: TGocciaEngine);
@@ -254,6 +259,7 @@ begin
     'searches went on after the interrupt (matching, failing): ' + RunResult.ResultText);
 end;
 
+{ A request while the completion value converts: the run is cancelled and has no value. }
 procedure CheckAbortDuringResult(AEngine: TGocciaEngine);
 var RunResult: TGocciaRunResult;
 begin

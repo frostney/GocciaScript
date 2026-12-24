@@ -22,7 +22,7 @@ hosted runner.
 
 - **The countdown goes on from one search of a pattern to its next.** The matcher keeps the steps left when a search
   ends, whether it matched or found nothing. A look only reads whether the run was interrupted. It charges
-  nothing, so instruction counts do not change.
+  nothing, so a search still costs one instruction.
 - **A search at a single position counts its clearing of the capture slots**, a step per four slots, as each attempt of
   a scanning search did already.
 - **A `split` looks sooner by one position per 8 groups** instead of 64: its strings cost more than the matcher's steps.

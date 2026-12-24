@@ -265,8 +265,8 @@ script code called for each match, and `matchAll` hands out one match each time 
 as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
 which does too.
 
-`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, look at the limits after
-each and charge one step for it (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
+`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, and look at the limits
+after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
 busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 

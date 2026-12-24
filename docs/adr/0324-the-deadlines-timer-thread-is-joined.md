@@ -10,13 +10,13 @@ engine waits for its end.
 
 ## Context
 
-Every run with a limit has a timer thread, and the engine stops it as the run ends. The thread was a `TThread`. On
+Every run with a deadline has a timer thread, and the engine stops it as the run ends. The thread was a `TThread`. On
 the main thread `TThread.WaitFor` looks for the end only every 100 ms, so the engine first called `ThreadSwitch` until
 the thread had finished, and then `WaitFor`.
 
 On macOS `ThreadSwitch` is `sched_yield`: the caller gives the processor to any other thread that wants it, and gets
 it back late. A trace of 10,060 runs on a hosted Intel Mac runner put this wait at more than 30 ms in 89 of the 5,030
-runs that yielded, and in none of the 5,030 that slept on an event instead.
+runs that yielded, and in none of the 5,030 that slept until an event was set instead. A join sleeps in the same way.
 
 ## Decision
 
@@ -41,6 +41,6 @@ runs that yielded, and in none of the 5,030 that slept on an event instead.
   itself busy in the system: 416 of 472 ms in one of them, with hundreds to thousands of page faults and no collection
   to speak of. The limit had come while `String.prototype.repeat` wrote a text of up to 20 MB into fresh memory, each
   new page of which cost about 0.1 ms on that virtual machine. `repeat` and the two pads now look at the limits every
-  65,536 code units.
+  65,536 code units, for one step of an instruction limit each.
 - A run that ends before its limit gets the same join. In 300 pairs of short runs on an Apple silicon desktop the
   median stayed at 9.7 to 9.9 ms.

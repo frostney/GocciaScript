@@ -1956,23 +1956,20 @@ begin
   Result := True;
 end;
 
-{ 22.1.3.19 String.prototype.repeat ( count ) }
 const
   { the code units a native copy into a string writes between two looks at the run's limits }
   COPY_POLL_UNITS = 65536;
 
 { Writes Count code units at ADest: the ASourceLen (above 0) code units at ASource over and over, the last time in
   part. What is written already is copied on, so a short source costs no more than a long one. A look at the run's
-  limits, one instruction unit, after every COPY_POLL_UNITS: writing hundreds of millions of code units into fresh
+  limits, one instruction unit, after each copy of COPY_POLL_UNITS: writing hundreds of millions of code units into fresh
   memory takes long. A look never collects, so both pointers may be into heap strings. False with the abort pending }
 function RepeatCodeUnits(ADest, ASource: PWideChar; ASourceLen, ACount: Int64): Boolean;
 var
   Done, Offset, Run: Int64;
-  Left, Owed: Integer;
   From: PWideChar;
 begin
   Done := 0;
-  Owed := 0;
   while Done < ACount do
   begin
     if Done < ASourceLen then
@@ -1990,12 +1987,13 @@ begin
     Move(From^, ADest[Done], Run * SizeOf(WideChar));
     Inc(Done, Run);
     if (Run < COPY_POLL_UNITS) or (Done = ACount) then Continue;
-    Inc(Owed);
-    if not PollMatchLoop(Left, Owed) then Exit(False);
+    PollDeadline;
+    if not PollInstructionUnits(1) then Exit(False);
   end;
   Result := True;
 end;
 
+{ 22.1.3.19 String.prototype.repeat ( count ) }
 function StrProto_Repeat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, R: PStr; D: Double; N, L: Int64;
 begin
@@ -2003,12 +2001,14 @@ begin
   if Arg(Args, Argc, 1) = VUndefined then D := 0
   else if not NumArg(Args, Argc, 1, D) then Exit(False);
   if IsNaN(D) then D := 0;
-  if (D < 0) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
+  if (D <= -1) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
+  D := Int(D);
   S := StrOf(Args[0]);
-  N := Trunc(D);
   L := S^.Len;
-  if (N = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
-  if L * N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if (D = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  { compared as a Double: a count past 2^63 has no Int64, and L * N of a smaller one can pass it }
+  if D > MAX_STRING_LENGTH div L then Exit(ThrowError('RangeError', 'Invalid string length'));
+  N := Trunc(D);
   { built in the heap string itself, refused before it is made when it does not fit }
   if not ReserveHeap(StringBytes(L * N)) then Exit(False);
   R := NewString(L * N);
