@@ -427,6 +427,11 @@ or delete through it, so a link committed to a repository cannot redirect a
 snapshot update outside the project; a snapshot file is replaced by writing
 beside it and renaming.
 
+A snapshot names an object by its constructor's `name`, so an instance of `class Bytes extends Uint8Array` prints as
+`Bytes [ … ]`. An `arguments` object, a `Map` and a `Set` always print as `Arguments`, `Map` and `Set`. Two cases differ
+from Vitest, which throws in both: a typed array or buffer whose `constructor` is `null` or `undefined` prints with its
+type's name, and a matcher whose sample holds the matcher itself prints `[Circular]` there.
+
 ```javascript
 test("user", () => {
   const user = { id: 42, name: "Ada" };
