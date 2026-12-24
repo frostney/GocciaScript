@@ -138,6 +138,10 @@ type
     FIsTypeScript: Boolean;
     FNewEnd: Integer;
     FCalleeEnd: Integer;
+    // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
+    // arguments after a callee: a template there goes on with the callee, as
+    // one right after the callee does (`new A<B>`t`.C<D>()`).
+    FNewTypeArgumentsEnd: Integer;
     FBracketDepth: Integer;
     FCalleeBrackets: array of Integer;
     // The last character copied that is neither whitespace nor part of a
@@ -908,6 +912,7 @@ begin
   if ListEnd = 0 then
     Exit;
   FTypeEnd := ListEnd;
+  FNewTypeArgumentsEnd := ListEnd - 1;
   if ListEnd > FTypeScannedTo then
     FTypeScannedTo := ListEnd;
 end;
@@ -3279,7 +3284,7 @@ procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
   Before, GuardPosition, BraceDepth, ParenDepth: Integer;
-  HasLessThan, IsCallee: Boolean;
+  HasLessThan, IsCallee, ContinuesCallee: Boolean;
   Context: TScanContext;
 begin
   if AContainer then
@@ -3334,7 +3339,13 @@ begin
 
       if C = '`' then
       begin
+        Before := FLastSignificant;
+        ContinuesCallee := FIsTypeScript and
+          (((FCalleeEnd > 0) and (Before = FCalleeEnd)) or
+           ((FNewTypeArgumentsEnd > 0) and (Before = FNewTypeArgumentsEnd)));
         CopyTemplate;
+        if ContinuesCallee then
+          FCalleeEnd := FLastSignificant;
         Continue;
       end;
 
@@ -3387,6 +3398,7 @@ begin
         // Its tokens were not copied, so FLastSignificant may not have moved.
         FNewEnd := 0;
         FCalleeEnd := 0;
+        FNewTypeArgumentsEnd := 0;
         Continue;
       end;
 

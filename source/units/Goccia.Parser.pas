@@ -4848,9 +4848,10 @@ begin
           // Call-site type arguments — `fn<T>(x)`, erased like every other type
           // annotation. Anything the probe declines is left for the relational
           // operator, so the loop must end rather than consume the '<'.
-          // After `new X` with no argument list, a template would be X's
-          // tag (`new tag<T>`x`` constructs what the tag returns), which
-          // this cannot reorder, so only a call's '(' follows there.
+          // After `new X` with no argument list, any type arguments before a
+          // template were already probed inside `new`'s callee (`PrimarySlow`);
+          // if `new` declined them, `CallTail` must not take a template here
+          // and reorder them to `(new X)<T>`x``, so only a call's '(' follows.
           if not TryCollectCallExpressionTypeArguments(PendingTypeArguments,
             (Result is TGocciaNewExpression) and (FBareNewEnd = FCurrent)) then
             Break;
@@ -5226,7 +5227,7 @@ var
   Token: TGocciaToken;
   SpreadSpan: TGocciaSourceSpan;
   Expr: TGocciaExpression;
-  TypeRanges: TGocciaTypeRangeArray;
+  TypeRanges, PendingTypeRanges: TGocciaTypeRangeArray;
   Name: string;
   NameOffset: Integer;
   Args: TObjectList<TGocciaExpression>;
@@ -5404,23 +5405,49 @@ begin
         // and reports its error there rather than at the division.
         // The type-argument probe takes that goal for the token after its '>'
         // too, and in TypeScript a '/' there divides as well.
-        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-              [gttDot, gttLeftBracket] do
+        TypeRanges := nil;
+        // ES2026 §13.3 MemberExpression: members and templates go on with the
+        // callee in any order (`new A`t`.B(x)`). Type arguments before a
+        // template belong to that tagged template inside `new`'s callee
+        // (`new A<T>`t``, `new A<B>`t`<C>`u``); type arguments followed by
+        // anything else belong to `new` itself (`new A<T>(x)`, `new A<T>`,
+        // `new A<B>`t`<C>(x)`).
+        while True do
         begin
-          Expr := ParseMemberAccessSegment(Expr, False);
-          CountChainLink;
-        end;
-        TryCollectNewExpressionTypeArguments(TypeRanges);
-        if CheckWithLexicalGoal(gttOptionalChaining, glgInputElementDiv) then
-          raise TGocciaSyntaxError.Create(
-            'Optional chaining is not allowed in an unparenthesized new expression',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines);
-        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-              [gttTemplate, gttTemplateHead] do
-        begin
-          Token := Advance;
-          Expr := ParseTaggedTemplate(Expr, Token);
-          CountChainLink;
+          if PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+             [gttDot, gttLeftBracket] then
+          begin
+            Expr := ParseMemberAccessSegment(Expr, False);
+            CountChainLink;
+            Continue;
+          end;
+          if TryCollectNewExpressionTypeArguments(PendingTypeRanges) then
+          begin
+            if PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               [gttTemplate, gttTemplateHead] then
+            begin
+              Token := Advance;
+              Expr := ParseTaggedTemplate(Expr, Token);
+              Expr.AddTypeRanges(PendingTypeRanges);
+              CountChainLink;
+              Continue;
+            end;
+            TypeRanges := PendingTypeRanges;
+            Break;
+          end;
+          if CheckWithLexicalGoal(gttOptionalChaining, glgInputElementDiv) then
+            raise TGocciaSyntaxError.Create(
+              'Optional chaining is not allowed in an unparenthesized new expression',
+              Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          if PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+             [gttTemplate, gttTemplateHead] then
+          begin
+            Token := Advance;
+            Expr := ParseTaggedTemplate(Expr, Token);
+            CountChainLink;
+          end
+          else
+            Break;
         end;
         LeaveNesting;
         // Parse constructor arguments if present
@@ -15823,7 +15850,6 @@ begin
         BeforePreviousToken := nil;
         FinishScanTemplate(ScanState);
         NeedsOperand := False;
-        InNewCallee := False;
         JustClosedParenthesisAtTop := False;
         Continue;
       end;
@@ -15833,7 +15859,6 @@ begin
           ReturnTypeStage := ftsNone;
         LocalStack.Open(tbkSubstitution, AIndex);
         NeedsOperand := True;
-        InNewCallee := False;
         JustClosedParenthesisAtTop := False;
         BeforePreviousToken := PreviousToken;
         PreviousToken := Token;
@@ -16035,7 +16060,14 @@ begin
                 PreviousToken := nil;
               BeforePreviousToken := nil;
               NeedsOperand := False;
-              InNewCallee := False;
+              if InNewCallee then
+              begin
+                if AUseLexer then
+                  EnsureToken(AIndex, glgInputElementDiv);
+                InNewCallee := (AIndex < FTokens.Count) and
+                  (AUseLexer or (AIndex <= ALastIndex)) and
+                  (FTokens[AIndex].TokenType in [gttTemplate, gttTemplateHead]);
+              end;
               JustClosedParenthesisAtTop := False;
               if AUseLexer then
               begin
@@ -16158,7 +16190,8 @@ begin
             InNewCallee := True
           else if InNewCallee and
                   not (TokenType in [gttDot, gttOptionalChaining, gttHash,
-                    gttLeftBracket, gttRightBracket]) and
+                    gttLeftBracket, gttRightBracket, gttTemplate,
+                    gttTemplateTail]) and
                   not IsIdentifierNameToken(TokenType) then
             InNewCallee := False;
         end;
@@ -18635,11 +18668,12 @@ end;
 //
 // TypeScript source takes what TypeScript's own parser does
 // (parser.ts, canFollowTypeArgumentsInExpression): any token after a line
-// break, a binary operator, and a token that cannot start an expression, but
-// never '<', '+', '-' or a token that starts with '>'. Of the binary operators
-// only '/' starts an expression too. TypeScript also closes the list before
-// '.' and '?.', where it then reports the member access, before '[' on the next
-// line, and before a template, a typed tag; this parser reads none of those.
+// break, a binary operator, a template literal (a typed tag inside `new`), and
+// a token that cannot start an expression, but never '<', '+', '-' or a token
+// that starts with '>'. Of the binary operators only '/' starts an expression
+// too. TypeScript also closes the list before '.' and '?.', where it then
+// reports the member access, and before '[' on the next line; this parser reads
+// none of those.
 //
 // STARTS_EXPRESSION is TypeScript's isStartOfExpression without the tokens the
 // other two sets hold. IsAwaitOperandStart lists what starts an operand too; it
@@ -18653,7 +18687,7 @@ const
   NEVER_FOLLOWS: TGocciaTokenTypeSet = [gttLess, gttPlus, gttMinus,
     gttGreater, gttGreaterEqual, gttRightShift, gttRightShiftAssign,
     gttUnsignedRightShift, gttUnsignedRightShiftAssign, gttDot,
-    gttOptionalChaining, gttLeftBracket, gttTemplate, gttTemplateHead];
+    gttOptionalChaining, gttLeftBracket];
   STARTS_EXPRESSION: TGocciaTokenTypeSet = [gttNumber, gttBigInt, gttString,
     gttRegex, gttTrue, gttFalse, gttNull, gttIdentifier, gttLet, gttStatic,
     gttFrom, gttClass, gttNew, gttThis, gttSuper, gttImport, gttFunction,

@@ -14348,4 +14348,49 @@ console.log("goccia:ast per-call compat isolation...");
     throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
 }
 
+// -- Members and type arguments around a template inside new: refusals ----------
+
+console.log("Members and type arguments around a template inside new: refusals...");
+{
+  const tmp = mkdtemp("goccia-new-tpl-typeargs-");
+  try {
+    const cases: Array<[string, string, { message: string; line: number; column: number }]> = [
+      [
+        "new A<T>.b stays a syntax error",
+        "class A {}\nnew A<number>.b;\n",
+        { message: "Expected expression", line: 2, column: 14 },
+      ],
+      [
+        "optional chaining after a typed template inside new is refused",
+        "const A = (s: TemplateStringsArray) => class {};\nnew A<number>`t`?.x;\n",
+        {
+          message: "Optional chaining is not allowed in an unparenthesized new expression",
+          line: 2,
+          column: 17,
+        },
+      ],
+      [
+        "optional chaining after an untyped template inside new is refused",
+        "const A = () => class {};\nnew A`t`?.x;\n",
+        {
+          message: "Optional chaining is not allowed in an unparenthesized new expression",
+          line: 2,
+          column: 9,
+        },
+      ],
+    ];
+    for (const [index, [desc, source, expected]] of cases.entries()) {
+      for (const extension of source.includes("<") ? ["ts"] : ["ts", "js"]) {
+        const file = join(tmp, `case-${index}.${extension}`);
+        writeFileSync(file, source);
+        for (const flags of [[], ["--compat-asi"]]) {
+          assertSyntaxError("", `${desc} (.${extension}, ${mode(flags)})`, [...flags, file], expected);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
