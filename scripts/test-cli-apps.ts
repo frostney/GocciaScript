@@ -3440,6 +3440,7 @@ await section("Test262 Runner: a direct eval inside with in global code sees the
     "  deleteProperty(t, k) { traps.push('d:' + String(k)); return Reflect.deleteProperty(t, k); },",
     "});",
     "var reset = () => { traps.length = 0; target.a = 10; target.b = 20; };",
+    // Node leaves out the second "has" of GetBindingValue and SetMutableBinding (ES2026 §9.1.1.2.6, §9.1.1.2.5)
     "for (var code of ['a', 'a = 11', 'a += 2', 'a++', 'typeof a', 'fn()', 'delete b']) {",
     "  reset(); with (proxy) { eval(code); }",
     "  var inGlobal = traps.filter((t) => t !== 'h:eval' && t !== 'h:code').join(',');",
@@ -3516,6 +3517,18 @@ await section("Test262 Runner: nested direct evals, nested scopes, closures and 
     "}",
     "print('cpl:' + [eval('1; with ({ x: 2 }) {}'), eval('1; with ({ x: 2 }) { x; }'), eval(\"1; with ({ x: 2 }) { eval('x + 10'); }\"), eval(\"1; with ({ x: 2 }) { eval(''); }\")].map(String).join(','));",
     "print('goal2:' + (0, eval)('with ({ sx: \"g2obj\" }) { eval(\"sx\") }'));",
+    "var twice = (code) => `eval(${JSON.stringify(code)})`;",
+    "var ops = ['v = 5', 'v += 1', 'typeof v', 'f()', 'hidden', 'typeof gone', 'delete gone', 'typeof gone'];",
+    "var opsOn = () => ({ v: 1, f() { return this.v; }, hidden: 'object', gone: 1, [Symbol.unscopables]: { hidden: true } });",
+    "var v = 'global', hidden = 'global', f = () => 'global';",
+    "var deep = opsOn(), out = [];",
+    "with ({ v: 'outer' }) { with (deep) { for (var op of ops) out.push(eval(twice(op))); } }",
+    "print('g-ops:' + out.join(',') + '|' + deep.v + ',' + ('gone' in deep) + '|' + v);",
+    "(function () {",
+    "  var deep = opsOn(), out = [];",
+    "  with ({ v: 'outer' }) { with (deep) { for (var op of ops) out.push(eval(twice(op))); } }",
+    "  print('f-ops:' + out.join(',') + '|' + deep.v + ',' + ('gone' in deep) + '|' + v);",
+    "})();",
   ], [
     "g-nested:w1a,w2b,w2c,gd|w1a,w2b,w2c,gd|w1a,w2b,w3c,gd",
     "f-nested:w1a,w2b,w2c,fd|w1a,w2b,w2c,fd|w1a,w2b,w3c,fd",
@@ -3528,6 +3541,8 @@ await section("Test262 Runner: nested direct evals, nested scopes, closures and 
     "strict-indirect:object,loc,object,global,true,true,sw,global",
     "cpl:undefined,2,12,undefined",
     "goal2:g2obj",
+    "g-ops:5,6,number,6,global,number,true,undefined|6,false|global",
+    "f-ops:5,6,number,6,global,number,true,undefined|6,false|global",
   ]);
 });
 
@@ -4058,9 +4073,12 @@ await section("Test262 Runner: a direct eval's var conflicts with the blocks aro
   const lines = wraps.flatMap((wrap) => cases.flatMap(({ label, code, result }) => {
     const report = (where: string) => `print(${JSON.stringify(`${where}, ${label}`)}, error);`;
     const run = `var error = 'none'; try { ${wrap(code)} } catch (e) { error = e.name; }`;
+    const inGlobal = { line: `${run} ${report("global")}`, expected: `global, ${label} ${result}` };
+    // global eval code is the same code wherever the indirect eval stands
+    if (wrap === wraps[2]) return [inGlobal];
     return [
       { line: `(function () { ${run} ${report("function")} })();`, expected: `function, ${label} ${result}` },
-      { line: `${run} ${report("global")}`, expected: `global, ${label} ${result}` },
+      inGlobal,
     ];
   }));
   expectEvalHostProbe("eval var against the blocks around it", lines.map(({ line }) => line),
@@ -4080,13 +4098,14 @@ await section("Test262 Runner: a direct eval's var conflicts with the blocks aro
     "eval(\"let eb = 'let'; eval('{ function eb() {} }'); print('eval', eb, 'eb' in globalThis)\");",
   ], ["undefined", "undefined", "function", "global undefined false", "eval let false"]);
 
-  expectEvalHostProbe("declarations at the top of global eval code", [
-    "var s = 'global';",
+  // the let, const and class at the top of evaluated global code, seen by an eval in it
+  expectEvalHostProbe("an eval in global eval code with declarations of its own", [
+    "var s = 'global', late = 'global';",
     "print(eval(\"let s = 'eval'; with ({}) { eval('s') }\"), eval(\"let s = 'eval'; eval(\\\"eval('s')\\\")\"));",
     "print(eval(\"let n = 1; eval('n = 2'); (() => eval('n++'))(); n\"), eval(\"class C {} eval('typeof C')\"));",
     "print(eval(\"try { eval('late') } catch (e) { e.name } let late = 1;\"));",
     "print(eval(\"const c = 1; try { eval('c = 2'); 'none' } catch (e) { e.name }\"));",
-    "print(s, ['n', 'C', 'c', 'late'].some((name) => name in globalThis));",
+    "print(s, ['n', 'C', 'c'].some((name) => name in globalThis));",
   ], ["eval eval", "3 function", "ReferenceError", "TypeError", "global false"]);
 });
 

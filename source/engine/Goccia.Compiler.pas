@@ -553,9 +553,10 @@ const
   { a parameter under the body's own variable environment (10.2.11 step 28): an eval var of its name is a new
     binding of that environment, which the body then reads instead }
   efParamBinding = 256;
-  { a function declared in a block of the caller's: a lexical binding (14.2.3), though never uninitialized; or a catch
-    clause's binding that hides one an eval var conflicts with (CatchHidesEvalConflict) }
-  efBlockFunc = 512;
+  { an eval var of the name conflicts though the binding is not efLexical: a function declared in a block of the
+    caller's, a lexical binding (14.2.3) that is never uninitialized; or a catch clause's binding that hides one an
+    eval var conflicts with (CatchHidesEvalConflict) }
+  efEvalConflict = 512;
   RESERVED_HOME = 1;   { offsets after the parameters for non-arrow functions }
   { the offsets a jump's C field holds (InsC reads it as a signed 24-bit number) }
   JUMP_OFFSET_MIN = -(1 shl 23);
@@ -967,8 +968,9 @@ type
     procedure CompileDeleteIdent(const N: UnicodeString; Dest: Integer);
     function BuildEvalDesc: UnicodeString;
     function CatchHidesEvalConflict(const N: UnicodeString; At: Integer): Boolean;
-    { a direct eval at a Script's (or global eval code's) top level inside blocks: the block bindings and this, and
-      in non-strict code the global object as the eval's variable environment }
+    { a direct eval at a Script's (or global eval code's) top level that sees more than the Script's own
+      declarations (TopLevelEvalSees): those bindings and this, and in non-strict code the global environment as the
+      eval's variable environment }
     function BuildEvalDescTop: UnicodeString;
     function TopLevelBlockBindings: Boolean;
     function TopLevelEvalSees(I, J: Integer): Boolean;
@@ -3251,7 +3253,7 @@ end;
   of its name is a SyntaxError (19.2.1.3 step 3.d); a catch clause's is not (B.3.4) }
 function ConflictsWithEvalVar(Fl: Integer): Boolean;
 begin
-  Result := (Fl and efSameFunc <> 0) and (Fl and efCatch = 0) and (Fl and (efLexical or efBlockFunc) <> 0);
+  Result := (Fl and efSameFunc <> 0) and (Fl and efCatch = 0) and (Fl and (efLexical or efEvalConflict) <> 0);
 end;
 
 { where a parameter starts for Istanbul's default-arg branch: the parser's record of it, else -1 }
@@ -4426,11 +4428,11 @@ begin
         end
         else Fl := Fl or efInitialized;
         if J < Sc.CatchBindings then
-          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efBlockFunc
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efEvalConflict
           else Fl := Fl or efCatch;
         if not Sc.Bindings[J].IsLexical then
           if I = 0 then Fl := Fl or efVarLevel
-          else if IsBlockFunc(Sc, J) then Fl := Fl or efBlockFunc;
+          else if IsBlockFunc(Sc, J) then Fl := Fl or efEvalConflict;
         MarkCaptured(FS, Sc.Bindings[J].Reg);
         Add(Sc.Bindings[J].Name, 0, Sc.Bindings[J].Reg, Fl);
       end;
@@ -4529,7 +4531,7 @@ begin
         end
         else Fl := Fl or efInitialized;
         if J < Sc.CatchBindings then
-          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efBlockFunc
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efEvalConflict
           else Fl := Fl or efCatch;
         if (I = 0) and not Sc.Bindings[J].IsLexical then
         begin
@@ -4537,7 +4539,7 @@ begin
           { the parameters, while their initializers run: a var of the eval may not share their names }
           if InParamInit and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then Fl := Fl or efParamEnv;
         end
-        else if (I > 0) and IsBlockFunc(Sc, J) then Fl := Fl or efBlockFunc;
+        else if (I > 0) and IsBlockFunc(Sc, J) then Fl := Fl or efEvalConflict;
         { a parameter under the body's own variable environment: an eval in the body declares a new binding }
         if Sc.Bindings[J].IsParam and not InParamInit then Fl := (Fl and not efVarLevel) or efParamBinding;
         MarkCaptured(FS, Sc.Bindings[J].Reg);
@@ -4958,8 +4960,8 @@ begin
       end;
       if not ResolveLocal(FS, FD.Name, R) then
       begin
-        { goal 4: a direct eval's function bound in its caller's variable environment (19.2.1.3 step 17.d.iii:
-          SetMutableBinding on varEnv directly, bypassing with objects): the caller's var (also under a catch
+        { goal 4: a direct eval's function bound in its caller's variable environment (19.2.1.3 step 17.d:
+          SetMutableBinding or a new binding on varEnv directly, bypassing with objects): the caller's var (also under a catch
           binding of the same name, B.3.4 '%var N') or its eval variable environment }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
