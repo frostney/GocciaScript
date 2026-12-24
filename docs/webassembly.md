@@ -317,6 +317,34 @@ bun scripts/test.ts --package /tmp/gocciascript node
 in Chromium, Firefox and WebKit, after `npx playwright install`). The job `npm-package` of `pr.yml` runs them on the
 modules of the `wasm` job.
 
+### Publishing the npm package
+
+`.github/workflows/npm-publish.yml` publishes the package. It downloads a GitHub release's `wasm32-wasip1` archive,
+builds the package on that `GocciaRunner.wasm` unchanged, uses the tarball on Node and Bun, and publishes the same
+tarball. It has no token: npm accepts it as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), by its
+file name, this repository and the environment `npm`.
+
+- **Once, before the first release,** an owner of the package on npm publishes a prerelease version by hand, as npm trusts
+  a workflow only for a package it has. This command makes the workflow its publisher:
+
+  ```bash
+  npm trust github gocciascript --file npm-publish.yml --repo frostney/GocciaScript --env npm --allow-publish
+  ```
+
+  npm drops the entry unless the workflow publishes within two days, so run a trial next.
+
+- **The environment `npm`** may be used by `main` and by tags such as `0.22.0` only. Whoever can push such a tag can
+  publish, as with the GitHub release.
+- **A release** publishes itself: `ci.yml`'s job `npm` starts the workflow on the tag once the GitHub release exists. The
+  package has the release's version, and takes npm's tag `latest`, or `previous` when npm has a newer release. When that
+  run fails, or never starts because the `release` job failed after publishing, start it on the tag:
+  `gh workflow run npm-publish.yml --ref 0.22.0 -f release=0.22.0`.
+- **A trial** is a prerelease version, from a release or the nightly:
+  `gh workflow run npm-publish.yml -f release=nightly -f version=0.22.0-pre.1`. It gets the tag `next`, or `latest` as
+  long as npm has no release of the package. `-f dry-run=true` does everything but publish.
+- **A repeated run** for a version that npm has does nothing and succeeds.
+- **To approve each version by hand,** change `npm publish` to `npm stage publish` in the workflow.
+
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
