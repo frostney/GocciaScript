@@ -14548,6 +14548,51 @@ await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take 
   }
 });
 
+await section("Runner sandbox mode: $ sed reads the flags of s as GNU sed reads them (#3328)...", async () => {
+  // One number, g and p once each, a number by its value and blanks before a
+  // flag, as GNU sed 4.9 reads them; a refusal exits 2.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"echo aaaa | sed s/a/b/2p3\",",
+          "  \"echo aaaa | sed s/a/b/gg\",",
+          "  \"echo aaaa | sed s/a/b/02\",",
+          "  \"echo aaaa | sed 's/a/b/2 g'\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed flag test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: repeated s occurrence count: 3\n"],
+      [2, "", "sed: repeated s flag: g\n"],
+      [0, "abaa\n", ""],
+      [0, "abbb\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to read the flags of s as GNU sed does:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs writes the bytes a view holds after its buffer was resized...", async () => {
   // A length-tracking Uint8Array over a grown buffer writes the bytes the
   // buffer holds now, zeros past its old end, not bytes past the end of the
