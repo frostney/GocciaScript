@@ -16,7 +16,7 @@ const token = (name: string) =>
     )
     ?.slice(1) ?? ["", ""];
 const [lightCup, darkCup] = token("forest");
-const [lightDrop, darkDrop] = token("amber");
+const [lightDrop, darkDrop] = token("logo-drop");
 /** The mark's colours in each theme: the tokens the site draws it with. */
 const light = { cup: lightCup, drop: lightDrop };
 const dark = { cup: darkCup, drop: darkDrop };
