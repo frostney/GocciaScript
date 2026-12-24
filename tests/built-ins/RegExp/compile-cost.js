@@ -1,22 +1,29 @@
 /*---
-description: Compiling a pattern costs time linear in its length for alternation and named groups
+description: Compiling a pattern avoids quadratic cost for alternation and named groups
 features: [RegExp, Goccia]
 ---*/
 
 // ES2026 §22.2.1 gives a pattern no size limit, so the bookkeeping for its
-// alternatives and named groups should cost time linear in its length (#1800).
+// alternatives and named groups scales without quadratic growth (#1800, #3147):
+// linear for alternatives and named groups, and m log m in the range count m
+// when distinct single-character alternatives are sorted and merged.
 // Each `|` used to walk every alternative before it, and every named group was
 // compared with every other, so 30,000 alternatives took 0.7 s. (The compiled
 // program can still outgrow the source: a counted quantifier repeats its body.)
 // The cost checks compare two sizes on the same machine instead of an absolute
 // time: a pattern 10 times longer costs about 10 times as much when the cost is
-// linear, and about 100 times as much when it is quadratic.
+// linear (or slightly more for m log m), and about 100 times as much when it is
+// quadratic.
 
 const alternatives = (n) => "a|".repeat(n) + "b";
 const distinctDescendingAlternatives = (n) =>
   Array.from({ length: n }, (_, i) =>
     String.fromCharCode(0x0100 + (n - 1 - i) * 2),
   ).join("|");
+// Just under a power-of-two range-buffer boundary followed by repeats of an
+// existing character: exercises amortized growth after in-place normalization (#3147).
+const nearPowerOfTwoThenRepeats = (n) =>
+  `${distinctDescendingAlternatives(n)}|${`${String.fromCharCode(0x0100)}|`.repeat(n)}${String.fromCharCode(0x0100)}`;
 const separateSingleCharAlternations = (n) => "(?:a|b)".repeat(n);
 const namedGroups = (n) =>
   Array.from({ length: n }, (_, i) => `(?<g${i}>a)`).join("");
@@ -108,6 +115,12 @@ describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
     ).toBeLessThan(30);
   });
 
+  test("4,095 distinct single-character alternatives followed by 4,095 repeats cost at most about 3 times the linear growth over 409", () => {
+    expect(
+      growth(nearPowerOfTwoThenRepeats, 409, 4095, freshSingle),
+    ).toBeLessThan(30);
+  });
+
   test("5,000 separate single-character alternations cost at most about 3 times the linear growth over 500", () => {
     expect(growth(separateSingleCharAlternations, 500, 5000)).toBeLessThan(30);
   });
@@ -184,11 +197,14 @@ describe("alternation", () => {
     expect(/^(?:\u{1F600}|a|[\u{1F601}-\u{1F64F}])$/u.test("\u{1F602}")).toBe(true);
     expect(/^(?:ab|cd|[\p{L}--[a-z]])$/v.test("Z")).toBe(true);
     expect(/^(?:ab|cd|[\p{L}--[a-z]])$/v.test("z")).toBe(false);
+    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/v.test("F")).toBe(true);
+    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/v.test("4")).toBe(false);
+  });
+
+  test("alternatives with the iu and iv flags match simple case folds", () => {
     expect(/^(?:a|k|s)$/iu.test("\u212A")).toBe(true);
     expect(/^(?:a|k|s)$/iu.test("\u017F")).toBe(true);
     expect(/^(?:a|k|s)$/iv.test("\u212A")).toBe(true);
-    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/v.test("F")).toBe(true);
-    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/v.test("4")).toBe(false);
     expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/iv.test("f")).toBe(true);
   });
 
@@ -216,10 +232,9 @@ describe("alternation", () => {
     }
   });
 
-  test("single-character alternatives in shuffled order and across 15 to 33 distinct ranges match every member", () => {
-    for (const count of [15, 16, 17, 18, 33, 250]) {
+  test("single-character alternatives in shuffled order up to 16 distinct ranges match every member and reject gaps", () => {
+    for (const count of [15, 16]) {
       const codes = Array.from({ length: count }, (_, i) => 0x0200 + i * 2);
-      // Deterministic permutation so ranges arrive out of order.
       const shuffled = Array.from(
         { length: count },
         (_, i) => codes[(i * 7 + 3) % count],
@@ -232,22 +247,57 @@ describe("alternation", () => {
     }
   });
 
-  test("character-class alternatives merge overlapping ranges and ignore empty classes", () => {
-    const classes = /^(?:[0-9]|x|[a-f]|[d-h]|[])$/;
+  test("single-character alternatives in shuffled order above 16 distinct ranges match every member and reject gaps", () => {
+    for (const count of [17, 18, 33, 250]) {
+      const codes = Array.from({ length: count }, (_, i) => 0x0200 + i * 2);
+      const shuffled = Array.from(
+        { length: count },
+        (_, i) => codes[(i * 7 + 3) % count],
+      );
+      const re = new RegExp(`^(?:${shuffled.map((c) => String.fromCharCode(c)).join("|")})$`);
+      for (const c of codes) {
+        expect(re.test(String.fromCharCode(c))).toBe(true);
+        expect(re.test(String.fromCharCode(c + 1))).toBe(false);
+      }
+    }
+  });
+
+  test("overlapping character-class alternatives match their union", () => {
+    const classes = /^(?:[0-9]|x|[a-f]|[d-h])$/;
     expect(classes.test("5")).toBe(true);
     expect(classes.test("x")).toBe(true);
     expect(classes.test("h")).toBe(true);
     expect(classes.test("i")).toBe(false);
   });
 
-  test("alternation chains interrupted by multi-character or negated alternatives keep exact semantics", () => {
+  test("empty character-class alternatives do not match or block sibling alternatives", () => {
+    const withEmpty = /^(?:[]|a|[]|b|[])$/;
+    expect(withEmpty.test("a")).toBe(true);
+    expect(withEmpty.test("b")).toBe(true);
+    expect(withEmpty.test("c")).toBe(false);
+    expect(/^(?:[]|[])$/.test("a")).toBe(false);
+  });
+
+  test("alternating multi-range classes merge into a contiguous range", () => {
+    const even = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0100 + i * 2)).join("")}]`;
+    const odd = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0101 + i * 2)).join("")}]`;
+    const src = Array.from({ length: 60 }, (_, i) => (i % 2 === 0 ? even : odd)).join("|");
+    const re = new RegExp(`^(?:${src})$`);
+    expect(re.test(String.fromCharCode(0x0100))).toBe(true);
+    expect(re.test(String.fromCharCode(0x0100 + 3999))).toBe(true);
+    expect(re.test(String.fromCharCode(0x0100 + 4000))).toBe(false);
+  });
+
+  test("alternation chains interrupted by a multi-character alternative keep exact semantics", () => {
     const broken = /^(?:a|b|cd|e|f)$/;
     expect(broken.test("a")).toBe(true);
     expect(broken.test("cd")).toBe(true);
     expect(broken.test("e")).toBe(true);
     expect(broken.test("f")).toBe(true);
     expect(broken.test("c")).toBe(false);
+  });
 
+  test("alternation chains interrupted by a negated class keep exact semantics", () => {
     expect(/^(?:a|[^b]|c)$/.test("b")).toBe(false);
     expect(/^(?:a|[^b]|c)$/.test("d")).toBe(true);
   });

@@ -707,8 +707,9 @@ var
       end;
     Result := OutLen;
   end;
-  { append one alternative's ranges into Ranges, normalizing in bounded chunks when a merging run
-    would otherwise grow past max(2 * Merged, 1024) ranges }
+  { append one alternative's ranges into Ranges, normalizing in bounded chunks whenever a run would
+    otherwise overflow CurCap; after normalizing, grow when less than half the buffer is free so
+    every sort of C ranges is amortized over at least C/2 appended ranges (or the rest of the run) }
   procedure CollectAlt(AltPC, ClassCount: Integer; var Pos, MergedCount: Integer; var Rem: Int64);
   var Add: Integer; CurCap, Want: Int64;
   begin
@@ -721,17 +722,21 @@ var
       Pos := NormalizeInPlace(Pos);
       MergedCount := Pos;
     end;
-    if Int64(Pos) + Add > CurCap then
+    if (Int64(Pos) + Add > CurCap) or
+       ((Int64(MergedCount) * 2 > CurCap) and (Int64(Pos) + Add + Rem > CurCap)) then
     begin
       Want := Int64(MergedCount) * 2;
       if Want < 1024 then Want := 1024;
       if Want < Int64(Pos) + Add then Want := Int64(Pos) + Add;
       if Want > Int64(Pos) + Add + Rem then Want := Int64(Pos) + Add + Rem;
-      if Want > High(Integer) div SizeOf(TRegExpCharRange) then RaiseRegExpMemoryLimit;
-      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
-        Int64(ClassCount) * SizeOf(TRegExpCharClass) +
-        (CurCap + Want) * SizeOf(TRegExpCharRange));
-      SetLength(Ranges, Integer(Want));
+      if Want > CurCap then
+      begin
+        if Want > High(Integer) div SizeOf(TRegExpCharRange) then RaiseRegExpMemoryLimit;
+        CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+          Int64(ClassCount) * SizeOf(TRegExpCharClass) +
+          (CurCap + Want) * SizeOf(TRegExpCharRange));
+        SetLength(Ranges, Integer(Want));
+      end;
     end;
     AppendRangesOf(AltPC, Pos);
   end;

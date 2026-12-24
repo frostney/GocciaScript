@@ -55,14 +55,4 @@ describe("compiled RegExp patterns under the memory limit", () => {
     expect(re.test(parts[29999])).toBe(true);
     expect(re.test(String.fromCharCode(0x0101))).toBe(false);
   });
-
-  test("of 60 alternating 2,000-range classes that merge stay within the memory limit", () => {
-    const even = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0100 + i * 2)).join("")}]`;
-    const odd = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0101 + i * 2)).join("")}]`;
-    const src = Array.from({ length: 60 }, (_, i) => (i % 2 === 0 ? even : odd)).join("|");
-    const re = new RegExp(`^(?:${src})$`);
-    expect(re.test(String.fromCharCode(0x0100))).toBe(true);
-    expect(re.test(String.fromCharCode(0x0100 + 3999))).toBe(true);
-    expect(re.test(String.fromCharCode(0x0100 + 4000))).toBe(false);
-  });
 });
