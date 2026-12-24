@@ -41,4 +41,18 @@ describe("compiled RegExp patterns under the memory limit", () => {
     expect("xyzabc".search("abc")).toBe(3);
     expect("xyzabc".match("z(a)")[1]).toBe("a");
   });
+
+  test("of 30,000 distinct non-adjacent single-character alternatives stay within the memory limit", () => {
+    let cp = 0x0100;
+    const parts = Array.from({ length: 30000 }, () => {
+      if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xE000;
+      const ch = String.fromCharCode(cp);
+      cp += 2;
+      return ch;
+    });
+    const re = new RegExp(`^(?:${parts.join("|")})$`);
+    expect(re.test(parts[0])).toBe(true);
+    expect(re.test(parts[29999])).toBe(true);
+    expect(re.test(String.fromCharCode(0x0101))).toBe(false);
+  });
 });

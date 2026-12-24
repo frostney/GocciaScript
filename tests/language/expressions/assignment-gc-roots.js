@@ -1,7 +1,9 @@
 /*---
 description: Assignment and update expressions keep their temporaries reachable during explicit GC
-features: [Goccia.gc, Symbol.toPrimitive]
+features: [Goccia.gc, Symbol.toPrimitive, import-defer]
 ---*/
+
+import defer * as deferredGlobalNs from "./helpers/deferred-global-store-target.js";
 
 const hasGoccia = typeof Goccia !== "undefined";
 
@@ -142,5 +144,323 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
     box.amount++;
 
     expect(box.amount).toBe(8);
+  });
+
+  test("strict global assignment keeps young values live when a prototype Proxy has trap collects", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const proxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalStoreGcTarget") {
+          churn();
+          return true;
+        }
+        return false;
+      },
+    });
+    const store = (x) => {
+      __gocciaGlobalStoreGcTarget = x;
+    };
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+
+    Object.setPrototypeOf(globalThis, proxy);
+    try {
+      for (const i of indices) {
+        delete globalThis.__gocciaGlobalStoreGcTarget;
+        const obj = { tag: "ok", n: i };
+        store(obj);
+        expect(globalThis.__gocciaGlobalStoreGcTarget).toBe(obj);
+        expect(globalThis.__gocciaGlobalStoreGcTarget.tag).toBe("ok");
+        expect(globalThis.__gocciaGlobalStoreGcTarget.n).toBe(i);
+
+        delete globalThis.__gocciaGlobalStoreGcTarget;
+        const str = "global-" + i + "-" + "x".repeat(16);
+        store(str);
+        expect(globalThis.__gocciaGlobalStoreGcTarget).toBe(str);
+
+        delete globalThis.__gocciaGlobalStoreGcTarget;
+        const arr = [i, i + 1];
+        store(arr);
+        expect(globalThis.__gocciaGlobalStoreGcTarget).toBe(arr);
+        expect(globalThis.__gocciaGlobalStoreGcTarget[0]).toBe(i);
+        expect(globalThis.__gocciaGlobalStoreGcTarget[1]).toBe(i + 1);
+
+        delete globalThis.__gocciaGlobalStoreGcTarget;
+        const big = BigInt(i) + (1n << 80n);
+        store(big);
+        expect(globalThis.__gocciaGlobalStoreGcTarget).toBe(big);
+
+        delete globalThis.__gocciaGlobalStoreGcTarget;
+        const fn = () => i;
+        store(fn);
+        expect(globalThis.__gocciaGlobalStoreGcTarget).toBe(fn);
+        expect(globalThis.__gocciaGlobalStoreGcTarget()).toBe(i);
+      }
+      // Keep the last assigned value live across one more collection.
+      churn();
+      expect(globalThis.__gocciaGlobalStoreGcTarget()).toBe(39);
+    } finally {
+      delete globalThis.__gocciaGlobalStoreGcTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment delivers the live value to a prototype Proxy set trap after a collecting has trap", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+
+    let proxyReceived = null;
+    const setProxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalProxySetTarget") {
+          churn();
+          return true;
+        }
+        return false;
+      },
+      set(_target, prop, value) {
+        if (prop === "__gocciaGlobalProxySetTarget") {
+          proxyReceived = value;
+          return true;
+        }
+        return false;
+      },
+    });
+    const storeProxySet = (x) => {
+      __gocciaGlobalProxySetTarget = x;
+    };
+
+    Object.setPrototypeOf(globalThis, setProxy);
+    try {
+      for (const i of indices) {
+        proxyReceived = null;
+        const obj = { tag: "proxy-set", n: i };
+        storeProxySet(obj);
+        expect(proxyReceived).toBe(obj);
+        expect(proxyReceived.tag).toBe("proxy-set");
+        expect(proxyReceived.n).toBe(i);
+      }
+    } finally {
+      delete globalThis.__gocciaGlobalProxySetTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment delivers the live value to an inherited setter behind a collecting Proxy has trap", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+
+    // Multi-hop prototype chain: globalThis -> holder -> Proxy (has collects) -> base setter.
+    let inheritedReceived = null;
+    const base = {};
+    Object.defineProperty(base, "__gocciaGlobalInheritedSetter", {
+      set(value) {
+        inheritedReceived = value;
+      },
+      configurable: true,
+    });
+    const chainProxy = new Proxy(base, {
+      has(target, prop) {
+        if (prop === "__gocciaGlobalInheritedSetter") {
+          churn();
+        }
+        return Reflect.has(target, prop);
+      },
+    });
+    const storeInherited = (x) => {
+      __gocciaGlobalInheritedSetter = x;
+    };
+
+    Object.setPrototypeOf(globalThis, Object.create(chainProxy));
+    try {
+      for (const i of indices) {
+        inheritedReceived = null;
+        const obj = { tag: "inherited-setter", n: i };
+        storeInherited(obj);
+        expect(inheritedReceived).toBe(obj);
+        expect(inheritedReceived.tag).toBe("inherited-setter");
+        expect(inheritedReceived.n).toBe(i);
+      }
+    } finally {
+      delete globalThis.__gocciaGlobalInheritedSetter;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment delivers the live value to an own setter defined by a collecting Proxy has trap", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+
+    let ownSetterReceived = null;
+    const definingProxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalDefinedInHas") {
+          churn();
+          Object.defineProperty(globalThis, "__gocciaGlobalDefinedInHas", {
+            set(value) {
+              ownSetterReceived = value;
+            },
+            configurable: true,
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+    const storeDefinedInHas = (x) => {
+      __gocciaGlobalDefinedInHas = x;
+    };
+
+    Object.setPrototypeOf(globalThis, definingProxy);
+    try {
+      for (const i of indices) {
+        delete globalThis.__gocciaGlobalDefinedInHas;
+        ownSetterReceived = null;
+        const obj = { tag: "defined-in-has", n: i };
+        storeDefinedInHas(obj);
+        expect(ownSetterReceived).toBe(obj);
+        expect(ownSetterReceived.tag).toBe("defined-in-has");
+        expect(ownSetterReceived.n).toBe(i);
+      }
+    } finally {
+      delete globalThis.__gocciaGlobalDefinedInHas;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment throws ReferenceError when a prototype Proxy has trap returns false after collecting", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+    const proxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalMissingTarget") {
+          churn();
+          return false;
+        }
+        return false;
+      },
+    });
+    const storeMissing = (x) => {
+      __gocciaGlobalMissingTarget = x;
+    };
+
+    Object.setPrototypeOf(globalThis, proxy);
+    try {
+      for (const i of indices) {
+        expect(() => storeMissing({ n: i })).toThrow(ReferenceError);
+      }
+    } finally {
+      delete globalThis.__gocciaGlobalMissingTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment propagates errors thrown by a prototype Proxy has trap after collecting", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+    const boom = new RangeError("has trap failed");
+    const proxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalThrowingTarget") {
+          churn();
+          throw boom;
+        }
+        return false;
+      },
+    });
+    const storeThrowing = (x) => {
+      __gocciaGlobalThrowingTarget = x;
+    };
+
+    Object.setPrototypeOf(globalThis, proxy);
+    try {
+      for (const i of indices) {
+        let caught = null;
+        try {
+          storeThrowing({ n: i });
+        } catch (e) {
+          caught = e;
+        }
+        expect(caught).toBe(boom);
+      }
+    } finally {
+      delete globalThis.__gocciaGlobalThrowingTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment keeps young values live when a deferred module namespace on globalThis's prototype collects", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const store = (x) => {
+      __gocciaDeferredGlobalStoreTarget = x;
+    };
+
+    // Warm up past the default JIT threshold before triggering the one-shot deferred evaluation.
+    globalThis.__gocciaDeferredGlobalStoreTarget = 0;
+    try {
+      for (const i of Array.from({ length: 30 }, (_, n) => n)) {
+        store(i);
+      }
+
+      delete globalThis.__gocciaDeferredGlobalStoreTarget;
+      Object.setPrototypeOf(globalThis, deferredGlobalNs);
+
+      const obj = { tag: "deferred-ns", n: 42 };
+      store(obj);
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget).toBe(obj);
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.tag).toBe("deferred-ns");
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.n).toBe(42);
+      churn();
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget).toBe(obj);
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.tag).toBe("deferred-ns");
+      expect(globalThis.__gocciaDeferredGlobalStoreTarget.n).toBe(42);
+    } finally {
+      delete globalThis.__gocciaDeferredGlobalStoreTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment keeps young values live when the second Proxy has trap collects", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+    let hasCount = 0;
+    let received = null;
+    const proxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalSecondHasGC") {
+          hasCount += 1;
+          if (hasCount % 2 === 0) {
+            churn();
+          }
+          return true;
+        }
+        return false;
+      },
+      set(_target, prop, value) {
+        if (prop === "__gocciaGlobalSecondHasGC") {
+          received = value;
+          return true;
+        }
+        return true;
+      },
+    });
+    const store = (x) => {
+      __gocciaGlobalSecondHasGC = x;
+    };
+
+    Object.setPrototypeOf(globalThis, proxy);
+    try {
+      for (const i of indices) {
+        received = null;
+        const obj = { tag: "second-has-gc", n: i };
+        store(obj);
+        expect(received).toBe(obj);
+        expect(received.tag).toBe("second-has-gc");
+        expect(received.n).toBe(i);
+      }
+      expect(hasCount).toBe(indices.length * 2);
+    } finally {
+      delete globalThis.__gocciaGlobalSecondHasGC;
+      Object.setPrototypeOf(globalThis, orig);
+    }
   });
 });

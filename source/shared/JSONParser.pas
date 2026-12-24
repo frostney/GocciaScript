@@ -382,7 +382,9 @@ begin
     '-', '+', '.', '0'..'9', 'I', 'N':
       DoParseNumber;
   else
-    RaiseParseError('Unexpected character: ' + Ch);
+    // Ch is one UTF-16 code unit: name the whole character it starts
+    RaiseParseError('Unexpected character: ' +
+      DescribeCharacterAt(FText, FPosition));
   end;
 end;
 
@@ -826,7 +828,8 @@ begin
         if Supports(jpcAllowExtendedStringEscapes) then
           Buffer.AppendChar(Ch)
         else
-          RaiseParseError('Invalid escape character: \' + Ch);
+          RaiseParseError('Invalid escape character: \' +
+            DescribeCharacterAt(FText, FPosition - 1));
       end;
     end
     else if Ch in [#10, #13] then
@@ -876,7 +879,8 @@ begin
       RaiseParseError('Incomplete unicode escape sequence');
     Ch := ReadChar;
     if not IsASCIIHexDigit(Ch) then
-      RaiseParseError('Invalid hex digit in unicode escape: ' + Ch);
+      RaiseParseError('Invalid hex digit in unicode escape: ' +
+        DescribeCharacterAt(FText, FPosition - 1));
     HexStr := HexStr + Ch;
   end;
 

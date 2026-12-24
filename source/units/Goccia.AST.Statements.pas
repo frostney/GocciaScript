@@ -497,7 +497,12 @@ type
     // A later initializer can name the member: the name is written as an
     // identifier name, or is a string that spells one (not "%this", "a b").
     IsBinding: Boolean;
+    // nil for an auto-initialized member (enum E { A, B }): 0 when it is the
+    // first, the previous member's value plus one otherwise.
     Initializer: TGocciaExpression;
+    // where the name starts in the source: an auto-initialized member's
+    // run-time TypeError is reported there
+    NameOffset: Integer;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)
@@ -522,6 +527,109 @@ type
     constructor Create(const ADeclaration: TGocciaEnumDeclaration;
       const ASpan: TGocciaSourceSpan);
     property Declaration: TGocciaEnumDeclaration read FDeclaration;
+  end;
+
+  // TypeScript namespaces (#1551)
+  // `namespace N { ... }`. It runs as TypeScript's output does: N binds an
+  // object (a function, class or enum of the name declared before it in the
+  // same statement list, or a namespace of the name before it there, is that
+  // object; otherwise a new one), and the body runs as a function of its own,
+  // called once with no this, so its var and function declarations stay in
+  // it. Body is that function, made by the parser: no parameters, its block
+  // the body's statements, with an exported variable a
+  // TGocciaNamespaceExportVariables, an exported function, class or enum the
+  // declaration followed by a TGocciaNamespaceExportBinding, and an exported
+  // namespace the namespace itself (IsExported). Statements is the body as
+  // written, an exported declaration as the export statement around it, for
+  // goccia:ast. A dotted name (namespace A.B.C) is a namespace of each part,
+  // each later part an exported namespace in the body of the one before; the
+  // first part's DisplayName is the whole name and its Statements the last
+  // part's. A namespace whose body holds only types (interfaces, type aliases
+  // and namespaces that hold only types) is not instantiated: it binds and
+  // runs nothing.
+  TGocciaNamespaceDeclaration = class(TGocciaStatement)
+  private
+    FName: string;
+    FNameOffset: Integer;
+    FIsExported: Boolean;
+    FDisplayName: string;
+    FIsInstantiated: Boolean;
+    FDeclaresBinding: Boolean;
+    FExportNames, FConstExportNames: TArray<string>;
+    FBody: TGocciaFunctionExpression;
+    FStatements: TObjectList<TGocciaASTNode>;
+  public
+    procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
+    { The body as written, for goccia:ast. }
+    procedure ForEachWrittenChild(const AVisitor: TGocciaASTChildVisitor);
+    constructor Create(const AName: string; const ABody: TGocciaFunctionExpression;
+      const AStatements: TObjectList<TGocciaASTNode>; const ASpan: TGocciaSourceSpan);
+    destructor Destroy; override;
+    property Name: string read FName;
+    property NameOffset: Integer read FNameOffset write FNameOffset;
+    { The namespace's object is the property of its name on the enclosing
+      namespace's object (`export namespace` in a namespace body, or a later
+      part of a dotted name), and its name a binding in that body. }
+    property IsExported: Boolean read FIsExported write FIsExported;
+    { the name as written: A.B.C on a dotted name's first part }
+    property DisplayName: string read FDisplayName write FDisplayName;
+    property IsInstantiated: Boolean read FIsInstantiated write FIsInstantiated;
+    { Set by the compiler's hoisting: this namespace declares its name's
+      binding (the first of its name in its statement list, after no
+      function, class or enum of the name), rather than merging with one. }
+    property DeclaresBinding: Boolean read FDeclaresBinding write FDeclaresBinding;
+    { Set by the compiler with DeclaresBinding: the names the namespace
+      exports, over every namespace of its name in its statement list, and of
+      those the ones a const declares. }
+    property ExportNames: TArray<string> read FExportNames write FExportNames;
+    property ConstExportNames: TArray<string> read FConstExportNames write FConstExportNames;
+    property Body: TGocciaFunctionExpression read FBody;
+    property Statements: TObjectList<TGocciaASTNode> read FStatements;
+  end;
+
+  // `export namespace N` at a module's top level.
+  TGocciaExportNamespaceDeclaration = class(TGocciaStatement)
+  private
+    FDeclaration: TGocciaNamespaceDeclaration;
+  public
+    procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
+    constructor Create(const ADeclaration: TGocciaNamespaceDeclaration;
+      const ASpan: TGocciaSourceSpan);
+    property Declaration: TGocciaNamespaceDeclaration read FDeclaration;
+  end;
+
+  { `export const x = 1;` (or let, var, a destructuring) in a namespace body:
+    each name it binds is a property of the namespace's object, which the
+    initializer sets where the statement stands; a declarator without an
+    initializer sets nothing. It declares no local binding, so no hoisting
+    sees the declaration it holds. }
+  TGocciaNamespaceExportVariables = class(TGocciaStatement)
+  private
+    FDeclaration: TGocciaStatement;
+  public
+    procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
+    constructor Create(const ADeclaration: TGocciaStatement;
+      const ASpan: TGocciaSourceSpan);
+    { a TGocciaVariableDeclaration or a TGocciaDestructuringDeclaration }
+    property Declaration: TGocciaStatement read FDeclaration;
+  end;
+
+  { After an exported function, class or enum in a namespace body: sets the
+    namespace object's property of its name to the local binding. The parser
+    makes it; it has no source text of its own. Ambient: a name an exported
+    `declare let`, `declare const` or `declare var` gives, which the namespace
+    exports with no value of its own (IsConst for `declare const`), so the
+    body reads and writes the property and nothing runs. }
+  TGocciaNamespaceExportBinding = class(TGocciaStatement)
+  private
+    FName: string;
+    FAmbient: Boolean;
+    FIsConst: Boolean;
+  public
+    constructor Create(const AName: string; const ASpan: TGocciaSourceSpan);
+    property Name: string read FName;
+    property Ambient: Boolean read FAmbient write FAmbient;
+    property IsConst: Boolean read FIsConst write FIsConst;
   end;
 
   // Modules
@@ -698,7 +806,7 @@ type
     etkTypeAlias,        // type T = ...;
     etkInterface,        // interface I {}
     etkExportTypeAlias,  // export type T = ...;
-    etkExportInterface,  // export interface I {}
+    etkExportInterface,  // export interface I {}  export default interface I {}
     etkImport,           // import type ... from "...";
     etkExport,           // export type { A };
     etkReExport,         // export type { A } from "...";  export type * from "...";
@@ -1130,6 +1238,56 @@ end;
     inherited Create(ASpan);
     FName := AName;
     FMembers := AMembers;
+  end;
+
+  { TGocciaNamespaceDeclaration }
+
+  constructor TGocciaNamespaceDeclaration.Create(const AName: string;
+    const ABody: TGocciaFunctionExpression;
+    const AStatements: TObjectList<TGocciaASTNode>; const ASpan: TGocciaSourceSpan);
+  begin
+    inherited Create(ASpan);
+    FName := AName;
+    FBody := ABody;
+    FStatements := AStatements;
+    FDisplayName := AName;
+    FIsInstantiated := True;
+  end;
+
+  destructor TGocciaNamespaceDeclaration.Destroy;
+  begin
+    // The arena owns the nodes the list holds.
+    if Assigned(FStatements) then
+      FStatements.OwnsObjects := False;
+    FStatements.Free;
+    inherited;
+  end;
+
+  { TGocciaExportNamespaceDeclaration }
+
+  constructor TGocciaExportNamespaceDeclaration.Create(
+    const ADeclaration: TGocciaNamespaceDeclaration; const ASpan: TGocciaSourceSpan);
+  begin
+    inherited Create(ASpan);
+    FDeclaration := ADeclaration;
+  end;
+
+  { TGocciaNamespaceExportVariables }
+
+  constructor TGocciaNamespaceExportVariables.Create(
+    const ADeclaration: TGocciaStatement; const ASpan: TGocciaSourceSpan);
+  begin
+    inherited Create(ASpan);
+    FDeclaration := ADeclaration;
+  end;
+
+  { TGocciaNamespaceExportBinding }
+
+  constructor TGocciaNamespaceExportBinding.Create(const AName: string;
+    const ASpan: TGocciaSourceSpan);
+  begin
+    inherited Create(ASpan);
+    FName := AName;
   end;
 
   { TGocciaExportEnumDeclaration }
@@ -1650,7 +1808,36 @@ var
   I: Integer;
 begin
   for I := 0 to High(FMembers) do
-    AVisitor.VisitChild(FMembers[I].Initializer);
+    // An auto-initialized member (enum E { A, B }) has no initializer.
+    if Assigned(FMembers[I].Initializer) then
+      AVisitor.VisitChild(FMembers[I].Initializer);
+end;
+
+procedure TGocciaNamespaceDeclaration.ForEachChild(
+  const AVisitor: TGocciaASTChildVisitor);
+begin
+  AVisitor.VisitChild(FBody);
+end;
+
+procedure TGocciaNamespaceDeclaration.ForEachWrittenChild(
+  const AVisitor: TGocciaASTChildVisitor);
+var
+  I: Integer;
+begin
+  for I := 0 to FStatements.Count - 1 do
+    AVisitor.VisitChild(FStatements[I]);
+end;
+
+procedure TGocciaExportNamespaceDeclaration.ForEachChild(
+  const AVisitor: TGocciaASTChildVisitor);
+begin
+  AVisitor.VisitChild(FDeclaration);
+end;
+
+procedure TGocciaNamespaceExportVariables.ForEachChild(
+  const AVisitor: TGocciaASTChildVisitor);
+begin
+  AVisitor.VisitChild(FDeclaration);
 end;
 
 procedure TGocciaExportEnumDeclaration.ForEachChild(

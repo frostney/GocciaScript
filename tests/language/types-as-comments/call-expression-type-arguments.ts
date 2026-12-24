@@ -89,6 +89,15 @@ test("an arithmetic operator disqualifies the type-argument reading", () => {
   expect(a < b - 1).toBe(false);
 });
 
+test("a call of a function named is in a for-of head keeps the comparison reading", () => {
+  const identity = (value) => value;
+  const is = (value) => [value];
+  const v = 3;
+
+  // prettier-ignore
+  expect(identity < (() => { for (const x of is (v)) {} }) > (v)).toBe(false);
+});
+
 test("a long comparison chain compares each pair in turn", () => {
   const chain = (p, q) => p < q < p < q < p < q < p < q < p < q < p < q < p;
 
@@ -256,98 +265,145 @@ describe("type arguments read as type syntax whole", () => {
   });
 });
 
-// A mapped type keeps a list from being read as type syntax whole, so the
+// A comparison chain that is no type argument list decides the lists inside it
+// that would fail as well. A negative number is one the token scan turns away
+// and the type reader takes, so such a list is left to its own reading.
+describe("a negative number in a conditional type after a comparison chain", () => {
+  const id = (value) => value;
+  const a = 1;
+  const b = 2;
+
+  test("in a call's type arguments", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<string extends -1 ? 1 : 2>(3)];
+
+    expect(results.pop()).toBe(3);
+  });
+
+  test("after a mapped type", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<{ [K in "a"]: K } extends object ? -1 : 1>(4)];
+
+    expect(results.pop()).toBe(4);
+  });
+});
+
+describe("a type predicate after a comparison chain", () => {
+  const id = (value) => value;
+  const a = 1;
+  const b = 2;
+
+  test("whose type is in parentheses", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<(x: unknown) => x is (string)>(5)];
+
+    expect(results.pop()).toBe(5);
+  });
+
+  test("whose type is a template literal type", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<(x: unknown) => x is `ready`>(6)];
+
+    expect(results.pop()).toBe(6);
+  });
+});
+
+// An index signature keeps a list from being read as type syntax whole, so the
 // token scan decides each of these.
 describe("type arguments the token scan decides", () => {
   const id = (value) => value;
 
-  test("a conditional type whose checked type is a mapped type", () => {
-    expect(id<{ [K in "a"]: K } extends object ? 1 : 2>(20)).toBe(20);
+  test("a type predicate whose type is in parentheses", () => {
+    expect(id<(x: unknown) => x is (string), { [key: string]: number }>(19)).toBe(19);
+  });
+
+  test("a conditional type whose checked type has an index signature", () => {
+    expect(id<{ [key: string]: number } extends object ? 1 : 2>(20)).toBe(20);
   });
 
   test("a conditional type in a later type argument", () => {
-    expect(id<{ [K in "a"]: K }, string extends number ? 1 : 2>(21)).toBe(21);
+    expect(id<{ [key: string]: number }, string extends number ? 1 : 2>(21)).toBe(21);
   });
 
   test("a mapped type's as clause", () => {
-    expect(id<{ [K in "a" as Uppercase<K>]: K }>(22)).toBe(22);
+    expect(id<{ [K in "a" as Uppercase<K>]: K }, { [key: string]: number }>(22)).toBe(22);
   });
 
   test("a member named as in an object type", () => {
-    expect(id<{ as: string }, { [K in "a"]: K }>(23)).toBe(23);
+    expect(id<{ as: string }, { [key: string]: number }>(23)).toBe(23);
   });
 
   test("a member named satisfies in an object type", () => {
-    expect(id<{ satisfies: number }, { [K in "a"]: K }>(24)).toBe(24);
+    expect(id<{ satisfies: number }, { [key: string]: number }>(24)).toBe(24);
   });
 
   test("a member on the line after a void return type in an object type", () => {
     expect(id<{
       f(): void
       g: number
-    }, { [K in "a"]: K }>(25)).toBe(25);
+    }, { [key: string]: number }>(25)).toBe(25);
   });
 
   test("void before ','", () => {
-    expect(id<void, { [K in "a"]: K }>(30)).toBe(30);
+    expect(id<void, { [key: string]: number }>(30)).toBe(30);
   });
 
   test("void before the '[' of an array type", () => {
-    expect(id<void[], { [K in "a"]: K }>(31)).toBe(31);
+    expect(id<void[], { [key: string]: number }>(31)).toBe(31);
   });
 
   test("void before '|'", () => {
-    expect(id<void | number, { [K in "a"]: K }>(32)).toBe(32);
+    expect(id<void | number, { [key: string]: number }>(32)).toBe(32);
   });
 
   test("void before '&'", () => {
-    expect(id<void & object, { [K in "a"]: K }>(33)).toBe(33);
+    expect(id<void & object, { [key: string]: number }>(33)).toBe(33);
   });
 
   test("void before the ']' of a tuple", () => {
-    expect(id<[void], { [K in "a"]: K }>(34)).toBe(34);
+    expect(id<[void], { [key: string]: number }>(34)).toBe(34);
   });
 
   test("void before the ')' of a parameter list", () => {
-    expect(id<(x: void) => number, { [K in "a"]: K }>(35)).toBe(35);
+    expect(id<(x: void) => number, { [key: string]: number }>(35)).toBe(35);
   });
 
   test("void before extends", () => {
-    expect(id<void extends undefined ? 1 : 2, { [K in "a"]: K }>(36)).toBe(36);
+    expect(id<void extends undefined ? 1 : 2, { [key: string]: number }>(36)).toBe(36);
   });
 
   test("void before the '?' of a conditional type", () => {
-    expect(id<string extends void ? 1 : 2, { [K in "a"]: K }>(37)).toBe(37);
+    expect(id<string extends void ? 1 : 2, { [key: string]: number }>(37)).toBe(37);
   });
 
   test("void before the ':' of a conditional type", () => {
-    expect(id<string extends number ? void : 1, { [K in "a"]: K }>(38)).toBe(38);
+    expect(id<string extends number ? void : 1, { [key: string]: number }>(38)).toBe(38);
   });
 
   test("void before the '>' that closes the list", () => {
-    expect(id<{ [K in "a"]: K }, void>(39)).toBe(39);
+    expect(id<{ [key: string]: number }, void>(39)).toBe(39);
   });
 
   test("void before '>>'", () => {
-    expect(id<{ [K in "a"]: K }, Array<void>>(40)).toBe(40);
+    expect(id<{ [key: string]: number }, Array<void>>(40)).toBe(40);
   });
 
   test("void before '>>>'", () => {
-    expect(id<{ [K in "a"]: K }, Array<Array<void>>>(41)).toBe(41);
+    expect(id<{ [key: string]: number }, Array<Array<void>>>(41)).toBe(41);
   });
 
   test("void before the default of a type parameter", () => {
-    expect(id<{ [K in "a"]: K }, <T extends void = never>() => T>(42)).toBe(42);
+    expect(id<{ [key: string]: number }, <T extends void = never>() => T>(42)).toBe(42);
   });
 
   test("void before a mapped type's as clause", () => {
-    expect(id<{ [K in void as string]: K }>(43)).toBe(43);
+    expect(id<{ [K in void as string]: K }, { [key: string]: number }>(43)).toBe(43);
   });
 
-  test("a typeof query naming an in property after a mapped type", () => {
+  test("a typeof query naming an in property", () => {
     const o = { in: 1 };
 
-    expect(id<{ [K in "a"]: K }, typeof o.in>(44)).toBe(44);
+    expect(id<{ [key: string]: number }, typeof o.in>(44)).toBe(44);
   });
 });
 

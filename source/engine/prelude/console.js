@@ -30,9 +30,12 @@
   // the inspection depth, read from the host when a value's rendering starts
   let DEPTH = 5;
   // the display-form printing in progress: whether an error in it also lists a string name or message that is an
-  // own enumerable property (displayFull), and how many of those it left to the heading. Each printing has its own,
-  // put back when it ends, because a getter it reads can run an assertion that prints a message of its own
-  let SHOWING = { own: false, hidden: 0 };
+  // own enumerable property (displayFull), how many of those it left to the heading, and its namer: undefined, or a
+  // function its caller passes that returns the text of an object the caller prints in a form of its own (the test
+  // library's asymmetric matchers) and undefined for any other; it is called with the object, the depth the object is
+  // printed at and the depth printing stops at, so the text keeps within the limits a value has there. Each printing
+  // has its own, put back when it ends, because a getter it reads can run an assertion that prints a message of its own
+  let SHOWING = { own: false, hidden: 0, named: undefined };
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const isSet = brand(getOwnPropertyDescriptor(Set.prototype, 'size').get);
@@ -303,20 +306,25 @@
     }
     if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm) : displayError(v, depth);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
+    if (!consoleForm && SHOWING.named !== undefined) {
+      const name = SHOWING.named(v, depth, DEPTH);
+      if (name !== undefined) return { text: name, multi: false };
+    }
     const p = properties(v, depth, consoleForm, []);
     return { text: p.entries.length === 0 ? '{}' : join('', '{', '}', p.entries, p.multi), multi: p.multi };
   }
   const inspect = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, true).text; };
   shared.inspect = inspect;
-  // one display-form printing; seen, when given, is told how many own names and messages were left to a heading
-  const displayAs = (v, own, seen) => {
-    const outer = SHOWING, mine = { own, hidden: 0 };
+  // one display-form printing; seen, when given, is told how many own names and messages were left to a heading, and
+  // named, when given, is its namer (SHOWING)
+  const displayAs = (v, own, seen, named) => {
+    const outer = SHOWING, mine = { own, hidden: 0, named };
     SHOWING = mine;
     try { DEPTH = n.inspectDepth(); return render(v, false, 0, false).text; }
     finally { SHOWING = outer; if (seen !== undefined) seen.hidden += mine.hidden; }
   };
-  shared.display = (v, seen) => displayAs(v, false, seen);
-  shared.displayFull = (v) => displayAs(v, true, undefined);
+  shared.display = (v, seen, named) => displayAs(v, false, seen, named);
+  shared.displayFull = (v, named) => displayAs(v, true, undefined, named);
 
   // ---------------- console ----------------
   let groupDepth = 0;
@@ -330,7 +338,7 @@
   const format = (args) => ArrayPrototypeJoin(mapList(args, inspect), ' ');
   const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? StringCtor(args[0]) : 'default');
   const elapsed = (start) => {
-    const ms = n.hrNow() - start;
+    const ms = n.performanceNow() - start;
     return StringCtor(MathRound(ms * 1000) / 1000);
   };
   const console = {
@@ -351,7 +359,7 @@
       emit('count', prefix() + label + ': ' + c);
     },
     countReset(...args) { MapPrototypeSet(counters, labelOf(args), 0); },
-    time(...args) { MapPrototypeSet(timers, labelOf(args), n.hrNow()); },
+    time(...args) { MapPrototypeSet(timers, labelOf(args), n.performanceNow()); },
     timeEnd(...args) {
       const label = labelOf(args);
       if (MapPrototypeHas(timers, label)) { emit('timeEnd', prefix() + label + ': ' + elapsed(MapPrototypeGet(timers, label)) + 'ms'); MapPrototypeDelete(timers, label); }

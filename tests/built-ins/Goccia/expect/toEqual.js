@@ -1,3 +1,5 @@
+import { arrayHolding, objectHolding, lengthTwo, holdingThrough, holdingWith, extendHolding } from "./helpers/self-holding.js";
+
 class Point {
   constructor(x) {
     this.x = x;
@@ -571,5 +573,1519 @@ describe("toEqual with typed arrays", () => {
     const withExtra = new Uint8Array([1]);
     withExtra.extra = 1;
     expect(withExtra).not.toEqual(new Uint8Array([1]));
+  });
+});
+
+describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes", () => {
+  class SubDate extends Date {}
+  class SubRegExp extends RegExp {}
+  class SubNumber extends Number {}
+  class SubBoolean extends Boolean {}
+  class SubURL extends URL {}
+
+  test("compares Dates by time value and treats two invalid Dates as equal", () => {
+    expect(new Date(5)).toEqual(new Date(5));
+    expect(new Date(0)).not.toEqual(new Date(1));
+    expect(new Date(NaN)).toEqual(new Date(NaN));
+    expect(new Date(NaN)).not.toEqual(new Date(0));
+    expect({ at: new Date(0) }).not.toEqual({ at: new Date(1) });
+    expect(new Date(0)).not.toEqual({});
+    expect(new Date(0)).not.toEqual(0);
+    expect(Object.assign(new Date(0), { extra: 1 })).toEqual(new Date(0));
+    expect(new SubDate(0)).toEqual(new Date(0));
+    expect(new SubDate(0)).not.toEqual(new Date(1));
+  });
+
+  test("honours an own valueOf override or a Date-tagged function", () => {
+    const overridden = new Date(0);
+    overridden.valueOf = () => 1;
+    expect(overridden).toEqual(new Date(1));
+    expect(overridden).not.toEqual(new Date(0));
+
+    const fakeDate = () => {};
+    fakeDate[Symbol.toStringTag] = "Date";
+    fakeDate.valueOf = () => 0;
+    expect(new Date(0)).toEqual(fakeDate);
+    expect(new Date(1)).not.toEqual(fakeDate);
+
+    const negZeroDate = { [Symbol.toStringTag]: "Date", valueOf: () => -0 };
+    expect(new Date(0)).toEqual(negZeroDate);
+  });
+
+  test("compares RegExps by source and flags and ignores lastIndex and own keys", () => {
+    expect(/a/gi).toEqual(/a/ig);
+    expect(/a/).not.toEqual(/b/);
+    expect(/a/g).not.toEqual(/a/i);
+    expect(/a/).not.toEqual({});
+
+    const moved = /a/g;
+    moved.lastIndex = 5;
+    expect(moved).toEqual(/a/g);
+    expect(Object.assign(/a/, { extra: 1 })).toEqual(/a/);
+    expect(new SubRegExp("a", "g")).toEqual(/a/g);
+
+    const fakeRegExp = () => {};
+    fakeRegExp[Symbol.toStringTag] = "RegExp";
+    fakeRegExp.source = "a";
+    fakeRegExp.flags = "g";
+    expect(/a/g).toEqual(fakeRegExp);
+    expect(/a/i).not.toEqual(fakeRegExp);
+  });
+
+  test("compares Number objects by primitive value and ignores their own keys", () => {
+    expect(new Number(1)).toEqual(new Number(1));
+    expect(new Number(1)).not.toEqual(new Number(2));
+    expect(new Number(NaN)).toEqual(new Number(NaN));
+    expect(new Number(-0)).not.toEqual(new Number(0));
+    expect(new Number(1)).not.toEqual(1);
+    expect(new Number(1)).not.toEqual({});
+    expect(Object.assign(new Number(1), { extra: 1 })).toEqual(new Number(1));
+    expect(new SubNumber(1)).toEqual(new Number(1));
+
+    const overriddenNum = new Number(1);
+    overriddenNum.valueOf = () => 2;
+    expect(overriddenNum).toEqual(new Number(2));
+    expect(overriddenNum).not.toEqual(new Number(1));
+
+    const fakeNumFn = () => {};
+    fakeNumFn[Symbol.toStringTag] = "Number";
+    fakeNumFn.valueOf = () => 1;
+    expect(new Number(1)).not.toEqual(fakeNumFn);
+  });
+
+  test("compares Boolean objects by primitive value", () => {
+    expect(new Boolean(true)).toEqual(new Boolean(true));
+    expect(new Boolean(true)).not.toEqual(new Boolean(false));
+    expect(new Boolean(true)).not.toEqual(true);
+    expect(new Boolean(true)).not.toEqual({});
+    expect(new SubBoolean(true)).toEqual(new Boolean(true));
+  });
+
+  test("compares String objects by primitive value and their own keys", () => {
+    expect(new String("a")).toEqual(new String("a"));
+    expect(new String("a")).not.toEqual(new String("b"));
+    expect(new String("")).toEqual(new String(""));
+    expect(new String("")).not.toEqual({});
+    expect(new String("a")).not.toEqual("a");
+    expect(new String("a")).not.toEqual({ 0: "a" });
+    expect(new String("a")).not.toEqual(["a"]);
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toEqual(new String("a"));
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toEqual(
+      Object.assign(new String("a"), { extra: 2 }),
+    );
+    expect(Object.assign(new String("a"), { extra: 1 })).toEqual(
+      Object.assign(new String("a"), { extra: 1 }),
+    );
+  });
+
+  test("compares a String object's own entries in order and count, one holding undefined included", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
+    expect(str("a", { x: undefined })).not.toEqual(new String("a"));
+    expect(str("a", { x: 1, y: 2 })).not.toEqual(str("a", { y: 2, x: 1 }));
+    expect(str("a", { x: { p: 1 } })).toEqual(str("a", { x: { p: 1 } }));
+
+    const a = new String("a");
+    a.self = a;
+    const b = new String("a");
+    b.self = b;
+    expect(a).toEqual(b);
+  });
+
+  test("does not match a String object's own key holding undefined with a matcher that accepts undefined", () => {
+    const str = (v) => Object.assign(new String("a"), { x: v });
+    expect(str(undefined)).not.toEqual(str(expect.toBeOneOf([undefined, 1])));
+  });
+
+  test("compares two String objects as iterables: no valueOf call, the same constructor", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    class SubString extends String {}
+    expect(hide(new String("a"), "valueOf", thrower)).toEqual(new String("a"));
+    expect(new String("a")).toEqual(hide(new String("a"), "valueOf", thrower));
+    expect(hide(new String("a"), "valueOf", thrower)).not.toEqual(new String("b"));
+    expect(hide(new String("a"), "valueOf", () => "b")).toEqual(new String("a"));
+    expect(new SubString("a")).not.toEqual(new String("a"));
+    expect(new String("a")).not.toEqual(new SubString("a"));
+    expect([new SubString("a")]).not.toEqual([new String("a")]);
+    expect(new SubString("a")).toEqual(new SubString("a"));
+    expect(new String("a\u{1F600}")).toEqual(new String("a\u{1F600}"));
+  });
+
+  test("iterates a String object with an iterator, toString, Symbol.toPrimitive or size of its own", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    expect(hide(new String("a"), "toString", () => "b")).not.toEqual(new String("a"));
+    expect(hide(new String("a"), Symbol.toPrimitive, () => "b")).not.toEqual(new String("a"));
+    expect(() => expect(hide(new String("a"), "toString", thrower)).toEqual(new String("a")))
+      .toThrow("called");
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "b"))).toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "c"))).not.toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a"))).not.toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "b", "c"))).not.toEqual(new String("ab"));
+    expect(hide(new String("a"), "size", 1)).not.toEqual(new String("a"));
+    expect(hide(new String("a"), "size", 1)).toEqual(hide(new String("a"), "size", 1));
+    class Shout extends String {
+      toString() { return "x"; }
+    }
+    expect(new Shout("a")).toEqual(new Shout("a"));
+    expect(new Shout("a")).not.toEqual(new Shout("b"));
+
+    let closed = 0;
+    const endless = () => ({ next: () => ({ done: false, value: "z" }), return() { closed++; return {}; } });
+    expect(hide(new String("ab"), Symbol.iterator, endless)).not.toEqual(new String("ab"));
+    expect(closed).toBe(1);
+
+    const selfish = () => { const s = new String("a"); return hide(s, Symbol.iterator, ({ *g() { yield s; } }).g); };
+    expect(selfish()).toEqual(selfish());
+  });
+
+  test("reads an unmodified String object from the captured intrinsics beside a modified one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    // every member the comparison reads of the modified object is its own, so only the unmodified one could reach
+    // String.prototype
+    const modified = (text, ...values) => {
+      const s = hide(new String(text), Symbol.iterator, gen(...values));
+      return hide(hide(s, "constructor", String), "size", undefined);
+    };
+    const replacing = (keys, descriptor, run) => {
+      const saved = keys.map((k) => Object.getOwnPropertyDescriptor(String.prototype, k));
+      keys.forEach((k) => Object.defineProperty(String.prototype, k, { ...descriptor, configurable: true }));
+      try {
+        run();
+      } finally {
+        keys.forEach((k, i) => {
+          if (saved[i] === undefined) delete String.prototype[k];
+          else Object.defineProperty(String.prototype, k, saved[i]);
+        });
+      }
+    };
+    const throwing = { get() { throw new Error("String.prototype was read"); } };
+    replacing([Symbol.iterator, "constructor", "size", "toString", Symbol.toPrimitive], throwing, () => {
+      expect(modified("ab", "a", "b")).toEqual(new String("ab"));
+      expect(new String("ab")).toEqual(modified("ab", "a", "b"));
+      expect(modified("ab", "a", "c")).not.toEqual(new String("ab"));
+      expect(new String("ab")).not.toEqual(modified("ab", "a"));
+      expect(new String("a\u{1F600}")).toEqual(modified("a\u{1F600}", "a", "\u{1F600}"));
+      expect([modified("ab", "a", "b")]).toEqual([new String("ab")]);
+    });
+    replacing([Symbol.iterator], { value: gen("z", "z"), writable: true }, () => {
+      expect(modified("ab", "a", "b")).toEqual(new String("ab"));
+      expect(new String("ab")).toEqual(modified("ab", "a", "b"));
+      expect(modified("ab", "z", "z")).not.toEqual(new String("ab"));
+      expect(new String("ab")).toStrictEqual(modified("ab", "a", "b"));
+    });
+    replacing([Symbol.iterator], throwing, () => {
+      expect(modified("ab", "a", "b")).toStrictEqual(new String("ab"));
+    });
+  });
+
+  test("compares a String-tagged object by valueOf alone without an iterator, and by what it yields with one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    const tagged = (text, extra) => ({ [Symbol.toStringTag]: "String", valueOf: () => text, ...extra });
+    expect(new String("a")).toEqual(tagged("a"));
+    expect(tagged("a", { x: 1 })).toEqual(tagged("a", { y: 2 }));
+    expect(tagged("a")).not.toEqual(tagged("b"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).toEqual(new String("a"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).not.toEqual(new String("b"));
+    const bare = () => Object.setPrototypeOf(new String("a"), null);
+    expect(() => expect(bare()).toEqual(bare())).toThrow(TypeError);
+    const one = gen(1);
+    const iterable = (iterator) => ({ [Symbol.toStringTag]: "String", [Symbol.iterator]: iterator, valueOf: thrower });
+    expect(iterable(one)).toEqual(iterable(one));
+    expect(iterable(gen(1))).not.toEqual(iterable(gen(2)));
+    const taggedArray = () => hide(["a"], Symbol.toStringTag, "String");
+    expect(taggedArray()).not.toEqual(taggedArray());
+  });
+
+  test("reads a subclass's or an own valueOf, Symbol.toPrimitive, source, flags and flag property live", () => {
+    class TwoNumber extends Number {
+      valueOf() { return 2; }
+    }
+    expect(new TwoNumber(1)).toEqual(new Number(2));
+    expect(Object.defineProperty(new Date(0), Symbol.toPrimitive, { value: () => 5 })).toEqual(new Date(5));
+    expect(Object.defineProperty(/a/g, "source", { value: "b" })).toEqual(/b/g);
+    expect(Object.defineProperty(/a/g, "flags", { value: "i" })).toEqual(/a/i);
+    expect(Object.defineProperty(/a/, "global", { value: true })).toEqual(/a/g);
+    class MultilineRegExp extends RegExp {
+      get flags() { return "m"; }
+    }
+    expect(new MultilineRegExp("a", "g")).toEqual(/a/m);
+
+    const bool = new Boolean(true);
+    bool.valueOf = () => false;
+    expect(bool).toEqual(new Boolean(false));
+
+    const f = () => {};
+    f[Symbol.toStringTag] = "Number";
+    const g = () => {};
+    g[Symbol.toStringTag] = "Number";
+    expect(f).not.toEqual(g);
+  });
+
+  test("distinguishes boxed Symbol and BigInt objects from primitives and plain objects", () => {
+    const sym = Symbol("a");
+    expect(Object(sym)).not.toEqual(sym);
+    expect(Object(sym)).not.toEqual({});
+    expect(Object(Symbol("a"))).toEqual(Object(Symbol("b")));
+
+    expect(Object(1n)).not.toEqual(1n);
+    expect(Object(1n)).not.toEqual({});
+    expect(Object(1n)).toEqual(Object(2n));
+  });
+
+  test("compares Temporal objects by value and never equates them with plain objects", () => {
+    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).toEqual(
+      Temporal.Instant.from("2025-01-01T00:00:00Z"),
+    );
+    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).not.toEqual(
+      Temporal.Instant.from("2025-01-02T00:00:00Z"),
+    );
+    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).toEqual(
+      Temporal.ZonedDateTime.from("2025-01-01T00:00:00[Etc/UTC]"),
+    );
+    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).not.toEqual(
+      Temporal.ZonedDateTime.from("2025-01-02T00:00:00[UTC]"),
+    );
+    expect(Temporal.PlainDateTime.from("2025-01-01T10:00:00")).not.toEqual(
+      Temporal.PlainDateTime.from("2025-01-01T11:00:00"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).toEqual(
+      Temporal.PlainDate.from("2025-01-01"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual(
+      Temporal.PlainDate.from("2025-01-02"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual({});
+    // an equals of its own decides by whether its answer is truthy, under not as well
+    const answering = (answer) =>
+      Object.defineProperty(Temporal.PlainDate.from("2025-01-01"), "equals", { value: () => answer });
+    expect(answering(1)).toEqual(Temporal.PlainDate.from("2025-01-02"));
+    expect(answering(0)).not.toEqual(Temporal.PlainDate.from("2025-01-01"));
+    expect({ d: answering("") }).not.toEqual({ d: Temporal.PlainDate.from("2025-01-01") });
+    expect(() => expect(answering(0)).toEqual(Temporal.PlainDate.from("2025-01-01"))).toThrow();
+    expect(() => expect(answering(1)).not.toEqual(Temporal.PlainDate.from("2025-01-02"))).toThrow();
+    expect(Temporal.PlainTime.from("10:00:00")).not.toEqual(
+      Temporal.PlainTime.from("11:00:00"),
+    );
+    expect(Temporal.PlainYearMonth.from("2025-01")).not.toEqual(
+      Temporal.PlainYearMonth.from("2025-02"),
+    );
+    expect(Temporal.PlainMonthDay.from("01-01")).not.toEqual(
+      Temporal.PlainMonthDay.from("01-02"),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).toEqual(
+      Temporal.Duration.from({ hours: 1 }),
+    );
+    expect(Temporal.Duration.from({ days: 0 })).toEqual(
+      Temporal.Duration.from({ seconds: 0 }),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
+      Temporal.Duration.from({ minutes: 60 }),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
+      Temporal.Duration.from({ hours: 2 }),
+    );
+  });
+
+  test("compares URLs by href and never equates them with plain or fake objects", () => {
+    expect(new URL("https://a.example")).toEqual(new URL("https://a.example/"));
+    expect(new URL("https://a.example")).not.toEqual(new URL("https://b.example"));
+    expect(new URL("https://a.example")).not.toEqual({});
+    expect(new URL("https://a.example")).not.toEqual({
+      [Symbol.toStringTag]: "URL",
+      href: "https://a.example/",
+    });
+    expect(new SubURL("https://a.example")).toEqual(new URL("https://a.example"));
+
+    const taggedUrl = new URL("https://a.example");
+    Object.defineProperty(taggedUrl, Symbol.toStringTag, { value: "Other" });
+    expect(taggedUrl).toEqual(new URL("https://a.example"));
+  });
+
+  test("distinguishes values by Object.prototype.toString class", () => {
+    expect({ [Symbol.toStringTag]: "A" }).not.toEqual({ [Symbol.toStringTag]: "B" });
+    expect({ [Symbol.toStringTag]: "A" }).not.toEqual({});
+    expect({ [Symbol.toStringTag]: "A", x: 1 }).toEqual({
+      [Symbol.toStringTag]: "A",
+      x: 1,
+    });
+    expect(new ArrayBuffer(1)).not.toEqual({});
+    expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
+    expect(new SharedArrayBuffer(1)).not.toEqual({});
+    expect(new DataView(new ArrayBuffer(1))).not.toEqual({});
+    expect(new WeakMap()).not.toEqual({});
+    expect(Promise.resolve(1)).not.toEqual({});
+
+    const taggedArray = [1];
+    Object.defineProperty(taggedArray, Symbol.toStringTag, { value: "Other" });
+    expect(taggedArray).not.toEqual([1]);
+
+    const taggedSet = new Set([1]);
+    Object.defineProperty(taggedSet, Symbol.toStringTag, { value: "Other" });
+    expect(taggedSet).toEqual(new Set([1]));
+
+    const taggedMap = new Map([["a", 1]]);
+    Object.defineProperty(taggedMap, Symbol.toStringTag, { value: "Other" });
+    expect(taggedMap).toEqual(new Map([["a", 1]]));
+
+    const taggedTyped = new Uint8Array([1]);
+    Object.defineProperty(taggedTyped, Symbol.toStringTag, { value: "Other" });
+    expect(taggedTyped).toEqual(new Uint8Array([1]));
+  });
+
+  test("ignores ArrayBuffer and DataView bytes", () => {
+    expect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer);
+    expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
+      new DataView(new Uint8Array([2]).buffer),
+    );
+  });
+
+  test("applies value equality inside Sets, Maps, toContainEqual, objectContaining and mocks", () => {
+    expect(new Set([new Date(0)])).toEqual(new Set([new Date(0)]));
+    expect(new Set([new Date(0)])).not.toEqual(new Set([new Date(1)]));
+    expect(new Set([new Number(1)])).toEqual(new Set([new Number(1)]));
+    expect(new Set([new Number(1)])).not.toEqual(new Set([new Number(2)]));
+    expect(new Set([new Number(1)])).not.toEqual(new Set([1]));
+    expect(new Set([new String("a")])).not.toEqual(new Set([new String("b")]));
+    expect(new Set([new Boolean(true)])).not.toEqual(new Set([new Boolean(false)]));
+    expect(new Set([/a/])).not.toEqual(new Set([/b/]));
+    expect(new Set([Temporal.PlainDate.from("2025-01-01")])).not.toEqual(
+      new Set([Temporal.PlainDate.from("2025-01-02")]),
+    );
+    expect(new Set([new URL("https://a.example")])).not.toEqual(
+      new Set([new URL("https://b.example")]),
+    );
+
+    expect(new Map([[new Number(1), "a"]])).not.toEqual(
+      new Map([[new Number(2), "a"]]),
+    );
+    expect(new Map([["k", new Date(0)]])).not.toEqual(
+      new Map([["k", new Date(1)]]),
+    );
+
+    expect([new Date(0)]).not.toContainEqual(new Date(1));
+    expect([new Date(0)]).toContainEqual(new Date(0));
+    expect({ at: new Date(0) }).not.toEqual(
+      expect.objectContaining({ at: new Date(1) }),
+    );
+    expect({ at: new Date(0) }).toEqual(
+      expect.objectContaining({ at: new Date(0) }),
+    );
+    expect([new Date(0)]).not.toEqual(expect.arrayContaining([new Date(1)]));
+    expect({ at: new Date(0) }).not.toHaveProperty("at", new Date(1));
+
+    const fn = mock(() => new Date(0));
+    fn(new Date(0));
+    expect(fn).toHaveBeenCalledWith(new Date(0));
+    expect(fn).not.toHaveBeenCalledWith(new Date(1));
+    expect(fn).toHaveReturnedWith(new Date(0));
+    expect(fn).not.toHaveReturnedWith(new Date(1));
+  });
+});
+
+describe("toEqual through a cycle", () => {
+  const one = () => {
+    const a = { v: 1 };
+    a.self = a;
+    return a;
+  };
+  const two = () => {
+    const b = { v: 1 };
+    const b2 = { v: 1, self: b };
+    b.self = b2;
+    return b;
+  };
+  const three = () => {
+    const c = { v: 1 };
+    const c2 = { v: 1 };
+    const c3 = { v: 1, self: c };
+    c.self = c2;
+    c2.self = c3;
+    return c;
+  };
+  // 70 objects, enough for the comparison to start remembering equal pairs: the last key of each literal below, so
+  // they are compared before the other keys, as the keys are compared from the last one down
+  const pad = () => Array.from({ length: 70 }, (_, i) => ({ i }));
+
+  test("an object that holds itself does not equal two objects that hold each other", () => {
+    expect(one()).not.toEqual(two());
+    expect(two()).not.toEqual(one());
+  });
+
+  test("cycles of two and three objects are unequal", () => {
+    expect(two()).not.toEqual(three());
+    expect(three()).not.toEqual(two());
+  });
+
+  test("equal cycles of the same length still compare equal from any starting object", () => {
+    expect(two()).toEqual(two());
+    expect(two()).toEqual(two().self);
+    expect(three()).toEqual(three().self.self);
+  });
+
+  test("an object met again beside another expected value is unequal, on the received or the expected side", () => {
+    const leadIn = () => ({ v: 1, self: one() });
+    expect(one()).not.toEqual(leadIn());
+    expect(leadIn()).not.toEqual(one());
+  });
+
+  test("array cycles of different lengths are unequal", () => {
+    const arrayOne = () => {
+      const a = [];
+      a.push(a);
+      return a;
+    };
+    const arrayTwo = () => {
+      const b1 = [];
+      b1.push([b1]);
+      return b1;
+    };
+    expect(arrayOne()).not.toEqual(arrayTwo());
+    expect(arrayTwo()).not.toEqual(arrayOne());
+    expect(arrayTwo()).toEqual(arrayTwo());
+  });
+
+  test("a cycle through an object and an array is unequal to one of a different length", () => {
+    const period1 = () => {
+      const a = { v: 1 };
+      a.n = [a];
+      return a;
+    };
+    const period2 = () => {
+      const b1 = { v: 1 };
+      const b2 = { v: 1, n: [b1] };
+      b1.n = [b2];
+      return b1;
+    };
+    expect(period1()).not.toEqual(period2());
+    expect(period2()).not.toEqual(period1());
+    expect(period1()).toEqual(period1());
+  });
+
+  test("an object held in its own array does not equal one that reaches it through another object", () => {
+    // toStrictEqual takes these as equal: the path starts again at the first array there (toStrictEqual.js)
+    const self = () => {
+      const o = { arr: [] };
+      o.arr.push(o);
+      return o;
+    };
+    const leadIn = () => {
+      const B = [];
+      B.push({ arr: B });
+      return { arr: B };
+    };
+    expect(self()).not.toEqual(leadIn());
+  });
+
+  test("a pair leaves the path once compared, so one shared object may meet distinct equal copies", () => {
+    const shared = { v: 1 };
+    expect({ x: shared, y: shared }).toEqual({ x: { v: 1 }, y: { v: 1 } });
+    expect({ x: { v: 1 }, y: { v: 1 } }).toEqual({ x: shared, y: shared });
+    const cyclic = one();
+    expect({ x: cyclic, y: cyclic }).toEqual({ x: one(), y: one() });
+    expect({ x: one(), y: one() }).toEqual({ x: cyclic, y: cyclic });
+    expect({ x: cyclic, y: cyclic }).not.toEqual({ x: one(), y: two() });
+  });
+
+  test("a cycle through a Set is looked up on the received side only", () => {
+    const setOne = () => {
+      const s = new Set();
+      const o = { s };
+      s.add(o);
+      return o;
+    };
+    const setTwo = () => {
+      const s1 = new Set();
+      const s2 = new Set();
+      const o1 = { s: s1 };
+      s1.add({ s: s2 });
+      s2.add(o1);
+      return o1;
+    };
+    expect(setOne()).not.toEqual(setTwo());
+    expect(setTwo()).toEqual(setOne());
+    expect(setOne()).toEqual(setOne());
+  });
+
+  test("a cycle through a Map is looked up on the received side only", () => {
+    const mapOne = () => {
+      const m = new Map();
+      const o = { m };
+      m.set("k", o);
+      return o;
+    };
+    const mapTwo = () => {
+      const m1 = new Map();
+      const m2 = new Map();
+      const o1 = { m: m1 };
+      m1.set("k", { m: m2 });
+      m2.set("k", o1);
+      return o1;
+    };
+    expect(mapOne()).not.toEqual(mapTwo());
+    expect(mapTwo()).toEqual(mapOne());
+    expect(mapOne()).toEqual(mapOne());
+  });
+
+  test("a cycle through String objects is looked up on the received side only", () => {
+    const self = () => {
+      const s = new String("a");
+      s.self = s;
+      return s;
+    };
+    const ring = () => {
+      const t1 = new String("a");
+      const t2 = new String("a");
+      const t3 = new String("a");
+      t1.self = t2;
+      t2.self = t3;
+      t3.self = t1;
+      return t1;
+    };
+    expect(self()).not.toEqual(ring());
+    expect({ x: self() }).not.toEqual({ x: ring() });
+    expect(ring()).toEqual(self());
+  });
+
+  const receivedSideOnly = (make) => {
+    const leadIn = () => {
+      const x = make();
+      x.self = x;
+      const a = make();
+      a.self = x;
+      return a;
+    };
+    const self = () => {
+      const b = make();
+      b.self = b;
+      return b;
+    };
+    const two = () => {
+      const b1 = make();
+      const b2 = make();
+      b1.self = b2;
+      b2.self = b1;
+      return b1;
+    };
+    expect(leadIn()).toEqual(self());
+    expect(self()).not.toEqual(leadIn());
+    expect(self()).not.toEqual(two());
+    expect(self()).toEqual(self());
+  };
+
+  test("a cycle through a typed array is looked up on the received side only", () => {
+    receivedSideOnly(() => new Uint8Array(1));
+  });
+
+  test("a cycle through another iterable is looked up on the received side only", () => {
+    receivedSideOnly(() => ({ t: 1, *[Symbol.iterator]() {} }));
+  });
+
+  test("a typed array met again inside a Set's member is unequal even to itself when paired with another", () => {
+    const t = new Uint8Array(1);
+    const set = new Set();
+    t.up = set;
+    set.add({ s: set, t });
+    const other = new Set();
+    other.add({ s: other, t });
+    expect({ s: set, t }).not.toEqual({ s: other, t });
+  });
+
+  test("a String object met again inside its own entries is unequal even to itself when paired with another", () => {
+    const h = new String("a");
+    h.o = { x: h };
+    expect(h).not.toEqual(Object.assign(new String("a"), { o: { x: h } }));
+  });
+
+  test("an asymmetric matcher inside a Set member compares with the Set's cycle stack", () => {
+    const set = new Set();
+    set.add({ k: set });
+    expect(set).not.toEqual(new Set([expect.objectContaining({ k: set })]));
+  });
+
+  test("arrayContaining and objectContaining take the sample first, so a Set's cycle stack looks on the received side", () => {
+    const ring = () => {
+      const s = new Set();
+      s.add([s]);
+      return s;
+    };
+    const keyed = () => {
+      const s = new Set();
+      s.add({ s });
+      return s;
+    };
+    const mapped = () => {
+      const m = new Map();
+      m.set("k", [m]);
+      return m;
+    };
+    expect(ring()).toEqual(new Set([expect.arrayContaining([ring()])]));
+    expect(keyed()).toEqual(new Set([expect.objectContaining({ s: keyed() })]));
+    expect(mapped()).toEqual(new Map([["k", expect.arrayContaining([mapped()])]]));
+  });
+
+  test("a Set met again inside its own member is unequal even to itself when paired with another", () => {
+    const held = new Set();
+    held.add({ x: held });
+    expect(held).not.toEqual(new Set([{ x: held }]));
+  });
+
+  test("a Set met again through a Map inside its own member is unequal even to itself when paired with another", () => {
+    const set = new Set();
+    const map = new Map([["k", set]]);
+    set.add({ m: map });
+    expect(set).not.toEqual(new Set([{ m: map }]));
+  });
+
+  test("error cause cycles of different lengths are unequal", () => {
+    const causeOne = () => {
+      const e = new Error("m");
+      e.cause = e;
+      return e;
+    };
+    const causeTwo = () => {
+      const e1 = new Error("m");
+      const e2 = new Error("m");
+      e1.cause = e2;
+      e2.cause = e1;
+      return e1;
+    };
+    expect(causeOne()).not.toEqual(causeTwo());
+    expect(causeTwo()).not.toEqual(causeOne());
+  });
+
+  test("toContainEqual reads a cycle the same way", () => {
+    expect([one()]).not.toContainEqual(two());
+    expect([one()]).toContainEqual(one());
+  });
+
+  test("a pair equal where its cycle closed is compared again where the cycle meets another partner", () => {
+    const m = { up: null };
+    const A = { down: m };
+    m.up = A;
+    const n = { up: null };
+    const B = { down: n };
+    n.up = B;
+    expect({ q: A, p: m, pad: pad() }).not.toEqual({ q: { down: n }, p: n, pad: pad() });
+  });
+
+  test("a pair of arrays equal where its cycle closed is compared again where the cycle meets another partner", () => {
+    const m = [null];
+    const A = [m];
+    m[0] = A;
+    const n = [null];
+    const B = [n];
+    n[0] = B;
+    expect({ q: A, p: m, pad: pad() }).not.toEqual({ q: [n], p: n, pad: pad() });
+  });
+
+  test("a pair equal where its cycle closed through a Set is compared again where the Set meets another", () => {
+    const x = {};
+    const U = new Set([{ up: x }]);
+    x.s = U;
+    const y = {};
+    y.s = new Set([{ up: y }]);
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Set([{ up: y }]), first: y, pad: pad() });
+  });
+
+  test("a pair equal where its cycle closed through a String object is compared again where it meets another", () => {
+    const str = (up) => Object.assign(new String("a"), { m: { up } });
+    const x = {};
+    const U = str(x);
+    x.s = U;
+    const y = {};
+    y.s = str(y);
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: str(y), first: y, pad: pad() });
+  });
+
+  test("a pair equal through an object both sides hold is compared again elsewhere", () => {
+    const m = { k2: null };
+    const x = { p: { k: m } };
+    m.k2 = x;
+    const y = { p: { k: m } };
+    expect({ second: x.p, first: x, pad: pad() }).not.toEqual({ second: { k: { k2: y } }, first: y, pad: pad() });
+  });
+
+  test("a pair equal without the cause its expected error lacks is compared again where the cause is expected", () => {
+    const x = {};
+    const U = new Error("m", { cause: x });
+    x.e = U;
+    const y = { e: new Error("m") };
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Error("m", { cause: y }), first: y, pad: pad() });
+  });
+
+  test("a pair equal through a member both Sets hold is compared again elsewhere", () => {
+    const x = { o: {} };
+    const m = { up: x };
+    const U = new Set([m]);
+    x.s = U;
+    const y = { o: {}, s: new Set([m]) };
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Set([{ up: y }]), first: y, pad: pad() });
+  });
+
+  test("a pair equal through a key both Maps hold is compared again elsewhere", () => {
+    const x = { o: {} };
+    const m = { up: x };
+    const U = new Map([[m, 1]]);
+    x.s = U;
+    const y = { o: {}, s: new Map([[m, 1]]) };
+    expect({ second: U, first: x, pad: pad() }).not.toEqual({ second: new Map([[{ up: y }, 1]]), first: y, pad: pad() });
+  });
+
+});
+
+describe("toEqual with matchers whose samples hold themselves", () => {
+  expect.extend({
+    toHoldAnything() {
+      return { pass: true, message: () => "" };
+    },
+  });
+  const standard = { version: 1, vendor: "test", validate: () => ({ value: 1 }) };
+  const oneOfHolding = () => {
+    const sample = [];
+    const m = expect.toBeOneOf(sample);
+    sample.push(m);
+    return m;
+  };
+  const schemaHolding = () => {
+    const sample = { "~standard": standard };
+    const m = expect.schemaMatching(sample);
+    sample.self = m;
+    return m;
+  };
+
+  test("two arrayContaining matchers are equal", () => {
+    expect(arrayHolding()).toEqual(arrayHolding());
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect(objectHolding()).toEqual(objectHolding());
+  });
+
+  test("two toBeOneOf matchers are equal", () => {
+    expect(oneOfHolding()).toEqual(oneOfHolding());
+  });
+
+  test("two schemaMatching matchers are equal", () => {
+    expect(schemaHolding()).toEqual(schemaHolding());
+  });
+
+  test("two expect.extend matchers are equal", () => {
+    expect(extendHolding("toHoldAnything")).toEqual(extendHolding("toHoldAnything"));
+  });
+
+  test("two expect.not matchers are equal", () => {
+    expect(arrayHolding(expect.not)).toEqual(arrayHolding(expect.not));
+    expect(objectHolding(expect.not)).toEqual(objectHolding(expect.not));
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(arrayHolding()).not.toEqual(arrayHolding(expect.not));
+  });
+
+  test("one matcher is equal to itself", () => {
+    const m = arrayHolding();
+    expect(m).toEqual(m);
+  });
+
+  test("a cycle through two matchers of different kinds", () => {
+    const make = () => {
+      const sample = {};
+      const m = expect.arrayContaining([expect.objectContaining(sample)]);
+      sample.m = m;
+      return m;
+    };
+    expect(make()).toEqual(make());
+  });
+
+  test("a cycle through a plain object", () => {
+    expect(holdingThrough((m) => ({ m }))).toEqual(holdingThrough((m) => ({ m })));
+  });
+
+  test("a cycle through an array", () => {
+    expect(holdingThrough((m) => [m])).toEqual(holdingThrough((m) => [m]));
+  });
+
+  test("a cycle through a Set", () => {
+    expect(holdingThrough((m) => new Set([m]))).toEqual(holdingThrough((m) => new Set([m])));
+  });
+
+  test("a cycle through a Map", () => {
+    expect(holdingThrough((m) => new Map([["k", m]]))).toEqual(holdingThrough((m) => new Map([["k", m]])));
+  });
+
+  test("a cycle through a plain object outside the matcher", () => {
+    const make = () => {
+      const o = {};
+      o.m = expect.arrayContaining([o]);
+      return o;
+    };
+    expect(make()).toEqual(make());
+  });
+
+  test("two cycles of length two are equal", () => {
+    expect(lengthTwo()).toEqual(lengthTwo());
+  });
+
+  test("cycles of length one and two are not equal", () => {
+    expect(arrayHolding()).not.toEqual(lengthTwo());
+  });
+
+  test("samples that differ beside the cycle are not equal", () => {
+    expect(holdingWith(1)).not.toEqual(holdingWith(2));
+  });
+
+  test("samples that agree beside the cycle are equal", () => {
+    expect(holdingWith(1)).toEqual(holdingWith(1));
+  });
+
+  test("as Set members", () => {
+    expect(new Set([arrayHolding()])).toEqual(new Set([arrayHolding()]));
+  });
+
+  test("a matcher met again beside another partner is not equal to it", () => {
+    // m1 and m3 share their sample [m1]: below the pair (m1, m2), m1 meets m3
+    const sample = [];
+    const m1 = expect.arrayContaining(sample), m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).not.toEqual(expect.arrayContaining([m3]));
+  });
+
+  test("a matcher met again beside itself is equal to it", () => {
+    const m1 = arrayHolding();
+    expect(m1).toEqual(expect.arrayContaining([m1]));
+  });
+
+  test("a pair found equal only because the matchers met again is not remembered", () => {
+    // after the padding, first finds [m1, {}] equal to [m2, {}] because the pair (m1, m2) is met again on its path;
+    // second compares the same two arrays below the pair (m1, m4), where m1 meets m2 beside another partner
+    const pad = () => Array.from({ length: 70 }, (_, i) => ({ i }));
+    const x = [], y = [];
+    const m1 = expect.arrayContaining([x]), m2 = expect.arrayContaining([y]), m4 = expect.arrayContaining([y]);
+    x.push(m1, {});
+    y.push(m2, {});
+    expect({ second: m1, first: m1, pad: pad() }).not.toEqual({ second: m4, first: m2, pad: pad() });
+  });
+});
+
+describe("toEqual on shared objects", () => {
+  const pad = () => Array.from({ length: 70 }, (_, i) => ({ i }));
+
+  test("an asymmetric matcher in a shared object runs on every path", () => {
+    let calls = 0;
+    const counted = expect.toSatisfy((v) => {
+      calls++;
+      return v === 1;
+    });
+    const s = { in: { m: 1 } };
+    const t = { in: { m: counted } };
+    expect({ y: s, x: s, pad: pad() }).toEqual({ y: t, x: t, pad: pad() });
+    expect(calls).toBe(2);
+  });
+
+  test("a getter on a shared object runs on every path while the comparison is small", () => {
+    let reads = 0;
+    const s = {
+      get v() {
+        reads++;
+        return 1;
+      },
+      o: {},
+    };
+    const t = { v: 1, o: {} };
+    // Vitest's key step reads the received value twice on each path: once to count the defined keys, once to compare
+    expect({ x: s, y: s }).toEqual({ x: t, y: t });
+    expect(reads).toBe(4);
+    reads = 0;
+    // the keys are compared from the last one down, so the padding comes first and the second path meets the memo
+    expect({ y: s, x: s, pad: pad() }).toEqual({ y: t, x: t, pad: pad() });
+    expect(reads).toBe(2);
+  });
+
+  // 2^30 paths through 31 objects: comparing every path would outlast the file's time limit
+  const shared = (leaf) => Array.from({ length: 30 }).reduce((e) => ({ x: e, y: e }), leaf);
+  const levels = (node) => Array.from({ length: 30 }).reduce(node, { v: 1 });
+
+  test("an object shared down many levels is compared once per pair", () => {
+    expect(shared({ v: 1 })).toEqual(shared({ v: 1 }));
+    expect(shared({ v: 1 })).not.toEqual(shared({ v: 2 }));
+  });
+
+  test("an object shared down many levels above an array is compared once per pair", () => {
+    expect(shared([{ v: 1 }])).toEqual(shared([{ v: 1 }]));
+  });
+
+  test("an object shared down many levels above a Set is compared once per pair", () => {
+    expect(shared(new Set([{ a: 1 }]))).toEqual(shared(new Set([{ a: 1 }])));
+  });
+
+  test("an object shared down many levels above a Map is compared once per pair", () => {
+    expect(shared(new Map([["k", { a: 1 }]]))).toEqual(shared(new Map([["k", { a: 1 }]])));
+  });
+
+  test("an object shared down many levels above a String object is compared once per pair", () => {
+    expect(shared(Object.assign(new String("ab"), { o: { a: 1 } }))).toEqual(
+      shared(Object.assign(new String("ab"), { o: { a: 1 } })),
+    );
+  });
+
+  test("an object shared within each side that meets several partners is compared once per pair", () => {
+    // each received object meets three expected objects, which hold the same three children in rotated order
+    const rotated = (bs) => [0, 1, 2].map((i) => ({ l: bs[i % 3], m: bs[(i + 1) % 3], r: bs[(i + 2) % 3] }));
+    const [a, bs] = Array.from({ length: 30 }).reduce(
+      ([x, ys]) => [{ l: x, m: x, r: x }, rotated(ys)],
+      [{ v: 1 }, [{ v: 1 }, { v: 1 }, { v: 1 }]],
+    );
+    expect(a).toEqual(bs[0]);
+  });
+
+  test("a Map shared down many levels is compared once per pair", () => {
+    const maps = () => levels((e) => new Map([["x", e], ["y", e]]));
+    expect(maps()).toEqual(maps());
+  });
+
+  test("a Set shared down many levels is compared once per pair", () => {
+    const sets = () => levels((e) => new Set([{ x: e }, { y: e }]));
+    expect(sets()).toEqual(sets());
+  });
+
+  test("a String object shared down many levels is compared once per pair", () => {
+    const strings = () => levels((e) => Object.assign(new String("a"), { x: e, y: e }));
+    expect(strings()).toEqual(strings());
+  });
+
+  test("an object holding a built-in matcher on a value, shared down many levels, is compared once per pair", () => {
+    expect(shared({ v: 1, s: "ab" })).toEqual(shared({ v: expect.any(Number), s: expect.stringContaining("a") }));
+    expect(shared({ v: 1 })).not.toEqual(shared({ v: expect.any(String) }));
+  });
+
+  test("an object holding a function both sides hold, shared down many levels, is compared once per pair", () => {
+    const f = () => 1;
+    expect(shared({ f })).toEqual(shared({ f }));
+  });
+});
+
+// Some of these tests pin rules that held before every candidate was compared (the has and get shortcuts, the first
+// unmatched member ending the comparison, a value compared only where its key matched): they guard them against it
+describe("toEqual compares a Set member or Map entry with every candidate, as Vitest does", () => {
+  class Boom extends Error {}
+  const boom = () => ({
+    get v() {
+      throw new Boom("read");
+    },
+  });
+  // a key whose getter throws once it is compared with any received object, as Vitest reads every value of both
+  // before it compares a key; the second received key is a primitive, which is never walked, so only the first
+  // entry's comparison with every expected key reaches the getter
+  const boomKey = () => ({
+    get k() {
+      throw new Boom("read");
+    },
+  });
+  // an expected member that records each received value it is compared with
+  const recording = (seen, value) =>
+    expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === value;
+    });
+
+  test("a later Set candidate's getter runs after an earlier one matched", () => {
+    expect(() =>
+      expect(new Set([{ v: 1 }, 2])).not.toEqual(new Set([{ v: 1 }, boom()])),
+    ).toThrow(Boom);
+  });
+
+  test("a later Map key's getter runs after an earlier entry matched", () => {
+    expect(() =>
+      expect(new Map([[{ k: 1 }, 1], [2, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boomKey(), 3]])),
+    ).toThrow(Boom);
+  });
+
+  test("a Set of one object equals another such Set", () => {
+    expect(new Set([{ v: 1 }])).toEqual(new Set([{ v: 1 }]));
+  });
+
+  test("Sets of objects in another order still compare equal", () => {
+    expect(new Set([{ v: 1 }, { v: 2 }])).toEqual(new Set([{ v: 2 }, { v: 1 }]));
+  });
+
+  test("each received Set member is compared with every expected member", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Set([a, b])).toEqual(new Set([recording(first, 1), recording(second, 2)]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("a received Set member the expected Set holds is compared with nothing", () => {
+    const seen = [];
+    const shared = { v: 1 };
+    expect(new Set([shared, 2])).not.toEqual(new Set([recording(seen, 9), shared]));
+    expect(seen).toEqual([2]);
+  });
+
+  test("the first received Set member that matches nothing ends the comparison", () => {
+    const first = [], second = [];
+    const unmatched = { w: 9 };
+    expect(new Set([unmatched, { v: 1 }])).not.toEqual(new Set([recording(first, 1), recording(second, 1)]));
+    expect(first).toEqual([unmatched]);
+    expect(second).toEqual([unmatched]);
+  });
+
+  test("members of nested Sets are compared with every candidate too", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Set([new Set([a, b])])).toEqual(new Set([new Set([recording(first, 1), recording(second, 2)])]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("each received Map entry's key is compared with every expected key", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Map([[a, 1], [b, 2]])).toEqual(new Map([[recording(first, 1), 1], [recording(second, 2), 2]]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("a Map entry's value is compared only with the values whose key matched", () => {
+    const one = [], two = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect(new Map([[{ k: 1 }, a], [{ k: 2 }, b]])).toEqual(
+      new Map([[{ k: 2 }, recording(two, 2)], [{ k: 1 }, recording(one, 1)]]),
+    );
+    expect(one).toEqual([a]);
+    expect(two).toEqual([b]);
+  });
+
+  test("a Map entry whose value equals the one under its key is compared once", () => {
+    const seen = [];
+    const key = {}, value = { v: 1 };
+    expect(new Map([[key, value]])).toEqual(new Map([[key, recording(seen, 1)]]));
+    expect(seen).toEqual([value]);
+  });
+
+  test("a Map entry whose value differs from the one under its key is compared with the entries again", () => {
+    const seen = [];
+    const key = {}, value = { v: 2 };
+    expect(new Map([[key, value]])).not.toEqual(new Map([[key, recording(seen, 1)]]));
+    expect(seen).toEqual([value, value]);
+  });
+
+  test("an asymmetric matcher on a later Set candidate runs, and what it throws propagates", () => {
+    const throwing = expect.toSatisfy(() => {
+      throw new Boom("matcher");
+    });
+    expect(() => expect(new Set([{ v: 1 }, { v: 1 }])).toEqual(new Set([{ v: 1 }, throwing]))).toThrow(Boom);
+  });
+
+  test("the first received Map entry that matches nothing ends the comparison", () => {
+    const first = [], second = [];
+    const unmatched = { w: 9 };
+    expect(new Map([[unmatched, 1], [{ v: 1 }, 1]])).not.toEqual(
+      new Map([[recording(first, 1), 1], [recording(second, 1), 1]]),
+    );
+    expect(first).toEqual([unmatched]);
+    expect(second).toEqual([unmatched]);
+  });
+});
+
+describe("toEqual keeps its cycle verdicts for Sets and Maps while comparing every candidate", () => {
+  test("a Set that holds itself and an object equals another such Set", () => {
+    const a = new Set([{ v: 1 }]);
+    a.add(a);
+    const b = new Set([{ v: 1 }]);
+    b.add(b);
+    expect(a).toEqual(b);
+  });
+
+  test("a Set that holds itself does not equal two Sets that hold each other", () => {
+    const self = new Set();
+    self.add(self);
+    const b1 = new Set();
+    const b2 = new Set([b1]);
+    b1.add(b2);
+    expect(self).not.toEqual(b1);
+  });
+
+  test("two Sets that hold each other equal a Set that holds itself", () => {
+    const self = new Set();
+    self.add(self);
+    const a1 = new Set();
+    const a2 = new Set([a1]);
+    a1.add(a2);
+    expect(a1).toEqual(self);
+  });
+
+  test("two Maps that hold each other equal a Map that holds itself", () => {
+    const m1 = new Map();
+    const m2 = new Map([["k", m1]]);
+    m1.set("k", m2);
+    const m = new Map();
+    m.set("k", m);
+    expect(m1).toEqual(m);
+  });
+
+  test("a Map that is its own key and value equals another such Map", () => {
+    const k = new Map();
+    k.set(k, k);
+    const j = new Map();
+    j.set(j, j);
+    expect(k).toEqual(j);
+  });
+});
+
+// Vitest's toContainEqual, toHaveProperty with a value and return-value matchers pass no iterableEquality, so they
+// take any two Sets as equal there; these tests pin Goccia's own rule for them
+describe("toContainEqual compares a Set member with every candidate", () => {
+  const recording = (seen, value) =>
+    expect.toSatisfy((x) => {
+      seen.push(x);
+      return x !== null && typeof x === "object" && x.v === value;
+    });
+
+  test("an element's Set member is compared with every expected member", () => {
+    const first = [], second = [];
+    const a = { v: 1 }, b = { v: 2 };
+    expect([new Set([a, b])]).toContainEqual(new Set([recording(first, 1), recording(second, 2)]));
+    expect(first).toEqual([a, b]);
+    expect(second).toEqual([a, b]);
+  });
+
+  test("the elements are still searched only up to the first that matches", () => {
+    const seen = [];
+    const a = { v: 1 }, b = { v: 1 };
+    expect([a, b]).toContainEqual(recording(seen, 1));
+    expect(seen).toEqual([a]);
+  });
+});
+
+describe("toEqual reads every value of both sides and counts the defined keys before it compares them, as Vitest does", () => {
+  class Boom extends Error {}
+  const boom = () => ({
+    get v() {
+      throw new Boom("read");
+    },
+  });
+  // o (a new object by default) with keys that are getters recording each read in log, under the name side.key
+  const logged = (log, side, entries, o = {}) => {
+    for (const [k, value] of entries)
+      Object.defineProperty(o, k, {
+        get() {
+          log.push(`${side}.${k}`);
+          return value;
+        },
+        enumerable: true,
+      });
+    return o;
+  };
+  const undefinedOrOne = () => expect.toBeOneOf([undefined, 1]);
+
+  test("an expected getter whose key the received object lacks runs", () => {
+    expect(() => expect({ k: 1 }).not.toEqual(boom())).toThrow(Boom);
+  });
+
+  test("an expected getter runs when the received object has more keys", () => {
+    expect(() => expect({ k: 1, x: 1 }).not.toEqual(boom())).toThrow(Boom);
+  });
+
+  // Vitest's hasDefinedKey checks Object.hasOwn when a key's turn comes, and Object.entries reads a key's own
+  // descriptor then
+  // p comes before q, so p's getter deletes q before q's turn
+  const deleting = (o) =>
+    Object.assign(
+      Object.defineProperty(o, "p", {
+        get() {
+          delete o.q;
+          return 1;
+        },
+        enumerable: true,
+      }),
+      { q: 2 },
+    );
+
+  test("a key a getter deleted before its turn still does not count, though the prototype holds it", () => {
+    expect(deleting(Object.create({ q: 3 }))).not.toEqual({ p: 1, q: 3 });
+  });
+
+  test("a typed array's or String object's own key a getter deleted before its turn is no entry", () => {
+    expect(deleting(new Uint8Array([1]))).toEqual(Object.assign(new Uint8Array([1]), { p: 1 }));
+    expect(deleting(new String("x"))).toEqual(Object.assign(new String("x"), { p: 1 }));
+  });
+
+  test("a received getter whose key the expected object lacks still runs", () => {
+    const received = Object.defineProperty({}, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(received).not.toEqual({ k: 1 })).toThrow(Boom);
+  });
+
+  test("an expected Set member's getter runs against a member without its key", () => {
+    expect(() => expect(new Set([{ k: 1 }])).not.toEqual(new Set([boom()]))).toThrow(Boom);
+  });
+
+  test("an expected Map key's getter runs against a key without it", () => {
+    expect(() =>
+      expect(new Map([[{ k: 1 }, 1], [{ k: 2 }, 2]])).not.toEqual(new Map([[{ k: 1 }, 1], [boom(), 3]])),
+    ).toThrow(Boom);
+  });
+
+  test("an expected getter runs after an earlier key already differs", () => {
+    const expected = Object.defineProperty({ a: 2 }, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect({ a: 1, v: 1 }).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("an expected array element's getter runs after an earlier element already differs", () => {
+    const expected = Object.defineProperty([9, 0], "1", {
+      get() {
+        throw new Boom("read");
+      },
+    });
+    expect(() => expect([1, 2]).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("a non-enumerable or inherited getter is never read", () => {
+    const hidden = Object.defineProperty({ k: 1 }, "v", {
+      get() {
+        throw new Boom("read");
+      },
+    });
+    const inherited = Object.create(boom());
+    inherited.k = 1;
+    expect({ k: 1 }).toEqual(hidden);
+    expect({ k: 1 }).toEqual(inherited);
+  });
+
+  test("the received values are read, then the expected ones, then each key from the last is compared", () => {
+    const log = [];
+    const received = logged(log, "r", [["a", 1], ["b", 2]]);
+    const expected = logged(log, "e", [["a", 1], ["b", 2]]);
+    expect(received).toEqual(expected);
+    expect(log).toEqual(["r.a", "r.b", "e.a", "e.b", "e.b", "r.b", "e.b", "e.a", "r.a", "e.a"]);
+  });
+
+  test("a nested getter below the last key runs before an earlier key is compared", () => {
+    expect(() => expect({ a: 1, o: { v: 1 } }).not.toEqual({ a: 2, o: boom() })).toThrow(Boom);
+  });
+
+  test("a nested getter below an earlier key does not run once the last key differs", () => {
+    expect({ o: { v: 1 }, a: 1 }).not.toEqual({ o: boom(), a: 2 });
+  });
+
+  test("a String object's entry getter between two differing entries runs", () => {
+    const received = Object.assign(new String("a"), { x: 1 });
+    Object.defineProperty(received, "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    received.z = 1;
+    expect(() => expect(received).not.toEqual(Object.assign(new String("a"), { x: 2, g: 1, z: 2 }))).toThrow(Boom);
+  });
+
+  test("a String object's entries are compared from the last one down", () => {
+    const str = (o) => Object.assign(new String("a"), o);
+    expect(() => expect(str({ x: 1, o: { v: 1 } })).not.toEqual(str({ x: 2, o: boom() }))).toThrow(Boom);
+    expect(str({ o: { v: 1 }, x: 1 })).not.toEqual(str({ o: boom(), x: 2 }));
+  });
+
+  test("a typed array's own getter between two differing keys runs", () => {
+    const received = Object.assign(new Uint8Array([1]), { x: 1 });
+    Object.defineProperty(received, "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    received.z = 1;
+    expect(() => expect(received).not.toEqual(Object.assign(new Uint8Array([1]), { x: 2, g: 1, z: 2 }))).toThrow(Boom);
+  });
+
+  test("a String object's own getter still does not run when its characters differ", () => {
+    const expected = Object.defineProperty(new String("b"), "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(new String("a")).not.toEqual(expected);
+  });
+
+  test("a typed array's own getter still does not run when its elements differ", () => {
+    const tagged = (values) =>
+      Object.defineProperty(new Uint8Array(values), "g", {
+        get() {
+          throw new Boom("read");
+        },
+        enumerable: true,
+      });
+    expect(new Uint8Array([1])).not.toEqual(tagged([2]));
+    expect(new Uint8Array([1])).not.toEqual(tagged([1, 2]));
+  });
+
+  test("a String object's and a typed array's own getters are read once on each side", () => {
+    const log = [];
+    const entries = [["x", 1], ["y", 2]];
+    expect(logged(log, "r", entries, new String("a"))).toEqual(logged(log, "e", entries, new String("a")));
+    expect(logged(log, "r", entries, new Uint8Array([1]))).toEqual(logged(log, "e", entries, new Uint8Array([1])));
+    expect(log).toEqual(["r.x", "r.y", "e.x", "e.y", "r.x", "r.y", "e.x", "e.y"]);
+  });
+
+  test("an error's and another iterable's own getters are read once on each side", () => {
+    class Bag {
+      constructor(items) {
+        this.items = items;
+      }
+      *[Symbol.iterator]() {
+        yield* this.items;
+      }
+    }
+    const log = [];
+    const entries = [["x", 1], ["y", 2]];
+    expect(logged(log, "r", entries, new Error("m"))).toEqual(logged(log, "e", entries, new Error("m")));
+    expect(logged(log, "r", entries, new Bag([1]))).toEqual(logged(log, "e", entries, new Bag([1])));
+    expect(log).toEqual(["r.x", "r.y", "e.x", "e.y", "r.x", "r.y", "e.x", "e.y"]);
+  });
+
+  test("a typed array's own key holding undefined does not match a missing key, as a String object's does not", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect(tagged(undefined)).not.toEqual(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toEqual(tagged(undefined));
+    expect({ v: tagged(undefined) }).not.toEqual({ v: new Uint8Array([1]) });
+    expect(Object.assign(new String("a"), { x: undefined })).not.toEqual(new String("a"));
+  });
+
+  test("a typed array's own key holding undefined matches only another undefined", () => {
+    const tagged = (x) => Object.assign(new Uint8Array([1]), { x });
+    expect(tagged(undefined)).toEqual(tagged(undefined));
+    expect(tagged(undefined)).not.toEqual(tagged(undefinedOrOne()));
+  });
+
+  test("a typed array's own entries are all read before their numbers are compared", () => {
+    const expected = Object.defineProperty(new Uint8Array([1]), "g", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect(Object.assign(new Uint8Array([1]), { x: 1, y: 2 })).not.toEqual(expected)).toThrow(Boom);
+  });
+
+  test("a received array's length is taken before its getters run", () => {
+    const expected = [1, 2];
+    const received = Object.defineProperty([1], "1", {
+      get() {
+        received.push(3);
+        expected.push(3);
+        return 2;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toEqual(expected);
+  });
+
+  test("a typed array's elements are read again after a getter among its own keys ran", () => {
+    const expected = Object.assign(new Uint8Array([1]), { x: 1 });
+    const received = Object.defineProperty(new Uint8Array([1]), "x", {
+      get() {
+        expected[0] = 9;
+        return 1;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toEqual(expected);
+  });
+
+  test("a typed array's own keys are compared in order", () => {
+    expect(Object.assign(new Uint8Array([1]), { x: 1, y: 2 })).not.toEqual(
+      Object.assign(new Uint8Array([1]), { y: 2, x: 1 }),
+    );
+  });
+
+  test("a key holding undefined is not matched by an expected matcher that accepts undefined", () => {
+    expect({ a: undefined }).not.toEqual({ a: undefinedOrOne() });
+    expect({ a: undefined }).not.toEqual({ a: expect.not.stringContaining("x") });
+    expect({ a: undefined }).not.toEqual({ a: expect.toSatisfy((v) => v === undefined) });
+  });
+
+  test("an undefined array element is not matched by an expected matcher that accepts undefined", () => {
+    expect([undefined]).not.toEqual([undefinedOrOne()]);
+    expect([undefined, 1]).not.toEqual([expect.not.stringContaining("x"), 1]);
+  });
+
+  test("an array hole is not matched by an expected matcher that accepts undefined", () => {
+    const holed = [];
+    holed[1] = 1;
+    expect(holed).not.toEqual([undefinedOrOne(), 1]);
+  });
+
+  test("a received matcher that accepts undefined does not match an expected key holding undefined", () => {
+    expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined });
+    expect([undefinedOrOne()]).not.toEqual([undefined]);
+    // as many keys that count on each side, so only the key itself tells them apart
+    expect({ a: undefinedOrOne() }).not.toEqual({ a: undefined, b: 1 });
+  });
+
+  test("a received matcher that accepts undefined does not match an expected hole", () => {
+    const holed = [];
+    holed[1] = 1;
+    expect([undefinedOrOne(), 1]).not.toEqual(holed);
+  });
+
+  test("the rule holds below an object key and an array", () => {
+    expect({ o: { a: undefined } }).not.toEqual({ o: { a: undefinedOrOne() } });
+    expect([{ a: undefined }]).not.toEqual([{ a: undefinedOrOne() }]);
+  });
+
+  test("the rule holds below a Set member and a Map key and value", () => {
+    expect(new Set([{ a: undefined }])).not.toEqual(new Set([{ a: undefinedOrOne() }]));
+    expect(new Map([[{ a: undefined }, 1]])).not.toEqual(new Map([[{ a: undefinedOrOne() }, 1]]));
+    expect(new Map([[1, { a: undefined }]])).not.toEqual(new Map([[1, { a: undefinedOrOne() }]]));
+  });
+
+  test("the rule holds inside objectContaining and arrayContaining", () => {
+    expect({ o: { a: undefined } }).not.toEqual(expect.objectContaining({ o: { a: undefinedOrOne() } }));
+    expect([{ a: undefined }]).not.toEqual(expect.arrayContaining([{ a: undefinedOrOne() }]));
+  });
+
+  test("the rule holds for a class instance's and an error's own keys", () => {
+    class Point {
+      constructor(x) {
+        this.x = x;
+      }
+    }
+    expect(new Point(undefined)).not.toEqual(new Point(undefinedOrOne()));
+    expect(Object.assign(new Error("m"), { a: undefined })).not.toEqual(
+      Object.assign(new Error("m"), { a: undefinedOrOne() }),
+    );
+  });
+
+  test("a key holding undefined still matches a missing key or another undefined", () => {
+    expect({ a: undefined, k: 1 }).toEqual({ k: 1 });
+    expect({ k: 1 }).toEqual({ a: undefined, k: 1 });
+    expect({ a: undefined }).toEqual({ a: undefined });
+    expect([undefined, 1]).toEqual([, 1]);
+  });
+
+  test("a missing key is not matched by an expected matcher either", () => {
+    expect({}).not.toEqual({ a: undefinedOrOne() });
+  });
+
+  test("a defined value is still matched by an expected matcher", () => {
+    expect({ a: 1 }).toEqual({ a: undefinedOrOne() });
+    expect([1]).toEqual([undefinedOrOne()]);
   });
 });

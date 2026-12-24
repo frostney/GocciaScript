@@ -121,6 +121,11 @@ function TryGetFileLastModified(const APath: string;
 var
   FileAgeValue: LongInt;
 begin
+  if HostPathHasNul(APath) then
+  begin
+    ALastModified := 0;
+    Exit(False);
+  end;
   FileAgeValue := FileAge(APath);
   Result := FileAgeValue <> -1;
   if Result then
@@ -232,7 +237,7 @@ end;
 function TGocciaFileSystemModuleContentProvider.Exists(
   const APath: string): Boolean;
 begin
-  Result := FileExists(APath);
+  Result := HostFileExists(APath);
 end;
 
 function TGocciaFileSystemModuleContentProvider.LoadContent(
@@ -262,6 +267,8 @@ var
   Stream: TFileStream;
 begin
   CanonicalIdentity := '';
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
 {$IFDEF UNIX}
@@ -308,6 +315,8 @@ var
 begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     if not ReadStreamHandleBytes(Stream.Handle, APath, AMaxBytes, Result,

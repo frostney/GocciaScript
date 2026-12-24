@@ -21,7 +21,9 @@ type
     strings it compared: 1 for a test through the count, the strings scanned
     otherwise. IndexOf still scans, with the RTL's comparison. }
   TUnicodeStringList = class(TList<UnicodeString>)
-  private const
+  public const
+    // the count from which HasString and FindString test through the count
+    // of each string, never for the empty string
     HASH_INDEX_MIN_COUNT = 16;
   private
     FCounts: TOrderedStringMap<Integer>;

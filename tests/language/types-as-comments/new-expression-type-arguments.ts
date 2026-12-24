@@ -83,25 +83,25 @@ describe("new expression type arguments in TypeScript", () => {
     expect(new Comparable < b as number > (v)).toBe(true);
   });
 
-  // A mapped type keeps a list from being read as type syntax whole, so the
-  // token scan decides the next two.
+  // An index signature keeps a list from being read as type syntax whole, so
+  // the token scan decides the next three.
   test("void before the default of a type parameter is a type argument", () => {
     class Box<T, U> {
       value = 42;
     }
 
-    expect(new Box<{ [K in "a"]: K }, <T extends void = never>() => T>().value).toBe(42);
+    expect(new Box<{ [key: string]: number }, <T extends void = never>() => T>().value).toBe(42);
   });
 
   test("void before a mapped type's as clause is a type argument", () => {
-    class Box<T> {
+    class Box<T, U> {
       value = 42;
     }
 
-    expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
+    expect(new Box<{ [K in void as string]: K }, { [key: string]: number }>().value).toBe(42);
   });
 
-  test("a typeof query naming an in property after a mapped type is a type argument", () => {
+  test("a typeof query naming an in property is a type argument", () => {
     class Box<T, U> {
       value: number;
       constructor(value: number) {
@@ -109,7 +109,7 @@ describe("new expression type arguments in TypeScript", () => {
       }
     }
     const o = { in: 1 };
-    const box = (new Box<{ [K in "k"]: 1 }, typeof o.in>(42));
+    const box = (new Box<{ [key: string]: number }, typeof o.in>(42));
 
     expect(box.value).toBe(42);
   });

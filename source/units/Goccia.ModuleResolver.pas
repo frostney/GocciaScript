@@ -241,7 +241,7 @@ begin
   begin
     BaseDirectory := ExtractFilePath(AImportingFilePath);
     if BaseDirectory = '' then
-      BaseDirectory := GetCurrentDir + PathDelim;
+      BaseDirectory := HostCurrentDirectory + PathDelim;
     Result := ExpandHostFileName(BaseDirectory + AModulePath);
   end;
 
@@ -307,7 +307,7 @@ begin
   if ABaseDirectory <> '' then
     FBaseDirectory := IncludeTrailingPathDelimiter(ExpandHostFileName(ABaseDirectory))
   else
-    FBaseDirectory := IncludeTrailingPathDelimiter(GetCurrentDir);
+    FBaseDirectory := IncludeTrailingPathDelimiter(HostCurrentDirectory);
 end;
 
 destructor TModuleResolver.Destroy;
@@ -568,6 +568,8 @@ begin
     IncludeTrailingPathDelimiter(PackageDirectory) +
     StringReplace(Target, SPECIFIER_SEGMENT_SEPARATOR, PathDelim,
       [rfReplaceAll]));
+  if HostPathHasNul(TargetCandidate) then
+    raise EModuleNotFound.CreateNotFound(AModulePath, '');
   { Containment is checked before the extension probe as well as after it, so a
     target that escaped the package is refused without the resolver stat-ing
     paths outside it. The segment validation in Goccia.Modules.NodeResolution
@@ -620,7 +622,11 @@ var
 begin
   FLastPackageDirectory := '';
   ResetCompanionResolution;
+  if HostPathHasNul(AModulePath) then
+    raise EModuleNotFound.CreateNotFound(AModulePath, '');
   AliasApplied := ApplyAliases(AModulePath, AImportingFilePath);
+  if HostPathHasNul(AliasApplied) then
+    raise EModuleNotFound.CreateNotFound(AModulePath, '');
 
   if AliasApplied <> AModulePath then
   begin
@@ -646,7 +652,7 @@ begin
   begin
     BaseDirectory := ExtractFilePath(AImportingFilePath);
     if BaseDirectory = '' then
-      BaseDirectory := GetCurrentDir + PathDelim;
+      BaseDirectory := HostCurrentDirectory + PathDelim;
 
     CandidatePath := ExpandHostFileName(BaseDirectory + AModulePath);
     CheckPathCandidate(AModulePath, AImportingFilePath, CandidatePath);

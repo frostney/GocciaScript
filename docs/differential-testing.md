@@ -299,4 +299,5 @@ DIFFRUN_TIMEOUT=25 bun run scripts/test-cli-differential.ts scripts/differential
 ```
 
 The `cli` job in both workflows installs the pinned oracle and runs the lane with
-its defaults on every pull request and on pushes to `main`.
+its defaults on every pull request that changes a file the job reads
+([which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)) and on pushes to `main`.

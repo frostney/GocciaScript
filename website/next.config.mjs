@@ -57,6 +57,13 @@ const nextConfig = {
         destination: "/docs/architecture",
         permanent: true,
       },
+      // The README has a page of its own, which an agent could once ask for
+      // under this name.
+      {
+        source: "/docs/readme",
+        destination: "/docs/overview",
+        permanent: true,
+      },
     ];
   },
   // Next matches these keys against a route's path as globs that may match
@@ -65,6 +72,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     "/api/execute/**": ["./vendor/**"],
     "/api/test/**": ["./vendor/**"],
+    "/api/docs-search/**": ["./src/generated/docs-search.json"],
   },
   // No API route handler reads `public/` (its 130 MB of playground engines are
   // static files; `/install`, which is not under `/api`, reads `install.sh`),

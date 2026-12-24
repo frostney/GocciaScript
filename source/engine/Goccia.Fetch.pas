@@ -27,7 +27,7 @@ unit Goccia.Fetch;
 interface
 
 uses
-  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport;
+  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport, HTTPTypes, NetworkCancellation;
 
 { the engine's net capability set, response-body ceiling (0: the default) and fetch transport (nil: none, every
   request goes to the network), before its host is installed }
@@ -67,13 +67,20 @@ procedure FetchDone;
   the result. Blocking: a transport that forwards to the network, to record what it answers say, calls it from a
   thread of its own. The hops it allows are not audited; a destination it refuses is, once its answer settles, as a
   net.fetch deny (the responder's Fail with a denied scope). Its answer passes the responder's rules, which a
-  conforming server's response meets unchanged }
-procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+  conforming server's response meets unchanged. AOnExchange, when given, is told of every hop the request made, with
+  its headers, the address it connected to and how long each step took, before AResponder is answered
+  (THTTPExchangeEvent).
+  AConnections, when given, are the connections it shares with the caller's other requests (CreateHTTPConnections,
+  HTTPClient); without them it closes its own. Cancelling ACancellation ends it, during a name lookup once
+  that returns }
+procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
+  const AOnExchange: THTTPExchangeEvent = nil; const AConnections: THTTPConnections = nil;
+  const ACancellation: TNetworkCancellation = nil);
 
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, ThreadLaunch, Goccia.URL.Parser,
+  SysUtils, Classes, Math, HTTPClient, NetworkAddress, ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding,
@@ -141,13 +148,15 @@ type
     procedure Cancel;
   end;
 
-  { a runtime thread's side of its requests: the workers that finished, under Lock; shared with the workers, freed
-    by the last reference }
+  { a runtime thread's side of its requests: the workers that finished, under Lock, and the connections the workers
+    share; shared with the workers, freed by the last reference }
   TFetchOwner = class
   public
     Lock: TRTLCriticalSection;
     Wake: PRTLEvent;
     Done: TList;
+    { closed when the engine ends; a worker still running then closes its own as it finishes }
+    Connections: THTTPConnections;
     Detached: Boolean;
     Refs: LongInt;
     constructor Create;
@@ -258,11 +267,13 @@ begin
   InitCriticalSection(Lock);
   Wake := RTLEventCreate;
   Done := TList.Create;
+  Connections := CreateHTTPConnections;
   Refs := 1;
 end;
 
 destructor TFetchOwner.Destroy;
 begin
+  Connections.Free;
   Done.Free;
   RTLEventDestroy(Wake);
   DoneCriticalSection(Lock);
@@ -336,7 +347,8 @@ end;
   host check refused) }
 procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; const ABody: TBytes;
   ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPMethodHostCheck;
-  ACancellation: TNetworkCancellation; out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
+  AConnections: THTTPConnections; ACancellation: TNetworkCancellation; AOnExchange: THTTPExchangeEvent;
+  out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
 var Policy: THTTPRequestPolicy;
 begin
   AOk := False;
@@ -347,11 +359,11 @@ begin
   Policy.MaxResponseBytes := AMaxBytes;
   Policy.MethodHostCheck := AHostCheck;
   Policy.RedirectMode := ARedirect;
+  Policy.Connections := AConnections;
   Policy.Cancellation := ACancellation;
+  Policy.OnExchange := AOnExchange;
   try
-    if AMethod = 'HEAD' then AResponse := HTTPHead(AURL, AHeaders, nil, ATimeoutMs, Policy)
-    else if AMethod = 'POST' then AResponse := HTTPPost(AURL, AHeaders, ABody, nil, ATimeoutMs, Policy)
-    else AResponse := HTTPGet(AURL, AHeaders, nil, ATimeoutMs, Policy);
+    AResponse := HTTPRequest(AMethod, AURL, AHeaders, ABody, nil, ATimeoutMs, Policy);
     AOk := True;
   except
     on E: EHTTPDestinationDenied do
@@ -374,8 +386,8 @@ begin
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
-    PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Cancellation, Ok,
-      Response, ErrorMessage, DeniedScope);
+    PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
+      Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
     O := Owner;
     EnterCriticalSection(O.Lock);
     try
@@ -664,7 +676,9 @@ begin
   Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
 end;
 
-procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
+procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
+  const AOnExchange: THTTPExchangeEvent; const AConnections: THTTPConnections;
+  const ACancellation: TNetworkCancellation);
 var Check: TNetworkHopCheck; Ok: Boolean; Response: THTTPResponse; Error, Scope: string; Timeout, MaxBytes: Integer;
 begin
   { the slack a worker's socket has: the engine's own deadline ends the request first }
@@ -676,7 +690,7 @@ begin
   try
     Check.Caps := ARequest.Capabilities;
     PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Body, ARequest.Redirect, Timeout, MaxBytes,
-      Check.CheckDestination, nil, Ok, Response, Error, Scope);
+      Check.CheckDestination, AConnections, ACancellation, AOnExchange, Ok, Response, Error, Scope);
   finally
     Check.Free;
   end;
@@ -1687,6 +1701,7 @@ begin
     finally
       LeaveCriticalSection(Owner.Lock);
     end;
+    if Owner.Connections <> nil then Owner.Connections.Close;
     { the references of the finished list and of the entries to their exchanges, outside the lock: an exchange's end
       releases the owner }
     for I := 0 to Listed.Count - 1 do

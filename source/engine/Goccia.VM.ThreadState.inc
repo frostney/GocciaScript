@@ -238,7 +238,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivList, SizeOf(JitPrivList), 'Goccia.VM.JitPrivList');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefListCount, SizeOf(JitDefListCount), 'Goccia.VM.JitDefListCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivListCount, SizeOf(JitPrivListCount), 'Goccia.VM.JitPrivListCount');{$ENDIF}
-{ thread-owned: Goccia.VM.OptCellChunks }
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(OptCellChunks, SizeOf(OptCellChunks), 'Goccia.VM.OptCellChunks');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(OptCellCount, SizeOf(OptCellCount), 'Goccia.VM.OptCellCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapes, SizeOf(ODblShapes), 'Goccia.VM.ODblShapes');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapeCount, SizeOf(ODblShapeCount), 'Goccia.VM.ODblShapeCount');{$ENDIF}

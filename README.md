@@ -1,6 +1,6 @@
 # GocciaScript
 
-![GocciaScript logo](./logo.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="./logo-dark.svg">![GocciaScript logo](./logo.svg)</picture>
 
 A drop of JavaScript, built for embedding.
 
@@ -18,20 +18,22 @@ and a run can be made deterministic, with a fixed clock and seeded randomness.
 Today the host is a FreePascal application; see
 [Embedding the Engine](docs/embedding.md).
 
-[![test262 pass rate on main, runs in both modes combined, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
+[![test262 tests passing on main, live from the compatibility dashboard](https://img.shields.io/endpoint?url=https%3A%2F%2Fwww.gocciascript.dev%2Fapi%2Ftest262%2Fbadge)](https://www.gocciascript.dev/compatibility)
 [![CI](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/frostney/GocciaScript/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/frostney/GocciaScript?label=release)](https://github.com/frostney/GocciaScript/releases)
 
 - **Conformance you can check.** test262, the official ECMAScript conformance
-  suite, runs on every pull request and on main. When the run produces results
+  suite, runs on every pull request that changes the engine and on main. When the run produces results
   and a cached main baseline graded under the same contract is available, a
   pull request that turns a passing test into a failure other than a timeout,
   compared in the same mode, fails CI. The
   [compatibility dashboard](https://www.gocciascript.dev/compatibility) shows
   the current result by area, rendered from the published reports.
 - **Tested beyond the spec.** 40,000+ JavaScript tests run on every pull
-  request, and on six targets on main, with differential suites
-  checked against Bun and Vitest.
+  request that changes the engine, and on six targets on main, with
+  differential suites checked against Bun and Vitest. The
+  [results page](https://www.gocciascript.dev/results) shows how the latest
+  runs went.
 - **Fuzzed and memory-checked.** Every night the engine and its heap snapshot
   reader are [fuzzed](https://github.com/frostney/GocciaScript/actions/workflows/fuzz.yml),
   and the full test suite runs under FreePascal's heap checker and under
@@ -128,17 +130,18 @@ none of them ships yet.
 
 ## Where it is going
 
-The goals, in the order [VISION.md](VISION.md) sets them. The stable C ABI and
+These are the goals [VISION.md](VISION.md) sets. The stable C ABI and
 `.gcbundle` are planned; neither ships yet.
 
 - **Conformance.** All of test262 in every mode it requires, strict and
   non-strict, Annex B and staging included. Progress is on the
   [compatibility dashboard](https://www.gocciascript.dev/compatibility).
-- **Performance.** An interpreter faster than QuickJS first, then `.gcbundle`
-  bytecode artifacts, a baseline JIT on every target (today only Linux x86-64
-  has one) and a compiled executable; see [Benchmarks](docs/benchmarks.md).
-- **1.0.** A stable C ABI and public API, all of test262, an interpreter faster
-  than QuickJS, and `.gcbundle`.
+- **Performance.** Excellent performance matters in an engine people embed.
+  `.gcbundle` bytecode artifacts, a baseline JIT on every target (today only
+  Linux x86-64 has one) and a compiled executable are planned. The
+  [Performance page](https://www.gocciascript.dev/performance) shows the
+  current measurements, and [Benchmarks](docs/benchmarks.md) explains them.
+- **1.0.** A stable C ABI and public API, all of test262, and `.gcbundle`.
 
 ## Reference host: a sandbox for AI agents
 
@@ -186,7 +189,7 @@ and [Built-ins — Sandbox Modules](docs/built-ins.md#sandbox-modules).
 ## ECMAScript implementation and recommended profile
 
 GocciaScript implements core ECMAScript and runs the official test262 corpus on
-every PR and on main. The exact current result is rendered from published
+every PR that changes the engine and on main. The exact current result is rendered from published
 main-branch data on the live
 [ECMAScript compatibility dashboard](https://www.gocciascript.dev/compatibility);
 canonical prose does not freeze a historical percentage.
@@ -283,7 +286,7 @@ Core built-ins include `Math`, `JSON`, `Object`, `Function`, `Array`, `Boolean`,
 `btoa`. The command-line hosts (`GocciaRunner`, `GocciaREPL`,
 `GocciaTestRunner`, and `GocciaBenchmarkRunner`) add the global functions
 `queueMicrotask` and `structuredClone`, and
-`console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — `GET`, `HEAD`, and `POST`),
+`console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE`),
 `AbortController`, `AbortSignal`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `reportError`, `URL`,
 `URLSearchParams`, `TextEncoder`, `TextDecoder`, `Blob` and `File` ([File API](https://w3c.github.io/FileAPI/)). The global object is an `EventTarget`: an exception in an event listener, a timer or a queued callback is reported to its `error` event ([The global object's error event](docs/built-ins-fetch.md#the-global-objects-error-event)), and a promise left rejected to its `unhandledrejection` event ([its promise rejection events](docs/built-ins-fetch.md#the-global-objects-promise-rejection-events)). Error constructors include `Error`, `EvalError`, `TypeError`,
 `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`,
@@ -291,7 +294,7 @@ Core built-ins include `Math`, `JSON`, `Object`, `Function`, `Array`, `Boolean`,
 
 Non-standard data-format APIs and SemVer are import-only Goccia runtime modules, not auto-installed globals: `goccia:csv`, `goccia:json5`, `goccia:jsonl`, `goccia:toml`, `goccia:tsv`, `goccia:yaml`, and `goccia:semver`. They expose named exports only; use `import * as CSV from "goccia:csv"` when you want the namespace-object shape. There is no default export.
 
-`goccia:ast` is an experimental runtime module behind `--experimental-ast`. It exposes one `parse` function that returns a source file's statement structure — kinds, offsets, line/column, nesting — plus its comments and, on request, every token (`tokens: true`) and its expressions, object properties, parameters, class members, module specifiers and import attributes, and the erased type syntax — annotations, generics, overload signatures, `this` parameters and `declare module` names (`expressions: true`), so a lint rule, a formatter, a codemod or a check that needs to know what is code can be a GocciaScript program. Every offset and position is into the text that was passed, including for a `.tsx` file the engine rewrote before parsing. See [AST Built-ins](docs/built-ins-ast.md), [ADR 0117](docs/adr/0117-javascript-visible-ast-module.md), [ADR 0118](docs/adr/0118-original-file-source-ranges.md), [ADR 0161](docs/adr/0161-goccia-ast-reports-type-level-declarations-by-kind.md), [ADR 0162](docs/adr/0162-the-parse-tree-reaches-expressions-on-request-through-one-child-enumeration.md), [ADR 0163](docs/adr/0163-goccia-ast-reports-the-committed-token-stream.md), [ADR 0168](docs/adr/0168-goccia-ast-reports-the-children-of-type-only-module-statements.md), and [ADR 0172](docs/adr/0172-goccia-ast-reports-erased-type-syntax-recorded-on-request.md).
+`goccia:ast` is an experimental runtime module behind `--experimental-ast`. It exposes one `parse` function that returns a source file's statement structure — kinds, offsets, line/column, nesting — plus its comments and, on request, every token (`tokens: true`), its expressions, object properties, parameters, class members, module specifiers and import attributes, and the erased type syntax — annotations, generics, overload signatures, `this` parameters and `declare module` names (`expressions: true`), and per-call language compatibility modes (`compat: [...]`), so a lint rule, a formatter, a codemod or a check that needs to know what is code can be a GocciaScript program. Every offset and position is into the text that was passed, including for a `.tsx` file the engine rewrote before parsing. See [AST Built-ins](docs/built-ins-ast.md), [ADR 0117](docs/adr/0117-javascript-visible-ast-module.md), [ADR 0118](docs/adr/0118-original-file-source-ranges.md), [ADR 0161](docs/adr/0161-goccia-ast-reports-type-level-declarations-by-kind.md), [ADR 0162](docs/adr/0162-the-parse-tree-reaches-expressions-on-request-through-one-child-enumeration.md), [ADR 0163](docs/adr/0163-goccia-ast-reports-the-committed-token-stream.md), [ADR 0168](docs/adr/0168-goccia-ast-reports-the-children-of-type-only-module-statements.md), [ADR 0172](docs/adr/0172-goccia-ast-reports-erased-type-syntax-recorded-on-request.md), and [ADR 0302](docs/adr/0302-goccia-ast-parse-accepts-per-call-language-modes.md).
 
 `node:async_hooks` is an import-only module too, at Node's own address. It exports `AsyncLocalStorage` and `AsyncResource`, named and on the default export; the `async_hooks` observer API (`createHook`, `executionAsyncId`, and the rest) is out of scope. The engine propagates the async context, so a store bound with `run` survives `await` and every promise-reaction continuation. See the [Async Context reference](docs/built-ins-async-context.md) and [ADR 0112](docs/adr/0112-native-async-local-storage.md).
 
@@ -342,7 +345,7 @@ curl -fsSL https://www.gocciascript.dev/install | sh
 # a pinned version
 curl -fsSL https://www.gocciascript.dev/install | GOCCIA_VERSION=0.17.0 sh
 
-# macOS with Homebrew
+# macOS and Linux, with Homebrew
 brew install frostney/tap/gocciascript
 ```
 
@@ -353,8 +356,9 @@ irm https://www.gocciascript.dev/install.ps1 | iex
 
 The installers put `GocciaRunner`, `GocciaTestRunner` and `GocciaREPL` on your
 `PATH`. Each [release archive](https://github.com/frostney/GocciaScript/releases)
-carries the whole toolchain; see the
-[installation guide](https://www.gocciascript.dev/installation). The binaries
+carries the whole toolchain; see
+[Installing GocciaScript](docs/installation.md) for other directories, installing
+from an archive and removing it again. The binaries
 need only libraries the operating system provides: HTTPS uses the platform's
 TLS stack (OpenSSL on Linux), and `Intl` uses the system ICU when present and
 embedded data otherwise. From 0.19.0, each release and the nightly also carry
@@ -377,14 +381,32 @@ SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
-next to any other FPC from the checkout's root, and on Linux and macOS
-`build.pas` compiles with it
-([Build System — Prerequisites](docs/build-system.md#prerequisites); Windows:
-see fpc-toolchain's README):
+from the checkout's root, and on Linux and macOS `build.pas` compiles with it
+([Build System — Prerequisites](docs/build-system.md#prerequisites)). On Linux
+it needs `xz` to unpack, and the build needs GCC and the C library's files to
+link: on Debian and Ubuntu, `apt-get install gcc libc6-dev xz-utils`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock
+curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
+export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
 ```
+
+`build.pas` starts through `instantfpc`, which these lines put on the `PATH`;
+put the second one in your shell's profile too. With another FPC on the `PATH`,
+leave both `--default` and the second line out.
+
+On Windows, PowerShell installs it, puts it on the `PATH` of the session and
+builds. The library that the FFI tests load needs `sh` and `gcc`, which MSYS2
+has; without them, `build.pas` says so and leaves it out:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
+$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\fpc-toolchains\toolchains\3.3.1\bin\*-win64);$env:PATH"
+$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
+instantfpc build.pas runner testrunner repl
+```
+
+On macOS and Linux:
 
 ```bash
 # Dev build of everything
@@ -484,7 +506,7 @@ See [Testing](docs/testing.md) for test organization and [Build System](docs/bui
 ./build/GocciaBenchmarkRunner benchmarks/fibonacci.js
 ```
 
-The benchmark runner auto-calibrates iterations per benchmark, reports ops/sec with variance (CV%) and engine-level timing breakdown (lex/parse/compile/execute). Output formats: `console` (default), `text`, `csv`, `json`, `compact-json` (the same envelope as `json` without `build`, `memory`, `stdout`, or `stderr`). Calibration and measurement parameters are configurable via [environment variables](docs/benchmarks.md#configuring-benchmark-parameters). Retained AWFY and JetStream reference measurements are published through the [Performance Barometer](https://gocciascript.dev/performance).
+The benchmark runner auto-calibrates iterations per benchmark, reports ops/sec with variance (CV%) and engine-level timing breakdown (lex/parse/compile/execute). Output formats: `console` (default), `text`, `csv`, `json`, `compact-json` (the same envelope as `json` without `build`, `memory`, `stdout`, or `stderr`). Calibration and measurement parameters are configurable via [environment variables](docs/benchmarks.md#configuring-benchmark-parameters). Retained AWFY and JetStream reference measurements are published through the [Performance page](https://www.gocciascript.dev/performance).
 
 ## Recommended-profile quick tour
 
@@ -592,6 +614,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | Document | Description |
 |----------|-------------|
 | [Vision](VISION.md) | Why GocciaScript exists: an ECMAScript engine for embedding, its conformance and performance goals, and the AI-agent sandbox as a reference host |
+| [Questions and Answers](docs/questions.md) | Short answers on scope, compatibility, TypeScript, Node.js, the sandbox and production use |
 | [Tutorial](docs/tutorial.md) | Your first GocciaScript program — a guided walkthrough for newcomers |
 | [Language](docs/language.md) | ECMAScript support, recommended defaults, compatibility flags, and rationale |
 | [Language Tables](docs/language-tables.md) | Quick-reference: ECMAScript feature matrix and TC39 proposal status |
@@ -620,9 +643,12 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
+| [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |
+| [Running Code You Don't Trust](docs/sandbox.md) | A guide to sandbox mode: copied files, limits, calling it from Node.js and Python, and what to add around it |
 | [Capability Audit Events](docs/capability-audit.md) | Structured host capability decisions, embedding sink, and CLI JSONL output |
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
+| [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
 | [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where the linker put the code |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |

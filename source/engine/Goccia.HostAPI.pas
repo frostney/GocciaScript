@@ -105,9 +105,10 @@ type
 function DefineNativeModule(const Specifier: UnicodeString; Factory: TNativeModuleFactory;
   var Err: UnicodeString): Boolean;
 type
-  { what a module provider answers with: the module's JavaScript source text, or a bytecode file (CompileArtifact's
-    bytes, loaded and checked against the engine's settings as an imported .gbc file is) }
-  TModuleProviderAnswerKind = (mpaSource, mpaBytecode);
+  { what a module provider answers with: the module's JavaScript source text, a bytecode file (CompileArtifact's
+    bytes, loaded and checked against the engine's settings as an imported .gbc file is), or that the module comes later:
+    an import() waits for it until the host resumes the waiting imports (TGocciaEngine.ResumeImports) }
+  TModuleProviderAnswerKind = (mpaSource, mpaBytecode, mpaLater);
   TModuleProviderAnswer = record
     Kind: TModuleProviderAnswerKind;
     Source: UnicodeString;
@@ -245,6 +246,7 @@ end;
 {$I Goccia.Testing.inc}
 {$I Goccia.Microbench.inc}
 {$I Goccia.HostPrelude.inc}
+{$I Goccia.VitestPrelude.inc}
 {$I Goccia.UrlPrelude.inc}
 {$I Goccia.WebPrelude.inc}
 {$I Goccia.ModulesPrelude.inc}
@@ -341,9 +343,10 @@ var
 function InfoJson: UnicodeString;
 
   { Goccia.build.gcStress: true while the engine collects at every allocation (--gc-stress) or verifies the heap after
-    each collection (--gc-verify), so a test shrinks what grows with the live heap times the number of
-    collections (ADR 0155, ADR 0241). Not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and FalseBoolStrs
-    on first use, unguarded, so engines set up at once on two threads read an empty string or a half-grown array there }
+    each collection (--gc-verify, GOCCIA_GC_VERIFY), so a test shrinks what grows with the live heap times the
+    number of collections (ADR 0155, ADR 0241). Not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and
+    FalseBoolStrs on first use, unguarded, so engines set up at once on two threads read an empty string or a
+    half-grown array there }
   function GCStressText: UnicodeString;
   begin
     if GCStress or GCVerify then Result := 'true' else Result := 'false';
@@ -641,11 +644,12 @@ end;
   not an exotic or platform object it cannot serialize. An arguments object is none in either of its kinds: it has
   a [[ParameterMap]] slot whether or not it maps parameters, and after a write has turned it into okArgumentsOrd
   too (ECMA-262 CreateUnmappedArgumentsObject and CreateMappedArgumentsObject). An instance of a prelude's
-  class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
-  only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
-  ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
-  [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other ordinary object's
-  own properties) }
+  class or a native okPlain built-in/host object (ShadowRealm, FFI objects, module sources) is an ordinary object
+  here, its internal slots private elements or internal keys marked kfBuiltinSlot: it is told apart by those slots,
+  which only the engine or the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can
+  change and any ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot
+  other than [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other
+  ordinary object's own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
@@ -1910,7 +1914,15 @@ begin
   Result := True;
 end;
 
-{ hrNow(): a monotonic time in milliseconds (an event's timeStamp) }
+{ performanceNow(): what performance.now() answers (an event's timeStamp, console.time) }
+function Host_PerformanceNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ms: Double;
+begin
+  Result := PerformanceNowMs(Ms);
+  if Result then Res := MkDouble(Ms);
+end;
+
+{ hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
 function Host_HrNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkNumber(GetTickCount64);
@@ -2012,6 +2024,11 @@ begin
     finally
       I := ActiveNativeFactories.IndexOf(Marker);
       if I >= 0 then ActiveNativeFactories.Delete(I);
+    end;
+    if Answer.Kind = mpaLater then
+    begin
+      Exp := VUndefined;
+      Exit(HOST_MODULE_LATER);
     end;
     if Answer.Kind = mpaBytecode then
     begin
@@ -2967,7 +2984,7 @@ end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
 begin
-  if not IsAbsoluteFilePath(Path) or not FileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));
@@ -3026,6 +3043,15 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
+    its directories by the text before the NUL, so it would match another module's (ADR 0296) }
+  if Pos(#0, Spec) > 0 then
+  begin
+    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
+    if IsAbsoluteFilePath(Spec) then
+      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    Exit(-1);
+  end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
     module of that name }
   case LookupHostModuleKey(Spec, Resolved) of
@@ -3371,7 +3397,7 @@ begin
   end;
 end;
 
-{ setClock(epochMs, monoMs): the mocked clocks (NaN: the real one) }
+{ setClock(epochMs, monoMs): the mocked clocks (NaN: the engine's own, the host's or else the system's) }
 function Host_SetClock(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var E, M: Double;
 begin
@@ -3391,11 +3417,12 @@ begin
   Result := True;
 end;
 
-{ realNow(): the real epoch time in milliseconds, whatever is mocked }
+{ realNow(): the engine's own epoch time in milliseconds, whatever is mocked }
 function Host_RealNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ms: Double;
 begin
-  Res := MkNumber(GetEpochNanoseconds div 1000000);
-  Result := True;
+  Result := HostEpochMs(Ms);
+  if Result then Res := MkNumber(Ms);
 end;
 
 { asyncGet() and asyncSet(v): the async context (Goccia.Promise) }
@@ -3412,17 +3439,41 @@ begin
   Result := True;
 end;
 
-{ astParse(source, jsx, module, tokens, expressions, fileName): goccia:ast's parse as JSON text (Goccia.AST.Report);
-  a source that does not parse throws its SyntaxError }
+{ astParse(source, jsx, module, tokens, expressions, fileName[, compat]): goccia:ast's parse as JSON text
+  (Goccia.AST.Report). When compat is omitted or undefined, the host's language modes apply; when an array of mode
+  names is passed, it sets the exact compatibility modes for that parse alone. A source that does not parse throws its
+  SyntaxError; an unknown mode name throws RangeError. }
 function Host_ASTParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Json: string;
+var Json: string; Opts: TGocciaSourcePipelineOptions; CompatArr: PObj; Elem: TValue; Mode: UnicodeString;
+  CompatFlag: TGocciaCompatibility; I, Count: Integer;
   function Flag(I: Integer): Boolean;
   begin
     Result := (Argc >= I) and (Args[I] = VTrue);
   end;
 begin
+  if (Argc >= 7) and (Args[7] <> VUndefined) then
+  begin
+    { defensive guard: host.js validates compat and copies it into a dense array of strings }
+    if not IsObject(Args[7]) or (ObjOf(Args[7])^.OKind <> okArray) then
+      Exit(ThrowTypeError('parse compat option must be an array of mode names'));
+    Opts := TGocciaSourcePipeline.DefaultOptions;
+    CompatArr := ObjOf(Args[7]);
+    Count := ArrayLen(CompatArr);
+    for I := 0 to Count - 1 do
+    begin
+      Elem := CompatArr^.Elements^.Data[I];
+      if not IsString(Elem) then
+        Exit(ThrowTypeError('parse compat mode names must be strings'));
+      Mode := StrToUnicode(StrOf(Elem));
+      if not TryParseCompatibilityModeName(Mode, CompatFlag) then
+        Exit(ThrowError('RangeError', 'Unknown compat mode: "' + Mode + '"'));
+      Include(Opts.Compatibility, CompatFlag);
+    end;
+  end
+  else
+    Opts := ActivePipelineOptions(False);
   try
-    Json := ASTReportJSON(ArgStr(Args, Argc, 1), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
+    Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, Flag(2), Flag(3), Flag(4), Flag(5),
       ArgStr(Args, Argc, 6));
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
@@ -3728,29 +3779,6 @@ begin
   PopRoots(1);
 end;
 
-{ vitestSource(moduleOnly): the vitest compatibility shim's module source (Goccia.VitestShim.inc), with MODULE_ONLY
-  set for the module-only opt-in. The hosts that run a test file (GocciaTestRunner, goccia --test) hoist vi.mock and
-  vi.unmock out of it before it is parsed; the module-only opt-in has no such pass, and its shim refuses them }
-function VitestShimSource(ModuleOnly: Boolean): UnicodeString;
-const
-  LB = #10;
-  Flags: array[Boolean] of UnicodeString = ('const MODULE_ONLY = false;' + LB, 'const MODULE_ONLY = true;' + LB);
-
-  function ShimSource: UnicodeString;
-  begin
-    {$I Goccia.VitestShim.inc}
-  end;
-
-begin
-  Result := Flags[ModuleOnly] + ShimSource;
-end;
-
-function Host_VitestSource(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Res := StrFromUnicode(VitestShimSource((Argc >= 1) and (Args[1] = VTrue)));
-  Result := True;
-end;
-
 threadvar
   { InstallTestingAPI installs goccia:test module-only (GocciaRunner's import of it): no testing globals, and the
     job errors keep failing the run outside runTests }
@@ -3829,6 +3857,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
+  DefineNative(RootAt(TempTop - 1), 'performanceNow', Host_PerformanceNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
   DefineNative(RootAt(TempTop - 1), 'setClock', Host_SetClock, 2);
@@ -3836,9 +3865,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'timeOrigin', Host_TimeOrigin, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncGet', Host_AsyncGet, 0);
   DefineNative(RootAt(TempTop - 1), 'asyncSet', Host_AsyncSet, 1);
-  DefineNative(RootAt(TempTop - 1), 'vitestSource', Host_VitestSource, 1);
   DefineNative(RootAt(TempTop - 1), 'testingModule', Host_TestingModule, 0);
-  DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 6);
+  DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 7);
   DefineNative(RootAt(TempTop - 1), 'dataParse', Host_DataParse, 2);
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
@@ -4003,6 +4031,9 @@ begin
     PushRoot(Goccia);
     Result := CallPrelude('<goccia:timers>', TimersSrc, pkBuiltins, Base, 3, R, Err) and
       CallPrelude('<node:async_hooks>', AsyncHooksSrc, pkLibrary, Base, 3, R, Err) and
+      { it returns at once in a host without the shim; called in every one, so that every build's prelude snapshot
+        holds it }
+      CallPrelude('<goccia:vitest>', VitestSrc, pkLibrary, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
       (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, pkLibrary, Base, 3, R, Err));
     { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
@@ -4101,8 +4132,8 @@ var Msg: string; Passed: Boolean;
 begin
   if SnapshotState = nil then Exit(ThrowError('Error', 'toMatchSnapshot is only available when a snapshot host is installed'));
   try
-    Passed := SnapshotState.MatchExternal(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2)),
-      U8(ArgStr(Args, Argc, 3)), (Argc >= 4) and ToBool(Args[4]), Msg);
+    Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
+      ArgStr(Args, Argc, 3), (Argc >= 4) and ToBool(Args[4]), Msg);
   except
     on E: Exception do
     begin
@@ -4127,8 +4158,8 @@ begin
   ArgIndex := 0;
   if (Argc >= 7) and IsNumber(Args[7]) then ArgIndex := Trunc(NumOf(Args[7]));
   try
-    Passed := SnapshotState.MatchInline(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2)),
-      U8(ArgStr(Args, Argc, 3)), U8(ArgStr(Args, Argc, 4)), (Argc >= 5) and ToBool(Args[5]),
+    Passed := SnapshotState.MatchInline(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
+      ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       (Argc >= 6) and ToBool(Args[6]), U8(Src), Line, Col, ArgIndex, Msg);
   except
     on E: Exception do
@@ -4143,7 +4174,7 @@ end;
 { snapshot.preserve(testName): a skipped or todo test keeps its snapshots }
 function Snap_Preserve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  if SnapshotState <> nil then SnapshotState.PreserveTestSnapshots(U8(ArgStr(Args, Argc, 1)));
+  if SnapshotState <> nil then SnapshotState.PreserveTestSnapshots(ArgStr(Args, Argc, 1));
   Res := VUndefined;
   Result := True;
 end;
@@ -4192,7 +4223,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
-  Status: UnicodeString; Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+  Status: UnicodeString; Mark, ImportsMade: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
   { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
     timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
@@ -4224,6 +4255,7 @@ begin
   if Binding then OuterLimit := LimitsSetDeadline(Ms);
   Mark := FetchMark;
   TaskMark := FetchTaskMark;
+  ImportsMade := ImportMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -4245,8 +4277,11 @@ begin
       PopRoots(1);
       Exit(False);
     end;
-    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    { nor do the fetch tasks it queued (ADR 0284) and the imports it left waiting run in the next test; the ones before
+      it stay, and those imports try again: their modules may have come as the deadline passed (PumpEmbedderWork) }
     DiscardFetchTasksFrom(TaskMark);
+    DiscardWaitingImportsFrom(ImportsMade);
+    ResumeWaitingImports;
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4402,10 +4437,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs, waiting imports and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardWaitingImports;
   DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
@@ -4617,22 +4653,28 @@ begin
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
-var Work: TEmbedderWork; Queued: Integer;
+var Work: TEmbedderWork; Queued: Integer; Waiting: TValue; Stops: Boolean;
 begin
   Work := EmbedderWork;
   { the deadline is read here too, not only from the timer thread's flag, which it sets once it is scheduled }
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
   Queued := PendingJobCount;
+  Waiting := WaitingImportList;
+  PushRoot(Waiting);
   Result := Work.Pump(TimeoutMs);
+  Waiting := RootAt(TempTop - 1);
+  PopRoots(1);
   { a pump that failed, or during which the deadline passed, delivered nothing the run goes on with: the reactions
     its results queued do not run, as a job taken after an abort does not (a timed-out test's continuation stays
     stopped, and the next run on the engine does not see them) }
-  if not Result then DiscardJobsAfter(Queued);
-  if (Interrupt <> 0) or LimitDeadlinePassed then
+  Stops := (Interrupt <> 0) or LimitDeadlinePassed;
+  if not Result or Stops then
   begin
     DiscardJobsAfter(Queued);
-    Result := AbortInterrupted;
+    { an import the pump resumed lost its job: it waits as before, for the timeout to take only the test's own }
+    PutBackWaitingImports(Waiting);
   end;
+  if Stops then Result := AbortInterrupted;
 end;
 
 function EmbedderWorkWait: Cardinal;
@@ -4683,12 +4725,13 @@ begin
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
-      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
-      as it takes the timers }
-    if JobErrorDropsFetchTasks then
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it and the
+      imports that wait for a module with it, as it takes the timers }
+    if JobErrorDropsHostTasks then
     begin
-      JobErrorDropsFetchTasks := False;
+      JobErrorDropsHostTasks := False;
       DiscardFetchTasks;
+      DiscardWaitingImports;
     end;
     if FetchTaskPending then
     begin
@@ -4811,10 +4854,11 @@ begin
     DiscardEmbedderWork;
   finally
     DiscardJobs;
+    DiscardWaitingImports;
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
-    JobErrorDropsFetchTasks := False;
+    JobErrorDropsHostTasks := False;
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
@@ -5106,6 +5150,8 @@ initialization
   { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
     deadline, instruction budget or host abort, one unit per poll }
   DataTreeGuards.CheckWork := @CheckNativeWork;
+  { their passes over the whole text or tree poll the same limits without a charge }
+  DataTreeGuards.CheckLimits := @CheckNativeLimits;
   { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
   HostCheckpoint := @Checkpoint;
 finalization

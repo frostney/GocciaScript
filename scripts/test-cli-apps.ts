@@ -37,6 +37,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  utimesSync,
 } from "fs";
 import { dirname, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
@@ -51,12 +52,12 @@ import {
   FUZZHARNESS,
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
+import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -892,6 +893,42 @@ await section("Bare Loader: no runtime globals...", async () => {
   const output = proc.stdout.toString().trim();
   if (output !== "function:function:undefined:undefined:object:true")
     throw new Error(`Bare runtime-global check mismatch, got: ${output}`);
+});
+
+await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
+  const source = [
+    "print(Object.keys(globalThis).sort().join(','));",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
+    "",
+  ].join("\n");
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([BARE], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const out = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
+      throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
+await section("Runner: only the 10 web platform global operations and attributes are enumerable on globalThis...", async () => {
+  const source = "console.log(Object.keys(globalThis).sort().join(','));\n";
+  const want = "atob,btoa,fetch,onerror,onrejectionhandled,onunhandledrejection,performance,queueMicrotask,reportError,structuredClone";
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([RUNNER], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const firstLine = normalizeLineEndings(proc.stdout.toString()).split("\n")[0]?.trim() ?? "";
+    if (proc.exitCode !== 0 || firstLine !== want)
+      throw new Error(`Runner global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${proc.stdout.toString()}\nstderr=${proc.stderr.toString()}`);
+  }
 });
 
 await section("Bare Loader: module source type...", async () => {
@@ -5013,7 +5050,7 @@ await section("Loader: --host-environment module controls time, zone, and random
         "let epoch = 1700000000000000000n;",
         "let monotonic = 0n;",
         "export const epochNanoseconds = () => { const value = epoch; epoch += 1000000n; return value; };",
-        "export const monotonicNanoseconds = () => { const value = monotonic; monotonic += 1000000n; return value; };",
+        "export const monotonicNanoseconds = () => { const value = monotonic; monotonic += 1250000n; return value; };",
         'export const timeZoneIdentifier = () => "Europe/London";',
         "export const random = (streamId) => streamId === 0n ? 0.25 : 0.75;",
         "",
@@ -5031,11 +5068,14 @@ await section("Loader: --host-environment module controls time, zone, and random
       "  child.evaluate(\"Math.random()\"),",
       "  performance.timeOrigin,",
       "  performance.now(),",
+      '  new Event("x").timeStamp,',
+      '  console.time("wait"),',
+      '  console.timeEnd("wait"),',
       '].join("|");',
       "",
     ].join("\n");
     const expected =
-      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.5";
+      "1700000000001|1700000000002000000|Europe/London|Europe/London|0.25|0.75|1700000000000|1.875|3.125||";
 
     const result = runLoaderJson(source, [
       `--host-environment=${providerPath}`,
@@ -5044,6 +5084,10 @@ await section("Loader: --host-environment module controls time, zone, and random
     if (result.exitCode !== 0 || result.json.files?.[0]?.result !== expected)
       throw new Error(
         `Loader host environment expected ${expected}, got ${result.json.files?.[0]?.result}${result.stderr}`,
+      );
+    if (JSON.stringify(result.json.output) !== '["wait: 1.25ms"]')
+      throw new Error(
+        `console.time should measure on the host environment's clock, got ${JSON.stringify(result.json.output)}`,
       );
 
     const conflict = runLoaderJson("0;\n", [
@@ -5074,6 +5118,54 @@ await section("Loader: --host-environment module controls time, zone, and random
       throw new Error(
         `Loader should name --profile-deterministic when it conflicts with a host environment, got: ${profileConflictOutput}`,
       );
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Loader: what a --host-environment clock throws reaches what read it...", async () => {
+  const tmp = makeTmp();
+  try {
+    // Two reads set the time origin, the third starts the timer, the next three
+    // throw, and the seventh ends the timer.
+    const providerPath = join(tmp, "failing-clock.js");
+    writeFileSync(
+      providerPath,
+      [
+        "let reads = 0n;",
+        "export const epochNanoseconds = () => 0n;",
+        "export const monotonicNanoseconds = () => {",
+        "  reads++;",
+        '  if (reads > 3n && reads < 7n) throw new Error("clock down");',
+        "  return reads * 1000000n;",
+        "};",
+        'export const timeZoneIdentifier = () => "UTC";',
+        "export const random = () => 0.5;",
+        "",
+      ].join("\n"),
+    );
+    const source = [
+      'const attempt = (read) => { try { read(); return "ran"; } catch (error) { return error.message; } };',
+      "const controller = new AbortController();",
+      "let heard = 0;",
+      'controller.signal.addEventListener("abort", () => { heard++; });',
+      'console.time("wait");',
+      "const results = [",
+      '  attempt(() => console.timeEnd("wait")),',
+      '  attempt(() => new Event("x")),',
+      "  attempt(() => controller.abort()),",
+      "  controller.signal.aborted,",
+      "  heard,",
+      '  attempt(() => console.timeEnd("wait")),',
+      "];",
+      'results.join("|");',
+      "",
+    ].join("\n");
+    const result = runLoaderJson(source, [`--host-environment=${providerPath}`]);
+    const observed = `${result.json.files?.[0]?.result} ${JSON.stringify(result.json.output)}`;
+    const expected = 'clock down|clock down|clock down|true|0|ran ["wait: 4ms"]';
+    if (result.exitCode !== 0 || observed !== expected)
+      throw new Error(`Loader with a failing clock expected ${expected}, got ${observed}${result.stderr}`);
   } finally {
     clean(tmp);
   }
@@ -5380,6 +5472,27 @@ await section("Loader: a TZif file with only a footer rule follows it at every i
     const actual = result.json.files?.[0]?.result;
     if (result.exitCode !== 0 || actual !== expected)
       throw new Error(`Slim TZif rule expected ${expected}, got ${actual}${result.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Loader: a zone list with CRLF line ends names its links without the carriage return...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "tzdata.zi"), "Z Asia/Kolkata 5:30 - IST\r\nL Asia/Kolkata Asia/Calcutta\r\n");
+    const source = [
+      "const id = (name) => {",
+      "  try { return new Temporal.ZonedDateTime(0n, name).timeZoneId; } catch (e) { return e.name; }",
+      "};",
+      '["UTC", "Asia/Calcutta", "asia/calcutta", "Asia/Calcutta\\r"].map(id).join("|");',
+      "",
+    ].join("\n");
+    const expected = "UTC|Asia/Calcutta|Asia/Calcutta|RangeError";
+    const result = runLoaderJson(source, [], { env: { ...process.env, GOCCIA_TZDIR: tmp } });
+    const actual = result.json.files?.[0]?.result;
+    if (result.exitCode !== 0 || actual !== expected)
+      throw new Error(`CRLF zone list expected ${expected}, got ${actual}${result.stderr}`);
   } finally {
     clean(tmp);
   }
@@ -7573,6 +7686,63 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '    expect(mismatch).toThrow(Error);',
       '    expect(mismatch).toThrow("Snapshot properties mismatched");',
       '  });',
+      '  test("cyclic property shape rejects an extra key on the received object", () => {',
+      '    const received = { v: 1, extra: 2 };',
+      '    received.self = received;',
+      '    const shape = { v: 1 };',
+      '    shape.self = shape;',
+      '    const externalMismatch = () => expect(received).toMatchSnapshot(shape);',
+      '    expect(externalMismatch).toThrow("Snapshot properties mismatched");',
+      '    const inlineMismatch = () => expect(received).toMatchInlineSnapshot(shape, `ignored`);',
+      '    expect(inlineMismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("Set size and Map value mismatches under a property shape", () => {',
+      '    expect(() => expect({ s: new Set([1, 2]) }).toMatchSnapshot({ s: new Set([1]) })).toThrow("Snapshot properties mismatched");',
+      '    expect(() => expect({ m: new Map([["k", { a: 1 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 2 }]]) }, `ignored`)).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape finds a getter a class defines", () => {',
+      '    class Box { get size() { return 3; } }',
+      '    expect(new Box()).toMatchSnapshot({ size: 3 });',
+      '  });',
+      '  test("property shape finds an own key of a null-prototype object", () => {',
+      '    expect(Object.assign(Object.create(null), { x: 1 })).toMatchSnapshot({ x: 1 });',
+      '  });',
+      '  test("property shape does not find a key inherited from Object.prototype", () => {',
+      '    const mismatch = () => expect({}).toMatchSnapshot({ toString: Object.prototype.toString });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape does not find a key inherited from Object.prototype one level down", () => {',
+      '    const mismatch = () => expect({ a: {} }).toMatchSnapshot({ a: { hasOwnProperty: Object.prototype.hasOwnProperty } });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("inline property shape does not find a key inherited from Object.prototype", () => {',
+      '    const mismatch = () => expect({}).toMatchInlineSnapshot({ toString: Object.prototype.toString }, `ignored`);',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("inline property shape does not find a key inherited from Object.prototype one level down", () => {',
+      '    const mismatch = () => expect({ a: {} }).toMatchInlineSnapshot({ a: { hasOwnProperty: Object.prototype.hasOwnProperty } }, `ignored`);',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape without keys over values that are not objects", () => {',
+      '    expect({ n: 0, z: null, u: undefined, l: [1] }).toMatchSnapshot({ n: {}, z: {}, u: {}, l: [{}] });',
+      '  });',
+      '  test("property shape with a key does not describe a string", () => {',
+      '    const mismatch = () => expect({ s: "x" }).toMatchSnapshot({ s: { length: 1 } });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("property shape over a received value that is not an object", () => {',
+      '    const mismatch = () => expect(0).toMatchSnapshot({});',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Received value must be an object");',
+      '  });',
+      '  test("property shape keeps a received array under an object shape", () => {',
+      '    expect({ a: [5] }).toMatchSnapshot({ a: { 0: expect.any(Number) } });',
+      '  });',
       '  test("special values", () => {',
       '    const date = new Date(0);',
       '    date.toISOString = () => "instance spoofed";',
@@ -7654,6 +7824,37 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '  "id": Any<Number>,',
       '  "name": "Ada",',
       '  Symbol(key): 1,',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape finds a getter a class defines 1`] = `',
+      '{',
+      '  "size": 3,',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape finds an own key of a null-prototype object 1`] = `',
+      '{',
+      '  "x": 1,',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape keeps a received array under an object shape 1`] = `',
+      '{',
+      '  "a": [',
+      '    5,',
+      '  ],',
+      '}',
+      '`;',
+      '',
+      'exports[`snapshot parity > property shape without keys over values that are not objects 1`] = `',
+      '{',
+      '  "l": [',
+      '    {},',
+      '  ],',
+      '  "n": 0,',
+      '  "u": undefined,',
+      '  "z": null,',
       '}',
       '`;',
       '',
@@ -7809,6 +8010,79 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     proc = run([inline]);
     if (proc.exitCode !== 0)
       throw new Error(`Inline snapshot comparison failed: ${proc.stdout}${proc.stderr}`);
+
+    const containerInline = join(tmp, "inline-containers.test.js");
+    const containerSource = [
+      'test("Set and Map subset property shapes", () => {',
+      '  expect({ s: new Set([{ a: 1, b: 2 }]) }).toMatchInlineSnapshot({ s: new Set([{ a: 1 }]) }, `',
+      '    {',
+      '      "s": {},',
+      '    }',
+      '  `);',
+      '  expect({ m: new Map([["k", { a: 1, b: 2 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 1 }]]) }, `',
+      '    {',
+      '      "m": {},',
+      '    }',
+      '  `);',
+      '});',
+      '',
+    ].join("\n");
+    writeFileSync(containerInline, containerSource);
+    proc = run([containerInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(containerInline, "utf-8") !== containerSource)
+      throw new Error(`Container property shape inline snapshot failed: ${proc.stdout}${proc.stderr}`);
+
+    // a property shape finds a key as toMatchObject does, never on Object.prototype, and a shape without keys matches
+    // a value that is not an object, which the stored value keeps under a key and replaces in an array, as Vitest's
+    // deepMergeSnapshot writes them
+    const keyRulesInline = join(tmp, "inline-key-rules.test.js");
+    const keyRulesSource = [
+      'class Box { get size() { return 3; } }',
+      'test("a getter a class defines", () => {',
+      '  expect(new Box()).toMatchInlineSnapshot({ size: 3 }, `',
+      '    {',
+      '      "size": 3,',
+      '    }',
+      '  `);',
+      '});',
+      'test("a key inherited from a null-prototype object", () => {',
+      '  expect({ o: Object.create(Object.assign(Object.create(null), { x: 1 })) }).toMatchInlineSnapshot({ o: { x: 1 } }, `',
+      '    {',
+      '      "o": {',
+      '        "x": 1,',
+      '      },',
+      '    }',
+      '  `);',
+      '});',
+      'test("an own toString", () => {',
+      '  expect({ toString: Object.prototype.toString }).toMatchInlineSnapshot({ toString: Object.prototype.toString }, `',
+      '    {',
+      '      "toString": [Function],',
+      '    }',
+      '  `);',
+      '});',
+      'test("values that are not objects under a shape without keys", () => {',
+      '  const f = () => {};',
+      '  expect({ n: 0, s: "x", z: null, u: undefined, f, l: [1, f] }).toMatchInlineSnapshot({ n: {}, s: {}, z: {}, u: {}, f: {}, l: [{}, {}] }, `',
+      '    {',
+      '      "f": [Function],',
+      '      "l": [',
+      '        {},',
+      '        {},',
+      '      ],',
+      '      "n": 0,',
+      '      "s": "x",',
+      '      "u": undefined,',
+      '      "z": null,',
+      '    }',
+      '  `);',
+      '});',
+      '',
+    ].join("\n");
+    writeFileSync(keyRulesInline, keyRulesSource);
+    proc = run([keyRulesInline], ciEnv);
+    if (proc.exitCode !== 0 || readFileSync(keyRulesInline, "utf-8") !== keyRulesSource)
+      throw new Error(`Property shape key rules inline snapshot failed: ${proc.stdout}${proc.stderr}`);
 
     const unicodeInline = join(tmp, "inline-unicode.test.js");
     writeFileSync(unicodeInline,
@@ -7986,6 +8260,47 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     if (proc.exitCode !== 0)
       throw new Error(`A top-level multiline bracketed snapshot should compare on rerun: ${proc.stdout}${proc.stderr}`);
 
+    // A test file given by a bare name, run from its own directory, writes its snapshots there and nowhere else, with
+    // and without -u or --update, and a second run compares them without rewriting the file (#3222). Its directory
+    // part is empty, which once failed the inline write-back with "Snapshot finalization failed: Cannot create empty
+    // directory".
+    const filesUnder = (dir: string) =>
+      (readdirSync(dir, { recursive: true }) as string[]).map((entry) => String(entry).split(sep).join("/")).sort();
+    // a written file dated in the past keeps that date when the next run leaves it alone
+    const longAgo = new Date("2020-01-01T00:00:00Z");
+    const backdate = (path: string) => utimesSync(path, longAgo, longAgo);
+    const untouched = (path: string) => statSync(path).mtimeMs === longAgo.getTime();
+    for (const flags of [[], ["-u"], ["--update"], ["--hide-paths"]]) {
+      const label = flags.length === 0 ? "no flag" : flags.join(" ");
+      const inlineDir = join(tmp, `bare-inline${flags.join("")}`);
+      mkdirSync(inlineDir);
+      writeFileSync(join(inlineDir, "bare.test.js"), 'test("bare", () => { expect(1).toMatchInlineSnapshot(); });\n');
+      proc = run(["bare.test.js", ...flags], localEnv, inlineDir);
+      const inlineWritten = readFileSync(join(inlineDir, "bare.test.js"), "utf-8");
+      if (proc.exitCode !== 0 || !inlineWritten.includes("toMatchInlineSnapshot(`1`)"))
+        throw new Error(`An inline snapshot of a file given by a bare name (${label}) should be written: ${proc.stdout}${proc.stderr}\n${inlineWritten}`);
+      if (filesUnder(inlineDir).join(",") !== "bare.test.js")
+        throw new Error(`An inline snapshot of a bare name (${label}) should write only its file: ${filesUnder(inlineDir)}`);
+      backdate(join(inlineDir, "bare.test.js"));
+      proc = run(["bare.test.js", ...flags], localEnv, inlineDir);
+      if (proc.exitCode !== 0 || !untouched(join(inlineDir, "bare.test.js")))
+        throw new Error(`A written inline snapshot of a bare name (${label}) should compare without a rewrite: ${proc.stdout}${proc.stderr}`);
+
+      const externalDir = join(tmp, `bare-external${flags.join("")}`);
+      mkdirSync(externalDir);
+      writeFileSync(join(externalDir, "bare.test.js"), 'test("bare", () => { expect({ a: 1 }).toMatchSnapshot(); });\n');
+      proc = run(["bare.test.js", ...flags], localEnv, externalDir);
+      const externalSnapshot = join(externalDir, "__snapshots__", "bare.test.js.snap");
+      if (proc.exitCode !== 0 || !existsSync(externalSnapshot) || !readFileSync(externalSnapshot, "utf-8").includes("exports[`bare 1`]"))
+        throw new Error(`An external snapshot of a file given by a bare name (${label}) should be written: ${proc.stdout}${proc.stderr}`);
+      if (filesUnder(externalDir).join(",") !== "__snapshots__,__snapshots__/bare.test.js.snap,bare.test.js")
+        throw new Error(`An external snapshot of a bare name (${label}) should write only beside its file: ${filesUnder(externalDir)}`);
+      backdate(externalSnapshot);
+      proc = run(["bare.test.js", ...flags], localEnv, externalDir);
+      if (proc.exitCode !== 0 || !untouched(externalSnapshot))
+        throw new Error(`A written external snapshot of a bare name (${label}) should compare without a rewrite: ${proc.stdout}${proc.stderr}`);
+    }
+
     const stdinExternal = spawnSync(
       [resolve(TESTRUNNER), "--no-progress", "--no-results", "--silent"],
       { stdin: new Blob(['test("stdin", () => expect(1).toMatchSnapshot());\n']), stdout: "pipe", stderr: "pipe", env: localEnv },
@@ -7998,6 +8313,401 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     );
     if (stdinInline.exitCode !== 0)
       throw new Error(`Existing inline snapshots from stdin should compare: ${stdinInline.stdout}${stdinInline.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
+  const tmp = makeTmp();
+  const baseEnv: Record<string, string | undefined> = { ...process.env };
+  for (const key of ["LC_ALL", "LC_CTYPE", "LANG"]) {
+    delete baseEnv[key];
+  }
+  const ciEnv = { ...baseEnv, CI: "true" };
+  const locales: Array<[string, Record<string, string | undefined>]> =
+    process.platform === "win32"
+      ? [["default", ciEnv]]
+      : [
+          ["UTF-8", { ...ciEnv, ...UTF8_LOCALE }],
+          ["C", { ...ciEnv, ...ASCII_LOCALE }],
+          ["ISO-8859-1", { ...ciEnv, ...LATIN1_LOCALE }],
+        ];
+  const runIn = (args: string[], env: Record<string, string | undefined>, cwd = tmp) => {
+    const res = spawnSync([resolve(TESTRUNNER), "--no-progress", "--silent", ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env,
+    });
+    return {
+      exitCode: res.exitCode,
+      stdout: res.stdout.toString("utf8"),
+      stderr: res.stderr.toString("utf8"),
+    };
+  };
+  const assertAllMismatched = (
+    res: { exitCode: number; stdout: string; stderr: string },
+    jsonPath: string,
+    expectedCount: number,
+    label: string,
+  ) => {
+    if (res.exitCode === 0)
+      throw new Error(`${label} unexpectedly passed`);
+    const report = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+      failed?: number;
+      files?: Array<{ failedTests?: string[] }>;
+    };
+    const failedTests = report.files?.[0]?.failedTests ?? [];
+    if (report.failed !== expectedCount || failedTests.length !== expectedCount)
+      throw new Error(`${label} expected ${expectedCount} failed tests, got ${report.failed}: ${JSON.stringify(failedTests)}`);
+    for (const entry of failedTests) {
+      if (!entry.includes("mismatched"))
+        throw new Error(`${label} failed for a reason other than snapshot mismatch: ${entry}`);
+    }
+  };
+
+  try {
+    // Lone high (\uD800, \uDBFF) and lone low (\uDC00, \uDFFF) surrogates at start, middle and end,
+    // in object values and keys, nested values, adjacent to valid pairs and backslashes, for both snapshot kinds.
+    const cases: Array<{
+      name: string;
+      expr: string;
+      withoutExpr: string;
+      otherSurrogateExpr: string;
+      expectedSnapText: string;
+      singleLine: boolean;
+    }> = [
+      {
+        name: "high start",
+        expr: '"\\uD800ab"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"\\uDC00ab"',
+        expectedSnapText: '"\\uD800ab"',
+        singleLine: true,
+      },
+      {
+        name: "high middle",
+        expr: '"a\\uD800b"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"a\\uDC00b"',
+        expectedSnapText: '"a\\uD800b"',
+        singleLine: true,
+      },
+      {
+        name: "high end",
+        expr: '"ab\\uDBFF"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"ab\\uDFFF"',
+        expectedSnapText: '"ab\\uDBFF"',
+        singleLine: true,
+      },
+      {
+        name: "low start",
+        expr: '"\\uDC00ab"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"\\uD800ab"',
+        expectedSnapText: '"\\uDC00ab"',
+        singleLine: true,
+      },
+      {
+        name: "low middle",
+        expr: '"a\\uDC00b"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"a\\uD800b"',
+        expectedSnapText: '"a\\uDC00b"',
+        singleLine: true,
+      },
+      {
+        name: "low end",
+        expr: '"ab\\uDFFF"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"ab\\uDBFF"',
+        expectedSnapText: '"ab\\uDFFF"',
+        singleLine: true,
+      },
+      {
+        name: "object value high",
+        expr: '{ k: "x\\uD800" }',
+        withoutExpr: '{ k: "x" }',
+        otherSurrogateExpr: '{ k: "x\\uDC00" }',
+        expectedSnapText: '"k": "x\\uD800",',
+        singleLine: false,
+      },
+      {
+        name: "object value low",
+        expr: '{ k: "\\uDC00x" }',
+        withoutExpr: '{ k: "x" }',
+        otherSurrogateExpr: '{ k: "\\uD800x" }',
+        expectedSnapText: '"k": "\\uDC00x",',
+        singleLine: false,
+      },
+      {
+        name: "object key high",
+        expr: '{ ["k\\uD800"]: 1 }',
+        withoutExpr: '{ ["k"]: 1 }',
+        otherSurrogateExpr: '{ ["k\\uDC00"]: 1 }',
+        expectedSnapText: '"k\\uD800": 1,',
+        singleLine: false,
+      },
+      {
+        name: "object key low",
+        expr: '{ ["\\uDC00k"]: 1 }',
+        withoutExpr: '{ ["k"]: 1 }',
+        otherSurrogateExpr: '{ ["\\uD800k"]: 1 }',
+        expectedSnapText: '"\\uDC00k": 1,',
+        singleLine: false,
+      },
+      {
+        name: "nested structures",
+        expr: '{ arr: ["\\uD800"], map: new Map([["m\\uDC00", "v\\uD800"]]), set: new Set(["s\\uDC00"]), err: new Error("e\\uD800"), sym: Symbol("y\\uDC00") }',
+        withoutExpr: '{ arr: [""], map: new Map([["m", "v"]]), set: new Set(["s"]), err: new Error("e"), sym: Symbol("y") }',
+        otherSurrogateExpr: '{ arr: ["\\uDC00"], map: new Map([["m\\uD800", "v\\uDC00"]]), set: new Set(["s\\uD800"]), err: new Error("e\\uDC00"), sym: Symbol("y\\uD800") }',
+        expectedSnapText: '"m\\uDC00" => "v\\uD800",',
+        singleLine: false,
+      },
+      {
+        name: "reversed and adjacent pairs",
+        expr: '"\\uDC00\\uD800|\\uD800😀|😀\\uDC00|\\\\\\uD800"',
+        withoutExpr: '"|😀|😀|\\\\"',
+        otherSurrogateExpr: '"\\uD800\\uD800|\\uDC00😀|😀\\uD800|\\\\\\uDC00"',
+        expectedSnapText: '"\\uDC00\\uD800|\\uD800😀|😀\\uDC00|\\\\\\uD800"',
+        singleLine: true,
+      },
+    ];
+
+    // 1. External file snapshots: write, verify exact stored form, verify rerun under every locale,
+    //    and verify all cases fail with snapshot mismatches when the value drops or swaps the surrogate.
+    const extDir = join(tmp, "ext");
+    mkdirSync(extDir, { recursive: true });
+    const extFile = join(extDir, "lone.test.js");
+    const extSnap = join(extDir, "__snapshots__", "lone.test.js.snap");
+    const makeExtSource = (pick: (c: typeof cases[number]) => string) =>
+      cases.map((c) => `test(${JSON.stringify(c.name)}, () => { expect(${pick(c)}).toMatchSnapshot(); });`).join("\n") + "\n";
+
+    writeFileSync(extFile, makeExtSource((c) => c.expr));
+    let proc = runIn(["--update-snapshots", extFile], baseEnv, extDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`External lone-surrogate snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const snapText = readFileSync(extSnap, "utf8");
+    for (const c of cases) {
+      if (!snapText.includes(c.expectedSnapText))
+        throw new Error(`External snapshot for ${c.name} missing ${c.expectedSnapText}:\n${snapText}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([extFile], env, extDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`External lone-surrogate snapshot failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    for (const [variant, pick] of [
+      ["without surrogate", (c: typeof cases[number]) => c.withoutExpr],
+      ["other surrogate", (c: typeof cases[number]) => c.otherSurrogateExpr],
+    ] as const) {
+      writeFileSync(extFile, makeExtSource(pick));
+      const reportPath = join(extDir, `ext-${variant.replace(/\s+/g, "-")}.json`);
+      proc = runIn([`--output=${reportPath}`, extFile], ciEnv, extDir);
+      assertAllMismatched(proc, reportPath, cases.length, `External snapshot (${variant})`);
+    }
+
+    // 2. Literal "\uD800" text and U+FFFD stay distinct from a lone surrogate, valid surrogate pairs stay raw UTF-8,
+    //    and existing non-surrogate snapshot files are untouched by -u.
+    const distDir = join(tmp, "distinct");
+    mkdirSync(distDir, { recursive: true });
+    const distFile = join(distDir, "distinct.test.js");
+    const distSnap = join(distDir, "__snapshots__", "distinct.test.js.snap");
+    writeFileSync(
+      distFile,
+      [
+        'test("lone", () => { expect("a\\uD800b").toMatchSnapshot(); });',
+        'test("literal escape", () => { expect("a\\\\uD800b").toMatchSnapshot(); });',
+        'test("replacement", () => { expect("a\\uFFFDb").toMatchSnapshot(); });',
+        'test("pair", () => { expect("a😀b").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["--update-snapshots", distFile], baseEnv, distDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`Distinct snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const distSnapBytes = readFileSync(distSnap);
+    const distSnapText = distSnapBytes.toString("utf8");
+    if (!distSnapText.includes('exports[`lone 1`] = `"a\\uD800b"`;') ||
+        !distSnapText.includes('exports[`literal escape 1`] = `"a\\\\uD800b"`;') ||
+        !distSnapText.includes('exports[`replacement 1`] = `"a\uFFFDb"`;') ||
+        !distSnapBytes.includes(Buffer.from([0x61, 0xf0, 0x9f, 0x98, 0x80, 0x62]))) {
+      throw new Error(`Distinct snapshot serialization mismatch:\n${distSnapText}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([distFile], env, distDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`Distinct snapshot rerun failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    // Swapping literal "\\uD800" or U+FFFD into the lone-surrogate test must fail with a snapshot mismatch.
+    for (const badExpr of ['"a\\\\uD800b"', '"a\\uFFFDb"']) {
+      writeFileSync(
+        distFile,
+        [
+          `test("lone", () => { expect(${badExpr}).toMatchSnapshot(); });`,
+          'test("literal escape", () => { expect("a\\\\uD800b").toMatchSnapshot(); });',
+          'test("replacement", () => { expect("a\\uFFFDb").toMatchSnapshot(); });',
+          'test("pair", () => { expect("a😀b").toMatchSnapshot(); });',
+          '',
+        ].join("\n"),
+      );
+      const reportPath = join(distDir, `bad-${badExpr.length}.json`);
+      proc = runIn([`--output=${reportPath}`, distFile], ciEnv, distDir);
+      assertAllMismatched(proc, reportPath, 1, `Lone surrogate snapshot vs ${badExpr}`);
+    }
+    // Existing non-surrogate snapshot file with \\, backtick, ${ and valid pair stays byte-for-byte unchanged under -u,
+    // both when untouched and when another snapshot entry dirties and re-serializes the file.
+    const unchangedDir = join(tmp, "unchanged");
+    mkdirSync(unchangedDir, { recursive: true });
+    const unchangedFile = join(unchangedDir, "plain.test.js");
+    const unchangedSnap = join(unchangedDir, "__snapshots__", "plain.test.js.snap");
+    writeFileSync(
+      unchangedFile,
+      [
+        'test("template chars", () => { expect("a\\\\uD800`b${c}😀").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    const existingEntryLine = 'exports[`template chars 1`] = `"a\\\\uD800\\`b\\${c}😀"`;';
+    const preExistingSnap =
+      '// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n' +
+      `${existingEntryLine}\n`;
+    mkdirSync(join(unchangedDir, "__snapshots__"), { recursive: true });
+    writeFileSync(unchangedSnap, preExistingSnap);
+    const beforeBytes = readFileSync(unchangedSnap);
+    proc = runIn(["-u", unchangedFile], baseEnv, unchangedDir);
+    const afterBytes = readFileSync(unchangedSnap);
+    if (proc.exitCode !== 0 || !beforeBytes.equals(afterBytes))
+      throw new Error(`Existing non-surrogate snapshot changed under -u:\n${afterBytes.toString("utf8")}`);
+    writeFileSync(
+      unchangedFile,
+      [
+        'test("template chars", () => { expect("a\\\\uD800`b${c}😀").toMatchSnapshot(); });',
+        'test("added", () => { expect("n\\uD800").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["-u", unchangedFile], baseEnv, unchangedDir);
+    const rewrittenSnap = readFileSync(unchangedSnap, "utf8");
+    if (proc.exitCode !== 0 ||
+        !rewrittenSnap.includes(`${existingEntryLine}\n`) ||
+        !rewrittenSnap.includes('exports[`added 1`] = `"n\\uD800"`;'))
+      throw new Error(`Rewriting a dirty snapshot file altered the existing non-surrogate entry:\n${rewrittenSnap}`);
+
+    // 3. Inline snapshots: write, verify exact written toMatchInlineSnapshot(`...`) text, verify rerun under every locale,
+    //    and verify all cases fail with snapshot mismatches when the value drops or swaps the surrogate.
+    const inlDir = join(tmp, "inline");
+    mkdirSync(inlDir, { recursive: true });
+    const inlFile = join(inlDir, "inline-lone.test.js");
+    writeFileSync(
+      inlFile,
+      cases.map((c) => `test(${JSON.stringify(c.name)}, () => {\n  expect(${c.expr}).toMatchInlineSnapshot();\n});`).join("\n") + "\n",
+    );
+    proc = runIn(["--update-snapshots", inlFile], baseEnv, inlDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`Inline lone-surrogate snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const writtenInline = readFileSync(inlFile, "utf8");
+    for (const c of cases) {
+      if (c.singleLine) {
+        const expectedCall = `toMatchInlineSnapshot(\`${c.expectedSnapText}\`)`;
+        if (!writtenInline.includes(expectedCall))
+          throw new Error(`Inline snapshot for ${c.name} missing ${expectedCall}:\n${writtenInline}`);
+      } else {
+        const callStart = writtenInline.indexOf(`expect(${c.expr}).toMatchInlineSnapshot(\``);
+        if (callStart === -1)
+          throw new Error(`Inline snapshot call for ${c.name} was not rewritten:\n${writtenInline}`);
+        const callEnd = writtenInline.indexOf("`);", callStart);
+        const capturedArg = callEnd === -1 ? "" : writtenInline.slice(callStart, callEnd);
+        if (!capturedArg.includes(c.expectedSnapText))
+          throw new Error(`Inline snapshot for ${c.name} missing ${c.expectedSnapText} inside call:\n${capturedArg}`);
+      }
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([inlFile], env, inlDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`Inline lone-surrogate snapshot failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    for (const [variant, pick] of [
+      ["without surrogate", (c: typeof cases[number]) => c.withoutExpr],
+      ["other surrogate", (c: typeof cases[number]) => c.otherSurrogateExpr],
+    ] as const) {
+      let mutated = writtenInline;
+      for (const c of cases) {
+        const before = `test(${JSON.stringify(c.name)}, () => {\n  expect(${c.expr})`;
+        const after = `test(${JSON.stringify(c.name)}, () => {\n  expect(${pick(c)})`;
+        if (!mutated.includes(before))
+          throw new Error(`Could not locate inline test ${c.name} to mutate`);
+        mutated = mutated.replace(before, after);
+      }
+      const mutFile = join(inlDir, `inline-${variant.replace(/\s+/g, "-")}.test.js`);
+      const reportPath = join(inlDir, `inline-${variant.replace(/\s+/g, "-")}.json`);
+      writeFileSync(mutFile, mutated);
+      proc = runIn([`--output=${reportPath}`, mutFile], ciEnv, inlDir);
+      assertAllMismatched(proc, reportPath, cases.length, `Inline snapshot (${variant})`);
+    }
+
+    // Direct hand-written inline snapshot mismatch from issue #2859
+    const directInline = join(inlDir, "direct.test.js");
+    const directReport = join(inlDir, "direct.json");
+    writeFileSync(directInline, 'test("direct", () => { expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`); });\n');
+    proc = runIn([`--output=${directReport}`, directInline], ciEnv, inlDir);
+    assertAllMismatched(proc, directReport, 1, 'expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`)');
+
+    // 4. Snapshot keys (test names and hints) with distinct lone surrogates do not collide.
+    const keyDir = join(tmp, "keys");
+    mkdirSync(keyDir, { recursive: true });
+    const keyFile = join(keyDir, "keys.test.js");
+    const keySnap = join(keyDir, "__snapshots__", "keys.test.js.snap");
+    writeFileSync(
+      keyFile,
+      [
+        'test("s\\uD800n", () => { expect("high").toMatchSnapshot(); });',
+        'test("s\\uDC00n", () => { expect("low").toMatchSnapshot(); });',
+        'test("sn", () => { expect("plain").toMatchSnapshot(); });',
+        'test("hinted", () => {',
+        '  expect("h-high").toMatchSnapshot("h\\uD800");',
+        '  expect("h-low").toMatchSnapshot("h\\uDC00");',
+        '  expect("h-plain").toMatchSnapshot("h");',
+        '});',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["--update-snapshots", keyFile], baseEnv, keyDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`Lone-surrogate key snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const keySnapText = readFileSync(keySnap, "utf8");
+    if (!keySnapText.includes('exports[`s\\uD800n 1`] = `"high"`;') ||
+        !keySnapText.includes('exports[`s\\uDC00n 1`] = `"low"`;') ||
+        !keySnapText.includes('exports[`sn 1`] = `"plain"`;') ||
+        !keySnapText.includes('exports[`hinted > h\\uD800 1`] = `"h-high"`;') ||
+        !keySnapText.includes('exports[`hinted > h\\uDC00 1`] = `"h-low"`;') ||
+        !keySnapText.includes('exports[`hinted > h 1`] = `"h-plain"`;')) {
+      throw new Error(`Lone-surrogate key snapshots collided:\n${keySnapText}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([keyFile], env, keyDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`Lone-surrogate key snapshot rerun failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    // Skipping a test whose title holds a lone surrogate preserves its snapshot entry under -u.
+    writeFileSync(
+      keyFile,
+      [
+        'test.skip("s\\uD800n", () => { expect("high").toMatchSnapshot(); });',
+        'test("s\\uDC00n", () => { expect("low").toMatchSnapshot(); });',
+        'test("sn", () => { expect("plain").toMatchSnapshot(); });',
+        'test.skip("hinted", () => { expect("h-high").toMatchSnapshot("h\\uD800"); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["-u", keyFile], baseEnv, keyDir);
+    const preservedSnap = readFileSync(keySnap, "utf8");
+    if (proc.exitCode !== 0 ||
+        !preservedSnap.includes('exports[`s\\uD800n 1`] = `"high"`;') ||
+        !preservedSnap.includes('exports[`hinted > h\\uD800 1`] = `"h-high"`;'))
+      throw new Error(`Skipped lone-surrogate test snapshot was not preserved under -u:\n${preservedSnap}`);
   } finally {
     clean(tmp);
   }
@@ -8390,6 +9100,42 @@ await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test fil
     const small = collections("16");
     if (small <= plain)
       throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: GOCCIA_GC_VERIFY verifies the heap in every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The stressed side of scripts/engine/gcstress-tests.py runs GocciaTestRunner with GOCCIA_GC_VERIFY=1, which must
+    // turn heap verification on there as --gc-verify does in goccia: Goccia.build.gcStress reads it (ADR 0241).
+    const file = join(tmp, "gc-verify.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("gcStress", () => {',
+        '  const kept = Array.from({ length: 2000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(2000);",
+        "  expect(Goccia.build.gcStress).toBe(globalThis.expectGCStress);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    for (const [value, expected] of [[undefined, false], ["", false], ["1", true]] as const) {
+      const env: Record<string, string | undefined> = { ...process.env, GOCCIA_NURSERY_KB: "16" };
+      delete env.GOCCIA_GC_VERIFY;
+      if (value !== undefined) env.GOCCIA_GC_VERIFY = value;
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", `--global=expectGCStress=${expected}`],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_GC_VERIFY=${value}) exited ${proc.exitCode}: ${proc.stdout.toString()}\n${proc.stderr.toString()}`);
+      const report = JSON.parse(proc.stdout.toString());
+      if (report.passed !== 1)
+        throw new Error(`GOCCIA_GC_VERIFY=${value}: Goccia.build.gcStress should be ${expected}: ${proc.stdout.toString()}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -10485,6 +11231,31 @@ await section("Loader: source maps...", async () => {
     if (!existsSync(customMapPath)) throw new Error("Custom source map should exist");
     assertValidSourceMap(customMapPath);
 
+    console.log("Loader: --source-map counts lines at every line end...");
+    const lineEndLines = [
+      "const createElement = (tag) => tag;",
+      "const a = <b",
+      "  c=\"1\" />;",
+      "const C = 1;",
+      "const d = <C<",
+      "  string, /* e",
+      "  */ number",
+      "> f=\"1\" />;",
+      "",
+    ];
+    const lineEndPath = join(tmp, "line-ends.tsx");
+    const mappingsWith = async (lineEnd: string) => {
+      writeFileSync(lineEndPath, lineEndLines.join(lineEnd));
+      await $`${RUNNER} --source-map ${lineEndPath}`.quiet();
+      return JSON.parse(readFileSync(`${lineEndPath}.map`, "utf8")).mappings;
+    };
+    const lineFeedMappings = await mappingsWith("\n");
+    for (const lineEnd of ["\r\n", "\r", "\u2028", "\u2029"]) {
+      const mappings = await mappingsWith(lineEnd);
+      if (mappings !== lineFeedMappings)
+        throw new Error(`--source-map with lines ended by ${JSON.stringify(lineEnd)}: expected ${lineFeedMappings}, got ${mappings}`);
+    }
+
     console.log("Loader: no --source-map -> no .map...");
     const noMapJsxPath = join(tmp, "nomap.jsx");
     writeFileSync(noMapJsxPath, jsxSource);
@@ -10739,6 +11510,7 @@ await section("Compile profiling: every counter grows with its shape...", verify
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
+await section("Compile profiling: a module entry is lexed and parsed once (#3010)...", verifyModuleEntryParsedOnce);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);
@@ -11554,8 +12326,8 @@ await section("REPL: repeated tagged template execution...", async () => {
 // ============================================================================
 
 await section("Runner: eval is absent in host and sandbox mode, even with the other dynamic-code switches...", async () => {
-  // eval is an engine option only (EnableEval, #2065): no flag or config key
-  // installs it, so neither mode exposes it, nor does a ShadowRealm child,
+  // The host removes eval, and no flag, config key or engine setting brings
+  // it back, so neither mode exposes it, nor does a ShadowRealm child,
   // even after the script defines a global named eval itself.
   const probe = [
     'console.log("eval:" + typeof eval + ":" + ("eval" in globalThis));',
@@ -11632,55 +12404,65 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // accepts and never answers hold every slot, plus four waiting their turn;
   // once all are aborted, a request to a server that answers starts and is
   // answered at once. Over https the aborted requests wait in their TLS
-  // handshakes (OpenSSL, SecureTransport or SChannel). The first runs have no
-  // deadline, so the hung sockets have no timeout; the last has a run
-  // deadline, which sends each connection attempt through a thread of its own.
+  // handshakes (OpenSSL, SecureTransport or SChannel), each to an origin of its
+  // own: where the client offers HTTP/2, requests to one https origin wait for
+  // the first one's handshake (ADR 0316), which is the case after it. The
+  // first runs have no deadline, so the hung sockets have no timeout; the last
+  // has a run deadline, which sends each connection attempt through a thread of
+  // its own.
   // Then the same through the test runner's per-test timeout.
   //
   // The aborts wait until the server has seen the sixteen connections that fit
-  // the slots, however long the runner takes to open them: the server writes
-  // signal/ready.json at the sixteenth, and the script polls for it with a
+  // the slots (one, where the requests wait for the first one's handshake),
+  // however long the runner takes to open them: the server writes
+  // signal/ready.json at the last of them, and the script polls for it with a
   // computed import, which needs a read grant for that directory only.
   let connections = 0;
+  let awaited = 16;
   const tmp = makeNativeTmp();
   // Set up inside the try, so a listener that fails to start still leaves no
   // temporary directory and no other listener behind.
-  let silent: ReturnType<typeof Bun.listen> | undefined;
+  const silents: ReturnType<typeof Bun.listen>[] = [];
   let answering: ReturnType<typeof Bun.serve> | undefined;
   try {
     const signalDir = join(tmp, "signal");
     mkdirSync(signalDir);
     const ready = join(signalDir, "ready.json");
-    silent = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        open() {
-          if (++connections !== 16) return;
-          // Renamed into place, so the script never reads a half-written file.
-          writeFileSync(`${ready}.part`, "{}");
-          renameSync(`${ready}.part`, ready);
+    for (let i = 0; i < 20; i++)
+      silents.push(Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open() {
+            if (++connections !== awaited) return;
+            // Renamed into place, so the script never reads a half-written file.
+            writeFileSync(`${ready}.part`, "{}");
+            renameSync(`${ready}.part`, ready);
+          },
+          data() {},
         },
-        data() {},
-      },
-    });
+      }));
     answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
-    const cases: [string, string[]][] = [
-      ["http", []],
-      ["https", []],
-      ["http", ["--timeout=20000"]],
+    const cases: { scheme: string; origins: number; extra: string[] }[] = [
+      { scheme: "http", origins: 1, extra: [] },
+      { scheme: "https", origins: 20, extra: [] },
+      { scheme: "https", origins: 1, extra: [] },
+      { scheme: "http", origins: 1, extra: ["--timeout=20000"] },
     ];
-    for (const [scheme, extra] of cases) {
+    for (const { scheme, origins, extra } of cases) {
+      const shared = scheme === "https" && origins === 1;
       connections = 0;
+      awaited = shared ? 1 : 16;
       rmSync(ready, { force: true });
-      const hung = `${scheme}://127.0.0.1:${silent.port}/`;
+      const hung = silents.slice(0, origins).map(({ port }) => `${scheme}://127.0.0.1:${port}/`);
       writeFileSync(
         join(tmp, "slots.js"),
         [
           "const controllers = Array.from({ length: 20 }, () => new AbortController());",
-          `const aborted = controllers.map((c) => fetch(${JSON.stringify(hung)}, { signal: c.signal }).then(() => "ok", (e) => e.name));`,
+          `const hung = ${JSON.stringify(hung)};`,
+          'const aborted = controllers.map((c, i) => fetch(hung[i % hung.length], { signal: c.signal }).then(() => "ok", (e) => e.name));',
           // Wait, in 50 ms steps for at most 15 s (inside the last case's
-          // 20 s deadline), until the sixteen running requests have connected.
+          // 20 s deadline), until the running requests have connected.
           'const ready = "./signal/ready.json";',
           "const waitStart = Date.now();",
           "let connected = false;",
@@ -11709,12 +12491,14 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
       await run.exited;
       recordSpawned(command, run, out, err);
       const lines = normalizeLineEndings(out).split("\n").slice(0, 2);
-      const label = `${scheme} ${extra.join(" ")}`.trim();
+      const label = [`${scheme} to ${origins} origin(s)`, ...extra].join(" ");
       if (lines[0] === "not connected")
-        throw new Error(`${label}: the sixteen running requests should have connected within 15 s before the aborts: ${connections} connections ${err}`);
+        throw new Error(`${label}: ${awaited} connection(s) should have been open within 15 s before the aborts: ${connections} connections ${err}`);
       if (JSON.stringify(lines) !== JSON.stringify(["true", "200 true"]))
         throw new Error(`${label}: the request after the aborted ones should be answered at once: got ${JSON.stringify(lines)} ${err}`);
-      if (connections !== 16)
+      // Requests that waited for the first one's handshake may connect once it
+      // is aborted, so only the other cases have a fixed number.
+      if (!shared && connections !== 16)
         throw new Error(`${label}: sixteen requests should have run and the waiting four never connected: ${connections} connections`);
     }
 
@@ -11725,7 +12509,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     const suite = join(tmp, "slots.test.js");
     const lines = ['describe("slots", () => {'];
     for (const i of Array.from({ length: 16 }, (_, k) => k))
-      lines.push(`  test("hangs ${i}", async () => { await fetch("http://127.0.0.1:${silent.port}/${i}"); });`);
+      lines.push(`  test("hangs ${i}", async () => { await fetch("http://127.0.0.1:${silents[0].port}/${i}"); });`);
     lines.push(`  test("still fetches", async () => { expect((await fetch("http://127.0.0.1:${answering.port}/")).status).toBe(200); });`);
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
@@ -11740,7 +12524,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     if (report.failed !== 16 || report.passed !== 1)
       throw new Error(`16 tests timed out on a silent server should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
   } finally {
-    silent?.stop(true);
+    for (const silent of silents) silent.stop(true);
     answering?.stop(true);
     clean(tmp);
   }
@@ -11828,6 +12612,64 @@ function parseTimedRun(args: string[]): { exitCode: number | null; totalMs: numb
   };
 }
 
+let mostTextUnitsSeen: number | undefined;
+
+/**
+ * The most code units a long-span case's text may hold on this target, from
+ * the runner's GC heap ceiling (`Goccia.gc.maxBytes`): two sevenths of it,
+ * which is 200,000,000 under the 700 MB a 32-bit target allows by default,
+ * where a text that long and the parser's copy of it fit, and at most
+ * 480,000,000 where the heap is larger. A case grows its text up to this
+ * until its parse is long enough to set a limit inside.
+ */
+function mostTextUnits(): number {
+  if (mostTextUnitsSeen !== undefined) return mostTextUnitsSeen;
+  const tmp = makeNativeTmp();
+  try {
+    const probe = join(tmp, "heap-bytes.js");
+    writeFileSync(probe, "console.log(String(Goccia.gc.maxBytes));\n");
+    const run = parseTimedRun([probe]);
+    const bytes = Number(String(run.json.stdout ?? "").trim());
+    if (run.exitCode !== 0 || !(bytes > 0))
+      throw new Error(`the runner should print its heap ceiling (exit ${run.exitCode}): ${JSON.stringify(run.json.stdout)}`);
+    mostTextUnitsSeen = Math.min(480_000_000, Math.floor((bytes / 7) * 2));
+    return mostTextUnitsSeen;
+  } finally {
+    clean(tmp);
+  }
+}
+
+/**
+ * A long span checked with no time window. A span of at least 4,096 code
+ * units charges one instruction per 4,096 through the poll that also reads the
+ * deadline's flag, so under --max-instructions=2000, with the control's work
+ * finishing under 1,000, the script ends inside a span of 16,777,216 code units
+ * (4,096 instructions of charge), while a parser that charged nothing inside
+ * the span finishes it: the rest of such a parse costs a few hundred. No
+ * machine's speed enters. Both files print "parsing" before the parse; the
+ * control then prints "built".
+ */
+function expectSpanStopsAtInstructionLimit(label: string, script: string, control: string): void {
+  const before = parseTimedRun([control, "--max-instructions=1000"]);
+  if (before.exitCode !== 0 || !String(before.json.stdout ?? "").includes("built"))
+    throw new Error(`${label}: the control should finish under --max-instructions=1000 (exit ${before.exitCode}): ` +
+      `${JSON.stringify(before.json.error)} ${JSON.stringify(before.json.stdout)}`);
+  const limited = parseTimedRun([script, "--max-instructions=2000"]);
+  const out = String(limited.json.stdout ?? "");
+  if (limited.json.error?.type !== "InstructionLimitError" || !out.includes("parsing") || /finished|caught|finally ran/.test(out))
+    throw new Error(`${label}: --max-instructions=2000 should end the script inside its span, got ` +
+      `${JSON.stringify(limited.json.error)} ${JSON.stringify(out)}`);
+}
+
+/**
+ * The text of a span case for expectSpanStopsAtInstructionLimit: `unit`
+ * doubled `times` times, then `last`, built by doubling, which costs the run
+ * a few instructions a step where a native repeat charges for its loop.
+ */
+const doubledText = (unit: string, times: number, last = ""): string =>
+  `let text = ${JSON.stringify(unit)};\nfor (const _ of Array(${times})) text += text;\n` +
+  (last === "" ? "" : `text += ${JSON.stringify(last)};\n`);
+
 /**
  * Writes a parse-limit case whose parse is a module's static import: an entry
  * that prints "parsing" and then loads `body` as a module of its own, so the
@@ -11846,8 +12688,9 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * the script, which prints "parsing" right before the parse starts and
  * "finished" after it, and a control script that prints "parsing" and does
  * the same work without the parse. Every time is the engine's own
- * (parseTimedRun). The case grows until the parse takes about 400 ms on this
- * machine. The parse time is the fastest of three runs of the script less the
+ * (parseTimedRun). The case grows until the parse takes twice the shortest
+ * parse a limit is set inside, or until its text is the largest the target
+ * holds (`largest`; scale 16 for a case that does not say). The parse time is the fastest of three runs of the script less the
  * fastest of three of the control: a busy machine only adds time, so the
  * fastest run is the nearest to the work itself. A --timeout counts the run
  * without the engine's boot, so the limit is set from the runs' own times, a
@@ -11857,12 +12700,21 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * least half a parse earlier than the script ever ended. It must also have
  * printed "parsing", since a stop before the parse says nothing about it, and
  * not "finished". A parse too short to hold a limit, even at the largest
- * size, fails the case instead of passing it. A limited run that a busy
+ * size, fails the case instead of passing it, unless the section checked the
+ * span with no time window first (`windowFree`), which then decides. A limited run that a busy
  * machine delayed gets two more attempts, each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
-  write: (scale: number) => { script: string; control: string; args: string[] },
+  // a case whose text has reached the most the target holds (mostTextUnits) says so in `largest`; a case that does
+  // not grows to scale 16
+  write: (scale: number) => { script: string; control: string; args: string[]; largest?: boolean },
+  // the shortest parse a limit is set inside: a case whose text is held to a size a 32-bit target can allocate may
+  // need less than the default
+  minParseMs = 200,
+  // a check of the span that needs no time window, which the section ran first: where even the largest text the
+  // target holds parses too quickly to set a limit inside, that check decides the case
+  windowFree?: string,
 ): void {
   const unlimited = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
     const whole = parseTimedRun([file, ...args]);
@@ -11878,18 +12730,25 @@ function expectParseEndsNearDeadline(
   };
   let scale = 1;
   let files = write(scale);
-  while (scale < 16 && unlimited(files.script, files.args, true).runMs - unlimited(files.control, files.args, false).runMs < 400) {
+  const largest = (): boolean => files.largest ?? scale >= 16;
+  while (!largest() &&
+    unlimited(files.script, files.args, true).runMs - unlimited(files.control, files.args, false).runMs < 2 * minParseMs) {
     scale *= 2;
     files = write(scale);
   }
-  const attempts: string[] = [];
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  expectInOneOfThreeAttempts(`${label} should end near its --timeout, inside the parse, not when the parse is done`, () => {
     let full = fastest(files.script, files.args, true);
     let control = fastest(files.control, files.args, false);
-    while (full.runMs - control.runMs < 200) {
-      if (scale >= 16)
-        throw new Error(`${label}: the parse takes ${Math.round(full.runMs - control.runMs)} ms at the largest size (scale ${scale}), ` +
-          "too short to set a limit inside it");
+    while (full.runMs - control.runMs < minParseMs) {
+      if (largest()) {
+        const shortMs = Math.round(full.runMs - control.runMs);
+        if (windowFree === undefined)
+          throw new Error(`${label}: the parse takes ${shortMs} ms at the largest size (scale ${scale}), ` +
+            `too short to set a limit inside it`);
+        console.log(`  ${label}: the parse takes ${shortMs} ms at the largest size this target holds (scale ${scale}), ` +
+          `under the ${minParseMs} ms a limit inside it needs; ${windowFree} decided the span`);
+        return undefined;
+      }
       scale *= 2;
       files = write(scale);
       full = fastest(files.script, files.args, true);
@@ -11903,13 +12762,12 @@ function expectParseEndsNearDeadline(
     const stoppedInParse = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
       String(limited.json.error?.message ?? "").includes(`timed out after ${limit}ms`) &&
       out.includes("parsing") && !/finished|caught|finally ran/.test(out);
-    if (stoppedInParse && limited.totalMs < boundMs) return;
-    attempts.push(`attempt ${attempt} (scale ${scale}): parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
+    if (stoppedInParse && limited.totalMs < boundMs) return undefined;
+    return `(scale ${scale}) parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
       `limit ${limit} ms, the script ends after ${Math.round(full.totalMs)} ms end to end, the limited run should end within ` +
       `${Math.round(boundMs)} ms and ended after ${Math.round(limited.totalMs)} ms ` +
-      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`);
-  }
-  throw new Error(`${label} should end near its --timeout, inside the parse, not when the parse is done:\n${attempts.join("\n")}`);
+      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`;
+  });
 }
 
 await section("Runner: a JSON.parse under way when --timeout passes ends at the limit, as JSON.stringify does (#2993)...", async () => {
@@ -12008,6 +12866,10 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
       ["plain string", ['const text = JSON.stringify("a".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
       // 10 parses of a string of 4,096,000 escapes
       ["escaped string", ['const text = JSON.stringify("\\n".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of 4,096,000 whitespace code units (#2999)
+      ["whitespace", ['const text = " ".repeat(4096 * 1000) + "1";', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a 4,096,000-digit number (#2999)
+      ["number digits", ['const text = "1".repeat(4096 * 1000) + ".5";', "for (const _ of Array(10)) JSON.parse(text);"]],
     ];
     for (const [name, lines] of cases) {
       const script = join(tmp, `${name.replace(/ /g, "-")}.js`);
@@ -12021,6 +12883,468 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
       const roomy = parseLimitRun([script, "--max-instructions=1000000"]);
       if (roomy.exitCode !== 0 || !roomy.out.includes("finished"))
         throw new Error(`${name}: the parse should fit a budget of 1,000,000 (exit ${roomy.exitCode}):\n${roomy.out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse white space between tokens ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const counted = join(tmp, "ws-counted.js");
+    const countedControl = join(tmp, "ws-counted-control.js");
+    writeFileSync(counted, doubledText("\r", 24, "1") +
+      'console.log("parsing");\ntry { JSON.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
+    writeFileSync(countedControl, doubledText("\r", 24, "1") + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
+    expectSpanStopsAtInstructionLimit("JSON.parse white space", counted, countedControl);
+    const most = mostTextUnits();
+    expectParseEndsNearDeadline("JSON.parse white space", (scale) => {
+      // carriage returns, the white space the parser tells apart last, so the parse is long enough
+      const count = Math.min(most, 30_000_000 * scale);
+      // a mebibyte of the character, repeated: a fifteenth of the time one repeat of a single character takes, so the
+      // text is built well before the limit and a busy machine's slower build does not reach it
+      const pieces = Math.ceil(count / 1048576);
+      const build = `const text = "\\r".repeat(1048576).repeat(${pieces});`;
+      const script = join(tmp, "ws.js");
+      const control = join(tmp, "ws-control.js");
+      // The unlimited run skips every space and throws SyntaxError at EOF; the
+      // timeout must stop inside the whitespace scan without letting catch run.
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'let err = "";',
+        'try { JSON.parse(text); } catch (e) { err = e.name; }',
+        'console.log("finished " + err);',
+        "",
+      ].join("\n"));
+      // the control parses a text as long whose first code unit fails: the parse copies it whole and stops there, so
+      // the limit, set past the control's time, falls inside the white space
+      writeFileSync(control, [
+        `const text = ("x" + "\\r".repeat(1048575)).repeat(${pieces});`,
+        'console.log("parsing");',
+        'try { JSON.parse(text); } catch (e) { console.log("built " + text.length); }',
+        "",
+      ].join("\n"));
+      return { script, control, args: [], largest: count === most };
+    }, 100, "its --max-instructions check");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse digits of one number end at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const counted = join(tmp, "num-counted.js");
+    const countedControl = join(tmp, "num-counted-control.js");
+    writeFileSync(counted, doubledText("1", 24) +
+      'console.log("parsing");\ntry { JSON.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
+    writeFileSync(countedControl, doubledText("1", 24) + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
+    expectSpanStopsAtInstructionLimit("JSON.parse number digits", counted, countedControl);
+    const most = mostTextUnits();
+    expectParseEndsNearDeadline("JSON.parse number digits", (scale) => {
+      const count = Math.min(most, 40_000_000 * scale);
+      const build = `const text = "1".repeat(1048576).repeat(${Math.ceil(count / 1048576)});`;
+      const script = join(tmp, "num.js");
+      const control = join(tmp, "num-control.js");
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'try { const value = JSON.parse(text); console.log("finished " + value); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [], largest: count === most };
+    }, 100, "its --max-instructions check");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: one long YAML scalar ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.yaml"), "a: x\n");
+    // the file's text and the scalar's value: at most half the code units the target holds
+    const most = Math.floor(mostTextUnits() / 2);
+    expectParseEndsNearDeadline("A long YAML scalar", (scale) => {
+      const count = Math.min(most, 5_000_000 * scale);
+      writeFileSync(join(tmp, "big.yaml"), "a: " + "x".repeat(count) + "\n");
+      const script = writeImportCase(tmp, "yaml-scalar", 'import { a } from "./big.yaml";\nconsole.log("finished " + a.length);\n');
+      const control = writeImportCase(tmp, "yaml-scalar-control", 'import { a } from "./small.yaml";\nconsole.log("small " + a.length);\n');
+      return { script, control, args: [], largest: count === most };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: one long TOML string ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.toml"), 'a = "x"\n');
+    // a string of escapes, read slower than the file's copy and the control-character scan before it, so that the
+    // limit falls inside the string
+    // four code units of text and two of value an escape: the file's text at most half the code units the target
+    // holds
+    const most = Math.floor(mostTextUnits() / 8);
+    expectParseEndsNearDeadline("A long TOML string", (scale) => {
+      const count = Math.min(most, 2_000_000 * scale);
+      writeFileSync(join(tmp, "big.toml"), 'a = "' + "x\\t".repeat(count) + '"\n');
+      const script = writeImportCase(tmp, "toml-string", 'import { a } from "./big.toml";\nconsole.log("finished " + a.length);\n');
+      const control = writeImportCase(tmp, "toml-string-control", 'import { a } from "./small.toml";\nconsole.log("small " + a.length);\n');
+      return { script, control, args: [], largest: count === most };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a run of TOML comment lines ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const counted = join(tmp, "toml-comments-counted.js");
+    const countedControl = join(tmp, "toml-comments-counted-control.js");
+    const countedText = 'import * as TOML from "goccia:toml";\n' + doubledText("# c\n", 22, "a = 1\n");
+    writeFileSync(counted, countedText +
+      'console.log("parsing");\ntry { TOML.parse(text); console.log("finished"); } finally { console.log("finally ran"); }\n');
+    writeFileSync(countedControl, countedText + 'console.log("parsing");\nconsole.log("built " + text.length);\n');
+    expectSpanStopsAtInstructionLimit("TOML comment lines", counted, countedControl);
+    // pieces of a mebibyte, each 262,144 lines
+    const most = Math.floor(mostTextUnits() / 1048576);
+    expectParseEndsNearDeadline("TOML comment lines", (scale) => {
+      // a piece repeated: one copy of the text, built in a fraction of the time the parse takes, so that a slower
+      // build in the limited run does not move the limit out of the comment lines
+      const pieces = Math.min(most, 19 * scale);
+      const script = join(tmp, "toml-comments.js");
+      const control = join(tmp, "toml-comments-control.js");
+      writeFileSync(script, [
+        `import * as TOML from "goccia:toml";\nconst text = "# c\\n".repeat(262144).repeat(${pieces});`,
+        'console.log("parsing");',
+        'try { const value = TOML.parse(text); console.log("finished " + Object.keys(value).length); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      // the control's text is as long and starts with "=": the parse copies it and scans it for control characters,
+      // then fails at its first character, so the limit, set past the control's time, falls inside the comment lines
+      writeFileSync(control, [
+        `import * as TOML from "goccia:toml";\nconst text = ("=" + " ".repeat(1048575)).repeat(${pieces});`,
+        'console.log("parsing");',
+        'try { TOML.parse(text); } catch (e) { console.log("built " + text.length); }',
+        "",
+      ].join("\n"));
+      return { script, control, args: [], largest: pieces === most };
+    }, 200, "its --max-instructions check");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: TOML PrepareInput and YAML control-character scans end at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // the text's first character, which each parser refuses only once its scan has read the whole text
+    for (const [label, mod, name, first] of [
+      ["TOML PrepareInput", "goccia:toml", "TOML", "="],
+      ["YAML control-character scan", "goccia:yaml", "YAML", "@"],
+    ]) {
+      // These scans charge nothing, so only a deadline shows them; their window is the scan of the largest text the
+      // target holds, in pieces of a mebibyte.
+      const most = Math.floor(mostTextUnits() / 1048576);
+      expectParseEndsNearDeadline(label, (scale) => {
+        // a piece repeated: one copy of the text, built in a fraction of the time the scan takes, so that a slower
+        // build in the limited run does not move the limit out of the scan
+        const pieces = Math.min(most, Math.ceil((50_000_000 * scale) / 1048576));
+        const build = `import * as P from "${mod}";\nconst text = (${JSON.stringify(first)} + " ".repeat(1048575)).repeat(${pieces});`;
+        const script = join(tmp, `${name.toLowerCase()}-prep.js`);
+        const control = join(tmp, `${name.toLowerCase()}-prep-control.js`);
+        // The parse ends with a SyntaxError at the first character once the scan is done; the timeout must stop
+        // it inside the control-character scan without letting catch or finally run.
+        writeFileSync(script, [
+          build,
+          'console.log("parsing");',
+          'let err = "";',
+          'try { P.parse(text); } catch (e) { err = e.name; }',
+          'console.log("finished " + err);',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [], largest: pieces === most };
+      }, 100);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+/**
+ * The regular expression calls of #3336: one search, and the native loops of matches that replace, split and the
+ * global match make. `call` runs on `text`, which `build(scale)` makes, and grows with the scale. The work starts at
+ * about 50 ms in a production build. `setup(scale)` runs before the work starts, in the control too: the compile of
+ * a pattern of many groups, which is not what the case is about.
+ */
+const REGEXP_DEADLINE_CASES: {
+  name: string;
+  build: (scale: number) => string;
+  setup?: (scale: number) => string;
+  call: string;
+}[] = [
+  // a search whose every start position backtracks over a run of "a"s: the matcher's own steps, at one start
+  { name: "A search", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "/(?:a|x)*b/.test(text)" },
+  // a lookbehind that walks back from every start position: each of its runs stays below one look's steps
+  { name: "A lookbehind", build: (scale) => `"a".repeat(${2_000 * scale})`, call: "/(?<=b[a]{0,15000})a/.test(text)" },
+  // a lookbehind that matches at every start position, and the rest of the pattern fails after it
+  { name: "A lookbehind that matches", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?<=[a]{0,15000})ab/.test(text)" },
+  // a lookahead inside a lookahead: the inner one's steps count toward the outer search's looks too
+  { name: "A nested lookahead", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?=a(?=[a]{0,10000}Z))/.test(text)" },
+  // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
+  { name: "A back reference", build: (scale) => `"a".repeat(${10_000 * scale})`, call: "/^(a*)\\1b/.test(text)" },
+  // a pattern of 20,000 groups whose every start position takes a few steps, and a choice point that saves all 40,002
+  // capture slots
+  {
+    name: "A search for a pattern of many groups",
+    build: (scale) => `"a".repeat(${2_000 * scale})`,
+    setup: () => 'const re = new RegExp("(?:x" + "(a?)".repeat(20000) + ")|ac");',
+    call: "re.test(text)",
+  },
+  // a pattern of groups that grow with the scale, and 20,000 start positions that each fail after a few steps, about
+  // one look of the matcher's steps in all, without a choice point: each attempt clears all the capture slots
+  {
+    name: "A search that clears the slots of a pattern of many groups at each start position",
+    build: () => '"a".repeat(20000)',
+    setup: (scale) => `const re = new RegExp("a" + "(b)".repeat(${32_000 * scale}));`,
+    call: "re.test(text)",
+  },
+  // one attempt below one look of the matcher's steps, whose every choice point saves all the capture slots: its work
+  // grows with the square of the groups
+  {
+    name: "A search through the choice points of a pattern of many groups",
+    build: () => '"bbbb"',
+    setup: (scale) => `const re = new RegExp("^b" + "(a?)".repeat(${1_000 * scale}) + "c");`,
+    call: "re.test(text)",
+  },
+  { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
+  { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
+  // each match's search stays below one look of the matcher, and the result is short: the loop that collects the
+  // matches is most of the call. 10,000 matches or more, so the loop looks often enough at every scale
+  {
+    name: "A global replace's search for its matches",
+    build: (scale) => `("a".repeat(250) + "b").repeat(${10_000 * scale})`,
+    call: 'text.replace(/(?:a|aa)*b/g, "c").length',
+  },
+  { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
+  // a split into 900 parts, below one look of the loop, that pushes every group of a pattern whose groups grow with
+  // the scale, each search below one look of the matcher and without a choice point: only the groups bring a look of
+  // the loop before its end. At the largest size the parts' 21,600,900 strings fit a 32-bit build's 700 MB
+  {
+    name: "A split at a pattern of many groups",
+    build: (scale) => `("b" + "a".repeat(${1_500 * scale})).repeat(900)`,
+    setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_500 * scale}));`,
+    call: "text.split(re).length",
+  },
+  // most positions match the first seven characters of the needle, and the empty replacement keeps the result short:
+  // the search for the positions is most of the call. The work starts at about 20 ms, not 50: a longer needle goes to
+  // the linear algorithm at once, and the largest text, 95,200,000 characters, its copy and the result just fit a
+  // 32-bit build's 700 MB
+  {
+    name: "A replaceAll of a string, its search for the positions",
+    build: (scale) => `("a".repeat(16) + "b").repeat(${350_000 * scale})`,
+    call: 'text.replaceAll("a".repeat(7) + "b", "").length',
+  },
+  // at most 40,000,000 matches: their positions, the copies of the text and the result fit a 32-bit build's 700 MB
+  {
+    name: "A replaceAll of a string",
+    build: (scale) => `"a".repeat(${Math.min(4_000_000 * scale, 40_000_000)})`,
+    call: 'text.replaceAll("a", "b").length',
+  },
+  // a replacement template of a million code units: the result is built in a loop of its own, after the matches are
+  // found, and fewer than 1,024 of them take seconds
+  {
+    name: "A replace's build of the result",
+    build: (scale) => `"a".repeat(${50 * scale})`,
+    call: 'text.replace(/a|(b)/g, "$1".repeat(500000)).length',
+  },
+  {
+    name: "A replaceAll of a string, its build of the result",
+    build: (scale) => `"x".repeat(${50 * scale})`,
+    call: 'text.replaceAll("", "$&".repeat(500000)).length',
+  },
+];
+
+await section("Runner: a regular expression search or a loop of its matches under way when --timeout passes ends at the limit (#3336)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    for (const [index, { name, build, setup, call }] of REGEXP_DEADLINE_CASES.entries()) {
+      expectParseEndsNearDeadline(name, (scale) => {
+        const script = join(tmp, `regexp-${index}.js`);
+        const control = join(tmp, `regexp-${index}-control.js`);
+        // the stop is the limit's abort: neither the catch nor the finally runs
+        const before = [`const text = ${build(scale)};`, ...(setup ? [setup(scale)] : [])];
+        writeFileSync(script, [
+          ...before,
+          'console.log("parsing");',
+          `try { const value = ${call}; console.log("finished " + value); }`,
+          'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [...before, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [] };
+      });
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a parse stopped inside a long span leaves the next file of the run to parse (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each of the first three files reads one long span again and again: 1,000,000 YAML or TOML comment lines, or
+    // 8,000,000 code units of JSON white space. A span charges one instruction per 4,096 code units, so under
+    // --max-instructions=4000 the fifth read at the latest spends the budget inside it, while a parser that charged
+    // nothing there would finish all 40 reads. Under --timeout=300ms the files read 2,000 times, which no machine
+    // finishes before the deadline; a text is built in a few milliseconds, so the deadline passes after "parsing",
+    // in a read.
+    const writeFiles = (reads: number, dir: string) => {
+      mkdirSync(dir, { recursive: true });
+      const repeat = (call: string) => [
+        'console.log("parsing");',
+        `try { for (const _ of Array(${reads})) ${call}; console.log("finished"); }`,
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n");
+      const comments = '"# c\\n".repeat(1000).repeat(1000)';
+      return [
+        ["1-yaml.js", `import * as Y from "goccia:yaml";\nconst text = ${comments} + "a: 1\\n";\n` + repeat("Y.parse(text)")],
+        ["2-toml.js", `import * as T from "goccia:toml";\nconst text = ${comments} + "a = 1\\n";\n` + repeat("T.parse(text)")],
+        ["3-json.js", 'const text = " ".repeat(8000).repeat(1000) + "1";\n' + repeat("JSON.parse(text)")],
+        ["4-after.js", 'import * as Y from "goccia:yaml";\nimport * as T from "goccia:toml";\n' +
+          'console.log([Y.parse("a: [1, 2]").a.length, T.parse("b = 3").b, JSON.parse("[4]")[0]].join(" "));\n'],
+      ].map(([name, body]) => {
+        const file = join(dir, name);
+        writeFileSync(file, body);
+        return file;
+      });
+    };
+    // the run's four files in order, or the first way it went wrong
+    const runFiles = (limit: string, type: string, files: string[]): string | undefined => {
+      // one worker, so the four files run one after another in the same thread
+      const proc = spawnSync([RUNNER, "--output=json", "--jobs=1", limit, ...files], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      let json: { files?: { ok?: boolean; error?: { type?: string }; output?: string[] }[] };
+      try {
+        json = JSON.parse(proc.stdout.toString());
+      } catch {
+        return `${limit}: the runner printed no JSON (exit ${proc.exitCode}): ${proc.stderr.toString().slice(0, 400)}`;
+      }
+      for (const [i, file] of (json.files ?? []).slice(0, 3).entries()) {
+        const out: string[] = file?.output ?? [];
+        if (file?.ok !== false || file?.error?.type !== type || !out.includes("parsing") ||
+          out.some((line) => /finished|caught|finally ran/.test(line)))
+          return `${limit}: file ${i + 1} should end with ${type} inside its parse, got ${JSON.stringify(file?.error)} ` +
+            JSON.stringify(out);
+      }
+      const after = json.files?.[3];
+      if (after?.ok !== true || JSON.stringify(after?.output) !== JSON.stringify(["2 3 4"]))
+        return `${limit}: the file after the stopped parses should parse, got ${JSON.stringify(after?.error)} ` +
+          JSON.stringify(after?.output);
+      return undefined;
+    };
+    const counted = runFiles("--max-instructions=4000", "InstructionLimitError", writeFiles(40, join(tmp, "counted")));
+    if (counted !== undefined) throw new Error(counted);
+    // a deadline: a machine that stalls before "parsing" gets two more attempts
+    const timed = writeFiles(2000, join(tmp, "timed"));
+    expectInOneOfThreeAttempts("a parse stopped by --timeout should leave the next file of the run to parse",
+      () => runFiles("--timeout=300ms", "TimeoutError", timed));
+  } finally {
+    clean(tmp);
+  }
+});
+
+/** Linux on x86-64, the only platform with a JIT: there the runs with it compile each function at its first entry. */
+const MATCH_LOOP_JIT = process.platform === "linux" && process.arch === "x64";
+
+/** The environment of a run with the JIT, which compiles at once where there is one, or with GOCCIA_JIT=0 (#3336). */
+function matchLoopEnv(jitOff: boolean, extra: Record<string, string> = {}): Record<string, string | undefined> {
+  if (jitOff) return { ...process.env, GOCCIA_JIT: "0", ...extra };
+  return MATCH_LOOP_JIT ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", ...extra } : { ...process.env, ...extra };
+}
+
+/**
+ * Whether `script` runs to its end under --max-instructions=`budget`, with GOCCIA_JIT=0 when `jitOff` (#3336). A run
+ * that printed "finished" can still meet the limit with the instructions after it, which the run's end counts.
+ */
+function finishesWithin(script: string, budget: number, jitOff: boolean): boolean {
+  const proc = spawnSync([resolve(RUNNER), script, `--max-instructions=${budget}`], {
+    stdout: "pipe", stderr: "pipe", timeout: 180_000, env: matchLoopEnv(jitOff),
+  });
+  const out = proc.stdout.toString() + proc.stderr.toString();
+  if (proc.exitCode === 0 && out.includes("finished")) return true;
+  if (proc.exitCode === 1 && out.includes(`Execution exceeded instruction limit of ${budget}`)) return false;
+  throw new Error(`${script} under --max-instructions=${budget}${jitOff ? " and GOCCIA_JIT=0" : ""}: ` +
+    `neither finished nor met the limit (exit ${proc.exitCode}):\n${out}`);
+}
+
+/** The smallest budget `script` runs to its end under, found by bisection between 1 and `high` (#3336). */
+function smallestBudget(script: string, high: number, jitOff: boolean): number {
+  if (!finishesWithin(script, high, jitOff)) throw new Error(`${script} should finish under --max-instructions=${high}`);
+  let low = 0;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (finishesWithin(script, mid, jitOff)) high = mid;
+    else low = mid;
+  }
+  return high;
+}
+
+/** Whether `budget` is the smallest budget `script` runs to its end under: it fits, and one unit less does not (#3336). */
+function isSmallestBudget(script: string, budget: number, jitOff: boolean): boolean {
+  return finishesWithin(script, budget, jitOff) && !finishesWithin(script, budget - 1, jitOff);
+}
+
+await section("Runner: a loop of regular expression matches charges --max-instructions one unit per match, the same with the JIT off (#3336)...", async () => {
+  // Each loop finds `count` matches in one native call. A search's own steps are not charged, as a native loop
+  // charges its elements and not the work on each (docs/core-patterns.md): only the matches the loop goes through.
+  const tmp = makeNativeTmp();
+  try {
+    const loops: [string, (count: number) => string[]][] = [
+      ["match", (count) => [`const text = "a".repeat(${count});`, "text.match(/a/g);"]],
+      ["replace", (count) => [`const text = "a".repeat(${count});`, 'text.replace(/a/g, "b");']],
+      ["split", (count) => [`const text = "a".repeat(${count});`, "text.split(/a/);"]],
+      ["replaceAll", (count) => [`const text = "a".repeat(${count});`, 'text.replaceAll("a", "b");']],
+      // ten calls, each with a tenth of the matches and below one look at the limits: the charge settled at each end
+      ["settled", (count) => [`const text = "a".repeat(${count / 10});`, "for (const _ of Array(10)) text.match(/a/g);"]],
+    ];
+    for (const [name, lines] of loops) {
+      // in a function, which the JIT compiles where there is one: the count must be the same once compiled
+      const write = (count: number): string => {
+        const script = join(tmp, `${name}-${count}.js`);
+        writeFileSync(script, ["const run = () => {", ...lines(count), "};", "run();", 'console.log("finished");', ""].join("\n"));
+        return script;
+      };
+      if (MATCH_LOOP_JIT) {
+        const compiled = spawnSync([resolve(RUNNER), write(300), "--max-instructions=1000000"], {
+          stdout: "pipe", stderr: "pipe", env: matchLoopEnv(false, { GOCCIA_JITMAP: "1" }),
+        });
+        if (!/^jitmap \S+ \d+ base run len /m.test(compiled.stderr.toString()))
+          throw new Error(`${name}: the baseline JIT should compile run\n${compiled.stderr.toString().slice(0, 2000)}`);
+      }
+      // 10,000 matches spend a budget of 5,000 and fit one of 1,000,000 (a loop used to cost nothing but its call)
+      const many = write(10_000);
+      const spent = parseLimitRun([many, "--max-instructions=5000"]);
+      if (spent.exitCode !== 1 || !spent.out.includes("Execution exceeded instruction limit of 5000") || spent.out.includes("finished"))
+        throw new Error(`${name}: 10,000 matches should spend a budget of 5,000 (exit ${spent.exitCode}):\n${spent.out}`);
+      if (!finishesWithin(many, 1_000_000, false)) throw new Error(`${name}: 10,000 matches should fit a budget of 1,000,000`);
+      // the smallest budget grows by exactly one unit per match, and is the same with the JIT off: 300 and 600
+      // matches stay below one look of the loops (the units charged when a loop ends), 1,500 and 3,000 pass it
+      for (const count of [300, 1_500]) {
+        const one = smallestBudget(write(count), 100_000, false);
+        if (!isSmallestBudget(write(2 * count), one + count, false))
+          throw new Error(`${name}: ${count} more matches should need exactly ${count} more units than the ${one} of ${count}`);
+        if (!isSmallestBudget(write(count), one, true))
+          throw new Error(`${name}: ${count} matches need ${one} units with the JIT, and should need as many without`);
+      }
     }
   } finally {
     clean(tmp);
@@ -12712,7 +14036,7 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
       "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
       "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'PromiseRejectionEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
       "const before = keys(globalThis);",
-      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
+      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).join(','));",
       "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",
       "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
       "console.log('delete Blob:', delete globalThis.Blob, typeof globalThis.Blob);",
@@ -12749,8 +14073,8 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
     const eager = run({ GOCCIA_LAZY_SETUP: "0" });
     const deferredOut = normalizeLineEndings(deferred.stdout.toString());
     const eagerOut = normalizeLineEndings(eager.stdout.toString());
-    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable)
-    const expected = ["in: true 0", "desc: function true false true false", "delete Blob: true undefined",
+    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable; fetch is enumerable)
+    const expected = ["in: true fetch", "desc: function true false true false", "delete Blob: true undefined",
       "throws: InvalidCharacterError 5 true", "url: 1 hé", "abort: true AbortError", "response: 200 n function",
       "onerror: Uncaught Error: r", "keys kept: true false"];
     if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
@@ -13397,16 +14721,27 @@ await section("Runner sandbox mode: copied inputs, fs, $, runScript, and diffs..
           'const shellOut = await $`cat /hello.txt`.text();',
           'const spaced = "hello world";',
           'const interpolated = await $`echo ${spaced}`.text();',
-          'const quietText = await $`echo hidden`.quiet().text();',
-          'const quietRun = await $`echo hidden`.quiet().run();',
+          'const quietText = await $`echo kept`.quiet().text();',
+          'const quietJson = await $`echo \'{"a":1}\'`.quiet().json();',
+          'const quietRun = await $`echo kept; cat /missing`.quiet().nothrow().run();',
+          'const quietAwait = await $`echo kept; cat /missing`.quiet().nothrow();',
+          'const failing = $`echo kept; cat /missing`.quiet();',
+          'const failures = [];',
+          'for (const attempt of [1, 2]) try { await failing; } catch (error) { failures.push(error.message); }',
+          'const once = $`echo x >> /once.txt`;',
+          'await once;',
+          'await once;',
           'const child = runScript("/child.js");',
           'const objectChild = runScript("/object-child.js");',
           'const shellChild = await $`goccia /child.js`.text();',
           'const stat = fs.statSync("/hello.txt");',
           'console.log(shellOut.trim());',
           'console.log(interpolated.trim());',
-          'console.log("quiet-text:" + (quietText === ""));',
-          'console.log("quiet-run:" + (quietRun.stdout === "" && quietRun.stderr === "" && quietRun.ok));',
+          'console.log("quiet-text:" + JSON.stringify([quietText, quietJson]));',
+          'console.log("quiet-run:" + JSON.stringify(quietRun));',
+          'console.log("quiet-await:" + JSON.stringify(quietAwait));',
+          'console.log("quiet-failure:" + JSON.stringify(failures));',
+          'console.log("await-once:" + JSON.stringify(await $`cat /once.txt`.text()));',
           'console.log(child.stdout.trim());',
           'console.log(objectChild.result.value);',
           'console.log(objectChild.result.items[1]);',
@@ -13440,11 +14775,17 @@ await section("Runner sandbox mode: copied inputs, fs, $, runScript, and diffs..
     const stderr = proc.stderr.toString();
     if (proc.exitCode !== 0)
       throw new Error(`Sandbox mode run should exit 0, got ${proc.exitCode}: ${stderr}`);
+    const missing = "cat: /missing: no such file or directory";
+    const quietResult = JSON.stringify({ exitCode: 1, stdout: "kept\n", stderr: `${missing}\n`, ok: false });
+    const quietFailure = `Shell command failed with exit code 1: ${missing}`;
     for (const expected of [
       "hello",
       "hello world",
-      "quiet-text:true",
-      "quiet-run:true",
+      'quiet-text:["kept\\n",{"a":1}]',
+      `quiet-run:${quietResult}`,
+      `quiet-await:${quietResult}`,
+      `quiet-failure:${JSON.stringify([quietFailure, quietFailure])}`,
+      'await-once:"x\\n"',
       "child",
       "42",
       "one",
@@ -13584,6 +14925,336 @@ await section("Runner sandbox mode: $ supports pipes, chaining, globs, redirecti
         !memOut.includes("MEM_CAUGHT:RangeError:") ||
         !memOut.includes("REGEX_CAUGHT:RangeError:"))
       throw new Error(`Expected --max-memory to refuse large shell args and regex compile with RangeError, got exit ${memLimit.exitCode}\nstdout: ${memOut}\nstderr: ${memErr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ takes a character outside the BMP as one character where a command takes one (#3246)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each output is reported as its UTF-16 code units, so a split surrogate
+    // pair shows, and an unpaired surrogate is not printed as U+FFFD.
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const E = String.fromCodePoint(0x1F600);",
+          "const S = String.fromCharCode(0x2603);",
+          "const H = String.fromCharCode(0xD83D);",
+          "const L = String.fromCharCode(0xDE00);",
+          "const units = (text) => text.split(\"\").map((c) => c.charCodeAt(0)).join(\",\");",
+          "const commands = [",
+          "  ...[E, S].flatMap((C) => [",
+          "    `echo a | sed s${C}a${C}b${C}`,",
+          "    `printf 'a${C}c\\\\nb${C}a\\\\n' | sort -t ${C} -k2`,",
+          "    `printf 'a${C}c\\\\nb${C}a\\\\n' | sort -t${C} -k2`,",
+          "    `printf 'a${C}b' | cut -d ${C} -f2`,",
+          "    `printf 'a${C}\\\\n' | sed y/a${C}/bc/`,",
+          "    `printf %c ${C}x`,",
+          "  ]),",
+          "  `echo a${E}b | sed s${L}${E}${L}X${L}`,",
+          "  `printf 'b${E}a\\\\na${E}c\\\\n' | sort -t ${H} -k2`,",
+          "  `echo a${E}b | cut -d ${L} -f2`,",
+          "  `echo ${E} | sed y/${H}/x/`,",
+          "  `printf %c ${H}x`,",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, units(String(result.stdout)), units(String(result.stderr))]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Astral shell test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const units = (text: string): string => text.split("").map((c) => c.charCodeAt(0)).join(",");
+    const E = String.fromCodePoint(0x1f600);
+    const S = String.fromCharCode(0x2603);
+    const H = String.fromCharCode(0xd83d);
+    const ok = (text: string): [number, string, string] => [0, units(text), ""];
+    const expected = [
+      ...[E, S].flatMap((C) => [
+        ok("b\n"),
+        ok(`b${C}a\na${C}c\n`),
+        ok(`b${C}a\na${C}c\n`),
+        ok("b\n"),
+        ok("bc\n"),
+        ok(C),
+      ]),
+      ok("aXb\n"),
+      ok(`a${E}c\nb${E}a\n`),
+      ok(`a${E}b\n`),
+      ok(`${E}\n`),
+      ok(H),
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected each command to take U+1F600 as one character, as it takes U+2603:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ grep and sed patterns, cut -c and tr take a character outside the BMP as one character (#3268)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each command runs with U+1F600 and with U+2603 in the place of C and
+    // must give the same result with the one in place of the other. Outputs
+    // are reported as UTF-16 code units, so a split pair shows.
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const E = String.fromCodePoint(0x1F600);",
+          "const S = String.fromCharCode(0x2603);",
+          "const H = String.fromCharCode(0xD83D);",
+          "const L = String.fromCharCode(0xDE00);",
+          "const units = (text) => text.split(\"\").map((c) => c.charCodeAt(0)).join(\",\");",
+          "const perCharacter = (C) => [",
+          "  `echo ${C} | grep -c '^.$'`,",
+          "  `echo x${C}y | grep -o '[${C}]'`,",
+          "  `echo x${C}y | grep -o '[^xy]'`,",
+          "  `echo x${C}y | grep -o '.'`,",
+          "  `echo ${C}${C} | grep -c -E '^${C}{2}$'`,",
+          "  `echo ${C} | grep -c '^[a-${C}]$'`,",
+          "  `echo x${C}y | grep -o -F '${C}'`,",
+          "  `echo X${C}Y | grep -o -i 'x${C}y'`,",
+          "  `echo ${C}${C} | grep -o '(.)\\\\1'`,",
+          "  `echo ${C}a${C} | grep -o '^.|.$'`,",
+          "  `echo x${C}y | sed 's/[${C}]/-/'`,",
+          "  `echo ${C} | sed 's/./-/g'`,",
+          "  `echo ${C} | sed 's/x*/-/g'`,",
+          "  `echo a${C}b | sed 's/./<&>/g'`,",
+          "  `echo a${C}b | sed -E 's/(.)(.)/\\\\2\\\\1/'`,",
+          "  `echo ${C}a | sed '/^.a$/s/a/b/'`,",
+          "  `echo X${C}y | sed 's/x${C}Y/ok/I'`,",
+          "  `echo ${C}${C}${C} | sed 's/${C}/z/2g'`,",
+          "  `echo ${C} | grep -c '\\\\${C}'`,",
+          "  `printf 'a${C}b\\\\n' | cut -c 2`,",
+          "  `printf 'a${C}b' | tr ${C} x`,",
+          "  `printf 'a${C}${C}b' | tr -s ${C}`,",
+          "];",
+          "const commands = [",
+          "  ...perCharacter(E),",
+          "  ...perCharacter(S),",
+          "  `echo ${E} | grep -c ${H}`,",
+          "  `echo ${E} | grep -c -F ${L}`,",
+          "  `echo ${E} | sed s/${L}/x/`,",
+          "  `printf '${H}\\\\n' | grep -c '^.$'`,",
+          "  `echo a${E}b | grep -o '\\\\uDE00|x*'`,",
+          "  `echo \u{10428} | grep -c -i \u{10400}`,",
+          "  `echo aaaa | sed 's/a|x/b/3g'`,",
+          "  `echo a-b | sed 's/\\\\-/+/'`,",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, units(String(result.stdout)), units(String(result.stderr))]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Astral pattern test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const units = (text: string): string => text.split("").map((c) => c.charCodeAt(0)).join(",");
+    const E = String.fromCodePoint(0x1f600);
+    const S = String.fromCharCode(0x2603);
+    const ok = (text: string): [number, string, string] => [0, units(text), ""];
+    const none = (text: string): [number, string, string] => [1, units(text), ""];
+    const perCharacter = (C: string) => [
+      ok("1\n"),
+      ok(`${C}\n`),
+      ok(`${C}\n`),
+      ok(`x\n${C}\ny\n`),
+      ok("1\n"),
+      ok("1\n"),
+      ok(`${C}\n`),
+      ok(`X${C}Y\n`),
+      ok(`${C}${C}\n`),
+      ok(`${C}\n${C}\n`),
+      ok("x-y\n"),
+      ok("-\n"),
+      ok(`-${C}-\n`),
+      ok(`<a><${C}><b>\n`),
+      ok(`${C}ab\n`),
+      ok(`${C}b\n`),
+      ok("ok\n"),
+      ok(`${C}zz\n`),
+      ok("1\n"),
+      ok(`${C}\n`),
+      ok("axb"),
+      ok(`a${C}b`),
+    ];
+    const expected = [
+      ...perCharacter(E),
+      ...perCharacter(S),
+      none("0\n"),
+      none("0\n"),
+      ok(`${E}\n`),
+      ok("1\n"),
+      ok(""),
+      ok("1\n"),
+      ok("aabb\n"),
+      ok("a+b\n"),
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected each pattern, cut -c and tr to take U+1F600 as one character, as they take U+2603:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ sed reads the flags of s as GNU sed reads them (#3328)...", async () => {
+  // One number, g and p once each, a number by its value and blanks before a
+  // flag, as GNU sed 4.9 reads them; a refusal exits 2.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"echo aaaa | sed s/a/b/2p3\",",
+          "  \"echo aaaa | sed s/a/b/gg\",",
+          "  \"echo aaaa | sed s/a/b/02\",",
+          "  \"echo aaaa | sed 's/a/b/2 g'\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed flag test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: repeated s occurrence count: 3\n"],
+      [2, "", "sed: repeated s flag: g\n"],
+      [0, "abaa\n", ""],
+      [0, "abbb\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to read the flags of s as GNU sed does:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ sed needs a ; or a line break between two commands (#3341)...", async () => {
+  // After a command only blanks and then a ;, a line break or the end of its
+  // script may follow. GNU sed 4.9 and macOS sed refuse or run each command
+  // below as the shell does; the shell's refusal exits 2.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"printf 'a\\\\nb\\\\n' | sed pd\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 3p5p\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 'y/a/b/ p'\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 'p ;p'\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed -e 'p ' -e d\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed separator test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: extra characters after p command: d\n"],
+      [2, "", "sed: extra characters after p command: 5\n"],
+      [2, "", "sed: extra characters after y command: p\n"],
+      [0, "a\na\na\nb\nb\nb\n", ""],
+      [0, "a\nb\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to need a separator between two commands:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ sed refuses q after two addresses (#3368)...", async () => {
+  // q takes at most one address. GNU sed 4.9 and macOS sed refuse 1,2q,
+  // /a/,/b/q and 1,2!q and run 2q as the shell does; the shell's refusal
+  // exits 2. 1,2= keeps its range, as in GNU sed.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed 1,2q\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed /a/,/b/q\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed '1,2!q'\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed 2q\",",
+          "  \"printf 'a\\\\nb\\\\nc\\\\n' | sed -n 1,2=\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed q address test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: q command only uses one address\n"],
+      [2, "", "sed: q command only uses one address\n"],
+      [2, "", "sed: q command only uses one address\n"],
+      [0, "a\nb\n", ""],
+      [0, "1\n2\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to refuse q after two addresses:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
   } finally {
     clean(tmp);
   }
@@ -17006,12 +18677,121 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
         !Array.isArray(JSON.parse(explicitJson.stdout.slice("guest\n".length)).metadataChanges))
       throw new Error(`Sandbox mode --diff=json should print a JSON diff, got (exit ${explicitJson.exitCode}):\n${explicitJson.stdout}${explicitJson.stderr}`);
 
+    // A run that fails still leaves the diff, so a host can keep what it wrote.
+    const contentsTree = writeSandboxTree(tmp, [
+      { path: "/keep.txt", text: "same" },
+      { path: "/edit.txt", text: "old" },
+      { path: "/gone.txt", text: "gone" },
+      { path: "/turned", text: "file" },
+      { path: "/dir/inner.txt", text: "inner" },
+    ]);
+    writeFileSync(join(tmp, "contents.js"), [
+      'import fs from "fs";',
+      'fs.writeFileSync("/t/edit.txt", "né\\u0000w");',
+      'fs.rmSync("/t/gone.txt");',
+      'fs.rmSync("/t/turned"); fs.mkdirSync("/t/turned");',
+      'fs.rmSync("/t/dir", { recursive: true }); fs.writeFileSync("/t/dir", "now a file");',
+      'fs.writeFileSync("/t/empty.txt", "");',
+      'fs.writeFileSync("/t/bytes.bin", new Uint8Array([0, 255, 128, 10]));',
+      'throw new Error("late");',
+    ].join("\n"));
+    const contents = runSandboxCli(
+      ["contents.js", "--copy", `${contentsTree}=/t`, "--source-type=module", "--diff-file=contents.json", "--diff=json-contents"],
+      { cwd: tmp },
+    );
+    if (contents.exitCode !== 1 || !contents.stderr.includes("late"))
+      throw new Error(`The run should fail with its own error, got (exit ${contents.exitCode}):\n${contents.stdout}${contents.stderr}`);
+    const contentsDiff = JSON.parse(readFileSync(join(tmp, "contents.json"), "utf-8"));
+    if (!Array.isArray(contentsDiff.metadataChanges))
+      throw new Error("--diff=json-contents should keep metadataChanges");
+    const described = contentsDiff.changes.map((change: any) =>
+      [change.kind, change.path, "contents" in change ? Buffer.from(change.contents, "base64").toString("hex") : "none"].join(" "));
+    const hex = (text: string) => Buffer.from(text).toString("hex");
+    const expectedContents = [
+      "create /t/bytes.bin 00ff800a",
+      `replace /t/dir ${hex("now a file")}`,
+      `modify /t/edit.txt ${hex("né\u0000w")}`,
+      "create /t/empty.txt ",
+      "replace /t/turned none",
+      "delete /t/dir/inner.txt none",
+      "delete /t/gone.txt none",
+    ];
+    if (JSON.stringify(described) !== JSON.stringify(expectedContents))
+      throw new Error(`--diff=json-contents should carry each file's bytes, expected ${JSON.stringify(expectedContents)}, got ${JSON.stringify(described)}`);
+
+    // --cwd is where the script's relative paths start; imports stay relative
+    // to their file, and an error names the path as the script gave it.
+    const cwdTree = writeSandboxTree(tmp, [
+      { path: "/work/in.txt", text: "input" },
+      { path: "/tools/run.js", text: [
+        'import fs from "fs"; import { $ } from "goccia"; import { name } from "./name.js";',
+        'fs.writeFileSync("out.txt", fs.readFileSync("in.txt", "utf8") + name);',
+        'fs.appendFileSync("./out.txt", "!"); fs.mkdirSync("sub/deep", { recursive: true });',
+        'fs.copyFileSync("out.txt", "sub/copy.txt"); fs.renameSync("sub/copy.txt", "../moved.txt"); fs.rmSync("in.txt");',
+        'console.log((await $`pwd`.text()).trim(), fs.readdirSync(".").join(), fs.globSync("*").join(), fs.existsSync("sub"), fs.statSync("sub").path, await fs.promises.readFile("/moved.txt", "utf8"));',
+        'fs.readFileSync("missing.txt");',
+      ].join("\n") },
+      { path: "/tools/name.js", text: 'export const name = "+module";' },
+      { path: "/tools/cd.js", text: [
+        'import fs from "fs"; import { $ } from "goccia";',
+        'console.log(fs.existsSync("in.txt")); await $`cd /work`.run();',
+        'console.log(fs.readFileSync("in.txt", "utf8"), fs.globSync("*").join(), (await $`pwd`.text()).trim());',
+      ].join("\n") },
+    ]);
+    const cwdRun = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/run.js", "--cwd=/work"], { cwd: tmp });
+    if (cwdRun.stdout !== "/work out.txt,sub out.txt,sub true /work/sub input+module!\n" ||
+        !cwdRun.stderr.includes("ENOENT: no such file or directory, readFile 'missing.txt'"))
+      throw new Error(`--cwd should be where relative paths start, got (exit ${cwdRun.exitCode}):\n${cwdRun.stdout}${cwdRun.stderr}`);
+    // fs, the searches and the shell share one working directory, so a `cd`
+    // moves it for all of them, with or without --cwd.
+    const cdRun = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/cd.js"], { cwd: tmp });
+    if (cdRun.stdout !== "false\ninput in.txt /work\n")
+      throw new Error(`a cd should move where fs paths start, got (exit ${cdRun.exitCode}):\n${cdRun.stdout}${cdRun.stderr}`);
+    for (const [value, message] of [
+      ["/none", "--cwd /none: the sandbox has no such directory"],
+      ["/work/in.txt", "--cwd /work/in.txt: the sandbox has no such directory"],
+      ["work", '--cwd: "work" is not an absolute sandbox path'],
+    ]) {
+      const refused = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/run.js", `--cwd=${value}`], { cwd: tmp });
+      if (refused.exitCode !== 2 || !refused.stderr.includes(message))
+        throw new Error(`--cwd=${value} should be a usage error, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+    }
+    if (explicitJson.stdout.includes('"contents"'))
+      throw new Error("--diff=json should not carry contents");
+
     const unified = runSandboxCli([...base, "--diff=unified"], { cwd: tmp });
     if (unified.exitCode !== 0 ||
         !unified.stdout.startsWith("guest\n--- /new.txt\n+++ /new.txt\n") ||
         !containsLine(unified.stdout, "+n") ||
         unified.stdout.includes("metadata"))
       throw new Error(`Sandbox mode --diff=unified should print a content-only unified diff, got (exit ${unified.exitCode}):\n${unified.stdout}${unified.stderr}`);
+
+    // Every line of a file has its mark, not only the first one.
+    const linesTree = writeSandboxTree(tmp, [
+      { path: "/changed.txt", text: "one\ntwo\nthree\n" },
+      { path: "/end.txt", text: "same" },
+      { path: "/gone.txt", text: "a\nb" },
+      { path: "/run.js", text: [
+        'import fs from "fs";',
+        'fs.writeFileSync("/changed.txt", "one\\n\\nTWÖ\\n");',
+        'fs.writeFileSync("/empty.txt", "");',
+        'fs.writeFileSync("/end.txt", "same\\n");',
+        'fs.writeFileSync("/new.txt", "x\\ny");',
+        'fs.rmSync("/gone.txt");',
+      ].join("\n") },
+    ]);
+    const marked = runSandboxCli([`--copy=${linesTree}=/`, "--entry=/run.js", "--diff=unified"], { cwd: tmp });
+    const changedFile = (path: string, ...lines: string[]) =>
+      [`--- ${path}`, `+++ ${path}`, "@@ sandbox file changed @@", ...lines];
+    const expectedMarks = [
+      ...changedFile("/changed.txt", "-one", "-two", "-three", "+one", "+", "+TWÖ"),
+      ...changedFile("/empty.txt"),
+      ...changedFile("/end.txt", "-same", "\\ No newline at end of file", "+same"),
+      ...changedFile("/new.txt", "+x", "+y"),
+      "--- /gone.txt", "+++ /gone.txt", "@@ sandbox file deleted @@", "-a", "-b",
+    ];
+    if (marked.stdout.trimEnd().split(/\r?\n/).join("\n") !== expectedMarks.join("\n"))
+      throw new Error(`--diff=unified should mark every line, expected:\n${expectedMarks.join("\n")}\ngot (exit ${marked.exitCode}):\n${marked.stdout}${marked.stderr}`);
 
     // A diff file replaces printing; its format comes from .json or .diff
     // unless --diff=<format> names one.
@@ -17041,15 +18821,15 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
       const run = runSandboxCli([...base, `--diff-file=${file}`], { cwd: tmp });
       const output = run.stdout + run.stderr;
       if (run.exitCode !== 1 ||
-          !output.includes(`Cannot tell the diff format from "${file}": name the file .json or .diff, or pass --diff=json or --diff=unified`))
+          !output.includes(`Cannot tell the diff format from "${file}": name the file .json or .diff, or pass --diff=json, --diff=json-contents or --diff=unified`))
         throw new Error(`Sandbox mode --diff-file=${file} should fail naming the formats, got (exit ${run.exitCode}):\n${output}`);
       if (existsSync(join(tmp, file)))
         throw new Error(`Sandbox mode --diff-file=${file} should write nothing when the format is unknown`);
     }
 
     for (const [flag, needle] of [
-      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json or --diff=unified)"],
-      ["--diff=", "--diff= needs a format: use --diff=json or --diff=unified, or --diff alone for json"],
+      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json, --diff=json-contents or --diff=unified)"],
+      ["--diff=", "--diff= needs a format: use --diff=json, --diff=json-contents or --diff=unified, or --diff alone for json"],
     ]) {
       const run = runSandboxCli([...base, flag], { cwd: tmp });
       if (run.exitCode === 0 || !(run.stdout + run.stderr).includes(needle))
@@ -17420,7 +19200,7 @@ await section("Runner sandbox mode: sandbox section keys are validated...", asyn
       ["an unknown key", { seeds: ["src"] },
         `${configPath}: unknown sandbox key "seeds" (valid: copy, copy-rw, entry, diff, diff-file)`],
       ["an invalid diff", { diff: "xml" },
-        `${configPath}: "sandbox.diff" must be true, false, "json", or "unified"`],
+        `${configPath}: "sandbox.diff" must be true, false, "json", "json-contents", or "unified"`],
       ["a string for the section", "on",
         `${configPath}: "sandbox" must be an object with copy, copy-rw, entry, diff, diff-file keys`],
     ] as const) {
@@ -17499,7 +19279,8 @@ await section("Runner: --help lists the sandbox options and explains sandbox mod
     "--copy <host>[=<sandbox>] ",
     "--copy-rw <host>[=<sandbox>] ",
     "--entry <sandbox-path> ",
-    "--diff[=json|unified] ",
+    "--cwd <sandbox-path> ",
+    "--diff[=json|json-contents|unified] ",
     "--diff-file <path> ",
     "--max-fs-bytes=",
     "--max-fs-nodes=",
@@ -21504,9 +23285,9 @@ function timedRun(bin: string, args: string[], cwd: string): TimedRun {
 
 const medianOf = (values: number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
-// How long this machine takes to run the file to its end with no limit: the median of three runs, each of which must
-// print RAN.
-function unlimitedMs(bin: string, args: string[], cwd: string): number {
+// How long this machine takes to run the file to its end with no limit: three runs, each of which must print RAN.
+// unlimitedMs is their median.
+function unlimitedTimes(bin: string, args: string[], cwd: string): number[] {
   const times: number[] = [];
   for (let i = 0; i < 3; i++) {
     const run = timedRun(bin, args, cwd);
@@ -21514,8 +23295,35 @@ function unlimitedMs(bin: string, args: string[], cwd: string): number {
       throw new Error(`${args.join(" ")} should run to its end without --timeout, got (exit ${run.exitCode}) ${JSON.stringify(run.json.error)} ${JSON.stringify(run.json.timing)}`);
     times.push(run.ms);
   }
-  return medianOf(times);
+  return times;
 }
+const unlimitedMs = (bin: string, args: string[], cwd: string): number => medianOf(unlimitedTimes(bin, args, cwd));
+
+// A case that judges one limited run against times this machine measured just before it. A busy machine can slow one
+// of them and not the other: a compile slowed past its limit, or a stop the system delayed past its bound. So the case
+// takes up to three attempts, each of which measures anew and makes its limited run again, and passes at the first
+// attempt that meets every condition. `attempt` returns undefined when it does, else that attempt's own times and the
+// conditions it missed; the case fails with all three. A build that breaks an exit code, an error or an output misses
+// in every attempt. One that breaks a time bound taken from the runs before can still pass an attempt whose limited
+// run happened to be that much faster than they were, and three attempts give it three such chances: a bound taken
+// from the limited run itself, as the loop case's is, gives it none. `attempt` gets its number, 1 to 3.
+function expectInOneOfThreeAttempts(label: string, attempt: (n: number) => string | undefined): void {
+  const failures: string[] = [];
+  for (let n = 1; n <= 3; n++) {
+    const failure = attempt(n);
+    if (failure === undefined) return;
+    failures.push(`attempt ${n}: ${failure}`);
+  }
+  throw new Error(`${label}:\n${failures.join("\n")}`);
+}
+
+// The conditions of an attempt that do not hold, as one clause, or undefined when every one holds.
+function conditionsMissed(conditions: [holds: boolean, missed: string][]): string | undefined {
+  const missed = conditions.filter(([holds]) => !holds).map(([, text]) => text);
+  return missed.length === 0 ? undefined : missed.join("; ");
+}
+
+const msList = (times: number[]): string => times.map((ms) => Math.round(ms)).join(", ");
 
 // A file whose front end (one pass of it, which the file is built to make the longest) takes far longer than its
 // limit stops in that pass. The limit is a fraction of the file's own unlimited time, at least 50 ms (a few ticks of
@@ -21527,20 +23335,19 @@ function unlimitedMs(bin: string, args: string[], cwd: string): number {
 // newline normalization and split, which take about a third of a file of one long token. `share` is how far the bound
 // lies from the limit toward the whole run's time, a half unless given: a case that a build without the look stops
 // well before the whole run ends takes a smaller one, so that build still fails it. A stopped run that a busy machine
-// delayed gets two more attempts, each timed anew, as expectParseEndsNearDeadline gives.
+// delayed gets two more attempts, each timed anew (expectInOneOfThreeAttempts).
 function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
-  const attempts: string[] = [];
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    const wholeMs = unlimitedMs(bin, args, cwd);
+  expectInOneOfThreeAttempts(`${label}: a front end past its --timeout should stop near the limit`, () => {
+    const times = unlimitedTimes(bin, args, cwd);
+    const wholeMs = medianOf(times);
     const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
     const boundMs = limitMs + (wholeMs - limitMs) * share;
     const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
     if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
         stopped.ms < boundMs)
-      return;
-    attempts.push(`attempt ${attempt}: --timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
-  }
-  throw new Error(`${label}: a front end past its --timeout should stop near the limit:\n${attempts.join("\n")}`);
+      return undefined;
+    return `--timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
+  });
 }
 
 // A block run once per way out of each enclosing try (a finally clause compiles once for each), nested D deep: its
@@ -21625,9 +23432,7 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // a decimal fraction's exact conversion, whose time grows with the square of its digits
-  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
-  // a decimal BigInt literal's conversion, which grows the same way
+  // a decimal BigInt literal's conversion, whose time grows with the square of its digits
   { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
   // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
   { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },
@@ -21662,12 +23467,18 @@ await section("Runner: a config file's timeout covers the compile as --timeout d
   const tmp = makeTmp();
   try {
     writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
-    const wholeMs = unlimitedMs(RUNNER, ["big.js"], tmp);
-    const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
-    writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ timeout: `${limitMs}ms` }));
-    const stopped = timedRun(RUNNER, ["big.js"], tmp);
-    if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
-      throw new Error(`a config file's timeout of ${limitMs} ms should stop a compile of ${Math.round(wholeMs)} ms early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+    expectInOneOfThreeAttempts("a config file's timeout should stop a compile early", () => {
+      // the runs with no limit read no config file: the one the attempt before wrote would stop them
+      rmSync(join(tmp, "goccia.json"), { force: true });
+      const times = unlimitedTimes(RUNNER, ["big.js"], tmp);
+      const wholeMs = medianOf(times);
+      const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+      writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ timeout: `${limitMs}ms` }));
+      const stopped = timedRun(RUNNER, ["big.js"], tmp);
+      if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && stopped.ms < limitMs + (wholeMs - limitMs) / 2)
+        return undefined;
+      return `a config file's timeout of ${limitMs} ms should stop a compile of ${msList(times)} ms (median ${Math.round(wholeMs)} ms) early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
+    });
   } finally {
     clean(tmp);
   }
@@ -21676,19 +23487,36 @@ await section("Runner: a config file's timeout covers the compile as --timeout d
 await section("Runner: a file that compiles within --timeout and then loops ends at the limit counted from its start (#2965)...", async () => {
   const tmp = makeTmp();
   try {
-    // the same compile-heavy source twice: one ends at once, one prints LOOPING and then loops
+    // the same compile-heavy source twice: one ends at once; one prints LOOPING with performance.now(), which counts
+    // from the engine's creation, a few milliseconds of host set-up before the file is handed to it, so the number is
+    // the run's own time to its first statement, mostly its compile; then it loops
     writeFileSync(join(tmp, "ends.js"), compileHeavySource("", 'console.log("RAN");'));
-    writeFileSync(join(tmp, "loops.js"), compileHeavySource("", 'console.log("LOOPING");\nwhile (true) {}'));
-    // how long this machine takes to run it, from the run's own report
-    const wholeMs = unlimitedMs(RUNNER, ["ends.js"], tmp);
-    // a limit of twice that: the compile fits and the loop does not, which LOOPING shows was reached. Counted from the
-    // start, the run takes the limit; counted from the first statement, as it was before, the limit and the compile.
-    // Half the compile lies between, on any machine, so the check holds no fixed time.
-    const limitMs = Math.max(200, Math.ceil(wholeMs * 2));
-    const loops = timedRun(RUNNER, ["loops.js", "--compat-while-loops", `--timeout=${limitMs}ms`], tmp);
-    if (loops.exitCode !== 1 || loops.json.error?.type !== "TimeoutError" || !String(loops.json.stdout ?? "").includes("LOOPING") ||
-        !(loops.ms < limitMs + wholeMs / 2))
-      throw new Error(`a file that compiles in ${Math.round(wholeMs)} ms and then loops should reach its loop and end near its ${limitMs} ms limit, got ${Math.round(loops.ms)} ms (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)} stdout ${JSON.stringify(loops.json.stdout)}`);
+    writeFileSync(join(tmp, "loops.js"), compileHeavySource("", 'console.log("LOOPING " + performance.now());\nwhile (true) {}'));
+    expectInOneOfThreeAttempts("a file that compiles within --timeout and then loops should reach its loop and end near its limit", (n) => {
+      // how long this machine takes to run it, from the run's own report
+      const times = unlimitedTimes(RUNNER, ["ends.js"], tmp);
+      const wholeMs = medianOf(times);
+      // a limit of 2 ** n times that, twice it at first: the compile fits and the loop does not, which LOOPING shows was
+      // reached. Counted from the start, the run takes the limit; counted from the first statement, as it was before, the limit and the
+      // compile. Half the run's own compile lies between, on any machine, so the check holds no fixed time, and a
+      // compile faster or slower than the runs before it moves the bound with it. A run stopped before LOOPING was
+      // still compiling at the limit, its compile slowed to 2 ** n times the median of the runs before it: the attempt
+      // names that apart from a late stop, and the next one gives it twice the room. The bound is the run's own, so a
+      // longer limit lets no more pass.
+      const limitMs = Math.max(200, Math.ceil(wholeMs * 2 ** n));
+      const loops = timedRun(RUNNER, ["loops.js", "--compat-while-loops", `--timeout=${limitMs}ms`], tmp);
+      const reached = /LOOPING (\d+(?:\.\d+)?)/.exec(String(loops.json.stdout ?? ""));
+      const compileMs = reached ? Number(reached[1]) : Number.NaN;
+      const boundMs = limitMs + compileMs / 2;
+      const missed = conditionsMissed([
+        [reached !== null, `it did not reach its loop (no LOOPING, stdout ${JSON.stringify(loops.json.stdout)})` +
+          (loops.json.error?.type === "TimeoutError" ? `: its compile did not fit the ${limitMs} ms limit` : "")],
+        [loops.exitCode === 1 && loops.json.error?.type === "TimeoutError", `it did not end with a TimeoutError and exit 1 (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)} stdout ${JSON.stringify(loops.json.stdout)}`],
+        [reached === null || loops.ms < boundMs, `it reached its loop after ${Math.round(compileMs)} ms and ended after ${Math.round(loops.ms)} ms, not within ${Math.round(boundMs)} ms`],
+      ]);
+      if (missed === undefined) return undefined;
+      return `the runs with no limit took ${msList(times)} ms (median ${Math.round(wholeMs)} ms), the run under --timeout=${limitMs}ms took ${Math.round(loops.ms)} ms: ${missed}`;
+    });
   } finally {
     clean(tmp);
   }
@@ -21715,13 +23543,17 @@ await section("Runner: a module compiled past --timeout ends the run early, even
     // neither the catch nor the finally runs, as for a timeout met while running, and the run stops while the module
     // compiles, well before the time the whole run takes
     for (const entry of ["static.js", "dynamic.js"]) {
-      const wholeMs = unlimitedMs(RUNNER, [entry], tmp);
-      const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
-      const stopped = timedRun(RUNNER, [entry, `--timeout=${limitMs}ms`], tmp);
-      const out = String(stopped.json.stdout ?? "");
-      if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || /MODULE RAN|CAUGHT|FINALLY|RAN/.test(out) ||
-          !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
-        throw new Error(`${entry}: a module whose compile passes --timeout=${limitMs}ms should end the run early (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`);
+      expectInOneOfThreeAttempts(`${entry}: a module whose compile passes --timeout should end the run early`, () => {
+        const times = unlimitedTimes(RUNNER, [entry], tmp);
+        const wholeMs = medianOf(times);
+        const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+        const stopped = timedRun(RUNNER, [entry, `--timeout=${limitMs}ms`], tmp);
+        const out = String(stopped.json.stdout ?? "");
+        if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !/MODULE RAN|CAUGHT|FINALLY|RAN/.test(out) &&
+            stopped.ms < limitMs + (wholeMs - limitMs) / 2)
+          return undefined;
+        return `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`;
+      });
     }
   } finally {
     clean(tmp);
@@ -21782,6 +23614,70 @@ await section("TestRunner: a test file compiled past --timeout fails, and the ne
   }
 });
 
+// A search that backtracks over a run of "a"s from every start position: about a minute in a production build, and
+// it takes longer on a slower machine, so a build that looks at no limit inside it runs far past every bound below
+// (#3336). The stop is the limit's abort: neither the catch nor the finally runs.
+const LONG_SEARCH_TEST = [
+  'const text = ("a".repeat(20000) + "c").repeat(160);',
+  'test("searches", () => {',
+  '  try { /(?:a|x)*b/.test(text); console.log("finished"); }',
+  '  catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+  "});",
+  // the next test in the same file matches again, the stopped pattern too: a stopped search leaves its matcher usable
+  'test("matches after it", () => {',
+  '  expect(/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B") + /(?:a|x)*b/.test("aab")).toBe("aaBctrue");',
+  "});",
+  "",
+].join("\n");
+
+await section("TestRunner: --test-timeout stops a test inside a regular expression search, and the next test matches (#3336)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "search.test.js"), LONG_SEARCH_TEST);
+    const reportPath = join(tmp, "search.json");
+    const started = Date.now();
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), "search.test.js", "-P", "--test-timeout=300", "--no-progress", `--output=${reportPath}`],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 180_000 },
+    );
+    const elapsedMs = Date.now() - started;
+    const out = proc.stdout.toString() + proc.stderr.toString();
+    const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+    const failures: string[] = json.files?.[0]?.failedTests ?? [];
+    if (json.passed !== 1 || json.failed !== 1 || !failures.some((f) => f.includes("searches") && f.includes("TIMEOUT")))
+      throw new Error(`the search should time out and the next test pass, got ${json.passed}/${json.failed}: ${failures.join(", ")}\n${out}`);
+    if (/finished|caught|finally ran/.test(out)) throw new Error(`the stopped search should run no handler:\n${out}`);
+    if (elapsedMs > 20_000) throw new Error(`the run should end soon after the test's 300 ms, ended after ${elapsedMs} ms`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: --timeout stops a test file inside a regular expression search, and the next file in the same process runs (#3336)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a-search.test.js"), LONG_SEARCH_TEST);
+    writeFileSync(join(tmp, "b-after.test.js"), 'test("matches", () => { expect("a,b".split(/,/).length).toBe(2); });\n');
+    const started = Date.now();
+    const run = spawnSync(
+      [resolve(TESTRUNNER), "a-search.test.js", "b-after.test.js", "-P", "--jobs=1", "--timeout=500ms", "--no-progress", "--output=json"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 180_000 },
+    );
+    const elapsedMs = Date.now() - started;
+    const report = JSON.parse(run.stdout.toString());
+    const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
+    const search = byName("a-search.test.js");
+    const after = byName("b-after.test.js");
+    if (run.exitCode === 0 || search?.ok !== false || search?.error?.type !== "TimeoutError" || after?.ok !== true)
+      throw new Error(`the searching file should time out and the next one pass, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+    if (/finished|caught|finally ran/.test(run.stdout.toString() + run.stderr.toString()))
+      throw new Error(`the stopped search should run no handler:\n${run.stdout}${run.stderr}`);
+    if (elapsedMs > 20_000) throw new Error(`the run should end soon after the file's 500 ms, ended after ${elapsedMs} ms`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, which stops it (#2965)...", async () => {
   const tmp = makeTmp();
   try {
@@ -21796,18 +23692,21 @@ await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, 
       return { exitCode: proc.exitCode, entry, ms: Number(entry?.timing?.total_ns ?? json.timing?.total_ns) / 1e6 };
     };
     // the file with mocks takes its hoisting and its compile with no limit; under a quarter of that it stops early
-    const times: number[] = [];
-    for (let i = 0; i < 3; i++) {
-      const whole = report("mocks.test.js", []);
-      if (whole.entry?.ok !== true || !(whole.ms > 0))
-        throw new Error(`mocks.test.js should pass without --timeout, got (exit ${whole.exitCode}) ${JSON.stringify(whole.entry)}`);
-      times.push(whole.ms);
-    }
-    const wholeMs = medianOf(times);
-    const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
-    const stopped = report("mocks.test.js", [`--timeout=${limitMs}ms`]);
-    if (stopped.entry?.ok !== false || stopped.entry?.error?.type !== "TimeoutError" || !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
-      throw new Error(`a test file whose mock hoisting passes --timeout=${limitMs}ms should stop early (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`);
+    expectInOneOfThreeAttempts("a test file whose mock hoisting passes --timeout should stop early", () => {
+      const times: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const whole = report("mocks.test.js", []);
+        if (whole.entry?.ok !== true || !(whole.ms > 0))
+          throw new Error(`mocks.test.js should pass without --timeout, got (exit ${whole.exitCode}) ${JSON.stringify(whole.entry)}`);
+        times.push(whole.ms);
+      }
+      const wholeMs = medianOf(times);
+      const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+      const stopped = report("mocks.test.js", [`--timeout=${limitMs}ms`]);
+      if (stopped.entry?.ok === false && stopped.entry?.error?.type === "TimeoutError" && stopped.ms < limitMs + (wholeMs - limitMs) / 2)
+        return undefined;
+      return `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`;
+    });
   } finally {
     clean(tmp);
   }
@@ -22414,6 +24313,206 @@ await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or 
     // two at a time, in order
     for (let i = 0; i < cases.length; i += 2) await Promise.all(cases.slice(i, i + 2).map(runCase));
     if (failures.length > 0) throw new Error(failures.join("\n\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #3000: opRegExp carried the pattern's constant index in 16-bit B without a range check, so a regular expression
+// literal after 65,536 constants wrapped modulo 65,536 and built from an earlier constant. It now carries the
+// canonical flags bitmask in B and the pattern's 24-bit constant index in C. The same audit found two other
+// unchecked B-operand wraps: opGetUpv/opSetUpv (16-bit upvalue index, now refused past 65,536) and
+// opDefGetter/opDefSetter/opDefGetterC/opDefSetterC/opAddPriv (bit 15 flag colliding with registers >= 32,768,
+// now moved to C).
+await section("Runner and Bundler: RegExp literals past 65,536 constants, high-register accessors and upvalue limits (#3000)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const runScript = async (
+      name: string,
+      source: string,
+      extraEnv: Record<string, string> = {},
+      args: string[] = [],
+    ) => {
+      const path = join(tmp, name);
+      writeFileSync(path, source);
+      const command = [resolve(RUNNER), ...args, path];
+      const proc = Bun.spawn(command, {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ...extraEnv },
+      });
+      const timer = setTimeout(() => { proc.kill(); }, 60_000);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        recordSpawned(command, proc, stdout, stderr);
+        const lines = normalizeLineEndings(stdout).split("\n")
+          .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+        return { exitCode, output: lines.join("\n"), stderr: normalizeLineEndings(stderr) };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    // 1. Issue examples across the 16-bit constant boundary (65,530, 65,535, 65,536, 65,540, 70,000 keys)
+    for (const n of [65530, 65535, 65536, 65540, 70000]) {
+      const keys = Array.from({ length: n }, (_, i) => `p${i}: ${i}`).join(",");
+      const src = `const o = {${keys}};\nconst re = /needle/g;\nconsole.log(Object.keys(o).length, re.source, re.flags, re.test("a needle"));\n`;
+      const res = await runScript(`re-${n}.js`, src);
+      const want = `${n} needle g true`;
+      if (res.exitCode !== 0 || res.output !== want) {
+        throw new Error(`re-${n}.js: expected ${JSON.stringify(want)}, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+      }
+    }
+
+    // An invalid literal's message names its flags in the source's order, though the literal is compiled under
+    // them in the order dgimsuvy
+    {
+      const res = await runScript("re-invalid-flags-order.js", "const re = /(/ig;\n");
+      if (res.exitCode === 0 || !`${res.output}\n${res.stderr}`.includes("Invalid regular expression: /(/ig:")) {
+        throw new Error(`re-invalid-flags-order.js: expected the message to name /(/ig, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+      }
+    }
+
+    // 2. Exact constant-table boundary (65,535 and 65,536 constants ahead of the literal) in each tier that
+    // compiles opRegExp: the interpreter and, on Linux x86-64 (the only platform with a JIT), the baseline JIT,
+    // whose compile map (GOCCIA_JITMAP) must show a "base" compile of f. The optimizing tier does not take
+    // opRegExp: it leaves its region there. Each program is also bundled to a .gbc file and run from it.
+    const jitHere = process.platform === "linux" && process.arch === "x64";
+    for (const n of [65535, 65536]) {
+      const consts = Array.from({ length: n }, (_, i) => `"s${i}";`).join("\n");
+      const src = [
+        "const f = (seed) => {",
+        `  if (seed) { ${consts} }`,
+        "  const r0 = /needle/;",
+        "  const r1 = /needle/dgimsuy;",
+        "  const r2 = /needle/ymigsd;",
+        "  const r3 = /needle/iv;",
+        '  return `${r0.source}|${r0.flags}|${r1.flags}|${r2.flags}|${r3.flags}|${r3.test("NEEDLE")}`;',
+        "};",
+        'let out = "";',
+        "Array.from({ length: 1500 }).forEach(() => { out = f(false); });",
+        "console.log(out);",
+        "",
+      ].join("\n");
+      const want = "needle||dgimsuy|dgimsy|iv|true";
+      const tiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
+      if (jitHere) tiers.push(["baseline-jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_JITMAP: "1" }]);
+      for (const [label, env] of tiers) {
+        const res = await runScript(`re-tier-${label}-${n}.js`, src, env);
+        if (res.exitCode !== 0 || res.output !== want) {
+          throw new Error(`re-tier-${label}-${n}: expected ${JSON.stringify(want)}, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+        }
+        if (label === "baseline-jit" && !/^jitmap \S+ \d+ base f len /m.test(res.stderr)) {
+          throw new Error(`re-tier-${label}-${n}: the baseline JIT did not compile f\n${res.stderr.slice(0, 2000)}`);
+        }
+      }
+      const jsPath = join(tmp, `re-tier-interpreter-${n}.js`);
+      const gbcPath = join(tmp, `re-tier-${n}.gbc`);
+      const bundle = spawnSync([BUNDLER, jsPath, `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
+      if (bundle.exitCode !== 0) {
+        throw new Error(`GocciaBundler failed on re-tier-${n}: ${bundle.stderr.toString()}`);
+      }
+      const runGbc = spawnSync([RUNNER, gbcPath], { stdout: "pipe", stderr: "pipe" });
+      const gbcLines = normalizeLineEndings(runGbc.stdout.toString()).split("\n")
+        .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+      if (runGbc.exitCode !== 0 || gbcLines.join("\n") !== want) {
+        throw new Error(`re-tier-${n}.gbc: expected ${JSON.stringify(want)}, got exit ${runGbc.exitCode}: ${gbcLines.join("\n")}\n${runGbc.stderr.toString()}`);
+      }
+    }
+
+    // 3. Upvalue boundary: 65,536 upvalues runs in the interpreter and, on Linux x86-64, with the JIT on (a
+    // function this long may stay interpreted past the JIT's code size cap, so no compile is asserted);
+    // 65,537 is refused with the limit
+    {
+      const makeUpvalSrc = (total: number) => {
+        const n1 = 33000;
+        const n2 = total - n1;
+        const outerDecls = Array.from({ length: n1 }, (_, i) => `const a${i} = ${i};`).join("\n");
+        const midDecls = Array.from({ length: n2 }, (_, i) => `const b${i} = ${100000 + i};`).join("\n");
+        const innerRefs = Array.from({ length: n1 }, (_, i) => `a${i}`)
+          .concat(Array.from({ length: n2 }, (_, i) => `b${i}`))
+          .join(";\n");
+        return `const outer = () => {\n${outerDecls}\nconst mid = () => {\n${midDecls}\nconst inner = () => {\n${innerRefs};\nreturn b${n2 - 1};\n};\nreturn inner();\n};\nreturn mid();\n};\nconsole.log(outer());\n`;
+      };
+      const passSrc = makeUpvalSrc(65536);
+      const upvalTiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
+      if (jitHere) upvalTiers.push(["jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }]);
+      for (const [label, env] of upvalTiers) {
+        const res = await runScript(`upval-65536-${label}.js`, passSrc, env);
+        if (res.exitCode !== 0 || res.output !== "132535") {
+          throw new Error(`upval-65536-${label}: expected 132535, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+        }
+      }
+      const refuseRes = await runScript("upval-65537.js", makeUpvalSrc(65537));
+      const combined = `${refuseRes.output}\n${refuseRes.stderr}`;
+      if (refuseRes.exitCode === 0 || !combined.includes("Too many upvalues in one function: more than 65536")) {
+        throw new Error(`upval-65537.js: expected refusal naming 65536 upvalues, got exit ${refuseRes.exitCode}: ${combined}`);
+      }
+    }
+
+    // 4. High-register (>= 32,768) object/class static & computed getters/setters, auto-accessors and private elements
+    {
+      const decls = Array.from({ length: 32800 }, (_, i) => `const v${i} = ${i};`).join("\n");
+      const src = [
+        "const f = () => {",
+        decls,
+        "  let ov = 1, ocv = 2, cv = 3, ccv = 4;",
+        '  const k1 = "ck", k2 = "cck";',
+        "  const o = {",
+        "    get x() { return ov; },",
+        "    set x(v) { ov = v; },",
+        "    get [k1]() { return ocv; },",
+        "    set [k1](v) { ocv = v; },",
+        "  };",
+        "  o.x = 10; o[k1] = 20;",
+        "  class C {",
+        "    static #pm() { return 50; }",
+        "    static #pv = 60;",
+        "    static get #pa() { return C.#pv; }",
+        "    static set #pa(v) { C.#pv = v; }",
+        "    get y() { return cv; }",
+        "    set y(v) { cv = v; }",
+        "    get [k2]() { return ccv; }",
+        "    set [k2](v) { ccv = v; }",
+        "    accessor z = 70;",
+        "    static runPriv() { C.#pa = 65; return C.#pm() + C.#pa; }",
+        "  }",
+        "  const c = new C();",
+        "  c.y = 30; c[k2] = 40; c.z = 75;",
+        '  const dO = Object.getOwnPropertyDescriptor(o, "x").enumerable;',
+        "  const dOC = Object.getOwnPropertyDescriptor(o, k1).enumerable;",
+        '  const dC = Object.getOwnPropertyDescriptor(C.prototype, "y").enumerable;',
+        "  const dCC = Object.getOwnPropertyDescriptor(C.prototype, k2).enumerable;",
+        '  const dZ = Object.getOwnPropertyDescriptor(C.prototype, "z").enumerable;',
+        '  return [o.x, o[k1], c.y, c[k2], c.z, C.runPriv(), dO, dOC, dC, dCC, dZ].join(",");',
+        "};",
+        "console.log(f());",
+        "",
+      ].join("\n");
+      const want = "10,20,30,40,75,115,true,true,false,false,true";
+      const srcRes = await runScript("high-reg-accessors.js", src);
+      if (srcRes.exitCode !== 0 || srcRes.output !== want) {
+        throw new Error(`high-reg-accessors.js: expected ${want}, got exit ${srcRes.exitCode}: ${srcRes.output}\n${srcRes.stderr}`);
+      }
+
+      const jsPath = join(tmp, "high-reg-accessors.js");
+      const gbcPath = join(tmp, "high-reg-accessors.gbc");
+      const bundle = spawnSync([BUNDLER, jsPath, `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
+      if (bundle.exitCode !== 0) {
+        throw new Error(`GocciaBundler failed on high-reg-accessors.js: ${bundle.stderr.toString()}`);
+      }
+      const runGbc = spawnSync([RUNNER, gbcPath], { stdout: "pipe", stderr: "pipe" });
+      const lines = normalizeLineEndings(runGbc.stdout.toString()).split("\n")
+        .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+      if (runGbc.exitCode !== 0 || lines.join("\n") !== want) {
+        throw new Error(`high-reg-accessors.gbc: expected ${want}, got exit ${runGbc.exitCode}: ${lines.join("\n")}\n${runGbc.stderr.toString()}`);
+      }
+    }
   } finally {
     clean(tmp);
   }

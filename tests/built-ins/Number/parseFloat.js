@@ -40,4 +40,34 @@ describe("Number.parseFloat", () => {
     expect(Number.parseFloat("1.7976931348623158e308tail")).toBe(Number.MAX_VALUE);
     expect(Number.parseFloat("1.7976931348623159e308tail")).toBe(Infinity);
   });
+
+  test("rounds the smallest subnormal midpoint prefix accurately", () => {
+    const minMidDigits = (5n ** 1075n).toString();
+    const minMid = minMidDigits[0] + "." + minMidDigits.slice(1);
+    expect(Number.parseFloat(minMid + "0".repeat(1000) + "e-324tail")).toBe(0);
+    expect(Number.parseFloat(minMid + "0".repeat(1000) + "1e-324tail")).toBe(Number.MIN_VALUE);
+  });
+
+  test("rounds the overflow midpoint prefix around Number.MAX_VALUE", () => {
+    const overflowMid = (((1n << 54n) - 1n) * (1n << 970n)).toString();
+    const overflowBelow = ((((1n << 54n) - 1n) * (1n << 970n)) - 1n).toString();
+    expect(Number.parseFloat(overflowMid + "." + "0".repeat(1000) + "tail")).toBe(Infinity);
+    expect(Number.parseFloat(overflowBelow + "." + "9".repeat(1000) + "tail")).toBe(Number.MAX_VALUE);
+  });
+
+  test("parses long fractional and negative-exponent decimal prefixes", () => {
+    expect(Number.parseFloat("0." + "1".repeat(50000) + "tail")).toBe(1 / 9);
+    expect(Number.parseFloat("1".repeat(50000) + "e-50000tail")).toBe(1 / 9);
+  });
+
+  test("parses decimal prefixes whose exponent past 1,000,000 is cancelled by zeros", () => {
+    const millionOneZeros = "0".repeat(1000001);
+    expect(Number.parseFloat("0." + millionOneZeros + "1e1000001tail")).toBe(0.1);
+    expect(Number.parseFloat("1" + millionOneZeros + "e-1000001tail")).toBe(1);
+  });
+
+  test("a decimal prefix whose exponent has no digits to cancel it gives Infinity or zero, with the sign kept", () => {
+    expect(Number.parseFloat("1e100000000000000000000tail")).toBe(Infinity);
+    expect(Object.is(Number.parseFloat("-1e-100000000000000000000tail"), -0)).toBe(true);
+  });
 });

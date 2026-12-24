@@ -48,7 +48,9 @@ replacement is recorded in
 - CI assigns every normalized test ID to a deterministic shard, runs the
   configured shard matrix concurrently, then validates and merges it into the
   same canonical report and profile artifacts used by unsharded consumers.
-- CI uploads `test262-results.json` on every PR and main run. Main runs also
+- CI uploads `test262-results.json` on every main run and on every PR run that
+  runs test262 (one that changes a file it reads, the engine's sources among
+  them: [which jobs a pull request runs](build-system.md#which-jobs-a-pull-request-runs)). Main runs also
   publish the report to Vercel Blob when `BLOB_READ_WRITE_TOKEN` is configured,
   and the website compatibility dashboard reads those durable reports at
   request time with CDN caching.
@@ -59,15 +61,36 @@ replacement is recorded in
 
 ## Website dashboard
 
-The public compatibility dashboard lives at `/compatibility`. It reads the
-latest available main-branch test262 report for each UTC day, renders pass-rate
-and runtime timelines, shows the top-level test262 category split, and ranks the
-five least-covered path groups from the latest report. Its figures count runs,
-not files (see "Strict mode"), and it shows the strict and non-strict runs
-separately for reports that record each run's mode; reports graded before
-contract 4 ran each file once and show no per-mode figures, so the pass-rate
-timeline steps where the two-mode runs begin. The "JSON result" link
-on the dashboard points back to the exact report used for the latest view.
+The public compatibility dashboard is
+[`/compatibility`](https://www.gocciascript.dev/compatibility). It opens with the
+count of the latest main-branch report and that of each top-level test262
+directory, then says what the count does not cover. Below that, two charts show
+the last report of each UTC day: the share that passes and how long the whole
+suite took. The address names the area and the days they show
+(`?area=built-ins&range=30d`). `range` is `14d` or `30d`, counted back from the
+last report's day; an address without it shows every day. All figures are also in
+tables, which add the share of runs that pass in each mode and the five path
+groups with the lowest share of passing tests (the first two path segments, with
+at least 25 tests). "Its results as JSON" is the exact report behind the latest
+figures.
+
+The website counts tests, not runs, and shows runs only as the strict and
+non-strict detail. A test passes when every run it had is a `PASS`, so a
+failure, a timeout or a wrapper-infra error in either mode counts the test as
+not passing. The total is every discovered test: none is skipped, and one that
+needs an unsupported feature runs and fails ([Test corpus](#test-corpus)). The
+runner's report counts runs (see "Strict mode"), so `normalizeTest262Report`
+(`website/src/lib/test262-dashboard.ts`) counts the tests from `results` when
+the report is published or read, and adds `tests: { passed, total }` to
+`summary` and to each `byCategory` entry. A daily point published before that,
+from a run in both modes, shows its run counts, labelled as runs. Reports
+graded before contract 4 ran each file once and show no per-mode figures, so
+a line of the timeline stops, and a new one starts, wherever the way of counting
+changed.
+
+`/api/test262/headline` returns the latest report's `passed` and `total` with
+the `unit` they count (`tests` or `runs`), `percent`, the run counts as `runs`
+and the per-mode run counts as `byMode`.
 
 Dashboard data is built from Vercel Blob at request time and served with CDN
 caching. Main CI publishes future dashboard points directly to Blob. To seed
@@ -461,7 +484,8 @@ run is identified by the pair. The report counts runs: `summary.totalRun`
 and every pass, fail, timeout and wrapper-infra count, overall and per
 `byCategory` entry, are run counts, and `summary.byMode` and each category's
 `byMode` break them down per mode, always listing both modes.
-`summary.totalDiscovered` still counts test files.
+`summary.totalDiscovered` still counts test files. The website counts tests
+instead ([Website dashboard](#website-dashboard)).
 
 A shard report also records `summary.expectedRuns`, the runs the runner
 planned per mode from the flag rules above. The merge rejects a shard whose

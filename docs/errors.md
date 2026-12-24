@@ -110,6 +110,8 @@ Some errors report the start of the declaration or function they are in rather t
 
 An error at a token that spans lines is reported where the token starts, not on the line it ends on. A string with a line continuation or an unescaped U+2028 or U+2029 starts at its opening quote. A template literal with a line break starts at its opening backtick, and the part of it after a `${…}` at the character after that substitution's `}`.
 
+A message that quotes a character of the source names the whole character, whatever its length: `new Function("const a = 1 \u{1F600}")` throws `SyntaxError: Unexpected character: 😀`, the whole of U+1F600 rather than the first of the two UTF-16 code units it takes, as it names `©` or `☃`. So do the message for a regular expression's refused modifier flag, `JSON5: invalid character` from `goccia:json5` and a `.json5` or `.jsonc` import, and the JSON parser's `Unexpected character`, `Invalid escape character` and `Invalid hex digit in unicode escape` for every JSON file the engine reads itself, such as `goccia.json`, `package.json`, an import map or `goccia.lock.json` (a `.json` import and `JSON.parse` quote no character). A sandbox shell message that names one character of a command does the same: `$("sort -😀")` fails with `sort: unknown option -😀`, as `unknown option -` does from every command that reads its flags one letter at a time, and as `sed`'s `unknown s flag` and `unsupported sed command` do. An unpaired surrogate, which a printed message cannot carry (it reaches the reader as U+FFFD, see [Runtime Error Display](#runtime-error-display)), is named by its code point: `Unexpected character: U+D83D`. The regular expression a message quotes in full is left as written, as is a whole argument a shell message quotes, such as `head`'s, `tail`'s, `cut`'s, `xargs`'s or `tree`'s `unknown option`; an unpaired surrogate in either still prints as U+FFFD. A JSX error names a non-ASCII character by its code point in hex, so the message stays ASCII: `JSX: Unsupported attribute syntax at "\x1f600"`.
+
 Up to 2 lines of context are shown before and after the error line.
 
 ### Suggestions
@@ -402,6 +404,7 @@ provider.
 
 ### Stack Traces
 
+<!-- search: line number and column of an error, where an error happened -->
 The `stack` property contains a V8-style formatted string with the error header followed by `at` frames. Each frame shows the function name (or `<anonymous>`), the file path, and the line and column number. Frames are listed from innermost (most recent) to outermost. A module imported through a symlink is named by its real file, as its `import.meta.url` is; the entry keeps the name it was run under ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
 
 ```javascript

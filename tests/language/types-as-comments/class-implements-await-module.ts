@@ -20,6 +20,11 @@ declare namespace await {
   }
 }
 
+const topLevel = {
+  ready: false,
+  set x(a = class implements await { ready = true; }) { this.ready = new a().ready; },
+};
+
 describe("implements await in module non-await contexts", () => {
   test("runs as a module with undefined top-level this", () => {
     expect(topLevelThis).toBeUndefined();
@@ -98,5 +103,10 @@ describe("implements await in module non-await contexts", () => {
       return new C().tag;
     };
     expect(make()).toBe("ok");
+  });
+
+  test("inside a setter's parameter default at the top level of a module", () => {
+    topLevel.x = undefined;
+    expect(topLevel.ready).toBe(true);
   });
 });

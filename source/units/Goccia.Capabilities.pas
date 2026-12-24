@@ -32,8 +32,9 @@ type
 
   EGocciaCapabilityScopeError = class(Exception);
   { A read or ffi scope whose real path is unknown: it exists and has no
-    text form in this process, or the host could not resolve it. Its
-    message says so, without the scope. }
+    text form in this process, or the host could not resolve it; or one with
+    an embedded NUL, which names no host file. Its message says so, without
+    the scope. }
   EGocciaCapabilityScopeUnresolved = class(EGocciaCapabilityScopeError);
 
   { The host call CanonicalCapabilityPath asks for a path's real path
@@ -78,7 +79,8 @@ type
       innermost layer. An empty scope means every scope of that capability.
       Raises EGocciaCapabilityScopeError for a malformed or relative scope,
       and EGocciaCapabilityScopeUnresolved for a read or ffi scope whose
-      real path is unknown (CanonicalCapabilityPath gives ''). }
+      real path is unknown (CanonicalCapabilityPath gives '') or that has
+      an embedded NUL. }
     function Allow(const ACapability: TGocciaCapability;
       const AScope: string = ''): TGocciaCapabilities;
     function Deny(const ACapability: TGocciaCapability;
@@ -224,6 +226,10 @@ function TryParseCapabilityName(const AName: string;
   (HostRealPathIsUnknown, of ResolveHostRealPath's answer) the result is '':
   the host would open what the link names, so neither the path's spelling
   nor any ancestor describes it. '' is also the answer for an empty APath.
+  A path with an embedded NUL (HostPathHasNul) is judged by the text before
+  the NUL, on every build: that is the file a host call reading the name
+  would reach, so a scope covering that file covers the path, and every host
+  call then refuses the path itself.
   Every capability check reads '' as a refusal (AllowsCanonicalPath,
   DeniesCanonicalPath), and a scope that gives it is refused
   (EGocciaCapabilityScopeUnresolved). On a build with no canonicalization
@@ -251,7 +257,8 @@ const
   NET_ANY_PORT = -1;
 
 type
-  TGocciaNetMethod = (gnmGet, gnmHead, gnmPost);
+  { in the order a scope's method list is written back in }
+  TGocciaNetMethod = (gnmGet, gnmHead, gnmPost, gnmPut, gnmPatch, gnmDelete);
   TGocciaNetMethods = set of TGocciaNetMethod;
 
   TGocciaNetScopeKind = (nskPrivate, nskHost, nskWildcard, nskAddress,
@@ -336,6 +343,9 @@ var
   Kind: THostRealPathKind;
 begin
   Result := '';
+  if HostPathHasNul(APath) then
+    Exit(CanonicalCapabilityPathWith(Copy(APath, 1, Pos(#0, APath) - 1),
+      AResolve));
   if APath = '' then
     Exit;
   Expanded := StripTrailingDelimiter(ExpandHostFileName(APath));
@@ -463,27 +473,24 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
+const
+  NET_METHOD_NAMES: array[TGocciaNetMethod] of string =
+    ('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE');
+  ALL_NET_METHODS = [Low(TGocciaNetMethod)..High(TGocciaNetMethod)];
+
 function TryParseNetMethod(const AText: string;
   out AMethod: TGocciaNetMethod): Boolean;
 var
   Upper: string;
+  Method: TGocciaNetMethod;
 begin
   Upper := UpperCase(AText);
-  if Upper = 'GET' then
-  begin
-    AMethod := gnmGet;
-    Exit(True);
-  end;
-  if Upper = 'HEAD' then
-  begin
-    AMethod := gnmHead;
-    Exit(True);
-  end;
-  if Upper = 'POST' then
-  begin
-    AMethod := gnmPost;
-    Exit(True);
-  end;
+  for Method := Low(TGocciaNetMethod) to High(TGocciaNetMethod) do
+    if Upper = NET_METHOD_NAMES[Method] then
+    begin
+      AMethod := Method;
+      Exit(True);
+    end;
   Result := False;
 end;
 
@@ -523,22 +530,17 @@ begin
 end;
 
 function FormatNetMethods(const AMethods: TGocciaNetMethods): string;
+var
+  Method: TGocciaNetMethod;
 begin
   Result := '';
-  if gnmGet in AMethods then
-    Result := 'GET';
-  if gnmHead in AMethods then
-  begin
-    if Result <> '' then
-      Result := Result + '+';
-    Result := Result + 'HEAD';
-  end;
-  if gnmPost in AMethods then
-  begin
-    if Result <> '' then
-      Result := Result + '+';
-    Result := Result + 'POST';
-  end;
+  for Method := Low(TGocciaNetMethod) to High(TGocciaNetMethod) do
+    if Method in AMethods then
+    begin
+      if Result <> '' then
+        Result := Result + '+';
+      Result := Result + NET_METHOD_NAMES[Method];
+    end;
 end;
 
 function NormalizeNetScopeText(const AScope: string): string;
@@ -575,14 +577,14 @@ begin
   if ANetScope.Methods = [] then
     Exit(True);
   if AMethod = '' then
-    Exit(ANetScope.Methods = [gnmGet, gnmHead, gnmPost]);
+    Exit(ANetScope.Methods = ALL_NET_METHODS);
   Result := TryParseNetMethod(AMethod, Method) and (Method in ANetScope.Methods);
 end;
 
 { AASCIIText: the scope as written, lower case, with a host name in Unicode
   in its ASCII form (ADR 0221): what a stored scope keeps, so matching it
   never runs UTS #46 again. An optional leading method list (`GET+HEAD host`)
-  stays uppercase in canonical GET, HEAD, POST order. }
+  stays uppercase in TGocciaNetMethod's order. }
 function TryParseNetScope(const AScope: string;
   out ANetScope: TGocciaNetScope; out AASCIIText: string): Boolean; overload;
 var
@@ -1005,6 +1007,11 @@ var
   LayerIndex: Integer;
 begin
   Normalized := '';
+  { No host name holds a NUL, so such a scope would cover nothing, or what
+    the text before the NUL names; it is never taken. Checked before the
+    emptiness test, which Trim would pass for a scope of NULs alone. }
+  if (ACapability in [gcRead, gcFFI]) and HostPathHasNul(AScope) then
+    raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   if Trim(AScope) <> '' then
     case ACapability of
       gcRead, gcFFI:
@@ -1668,6 +1675,7 @@ function TGocciaCapabilities.Allows(const ACapability: TGocciaCapability;
 var
   ImportScope: TGocciaImportScope;
   NetScope: TGocciaNetScope;
+  Method: TGocciaNetMethod;
   Host, Ceiling: string;
   CloseBracket: Integer;
 begin
@@ -1695,10 +1703,13 @@ begin
         if NetScope.Methods = [] then
           Result := AllowsNetHost(Host, NetScope.Port)
         else
-          Result :=
-            ((not (gnmGet in NetScope.Methods)) or AllowsNetHost(Host, NetScope.Port, 'GET')) and
-            ((not (gnmHead in NetScope.Methods)) or AllowsNetHost(Host, NetScope.Port, 'HEAD')) and
-            ((not (gnmPost in NetScope.Methods)) or AllowsNetHost(Host, NetScope.Port, 'POST'));
+        begin
+          Result := True;
+          for Method := Low(TGocciaNetMethod) to High(TGocciaNetMethod) do
+            if (Method in NetScope.Methods) and not AllowsNetHost(Host,
+               NetScope.Port, NET_METHOD_NAMES[Method]) then
+              Exit(False);
+        end;
       end;
     gcImport:
       if SameText(Trim(ARequest), IMPORT_NODE_MODULES_SCOPE) then

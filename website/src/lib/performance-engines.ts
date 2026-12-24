@@ -1,4 +1,4 @@
-// The engines of the Performance Barometer's AWFY and JetStream reports that
+// The engines of the AWFY and JetStream reports that
 // joined after the first reports: the Goccia interpreter (GOCCIA_JIT=0, ADR
 // 0226), the interpreter-class comparators (ADR 0178) and JSC with its JIT
 // (ADR 0234). A report is held to them only when it lists them, so older
@@ -9,6 +9,11 @@ export const LATER_REPORT_ENGINES = [
   "jsc",
   "jsc-jit",
 ] as const;
+
+export const PERFORMANCE_SUITE_LABELS = {
+  awfy: "Are We Fast Yet",
+  jetstream: "JetStream 3",
+} as const;
 
 // Each engine's geomean ratio over QuickJS, as a daily summary carries it.
 // `goccia` is the default production build (with the JIT on Linux x86-64) and
@@ -32,12 +37,6 @@ export type QuickjsRatios = {
 // measured the interpreter of a JIT build on its own, as `goccia-interpreter`
 // (GOCCIA_JIT=0), since ADR 0226.
 export const GOCCIA_JIT_DEFAULT_SINCE = "2026-11-26T19:53:49Z";
-
-// The moment above as the page states it. A literal, so the server and the
-// browser render the same text whatever their Intl data; a test checks that
-// it names the same minute as GOCCIA_JIT_DEFAULT_SINCE.
-export const GOCCIA_JIT_DEFAULT_SINCE_LABEL =
-  "#2187 merged (November 26, 2026 at 19:53 UTC)";
 
 // A ratio or measurement worth showing: a finite positive number, else null.
 export function finitePositive(value: unknown): number | null {

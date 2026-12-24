@@ -11,10 +11,9 @@ import {
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzipSync } from "node:zlib";
-
+import { WASI_IMPORTS } from "../../../packages/gocciascript/src/wasi-shim";
 import { encodeEnginePathSegment } from "../../src/lib/engine-compression.mjs";
 import type { VendorWasmModules } from "../../src/lib/vendor-manifest";
-import { WASI_IMPORTS } from "../../src/lib/wasi-shim";
 
 const brotliCompressAsync = promisify(brotliCompress);
 
@@ -75,11 +74,19 @@ export function checkAssetDigest(
   const actual = sha256Hex(bytes);
   const [algorithm, expected] = digest?.split(":", 2) ?? [];
   if (algorithm === "sha256" && expected && actual !== expected.toLowerCase()) {
-    throw new Error(
+    throw new DigestMismatchError(
       `digest mismatch: expected ${digest}, got sha256:${actual}`,
     );
   }
   return actual;
+}
+
+/** Downloaded bytes that do not match their release record's digest. */
+export class DigestMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DigestMismatchError";
+  }
 }
 
 /** Whether `bytes` start like a WebAssembly binary module, version 1. */

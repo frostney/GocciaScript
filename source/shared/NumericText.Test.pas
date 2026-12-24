@@ -8,6 +8,7 @@ uses
   SysUtils,
 
   AllocationCounter,
+  BigInteger,
   NumberBits,
   NumericText,
   TestingPascalLibrary;
@@ -22,6 +23,9 @@ type
     procedure TestNonDecimalRejections;
     procedure TestDecimalLiterals;
     procedure TestDecimalRoundingBoundaries;
+    procedure TestLongDecimalTruncationAndStickyRounding;
+    procedure TestLargeExponentCancellationAndBounds;
+    procedure TestLongDecimalStepCallback;
     procedure TestFastPathMatchesExactConversion;
     procedure TestShortDecimalAllocations;
     procedure TestEveryRoundingModeConvertsToNearest;
@@ -59,6 +63,12 @@ begin
     TestDecimalLiterals);
   Test('decimal conversion rounds binary64 boundaries ties-to-even',
     TestDecimalRoundingBoundaries);
+  Test('long decimals truncate past 768 significant digits with sticky rounding',
+    TestLongDecimalTruncationAndStickyRounding);
+  Test('exponents past 1,000,000 cancel against the digits; ones too large to cancel give signed Infinity or zero',
+    TestLargeExponentCancellationAndBounds);
+  Test('long decimal scan invokes and propagates step callback',
+    TestLongDecimalStepCallback);
   Test('the fast path converts as the exact conversion does',
     TestFastPathMatchesExactConversion);
   Test('every floating-point rounding mode converts to nearest, ties to even',
@@ -162,6 +172,371 @@ begin
     '1.7976931348623158e308'))).ToBe(UInt64($7FEFFFFFFFFFFFFF));
   Expect<UInt64>(DoubleToBits(DecimalTextToNumber(
     '1.7976931348623159e308'))).ToBe(UInt64($7FF0000000000000));
+end;
+
+procedure ExpectBitsHex(const ALabel: string; const AValue: Double;
+  const AExpectedBits: UInt64);
+begin
+  Expect<string>(ALabel + ' -> ' + IntToHex(DoubleToBits(AValue), 16)).ToBe(
+    ALabel + ' -> ' + IntToHex(AExpectedBits, 16));
+end;
+
+procedure TNumericTextTests.TestLongDecimalTruncationAndStickyRounding;
+var
+  SubnormalPowerOfFive, NormalUpperPowerOfTwo, OverflowPowerOfTwo,
+  EvenMidpoint, OddMidpoint, OverflowMidpoint: TBigInteger;
+  MinMidDigits, EvenMidDigits, OddMidDigits, OddMidBelowDigits,
+  OverflowMidDigits, OverflowBelowDigits, TrailingZeros, TrailingNines,
+  LongFraction, LongIntegerExponent: string;
+begin
+  SubnormalPowerOfFive := TBigInteger.FromInt64(5).Power(
+    TBigInteger.FromInt64(1075));
+  NormalUpperPowerOfTwo := TBigInteger.One.ShiftLeft(54);
+  OverflowPowerOfTwo := TBigInteger.One.ShiftLeft(970);
+  TrailingZeros := StringOfChar('0', 1000);
+  TrailingNines := StringOfChar('9', 1000);
+
+  // Smallest subnormal midpoint 2^-1075 (752 significant digits), in both
+  // fractional form and pure integer-plus-exponent form.
+  MinMidDigits := SubnormalPowerOfFive.ToString;
+  ExpectBitsHex('min-mid-zeros', DecimalTextToNumber(
+    MinMidDigits[1] + '.' + Copy(MinMidDigits, 2, MaxInt) + TrailingZeros +
+    'e-324'), UInt64($0000000000000000));
+  ExpectBitsHex('min-mid-above', DecimalTextToNumber(
+    MinMidDigits[1] + '.' + Copy(MinMidDigits, 2, MaxInt) + TrailingZeros +
+    '1e-324'), UInt64($0000000000000001));
+  ExpectBitsHex('min-mid-int-zeros', DecimalTextToNumber(
+    MinMidDigits + TrailingZeros + 'e-2075'), UInt64($0000000000000000));
+  ExpectBitsHex('min-mid-int-above', DecimalTextToNumber(
+    MinMidDigits + TrailingZeros + '1e-2076'), UInt64($0000000000000001));
+  ExpectBitsHex('neg-min-mid-zeros', DecimalTextToNumber(
+    '-' + MinMidDigits[1] + '.' + Copy(MinMidDigits, 2, MaxInt) + TrailingZeros +
+    'e-324'), UInt64($8000000000000000));
+  ExpectBitsHex('neg-min-mid-above', DecimalTextToNumber(
+    '-' + MinMidDigits[1] + '.' + Copy(MinMidDigits, 2, MaxInt) + TrailingZeros +
+    '1e-324'), UInt64($8000000000000001));
+
+  // Maximum-length 768-digit binary64 midpoints: (2^54 - 3) * 2^-1075 (even)
+  // and (2^54 - 1) * 2^-1075 (odd).
+  EvenMidpoint := NormalUpperPowerOfTwo.Subtract(
+    TBigInteger.FromInt64(3)).Multiply(SubnormalPowerOfFive);
+  EvenMidDigits := EvenMidpoint.ToString;
+  Expect<Integer>(Length(EvenMidDigits)).ToBe(768);
+  ExpectBitsHex('even-768-exact', DecimalTextToNumber(
+    EvenMidDigits[1] + '.' + Copy(EvenMidDigits, 2, MaxInt) + 'e-308'),
+    UInt64($001FFFFFFFFFFFFE));
+  ExpectBitsHex('even-768-zeros', DecimalTextToNumber(
+    EvenMidDigits[1] + '.' + Copy(EvenMidDigits, 2, MaxInt) + TrailingZeros +
+    'e-308'), UInt64($001FFFFFFFFFFFFE));
+  ExpectBitsHex('even-768-above', DecimalTextToNumber(
+    EvenMidDigits[1] + '.' + Copy(EvenMidDigits, 2, MaxInt) + TrailingZeros +
+    '1e-308'), UInt64($001FFFFFFFFFFFFF));
+
+  OddMidpoint := NormalUpperPowerOfTwo.Subtract(TBigInteger.One).Multiply(
+    SubnormalPowerOfFive);
+  OddMidDigits := OddMidpoint.ToString;
+  OddMidBelowDigits := OddMidpoint.Subtract(TBigInteger.One).ToString;
+  Expect<Integer>(Length(OddMidDigits)).ToBe(768);
+  ExpectBitsHex('odd-768-exact', DecimalTextToNumber(
+    OddMidDigits[1] + '.' + Copy(OddMidDigits, 2, MaxInt) + 'e-308'),
+    UInt64($0020000000000000));
+  ExpectBitsHex('odd-768-zeros', DecimalTextToNumber(
+    OddMidDigits[1] + '.' + Copy(OddMidDigits, 2, MaxInt) + TrailingZeros +
+    'e-308'), UInt64($0020000000000000));
+  ExpectBitsHex('odd-768-below', DecimalTextToNumber(
+    OddMidBelowDigits[1] + '.' + Copy(OddMidBelowDigits, 2, MaxInt) +
+    TrailingNines + 'e-308'), UInt64($001FFFFFFFFFFFFF));
+
+  // Overflow midpoint (2^54 - 1) * 2^970 (309 digits).
+  OverflowMidpoint := NormalUpperPowerOfTwo.Subtract(TBigInteger.One).Multiply(
+    OverflowPowerOfTwo);
+  OverflowMidDigits := OverflowMidpoint.ToString;
+  OverflowBelowDigits := OverflowMidpoint.Subtract(TBigInteger.One).ToString;
+  ExpectBitsHex('overflow-zeros', DecimalTextToNumber(
+    OverflowMidDigits + '.' + TrailingZeros), UInt64($7FF0000000000000));
+  ExpectBitsHex('overflow-below', DecimalTextToNumber(
+    OverflowBelowDigits + '.' + TrailingNines), UInt64($7FEFFFFFFFFFFFFF));
+
+  // Cap reached in the integer part while dropped digits cross the decimal
+  // point (verifies DroppedDigits - FractionDigits cancellation and sticky).
+  ExpectBitsHex('min-mid-cross-dot-zeros', DecimalTextToNumber(
+    MinMidDigits + TrailingZeros + '.' + TrailingZeros + 'e-2075'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('min-mid-cross-dot-above', DecimalTextToNumber(
+    MinMidDigits + TrailingZeros + '.' + TrailingZeros + '1e-2075'),
+    UInt64($0000000000000001));
+  ExpectBitsHex('even-768-cross-dot-zeros', DecimalTextToNumber(
+    EvenMidDigits + TrailingZeros + '.' + TrailingZeros + 'e-2075'),
+    UInt64($001FFFFFFFFFFFFE));
+  ExpectBitsHex('even-768-cross-dot-above', DecimalTextToNumber(
+    EvenMidDigits + TrailingZeros + '.' + TrailingZeros + '1e-2075'),
+    UInt64($001FFFFFFFFFFFFF));
+
+  // Trailing zeros before a distant non-zero digit remain significant.
+  ExpectBitsHex('trailing-zeros-before-nonzero', DecimalTextToNumber(
+    '0.5' + TrailingZeros + '1'), DoubleToBits(0.5));
+
+  // Long trailing-zero integer that strips down into Clinger's fast path
+  // produces exact 1.0 bits on both fast and exact paths.
+  ExpectBitsHex('long-trailing-zeros-fast',
+    DecimalTextToNumber('1' + TrailingZeros + 'e-1000'),
+    UInt64($3FF0000000000000));
+  ExpectBitsHex('long-trailing-zeros-exact',
+    ExactDecimalTextToNumber('1' + TrailingZeros + 'e-1000'),
+    UInt64($3FF0000000000000));
+
+  // Long fractions and long integers with negative exponents match 1/9 bits.
+  LongFraction := '0.' + StringOfChar('1', 50000);
+  LongIntegerExponent := StringOfChar('1', 50000) + 'e-50000';
+  ExpectBitsHex('long-fraction-value', DecimalTextToNumber(LongFraction),
+    UInt64($3FBC71C71C71C71C));
+  ExpectBitsHex('long-int-exp-value',
+    DecimalTextToNumber(LongIntegerExponent),
+    UInt64($3FBC71C71C71C71C));
+end;
+
+procedure TNumericTextTests.TestLargeExponentCancellationAndBounds;
+const
+  OVER_MILLION_ZEROS = 1000001;
+  BOUNDARY_PAD_ZEROS = 1000500;
+  LONG_EXPONENT_DIGITS = 5000;
+var
+  SubnormalPowerOfFive, NormalUpperPowerOfTwo, OverflowPowerOfTwo,
+  EvenMidpoint, OddMidpoint, OverflowMidpoint: TBigInteger;
+  MinMidDigits, EvenMidDigits, OddMidDigits, OddMidBelowDigits,
+  OverflowMidDigits, OverflowBelowDigits, MillionZeros, BoundaryZeros,
+  MillionOnes, ExponentLeadingZeros, ExponentNines, FractionCancel,
+  IntegerCancel: string;
+begin
+  SubnormalPowerOfFive := TBigInteger.FromInt64(5).Power(
+    TBigInteger.FromInt64(1075));
+  NormalUpperPowerOfTwo := TBigInteger.One.ShiftLeft(54);
+  OverflowPowerOfTwo := TBigInteger.One.ShiftLeft(970);
+
+  MillionZeros := StringOfChar('0', OVER_MILLION_ZEROS);
+  BoundaryZeros := StringOfChar('0', BOUNDARY_PAD_ZEROS);
+  MillionOnes := StringOfChar('1', OVER_MILLION_ZEROS);
+  ExponentLeadingZeros := StringOfChar('0', LONG_EXPONENT_DIGITS);
+  ExponentNines := StringOfChar('9', LONG_EXPONENT_DIGITS);
+
+  // Leading fractional zeros and trailing integer zeros cancelling exponents
+  // past 1,000,000 (exact, one short, one over, negative signs, and fast vs
+  // exact path parity).
+  FractionCancel := '0.' + MillionZeros + '1e1000001';
+  IntegerCancel := '1' + MillionZeros + 'e-1000001';
+  ExpectBitsHex('frac-cancel-exact', DecimalTextToNumber(FractionCancel),
+    UInt64($3FB999999999999A));
+  ExpectBitsHex('frac-cancel-exact-path',
+    ExactDecimalTextToNumber(FractionCancel), UInt64($3FB999999999999A));
+  ExpectBitsHex('frac-cancel-over',
+    DecimalTextToNumber('0.' + MillionZeros + '1e1000002'),
+    UInt64($3FF0000000000000));
+  ExpectBitsHex('frac-cancel-short',
+    DecimalTextToNumber('0.' + MillionZeros + '1e1000000'),
+    DoubleToBits(0.01));
+  ExpectBitsHex('neg-frac-cancel-exact',
+    DecimalTextToNumber('-' + FractionCancel), UInt64($BFB999999999999A));
+
+  ExpectBitsHex('int-cancel-exact', DecimalTextToNumber(IntegerCancel),
+    UInt64($3FF0000000000000));
+  ExpectBitsHex('int-cancel-exact-path',
+    ExactDecimalTextToNumber(IntegerCancel), UInt64($3FF0000000000000));
+  ExpectBitsHex('int-cancel-over',
+    DecimalTextToNumber('1' + MillionZeros + 'e-1000002'),
+    UInt64($3FB999999999999A));
+  ExpectBitsHex('int-cancel-short',
+    DecimalTextToNumber('1' + MillionZeros + 'e-1000000'),
+    DoubleToBits(10.0));
+  ExpectBitsHex('neg-int-cancel-exact',
+    DecimalTextToNumber('-' + IntegerCancel), UInt64($BFF0000000000000));
+
+  // Dropped non-zero digits past the 768th cancelled by a negative exponent
+  // past -1,000,000.
+  ExpectBitsHex('dropped-ones-cancel',
+    DecimalTextToNumber(MillionOnes + 'e-1000001'), UInt64($3FBC71C71C71C71C));
+
+  // Range boundaries reached via exponents past 1,000,000: smallest subnormal,
+  // +0/-0 underflow, largest finite binary64, and +/-Infinity overflow.
+  MinMidDigits := SubnormalPowerOfFive.ToString;
+  ExpectBitsHex('subnormal-frac-exact',
+    DecimalTextToNumber('0.' + BoundaryZeros + MinMidDigits + 'e1000177'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('subnormal-frac-sticky',
+    DecimalTextToNumber('0.' + BoundaryZeros + MinMidDigits + '0001e1000177'),
+    UInt64($0000000000000001));
+  ExpectBitsHex('neg-subnormal-frac-exact',
+    DecimalTextToNumber('-0.' + BoundaryZeros + MinMidDigits + 'e1000177'),
+    UInt64($8000000000000000));
+  ExpectBitsHex('neg-subnormal-frac-sticky',
+    DecimalTextToNumber('-0.' + BoundaryZeros + MinMidDigits + '0001e1000177'),
+    UInt64($8000000000000001));
+  ExpectBitsHex('subnormal-int-exact',
+    DecimalTextToNumber(MinMidDigits + BoundaryZeros + 'e-1001575'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('subnormal-int-sticky',
+    DecimalTextToNumber(MinMidDigits + BoundaryZeros + '1e-1001576'),
+    UInt64($0000000000000001));
+
+  EvenMidpoint := NormalUpperPowerOfTwo.Subtract(
+    TBigInteger.FromInt64(3)).Multiply(SubnormalPowerOfFive);
+  EvenMidDigits := EvenMidpoint.ToString;
+  ExpectBitsHex('even-mid-int-cross-dot-exact',
+    DecimalTextToNumber(EvenMidDigits + MillionZeros + '.0000e-1001076'),
+    UInt64($001FFFFFFFFFFFFE));
+  ExpectBitsHex('even-mid-int-cross-dot-sticky',
+    DecimalTextToNumber(EvenMidDigits + MillionZeros + '.0001e-1001076'),
+    UInt64($001FFFFFFFFFFFFF));
+
+  OddMidpoint := NormalUpperPowerOfTwo.Subtract(TBigInteger.One).Multiply(
+    SubnormalPowerOfFive);
+  OddMidDigits := OddMidpoint.ToString;
+  OddMidBelowDigits := OddMidpoint.Subtract(TBigInteger.One).ToString;
+  ExpectBitsHex('odd-mid-frac-exact',
+    DecimalTextToNumber('0.' + BoundaryZeros + OddMidDigits + 'e1000193'),
+    UInt64($0020000000000000));
+  ExpectBitsHex('odd-mid-frac-below',
+    DecimalTextToNumber('0.' + BoundaryZeros + OddMidBelowDigits +
+      '9999e1000193'),
+    UInt64($001FFFFFFFFFFFFF));
+
+  OverflowMidpoint := NormalUpperPowerOfTwo.Subtract(TBigInteger.One).Multiply(
+    OverflowPowerOfTwo);
+  OverflowMidDigits := OverflowMidpoint.ToString;
+  OverflowBelowDigits := OverflowMidpoint.Subtract(TBigInteger.One).ToString;
+  ExpectBitsHex('overflow-frac-exact',
+    DecimalTextToNumber('0.' + BoundaryZeros + OverflowMidDigits + 'e1000809'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('overflow-frac-below',
+    DecimalTextToNumber('0.' + BoundaryZeros + OverflowBelowDigits +
+      '9999e1000809'),
+    UInt64($7FEFFFFFFFFFFFFF));
+  ExpectBitsHex('neg-overflow-frac-exact',
+    DecimalTextToNumber('-0.' + BoundaryZeros + OverflowMidDigits + 'e1000809'),
+    UInt64($FFF0000000000000));
+  ExpectBitsHex('neg-overflow-frac-below',
+    DecimalTextToNumber('-0.' + BoundaryZeros + OverflowBelowDigits +
+      '9999e1000809'),
+    UInt64($FFEFFFFFFFFFFFFF));
+  ExpectBitsHex('overflow-int-exact',
+    DecimalTextToNumber(OverflowMidDigits + BoundaryZeros + 'e-1000500'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('overflow-int-below',
+    DecimalTextToNumber(OverflowBelowDigits + '9999' + BoundaryZeros +
+      'e-1000504'),
+    UInt64($7FEFFFFFFFFFFFFF));
+
+  // Exponents with thousands of digits (leading zeros and extreme uncancelled
+  // exponents) must neither mis-parse nor overflow Int64.
+  ExpectBitsHex('exp-leading-zeros-pos',
+    DecimalTextToNumber('0.' + MillionZeros + '1e+' + ExponentLeadingZeros +
+      '1000001'),
+    UInt64($3FB999999999999A));
+  ExpectBitsHex('exp-leading-zeros-neg',
+    DecimalTextToNumber('1' + MillionZeros + 'e-' + ExponentLeadingZeros +
+      '1000001'),
+    UInt64($3FF0000000000000));
+  ExpectBitsHex('exp-extreme-pos',
+    DecimalTextToNumber('1e100000000000000000000'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('exp-extreme-neg',
+    DecimalTextToNumber('1e-100000000000000000000'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('exp-thousands-pos',
+    DecimalTextToNumber('0.' + MillionZeros + '1e' + ExponentNines),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('exp-thousands-neg',
+    DecimalTextToNumber('1' + MillionZeros + 'e-' + ExponentNines),
+    UInt64($0000000000000000));
+  ExpectBitsHex('neg-exp-thousands-pos',
+    DecimalTextToNumber('-0.' + MillionZeros + '1e' + ExponentNines),
+    UInt64($FFF0000000000000));
+  ExpectBitsHex('neg-exp-thousands-neg',
+    DecimalTextToNumber('-1' + MillionZeros + 'e-' + ExponentNines),
+    UInt64($8000000000000000));
+  // An exponent of 10^15 and its neighbours beside a million digits that
+  // cancel only a part of it.
+  ExpectBitsHex('exp-1e15-frac-zeros',
+    DecimalTextToNumber('0.' + MillionZeros + '1e1000000000000000'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('neg-exp-1e15-frac-zeros',
+    DecimalTextToNumber('-0.' + MillionZeros + '1e1000000000000000'),
+    UInt64($FFF0000000000000));
+  ExpectBitsHex('exp-1e15-int-zeros',
+    DecimalTextToNumber('1' + MillionZeros + 'e-1000000000000000'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('neg-exp-1e15-int-zeros',
+    DecimalTextToNumber('-1' + MillionZeros + 'e-1000000000000000'),
+    UInt64($8000000000000000));
+  ExpectBitsHex('exp-1e15-less-one-frac-zeros',
+    DecimalTextToNumber('0.' + MillionZeros + '1e999999999999999'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('exp-1e15-plus-one-frac-zeros',
+    DecimalTextToNumber('0.' + MillionZeros + '1e1000000000000001'),
+    UInt64($7FF0000000000000));
+  ExpectBitsHex('exp-int64-high',
+    DecimalTextToNumber('1e9223372036854775807'), UInt64($7FF0000000000000));
+  ExpectBitsHex('exp-int64-low',
+    DecimalTextToNumber('-1e-9223372036854775808'), UInt64($8000000000000000));
+  ExpectBitsHex('zero-exp-thousands-pos',
+    DecimalTextToNumber('0e' + ExponentNines), UInt64($0000000000000000));
+  ExpectBitsHex('neg-zero-exp-thousands-pos',
+    DecimalTextToNumber('-0e' + ExponentNines), UInt64($8000000000000000));
+end;
+
+type
+  EStepAborted = class(Exception);
+
+var
+  GStepCallCount: Integer;
+
+procedure CountDecimalStep;
+begin
+  Inc(GStepCallCount);
+end;
+
+procedure AbortDecimalStep;
+begin
+  Inc(GStepCallCount);
+  raise EStepAborted.Create('step limit');
+end;
+
+procedure TNumericTextTests.TestLongDecimalStepCallback;
+var
+  LongFraction, LongInteger, LongExponent: string;
+  Aborted: Boolean;
+begin
+  LongFraction := '0.' + StringOfChar('1', (1 shl 20) + 16);
+  LongInteger := StringOfChar('1', (1 shl 20) + 16);
+  LongExponent := '1e' + StringOfChar('0', (1 shl 20) + 16) + '5';
+
+  GStepCallCount := 0;
+  ExpectBitsHex('step-fraction-value',
+    DecimalTextToNumber(LongFraction, @CountDecimalStep),
+    UInt64($3FBC71C71C71C71C));
+  Expect<Integer>(GStepCallCount).ToBe(1);
+
+  GStepCallCount := 0;
+  ExpectBitsHex('step-integer-value',
+    DecimalTextToNumber(LongInteger, @CountDecimalStep),
+    UInt64($7FF0000000000000));
+  Expect<Integer>(GStepCallCount).ToBe(1);
+
+  GStepCallCount := 0;
+  ExpectBitsHex('step-exponent-value',
+    DecimalTextToNumber(LongExponent, @CountDecimalStep),
+    DoubleToBits(100000.0));
+  Expect<Integer>(GStepCallCount).ToBe(1);
+
+  GStepCallCount := 0;
+  Aborted := False;
+  try
+    DecimalTextToNumber(LongFraction, @AbortDecimalStep);
+  except
+    on EStepAborted do
+      Aborted := True;
+  end;
+  Expect<Boolean>(Aborted).ToBe(True);
+  Expect<Integer>(GStepCallCount).ToBe(1);
 end;
 
 procedure ExpectSameAsExact(const AText: string);

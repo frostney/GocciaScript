@@ -33,7 +33,15 @@ function TryReadCodePointAt(const AText: string; const AIndex: Integer;
 function TryReadCodePointAtAllowSurrogates(const AText: string;
   const AIndex: Integer; out ACodePoint: Cardinal;
   out AByteLength: Integer): Boolean;
+function DescribeCharacterAt(const AText: string;
+  const AIndex: Integer): string;
+function CharacterMatchesAt(const AText: string; const AIndex: Integer;
+  const ACharacter: string): Boolean;
+function SameCharacterAt(const ALeft: string; const ALeftIndex: Integer;
+  const ARight: string; const ARightIndex: Integer;
+  out ALength: Integer): Boolean;
 function IsUnicodeSurrogateCodePoint(const ACodePoint: Cardinal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+function HasSurrogateCodeUnit(const AText: string): Boolean;
 function IsECMAScriptWhitespaceCodePoint(const ACodePoint: Cardinal): Boolean;
 function TrimECMAScriptWhitespace(const AText: string): string;
 function TrimECMAScriptWhitespaceStart(const AText: string): string;
@@ -215,6 +223,71 @@ begin
   Result := False;
 end;
 
+// The character at code unit AIndex as an error message names it: the whole
+// code point, so a character outside the BMP keeps both halves of its
+// surrogate pair, or U+XXXX for an unpaired surrogate, which an exception's
+// message cannot carry (the reader would see U+FFFD in its place).
+function DescribeCharacterAt(const AText: string;
+  const AIndex: Integer): string;
+var
+  CodePoint: Cardinal;
+  CodeUnits: Integer;
+begin
+  if (AIndex < 1) or (AIndex > Length(AText)) then
+    Exit('');
+  if TryReadCodePointAt(AText, AIndex, CodePoint, CodeUnits) then
+    Result := Copy(AText, AIndex, CodeUnits)
+  else
+    Result := Format('U+%.4X', [Ord(AText[AIndex])]);
+end;
+
+// Whether the character that starts at code unit AIndex is ACharacter, one
+// character as CodePointSequenceLengthAt counts it: a surrogate pair, or one
+// code unit, an unpaired surrogate included. The halves of a pair are never a
+// character of their own, so an unpaired surrogate matches neither of them.
+function CharacterMatchesAt(const AText: string; const AIndex: Integer;
+  const ACharacter: string): Boolean;
+var
+  CharLength, Offset: Integer;
+begin
+  CharLength := Length(ACharacter);
+  if (CharLength = 0) or (AIndex < 1) or
+     (AIndex + CharLength - 1 > Length(AText)) then
+    Exit(False);
+  if (AIndex > 1) and IsLowSurrogateCodeUnit(Ord(AText[AIndex])) and
+     IsHighSurrogateCodeUnit(Ord(AText[AIndex - 1])) then
+    Exit(False);
+  if CodePointSequenceLengthAt(AText, AIndex) <> CharLength then
+    Exit(False);
+  for Offset := 0 to CharLength - 1 do
+    if AText[AIndex + Offset] <> ACharacter[Offset + 1] then
+      Exit(False);
+  Result := True;
+end;
+
+// Whether the character that starts at ALeftIndex in ALeft is the one that
+// starts at ARightIndex in ARight, with its length in code units in ALength
+// (0 when they differ). Both indexes start a character, as a walk a
+// character at a time leaves them.
+function SameCharacterAt(const ALeft: string; const ALeftIndex: Integer;
+  const ARight: string; const ARightIndex: Integer;
+  out ALength: Integer): Boolean;
+var
+  Offset: Integer;
+begin
+  ALength := CodePointSequenceLengthAt(ALeft, ALeftIndex);
+  Result := (ALength > 0) and
+    (ALength = CodePointSequenceLengthAt(ARight, ARightIndex));
+  Offset := 0;
+  while Result and (Offset < ALength) do
+  begin
+    Result := ALeft[ALeftIndex + Offset] = ARight[ARightIndex + Offset];
+    Inc(Offset);
+  end;
+  if not Result then
+    ALength := 0;
+end;
+
 function CodePointSequenceLengthAt(const AText: string;
   const AIndex: Integer): Integer;
 var
@@ -231,6 +304,18 @@ end;
 function IsUnicodeSurrogateCodePoint(const ACodePoint: Cardinal): Boolean;
 begin
   Result := (ACodePoint >= $D800) and (ACodePoint <= $DFFF);
+end;
+
+// Whether AText holds a surrogate code unit, paired or not: without one,
+// every code unit of AText is a whole character.
+function HasSurrogateCodeUnit(const AText: string): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := 1 to Length(AText) do
+    if IsUnicodeSurrogateCodePoint(Ord(AText[Index])) then
+      Exit(True);
+  Result := False;
 end;
 
 function IsECMAScriptWhitespaceCodePoint(const ACodePoint: Cardinal): Boolean;

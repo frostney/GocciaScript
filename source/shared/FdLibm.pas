@@ -1,9 +1,9 @@
 unit FdLibm;
 
 { An Object Pascal port of fdlibm 5.3 (netlib.org/fdlibm), the C math library
-  that V8's and SpiderMonkey's Math functions derive from, for the 21 double
-  functions the engine takes from the C library: hosts without one, such as
-  WASI, use these instead (GOCCIA_NO_LIBM in HostPlatform.inc).
+  that V8's and SpiderMonkey's Math functions derive from: the 21 double
+  functions behind the engine's Math, which every target computes with these
+  and never with its C library, so all of them give the same bits.
 
   ====================================================
   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
@@ -18,6 +18,9 @@ unit FdLibm;
   - FdlibmLog2 ports FreeBSD msun's e_log2.c and k_log.h (fdlibm 5.3 has no
     log2), and FdlibmLog10 ports FreeBSD msun's e_log10.c, which stays within
     0.6 ulp where fdlibm 5.3's reaches 1.8. Both carry the notice above.
+  - FdlibmAtan2 gives +-pi/2 for |y/x| > 2**60 whatever the sign of x, as
+    FreeBSD msun's e_atan2.c does. fdlibm 5.3's result is one ulp off when x
+    is negative.
   - FdlibmCosh and FdlibmSinh compute exp(|x|)/2 near the overflow threshold
     with one rounding instead of fdlibm's three (LargeHalfExp).
   Elsewhere the port returns the bits fdlibm's C code does.
@@ -1133,7 +1136,10 @@ begin
   { compute y/x }
   K := SarLongint(Iy - Ix, 20);
   if K > 60 then
-    Z := PI_O_2 + 0.5 * PI_LO { |y/x| > 2**60 }
+  begin
+    Z := PI_O_2 + 0.5 * PI_LO; { |y/x| > 2**60 }
+    M := M and 1;
+  end
   else if (Hx < 0) and (K < -60) then
     Z := 0.0 { |y|/x < -2**60 }
   else

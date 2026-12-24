@@ -3,11 +3,13 @@ import { Code, CodeBlock } from "@astryxdesign/core/CodeBlock";
 import Link from "next/link";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { isValidElement } from "react";
+import { LogoMark } from "@/components/logo-mark";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { resolveRepositoryHref } from "@/lib/docs-links";
 import type { DocsPage } from "@/lib/docs-source";
+import { isReadmeLogo } from "@/lib/readme-logo";
 
-function textContent(value: ReactNode): string {
+export function textContent(value: ReactNode): string {
   if (typeof value === "string" || typeof value === "number") {
     return String(value);
   }
@@ -51,13 +53,16 @@ export function docsMdxComponents(page: DocsPage) {
       return <Code className={className}>{children}</Code>;
     },
     img({ src, alt = "", className, ...props }: ComponentProps<"img">) {
-      const isRepositoryLogo =
-        page.path === "README.md" && alt === "GocciaScript logo";
+      if (isReadmeLogo(page.path, alt)) {
+        return (
+          <span role="img" aria-label={alt} className="docs-markdown-image">
+            <LogoMark size={128} />
+          </span>
+        );
+      }
       const resolvedSrc =
         typeof src === "string"
-          ? src === "./logo.png"
-            ? "/logo.png"
-            : src
+          ? src
           : (src as { src?: string } | undefined)?.src;
       // Repository docs can contain arbitrary image sizes, so a semantic img
       // is the honest rendering primitive here; authors still own alt text.
@@ -66,11 +71,7 @@ export function docsMdxComponents(page: DocsPage) {
         <img
           src={resolvedSrc}
           alt={alt}
-          className={[
-            "docs-markdown-image",
-            isRepositoryLogo ? "docs-logo-image" : undefined,
-            className,
-          ]
+          className={["docs-markdown-image", className]
             .filter(Boolean)
             .join(" ")}
           loading="lazy"

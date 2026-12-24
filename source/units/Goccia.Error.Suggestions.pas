@@ -55,6 +55,8 @@ const
   SSuggestOpenBraceClassBody = 'Add ''{'' to start the class body';
   SSuggestOpenBraceEnumBody = 'Add ''{'' to start the enum body (e.g., enum Color { Red = 0, Green = 1 })';
   SSuggestOpenBraceInterfaceBody = 'Add ''{'' to start the interface body (e.g., interface Point { x: number })';
+  SSuggestOpenBraceNamespaceBody = 'Add ''{'' to start the body (e.g., declare namespace Shapes { ... })';
+  SSuggestOpenBraceModuleBody = 'Add ''{'' to start the body (e.g., declare module Shapes { ... })';
   SSuggestOpenBraceImportList = 'Add ''{'' to start the import list';
   SSuggestOpenBraceExportOrDeclaration = 'Add ''{'' or a declaration after export';
   SSuggestOpenBraceSwitchBody = 'Add ''{'' to start the switch body';
@@ -96,13 +98,18 @@ const
 
   // Expressions and operators
   SSuggestExpressionExpected = 'Expected a value, variable, or expression here';
+  SSuggestMakeFunctionAsync = 'Make the enclosing function async ' +
+    '(a constructor, getter or setter cannot be)';
+  SSuggestAwaitInAsyncBody = 'Await the value in the body of an async function';
   SSuggestValidAssignmentTarget = 'Only variables and properties can be assigned to';
   SSuggestValidIncrementTarget = 'Only variables and properties can be incremented or decremented (e.g., x++ or obj.x--)';
 
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
   SSuggestEnumMemberName = 'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); a number, a computed name, a template literal or a private name cannot name one';
-  SSuggestEnumExplicitValues = 'GocciaScript enums require explicit values: MemberName = value';
+  SSuggestNamespaceMergesEnum = 'Make the values members of the enum, or give the namespace a name of its own';
+  SSuggestNamespaceExportForm = 'Export a declaration from a namespace (export const x = 1;, export function f() {}); export lists, defaults, re-exports and export = belong at a module''s top level';
+  SSuggestEnumExplicitValues = 'Give the member a value of its own (MemberName = value): a member without one counts up from the number before it, or is 0 when it comes first';
   SSuggestEnumDistinctMemberNames = 'Give each enum member a name of its own; an identifier and a string literal with the same text (A and "A") name the same member';
 
   // Classes and types
@@ -121,6 +128,9 @@ const
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
   SSuggestTypeAliasSyntax = 'A type alias gives a name to a type: type Name = Type';
   SSuggestQualifiedTypeNameIdentifier = 'Qualified type names must follow ''.'' with an identifier (e.g., ns.Interface)';
+  SSuggestNamespaceName = 'Name the namespace with an identifier (e.g., declare namespace Shapes { ... }); only a module is named by a string (declare module "shapes" { ... })';
+  SSuggestQualifiedNamespaceName = 'Follow ''.'' with the name of the inner namespace (e.g., declare namespace Outer.Inner { ... })';
+  SSuggestQualifiedModuleName = 'Follow ''.'' with the name of the inner module (e.g., declare module Outer.Inner { ... })';
   SSuggestImplementsTypeArgument = 'Write a type argument inside ''<...>'' (e.g., class Foo implements Bar<string> { ... })';
   SSuggestExtendsBeforeImplements = 'Put the ''extends'' clause before ''implements'' (e.g., class Foo extends Bar implements Baz { ... })';
   SSuggestTypeSemicolon = 'Semicolons in type syntax are only valid inside object types ({ ... }); close any open brackets first';

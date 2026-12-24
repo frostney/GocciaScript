@@ -489,7 +489,7 @@ begin
   end
   else
   begin
-    ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(GetCurrentDir);
+    ImportMapPath := TGocciaModuleResolver.DiscoverProjectConfig(HostCurrentDirectory);
     { runs read imports only from goccia.json or --import-map, so a root config in another format holds no import
       map install mode could maintain }
     if (RootConfigPath <> '') and ((ImportMapPath = '') or
@@ -497,7 +497,7 @@ begin
       raise TCLIUsageError.CreateFmt('%s is the root config, but imports are read only from goccia.json or ' +
         '--import-map; put them in a goccia.json, or pass --import-map', [RootConfigPath]);
     if ImportMapPath = '' then
-      ImportMapPath := IncludeTrailingPathDelimiter(GetCurrentDir) + PROJECT_IMPORT_MAP_NAME;
+      ImportMapPath := IncludeTrailingPathDelimiter(HostCurrentDirectory) + PROJECT_IMPORT_MAP_NAME;
     Editable := True;
   end;
 
@@ -954,7 +954,7 @@ begin
     raise TParseError.Create('--host-environment cannot be combined with --profile-deterministic.');
   if ADeterministic then
     raise TParseError.Create('--host-environment cannot be combined with --deterministic.');
-  if not FileExists(Result) then
+  if not HostFileExists(Result) then
   begin
     { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
     if IsAbsoluteHostPath(Written) then
@@ -1016,7 +1016,7 @@ begin
       one (docs/bytecode-loading.md) }
     Resolver.PreferBytecodeCompanions := ResolveFlagOption(FPreferBytecode, FileConfig);
     if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := GetCurrentDir
+      AliasBaseDirectory := HostCurrentDirectory
     else
       AliasBaseDirectory := ExtractFilePath(RootConfigPath);
     ConfigureModuleResolver(Resolver, AFileName, EngineOptions.ImportMap.ValueOr(''),
@@ -1468,7 +1468,7 @@ begin
   SandboxCommandLine.Paths := APaths;
   SandboxCommandLine.DeniedAllowFlags := HostCapabilityAllowFlags;
   SandboxCommandLine.HostOnlyOptions := HostOnlyCommandLineOptions(False);
-  SandboxCommandLine.WorkingDirectory := GetCurrentDir;
+  SandboxCommandLine.WorkingDirectory := HostCurrentDirectory;
   SandboxRequest := ResolveSandboxMode(SandboxOptions, Verdict.Request.Sandbox, Verdict.GrantsAccepted,
     SandboxCommandLine);
   if SandboxRequest.Active then
@@ -1504,7 +1504,7 @@ begin
      ((APaths.Count = 0) or ((APaths.Count = 1) and IsStdinPath(APaths[0]))) then
     raise TParseError.Create('--source-map=<file> is required when reading source from stdin.');
   if (FSourceMap.ValueOr('') <> '') and
-     ((APaths.Count > 1) or ((APaths.Count = 1) and DirectoryExists(APaths[0]))) then
+     ((APaths.Count > 1) or ((APaths.Count = 1) and HostDirectoryExists(APaths[0]))) then
     raise TParseError.Create('--source-map=<file> supports a single input file or stdin.');
   if FSourceMap.Present and MultifileEnabled then
     raise TParseError.Create('--source-map cannot be combined with --multifile (an input '
@@ -1552,7 +1552,7 @@ begin
   Files := TStringList.Create;
   try
     for I := 0 to APaths.Count - 1 do
-      if DirectoryExists(APaths[I]) then
+      if HostDirectoryExists(APaths[I]) then
       begin
         Found := FindAllFiles(APaths[I], ScriptExtensions);
         try
@@ -1586,7 +1586,7 @@ begin
   end;
   { in order; a missing path stops the run where it stands, as GocciaRunner's RunScripts }
   for I := 0 to APaths.Count - 1 do
-    if DirectoryExists(APaths[I]) then
+    if HostDirectoryExists(APaths[I]) then
     begin
       Found := FindAllFiles(APaths[I], ScriptExtensions);
       try
@@ -1739,11 +1739,11 @@ var
 begin
   if not ARequest.DiffRequested then
     Exit;
-  DiffText := AHost.DiffText(ARequest.DiffFormat = sdfUnified);
+  DiffText := AHost.DiffText(ARequest.DiffFormat);
   if ARequest.DiffFile = '' then
   begin
     { the JSON diff is for a program to read, so UTF-8 under every locale; the unified diff is console text }
-    if ARequest.DiffFormat = sdfJson then
+    if ARequest.DiffFormat <> sdfUnified then
       WriteUTF8(Output, DiffText)
     else
       Write(DiffText);
@@ -1803,7 +1803,7 @@ begin
         if Candidate <> '' then
         begin
           Candidate := ExpandFileName(Candidate);
-          if DirectoryExists(Candidate) then
+          if HostDirectoryExists(Candidate) then
           begin
             for J := 0 to High(CONFIG_FILE_EXTENSIONS) do
               if HostPathNamesRegularFile(IncludeTrailingPathDelimiter(Candidate) +
@@ -1819,7 +1819,7 @@ begin
           Break;
         end;
         if (StartDirectory = '') and (Arguments[I] <> '') and (Arguments[I][1] <> '-') then
-          if DirectoryExists(Arguments[I]) then
+          if HostDirectoryExists(Arguments[I]) then
             StartDirectory := ExpandFileName(Arguments[I])
           else if FileExists(Arguments[I]) then
             StartDirectory := ExtractFilePath(ExpandFileName(Arguments[I]));
@@ -1827,7 +1827,7 @@ begin
       if ConfigPath = '' then
       begin
         if StartDirectory = '' then
-          StartDirectory := GetCurrentDir;
+          StartDirectory := HostCurrentDirectory;
         EnsureConfigParsersRegistered;
         ConfigPath := DiscoverConfigFile(StartDirectory, [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
       end;
@@ -1974,6 +1974,7 @@ begin
       Host.CopyIn(ARequest.Inputs[I].HostPath, ARequest.Inputs[I].SandboxPath,
         ARequest.Inputs[I].ReadWrite, ARequest.Inputs[I].Pin);
     EntryPath := ResolveSandboxEntry(Host, ARequest);
+    Host.SetWorkingDirectory(ARequest.Cwd);
     Host.CaptureBaseline;
 
     RunResult := Host.Run(EntryPath);

@@ -537,6 +537,12 @@ const
   SErrorTypeNotAssignable = 'Type ''%s'' is not assignable to type ''%s''';
   SErrorModuleNotAvailableInVM = 'Module loading is not available in TGocciaVM';
   SErrorEnumMemberType = 'Enum member ''%s'' must be a number, string, symbol, or bigint';
+  SErrorNamespaceExportForm = 'Export declarations are not permitted in a namespace';
+  SErrorNamespaceMergesEnum = 'Namespace ''%s'' cannot add to the enum of its name: an enum is frozen when its declaration ends';
+  SErrorNamespaceThis = '''this'' cannot be referenced in a namespace body';
+  SErrorNamespaceArguments = '''arguments'' cannot be referenced in a namespace body';
+  SErrorNamespaceNewTarget = 'new.target cannot be used in a namespace body';
+  SErrorEnumMemberAutoNotNumber = 'Enum member ''%s'' has no initializer, and the member before it, ''%s'', is not a number';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';
   SErrorGetterDecoratorReturn = 'Getter decorator must return a function or undefined';
@@ -568,6 +574,8 @@ const
   SErrorBytecodeArgumentLimit = 'Too many arguments in one call: more than %d';
   SErrorBytecodeSubstitutionLimit = 'Too many substitutions in one tagged template: more than %d';
   SErrorBytecodeDirectEvalLimit = 'Too many direct eval calls in one function: more than %d';
+  SErrorBytecodeWithLimit = 'Too many with statements around one name: more than %d';
+  SErrorNamespaceEnumTwice = 'Enum ''%s'' is already exported by another block of this namespace, and an enum is frozen when its declaration ends';
   SErrorBytecodePreambleLimit = 'Parameter initialization of one function is longer than %d instructions';
   SErrorBytecodeJumpLimit = 'A branch jumps over more than %d instructions';
 
@@ -936,7 +944,7 @@ const
 
   // Fetch API
   SErrorFetchRequiresURL = 'fetch requires a URL argument';
-  SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, and POST are allowed';
+  SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed';
   SErrorFetchInvalidRedirect = 'fetch redirect option ''%s'' is not a valid redirect mode';
   SErrorHeadersNotHeaders = 'Headers method called on non-Headers object';
   SErrorHeadersForEachNotCallable = 'Headers.prototype.forEach: callback is not a function';

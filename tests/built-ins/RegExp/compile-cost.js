@@ -1,18 +1,30 @@
 /*---
-description: Compiling a pattern costs time linear in its length for alternation and named groups
+description: Compiling a pattern avoids quadratic cost for alternation and named groups
 features: [RegExp, Goccia]
 ---*/
 
 // ES2026 §22.2.1 gives a pattern no size limit, so the bookkeeping for its
-// alternatives and named groups should cost time linear in its length (#1800).
+// alternatives and named groups scales without quadratic growth (#1800, #3147):
+// linear for alternatives and named groups, and m log m in the range count m
+// when distinct single-character alternatives are sorted and merged.
 // Each `|` used to walk every alternative before it, and every named group was
 // compared with every other, so 30,000 alternatives took 0.7 s. (The compiled
 // program can still outgrow the source: a counted quantifier repeats its body.)
 // The cost checks compare two sizes on the same machine instead of an absolute
 // time: a pattern 10 times longer costs about 10 times as much when the cost is
-// linear, and about 100 times as much when it is quadratic.
+// linear (or slightly more for m log m), and about 100 times as much when it is
+// quadratic.
 
 const alternatives = (n) => "a|".repeat(n) + "b";
+const distinctDescendingAlternatives = (n) =>
+  Array.from({ length: n }, (_, i) =>
+    String.fromCharCode(0x0100 + (n - 1 - i) * 2),
+  ).join("|");
+// Just under a power-of-two range-buffer boundary followed by repeats of an
+// existing character: exercises amortized growth after in-place normalization (#3147).
+const nearPowerOfTwoThenRepeats = (n) =>
+  `${distinctDescendingAlternatives(n)}|${`${String.fromCharCode(0x0100)}|`.repeat(n)}${String.fromCharCode(0x0100)}`;
+const separateSingleCharAlternations = (n) => "(?:a|b)".repeat(n);
 const namedGroups = (n) =>
   Array.from({ length: n }, (_, i) => `(?<g${i}>a)`).join("");
 // One name in every alternative: every pair of groups may share the name.
@@ -20,43 +32,97 @@ const duplicateNames = (n) => "(?<a>x)|".repeat(n) + "(?<a>y)";
 const deepDuplicateNames = (n) =>
   "(?:".repeat(500) + duplicateNames(n) + ")".repeat(500);
 
-// The fastest of several rounds, so a collection or a busy machine during one
-// round does not decide the result. A round compiles the pattern enough times
-// to run for about MIN_ROUND_MS, so a fast pattern is not timed at the clock's
-// resolution, and counts the time per compile. Every compile gets a source of
-// its own (one more alternative, made before the clock starts), so an engine
-// that caches compiled patterns by their source still compiles each one: a
-// cache hit for the small pattern against a compile of the large one would
-// time the cache, not the compiler.
+// Pair the large and small patterns inside each round, alternating which runs
+// first, and take the median of the per-round ratios (#2979). Timing all rounds
+// of one size before the other lets load that shifts between the two stretches
+// skew the ratio past 30 even on linear code. One compile of the small pattern
+// warms the compiler before a single probe of the large pattern sets
+// largeCompiles (at most MAX_LARGE_COMPILES) to run for about MIN_ROUND_MS,
+// well above the clock's resolution, and smallCompiles multiplies it by
+// large / small, rounded, so that on linear code both halves spend about the
+// same CPU time and, alternating, face the same load on average even when load
+// clamps largeCompiles to 1. Every compile gets a source of its own (one more
+// alternative, made before the clock starts), so an engine that caches compiled
+// patterns by their source still compiles each one: a cache hit for the small
+// pattern against a compile of the large one would time the cache, not the
+// compiler.
 const MIN_ROUND_MS = 20;
+const MAX_LARGE_COMPILES = 100;
+const ROUNDS = 11;
 let serial = 0;
 const fresh = (source, count) =>
   Array.from({ length: count }, () => `${source}|z${serial++}`);
-const compileTime = (source) => {
-  const [probeSource] = fresh(source, 1);
+// Appends a unique single BMP code point in U+4E00..U+D7FF (outside ASCII and
+// surrogates) so every compile gets a distinct source while still folding as a
+// chain of single-character alternatives (#3147).
+let singleSerial = 0;
+const freshSingle = (source, count) =>
+  Array.from(
+    { length: count },
+    () => `${source}|${String.fromCharCode(0x4E00 + (singleSerial++ % 0x8A00))}`,
+  );
+const compileBatch = (sources) => {
+  const start = performance.now();
+  for (const each of sources) new RegExp(each);
+  return (performance.now() - start) / sources.length;
+};
+
+const growth = (make, small, large, makeFresh = fresh) => {
+  const smallSource = make(small);
+  const largeSource = make(large);
+  const scale = Math.max(1, Math.round(large / small));
+  new RegExp(makeFresh(smallSource, 1)[0]);
+  const [probeSource] = makeFresh(largeSource, 1);
   const probeStart = performance.now();
   new RegExp(probeSource);
   const probe = Math.max(performance.now() - probeStart, 0.01);
-  const compiles = Math.min(1000, Math.max(1, Math.ceil(MIN_ROUND_MS / probe)));
-  let best = Infinity;
-  for (const _ of Array.from({ length: 7 })) {
-    const sources = fresh(source, compiles);
-    const start = performance.now();
-    for (const each of sources) new RegExp(each);
-    best = Math.min(best, (performance.now() - start) / compiles);
+  const largeCompiles = Math.min(
+    MAX_LARGE_COMPILES,
+    Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
+  );
+  const smallCompiles = largeCompiles * scale;
+  const ratios = [];
+  for (const round of Array.from({ length: ROUNDS }, (_, index) => index)) {
+    const smallSources = makeFresh(smallSource, smallCompiles);
+    const largeSources = makeFresh(largeSource, largeCompiles);
+    let smallTime;
+    let largeTime;
+    if (round % 2 === 0) {
+      largeTime = compileBatch(largeSources);
+      smallTime = compileBatch(smallSources);
+    } else {
+      smallTime = compileBatch(smallSources);
+      largeTime = compileBatch(largeSources);
+    }
+    ratios.push(largeTime / smallTime);
   }
-  return best;
-};
-
-const growth = (make, small, large) => {
-  const smallSource = make(small);
-  const largeSource = make(large);
-  return compileTime(largeSource) / compileTime(smallSource);
+  ratios.sort((a, b) => a - b);
+  return ratios[Math.floor(ratios.length / 2)];
 };
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
   test("30,000 alternatives cost at most about 3 times the linear growth over 3,000", () => {
     expect(growth(alternatives, 3000, 30000)).toBeLessThan(30);
+  });
+
+  test("a run of 6,000 single-character alternatives costs at most about 3 times the linear growth over 600", () => {
+    expect(growth(alternatives, 600, 6000, freshSingle)).toBeLessThan(30);
+  });
+
+  test("3,000 distinct non-adjacent single-character alternatives in descending order cost at most about 3 times the linear growth over 300", () => {
+    expect(
+      growth(distinctDescendingAlternatives, 300, 3000, freshSingle),
+    ).toBeLessThan(30);
+  });
+
+  test("4,095 distinct single-character alternatives followed by 4,096 repeats cost at most about 3 times the linear growth over 409", () => {
+    expect(
+      growth(nearPowerOfTwoThenRepeats, 409, 4095, freshSingle),
+    ).toBeLessThan(30);
+  });
+
+  test("5,000 separate single-character alternations cost at most about 3 times the linear growth over 500", () => {
+    expect(growth(separateSingleCharAlternations, 500, 5000)).toBeLessThan(30);
   });
 
   test("8,000 named groups cost at most about 3 times the linear growth over 800", () => {
@@ -131,6 +197,115 @@ describe("alternation", () => {
     expect(/^(?:\u{1F600}|a|[\u{1F601}-\u{1F64F}])$/u.test("\u{1F602}")).toBe(true);
     expect(/^(?:ab|cd|[\p{L}--[a-z]])$/v.test("Z")).toBe(true);
     expect(/^(?:ab|cd|[\p{L}--[a-z]])$/v.test("z")).toBe(false);
+    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/v.test("F")).toBe(true);
+    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/v.test("4")).toBe(false);
+  });
+
+  test("alternatives with the iu and iv flags match simple case folds", () => {
+    expect(/^(?:a|k|s)$/iu.test("\u212A")).toBe(true);
+    expect(/^(?:a|k|s)$/iu.test("\u017F")).toBe(true);
+    expect(/^(?:a|k|s)$/iv.test("\u212A")).toBe(true);
+    expect(/^(?:[\p{ASCII_Hex_Digit}--[0-9]]|z|[0-3])$/iv.test("f")).toBe(true);
+  });
+
+  test("single-character alternatives in ascending order across the surrogate gap match every member and reject gaps", () => {
+    let cp = 0xC800;
+    const codes = Array.from({ length: 4000 }, () => {
+      if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xE000;
+      const value = cp;
+      cp += 2;
+      return value;
+    });
+    const asc = new RegExp(`^(?:${codes.map((c) => String.fromCharCode(c)).join("|")})$`);
+    for (const c of codes) {
+      expect(asc.test(String.fromCharCode(c))).toBe(true);
+      expect(asc.test(String.fromCharCode(c + 1))).toBe(false);
+    }
+  });
+
+  test("single-character alternatives in descending order match every member and reject gaps", () => {
+    const desc = new RegExp(`^(?:${distinctDescendingAlternatives(2000)})$`);
+    for (const i of Array.from({ length: 2000 }, (_, idx) => idx)) {
+      const c = 0x0100 + i * 2;
+      expect(desc.test(String.fromCharCode(c))).toBe(true);
+      expect(desc.test(String.fromCharCode(c + 1))).toBe(false);
+    }
+  });
+
+  test("single-character alternatives in shuffled order up to 16 distinct ranges match every member and reject gaps", () => {
+    for (const count of [15, 16]) {
+      const codes = Array.from({ length: count }, (_, i) => 0x0200 + i * 2);
+      const shuffled = Array.from(
+        { length: count },
+        (_, i) => codes[(i * 7 + 3) % count],
+      );
+      const re = new RegExp(`^(?:${shuffled.map((c) => String.fromCharCode(c)).join("|")})$`);
+      for (const c of codes) {
+        expect(re.test(String.fromCharCode(c))).toBe(true);
+        expect(re.test(String.fromCharCode(c + 1))).toBe(false);
+      }
+    }
+  });
+
+  test("single-character alternatives in shuffled order above 16 distinct ranges match every member and reject gaps", () => {
+    for (const count of [17, 18, 33, 250]) {
+      const codes = Array.from({ length: count }, (_, i) => 0x0200 + i * 2);
+      const shuffled = Array.from(
+        { length: count },
+        (_, i) => codes[(i * 7 + 3) % count],
+      );
+      const re = new RegExp(`^(?:${shuffled.map((c) => String.fromCharCode(c)).join("|")})$`);
+      for (const c of codes) {
+        expect(re.test(String.fromCharCode(c))).toBe(true);
+        expect(re.test(String.fromCharCode(c + 1))).toBe(false);
+      }
+    }
+  });
+
+  test("overlapping character-class alternatives match their union", () => {
+    const classes = /^(?:[0-9]|x|[a-f]|[d-h])$/;
+    expect(classes.test("5")).toBe(true);
+    expect(classes.test("x")).toBe(true);
+    expect(classes.test("h")).toBe(true);
+    expect(classes.test("i")).toBe(false);
+  });
+
+  test("empty character-class alternatives do not match or block sibling alternatives", () => {
+    const withEmpty = /^(?:[]|a|[]|b|[])$/;
+    expect(withEmpty.test("a")).toBe(true);
+    expect(withEmpty.test("b")).toBe(true);
+    expect(withEmpty.test("c")).toBe(false);
+    expect(/^(?:[]|[])$/.test("a")).toBe(false);
+  });
+
+  test("alternating multi-range classes merge into a contiguous range", () => {
+    const even = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0100 + i * 2)).join("")}]`;
+    const odd = `[${Array.from({ length: 2000 }, (_, i) => String.fromCharCode(0x0101 + i * 2)).join("")}]`;
+    const src = Array.from({ length: 60 }, (_, i) => (i % 2 === 0 ? even : odd)).join("|");
+    const re = new RegExp(`^(?:${src})$`);
+    expect(re.test(String.fromCharCode(0x0100))).toBe(true);
+    expect(re.test(String.fromCharCode(0x0100 + 3999))).toBe(true);
+    expect(re.test(String.fromCharCode(0x0100 + 4000))).toBe(false);
+  });
+
+  test("alternation chains interrupted by a multi-character alternative keep exact semantics", () => {
+    const broken = /^(?:a|b|cd|e|f)$/;
+    expect(broken.test("a")).toBe(true);
+    expect(broken.test("cd")).toBe(true);
+    expect(broken.test("e")).toBe(true);
+    expect(broken.test("f")).toBe(true);
+    expect(broken.test("c")).toBe(false);
+  });
+
+  test("alternation chains interrupted by a negated class keep exact semantics", () => {
+    expect(/^(?:a|[^b]|c)$/.test("b")).toBe(false);
+    expect(/^(?:a|[^b]|c)$/.test("d")).toBe(true);
+  });
+
+  test("single-character alternations inside loops and lookarounds match as expected", () => {
+    expect(/(?=(?:a|b|c)+)./.exec("xxb")[0]).toBe("b");
+    expect(/(?<=x|y|z)w/.exec("ayw").index).toBe(2);
+    expect(/(?<!x|y|z)w/.exec("xwywzwaw").index).toBe(7);
   });
 });
 

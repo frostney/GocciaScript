@@ -1,14 +1,13 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { Landing } from "@/components/landing";
+import { Home } from "@/components/home";
 import { fetchLatestRelease } from "@/lib/github";
-import { parseAcceptLanguage } from "@/lib/locale";
+import { homeFigures } from "@/lib/home-figures";
+import { loadPerformanceView } from "@/lib/performance-view";
 import { buildHomeStructuredData } from "@/lib/positioning";
 import { getSiteUrl } from "@/lib/site-url";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
-  test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
 
 export const metadata: Metadata = {
@@ -16,40 +15,33 @@ export const metadata: Metadata = {
   openGraph: { url: "/" },
 };
 
+/** Rendered per request, as the other pages with results are: their data is
+ *  cached between requests, and reading it while the site is built takes longer
+ *  than the minute a page has there. */
+export const dynamic = "force-dynamic";
+
 export default async function HomePage() {
-  const [release, hdrs, compatibilityData] = await Promise.all([
+  const [release, test262, performance] = await Promise.all([
     fetchLatestRelease(),
-    headers(),
     loadTest262DashboardData(),
+    loadPerformanceView(),
   ]);
-  const locale = parseAcceptLanguage(hdrs.get("accept-language"));
-  const summary = latestTest262Summary(compatibilityData);
-  // Only the counts, the per-mode figures and the Annex B scope cross into the
-  // client component.
-  const compatibility = summary
-    ? {
-        passed: summary.passed,
-        totalRun: summary.totalRun,
-        byMode: summary.byMode,
-        annexBIncluded: test262RunIncludesAnnexB(summary),
-      }
-    : null;
-  const structuredData = buildHomeStructuredData(getSiteUrl());
-  const serializedStructuredData = JSON.stringify(structuredData).replace(
-    /</g,
-    "\\u003c",
-  );
+  const structuredData = JSON.stringify(
+    buildHomeStructuredData(getSiteUrl()),
+  ).replace(/</g, "\\u003c");
   return (
     <>
       <script
         type="application/ld+json"
         // biome-ignore lint/security/noDangerouslySetInnerHtml: Next.js recommends this JSON-LD pattern; the server-owned payload escapes "<" above.
-        dangerouslySetInnerHTML={{ __html: serializedStructuredData }}
+        dangerouslySetInnerHTML={{ __html: structuredData }}
       />
-      <Landing
-        compatibility={compatibility}
+      <Home
         release={release}
-        locale={locale}
+        figures={homeFigures(
+          latestTest262Summary(test262),
+          performance.suites.awfy,
+        )}
       />
     </>
   );

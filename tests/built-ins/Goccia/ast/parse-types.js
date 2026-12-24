@@ -185,6 +185,24 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("a mapped type with a template literal type in a call's type arguments is a type", () => {
+    const result = parseTypes("const labels = load<{ [K in Kind as `crate-${K}`]-?: Crate }>(shelf);\n");
+    const call = find(result.root, "CallExpression");
+
+    expect(shapeOf(result, call)).toEqual([
+      "Identifier(load)",
+      "TSTypeParameterInstantiation(<{ [K in Kind as `crate-${K}`]-?: Crate }>)",
+      "Identifier(shelf)",
+    ]);
+    expect(treeOf(result, find(call, "TSMappedType"))).toEqual([
+      "TSMappedType({ [K in Kind as `crate-${K}`]-?: Crate })",
+      "TSTypeReference(Kind)",
+      "TSTemplateLiteralType(`crate-${K}`)",
+      "TSTypeReference(K)",
+      "TSTypeReference(Crate)",
+    ]);
+  });
+
   test("the type arguments of a call inside another call's arguments stay with their own call", () => {
     const result = parseTypes("pack<Box>(wrap<Paper>(item));\n");
     const calls = findAll(result.root, "CallExpression");
@@ -346,6 +364,22 @@ describe("ast.parse with expressions: type syntax", () => {
       "TSInterfaceHeritage(Labelled)",
       "TSInterfaceBody({\n  contents: T;\n})",
     ]);
+  });
+
+  test("a default-exported interface reports its type parameters, heritage and body", () => {
+    const result = parseTypes(
+      "export default interface Crate<T> extends Box<T>, Labelled {\n  contents: T;\n}\nconst after = 1;\n",
+    );
+    const [crate, after] = result.root.children;
+
+    expect(crate.kind).toBe("ExportInterfaceDeclaration");
+    expect(shapeOf(result, crate)).toEqual([
+      "TSTypeParameterDeclaration(<T>)",
+      "TSInterfaceHeritage(Box<T>)",
+      "TSInterfaceHeritage(Labelled)",
+      "TSInterfaceBody({\n  contents: T;\n})",
+    ]);
+    expect(after.kind).toBe("VariableDeclaration");
   });
 
   test("an interface whose type parameter defaults to an object type ends at its own body", () => {

@@ -1,27 +1,33 @@
 /**
- * One playground run on a version's WebAssembly module: the same arguments,
- * input and response body as the API route that spawns the native binary
- * (`goccia-api.ts`), with `wasi-shim.ts` in place of the process.
+ * One run on a version's WebAssembly module, with `wasi-shim.ts` in place of
+ * the process. A playground run has the same arguments, input and response body
+ * as the API route that spawns the native binary (`goccia-api.ts`). A run of the
+ * Sandbox page has the arguments and files that page shows.
  *
  * The browser runs this in a Web Worker (`src/workers/wasm-runner.worker.ts`);
  * the tests run it in Node against a real module. No Node or DOM imports.
  */
 
 import { ALLOWED_HOSTS } from "@/lib/engine-args";
-import { createXhrFetchDevice, type XhrConstructor } from "@/lib/fetch-device";
 import {
   buildRunnerArgs,
   MAX_OUTPUT_BYTES,
   TEST_FILE_NAME,
   TEST_RESULT_FILE_NAME,
 } from "@/lib/runner-protocol";
-import { runWasi } from "@/lib/wasi-shim";
 import {
   GUEST_DIRECTORY,
   GUEST_FILES,
   guestRunBody,
+  SANDBOX_DIRECTORY,
   type WasmRunRequest,
 } from "@/lib/wasm-worker-protocol";
+import {
+  createXhrFetchDevice,
+  type XhrConstructor,
+} from "../../../packages/gocciascript/src/fetch-device";
+import { runWasi } from "../../../packages/gocciascript/src/wasi-shim";
+import { onlyTo } from "../../../scripts/lib/fetch-device-net.mjs";
 
 /** The most a file the module writes (the test report) may grow to. */
 const MAX_GUEST_FILE_BYTES = 16 * 1024 * 1024;
@@ -32,6 +38,49 @@ function allowsNetwork(args: string[]): boolean {
   return args.some(
     (arg) => arg.startsWith("--allow-net=") || arg === "--allowed-host",
   );
+}
+
+/** What the module is started with. `hosts` are the ones a script may reach, or
+ *  null when it has no network. */
+function invocation(request: WasmRunRequest) {
+  const encoder = new TextEncoder();
+  const empty = new Uint8Array(0);
+  if (request.kind === "sandbox") {
+    return {
+      program: "GocciaRunner",
+      args: request.args,
+      resultFile: null,
+      stdin: empty,
+      directory: SANDBOX_DIRECTORY,
+      files: Object.fromEntries(
+        Object.entries(request.files).map(([name, text]) => [
+          name,
+          encoder.encode(text),
+        ]),
+      ),
+      hosts: request.allowNet.length > 0 ? request.allowNet : null,
+    };
+  }
+  const { args, resultFile } = buildRunnerArgs(
+    request.kind,
+    request.options,
+    request.features,
+    GUEST_FILES,
+  );
+  const source = encoder.encode(request.code);
+  const execute = request.kind === "execute";
+  return {
+    program: execute ? "GocciaRunner" : "GocciaTestRunner",
+    args,
+    resultFile,
+    stdin: execute ? source : empty,
+    directory: GUEST_DIRECTORY,
+    files: (execute ? {} : { [TEST_FILE_NAME]: source }) as Record<
+      string,
+      Uint8Array
+    >,
+    hosts: allowsNetwork(args) ? ALLOWED_HOSTS : null,
+  };
 }
 
 /** Run `request` in a fresh instance of `module`. `onStart` fires once the
@@ -53,31 +102,21 @@ export async function runWasmRequest(
     onHostWait?: (waiting: boolean) => void;
   } = {},
 ): Promise<Record<string, unknown>> {
-  const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  const { args, resultFile } = buildRunnerArgs(
-    request.kind,
-    request.options,
-    request.features,
-    GUEST_FILES,
-  );
-  const execute = request.kind === "execute";
-  const source = encoder.encode(request.code);
+  const { program, args, resultFile, stdin, directory, files, hosts } =
+    invocation(request);
 
   const result = await runWasi(module, {
-    args: [execute ? "GocciaRunner" : "GocciaTestRunner", ...args],
+    args: [program, ...args],
     env: { NO_COLOR: "1" },
-    stdin: execute ? source : new Uint8Array(0),
-    preopen: {
-      path: GUEST_DIRECTORY,
-      files: execute ? {} : { [TEST_FILE_NAME]: source },
-    },
+    stdin,
+    preopen: { path: directory, files },
     stdoutLimit: MAX_OUTPUT_BYTES,
     stderrLimit: MAX_OUTPUT_BYTES,
     fileSizeLimit: MAX_GUEST_FILE_BYTES,
-    fetchDevice: allowsNetwork(args)
+    fetchDevice: hosts
       ? createXhrFetchDevice({
-          allowedHosts: ALLOWED_HOSTS,
+          net: [onlyTo(hosts)],
           XMLHttpRequest: hooks.XMLHttpRequest,
         })
       : undefined,

@@ -399,6 +399,35 @@ describe("ast.parse tokens", () => {
     ]);
   });
 
+  test("with jsx on, decoded HTML character references keep original source token ranges", () => {
+    const source = 'const el = <a title="a &amp; b" onClick={go}>&copy; {name}</a>;';
+    expect(lexed(source, { jsx: true, fileName: "a.tsx" })).toEqual([
+      ["Keyword", "const"],
+      ["Identifier", "el"],
+      ["Punctuator", "="],
+      ["Punctuator", "<"],
+      ["JSXIdentifier", "a"],
+      ["JSXIdentifier", "title"],
+      ["Punctuator", "="],
+      ["StringLiteral", '"a &amp; b"'],
+      ["JSXIdentifier", "onClick"],
+      ["Punctuator", "="],
+      ["Punctuator", "{"],
+      ["Identifier", "go"],
+      ["Punctuator", "}"],
+      ["Punctuator", ">"],
+      ["JSXText", "&copy; "],
+      ["Punctuator", "{"],
+      ["Identifier", "name"],
+      ["Punctuator", "}"],
+      ["Punctuator", "<"],
+      ["Punctuator", "/"],
+      ["JSXIdentifier", "a"],
+      ["Punctuator", ">"],
+      ["Punctuator", ";"],
+    ]);
+  });
+
   test("with jsx on, nothing the transformer synthesized is a token", () => {
     const source = "const el = <A.B {...props} on>text<>{x}</></A.B>;\n";
     const texts = lexed(source, { jsx: true, fileName: "a.tsx" }).map(([, text]) => text);

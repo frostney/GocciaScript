@@ -187,3 +187,35 @@ test("a string named like a private storage key does not test a private field", 
   expect(Branded.hasMark(branded)).toBe(true);
   expect(Branded.hasString(branded)).toBe(false);
 });
+
+test("in sees prototype on unread generator methods and classes, and stays false on callables without one", () => {
+  const genMethod = ({ *m() {} }).m;
+  Object.setPrototypeOf(genMethod, null);
+  expect("prototype" in genMethod).toBe(true);
+  expect("prototype" in Object.create(genMethod)).toBe(true);
+  expect("prototype" in new Proxy(genMethod, {})).toBe(true);
+  expect(typeof genMethod.prototype).toBe("object");
+
+  const asyncGenMethod = ({ async *m() {} }).m;
+  Object.setPrototypeOf(asyncGenMethod, null);
+  expect("prototype" in asyncGenMethod).toBe(true);
+  expect("prototype" in Object.create(asyncGenMethod)).toBe(true);
+
+  class Example {}
+  expect("prototype" in Example).toBe(true);
+  expect("prototype" in Object.create(Example)).toBe(true);
+
+  const withoutProto = [
+    () => {},
+    async () => {},
+    ({ m() {} }).m,
+    ({ async m() {} }).m,
+    Object.getOwnPropertyDescriptor({ get x() {} }, "x").get,
+    Object.getOwnPropertyDescriptor({ set x(_v) {} }, "x").set,
+    Example.bind(null),
+  ];
+  for (const fn of withoutProto) {
+    expect("prototype" in fn).toBe(false);
+    expect("prototype" in Object.create(fn)).toBe(false);
+  }
+});

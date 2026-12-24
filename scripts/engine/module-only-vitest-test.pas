@@ -78,6 +78,69 @@ begin
   end;
 end;
 
+{ the shim is a prelude: a script that changed the built-ins before the first import of vitest gets the same shim, and
+  its members go on using what the engine had }
+procedure CheckChangedBuiltins;
+const
+  Changes = 'const broken = () => { throw new Error("a changed built-in ran"); };' +
+    'const own = { push: Array.prototype.push, iterator: Array.prototype[Symbol.iterator], apply: Reflect.apply,' +
+    '  define: Object.defineProperty, describe: Object.getOwnPropertyDescriptor, has: Object.prototype.hasOwnProperty,' +
+    '  time: Date.prototype.getTime, Date, Error, String };' +
+    'Array.prototype.push = broken; Array.prototype[Symbol.iterator] = broken; Reflect.apply = broken;' +
+    'Object.defineProperty = broken; Object.getOwnPropertyDescriptor = broken;' +
+    'Object.prototype.hasOwnProperty = broken; Date.prototype.getTime = broken;' +
+    'globalThis.Date = broken; globalThis.Error = broken; globalThis.String = broken;' +
+    'globalThis.process = { env: { SET: "before" } };';
+  Source = 'const { vi } = await import("vitest");' +
+    'const target = { twice: (n) => 2 * n };' +
+    'const fn = vi.fn((n) => n + 1);' +
+    'const spy = vi.spyOn(target, "twice");' +
+    'const seen = [fn(1), target.twice(4), fn.mock.calls.length, spy.mock.calls.length];' +
+    'vi.clearAllMocks(); seen[4] = fn.mock.calls.length; seen[5] = spy.mock.calls.length;' +
+    'vi.stubEnv("SET", 7); seen[6] = process.env.SET; vi.unstubAllEnvs(); seen[7] = process.env.SET;' +
+    'vi.stubGlobal("added", 1); seen[8] = added; vi.unstubAllGlobals(); seen[9] = "added" in globalThis;' +
+    'vi.useFakeTimers({ now: 5 }); seen[10] = own.time.call(vi.getMockedSystemTime()); vi.useRealTimers();' +
+    'vi.restoreAllMocks(); seen[11] = target.twice(5);' +
+    'try { vi.resetModules(); } catch (e) { seen[12] = e instanceof own.Error; }' +
+    'Array.prototype.push = own.push; Array.prototype[Symbol.iterator] = own.iterator; Reflect.apply = own.apply;' +
+    'Object.defineProperty = own.define; Object.getOwnPropertyDescriptor = own.describe;' +
+    'globalThis.Date = own.Date; globalThis.Error = own.Error; globalThis.String = own.String;' +
+    'Object.prototype.hasOwnProperty = own.has; Date.prototype.getTime = own.time;' +
+    'JSON.stringify(seen);';
+  Expected = '[2,8,1,1,0,0,"7","before",1,false,5,10,true]';
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ConfigJson := '{"vitest-compat": "true"}';
+    Engine.ResultForm := grfString;
+    RunResult := Engine.Run('vitest-changed-builtins.mjs', Changes + Source);
+    Check(RunResult.Ok and (RunResult.ResultText = Expected),
+      'the shim read a built-in the script had changed: ' + RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ a TestMode host that has not called InstallTestingAPI: the import says what is missing }
+procedure CheckTestModeWithoutTestingAPI;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.TestMode := True;
+    RunResult := Engine.Run('vitest-no-testing-api.mjs', 'import "vitest";');
+    Check(not RunResult.Ok and (Pos('vitest needs goccia:test', RunResult.ErrorMessage) > 0),
+      'vitest without the testing API: ' + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+end;
+
 { TestMode with the opt-in keeps the test host's shim, whose vi.mock is a hoisted directive, not a refusal }
 procedure CheckTestModeKeepsRunnerShim;
 var
@@ -106,6 +169,8 @@ begin
   CheckUnresolved('{"vitest-compat": "true"}', False, False, 'Vitest was installed without timers');
   CheckUnresolved('{"vitest-compat": "true"}', True, True, 'Vitest was installed on a bare host');
   CheckOptIn;
+  CheckChangedBuiltins;
+  CheckTestModeWithoutTestingAPI;
   CheckTestModeKeepsRunnerShim;
   WriteLn('Embedded module-only Vitest: passed');
 end.

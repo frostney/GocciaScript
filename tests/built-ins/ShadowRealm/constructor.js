@@ -47,4 +47,15 @@ describe("ShadowRealm constructor", () => {
     expect(descriptor.enumerable).toBe(false);
     expect(descriptor.configurable).toBe(true);
   });
+
+  test("a ShadowRealm's global performance and queueMicrotask are enumerable while ECMAScript globals are not", () => {
+    const realm = new ShadowRealm();
+    const keys = realm.evaluate("Object.keys(globalThis).sort().join(',')");
+    expect(keys).toBe("performance,queueMicrotask");
+    expect(realm.evaluate("Object.getOwnPropertyDescriptor(globalThis, 'performance').enumerable")).toBe(true);
+    expect(realm.evaluate("Object.getOwnPropertyDescriptor(globalThis, 'queueMicrotask').enumerable")).toBe(true);
+    expect(realm.evaluate("Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable")).toBe(false);
+    expect(realm.evaluate("Object.getOwnPropertyDescriptor(globalThis, 'parseInt').enumerable")).toBe(false);
+    expect(realm.evaluate("Object.getOwnPropertyDescriptor(globalThis, 'globalThis').enumerable")).toBe(false);
+  });
 });

@@ -509,6 +509,15 @@ begin
   end;
 end;
 
+{ An array's length becomes read-only. An array that is a prototype tells the caches that hold an add transition
+  below it (Goccia.Core ProtoChanged), as a shape property that turns read-only does: an object that inherits the
+  length can no longer take one of its own (10.1.9.2 step 2.a). }
+procedure ArrayLockLength(P: PObj);
+begin
+  if ((P^.OFlags and ofLenReadOnly) = 0) and (P^.Hdr.Extra <> 0) then ProtoChanged;
+  P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
+end;
+
 { 10.4.2.4 ArraySetLength with a descriptor }
 function ArrayDefineLength(O: TValue; const D: TPropDesc; var Ok: Boolean): Boolean;
 var P: PObj; NewLen, OldLen, I: Int64; Cur: TPropDesc; Found: Boolean; S: Integer; K: PStr;
@@ -522,7 +531,7 @@ begin
     if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and D.Enumerable) or IsAccessorDesc(D) then
       begin Ok := False; Exit(True); end;
     if D.HasWritable and D.Writable and ((P^.OFlags and ofLenReadOnly) <> 0) then begin Ok := False; Exit(True); end;
-    if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
+    if D.HasWritable and not D.Writable then ArrayLockLength(P);
     Exit(True);
   end;
   { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: ToUint32 and ToNumber of D.Value, which must agree
@@ -552,7 +561,7 @@ begin
     if I > NewLen then
     begin
       ArraySetLengthAny(P, I);
-      if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
+      if D.HasWritable and not D.Writable then ArrayLockLength(P);
       Ok := False;
       Exit(True);
     end;
@@ -563,7 +572,7 @@ begin
   O := RootAt(TempTop - 1);
   PopRoots(1);
   P := ObjOf(O);
-  if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
+  if D.HasWritable and not D.Writable then ArrayLockLength(P);
   Result := True;
 end;
 
@@ -892,6 +901,12 @@ begin
     4: Exit(OwnPropertyKeysV(ObjOf(PV)^.Aux1, Res));
     5: Exit(Obj_StringKeys(PV, Res));
     6: Exit(EnumerableOwn(PV, 0, Res));
+    7:
+      begin
+        { whether the proxy's own property Key is enumerable, undefined when it has none }
+        if not GetOwnPropertyV(PV, Key, D, Found) then Exit(False);
+        if Found then Res := MkBool(D.Enumerable) else Res := VUndefined;
+      end;
     3:
       begin
         { CreateListFromArrayLike(trapResultArray, « String, Symbol ») into a fresh array of atoms }
@@ -1082,7 +1097,7 @@ begin
     if not DefinePropertyOrThrow(RootAt(TempTop - 2), K, D) then begin PopRoots(2); Exit(False); end;
   end;
   if (ObjOf(RootAt(TempTop - 2))^.OKind = okArray) and Frozen then
-    ObjOf(RootAt(TempTop - 2))^.OFlags := ObjOf(RootAt(TempTop - 2))^.OFlags or ofLenReadOnly or ofElemGuard;
+    ArrayLockLength(ObjOf(RootAt(TempTop - 2)));
   PopRoots(2);
   Result := True;
 end;

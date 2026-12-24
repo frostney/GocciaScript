@@ -31,6 +31,24 @@ describe("mock semantics (vitest-documented behavior)", () => {
     m({ id: "abc", n: 7 });
     expect(m).toHaveBeenCalledWith(expect.objectContaining({ id: expect.any(String) }));
   });
+  test("call and return-value matchers read a cycle as toEqual does", () => {
+    const one = () => {
+      const a = { v: 1 };
+      a.self = a;
+      return a;
+    };
+    const two = () => {
+      const b = { v: 1 };
+      b.self = { v: 1, self: b };
+      return b;
+    };
+    const m = vi.fn(one);
+    m(one());
+    expect(m).toHaveBeenCalledWith(one());
+    expect(m).not.toHaveBeenCalledWith(two());
+    expect(m).toHaveReturnedWith(one());
+    expect(m).not.toHaveReturnedWith(two());
+  });
   test("toMatchObject does not match a mock function by its own key", () => {
     const m = vi.fn();
     m.x = 1;
@@ -50,6 +68,23 @@ describe("mock semantics (vitest-documented behavior)", () => {
   test("toMatchObject matches an expected mock function with itself", () => {
     const m = vi.fn();
     expect(m).toMatchObject(m);
+  });
+  test("toHaveReturnedWith compares from the expected value's last key", () => {
+    class Boom extends Error {}
+    const boom = Object.defineProperty({}, "v", {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    const fn = vi.fn(() => ({ a: 1, o: { v: 1 } }));
+    fn();
+    expect(fn).not.toHaveReturnedWith({ o: boom, a: 2 });
+  });
+  test("toHaveReturnedWith counts the returned error's cause, as it compares the expected value first", () => {
+    const fn = vi.fn(() => new Error("m", { cause: "c" }));
+    fn();
+    expect(fn).not.toHaveReturnedWith(new Error("m"));
   });
   test("toMatchObject matches a mock function in an object by identity", () => {
     const m = vi.fn();

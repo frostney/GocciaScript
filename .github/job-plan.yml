@@ -1,0 +1,257 @@
+# What each job of pr.yml and engine.yml reads, so a pull request runs only the jobs that
+# read a file it changed (docs/build-system.md, "Which jobs a pull request runs").
+#
+# .github/scripts/job-plan.ts reads this file in each workflow's `plan` job. Paths are Bun's
+# globs over the repository's paths: `**` crosses directories, `*` and `?` stay inside one
+# name, and `[`, `{` and `!` are glob syntax. `@name` stands for the group of that name.
+#
+# A job's `reads` are the files it, or what it builds or measures, depends on; every job that
+# needs it reads them too, since it runs that job's output. Its `checks` are files only its own
+# steps read, which no job after it depends on. A job that runs takes every job it needs with it.
+#
+# The lists come from the steps and the scripts they run, and were checked against the files
+# each job opened in a run (#3191). When a job starts to read something new, add it here; the
+# plan job fails a run whose workflows and plan disagree (`bun .github/scripts/job-plan.ts check`).
+
+# A change here runs every job: the two workflows, the actions and scripts under .github/
+# (a few of the scripts serve other workflows only; the whole directory errs towards
+# running), this plan and its planner; .gitattributes, which changes what a checkout writes;
+# and the .gitignore files, which git and the site's tools read.
+# The rest of .github/ (other workflows, templates, settings) is read only by the docs check,
+# and the other workflows also by test-structure.
+run-all:
+  - .github/workflows/pr.yml
+  - .github/workflows/engine.yml
+  - .github/actions/**
+  - .github/scripts/**
+  - .github/job-plan.yml
+  - .gitattributes
+  - "**/.gitignore"
+
+# Paths no job of either workflow reads. A changed path that no job reads and that is not
+# listed here runs every job, so a new kind of file is never left out unseen.
+read-by-none:
+  - .editorconfig
+  - .coderabbit.config.ts
+  - .vscode/**
+  - .mcp.example.json
+  # Tracked symlinks (to .agents/mcp/mcp.json and skills-lock.json) and the files below: no
+  # step of either workflow reads them. In the instrumented run the links showed up in some
+  # jobs only, as git reads a link itself when it checks the index.
+  - .mcp.json
+  - skills-lock.json
+  - skills-lock.yaml
+  - .codex/**
+  - cliff.toml
+  - lefthook.yml
+  - packaging/apt/build-deb.sh
+  - packaging/apt/gocciascript.list
+  - vitest.config.js
+
+groups:
+  # What the programs are built from: the sources, the build script and its compiler settings,
+  # the scripts build.pas runs (the listing scanners, the TLS scan), the test262 corrections the
+  # test262 runner embeds, the FFI fixture build.pas builds for the Pascal tests, and the Win32
+  # SafeSEH manifest and post-link tool.
+  engine:
+    - source/**
+    - build.pas
+    - config.cfg
+    - toolchain.lock
+    - safeseh.pas
+    - config/win32-safeseh/**
+    - scripts/engine/tlsscan.py
+    - scripts/engine/flagscan.py
+    - scripts/engine/resultscan.py
+    - scripts/test262-patches/**
+    - fixtures/ffi/**
+  # What a run of the JavaScript suite reads: the tests and the fixtures they import, read and load.
+  suite:
+    - tests/**
+    - fixtures/**
+  # Every Markdown file, which the Markdown lint and the doc checks read.
+  markdown:
+    - "**/*.md"
+
+workflows:
+  pr.yml:
+    build:
+      reads: ["@engine"]
+      checks:
+        - format.pas
+        - scripts/test-build-system.py
+        - scripts/test-format.py
+        - scripts/test-yaml-compliance-runner.py
+        - scripts/run-unit-tests.sh
+        - tests/compliance/yaml-test-suite.pin
+    # The pull request's base commit, built with the pull request's toolchain.lock.
+    build-main:
+      reads: [toolchain.lock]
+    benchmark-layouts:
+      reads: ["@engine", scripts/layout/**]
+    fault-build:
+      reads: ["@engine"]
+    win32-link:
+      reads: ["@engine"]
+    # The Markdown, the sources the doc checks read (doc symbols, conformance claims over the
+    # scripts and the site) and every tree a doc links into.
+    docs:
+      reads:
+        - "@markdown"
+        - .markdownlint-cli2.jsonc
+        - .agents/**
+        - .claude/**
+        - .github/**
+        - docs/**
+        - scripts/**
+        - source/**
+        - website/**
+        - fixtures/**
+        - examples/**
+        - config/**
+        - toolchain.lock
+        - LICENSE
+        - logo.svg
+        - logo-dark.svg
+    test-structure:
+      reads:
+        - .github/workflows/**
+        - tests/**
+        - source/**
+        - scripts/check-test-structure.ts
+        - scripts/check-fault-guards.ts
+        - scripts/check-char-set-tests.ts
+        - scripts/check-runtime-suggestions.ts
+        - scripts/generate-thread-state.ts
+        - scripts/generate-windows-manifest.js
+    website:
+      reads:
+        - website/**
+        - docs/**
+        - README.md
+        # the README's logo, which the site bundles and a test compares with the site's mark
+        - logo.svg
+        - logo-dark.svg
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+        # the WebAssembly host the site shares with the npm package
+        - packages/gocciascript/src/**
+        - packages/gocciascript/tsconfig.json
+        # the fetch device's protocol, which the site's tests hold to the engine's
+        - source/engine/Goccia.Fetch.pas
+        - source/shared/ContentCoding.pas
+        - source/shared/HTTPClient.pas
+        - source/units/Goccia.FetchDevice.Protocol.pas
+    wasm:
+      reads:
+        - "@engine"
+        - "@suite"
+        - tests/wasm-known-failures.txt
+        - scripts/build-wasm-icu.sh
+        - scripts/wasm-icu/**
+        - scripts/install-binaryen.sh
+        - scripts/generate-wasm-icu-symbols.js
+        - scripts/check-wasm-modules.js
+        - scripts/check-wasm-fetch.js
+        - scripts/run-wasm-test-suite.js
+        - scripts/run-wasi.js
+        - scripts/lib/**
+        # the website's browser runner and the tests the first shard runs on the modules
+        - website/package.json
+        - website/bun.lock
+        - website/tsconfig.json
+        - website/source.config.ts
+        - website/scripts/ensure-generated-manifest.ts
+        - website/src/lib/**
+        - website/src/workers/**
+        - website/src/__tests__/wasm-*.ts
+        - website/src/__tests__/examples.test.ts
+        - website/src/__tests__/sandbox-samples.test.ts
+        - website/src/__tests__/fetch-device-xhr.ts
+        - packages/gocciascript/src/**
+        - packages/gocciascript/tsconfig.json
+    npm-package:
+      reads:
+        # not its README, which the docs job checks
+        - packages/gocciascript/*.json
+        - packages/gocciascript/bun.lock
+        - packages/gocciascript/scripts/**
+        - packages/gocciascript/src/**
+        - packages/gocciascript/tests/**
+        - scripts/lib/**
+        - LICENSE
+    test:
+      # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
+      reads: ["@suite", scripts/run-unit-tests.sh, scripts/lib/net-capability-vectors.tsv]
+    benchmark:
+      reads: [benchmarks/**, scripts/benchmark-ab.js, scripts/cross-engine-report.js, scripts/lib/**]
+    awfy-report:
+      reads:
+        - perf/awfy/**
+        - perf/jetstream/manifest.json
+        - perf/probes/**
+        - scripts/awfy-ci-report.js
+        - scripts/awfy-driver.js
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+      checks: [scripts/test-awfy-driver.js, scripts/awfy-comment.js]
+    jetstream-report:
+      reads:
+        - perf/jetstream/**
+        - scripts/jetstream-ci-report.js
+        - scripts/jetstream-driver.js
+        - scripts/jetstream-merge-reports.js
+        - scripts/cross-engine-report.js
+        - scripts/lib/**
+      checks: [scripts/test-jetstream-driver.js, scripts/jetstream-comment.js]
+    web-tooling-plan:
+      reads: [perf/web-tooling/**, scripts/web-tooling-ci-report.js, scripts/web-tooling-driver.js, scripts/cross-engine-report.js, scripts/lib/**]
+      checks: [scripts/test-web-tooling-driver.js, scripts/web-tooling-merge-reports.js, scripts/web-tooling-comment.js]
+    web-tooling-workload:
+      reads: [perf/web-tooling/**, scripts/web-tooling-ci-report.js, scripts/web-tooling-driver.js, scripts/cross-engine-report.js, scripts/lib/**]
+    web-tooling-report:
+      reads: [scripts/web-tooling-merge-reports.js]
+    cli:
+      reads: ["@suite", scripts/**, examples/**, benchmarks/**]
+    boot-timing:
+      reads: [scripts/measure-boot-timing.ts]
+    # The archives bundle the tests, the fixtures, the benchmarks and the examples.
+    release-packaging:
+      reads: ["@suite", benchmarks/**, examples/**]
+    test262:
+      reads: [scripts/test262-suite-sha.txt]
+    test262-merge:
+      reads: [scripts/run_test262_suite.ts]
+    benchmark-comment:
+      reads: [scripts/benchmark-compare.js, scripts/profile-diff.js]
+    awfy-comment:
+      reads: [scripts/awfy-comment.js, scripts/cross-engine-report.js]
+    jetstream-comment:
+      reads: [scripts/jetstream-comment.js, scripts/cross-engine-report.js]
+    web-tooling-comment:
+      reads: [scripts/web-tooling-comment.js, scripts/cross-engine-report.js]
+    # Reads only the reports of the jobs it needs. It needs benchmark and boot-timing too, so a
+    # change that runs test (tests/**, say) runs the benchmark jobs with it, for one comment.
+    timing-comment:
+    test262-comment:
+      reads: [scripts/run_test262_suite.ts]
+
+  engine.yml:
+    suite:
+      reads: ["@engine", "@suite"]
+      checks:
+        - scripts/engine/testfile-sweep-test.py
+        - scripts/engine/testfile_sweep.py
+        - scripts/engine/gc-stress-ci.py
+        - scripts/engine/gcstress-tests.py
+        - scripts/engine/artifact-roundtrip-tests.py
+    test262:
+      reads: ["@engine", scripts/test262-suite-sha.txt]
+    engine:
+      # the fetch tests start scripts/fetch_test_server.py through scripts/engine/run-with-fetch-server.sh
+      reads: ["@engine", scripts/engine/**, scripts/fetch_test_server.py]
+    platform-build:
+      reads: ["@engine"]
+      checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
+    platform-test:
+      reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]

@@ -1451,7 +1451,7 @@ const SELF_TEST_PATHS: { path: string; scanned: boolean }[] = [
   { path: "website/src/fonts/ibm-plex-sans/OFL.txt", scanned: false },
   { path: "website/content/docs/intro.md", scanned: false },
   { path: "website/CHANGELOG.md", scanned: false },
-  { path: "docs/adr/0176-performance.md", scanned: false },
+  { path: "docs/adr/0001-example.md", scanned: false },
   { path: "tests/language/example.js", scanned: false },
   { path: "source/units/Goccia.Engine.pas", scanned: false },
   { path: "source/generated/data.json", scanned: false },

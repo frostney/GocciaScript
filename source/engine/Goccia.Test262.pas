@@ -24,8 +24,8 @@ type
 
 { the hidden GocciaHost object of the running realm }
 procedure InstallHostHooks;
-{ the engine of a test262 run in this process: GOCCIA_NURSERY_KB and GOCCIA_GC_VERIFY (scripts/engine/gcstress.sh's
-  settings), the agent host (CannotBlock: the main agent may not suspend, test262's CanBlockIsFalse), GocciaHost with
+{ the engine of a test262 run in this process: GOCCIA_NURSERY_KB and GOCCIA_GC_VERIFY (GC stress, which
+  Goccia.Engine reads), the agent host (CannotBlock: the main agent may not suspend, test262's CanBlockIsFalse), GocciaHost with
   the agent API moved into it (so $262 stays the only harness global) and print, which records into PrintText }
 procedure InitTest262Engine(CannotBlock: Boolean);
 { the engine InitTest262Engine made, ended: a thread that runs another case after it makes a new one }
@@ -88,9 +88,7 @@ end;
 procedure SetTest262Deterministic;
 var Rs: TT262Randoms;
 begin
-  SetClockOverride(TGocciaHostEnvironment.DeterministicEpochNanoseconds / 1000000,
-    TGocciaHostEnvironment.DeterministicMonotonicNanoseconds / 1000000);
-  TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
+  UseDeterministicClocks;
   T262Randoms.Free;
   T262Randoms := nil;
   T262Randoms := TT262Randoms.Create;
@@ -278,8 +276,7 @@ begin
   Prof := Default(TLangProfile);
   Prof.AnnexB := True;
   SetActiveProfile(Prof);
-  GCVerify := GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '';
-  { (GOCCIA_NURSERY_KB: Goccia.Engine's EngineNurseryBytes) }
+  { (GOCCIA_NURSERY_KB and GOCCIA_GC_VERIFY: Goccia.Engine reads them at start-up) }
   EngineInit;
   AgentCannotSuspend := CannotBlock;
   InitAgentHost;

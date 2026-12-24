@@ -56,11 +56,15 @@ site_paths=(
   # docs, and the image README.md shows, which the docs build bundles.
   ":(top)README.md"
   ":(top)docs"
-  ":(top)logo.png"
+  ":(top)logo.svg"
   # Generates the ADR index page's list.
   ":(top)scripts/lib/adr-index.ts"
-  # The playground's browser runner bundles both
-  # (website/src/lib/fetch-device.ts).
+  # The WebAssembly host the playground's browser runner shares with the npm
+  # package.
+  ":(top)packages/gocciascript/src"
+  # The nearest TypeScript settings to those files, which the bundler reads.
+  ":(top)packages/gocciascript/tsconfig.json"
+  # packages/gocciascript/src/fetch-device.ts bundles both.
   ":(top)scripts/lib/fetch-device-codec.mjs"
   ":(top)scripts/lib/fetch-device-net.mjs"
   # Tailwind's source scan reads it to choose the files under website/ that

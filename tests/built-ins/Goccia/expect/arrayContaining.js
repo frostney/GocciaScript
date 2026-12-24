@@ -14,6 +14,11 @@ describe("expect.arrayContaining", () => {
     expect([1, 2]).not.toEqual(expect.not.arrayContaining([2]));
   });
 
+  test("compares the sample's element first, so each member of its Set needs a partner in the received one", () => {
+    expect([new Set([{ n: 1 }, { n: 1 }])]).not.toEqual(expect.arrayContaining([new Set([{ n: 1 }, { n: 2 }])]));
+    expect([new Set([{ n: 1 }, { n: 2 }])]).toEqual(expect.arrayContaining([new Set([{ n: 1 }, { n: 2 }])]));
+  });
+
   test("rejects a non-array sample when matched", () => {
     expect(() => expect([]).toEqual(expect.arrayContaining({}))).toThrow(
       "You must provide an array to ArrayContaining",

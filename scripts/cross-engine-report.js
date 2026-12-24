@@ -18,8 +18,7 @@ const DEFAULT_GOCCIA_FLAGS = [
 // as it runs with no JIT or optimizer setting (the driver's own GOCCIA_JIT* and
 // GOCCIA_OPT* variables are not passed on): on Linux x86-64 that includes the JIT
 // (`GOCCIA_JIT` in Goccia.Checks.inc). `goccia-interpreter` is the same binary
-// with `GOCCIA_JIT=0`, the bytecode interpreter alone, which the first
-// performance target is judged on (ADR 0176, refined by ADR 0226).
+// with `GOCCIA_JIT=0`, the bytecode interpreter alone (ADR 0226).
 const GOCCIA_ENGINES = ['goccia', 'goccia-interpreter'];
 const GOCCIA_ENGINE_ENV = {
   goccia: {},
@@ -66,7 +65,7 @@ function gocciaEngineLabel(name) {
 }
 
 // The reference engines a Goccia ratio is taken against, in the order the PR
-// comments show them: QuickJS (the first performance target's comparator),
+// comments show them: QuickJS (the main reference),
 // the interpreter-class context engines, then the JIT-enabled engines shown
 // for scale, Node.js (ADR 0178) and JSC (ADR 0234), and the name each comment
 // gives them.
@@ -93,11 +92,11 @@ function isGocciaInterpreterEngine(name) {
   return gocciaEngineParts(name)?.base === 'goccia-interpreter';
 }
 
-// The engines a run measures when --engines is not given. QuickJS is the
-// comparator for the first performance target (ADR 0176); `node-jitless` is
-// Node.js with V8's JIT tiers off, an interpreter-class context comparator; and
-// `node` is the JIT-enabled outside reference (ADR 0178). `jsc` and `jsc-jit`
-// are opt-in, because a local machine may have no JavaScriptCore shell.
+// The engines a run measures when --engines is not given. QuickJS is the main
+// reference; `node-jitless` is Node.js with V8's JIT tiers off, an
+// interpreter-class context comparator; and `node` is the JIT-enabled outside
+// reference (ADR 0178). `jsc` and `jsc-jit` are opt-in, because a local machine
+// may have no JavaScriptCore shell.
 const DEFAULT_ENGINES = ['goccia', 'qjs', 'node', 'node-jitless'];
 
 // Engine kinds and how each is started. `node-jitless` and `jsc` keep the
@@ -141,7 +140,11 @@ function ciReportEngines(config) {
 
 // What the PR comments say the two Goccia engines ran.
 const GOCCIA_ENGINES_NOTE = 'Goccia is the default build, which on Linux x86-64 runs hot code through its JIT; '
-  + 'Goccia interpreter is the same binary run with GOCCIA_JIT=0, and the interpreter-speed target counts it. ';
+  + 'Goccia interpreter is the same binary run with GOCCIA_JIT=0. ';
+
+// What the PR comments say about the reference engines.
+const REFERENCE_ENGINES_NOTE = 'QuickJS is the main reference engine; Node.js --jitless and JSC (no JIT) run without '
+  + 'their JITs, Node.js and JSC (JIT) with them. ';
 
 // The protocol checks every CI report makes before it reads any target: the
 // repetition count and driver version its manifest names, the alternate engine
@@ -329,7 +332,7 @@ function readOptionalText(fileName, readFile) {
 
 // Hardware and host-class metadata recorded on every benchmark report. Keeps
 // hostnames, runner instance names, serial numbers and private paths out of
-// reports so the public Performance Barometer can compare runs within the same
+// reports so the public Performance page can compare runs within the same
 // CPU/machine class without exposing machine identity.
 function collectPlatformMetadata({
   platform = os.platform(),
@@ -883,6 +886,7 @@ module.exports = {
   ENGINE_ORDERS,
   GOCCIA_ENGINES,
   GOCCIA_ENGINES_NOTE,
+  REFERENCE_ENGINES_NOTE,
   REFERENCE_ENGINES,
   engineLabel,
   gocciaEngineLabel,

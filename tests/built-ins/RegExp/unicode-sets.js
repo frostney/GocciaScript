@@ -501,3 +501,27 @@ test("\\q{} respects case-insensitive flag", () => {
   expect(re.test("def")).toBe(true);
   expect(re.test("xyz")).toBe(false);
 });
+
+describe("a back reference matched backwards with v compares whole characters", () => {
+  // U+1F600 is the surrogate pair U+D83D U+DE00; LOW is its second half alone.
+  const PAIR = String.fromCodePoint(0x1f600);
+  const LOW = String.fromCharCode(0xde00);
+
+  test("it does not start inside a surrogate pair", () => {
+    expect(/(?<=\1(.))x/v.exec(PAIR + LOW + "x")).toBe(null);
+  });
+
+  test("it does not start inside a pair with ignoreCase", () => {
+    expect(/(?<=\1(.))x/iv.exec(PAIR + LOW + "x")).toBe(null);
+  });
+
+  test("a named back reference does not start inside a pair", () => {
+    expect(/(?<=\k<a>(?<a>.))x/v.exec(PAIR + LOW + "x")).toBe(null);
+  });
+
+  test("a negative lookbehind matches where the pair is not the capture", () => {
+    const m = /(?<!\1(.))x/v.exec(PAIR + LOW + "x");
+    expect(m.index).toBe(3);
+    expect(m[1]).toBe(undefined);
+  });
+});

@@ -129,8 +129,7 @@ export function requiredReportEngines(
 // Each engine's geomean ratio over QuickJS, which the barometer charts: 1.00×
 // is QuickJS, above it the engine was proportionally slower. `goccia` is the
 // default production build (with the JIT on Linux x86-64) and
-// `gocciaInterpreter` the same binary with GOCCIA_JIT=0, which the first
-// performance target counts (ADR 0226).
+// `gocciaInterpreter` the same binary with GOCCIA_JIT=0 (ADR 0226).
 export function quickjsRatiosFromGeomeans(
   geomeanRatios: Record<string, unknown> | undefined,
 ): QuickjsRatios {

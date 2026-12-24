@@ -3,7 +3,7 @@ import {
   createIcuDataLoader,
   ICU_DATA_TIMEOUT_MS,
   icuDataOption,
-} from "@/lib/icu-data";
+} from "../../../packages/gocciascript/src/icu-data";
 import { stubXhr } from "./fetch-device-xhr";
 
 const DATA_URL = "/engines/nightly/0123456789abcdef/icu/icudt79l.dat";
@@ -25,16 +25,17 @@ describe("ICU's data loader", () => {
     });
   });
 
-  test("gives nothing for a file the server does not deliver, and does not ask again", () => {
-    const { XMLHttpRequest, calls } = stubXhr({
+  test("gives nothing for a file that did not arrive, and asks again the next time", () => {
+    const answers: Parameters<typeof stubXhr>[0] = {
       [DATA_URL]: { status: 404, body: "not found" },
       "/gone.dat": { throws: "NetworkError" },
-    });
+    };
+    const { XMLHttpRequest } = stubXhr(answers);
     const load = createIcuDataLoader(XMLHttpRequest);
     expect(load(DATA_URL)).toBeNull();
-    expect(load(DATA_URL)).toBeNull();
     expect(load("/gone.dat")).toBeNull();
-    expect(calls).toHaveLength(2);
+    answers[DATA_URL] = { status: 200, body: new Uint8Array([1]) };
+    expect(load(DATA_URL)).toEqual(new Uint8Array([1]));
   });
 
   test("gives nothing where there is no XMLHttpRequest", () => {

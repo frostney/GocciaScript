@@ -66,8 +66,8 @@ const
   { directories whose files the tests beside them import or read, never suites of their own: a node_modules tree
     is a module-resolution fixture, and helpers/ and fixtures/ hold modules and data, some made to fail on load.
     Only subdirectories are skipped: a file or directory named on the command line is taken as it is.
-    scripts/check-test-structure.ts, scripts/run-wasm-test-suite.js, scripts/engine/gcstress-tests.py and
-    scripts/engine/artifact-roundtrip-tests.py keep the same list. }
+    scripts/check-test-structure.ts, scripts/run-wasm-test-suite.js and
+    scripts/engine/testfile_sweep.py keep the same list. }
   TEST_DISCOVERY_EXCLUDED_DIRECTORIES: array[0..2] of string = (NODE_MODULES_DIRECTORY_NAME, 'helpers', 'fixtures');
 
 type
@@ -796,7 +796,7 @@ begin
     Resolver.ProviderAudit := Grant.AuditProvider;
     Resolver.ProviderCachedOnly := ResolveFlagOption(EngineOptions.CachedOnly, FileConfig);
     if EngineOptions.Aliases.FromCommandLine or (RootConfigPath = '') then
-      AliasBaseDirectory := GetCurrentDir
+      AliasBaseDirectory := HostCurrentDirectory
     else
       AliasBaseDirectory := ExtractFilePath(RootConfigPath);
     ConfigureModuleResolver(Resolver, FileName, EngineOptions.ImportMap.ValueOr(''),
@@ -1091,7 +1091,7 @@ begin
       RawFiles := TStringList.Create;
       try
         for I := 0 to APaths.Count - 1 do
-          if DirectoryExists(APaths[I]) then
+          if HostDirectoryExists(APaths[I]) then
           begin
             Discovered := FindAllFilesExcludingDirectories(APaths[I], ScriptExtensions,
               TEST_DISCOVERY_EXCLUDED_DIRECTORIES);

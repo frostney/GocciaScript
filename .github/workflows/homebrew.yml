@@ -1,0 +1,170 @@
+name: Homebrew formula
+
+# Opens, or updates, the pull request in frostney/homebrew-tap that moves the
+# formula to the highest released version, and merges it once the tap's own
+# checks, which install and test the formula on macOS and Linux, have passed.
+# ci.yml calls it once a tag's release is published; docs/build-system.md (CI
+# Integration) says what to do when that fails. Every run aims at the highest
+# version, not at its own tag, so that a late or repeated run of an older
+# release cannot move the pull request back.
+#
+# It publishes as the repository App (SKILLS_APP_ID, SKILLS_APP_PRIVATE_KEY)
+# that update-project-skills.yml uses, with a token limited to the tap, because
+# the workflow's own token cannot write to another repository.
+#
+# For a dry run, make a branch in the tap with an older formula and give its name
+# as tap-branch: the pull request then targets and merges into that branch, and
+# the published formula on main stays as it is.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release just published, which the release list may not show yet
+        type: string
+        required: true
+    secrets:
+      SKILLS_APP_PRIVATE_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tap-branch:
+        description: The tap's branch to update (a branch other than main is a dry run)
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+# A dry run has a group of its own, so that it cannot delay or cancel a release's
+# run. When a third release's run queues, GitHub cancels the one that was
+# waiting; the last one still moves the formula to the highest version.
+concurrency:
+  group: homebrew-formula-${{ inputs.tap-branch || 'main' }}
+
+env:
+  TAP: frostney/homebrew-tap
+  TAP_BRANCH: ${{ inputs.tap-branch || 'main' }}
+
+jobs:
+  formula:
+    runs-on: ubuntu-latest
+    # the two hours the tap's checks may take, and half an hour for the rest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Check out the tap
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: ${{ env.TAP }}
+          ref: ${{ env.TAP_BRANCH }}
+          path: tap
+          persist-credentials: false
+
+      - name: Update the formula from the release's archives
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$({
+            gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+              --json tagName --jq '.[].tagName' &&
+              printf '%s\n' "$TAG"
+          } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          gh release download "$version" --dir archives \
+            --pattern "gocciascript-${version}-macos-*.zip" \
+            --pattern "gocciascript-${version}-linux-*.tar.gz"
+          python3 .github/scripts/update-homebrew-formula.py \
+            tap/Formula/gocciascript.rb "$version" archives
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create a token for the tap
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SKILLS_APP_ID }}
+          private-key: ${{ secrets.SKILLS_APP_PRIVATE_KEY }}
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the pull request
+        id: pull-request
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: tap
+          branch: automation/gocciascript${{ env.TAP_BRANCH != 'main' && format('-onto-{0}', env.TAP_BRANCH) || '' }}
+          add-paths: Formula/gocciascript.rb
+          commit-message: "chore(gocciascript): bump the formula to ${{ steps.update.outputs.version }}"
+          title: "chore(gocciascript): bump the formula to ${{ steps.update.outputs.version }}"
+          body: |
+            ## What changed
+
+            Moves the formula to GocciaScript [${{ steps.update.outputs.version }}](https://github.com/frostney/GocciaScript/releases/tag/${{ steps.update.outputs.version }}). The archive URLs, their SHA-256 checksums and the list of installed programs come from the release's four macOS and Linux archives.
+
+            ## How to test
+
+            The checks on this pull request install and test the formula on macOS and Linux. GocciaScript's `.github/workflows/homebrew.yml`, which opened it, merges it once they pass.
+
+      # The checks are the newest run of each of the tap's workflows for this head
+      # (reopening the pull request starts a second one). tests.yml, which
+      # installs the formula, has to be among them, so that a head whose runs
+      # GitHub has not created yet is not taken for one that passed.
+      - name: Wait for the tap's checks
+        if: steps.pull-request.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.pull-request.outputs.pull-request-head-sha }}
+          PULL_REQUEST: ${{ steps.pull-request.outputs.pull-request-url }}
+        run: |
+          deadline=$((SECONDS + 2 * 60 * 60))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            state="$(gh api "repos/$TAP/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" --jq '
+              .workflow_runs | group_by(.path) | map(max_by(.run_number))
+              | if any(.[]; .status == "completed" and .conclusion != "success") then "failed"
+                elif any(.[]; .status != "completed") then "running"
+                elif any(.[]; .path == ".github/workflows/tests.yml") then "passed"
+                else "not started" end')" || state=unknown
+            echo "$(date -u +%T) $state"
+            case "$state" in
+              passed)
+                exit 0
+                ;;
+              failed)
+                echo "::error::A check failed on $PULL_REQUEST, so it was not merged. GocciaScript's docs/build-system.md (CI Integration) says how to go on."
+                exit 1
+                ;;
+            esac
+            sleep 30
+          done
+          echo "::error::The checks on $PULL_REQUEST did not finish within two hours, so it was not merged. GocciaScript's docs/build-system.md (CI Integration) says how to go on."
+          exit 1
+
+      # A new token, as the first one expires after an hour.
+      - name: Create a token to merge with
+        id: merge-token
+        if: steps.pull-request.outputs.pull-request-number
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SKILLS_APP_ID }}
+          private-key: ${{ secrets.SKILLS_APP_PRIVATE_KEY }}
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Merge the pull request
+        if: steps.pull-request.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ steps.merge-token.outputs.token }}
+          HEAD_SHA: ${{ steps.pull-request.outputs.pull-request-head-sha }}
+          PULL_REQUEST: ${{ steps.pull-request.outputs.pull-request-url }}
+        run: gh pr merge "$PULL_REQUEST" --squash --delete-branch --match-head-commit "$HEAD_SHA"

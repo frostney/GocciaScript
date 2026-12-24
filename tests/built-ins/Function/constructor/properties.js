@@ -35,4 +35,23 @@ describe("Function constructor properties", () => {
     const f = new Function("value // comment", "return value;");
     expect(f.toString()).toBe("function anonymous(value // comment\n) {\nreturn value;\n}");
   });
+
+  test("prototype is reported present by in and Reflect.has before it is read", () => {
+    const f = new Function();
+    expect("prototype" in f).toBe(true);
+    expect(Reflect.has(f, "prototype")).toBe(true);
+    expect("prototype" in Object.create(f)).toBe(true);
+    expect(Reflect.has(Object.create(f), "prototype")).toBe(true);
+    expect(Object.hasOwn(f, "prototype")).toBe(true);
+
+    expect(typeof f.prototype).toBe("object");
+    expect("prototype" in f).toBe(true);
+    expect(Reflect.has(f, "prototype")).toBe(true);
+  });
+
+  test("lists prototype before a property added before its first use", () => {
+    const f = new Function();
+    f.foo = 1;
+    expect(Reflect.ownKeys(f)).toEqual(["length", "name", "prototype", "foo"]);
+  });
 });

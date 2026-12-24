@@ -62,10 +62,25 @@
   const typedArrayTag = getOwnPropertyDescriptor(ObjectGetPrototypeOf(Int8Array.prototype), Symbol.toStringTag).get;
   const typedKind = (v) => apply(typedArrayTag, v, []);
   const isError = typeof Error.isError === 'function' ? Error.isError : (v) => v instanceof Error;
-  const setForEach = Set.prototype.forEach, setHas = Set.prototype.has, mapForEach = Map.prototype.forEach;
+  const setForEach = Set.prototype.forEach, setHas = Set.prototype.has;
+  const mapForEach = Map.prototype.forEach, mapHas = Map.prototype.has, mapGet = Map.prototype.get;
   const promiseThen = Promise.prototype.then;
-  // a promise: %Promise.prototype% on its chain (instanceof would call a Symbol.hasInstance a script defined)
-  const isPromise = (v) => { if (!isObject(v)) return false; for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) if (p === Promise.prototype) return true; return false; };
+  const PromiseIntrinsic = Promise, PromisePrototype = Promise.prototype;
+  const DatePrototype = global.Date.prototype;
+  const RegExpPrototype = RegExp.prototype;
+  const BooleanPrototype = Boolean.prototype;
+  const NumberPrototype = Number.prototype;
+  const StringPrototype = String.prototype;
+  const SymbolToPrimitive = Symbol.toPrimitive, SymbolIterator = Symbol.iterator;
+  // prototype-chain check without calling a script's Symbol.hasInstance
+  const hasPrototype = (v, proto) => {
+    if (!isObject(v)) return false;
+    for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) if (p === proto) return true;
+    return false;
+  };
+  const isPromise = (v) => hasPrototype(v, PromisePrototype);
+  const isDateProto = (v) => hasPrototype(v, DatePrototype);
+  const isStringProto = (v) => hasPrototype(v, StringPrototype);
   const StringCtor = String, NumberCtor = Number, BooleanCtor = Boolean, BigIntCtor = BigInt, SymbolCtor = Symbol;
   const FunctionCtor = Function, ObjectCtor = Object;
   // the primitive inside a string or number, boxed or not, or undefined
@@ -126,14 +141,23 @@
   // RegExp.prototype, which a script may replace)
   const patternSource = uncurryThis(regExpSource), patternOf = new global.WeakMap();
   const WeakMapPrototypeGet = uncurryThis(global.WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(global.WeakMap.prototype.set);
+  const WeakMapCtor = global.WeakMap;
   // a pattern's canonical flags from its internal slot, each flag's own getter (the flags getter looks each one up)
   const FLAG_GETTERS = [];
   for (const [f, k] of [['d', 'hasIndices'], ['g', 'global'], ['i', 'ignoreCase'], ['m', 'multiline'], ['s', 'dotAll'],
-    ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']]) append(FLAG_GETTERS, [f, uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, k).get)]);
-  const dateToISOString = global.Date.prototype.toISOString;
-  const dateGetTime = global.Date.prototype.getTime;
+    ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']]) append(FLAG_GETTERS, [f, uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, k).get), k]);
+  const dateToISOString = DatePrototype.toISOString;
+  const dateGetTime = DatePrototype.getTime;
+  const DatePrototypeGetTime = uncurryThis(dateGetTime);
   const isDateValue = brand(dateGetTime);
   const objectToString = Object.prototype.toString;
+  const ObjectPrototypeToString = uncurryThis(objectToString);
+  const BooleanPrototypeValueOf = uncurryThis(BooleanPrototype.valueOf);
+  const NumberPrototypeValueOf = uncurryThis(NumberPrototype.valueOf);
+  const StringPrototypeValueOf = uncurryThis(StringPrototype.valueOf);
+  const isStringObj = brand(StringPrototype.valueOf);
+  const StringPrototypeIterator = uncurryThis(StringPrototype[SymbolIterator]);
+  const StringIteratorNext = uncurryThis(ObjectGetPrototypeOf(StringPrototypeIterator('')).next);
   const weakMapHas = global.WeakMap.prototype.has, weakSetHas = global.WeakSet.prototype.has;
   const isWeakMap = (v) => { try { apply(weakMapHas, v, [{}]); return true; } catch { return false; } };
   const isWeakSet = (v) => { try { apply(weakSetHas, v, [{}]); return true; } catch { return false; } };
@@ -143,6 +167,7 @@
   const dataViewBuffer = getOwnPropertyDescriptor(global.DataView.prototype, 'buffer').get;
   const dataViewByteLength = getOwnPropertyDescriptor(global.DataView.prototype, 'byteLength').get;
   const dataViewByteOffset = getOwnPropertyDescriptor(global.DataView.prototype, 'byteOffset').get;
+  const DataViewPrototype = global.DataView.prototype, ArrayBufferPrototype = global.ArrayBuffer.prototype;
   const isArrayBuffer = brand(arrayBufferByteLength);
   const isSharedBuffer = (v) => sharedBufferByteLength !== undefined && brand(sharedBufferByteLength)(v);
   const isDataView = brand(dataViewBuffer);
@@ -155,6 +180,8 @@
   const taByteOffset = uncurryThis(getOwnPropertyDescriptor(TAP, 'byteOffset').get);
   const taLength = uncurryThis(getOwnPropertyDescriptor(TAP, 'length').get);
   const symbolValueOf = Symbol.prototype.valueOf;
+  const SetPrototype = Set.prototype, MapPrototype = Map.prototype;
+  const AggregateErrorPrototype = typeof global.AggregateError === 'function' ? global.AggregateError.prototype : null;
 
   // the library itself, made when goccia:test is first imported (Goccia.HostAPI InstallTestingAPI), which may be
   // after a script ran: it calls only what the lines above captured, so it uses the realm's own intrinsics however
@@ -239,11 +266,11 @@
         if (i >= args.length) return m;
         const v = args[i++];
         switch (m) {
-          case '%s': return typeof v === 'string' ? v : show(v);
+          case '%s': return typeof v === 'string' ? v : showData(v);
           case '%d': case '%i': return String(m === '%i' ? Math.trunc(Number(v)) : Number(v));
           case '%f': return String(Number(v));
           case '%j': try { return JSON.stringify(v); } catch (e) { return '[Circular]'; }
-          default: return show(v);
+          default: return showData(v);
         }
       });
       if (args.length === 1 && arg(args, 0) !== null && typeof arg(args, 0) === 'object' && !isArray(arg(args, 0)))
@@ -251,7 +278,7 @@
           const m = match[0], path = StringPrototypeSplit(match[1], '.');
           let v = arg(args, 0);
           for (let i = 0; i < path.length; i++) { if (v == null) return m; v = v[path[i]]; }
-          return typeof v === 'string' ? v : show(v);
+          return typeof v === 'string' ? v : showData(v);
         });
       return out;
     }
@@ -335,10 +362,29 @@
 
     // ---------------- display ----------------
     // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
-    // depth by its name and message and what else the equality compares of it (console.js, displayError)
+    // depth by its name and message and what else the equality compares of it (console.js, displayError), and an
+    // asymmetric matcher by the text show prints for it on its own, at any depth the display prints an object at
+    // (beyond that depth, as [Object]). matcherName is the namer show hands the display for that: a matcher's text,
+    // or undefined for any other object. console.js calls it for each object it meets, so it is a single call, which
+    // AsymmetricMatcher's static block makes
+    let matcherName;
+    function showData(v) {
+      const outer = printingData;
+      printingData = true;
+      try { return show(v); } finally { printingData = outer; }
+    }
+    // a value printed through console.js's display. When printing it throws, the message it was for is never made,
+    // so its memo of matcher texts ends there and a later message in the test prints each sample afresh
+    function displayed(v, seen) {
+      try {
+        return shared.display(v, seen, matcherName);
+      } catch (e) {
+        endMessage();
+        throw e;
+      }
+    }
     function show(v) {
-      if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
-      if (shared && shared.display) return shared.display(v);
+      if (shared && shared.display) return displayed(v, undefined);
       try { return String(v); } catch { return typeof v; }
     }
     // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
@@ -348,12 +394,12 @@
     // read) the first texts stand
     function unequal(a, e, n, relation) {
       const seen = { hidden: 0 };
-      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen));
+      const side = (v) => (isAsym(v) || !shared || !shared.display ? show(v) : displayed(v, seen));
       let x = side(a), y = side(e);
       if (n === '' && x === y && seen.hidden > 0) {
         try {
-          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a);
-          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e);
+          const fx = isAsym(a) ? x : shared.displayFull(a, matcherName);
+          const fy = isAsym(e) ? y : shared.displayFull(e, matcherName);
           x = fx; y = fy;
         } catch { /* the first texts stand */ }
       }
@@ -362,21 +408,30 @@
     // a thrown value in a report: an error as show prints it, any other object that carries a string name and
     // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
-      if (isObject(v) && !isError(v)) {
-        let name, message;
-        try { name = v.name; message = v.message; } catch { return show(v); }
-        if (typeof name === 'string' && typeof message === 'string') return name + ': ' + message;
-      }
-      return show(v);
+      const named = nameAndMessage(v);
+      return named !== undefined ? named : show(v);
+    }
+    // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
+    // value or when reading them throws
+    function nameAndMessage(v) {
+      // (a matcher's name and message would be looked up on its class's prototype, which a script reaches)
+      if (!isObject(v) || isError(v) || isAsym(v)) return undefined;
+      let name, message;
+      try { name = v.name; message = v.message; } catch { return undefined; }
+      return typeof name === 'string' && typeof message === 'string' ? name + ': ' + message : undefined;
     }
     function describeConstructor(c) {
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name
+    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name. It is
+    // printed once, so a getter in it, or in a matcher's sample inside it, runs once
     function describeInstance(v) {
-      const rendered = describeThrown(v);
-      if (!isObject(v) || isError(v) || rendered !== show(v)) return rendered;
+      const named = nameAndMessage(v);
+      if (named !== undefined) return named;
+      const rendered = show(v);
+      // (a matcher's constructor would be looked up on its class's prototype, which a script reaches)
+      if (!isObject(v) || isError(v) || isAsym(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
@@ -387,22 +442,48 @@
 
     // ---------------- asymmetric matchers ----------------
     // One class holds every matcher; its spec carries the kind, the sample, the inverse flag and the behaviour.
-    // match(other, eq) runs with the equality of the comparison that reached it (loose or strict).
+    // match(other, eq) runs with the equality deepEqual hands a matcher: the testers of the comparison that reached it
+    // with the loose key check (with the key check of that place when two matchers meet), or a fresh .toEqual()
+    // comparison for a matcher whose spec sets ownEquality.
+    // A script reaches the class through any matcher's constructor, so the class has no static members: isAsym, specOf
+    // and matcherName are made in its static block, where they can read the field, and the library calls them, never
+    // a member looked up on the class. Its constructor takes a spec only with MATCHER_KEY, which no script holds, so a
+    // script cannot make a matcher of its own behaviour (a subclass's super() call included)
+    let isAsym, specOf;
+    const MATCHER_KEY = {};
     class AsymmetricMatcher {
       #spec;
-      constructor(spec) { this.#spec = spec; }
-      static is(v) { return v !== null && typeof v === 'object' && #spec in v; }
-      static spec(v) { return v.#spec; }
+      constructor(key, spec) {
+        if (key !== MATCHER_KEY)
+          throw new TypeError('AsymmetricMatcher is not a constructor: make a matcher with expect, as expect.any(Number)');
+        this.#spec = spec;
+      }
+      static {
+        isAsym = (v) => v !== null && typeof v === 'object' && #spec in v;
+        specOf = (v) => v.#spec;
+        // the namer the display calls for each object it prints, with the depth it prints that object at and the
+        // depth it stops at
+        matcherName = (o, depth, maxDepth) => (#spec in o ? printedText(o, depth, maxDepth) : undefined);
+      }
       asymmetricMatch(other) { return this.#spec.match(other, looseEquals); }
-      toString() { return this.#spec.display(); }
-      toAsymmetricMatcher() { return this.#spec.display(); }
+      toString() { return this.#spec.text(); }
+      toAsymmetricMatcher() { return this.#spec.asymmetric(); }
     }
-    const isAsym = AsymmetricMatcher.is;
     function matcher(kind, names, sample, inverse, match, extra) {
       const spec = {
-        kind, sample, inverse: !!inverse, hasSample: true, match,
+        // ownEquality is set here so that a script's Object.prototype.ownEquality cannot loosen a matcher's comparison
+        kind, sample, inverse: !!inverse, hasSample: true, match, ownEquality: false,
         name: inverse ? names[1] : names[0],
+        // the text a snapshot prints for the matcher (formatAsymmetric), and a failure message for a matcher without
+        // describe
         display() { return spec.name; },
+        // toString's text, which an expect.extend matcher keeps apart from display (see customMatcher)
+        text() { return spec.display(); },
+        // toAsymmetricMatcher's text
+        asymmetric() { return spec.display(); },
+        // a failure message's text for a matcher with a sample, set by the matchers that print theirs: describe(ctx)
+        // prints the sample where ctx says (see messageText), and printing is set while it runs
+        describe: undefined, printing: false,
         // matchers of the same kind and polarity whose samples are equal
         equivalent(other, eq) {
           if (other.kind !== spec.kind || other.inverse !== spec.inverse) return false;
@@ -412,8 +493,72 @@
       };
       // (defined: Object.assign would reach a setter a script put on Object.prototype for a field such as precision)
       if (extra) { const e = extra(spec), ks = keysOf(e); for (let i = 0; i < ks.length; i++) put(spec, ks[i], e[ks[i]]); }
-      return new AsymmetricMatcher(spec);
+      return new AsymmetricMatcher(MATCHER_KEY, spec);
     }
+    // the text of the sample of stringContaining, stringMatching, arrayContaining and objectContaining after their
+    // name, as Vitest prints them in a message (its pretty-format with min set), and toBeOneOf's in angle brackets: on
+    // one line with min set too, where Vitest breaks its sample over lines and names the arrays in it
+    const describeSample = (spec) => ({ describe: (ctx) => spec.name + ' ' + sampleText(spec.sample, ctx) });
+    // arrayContaining's, objectContaining's, toBeOneOf's and an expect.extend matcher's text past the depth a plain
+    // value stops at in the matcher's place: its name in brackets, as pretty-format prints an ArrayContaining there
+    // and as a plain object there prints [Object]
+    const pastDepth = (ctx) => ctx.depth + 1 > ctx.s.maxDepth;
+    const describeStructured = (spec) => ({
+      describe: (ctx) => (pastDepth(ctx) ? '[' + spec.text() + ']' : spec.name + ' ' + sampleText(spec.sample, ctx)),
+    });
+    // A failure message prints a matcher with a sample as pretty-format prints it inside a value, under the limits a
+    // plain value has at the matcher's place in the message: ctx is where that is, the formatter's settings (s, whose
+    // maxDepth is the message's depth), indentation, depth and the objects it is inside of (refs). The sample of the
+    // five matchers above takes the matcher's own place, as pretty-format prints it (an arrayContaining's items one
+    // level below the matcher, as a plain array's would be there); an expect.extend matcher's arguments are the items
+    // of that place, one level below it, so a matcher nested in its own arguments stops growing where an array nested
+    // in itself would. A sample that holds its own matcher prints [Circular] there. When printing the sample throws (a
+    // getter in it), the matcher prints by its name, so the message still reports the failure
+    function messageText(m, ctx) {
+      const spec = specOf(m);
+      if (spec.describe === undefined) return spec.display();
+      // (a sample that holds the matcher meets printing set: memoText prints [Circular] there)
+      spec.printing = true;
+      try {
+        return spec.describe(ctx);
+      } catch {
+        return spec.text();
+      } finally {
+        spec.printing = false;
+      }
+    }
+    const sampleText = (v, ctx) => format(v, ctx.s, ctx.indentation, ctx.depth, ctx.refs, false);
+    // pretty-format's settings with min set, as Vitest prints a matcher in a message, to the given depth, and the
+    // place the display (console.js) prints a matcher at
+    const messageSettings = (maxDepth) => ({ ...MESSAGE_SETTINGS, maxDepth });
+    const messageContext = (depth, maxDepth) => ({ s: messageSettings(maxDepth), indentation: '', depth, refs: [] });
+    // The text of each matcher printed for the message being built, at the top of a value or in another matcher's
+    // sample, so a getter in a sample runs once in a message: a matcher in two places prints the text of the first
+    // (unequal prints each side a second time when the first texts are alike, and a matcher on both sides prints
+    // alike). A message ends where its AssertionError is made, where the runner reports a test's failure, where printing
+    // a value for it throws (displayed) and where a test starts: endMessage starts the next one. A getter in a sample can make an AssertionError of its own, which
+    // starts a memo for its own message; the one being written is put back after it. A matcher printed inside its own
+    // sample prints [Circular] there (messageText), which is not kept
+    let printedTexts = null;
+    const endMessage = () => { printedTexts = null; };
+    // set while show prints a value as data rather than for a message (a test.each title, toContain's search text):
+    // a matcher then prints as on its own in a snapshot, reading no sample, as before samples were printed
+    let printingData = false;
+    function memoText(m, context) {
+      if (specOf(m).printing) return '[Circular]';
+      if (printedTexts === null) printedTexts = new WeakMapCtor();
+      const memo = printedTexts;
+      let text = WeakMapPrototypeGet(memo, m);
+      if (text === undefined) {
+        text = messageText(m, context());
+        WeakMapPrototypeSet(memo, m, text);
+        printedTexts = memo;
+      }
+      return text;
+    }
+    const printedText = (m, depth, maxDepth) =>
+      (printingData ? specOf(m).display() : memoText(m, () => messageContext(depth, maxDepth)));
+
     const not = (spec, v) => v !== spec.inverse;
 
     function anything() {
@@ -451,11 +596,12 @@
         for (let i = 0; i < sample.length; i++) {
           if (!(i in sample)) continue;
           let found = false;
-          for (let j = 0; j < v.length && !found; j++) found = eq(v[j], sample[i]);
+          // the sample first, as Vitest compares them: iterableEquality's stack is looked up on that side
+          for (let j = 0; j < v.length && !found; j++) found = eq(sample[i], v[j]);
           if (!found) return not(spec, false);
         }
         return not(spec, true);
-      });
+      }, describeStructured);
     }
     function enumerableSymbols(o) {
       return filterList(getOwnPropertySymbols(o), (s) => apply(propertyIsEnumerable, o, [s]));
@@ -471,9 +617,9 @@
         if (!v) return not(spec, false);
         // the actual value is boxed, so a string matches { length: 3 }; inherited members count
         const o = ObjectCtor(v);
-        for (let i = 0; i < keys.length; i++) if (!(keys[i] in o) || !eq(o[keys[i]], sample[keys[i]])) return not(spec, false);
+        for (let i = 0; i < keys.length; i++) if (!(keys[i] in o) || !eq(sample[keys[i]], o[keys[i]])) return not(spec, false);
         return not(spec, true);
-      });
+      }, describeStructured);
     }
     function stringContaining(sample, inverse) {
       const text = stringOf(sample);
@@ -481,7 +627,7 @@
       return matcher('stringContaining', ['StringContaining', 'StringNotContaining'], sample, inverse, function match(v) {
         const s = stringOf(v);
         return not(this, s !== undefined && StringPrototypeIncludes(s, text));
-      });
+      }, describeSample);
     }
     const patternFlags = (re) => { let s = ''; for (let i = 0; i < FLAG_GETTERS.length; i++) if (FLAG_GETTERS[i][1](re)) s += FLAG_GETTERS[i][0]; return s; };
     function stringMatching(sample, inverse) {
@@ -500,6 +646,9 @@
       }, (spec) => ({
         equivalent: (other) => other.kind === spec.kind && other.inverse === spec.inverse &&
           sameTextPattern(WeakMapPrototypeGet(patternOf, other.sample), WeakMapPrototypeGet(patternOf, re)),
+        // the pattern's source and flags as they were read when it was made (RegExp.prototype.toString would look
+        // them up through getters a script may replace)
+        describe: () => { const p = WeakMapPrototypeGet(patternOf, re); return spec.name + ' /' + p[0] + '/' + p[1]; },
       }));
     }
     const sameTextPattern = (a, b) => a !== undefined && b !== undefined && a[0] === b[0] && a[1] === b[1];
@@ -561,6 +710,16 @@
         if (!isSet(sample)) throw new TypeError('You must provide an array or set to toBeOneOf');
         if (setSize(sample) === 0 || apply(setHas, sample, [v])) return not(this, true);
         return not(this, someList(setMembers(sample), (x) => eq(x, v)));
+      }, (spec) => {
+        // Vitest adds toBeOneOf as it adds an expect.extend matcher: its toString is toBeOneOf (not.toBeOneOf for
+        // expect.not) and toAsymmetricMatcher that name with the sample in angle brackets; a snapshot prints it by
+        // its own name
+        const text = () => (spec.inverse ? 'not.toBeOneOf' : 'toBeOneOf');
+        return {
+          ownEquality: true, text,
+          asymmetric: () => text() + '<' + stringify(sample) + '>',
+          describe: (ctx) => (pastDepth(ctx) ? '[' + text() + ']' : text() + '<' + sampleText(sample, ctx) + '>'),
+        };
       });
     }
     function toSatisfy(predicate, inverse) {
@@ -587,116 +746,582 @@
     }
     const toBeFasterThan = benchmark(true), toBeSlowerThan = benchmark(false);
     // spec.match is called as a method so the matchers above can read their own name and polarity
+    // matchers whose answer reads the value alone and compares nothing (any may still run a class's Symbol.hasInstance)
+    const PURE_MATCHERS = ['anything', 'any', 'stringContaining', 'stringMatching', 'closeTo'];
+    const pureMatcher = (m) => ArrayPrototypeIncludes(PURE_MATCHERS, specOf(m).kind);
     function asymMatch(m, other, eq) {
-      const spec = AsymmetricMatcher.spec(m);
+      const spec = specOf(m);
       return apply(spec.match, spec, [other, eq]);
     }
 
     // ---------------- equality ----------------
-    // pairs.head lists the (actual, expected) pairs under comparison, so a cycle reads as equal. A Set or Map member
-    // is tried on a copy, so a rejected candidate leaves no pair behind to pass a later comparison.
-    const newPairs = (from) => ({ head: from ? from.head : null });
-    function seen(pairs, a, b) {
-      for (let c = pairs.head; c !== null; c = c.next) if (c.a === a && c.b === b) return true;
-      pairs.head = { a, b, next: pairs.head };
-      return false;
+    // The comparison follows Vitest's equals. path lists the (actual, expected) objects and arrays under comparison on
+    // the current path, as its eq's aStack and bStack do: a pair leaves it once compared, and a value met again on it
+    // equals only the partner it met there. A run holds what equals passes down unchanged: iters, the pairs of objects
+    // with an iterator under comparison (Sets, Maps, String objects, typed arrays and other iterables: iterableEquality's
+    // own stack, which checks the actual side alone), sparse, whether toStrictEqual's sparseArrayEquality is still
+    // among the testers (it compares the first array it meets through a fresh equals with the strict key check, so the
+    // path starts again there and it leaves the testers), types, whether toStrictEqual's typeEquality and
+    // arrayBufferEquality are among the testers (they stay there for the whole comparison, inside an asymmetric
+    // matcher too), and sub (see deepEqual). iterableEquality compares every member, value and entry through a fresh
+    // equals too, so with an empty path. The strict argument beside the run is equals' key check: whether a key
+    // holding undefined counts, and a hole differs from undefined.
+    const LOOSE_RUN = { iters: null, sparse: false, types: false, sub: undefined };
+    const STRICT_RUN = { iters: null, sparse: true, types: true, sub: undefined };
+    // equalMemo holds, for one comparison, the pairs found equal by a walk whose answer cannot depend on the path: one
+    // that met no value again on the path or the iterables' stack, no identical objects (an object member or Map key
+    // both sides hold included), no asymmetric matcher and no error (equalTaint counts each), outside a member's shape
+    // walk. Such a walk followed every key and member to its end, so a value from another path that its pair reaches
+    // would have brought it back to that pair, or to an iterable on its way. Met again with the same strictness and
+    // testers, the pair is equal on any path, so a structure that shares objects within each side is compared once per
+    // pair rather than once per path. One that shares an object with the other side is walked as often as in Vitest.
+    //
+    // A comparison keeps nothing until it has met EQUAL_MEMO_AFTER objects, so a small one pays nothing for it. A pair
+    // whose walk met no object below it is cheap to compare again and is not kept.
+    const EQUAL_MEMO_AFTER = 64;
+    let equalMemo = null, equalTaint = 0, equalVisits = 0, equalStart = 0;
+    function equalsFresh(a, b, strict, run) {
+      const savedMemo = equalMemo, savedStart = equalStart;
+      equalMemo = null;
+      equalStart = equalVisits;
+      try {
+        return deepEqual(a, b, strict, null, run);
+      } finally {
+        equalMemo = savedMemo;
+        equalStart = savedStart;
+      }
     }
-    function tryPairs(pairs, compare) {
-      const trial = newPairs(pairs);
-      if (!compare(trial)) return false;
-      pairs.head = trial.head;
-      return true;
+    const looseEquals = (a, b) => equalsFresh(a, b, false, LOOSE_RUN);
+    const strictEquals = (a, b) => equalsFresh(a, b, true, STRICT_RUN);
+    // the memo maps an actual object to its expected partners, each to a bit per strictness and sparse state, so an
+    // object shared within one side keeps every partner it was found equal to
+    const memoBit = (strict, sparse) => (strict ? 1 : 2) * (sparse ? 4 : 1);
+    function remembered(a, b, strict, run, sparse) {
+      if (equalMemo === null || run.sub) return false;
+      const partners = WeakMapPrototypeGet(equalMemo, a);
+      const bits = partners === undefined ? undefined : WeakMapPrototypeGet(partners, b);
+      return bits !== undefined && (bits & memoBit(strict, sparse)) !== 0;
     }
-    const looseEquals = (a, b) => deepEqual(a, b, false, newPairs());
-    const strictEquals = (a, b) => deepEqual(a, b, true, newPairs());
-    const isUndefinedHole = (o, i) => !(i in o);
+    function remember(a, b, strict, run, sparse, taint, visits) {
+      if (taint !== equalTaint || visits === equalVisits || equalVisits - equalStart < EQUAL_MEMO_AFTER || run.sub) return;
+      if (equalMemo === null) equalMemo = new WeakMapCtor();
+      let partners = WeakMapPrototypeGet(equalMemo, a);
+      if (partners === undefined) {
+        partners = new WeakMapCtor();
+        WeakMapPrototypeSet(equalMemo, a, partners);
+      }
+      const bits = WeakMapPrototypeGet(partners, b);
+      WeakMapPrototypeSet(partners, b, (bits === undefined ? 0 : bits) | memoBit(strict, sparse));
+    }
+    // Vitest's iterableEqualityWithStack hands every iterable below the first one in a chain that iterable's testers,
+    // so its members get sparseArrayEquality back if it was still among them there, even below an array that used it
+    const iterSparse = (run) => (run.iters === null ? run.sparse : !!run.iters.sparse);
+    // a cycle check's answer, counting a value met again as a walk the memo cannot keep
+    function tainting(paired) {
+      if (paired !== undefined) equalTaint++;
+      return paired;
+    }
+    // whether a is on the path: undefined if neither value is, else whether it is paired with b there
+    function pathPair(path, a, b) {
+      for (let c = path; c !== null; c = c.next) {
+        if (c.a === a) return c.b === b;
+        if (c.b === b) return false;
+      }
+      return undefined;
+    }
     function setMembers(s) { const out = []; apply(setForEach, s, [(x) => append(out, x)]); return out; }
     function mapEntries(m) { const out = []; apply(mapForEach, m, [(v, k) => append(out, [k, v])]); return out; }
+    const isURL = shared && shared.isURL, urlHref = shared && shared.urlHref;
+    // unmodified instances read their internal slots via the captured intrinsics so user-replaced prototype methods
+    // are not observed; subclasses, proxies, own overrides and tagged fakes fall back to the live operations Vitest uses
+    function boxValue(v, className) {
+      if (className === '[object Number]') {
+        if (ObjectGetPrototypeOf(v) === NumberPrototype && !ObjectPrototypeHasOwnProperty(v, 'valueOf'))
+          try { return NumberPrototypeValueOf(v); } catch {}
+        return v.valueOf();
+      }
+      if (className === '[object String]') {
+        if (ObjectGetPrototypeOf(v) === StringPrototype && !ObjectPrototypeHasOwnProperty(v, 'valueOf'))
+          try { return StringPrototypeValueOf(v); } catch {}
+        return v.valueOf();
+      }
+      if (ObjectGetPrototypeOf(v) === BooleanPrototype && !ObjectPrototypeHasOwnProperty(v, 'valueOf'))
+        try { return BooleanPrototypeValueOf(v); } catch {}
+      return v.valueOf();
+    }
+    function dateNumber(v) {
+      if (ObjectGetPrototypeOf(v) === DatePrototype &&
+          !ObjectPrototypeHasOwnProperty(v, 'valueOf') &&
+          !ObjectPrototypeHasOwnProperty(v, SymbolToPrimitive))
+        try { return DatePrototypeGetTime(v); } catch {}
+      return +v;
+    }
+    function regExpSourceOf(v) {
+      if (ObjectGetPrototypeOf(v) === RegExpPrototype && !ObjectPrototypeHasOwnProperty(v, 'source'))
+        try { return patternSource(v); } catch {}
+      return v.source;
+    }
+    function hasOwnFlag(v) {
+      for (let i = 0; i < FLAG_GETTERS.length; i++) if (ObjectPrototypeHasOwnProperty(v, FLAG_GETTERS[i][2])) return true;
+      return false;
+    }
+    function regExpFlagsOf(v) {
+      if (ObjectGetPrototypeOf(v) === RegExpPrototype && !ObjectPrototypeHasOwnProperty(v, 'flags') && !hasOwnFlag(v))
+        try { return patternFlags(v); } catch {}
+      return v.flags;
+    }
+    // an unmodified String object: String.prototype's constructor and iterator, no size, and index entries that are
+    // its characters in the order that iterator gives them, whatever a script did to String.prototype
+    const STRING_READS = [SymbolIterator, SymbolToPrimitive, 'toString', 'constructor', 'size'];
+    function isPlainString(v) {
+      if (ObjectGetPrototypeOf(v) !== StringPrototype || !isStringObj(v)) return false;
+      for (let i = 0; i < STRING_READS.length; i++) if (ObjectPrototypeHasOwnProperty(v, STRING_READS[i])) return false;
+      return true;
+    }
+    // Vitest's hasIterator, which decides whether two objects meet its iterableEquality
+    const hasIterator = (v) => isPlainString(v) || !!v[SymbolIterator];
+    // an unmodified typed array (a built-in kind's prototype, no iterator of its own or on that prototype) iterates
+    // with the iterator %TypedArray%.prototype had at load, whatever a script did to it: it is asked nothing
+    function isPlainTyped(v) {
+      const proto = ObjectGetPrototypeOf(v);
+      return proto !== null && ObjectGetPrototypeOf(proto) === TAP && !ObjectPrototypeHasOwnProperty(v, SymbolIterator) &&
+        !ObjectPrototypeHasOwnProperty(proto, SymbolIterator);
+    }
+    // hasIterator for a value that is no String object; kind is its typed array kind
+    const iterates = (v, kind) => (kind !== undefined && isPlainTyped(v)) || !!v[SymbolIterator];
+    // an unmodified String object's characters, from the iterator String.prototype had at load run on its primitive:
+    // an iterable that asks String.prototype nothing
+    const plainCharacters = (v) => ({ __proto__: null, [SymbolIterator]: () => {
+      const iterator = StringPrototypeIterator(StringPrototypeValueOf(v));
+      return { __proto__: null, next: () => StringIteratorNext(iterator) };
+    } });
+    // Vitest's iterableEquality for two String-tagged objects that both have an iterator: the same constructor and
+    // size, the same values from their iterators, then the same own enumerable entries (entriesEqual), each value by
+    // the matcher's compare. It asks neither for its value, so a valueOf of their own is never called. An unmodified
+    // pair is asked nothing: its characters are compared as its iterator would yield them, and its index entries,
+    // which then hold the same characters, are not read again. A subclass, an object with one of those members of its
+    // own, or a tagged object is read live, as Vitest reads it, and an unmodified object beside one is still read from
+    // the captured intrinsics, each operand by its own state.
+    // paired answers the cycle check, after the constructor check as in Vitest; compareValue takes the iterator's
+    // values and compareEntry the entries' values
+    function iterableStringsEqual(a, b, paired, compareValue, compareEntry, strict) {
+      const aPlain = isPlainString(a), bPlain = isPlainString(b);
+      if ((aPlain ? StringCtor : a.constructor) !== (bPlain ? StringCtor : b.constructor)) return false;
+      const known = paired(a, b);
+      if (known !== undefined) return known;
+      const plain = aPlain && bPlain;
+      if (plain && StringPrototypeValueOf(a) !== StringPrototypeValueOf(b)) return false;
+      if (!plain) {
+        const size = aPlain ? undefined : a.size;
+        if (size !== undefined && size !== (bPlain ? undefined : b.size)) return false;
+        const aValues = aPlain ? plainCharacters(a) : a;
+        const bIterator = (bPlain ? plainCharacters(b) : b)[SymbolIterator]();
+        for (const x of aValues) {
+          const next = bIterator.next();
+          if (next.done || !compareValue(x, next.value)) return false;
+        }
+        if (!bIterator.next().done) return false;
+      }
+      return entriesEqual(a, b, keysOf(a), keysOf(b), plain ? StringPrototypeValueOf(a).length : 0, strict, compareEntry);
+    }
+    // Vitest's iterableEquality ends with equals(Object.entries(a), Object.entries(b)): every entry of a is read once,
+    // then every one of b, the two lists must be as long, and the entries are compared from the last one down, each as
+    // a [key, value] array, its value before its key. A loose comparison counts an undefined value as a missing
+    // element of that array, so there an undefined value matches only another, and a key holding undefined still
+    // counts as an entry. shared is how many leading entries both sides are known to hold alike, which are neither
+    // read nor compared: an unmodified pair's indices, whose values were compared already and which hold no getter
+    function entriesEqual(a, b, aKeys, bKeys, shared, strict, compare) {
+      const xs = entriesFrom(a, aKeys, shared), ys = entriesFrom(b, bKeys, shared);
+      if (xs.length !== ys.length) return false;
+      for (let i = xs.length - 2; i >= 0; i -= 2) {
+        const x = xs[i + 1], y = ys[i + 1];
+        if ((!strict && (x === undefined) !== (y === undefined)) || ((strict || x !== undefined) && !compare(x, y)) ||
+            xs[i] !== ys[i]) return false;
+      }
+      return true;
+    }
+    // o's entries from the key at index from on, each key followed by its value, read once: a key is left out when it
+    // is no longer o's own when its turn comes (an earlier getter deleted it), as Object.entries leaves it out
+    function entriesFrom(o, keys, from) {
+      const out = [];
+      for (let i = from; i < keys.length; i++) {
+        const k = keys[i];
+        if (ObjectPrototypeHasOwnProperty(o, k)) {
+          append(out, k);
+          append(out, o[k]);
+        }
+      }
+      return out;
+    }
+    // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
+    // the prototype chain without calling a script's Symbol.hasInstance; a plain object throws nothing here, where a
+    // brand check would throw for it on every pair a strict comparison visits
+    function bufferKind(v) {
+      for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) {
+        if (p === DataViewPrototype) return 1;
+        if (p === ArrayBufferPrototype) return 2;
+      }
+      return 0;
+    }
+    // Vitest's arrayBufferEquality (toStrictEqual only): compares two DataViews or two ArrayBuffers byte by byte.
+    // A detached ArrayBuffer fails view construction and falls through, matching Vitest.
+    function arrayBufferEqual(a, b) {
+      const kind = bufferKind(a);
+      if (kind === 0 || bufferKind(b) !== kind) return undefined;
+      let viewA, viewB;
+      if (kind === 1 && isDataView(a) && isDataView(b)) {
+        const lenA = apply(dataViewByteLength, a, []), lenB = apply(dataViewByteLength, b, []);
+        if (lenA !== lenB) return false;
+        viewA = new Uint8Array(apply(dataViewBuffer, a, []), apply(dataViewByteOffset, a, []), lenA);
+        viewB = new Uint8Array(apply(dataViewBuffer, b, []), apply(dataViewByteOffset, b, []), lenB);
+      } else if (kind === 2 && isArrayBuffer(a) && isArrayBuffer(b)) {
+        try {
+          viewA = new Uint8Array(a);
+          viewB = new Uint8Array(b);
+        } catch {
+          return undefined;
+        }
+        if (taLength(viewA) !== taLength(viewB)) return false;
+      } else return undefined;
+      const len = taLength(viewA);
+      for (let i = 0; i < len; i++) if (viewA[i] !== viewB[i]) return false;
+      return true;
+    }
 
-    function deepEqual(a, b, strict, pairs) {
+    // Vitest's eq ends with one key step for objects and arrays alike: keys(a, hasKey) and keys(b, hasKey) must be as
+    // many, then each of a's keys, from the last one down, must be a key of b's whose values compare equal. Under the
+    // loose key check (hasDefinedKey) a key holding undefined, an undefined element and a hole are no keys, so one
+    // matches only another or a missing key, never a matcher that accepts undefined, and counting reads every value,
+    // a's before b's: a getter on either side runs, and what it throws propagates, before any pair is compared, and
+    // runs as often as there (twice on a's side, three times on b's). The strict check (hasKey) counts keys and reads a
+    // value only to compare it. aKeys and bKeys are the own enumerable keys, or null for two arrays of one length,
+    // whose keys are their indices less the holes (an index counts by `in`: a hasOwnProperty call per element made
+    // comparing a large array several times slower). compare takes the two values; when it is null they go to
+    // deepEqual with strict, below and run
+    function keysEqual(a, b, aKeys, bKeys, strict, compare, below, run) {
+      // a's keys are fixed before counting runs its getters, as Vitest's list is
+      const n = aKeys === null ? a.length : aKeys.length;
+      const skip = uncounted(a, aKeys, n, strict);
+      if (n - (skip === null ? 0 : skip.length) !== countKeys(b, bKeys, strict)) return false;
+      for (let i = n - 1, s = skip === null ? -1 : skip.length - 1; i >= 0; i--) {
+        if (s >= 0 && skip[s] === i) {
+          s--;
+          continue;
+        }
+        const k = aKeys === null ? i : aKeys[i];
+        if (!(aKeys === null ? k in b : ObjectPrototypeHasOwnProperty(b, k)) || (!strict && b[k] === undefined))
+          return false;
+        if (!(compare === null ? deepEqual(a[k], b[k], strict, below, run) : compare(a[k], b[k]))) return false;
+      }
+      return true;
+    }
+    // the positions among o's first n keys (an array's indices when keys is null) that do not count, in order, or
+    // null when every one counts. A key counts when it is no hole of an array and, under the loose check, its value,
+    // read once, is not undefined; the strict check reads none. Under the loose check a listed key counts only while
+    // it is still o's own when its turn comes, as Vitest's hasDefinedKey checks Object.hasOwn then, so a key an
+    // earlier getter deleted does not count. Only the positions left out are listed, so a key holding undefined costs
+    // one entry, not a copy of every key
+    function uncounted(o, keys, n, strict) {
+      if (strict && keys !== null) return null;
+      const listed = keys !== null;
+      let out = null;
+      for (let i = 0; i < n; i++) {
+        const k = listed ? keys[i] : i;
+        if (!((listed ? ObjectPrototypeHasOwnProperty(o, k) : k in o) && (strict || o[k] !== undefined))) {
+          if (out === null) out = [];
+          append(out, i);
+        }
+      }
+      return out;
+    }
+    // how many of o's keys count, by the same test
+    function countKeys(o, keys, strict) {
+      if (strict && keys !== null) return keys.length;
+      const listed = keys !== null, n = listed ? keys.length : o.length;
+      let count = 0;
+      for (let i = 0; i < n; i++) {
+        const k = listed ? keys[i] : i;
+        if ((listed ? ObjectPrototypeHasOwnProperty(o, k) : k in o) && (strict || o[k] !== undefined)) count++;
+      }
+      return count;
+    }
+    // the values of o's keys on an object of their own, each read once, as { ...o } copies them: a key an earlier
+    // getter deleted is left out. Returns the copy and its keys, which are keys itself when none was left out
+    function ownCopy(o, keys) {
+      const copy = { __proto__: null };
+      let kept = keys;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (ObjectPrototypeHasOwnProperty(o, k)) {
+          put(copy, k, o[k]);
+          if (kept !== keys) append(kept, k);
+        } else if (kept === keys) {
+          kept = [];
+          for (let j = 0; j < i; j++) append(kept, keys[j]);
+        }
+      }
+      return [copy, kept];
+    }
+
+    // run.sub, when set, is the shape walk a cycle closed in after it began at a Set or Map member ({ pairs }):
+    // Vitest's full comparison there still hands the members of a Set or Map, and a String object's entries, to
+    // subsetEquality, so those go back to partialEqual
+    function deepEqual(a, b, strict, path, run) {
       const am = isAsym(a), bm = isAsym(b);
-      const eq = strict ? strictEquals : looseEquals;
-      if (am && bm) return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), eq);
-      if (am) return asymMatch(a, b, eq);
-      if (bm) return asymMatch(b, a, eq);
-      // Object.is for leaves: NaN equals NaN, +0 and -0 differ
-      if (ObjectIs(a, b)) return true;
-      // distinct functions are never equal, or every schema validator would match every other
-      if (typeof a === 'function' || typeof b === 'function') return false;
+      if (am || bm) {
+        // A matcher compares with the testers the comparison has here (iterableEquality's stack, and under
+        // toStrictEqual typeEquality, arrayBufferEquality and sparseArrayEquality while it is among them), through a
+        // fresh equals with the loose key check, as Vitest's ObjectContaining and ArrayContaining call
+        // equals(sample, other, customTesters): a key holding undefined counts as missing there, and an array still
+        // compares strictly while sparseArrayEquality is among the testers. toBeOneOf takes none of the testers, as
+        // Vitest's, an expect.extend matcher, reads only the custom testers registered globally. Two matchers compare
+        // their samples with the key check of the place where they meet (strict outside a matcher or below an array,
+        // loose inside a matcher), as Vitest compares them there as objects: on this comparison's path, so a pair of
+        // matchers met again in their own samples is a cycle (#3276), and the memo keeps no pair above them. Under
+        // toMatchObject, Vitest compares two matchers as a subset, each key in a fresh equals; here they compare in
+        // full, so a cycle through their samples is decided on this path there as well. The samples compare without
+        // the shape walk's run.sub, as two matchers that partialEqual meets compare through equalsFresh.
+        if (am && bm) {
+          equalTaint++;
+          // Vitest's Object.is comes before its cycle check
+          if (a === b) return true;
+          const paired = pathPair(path, a, b);
+          if (paired !== undefined) return paired;
+          const below = { a, b, next: path };
+          const inner = { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined };
+          return specOf(a).equivalent(specOf(b), (x, y) => deepEqual(x, y, strict, below, inner));
+        }
+        const own = specOf(am ? a : b).ownEquality;
+        const loose = own || (run.iters === null && !run.sparse && !run.types);
+        let compared = false;
+        const eq = (x, y) => {
+          compared = true;
+          return loose ? looseEquals(x, y) :
+            equalsFresh(x, y, false, { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined });
+        };
+        const result = am ? asymMatch(a, b, eq) : asymMatch(b, a, eq);
+        // the memo keeps the pair only for a matcher that compared nothing, runs no script's code and took a
+        // primitive: an object it took is not walked, so a cycle through that object would go unseen
+        if (compared || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
+        return result;
+      }
+      // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
+      // so inside an iterable one compared with itself is still compared, and is unequal where it, or one it holds, is
+      // met again beside another partner
+      if (ObjectIs(a, b)) {
+        // a function is never walked, so one both sides hold hides nothing from the memo
+        if (!isObject(a) || typeof a === 'function') return true;
+        equalTaint++;
+        if (run.iters === null || !isIterableKind(a)) return true;
+      }
       if (!isObject(a) || !isObject(b)) return false;
+      if (run.types && a.constructor !== b.constructor) return false;
+      if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
+      if (run.types) {
+        const bufEq = arrayBufferEqual(a, b);
+        if (bufEq !== undefined) return bufEq;
+      }
       // different kinds of container never compare equal, nor typed arrays of different kinds
       const aArray = isArray(a), aSet = isSet(a), aMap = isMap(a), aKind = typedKind(a);
       if (aArray !== isArray(b) || aSet !== isSet(b) || aMap !== isMap(b) || aKind !== typedKind(b)) return false;
-      if (aArray) {
-        // length first: [1] never equals [1, undefined]; loosely a hole reads as undefined, strictly only as a hole
-        if (a.length !== b.length) return false;
-        if (seen(pairs, a, b)) return true;
-        for (let i = 0; i < a.length; i++) {
-          const aHole = isUndefinedHole(a, i), bHole = isUndefinedHole(b, i);
-          if (strict && (aHole || bHole)) {
-            if (aHole !== bHole) return false;
-            continue;
-          }
-          if (!deepEqual(aHole ? undefined : a[i], bHole ? undefined : b[i], strict, pairs)) return false;
+      if (run.sub && (aSet || aMap)) return partialEqual(a, b, run.sub.pairs, null, null, false);
+      // Sets and Maps ignore order (setsEqual, mapsEqual)
+      if (aSet || aMap) {
+        const paired = pairedIterable(run.iters, a, b);
+        if (paired !== undefined) {
+          equalTaint++;
+          return paired;
         }
+        if (aSet ? setSize(a) !== setSize(b) : mapSize(a) !== mapSize(b)) return false;
+        if (remembered(a, b, strict, run, run.sparse)) return true;
+        const taint = equalTaint, visits = ++equalVisits;
+        const top = iterSparse(run);
+        const inner = { iters: { a, b, next: run.iters, sparse: top }, sparse: top, types: run.types, sub: undefined };
+        // iterableEquality compares members, keys and values through equals without its strict flag: the loose key
+        // check, under toStrictEqual too, which keeps its type and sparse-array checks there
+        const same = (x, y) => deepEqual(x, y, false, null, inner);
+        if (!(aSet ? setsEqual(a, b, same) : mapsEqual(a, b, same))) return false;
+        remember(a, b, strict, run, run.sparse, taint, visits);
         return true;
       }
-      // Sets and Maps ignore order; every actual member must equal some expected member, which may match several
-      if (aSet) {
-        if (setSize(a) !== setSize(b)) return false;
-        if (seen(pairs, a, b)) return true;
-        const xs = setMembers(a), ys = setMembers(b);
-        if (xs.length !== ys.length) return false;
-        for (let i = 0; i < xs.length; i++) { const x = xs[i]; if (!someList(ys, (y) => tryPairs(pairs, (p) => deepEqual(x, y, strict, p)))) return false; }
+      // compare by Object.prototype.toString class first, as Vitest's eq does: values of different classes never equal,
+      // and boxed primitives, Dates, RegExps and Temporal objects compare by what they hold (including functions whose
+      // Symbol.toStringTag names one of these classes, before the function check below)
+      if (aKind === undefined) {
+        const className = ObjectPrototypeToString(a);
+        if (className !== ObjectPrototypeToString(b)) return false;
+        switch (className) {
+          case '[object Boolean]':
+          case '[object Number]':
+            if (typeof a !== typeof b || typeof a !== 'object') return false;
+            return ObjectIs(boxValue(a, className), boxValue(b, className));
+          case '[object String]':
+            if (typeof a !== typeof b || typeof a !== 'object') return false;
+            // two objects with an iterator meet Vitest's iterableEquality; a String-tagged object without one, and an
+            // array, compares by its valueOf alone
+            if (!aArray && hasIterator(a) && hasIterator(b)) {
+              if (run.sub && isStringProto(a) && isStringObj(a) && isStringProto(b) && isStringObj(b))
+                return partialEqual(a, b, run.sub.pairs, null, null, false);
+              const top = iterSparse(run);
+              const iters = { a, b, next: run.iters, sparse: top };
+              const values = { iters, sparse: top, types: run.types, sub: undefined };
+              // Vitest compares the entries as arrays, which toStrictEqual's sparseArrayEquality takes, and then with
+              // the strict key check
+              const entries = top ? { iters, sparse: false, types: run.types, sub: undefined } : values;
+              const entryStrict = strict || top;
+              let taint, visits;
+              const paired = (x, y) => {
+                const known = tainting(pairedIterable(run.iters, x, y));
+                if (known !== undefined) return known;
+                if (remembered(x, y, strict, run, run.sparse)) return true;
+                taint = equalTaint;
+                visits = ++equalVisits;
+                return undefined;
+              };
+              if (!iterableStringsEqual(a, b, paired, (x, y) => deepEqual(x, y, false, null, values),
+                (x, y) => deepEqual(x, y, entryStrict, null, entries), entryStrict)) return false;
+              if (visits !== undefined) remember(a, b, strict, run, run.sparse, taint, visits);
+              return true;
+            }
+            return ObjectIs(boxValue(a, className), boxValue(b, className));
+          case '[object Date]': {
+            const numA = dateNumber(a), numB = dateNumber(b);
+            return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
+          }
+          case '[object RegExp]':
+            return regExpSourceOf(a) === regExpSourceOf(b) && regExpFlagsOf(a) === regExpFlagsOf(b);
+          // read live, as Vitest reads them: a Temporal value's own equals and toString decide
+          case '[object Temporal.Instant]':
+          case '[object Temporal.ZonedDateTime]':
+          case '[object Temporal.PlainDateTime]':
+          case '[object Temporal.PlainDate]':
+          case '[object Temporal.PlainTime]':
+          case '[object Temporal.PlainYearMonth]':
+          case '[object Temporal.PlainMonthDay]':
+            return !!a.equals(b);
+          case '[object Temporal.Duration]':
+            return a.toString() === b.toString();
+        }
+      }
+      // distinct functions are never equal, or every schema validator would match every other
+      if (typeof a === 'function' || typeof b === 'function') return false;
+      const sparse = run.sparse;
+      // toStrictEqual's sparseArrayEquality compares the first array it meets through a fresh equals without itself
+      // and with the strict key check, so the path starts again at that array, and inside an asymmetric matcher the
+      // key check is strict again from there
+      if (aArray && sparse) {
+        path = null;
+        strict = true;
+        run = { iters: run.iters, sparse: false, types: run.types, sub: run.sub };
+      }
+      // two objects with an iterator meet Vitest's iterableEquality, whose stack checks the actual side alone (a
+      // String object never gets here: its class decided above)
+      const iterable = !aArray && iterates(a, aKind) && iterates(b, aKind);
+      // iterableEquality compares an iterable's own entries as arrays, so with the strict key check while
+      // sparseArrayEquality is among its testers, which an iterable below another gets back from the outer one's (inside
+      // an asymmetric matcher under toStrictEqual that turns the key check on again; elsewhere it is on already)
+      if (iterable) strict = strict || iterSparse(run);
+      const paired = iterable ? pairedIterable(run.iters, a, b) : pathPair(path, a, b);
+      if (paired !== undefined) {
+        equalTaint++;
+        return paired;
+      }
+      // length first: [1] never equals [1, undefined]; loosely a hole reads as undefined, strictly only as a hole
+      if (aArray && a.length !== b.length) return false;
+      if (remembered(a, b, strict, run, sparse)) return true;
+      const taint = equalTaint, visits = ++equalVisits;
+      if (aArray) {
+        const below = { a, b, next: path };
+        if (!keysEqual(a, b, null, null, strict, null, below, run)) return false;
+        remember(a, b, strict, run, sparse, taint, visits);
         return true;
       }
-      if (aMap) {
-        if (mapSize(a) !== mapSize(b)) return false;
-        if (seen(pairs, a, b)) return true;
-        const xs = mapEntries(a), ys = mapEntries(b);
-        if (xs.length !== ys.length) return false;
-        const entryEqual = (x, y, p) => deepEqual(x[0], y[0], strict, p) && deepEqual(x[1], y[1], strict, p);
-        for (let i = 0; i < xs.length; i++) { const x = xs[i]; if (!someList(ys, (y) => tryPairs(pairs, (p) => entryEqual(x, y, p)))) return false; }
-        return true;
-      }
+      // iterableEquality compares an iterable's own entries as arrays, through a fresh equals that
+      // sparseArrayEquality leaves, with the pair on its stack
+      const below = iterable ? null : { a, b, next: path };
+      if (iterable) run = { iters: { a, b, next: run.iters, sparse: iterSparse(run) }, sparse: false, types: run.types, sub: run.sub };
       // an error is never equal to a plain object, whose visible keys would otherwise match any error's
       const aError = isError(a), bError = isError(b);
       if (aError !== bError) return false;
-      if (strict && a.constructor !== b.constructor) return false;
       const both = aError && bError;
       // an error's stack is incidental
       const comparable = (keys) => (both ? filterList(keys, (k) => k !== 'stack') : keys);
       const aKeys = comparable(keysOf(a)), bKeys = comparable(keysOf(b));
-      if (strict && aKeys.length !== bKeys.length) return false;
-      if (seen(pairs, a, b)) return true;
       if (both) {
-        // errors of different kinds by Object.prototype.toString never compare equal (a DOMException and an Error, as
-        // in Vitest's isErrorEqual); name and message compare as values, never stringified; cause and errors only when
-        // the expected side has them
-        if (apply(objectToString, a, []) !== apply(objectToString, b, [])) return false;
-        if (!deepEqual(a.name, b.name, strict, pairs) || !deepEqual(a.message, b.message, strict, pairs)) return false;
+        equalTaint++;
+        // name and message compare as values, never stringified; cause and errors only when the expected side has them
+        if (!deepEqual(a.name, b.name, strict, below, run) || !deepEqual(a.message, b.message, strict, below, run))
+          return false;
         if (ObjectPrototypeHasOwnProperty(b, 'cause') && b.cause !== undefined &&
-            (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, pairs))) return false;
-        if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, pairs)))
+            (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, below, run))) return false;
+        if (ObjectPrototypeHasOwnProperty(b, 'errors') && (!ObjectPrototypeHasOwnProperty(a, 'errors') || !deepEqual(a.errors, b.errors, strict, below, run)))
           return false;
       }
-      // loosely, a key holding undefined matches a missing one, in either direction
-      for (let i = 0; i < aKeys.length; i++) {
-        const k = aKeys[i];
-        if (!ObjectPrototypeHasOwnProperty(b, k)) {
-          if (strict || a[k] !== undefined) return false;
+      // an iterable's own entries go to entriesEqual and other keys to keysEqual, which takes copies of two errors,
+      // as Vitest compares { ...a } with { ...b }: each value read once, a's before b's, under either key check
+      if (iterable) {
+        // two unmodified typed arrays: Vitest's iterator yields their elements, which it compares before it reads any
+        // entry, and their index entries then hold the same elements, so entriesEqual skips them, unless the received
+        // one has a named entry, whose getter could write the expected one's elements before Vitest reads them again
+        let shared = 0;
+        if (aKind !== undefined && isPlainTyped(a) && isPlainTyped(b)) {
+          const n = taLength(a);
+          if (n !== taLength(b)) return false;
+          for (let i = 0; i < n; i++) if (!ObjectIs(a[i], b[i])) return false;
+          if (aKeys.length === n) shared = n;
+        }
+        if (!entriesEqual(a, b, aKeys, bKeys, shared, strict, (x, y) => deepEqual(x, y, strict, null, run))) return false;
+      } else if (both) {
+        const ac = ownCopy(a, aKeys), bc = ownCopy(b, bKeys);
+        if (!keysEqual(ac[0], bc[0], ac[1], bc[1], strict, null, below, run)) return false;
+      } else if (!keysEqual(a, b, aKeys, bKeys, strict, null, below, run)) return false;
+      remember(a, b, strict, run, sparse, taint, visits);
+      return true;
+    }
+    // what Vitest's iterableEquality compares: an object with an iterator that is not an array
+    const isIterableKind = (v) => isSet(v) || isMap(v) ||
+      (typeof v === 'object' && !isArray(v) && (isPlainString(v) || iterates(v, typedKind(v))));
+    // every actual member must be held by the expected Set or equal some expected member, which may match several, as
+    // in Vitest's iterableEquality: a member the expected Set does not hold is compared with every expected member, even
+    // after one matched, and the first member that matches none ends the comparison
+    function setsEqual(a, b, same) {
+      const xs = setMembers(a), ys = setMembers(b);
+      for (let i = 0; i < xs.length; i++) {
+        const x = xs[i];
+        if (apply(setHas, b, [x])) {
+          // an object both Sets hold is not walked, as an identical pair is not
+          if (isObject(x)) equalTaint++;
           continue;
         }
-        if (!deepEqual(a[k], b[k], strict, pairs)) return false;
+        let found = false;
+        for (let j = 0; j < ys.length; j++) if (same(x, ys[j])) found = true;
+        if (!found) return false;
       }
-      for (let i = 0; i < bKeys.length; i++) { const k = bKeys[i]; if (!ObjectPrototypeHasOwnProperty(a, k) && (strict || b[k] !== undefined)) return false; }
+      return true;
+    }
+    // every actual entry must match the expected entry under its key or some expected entry on key and value, as in
+    // Vitest's iterableEquality: once the entry under its key fails, every expected entry's key is compared, even after
+    // one matched, and the value of each whose key matched
+    function mapsEqual(a, b, same) {
+      const xs = mapEntries(a), ys = mapEntries(b);
+      for (let i = 0; i < xs.length; i++) {
+        const x = xs[i];
+        if (apply(mapHas, b, [x[0]])) {
+          if (isObject(x[0])) equalTaint++;
+          if (same(x[1], apply(mapGet, b, [x[0]]))) continue;
+        }
+        let found = false;
+        for (let j = 0; j < ys.length; j++) if (same(x[0], ys[j][0]) && same(x[1], ys[j][1])) found = true;
+        if (!found) return false;
+      }
       return true;
     }
 
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
     // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
-    // only: a function in the prototype chain ends it, and a received function never gets here (partialEqual)
+    // only: a function in the prototype chain ends it, and a received function, primitive, null or undefined never
+    // gets here (partialWalk's checks)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
       if (ObjectPrototypeHasOwnProperty(o, k)) return true;
@@ -704,43 +1329,448 @@
         if (ObjectPrototypeHasOwnProperty(p, k)) return true;
       return false;
     }
-    // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
-    const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
-    function partialEqual(a, b, pairs, inherited) {
-      // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps and typed arrays
-      // against typed arrays
-      if (isAsym(a) || isAsym(b) || isError(b) || isSet(b) || isMap(b) ||
-          (typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs(pairs));
-      if (isArray(a) && isArray(b)) {
-        // arrays stay whole: every element is described, each one partially
-        if (a.length !== b.length) return false;
-        if (seen(pairs, a, b)) return true;
-        for (let i = 0; i < a.length; i++)
-          if (!partialEqual(isUndefinedHole(a, i) ? undefined : a[i], isUndefinedHole(b, i) ? undefined : b[i], pairs,
-            inherited))
-            return false;
+    function hasShape(shapes, v) {
+      for (let c = shapes; c !== null; c = c.next) if (c.value === v) return true;
+      return false;
+    }
+    // whether received iterable a is under comparison: undefined if not, else whether it is paired with b there, as
+    // Vitest's iterableEquality answers from its stack
+    function pairedIterable(iterablePairs, a, b) {
+      for (let c = iterablePairs; c !== null; c = c.next) if (c.a === a) return c.b === b;
+      return undefined;
+    }
+    // for a pair whose cycle check has already run
+    const unpaired = () => undefined;
+    // shapeMemo holds, for one toMatchObject or snapshot comparison, received objects that matched an expected object,
+    // with the iterables under comparison where that walk began, in a walk that answered no cycle check from the path
+    // and walked every object below the pair (shapeHits counts what breaks that: a shape object, an array or an
+    // iterable met again, and an object a Set or Map holds on both sides or an array on both sides, which is matched
+    // unwalked). Met again with
+    // the same iterables under comparison, such a pair's answer does not depend on the path, so a shape that shares
+    // one sub-object under many keys is matched once per pair, not once per path, inside a member's walk too
+    let shapeMemo = null, shapeHits = 0;
+    // toMatchObject and a snapshot's property shape both compare as Vitest's equals(a, b, [iterableEquality,
+    // subsetEquality]) does, so a snapshot's shape finds a key as toMatchObject does, never on Object.prototype
+    function partialMatch(a, b) {
+      const saved = shapeMemo;
+      shapeMemo = new WeakMapCtor();
+      try {
+        return partialEqual(a, b, null, null, null, false);
+      } finally {
+        shapeMemo = saved;
+      }
+    }
+    // The walk follows Vitest's equals(a, b, [iterableEquality, subsetEquality]). iterablePairs lists the Sets, Maps
+    // and String objects under comparison, arrayPairs the arrays since the last key or member, and activeShapes the
+    // shape objects that expected keys reached on the current path, each node also keeping the iterablePairs the walk
+    // had where its keys began (root): Vitest's subsetEquality compares every key with the testers it began with, so
+    // the iterables met since then are forgotten there. member is true for a Set member, a Map key or value, and a
+    // String object's entry value, and for the elements of an array among them: Vitest's iterableEquality hands those
+    // to its other testers before itself, so an expected object with keys there, a String object or a typed array
+    // included, is matched as a shape of its keys rather than as an iterable. A shape walk that began at such a member
+    // has a root: below its keys a Set's, Map's or String object's members start shape walks of their own, and its
+    // full comparison once a cycle closes still matches those members as shapes, as Vitest's does
+    function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {
+      // what a shape cannot describe a subset of compares in full: matchers, errors, Dates, and, outside a member,
+      // typed arrays against typed arrays, with the iterables under comparison on iterableEquality's stack
+      if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
+          (!member && typedKind(b) !== undefined && typedKind(a) !== undefined))
+        return iterablePairs === null ? looseEquals(a, b) :
+          equalsFresh(a, b, false, { iters: iterablePairs, sparse: false, types: false, sub: undefined });
+      if (member || shapeMemo === null || !isObject(a) || !isObject(b))
+        return partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member);
+      const known = WeakMapPrototypeGet(shapeMemo, a);
+      if (known !== undefined && known.b === b && known.pairs === iterablePairs) return true;
+      const hits = shapeHits;
+      const memo = shapeMemo;
+      const matched = partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member);
+      if (matched && hits === shapeHits) WeakMapPrototypeSet(memo, a, { b, pairs: iterablePairs });
+      return matched;
+    }
+    function partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member) {
+      // a member's shape walk is its own once the walk it is in began at a member (see above)
+      const memberShapes = activeShapes !== null && activeShapes.root !== null ? null : activeShapes;
+      if (isSet(b)) {
+        // Sets stay whole in size; every received member must match some expected member by the subset rule, as in
+        // Vitest's iterableEquality with subsetEquality, which tries every expected member
+        if (!isSet(a) || setSize(a) !== setSize(b)) return false;
+        const paired = pairedIterable(iterablePairs, a, b);
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
+        const xs = setMembers(a), ys = setMembers(b);
+        const next = { a, b, next: iterablePairs };
+        for (let i = 0; i < xs.length; i++) {
+          const x = xs[i];
+          if (apply(setHas, b, [x])) {
+            if (isObject(x)) shapeHits++;
+            continue;
+          }
+          let found = false;
+          for (let j = 0; j < ys.length; j++)
+            if (partialEqual(x, ys[j], next, null, memberShapes, true)) found = true;
+          if (!found) return false;
+        }
         return true;
+      }
+      if (isMap(b)) {
+        // Maps stay whole in size; every received entry must match some expected entry on both key and value by the
+        // subset rule, as in Vitest's iterableEquality with subsetEquality, which tries every expected entry's key and
+        // the value of each whose key matched
+        if (!isMap(a) || mapSize(a) !== mapSize(b)) return false;
+        const paired = pairedIterable(iterablePairs, a, b);
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
+        const xs = mapEntries(a), ys = mapEntries(b);
+        const next = { a, b, next: iterablePairs };
+        for (let i = 0; i < xs.length; i++) {
+          const xk = xs[i][0], xv = xs[i][1];
+          const held = apply(mapHas, b, [xk]);
+          if (held && isObject(xk)) shapeHits++;
+          if (held && partialEqual(xv, apply(mapGet, b, [xk]), next, null, memberShapes, true)) continue;
+          let found = false;
+          for (let j = 0; j < ys.length; j++)
+            if (partialEqual(xk, ys[j][0], next, null, memberShapes, true) &&
+                partialEqual(xv, ys[j][1], next, null, memberShapes, true)) found = true;
+          if (!found) return false;
+        }
+        return true;
+      }
+      // outside a member, two String objects with an iterator meet Vitest's iterableEquality, which runs before its
+      // subset check: each entry's value is compared as a member (the prototype check first, so a plain object throws
+      // nothing), and the pair joins the iterables under comparison, as a Set's does
+      if (!member && isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a) &&
+          hasIterator(a) && hasIterator(b)) {
+        const paired = pairedIterable(iterablePairs, a, b);
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
+        const next = { a, b, next: iterablePairs };
+        const entry = (x, y) => partialEqual(x, y, next, null, memberShapes, true);
+        return iterableStringsEqual(a, b, unpaired, entry, entry, false);
+      }
+      if (isArray(a) && isArray(b)) {
+        // arrays stay whole: every element is described, each one partially. No tester of Vitest's takes two arrays,
+        // so its eq answers Object.is before its cycle check; an identical array is matched unwalked (see shapeMemo)
+        if (a === b) {
+          shapeHits++;
+          return true;
+        }
+        if (a.length !== b.length) return false;
+        const paired = pathPair(arrayPairs, a, b);
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
+        // subsetEquality takes no array, so Vitest's eq compares two arrays with its loose key step (keysEqual): an
+        // undefined element matches only an undefined one, even where a shape without keys or an asymmetric matcher
+        // would match undefined, and every element of both is read before any is compared
+        const next = { a, b, next: arrayPairs };
+        return keysEqual(a, b, null, null, false,
+          (x, y) => partialEqual(x, y, iterablePairs, next, activeShapes, member));
       }
       // an object shape may describe an array, an array shape only an array
       if (isArray(b)) return false;
       // a function is not a shape, and a shape names no key of one, as in Vitest (its subsetEquality takes an object
       // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
-      // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
-      if (isObject(a) && isObject(b) && typeof b !== 'function') {
-        const keys = keysOf(b), callable = typeof a === 'function';
-        if (!callable && seen(pairs, a, b)) return true;
+      // full comparison below, which matches it only with itself. Nor does a shape name a key of a primitive, null or
+      // undefined, whatever the primitive's wrapper holds: like a received function, any of these matches a shape
+      // without keys only, as subsetEquality's every() over no keys is true for any received value. The one exception
+      // is a received function's key below a shape object already under comparison, which subsetEquality compares in
+      // full without asking hasPropertyInObject
+      if (isObject(b) && typeof b !== 'function') {
+        const keys = keysOf(b), holder = a !== null && (typeof a === 'object' || typeof a === 'function');
+        const root = activeShapes !== null ? activeShapes.root : iterablePairs;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
           // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
           const expected = b[k];
-          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], expected, pairs, inherited))
+          // a primitive, null or undefined holds no key. Below a shape object already under comparison Vitest reads
+          // the key off a received null or undefined and throws a TypeError; that gives no verdict, so the miss is
+          // reported as anywhere else, which is the verdict Vitest's walk gives a primitive there
+          if (!holder) return false;
+          const track = expected !== null && typeof expected === 'object';
+          // once an expected key reaches a shape object already under comparison on this path, compare the pair in full
+          // as Vitest's subsetEquality does with seenReferences; sibling keys get the parent path back, and every key
+          // the iterables under comparison where the keys began
+          if (track && hasShape(activeShapes, expected)) {
+            shapeHits++;
+            if (!equalsFresh(a[k], expected, false,
+              root !== null ? { iters: root, sparse: false, types: false, sub: { pairs: root } } : LOOSE_RUN))
+              return false;
+            continue;
+          }
+          if (typeof a === 'function' || !hasPropertyInObject(a, k) ||
+              !partialEqual(a[k], expected, root, null,
+                track ? { value: expected, next: activeShapes, root } : activeShapes, false))
             return false;
         }
         return true;
       }
-      return deepEqual(a, b, false, newPairs(pairs));
+      return looseEquals(a, b);
     }
+
+    // ---------------- the equals an expect.extend matcher is given ----------------
+    // A matcher added with expect.extend gets Vitest's equals(a, b, customTesters, strictCheck) as this.equals, and its
+    // iterableEquality and subsetEquality testers in this.utils. The comparison above builds in the testers that each
+    // of the library's own matchers passes; this one is Vitest's eq as written, with whatever testers the script passes.
+    // At each pair a matcher on one side decides first. Then each tester is called in turn, with { equals } as this,
+    // the pair and the testers, and its first answer other than undefined is the answer. Then the pair compares by its
+    // class as above (boxed primitives, Dates, RegExps, Temporal values, errors) and last by its own enumerable keys.
+    // With no tester a Set, Map or typed array is just such an object, so any two Sets or any two Maps are equal, as in
+    // Vitest. strictCheck counts a key holding undefined and tells a hole from undefined; the testers' own comparisons
+    // do not inherit it. stack lists the pairs of objects on the current path, as eq's aStack and bStack do.
+    // The class comparison below repeats deepEqual's: a change to one (#3251) is made to both.
+    function extendEquals(a, b, customTesters, strictCheck) {
+      return testerEq(a, b, null, customTesters || [], !!strictCheck);
+    }
+    ObjectDefineProperty(extendEquals, 'name', { __proto__: null, value: 'equals', configurable: true });
+    function testerEq(a, b, stack, testers, strict) {
+      const am = isAsym(a), bm = isAsym(b);
+      // a matcher on one side (two are compared below, after the testers). asymmetricMatch(other, customTesters):
+      // objectContaining and arrayContaining compare with the testers, through a fresh equals without the strict key
+      // check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
+      if (am !== bm) {
+        const m = am ? a : b;
+        const own = specOf(m).ownEquality;
+        return asymMatch(m, am ? b : a, own ? looseEquals : (x, y) => extendEquals(x, y, testers));
+      }
+      for (let i = 0; i < testers.length; i++) {
+        const r = apply(testers[i], { equals: extendEquals }, [a, b, testers]);
+        if (r !== undefined) return r;
+      }
+      // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
+      // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
+      // comparison, which has none, takes any two families as equal and never shows them to a tester. The pair goes
+      // on the stack as two objects do, so two matchers met again in their own samples are a cycle (#3276)
+      if (am) {
+        if (a === b) return true;
+        const paired = pathPair(stack, a, b);
+        if (paired !== undefined) return paired;
+        const below = { a, b, next: stack };
+        return specOf(a).equivalent(specOf(b), (x, y) =>
+          (WeakMapPrototypeGet(matcherFamilies, x) === true && WeakMapPrototypeGet(matcherFamilies, y) === true) ||
+          testerEq(x, y, below, testers, strict));
+      }
+      if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
+      if (ObjectIs(a, b)) return true;
+      if (a === null || b === null) return false;
+      const className = ObjectPrototypeToString(a);
+      if (className !== ObjectPrototypeToString(b)) return false;
+      switch (className) {
+        case '[object Boolean]':
+        case '[object String]':
+        case '[object Number]':
+          if (typeof a !== typeof b) return false;
+          if (typeof a !== 'object' && typeof b !== 'object') return ObjectIs(a, b);
+          return ObjectIs(boxValue(a, className), boxValue(b, className));
+        case '[object Date]': {
+          const numA = dateNumber(a), numB = dateNumber(b);
+          return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
+        }
+        case '[object RegExp]':
+          return regExpSourceOf(a) === regExpSourceOf(b) && regExpFlagsOf(a) === regExpFlagsOf(b);
+        case '[object Temporal.Instant]':
+        case '[object Temporal.ZonedDateTime]':
+        case '[object Temporal.PlainDateTime]':
+        case '[object Temporal.PlainDate]':
+        case '[object Temporal.PlainTime]':
+        case '[object Temporal.PlainYearMonth]':
+        case '[object Temporal.PlainMonthDay]':
+          return a.equals(b);
+        case '[object Temporal.Duration]':
+          return a.toString() === b.toString();
+      }
+      if (typeof a !== 'object' || typeof b !== 'object') return false;
+      const paired = pathPair(stack, a, b);
+      if (paired !== undefined) return paired;
+      const below = { a, b, next: stack };
+      if (className === '[object Array]' && a.length !== b.length) return false;
+      if (isError(a) && isError(b)) return errorsEqualWith(a, b, below, testers, strict);
+      const aKeys = extendKeys(a, strict);
+      let size = aKeys.length;
+      if (extendKeys(b, strict).length !== size) return false;
+      // the last key first, as eq walks them; the answer is the first key's, as a tester gave it
+      let result = true;
+      while (size--) {
+        const k = aKeys[size];
+        result = hasExtendKey(b, k, strict) && testerEq(a[k], b[k], below, testers, strict);
+        if (!result) return false;
+      }
+      return result;
+    }
+    // eq's hasKey: an own key, which loosely must hold something other than undefined
+    const hasExtendKey = (o, k, strict) => ObjectPrototypeHasOwnProperty(o, k) && (strict || o[k] !== undefined);
+    // eq's keys: the own enumerable string keys hasKey accepts, then the own enumerable symbols, whatever they hold
+    function extendKeys(o, strict) {
+      const out = filterList(keysOf(o), (k) => hasExtendKey(o, k, strict));
+      const symbols = getOwnPropertySymbols(o);
+      for (let i = 0; i < symbols.length; i++) {
+        const d = getOwnPropertyDescriptor(o, symbols[i]);
+        if (d !== undefined && d.enumerable) append(out, symbols[i]);
+      }
+      return out;
+    }
+    // Vitest's isErrorEqual: the class, name and message, the cause when the expected error has one, an
+    // AggregateError's errors, then the own enumerable properties, copied as a spread copies them
+    function errorsEqualWith(a, b, stack, testers, strict) {
+      let result = ObjectPrototypeToString(a) === ObjectPrototypeToString(b) && a.name === b.name && a.message === b.message;
+      if (typeof b.cause !== 'undefined') result = result && testerEq(a.cause, b.cause, stack, testers, strict);
+      if (AggregateErrorPrototype !== null && hasPrototype(a, AggregateErrorPrototype) && hasPrototype(b, AggregateErrorPrototype))
+        result = result && testerEq(a.errors, b.errors, stack, testers, strict);
+      return result && testerEq(spreadCopy(a), spreadCopy(b), stack, testers, strict);
+    }
+    function spreadCopy(o) {
+      const copy = {}, keys = Reflect.ownKeys(o);
+      for (let i = 0; i < keys.length; i++) {
+        const d = getOwnPropertyDescriptor(o, keys[i]);
+        if (d !== undefined && d.enumerable) put(copy, keys[i], o[keys[i]]);
+      }
+      return copy;
+    }
+    // A Set or Map whose own prototype is the realm's and that overrides none of what the testers call is read through
+    // the captured intrinsics, so a script that replaces Set.prototype's or Map.prototype's methods or iterator changes
+    // nothing here; any other one is read live, as Vitest reads it. Its Symbol.toStringTag is still read, as Vitest
+    // reads it, to choose the comparison.
+    const COLLECTION_READS = [SymbolIterator, 'size', 'has', 'get', 'constructor'];
+    function plainCollection(v) {
+      const proto = isSet(v) ? SetPrototype : isMap(v) ? MapPrototype : null;
+      if (proto === null || ObjectGetPrototypeOf(v) !== proto) return false;
+      for (let i = 0; i < COLLECTION_READS.length; i++) if (ObjectPrototypeHasOwnProperty(v, COLLECTION_READS[i])) return false;
+      return true;
+    }
+    // Vitest's hasIterator, and the constructor iterableEquality compares
+    const extendIterates = (v) => v !== null && (plainCollection(v) || isPlainString(v) || iterates(v, typedKind(v)));
+    function constructorOf(v) {
+      if (plainCollection(v)) return isSet(v) ? Set : Map;
+      return isPlainString(v) ? StringCtor : v.constructor;
+    }
+    const plainTypedArray = (v) => typedKind(v) !== undefined && isPlainTyped(v);
+    // f for each value a for-of over v gives, until f returns false
+    function eachValue(v, f) {
+      if (plainCollection(v)) {
+        const list = isSet(v) ? setMembers(v) : mapEntries(v);
+        for (let i = 0; i < list.length; i++) if (f(list[i]) === false) return;
+      } else if (plainTypedArray(v)) {
+        for (let i = 0; i < taLength(v); i++) if (f(v[i]) === false) return;
+      } else {
+        for (const x of isPlainString(v) ? plainCharacters(v) : v) if (f(x) === false) return;
+      }
+    }
+    // an iterator over the values eachValue gives, read the same way
+    function valueIterator(v) {
+      const list = plainCollection(v) ? (isSet(v) ? setMembers(v) : mapEntries(v)) : null;
+      if (list !== null || plainTypedArray(v)) {
+        let i = 0;
+        const size = list !== null ? list.length : taLength(v);
+        return {
+          __proto__: null,
+          next: () => (i < size ? { done: false, value: list !== null ? list[i++] : v[i++] } : { done: true, value: undefined }),
+        };
+      }
+      return (isPlainString(v) ? plainCharacters(v) : v)[SymbolIterator]();
+    }
+    // Vitest's iterableEquality: undefined unless both are objects with an iterator and neither is an array. Their
+    // constructors must match. A Set's members then match in any order, a Map's entries by key or by key and value,
+    // and another iterable's values in order, each through equals with the testers it was given, itself replaced by one
+    // that keeps the iterables under comparison; then their own entries compare as arrays. Like Vitest's, it checks
+    // only the actual side for a cycle.
+    function iterableEquality(a, b, customTesters = []) {
+      return iterablesEqualWith(a, b, customTesters, null);
+    }
+    function iterablesEqualWith(a, b, testers, stack) {
+      if (typeof a !== 'object' || typeof b !== 'object' || isArray(a) || isArray(b) || !extendIterates(a) ||
+          !extendIterates(b)) return undefined;
+      if (constructorOf(a) !== constructorOf(b)) return false;
+      const known = pairedIterable(stack, a, b);
+      if (known !== undefined) return known;
+      const below = { a, b, next: stack };
+      const inner = filterList(testers, (t) => t !== iterableEquality);
+      append(inner, (x, y) => iterablesEqualWith(x, y, copyList(testers), below));
+      const same = (x, y) => extendEquals(x, y, inner) === true;
+      const aSize = plainCollection(a) ? sizeOf(a) : a.size;
+      if (aSize !== undefined) {
+        if (aSize !== (plainCollection(b) ? sizeOf(b) : b.size)) return false;
+        const className = ObjectPrototypeToString(a);
+        if (className === '[object Set]') {
+          const has = plainCollection(b) ? (x) => apply(setHas, b, [x]) : (x) => b.has(x);
+          let allFound = true;
+          eachValue(a, (x) => {
+            if (has(x)) return true;
+            let found = false;
+            eachValue(b, (y) => { if (same(x, y)) found = true; });
+            if (!found) allFound = false;
+            return found;
+          });
+          return allFound;
+        }
+        if (className === '[object Map]') {
+          const plainB = plainCollection(b);
+          const has = plainB ? (k) => apply(mapHas, b, [k]) : (k) => b.has(k);
+          const get = plainB ? (k) => apply(mapGet, b, [k]) : (k) => b.get(k);
+          let allFound = true;
+          eachValue(a, (entry) => {
+            if (has(entry[0]) && extendEquals(entry[1], get(entry[0]), inner)) return true;
+            let found = false;
+            eachValue(b, (other) => { if (same(entry[0], other[0]) && same(entry[1], other[1])) found = true; });
+            if (!found) allFound = false;
+            return found;
+          });
+          return allFound;
+        }
+      }
+      const bIterator = valueIterator(b);
+      let inOrder = true;
+      eachValue(a, (x) => {
+        const next = bIterator.next();
+        if (next.done || !extendEquals(x, next.value, inner)) inOrder = false;
+        return inOrder;
+      });
+      if (!inOrder || !bIterator.next().done) return false;
+      const entries = (o) => mapList(keysOf(o), (k) => [k, o[k]]);
+      return !!extendEquals(entries(a), entries(b), inner);
+    }
+    // Vitest's subsetEquality: undefined unless the subset is an object with keys (not an array, error, Date, Set or
+    // Map); else whether the object has each of its keys, own or on a prototype below Object.prototype, holding an
+    // equal value, compared with the testers it was given and itself, which there matches nested objects as subsets
+    // too. A subset object met again inside itself compares in full, without this tester.
+    function subsetEquality(object, subset, customTesters = []) {
+      return subsetTester(filterList(customTesters, (t) => t !== subsetEquality), new WeakMapCtor())(object, subset);
+    }
+    function subsetTester(testers, seen) {
+      const tester = (object, subset) => {
+        if (!isObject(subset) || typeof subset !== 'object' || isArray(subset) || isError(subset) || isDateProto(subset) ||
+            hasPrototype(subset, SetPrototype) || hasPrototype(subset, MapPrototype)) return undefined;
+        return everyList(keysOf(subset), (key) => {
+          const expected = subset[key];
+          const tracked = expected !== null && typeof expected === 'object';
+          if (tracked) {
+            if (WeakMapPrototypeGet(seen, expected) === true) return extendEquals(object[key], expected, testers);
+            WeakMapPrototypeSet(seen, expected, true);
+          }
+          const result = object !== null && object !== undefined && subsetHasKey(object, key) &&
+            extendEquals(object[key], expected, concatLists(testers, [tester]));
+          if (tracked) WeakMapPrototypeSet(seen, expected, false);
+          return result;
+        });
+      };
+      return tester;
+    }
+    function subsetHasKey(o, k) {
+      for (let p = o; p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+        if (ObjectPrototypeHasOwnProperty(p, k)) return true;
+      return false;
+    }
+    // what this is in an expect.extend matcher: the expectation's polarity (an asymmetric matcher's own, which is set
+    // for expect.not's), the equals above and its testers
+    const extendContext = (isNot) => ({ isNot, equals: extendEquals, utils: { iterableEquality, subsetEquality } });
+    // the family object of each expect.extend call's matchers (see customMatcher)
+    const matcherFamilies = new WeakMapCtor();
 
     // ---------------- toThrow ----------------
     // the text the string and RegExp forms match: a thrown string itself, or an object's string message. A thrown
@@ -748,6 +1778,8 @@
     const ANY_SUBJECT = {}, NO_SUBJECT = {};
     function thrownSubject(v) {
       if (v === null || v === undefined) return ANY_SUBJECT;
+      // (a matcher's message would be looked up on its class's prototype, which a script reaches)
+      if (isAsym(v)) return NO_SUBJECT;
       if (isObject(v)) { const m = v.message; return typeof m === 'string' ? m : NO_SUBJECT; }
       return typeof v === 'string' ? v : NO_SUBJECT;
     }
@@ -780,7 +1812,12 @@
     }
 
     // ---------------- expect ----------------
-    class AssertionError extends Error { constructor(m) { super(m); this.name = 'AssertionError'; } }
+    // name is defined as an assignment would make it: assigning would call a setter a script put on Error.prototype
+    class AssertionError extends Error { constructor(m) { endMessage(); super(m); put(this, 'name', 'AssertionError'); } }
+    const AssertionErrorPrototype = AssertionError.prototype;
+    // an assertion's failure, by its prototype chain: instanceof would call a Symbol.hasInstance a script defined on
+    // the class, which it reaches through a failure's constructor
+    const isAssertionError = (e) => hasPrototype(e, AssertionErrorPrototype);
     let assertionCount = 0;
     let expectedAssertions = null, needAssertions = false;
 
@@ -847,7 +1884,21 @@
     const SNAPSHOT_SETTINGS = {
       callToJSON: true, escapeRegex: true, escapeString: false, indent: '  ', maxDepth: Infinity,
       maxWidth: Infinity, min: false, printBasicPrototype: false, printFunctionName: false, spacingInner: '\n',
-      spacingOuter: '\n',
+      spacingOuter: '\n', messages: false,
+    };
+    // Vitest's stringify: pretty-format's defaults to a depth of 10, strings unescaped
+    const STRINGIFY_SETTINGS = {
+      callToJSON: true, escapeRegex: false, escapeString: false, indent: '  ', maxDepth: 10, maxWidth: Infinity,
+      min: false, printBasicPrototype: true, printFunctionName: true, spacingInner: '\n', spacingOuter: '\n', plugins: [],
+      messages: false,
+    };
+    const stringify = (v) => toLF(format(v, STRINGIFY_SETTINGS, '', 0, [], false));
+    // a failure message's (messageSettings): pretty-format with min set, as Vitest's stringify(matcher, depth,
+    // { min: true }), and messages set, so a matcher inside prints its message text (messageText)
+    const MESSAGE_SETTINGS = {
+      callToJSON: true, escapeRegex: false, escapeString: false, indent: '', maxDepth: 10, maxWidth: Infinity,
+      min: true, printBasicPrototype: false, printFunctionName: true, spacingInner: ' ', spacingOuter: '', plugins: [],
+      messages: true,
     };
     const quoteString = (s, escape) => '"' + (escape ? replaceMatches(s, /["\\]/g, (m) => '\\' + m[0]) : s) + '"';
     const escapeRegExpText = (s) => replaceMatches(s, /[$()*+.?[\\\]^{|}]/g, (m) => '\\' + m[0]);
@@ -940,7 +1991,7 @@
       return null;
     }
     function formatAsymmetric(m, s, indentation, depth, refs) {
-      const spec = AsymmetricMatcher.spec(m);
+      const spec = specOf(m);
       if (ArrayPrototypeIncludes(['arrayContaining', 'objectContaining', 'stringContaining', 'stringMatching'], spec.kind))
         return spec.name + ' ' + format(spec.sample, s, indentation, depth, refs, false);
       if (spec.kind === 'schemaMatching') {
@@ -951,29 +2002,31 @@
       }
       return spec.display();
     }
-    // the items of a list as pretty-format writes them: one per line, cut at maxWidth
-    function listBody(count, item, s, indentation, closeWithComma) {
+    // the items of a list as pretty-format writes them: spacingInner between them, and a comma after the last one unless
+    // min is set. A list is cut at maxWidth and then ends with … alone; a caller passes Infinity for what
+    // pretty-format never cuts (an object's properties, a BigInt64Array, BigUint64Array or Float16Array)
+    function listBody(count, item, s, indentation, maxWidth = s.maxWidth) {
       const next = indentation + s.indent;
       let out = s.spacingOuter;
       for (let i = 0; i < count; i++) {
         out += next;
-        if (i === s.maxWidth) { out += `\u2026(${count - i})` + (closeWithComma ? '' : s.spacingOuter); break; }
-        out += item(i, next);
-        if (closeWithComma) out += i < count - 1 ? ',' + s.spacingInner : (s.min ? '' : ',');
-        else out += ',' + s.spacingInner;
+        if (i === maxWidth) { out += '\u2026'; break; }
+        out += item(i, next) + (i < count - 1 ? ',' + s.spacingInner : s.min ? '' : ',');
       }
-      return closeWithComma ? out + s.spacingOuter + indentation : out + indentation;
+      return out + s.spacingOuter + indentation;
     }
     function formatBytes(name, view, s, indentation) {
       const length = taLength(view);
-      if (length === 0) return name + ' []';
+      const prefix = s.min ? '' : name + ' ';
+      if (length === 0) return prefix + '[]';
       const signed = new Int8ArrayCtor(taBuffer(view), taByteOffset(view), length);
-      return name + ' [' + listBody(length, (i) => String(signed[i]), s, indentation, false) + ']';
+      return prefix + '[' + listBody(length, (i) => String(signed[i]), s, indentation) + ']';
     }
     function format(v, s, indentation, depth, refs, calledToJSON) {
       const fromPlugin = formatWithSerializer(v, s, indentation, depth, refs);
       if (fromPlugin) return fromPlugin.printed;
-      if (isAsym(v)) return formatAsymmetric(v, s, indentation, depth, refs);
+      if (isAsym(v))
+        return s.messages ? memoText(v, () => ({ s, indentation, depth, refs })) : formatAsymmetric(v, s, indentation, depth, refs);
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
       switch (typeof v) {
@@ -984,7 +2037,12 @@
         case 'symbol': return String(v);
       }
       if (isMock(v)) return formatMockValue(v, s, indentation, depth, refs);
-      if (typeof v === 'function') return '[Function]';
+      // pretty-format's printFunction: the name only when the settings ask for it, anonymous when it has none
+      if (typeof v === 'function') {
+        if (!s.printFunctionName) return '[Function]';
+        const fnName = v.name;
+        return '[Function ' + (typeof fnName === 'string' && fnName !== '' ? fnName : 'anonymous') + ']';
+      }
       if (brand(symbolValueOf)(v)) return String(apply(symbolValueOf, v, []));
       if (isWeakMap(v)) return 'WeakMap {}';
       if (isWeakSet(v)) return 'WeakSet {}';
@@ -1015,42 +2073,44 @@
         const prefix = s.min || (!s.printBasicPrototype && name === 'Array') ? '' : name + ' ';
         if (v.length === 0) return prefix + '[]';
         return prefix + '[' + listBody(v.length, (i, next) => (i in v ? format(v[i], s, next, depth + 1, nextRefs,
-          false) : ''), s, indentation, true) + ']';
+          false) : ''), s, indentation) + ']';
       }
       if (apply(objectToString, v, []) === '[object Arguments]') {
         const len = Math.max(0, Math.trunc(Number(v.length)) || 0);
-        if (len === 0) return 'Arguments []';
-        return 'Arguments [' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
-          indentation, false) + ']';
+        const prefix = s.min ? '' : 'Arguments ';
+        if (len === 0) return prefix + '[]';
+        return prefix + '[' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
+          indentation) + ']';
       }
       if (isMap(v)) {
         const entries = mapEntries(v);
         if (entries.length === 0) return 'Map {}';
         return 'Map {' + listBody(entries.length, (i, next) => format(entries[i][0], s, next, depth + 1, nextRefs,
-          false) + ' => ' + format(entries[i][1], s, next, depth + 1, nextRefs, false), s, indentation, false) + '}';
+          false) + ' => ' + format(entries[i][1], s, next, depth + 1, nextRefs, false), s, indentation) + '}';
       }
       if (isSet(v)) {
         const items = setMembers(v);
         if (items.length === 0) return 'Set {}';
         return 'Set {' + listBody(items.length, (i, next) => format(items[i], s, next, depth + 1, nextRefs, false), s,
-          indentation, false) + '}';
+          indentation) + '}';
       }
       const kind = typedKind(v);
       if (kind !== undefined) {
         const len = v.length;
+        const prefix = s.min ? '' : kind + ' ';
         if (StringPrototypeStartsWith(kind, 'Big') || kind === 'Float16Array') {
-          if (len === 0) return kind + ' {}';
-          return kind + ' {' + listBody(len, (i, next) => quoteString(String(i), s.escapeString) + ': ' +
-            format(v[i], s, next, depth + 1, nextRefs, false), s, indentation, false) + '}';
+          if (len === 0) return prefix + '{}';
+          return prefix + '{' + listBody(len, (i, next) => quoteString(String(i), s.escapeString) + ': ' +
+            format(v[i], s, next, depth + 1, nextRefs, false), s, indentation, Infinity) + '}';
         }
-        if (len === 0) return kind + ' []';
-        return kind + ' [' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
-          indentation, false) + ']';
+        if (len === 0) return prefix + '[]';
+        return prefix + '[' + listBody(len, (i, next) => format(v[i], s, next, depth + 1, nextRefs, false), s,
+          indentation) + ']';
       }
       if (isArrayBuffer(v)) return formatBytes('ArrayBuffer', new Uint8Array(v), s, indentation);
       if (isDataView(v)) {
         let len;
-        try { len = apply(dataViewByteLength, v, []); } catch { return 'DataView []'; }
+        try { len = apply(dataViewByteLength, v, []); } catch { return s.min ? '[]' : 'DataView []'; }
         return formatBytes('DataView', new Uint8Array(apply(dataViewBuffer, v, []), apply(dataViewByteOffset, v, []),
           len), s, indentation);
       }
@@ -1067,7 +2127,7 @@
         const k = all[i];
         const label = typeof k === 'symbol' ? String(k) : quoteString(k, s.escapeString);
         return label + ': ' + format(o[k], s, next, depth + 1, refs, false);
-      }, s, indentation, false) + '}';
+      }, s, indentation, Infinity) + '}';
     }
     function formatMockValue(fn, s, indentation, depth, refs) {
       const name = String(fn.getMockName());
@@ -1076,29 +2136,35 @@
       if (m.calls.length === 0) return '[MockFunction' + suffix + ']';
       const next = indentation + s.indent;
       return '[MockFunction' + suffix + '] {' + s.spacingOuter + next + '"calls": ' +
-        format(m.calls, s, next, depth, refs, false) + ',' + s.spacingOuter + next + '"results": ' +
+        format(m.calls, s, next, depth, refs, false) + (s.min ? ', ' : ',') + s.spacingOuter + next + '"results": ' +
         format(m.results, s, next, depth, refs, false) + (s.min ? '' : ',') + s.spacingOuter + indentation + '}';
     }
 
     // a snapshot's text: one line break before and after a multi-line value (AddSnapshotLineBreaks)
     const addSnapshotLineBreaks = (t) => (StringPrototypeIncludes(t, '\n') ? '\n' + t + '\n' : t);
     const isPropertyShape = (v) => v !== null && typeof v === 'object';
-    // the received value with the matcher's property shape put over it, for printing
-    function mergePropertyShape(actual, shape) {
+    const isMergeObject = (v) => isPropertyShape(v) && !isArray(v);
+    // the received value with the matcher's property shape put over it, for printing, as Vitest's deepMergeSnapshot
+    // puts it: at the top or under a key, a received value that is not an object other than an array keeps its place
+    // below such an object shape (a shape without keys matches a primitive, a shape with index keys an array; its
+    // isObject excludes arrays), while an array element takes the shape's place (its deepMergeArray; an element that is
+    // itself an array below an object shape makes Vitest throw, and the shape is stored)
+    function mergePropertyShape(actual, shape, element) {
       if (isAsym(shape)) return shape;
       if (isArray(actual) && isArray(shape)) {
         const merged = copyList(actual);
-        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i]));
+        for (let i = 0; i < shape.length; i++) if (i in shape) put(merged, i, mergePropertyShape(actual[i], shape[i], true));
         return merged;
       }
-      if (isPropertyShape(actual) && isPropertyShape(shape)) {
+      if (isMergeObject(actual) && isMergeObject(shape)) {
         const merged = {};
         const ak = keysOf(actual), as = getOwnPropertySymbols(actual), sk = keysOf(shape);
         for (let i = 0; i < ak.length; i++) put(merged, ak[i], actual[ak[i]]);
         for (let i = 0; i < as.length; i++) if (apply(propertyIsEnumerable, actual, [as[i]])) put(merged, as[i], actual[as[i]]);
-        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]]));
+        for (let i = 0; i < sk.length; i++) put(merged, sk[i], mergePropertyShape(actual[sk[i]], shape[sk[i]], false));
         return merged;
       }
+      if (!element && isMergeObject(shape)) return actual;
       return shape;
     }
     // an inline snapshot's common indentation removed, as Vitest's dedent does
@@ -1122,6 +2188,26 @@
     function requireSnapshots(name) {
       if (!snapshotNatives || !snapshotNatives.available())
         throw new Error(`${name} is only available when a snapshot host is installed`);
+    }
+
+    let addCustomMatcher, runPromiseMatcher, forwardPromiseMatcher;
+    // the promise of a Promise of the realm's (a subclass's included) settled by p's own state: the handlers' result,
+    // or their exception. The realm's then registers them, as on main, whatever a script made of then; the Promise
+    // that then makes through p's species (a constructor a script put on Promise.prototype.constructor or
+    // Promise[Symbol.species]) is left unread, so no species decides the outcome. A value that only inherits
+    // Promise.prototype makes then throw here, before any handler is registered
+    function settledByState(p, handlers) {
+      let resolve, reject;
+      const settled = new PromiseIntrinsic((res, rej) => { resolve = res; reject = rej; });
+      const settle = (f) => (x) => {
+        try {
+          resolve(f(x));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      apply(promiseThen, p, [settle(handlers[0]), settle(handlers[1])]);
+      return settled;
     }
 
     class Expectation {
@@ -1164,7 +2250,7 @@
         const actual = this.#actual;
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
-        const matched = !hasProperties || snapshotPartialEqual(actual, properties);
+        const matched = !hasProperties || partialMatch(actual, properties);
         const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?
           mergePropertyShape(actual, properties) : actual));
         const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received, matched), ok = outcome[0], message = outcome[1];
@@ -1190,7 +2276,7 @@
         const actual = this.#actual;
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
-        const matched = !hasProperties || snapshotPartialEqual(actual, properties);
+        const matched = !hasProperties || partialMatch(actual, properties);
         const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?
           mergePropertyShape(actual, properties) : actual));
         const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, matched,
@@ -1213,9 +2299,8 @@
       toMatchObject(...args) {
         requireExactly(args, 1, 'toMatchObject');
         const a = this.#actual, e = arg(args, 0);
-        if (!isObject(a)) return this.#not ? passed() : failed('Expected an object but received ' + show(a));
         if (!isObject(e)) return this.#not ? passed() : failed('Expected a match object but received ' + show(e));
-        this.#check(partialEqual(a, e, newPairs()), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
+        this.#check(partialMatch(a, e), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
       }
       toMatch(...args) {
         requireExactly(args, 1, 'toMatch');
@@ -1262,7 +2347,7 @@
         requireExactly(args, 1, 'toContain');
         const a = this.#actual, e = arg(args, 0);
         let found = false;
-        if (typeof a === 'string') found = StringPrototypeIncludes(a, typeof e === 'string' ? e : show(e));
+        if (typeof a === 'string') found = StringPrototypeIncludes(a, typeof e === 'string' ? e : showData(e));
         else if (isArray(a)) found = ArrayPrototypeIncludes(a, e);
         else if (isSet(a)) found = apply(setHas, a, [e]);
         this.#check(found, (n) => `Expected ${show(a)}${n} to contain ${show(e)}`);
@@ -1310,7 +2395,8 @@
           description = String(path);
         } else r = segments.length === 0 ? { found: false, value: undefined } : resolvePath(a, segments);
         const expectsValue = args.length === 2, e = arg(args, 1);
-        const ok = r.found && (!expectsValue || looseEquals(r.value, e));
+        // Vitest compares the expected value with the property's: equals(expected, value)
+        const ok = r.found && (!expectsValue || looseEquals(e, r.value));
         this.#check(ok, (n) => {
           if (!expectsValue) return `Expected ${show(a)}${n} to have property ${description}`;
           if (n) return `Expected ${show(a)} not to have property ${description} with value ${show(e)}`;
@@ -1427,7 +2513,8 @@
         const state = this.#mock();
         requireExactly(args, 1, 'toHaveReturnedWith');
         const e = arg(args, 0);
-        const ok = someList(state.results, (r) => returned(r) && looseEquals(r.value, e));
+        // Vitest compares the expected value with each result's: equals(value, result)
+        const ok = someList(state.results, (r) => returned(r) && looseEquals(e, r.value));
         if (ok !== this.#not) return passed();
         failed(`Expected mock${this.#not ? ' not' : ''} to have returned with ${show(e)}`);
       }
@@ -1469,16 +2556,76 @@
           (n) => `Expected ${show(a)}${n} to satisfy the predicate`);
       }
 
-      // custom matchers (expect.extend) run with the actual value and the polarity
-      static custom(name, fn) {
+      // custom matchers (expect.extend) run with the actual value and the polarity. A result that is an object with
+      // a then method, such as an async matcher's Promise, is settled as Vitest's JestExtendPlugin settles it: the
+      // assertion returns what result.then(settle) returns, and settle reads pass and message from the value it is
+      // given, throwing the matcher's message when that fails. The then is the first one found on the result or its
+      // prototypes below Object.prototype, so a then a script puts on Object.prototype makes no result a thenable.
+      // When that is Promise.prototype's (an async matcher's Promise, or a subclass's that keeps it), the then is not
+      // looked up, and the assertion returns a Promise of the library's own that settles in the turn
+      // result.then(settle) would. A Promise whose prototype is Promise.prototype, with no constructor of its own, is
+      // awaited while Promise.prototype.constructor is still the realm's Promise as a data property: for a Promise,
+      // Await then asks no species and no then, so no script's built-in reaches the verdict (no script runs between
+      // that check and the await). An object that only inherits Promise.prototype is no Promise: Await looks up its
+      // then, as Vitest calls it. Any other is settled through the then the realm started with, whose species (another
+      // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
+      // throws fails the assertion, but none can make a failing matcher pass. Such an assertion counts when it is
+      // made, as Vitest counts an expect call, so one nobody awaits counts for its own test and never for a later one,
+      // and so does one whose then getter throws. It is made in the static block (a script reaches the class through
+      // any expectation's constructor, so the library calls no member of it)
+      static { addCustomMatcher = (name, fn) => {
+        // the first object on o's chain below Object.prototype that has an own then, or null
+        const thenHolder = (o) => {
+          for (let p = o; p !== null && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+            if (ObjectPrototypeHasOwnProperty(p, 'then')) return p;
+          return null;
+        };
+        const awaited = async (p, settle) => settle(await p);
+        const constructorIntact = () => {
+          const d = getOwnPropertyDescriptor(PromisePrototype, 'constructor');
+          return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && d.value === PromiseIntrinsic;
+        };
+        const settledThroughRealm = (p, settle) => new PromiseIntrinsic((resolve, reject) => {
+          apply(promiseThen, p, [(v) => {
+            try {
+              resolve(settle(v));
+            } catch (e) {
+              reject(e);
+            }
+          }, reject]);
+        });
         put(Expectation.prototype, name, function (...args) {
           const callArgs = [this.#actual];
           for (let i = 0; i < args.length; i++) append(callArgs, args[i]);
-          const r = apply(fn, { isNot: this.#not, equals: looseEquals }, callArgs);
-          this.#check(!!r.pass, () => (typeof r.message === 'function' ? r.message() : String(r.message || name)));
+          const r = apply(fn, extendContext(this.#not), callArgs);
+          const message = (v) => (typeof v.message === 'function' ? v.message() : String(v.message || name));
+          const holder = r !== null && typeof r === 'object' ? thenHolder(r) : null;
+          if (holder !== null) {
+            const realm = holder === PromisePrototype;
+            let thenable = realm;
+            if (!realm) {
+              try {
+                thenable = typeof r.then === 'function';
+              } catch (e) {
+                assertionCount++;
+                throw e;
+              }
+            }
+            if (thenable) {
+              const negated = this.#not;
+              const settle = (v) => {
+                if (!!v.pass === negated) throw new AssertionError(message(v));
+              };
+              assertionCount++;
+              if (!realm) return r.then(settle);
+              return ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'constructor') &&
+                constructorIntact() ? awaited(r, settle) : settledThroughRealm(r, settle);
+            }
+          }
+          this.#check(!!r.pass, () => message(r));
         });
-        PromiseExpectation.forward(name);
-      }
+        forwardPromiseMatcher(name);
+      }; }
     }
     // (by index: a for-of over an array would call the array iterator, which a script may have replaced)
     const ALIASES = [['toBeCalled', 'toHaveBeenCalled'], ['toBeCalledTimes', 'toHaveBeenCalledTimes'],
@@ -1486,17 +2633,19 @@
     for (let i = 0; i < ALIASES.length; i++) put(Expectation.prototype, ALIASES[i][0], Expectation.prototype[ALIASES[i][1]]);
 
     // expect(promise).resolves / .rejects: each matcher waits for the outcome, then runs on the value or the reason
+    // (made in its static block, as Expectation's custom matchers are: a script reaches the class through the
+    // expectation's constructor)
     class PromiseExpectation {
       #actual; #not; #mode;
       constructor(actual, negated, mode) { this.#actual = actual; this.#not = negated; this.#mode = mode; }
       get not() { return new PromiseExpectation(this.#actual, true, this.#mode); }
-      static run(pe, name, args) {
+      static { runPromiseMatcher = (pe, name, args) => {
         const actual = pe.#actual, negated = pe.#not, mode = pe.#mode;
         if (!isPromise(actual)) {
           assertionCount++;
           return PromiseReject(new AssertionError('Expected a Promise but received ' + show(actual)));
         }
-        return apply(promiseThen, actual, [
+        return settledByState(actual, [
           (v) => {
             if (mode === 'rejects') failed('Expected Promise to reject but it resolved with: ' + show(v));
             const ex = new Expectation(v, negated, false);
@@ -1507,16 +2656,16 @@
             const ex = new Expectation(e, negated, true);
             return apply(ex[name], ex, args);
           }]);
-      }
-      static forward(name) {
-        put(PromiseExpectation.prototype, name, function (...args) { return PromiseExpectation.run(this, name, args); });
-      }
+      }; }
     }
+    forwardPromiseMatcher = (name) => {
+      put(PromiseExpectation.prototype, name, function (...args) { return runPromiseMatcher(this, name, args); });
+    };
     const matcherNames = ObjectGetOwnPropertyNames(Expectation.prototype);
     for (let i = 0; i < matcherNames.length; i++) {
       const name = matcherNames[i];
       if (name !== 'constructor' && name !== 'not' && name !== 'resolves' && name !== 'rejects')
-        PromiseExpectation.forward(name);
+        forwardPromiseMatcher(name);
     }
 
     function expect(...args) {
@@ -1544,9 +2693,7 @@
     put(expect, 'toBeFasterThan', (s, o) => toBeFasterThan(s, o, false));
     put(expect, 'toBeSlowerThan', (s, o) => toBeSlowerThan(s, o, false));
     // expect.not holds the inverse matchers; there is no inverse of any or anything
-    ObjectDefineProperty(expect, 'not', {
-      __proto__: null,
-      value: {
+    const expectNot = {
         arrayContaining: (s) => arrayContaining(s, true),
         objectContaining: (s) => objectContaining(s, true),
         stringContaining: (s) => stringContaining(s, true),
@@ -1557,12 +2704,60 @@
         toSatisfy: (s) => toSatisfy(s, true),
         toBeFasterThan: (s, o) => toBeFasterThan(s, o, true),
         toBeSlowerThan: (s, o) => toBeSlowerThan(s, o, true),
-      },
-      configurable: true,
-    });
+    };
+    ObjectDefineProperty(expect, 'not', { __proto__: null, value: expectNot, configurable: true });
     put(expect, 'assertions', (n) => { expectedAssertions = n; });
     put(expect, 'hasAssertions', () => { needAssertions = true; });
-    put(expect, 'extend', (obj) => { const keys = keysOf(obj); for (let i = 0; i < keys.length; i++) Expectation.custom(keys[i], obj[keys[i]]); });
+    // expect.extend adds each matcher to every expectation and, as Vitest does, as an asymmetric matcher on expect and
+    // expect.not, replacing what either already holds under its name
+    put(expect, 'extend', (obj) => {
+      const keys = keysOf(obj);
+      for (let i = 0; i < keys.length; i++) {
+        const name = keys[i], fn = obj[name];
+        addCustomMatcher(name, fn);
+        // Vitest makes a class for each matcher it adds, so two of its asymmetric matchers are of the same class only
+        // when one call added both
+        const family = new (class {})();
+        WeakMapPrototypeSet(matcherFamilies, family, true);
+        put(expect, name, (...sample) => customMatcher(name, fn, family, copyList(sample), false));
+        put(expectNot, name, (...sample) => customMatcher(name, fn, family, copyList(sample), true));
+      }
+    });
+    // expect.name(...sample) matches a value the matcher passes for: it is called with the value and the sample, and
+    // this as in the assertion, with isNot set for expect.not.name, which matches a value the matcher fails for.
+    // Vitest reads only pass from what it returns, so a result without one, or a matcher's Promise, does not match.
+    // It prints as name<sample> in a message and toAsymmetricMatcher, its toString as name (not.name for expect.not).
+    // A sample that holds the matcher prints it there as [Circular], as pretty-format prints a value it is inside of
+    // (stringify starts afresh for each sample, so its own check for that cannot see the matcher). The guard belongs to
+    // the matcher, not to one printing: a message that a getter in the sample prints while the matcher is printed shows
+    // the matcher there as [Circular] too
+    function customMatcher(name, fn, family, sample, inverse) {
+      let printing = false;
+      return matcher('custom', [name, 'not.' + name], sample, inverse, function match(v) {
+        const callArgs = [v];
+        for (let i = 0; i < sample.length; i++) append(callArgs, sample[i]);
+        return not(this, !!apply(fn, extendContext(this.inverse), callArgs).pass);
+      }, (spec) => ({
+        display: () => {
+          if (printing) return '[Circular]';
+          printing = true;
+          try { return spec.name + '<' + ArrayPrototypeJoin(mapList(sample, stringify), ', ') + '>'; }
+          finally { printing = false; }
+        },
+        text: () => spec.name,
+        // in a failure message each argument as Vitest's stringify prints it, with the depth of the message's place
+        describe: (ctx) => {
+          if (pastDepth(ctx)) return '[' + spec.text() + ']';
+          const s = ctx.s.min ? { ...STRINGIFY_SETTINGS, messages: true, maxDepth: ctx.s.maxDepth } : ctx.s;
+          return spec.name + '<' + toLF(ArrayPrototypeJoin(mapList(sample, (x) => format(x, s, '', ctx.depth + 1, [], false)),
+            ', ')) + '>';
+        },
+        family,
+        // Vitest compares two of them as objects: their polarity and sample, and under toStrictEqual their class
+        equivalent: (other, eq) => other.kind === 'custom' && other.inverse === spec.inverse && eq(family, other.family) &&
+          eq(sample, other.sample),
+      }));
+    }
 
     // ---------------- mocks ----------------
     function mock(...args) {
@@ -1659,7 +2854,7 @@
     }
     // a thrown value as a failure shows it (Goccia's FormatThrowValueDetail): its stack, else its message
     function throwValueDetail(v) {
-      if (isObject(v)) {
+      if (isObject(v) && !isAsym(v)) {
         let stack, message;
         try { stack = v.stack; message = v.message; } catch { return show(v); }
         if (typeof stack === 'string' && stack !== '') return stack;
@@ -1671,7 +2866,7 @@
     // named by its class, which takes the place of the "Error" its text starts with
     function describeRejection(v) {
       const text = describeThrown(v);
-      if (!isObject(v)) return text;
+      if (!isObject(v) || isAsym(v)) return text;
       let name, message, ctor;
       try { name = v.name; message = v.message; ctor = v.constructor; } catch { return text; }
       if (typeof name !== 'string' || typeof message !== 'string' || name !== 'Error') return text;
@@ -1816,7 +3011,7 @@
             continue;
           }
           runnable = true;
-          assertionCount = 0; expectedAssertions = null; needAssertions = false;
+          assertionCount = 0; expectedAssertions = null; needAssertions = false; endMessage();
           finishedHooks = [];
           const testMark = work ? work.mark() : 0;
           const label = suiteName !== '' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;
@@ -1829,10 +3024,11 @@
             if (!counted) assertionCount++;
             reportLine(`    \u274C ${item.name}${suiteName !== '' ? ' in ' + suiteName : ''}: ${consoleText}`);
             if (detail === null) detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
+            endMessage();
           };
           // what a test or hook threw: an assertion keeps its message, anything else its stack
           const thrownFailure = (e) => {
-            if (e instanceof AssertionError) fail(e.message, undefined, true);
+            if (isAssertionError(e)) fail(e.message, undefined, true);
             else fail(throwValueDetail(e));
           };
           const body = async () => {
@@ -1847,7 +3043,7 @@
               try { ret = callTest ? callTest(item.fn) : item.fn(); } catch (e) { threw = true; thrownFailure(e); }
               if (!threw && isPromise(ret)) {
                 try { await ret; } catch (e) {
-                  if (e instanceof AssertionError) fail(e.message, undefined, true);
+                  if (isAssertionError(e)) fail(e.message, undefined, true);
                   else {
                     const reason = describeRejection(e);
                     fail('Returned Promise rejected: ' + reason, 'Promise rejected: ' + reason);

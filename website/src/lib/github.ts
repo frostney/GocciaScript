@@ -1,16 +1,32 @@
 export const GITHUB_REPO_URL = "https://github.com/frostney/GocciaScript";
 export const GITHUB_RELEASES_URL =
   "https://github.com/frostney/GocciaScript/releases";
-const GITHUB_RELEASES_API_URL =
-  "https://api.github.com/repos/frostney/GocciaScript/releases/latest";
-const GITHUB_RELEASES_LIST_URL =
-  "https://api.github.com/repos/frostney/GocciaScript/releases?per_page=20";
+const GITHUB_API_URL = "https://api.github.com/repos/frostney/GocciaScript";
+
+/** Asks GitHub's API about the repository, with the token if there is one. */
+export function fetchFromGitHub(
+  path: string,
+  init: Omit<RequestInit, "headers">,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  return fetch(`${GITHUB_API_URL}/${path}`, { ...init, headers });
+}
+
+/** The version a release's tag names: older tags begin with a `v`. */
+export const versionOfTag = (tag: string) => tag.replace(/^v/i, "");
 
 export type ReleaseInfo = {
   tagName: string;
   name: string | null;
   htmlUrl: string;
   publishedAt: string | null;
+  assets: readonly { name: string; url: string; bytes: number }[];
 };
 
 // Pre-1.0 = the major version is 0. While in 0.x.y the public API is not
@@ -24,15 +40,7 @@ export function isPreStable(release: ReleaseInfo | null | undefined): boolean {
 
 export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
   try {
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    };
-    if (process.env.GITHUB_TOKEN) {
-      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-    }
-    const res = await fetch(GITHUB_RELEASES_API_URL, {
-      headers,
+    const res = await fetchFromGitHub("releases/latest", {
       next: { revalidate: 1800 },
     });
     if (!res.ok) return null;
@@ -41,6 +49,7 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       name?: string | null;
       html_url?: string;
       published_at?: string | null;
+      assets?: { name: string; browser_download_url: string; size: number }[];
     };
     if (
       typeof data.tag_name !== "string" ||
@@ -53,6 +62,13 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       name: data.name ?? null,
       htmlUrl: data.html_url,
       publishedAt: data.published_at ?? null,
+      assets: (data.assets ?? []).map(
+        ({ name, browser_download_url, size }) => ({
+          name,
+          url: browser_download_url,
+          bytes: size,
+        }),
+      ),
     };
   } catch {
     return null;
@@ -66,7 +82,7 @@ export type Semver = {
   tag: string;
 };
 
-export function parseSemverTag(t: string): Semver | null {
+function parseSemverTag(t: string): Semver | null {
   const s = t.replace(/^v/, "");
   const m = s.match(/^(\d+)\.(\d+)\.(\d+)/);
   if (!m) return null;
@@ -139,15 +155,7 @@ export function pickPrecedenceVersions(tags: string[]): string[] {
  *  filtered out so the caller can append `nightly` separately. */
 export async function fetchRecentStableTags(count = 3): Promise<string[]> {
   try {
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    };
-    if (process.env.GITHUB_TOKEN) {
-      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-    }
-    const res = await fetch(GITHUB_RELEASES_LIST_URL, {
-      headers,
+    const res = await fetchFromGitHub("releases?per_page=20", {
       next: { revalidate: 1800 },
     });
     if (!res.ok) return [];

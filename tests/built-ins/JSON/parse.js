@@ -106,6 +106,67 @@ test("JSON.parse throws on an unterminated string with an escape longer than man
   expect(() => JSON.parse('"' + "d".repeat(10000) + "\\n" + "e".repeat(10000))).toThrow(SyntaxError);
 });
 
+test("JSON.parse skips leading, internal and trailing whitespace longer than many polls", () => {
+  const ws = " \t\r\n".repeat(2500);
+  const parsed = JSON.parse(`${ws}{${ws}"a"${ws}:${ws}[${ws}1${ws},${ws}2${ws}]${ws}}${ws}`);
+  expect(parsed).toEqual({ a: [1, 2] });
+});
+
+test("JSON.parse reads long numbers that overflow to Infinity and -Infinity across polls", () => {
+  expect(JSON.parse("1".repeat(5000))).toBe(Infinity);
+  expect(JSON.parse("-" + "1".repeat(5000))).toBe(-Infinity);
+  expect(JSON.parse("1".repeat(5000) + ".5")).toBe(Infinity);
+});
+
+test("JSON.parse reads long zero decimals with signed zero preserved across polls", () => {
+  expect(Object.is(JSON.parse("0." + "0".repeat(5000)), 0)).toBe(true);
+  expect(Object.is(JSON.parse("-0." + "0".repeat(5000)), -0)).toBe(true);
+  expect(Object.is(JSON.parse("-0." + "0".repeat(5000) + "1"), -0)).toBe(true);
+});
+
+test("JSON.parse reads long numbers whose digits and exponent cancel to a finite value", () => {
+  expect(JSON.parse("0." + "0".repeat(5000) + "125e5003")).toBe(125);
+  expect(JSON.parse("1" + "0".repeat(5000) + "e-5000")).toBe(1);
+  expect(JSON.parse("1.5e+" + "0".repeat(5000) + "2")).toBe(150);
+  expect(JSON.parse("1.5e-" + "0".repeat(5000) + "1")).toBe(0.15);
+  for (const zeros of [1020, 1021, 1022, 1023, 1024, 1025]) {
+    expect(JSON.parse("0." + "0".repeat(zeros) + "5e" + (zeros + 1))).toBe(5);
+    expect(JSON.parse("1" + "0".repeat(zeros) + ".5e-" + zeros)).toBe(1);
+  }
+});
+
+test("JSON.parse rounds the exact 768-digit binary64 subnormal midpoint with trailing zeros or a sticky digit", () => {
+  // 2^-1075 = 5^1075 * 10^-1075 (768 significant digits, exact midpoint between 0 and Number.MIN_VALUE).
+  const halfMin =
+    "2.47032822920623272088284396434110686182529901307162382212792841250337753635104375932649918180817996" +
+    "1898982823477228588654633283551779698981993873980053909390631503565951557022639229085839244910518443" +
+    "5931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927" +
+    "8343384093519780155312465972635795746227664652728272200563740064854999770965994704540208281662262378" +
+    "5739345073633900796776193057750674017632467360096895134053553745851666113422376667860416215968046191" +
+    "4467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668" +
+    "2350898633885879256283027559956575244555072551893136908362547791869486679949683240497058210285131854" +
+    "51396213837722826145437693412532098591327667236328125";
+  expect(JSON.parse(halfMin + "0".repeat(1000) + "e-324")).toBe(0);
+  expect(JSON.parse(halfMin + "0".repeat(1000) + "1e-324")).toBe(Number.MIN_VALUE);
+});
+
+test("JSON.parse hands a reviver the full source text of a long number", () => {
+  const raw = "1" + "0".repeat(5000) + "e-5000";
+  let seenSource = "";
+  const revived = JSON.parse(raw, (_key, value, context) => {
+    seenSource = context.source;
+    return value;
+  });
+  expect(revived).toBe(1);
+  expect(seenSource).toBe(raw);
+});
+
+test("JSON.parse throws on malformed long numbers", () => {
+  expect(() => JSON.parse("1".repeat(5000) + ".")).toThrow(SyntaxError);
+  expect(() => JSON.parse("1".repeat(5000) + "e+")).toThrow(SyntaxError);
+  expect(() => JSON.parse("0" + "1".repeat(5000))).toThrow(SyntaxError);
+});
+
 // The grammar has no nesting limit. The engine parses containers thousands
 // deep, and past its nesting bound (10,000) or the thread's native stack guard
 // it throws a RangeError instead of exhausting the native stack.
@@ -554,4 +615,34 @@ describe.runIf(typeof Goccia !== "undefined")("explicit GC during parse", () => 
     expect(sources).toEqual(["1", "2"]);
     expect(result).toEqual({ a: 1, b: 2 });
   });
+});
+
+test("JSON.parse rounds the smallest subnormal midpoint accurately", () => {
+  const minMidDigits = (5n ** 1075n).toString();
+  const minMid = minMidDigits[0] + "." + minMidDigits.slice(1);
+  expect(JSON.parse(minMid + "0".repeat(1000) + "e-324")).toBe(0);
+  expect(JSON.parse(minMid + "0".repeat(1000) + "1e-324")).toBe(Number.MIN_VALUE);
+});
+
+test("JSON.parse rounds the overflow midpoint around Number.MAX_VALUE", () => {
+  const overflowMid = (((1n << 54n) - 1n) * (1n << 970n)).toString();
+  const overflowBelow = ((((1n << 54n) - 1n) * (1n << 970n)) - 1n).toString();
+  expect(JSON.parse(overflowMid + "." + "0".repeat(1000))).toBe(Infinity);
+  expect(JSON.parse(overflowBelow + "." + "9".repeat(1000))).toBe(Number.MAX_VALUE);
+});
+
+test("JSON.parse converts long fractional and negative-exponent decimals", () => {
+  expect(JSON.parse("0." + "1".repeat(50000))).toBe(1 / 9);
+  expect(JSON.parse("1".repeat(50000) + "e-50000")).toBe(1 / 9);
+});
+
+test("JSON.parse converts decimals whose exponent past 1,000,000 is cancelled by zeros", () => {
+  const millionOneZeros = "0".repeat(1000001);
+  expect(JSON.parse("0." + millionOneZeros + "1e1000001")).toBe(0.1);
+  expect(JSON.parse("1" + millionOneZeros + "e-1000001")).toBe(1);
+});
+
+test("JSON.parse gives Infinity or zero, with the sign kept, for an exponent with no digits to cancel it", () => {
+  expect(JSON.parse("1e100000000000000000000")).toBe(Infinity);
+  expect(Object.is(JSON.parse("-1e-100000000000000000000"), -0)).toBe(true);
 });

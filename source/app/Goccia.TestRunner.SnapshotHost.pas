@@ -83,7 +83,7 @@ var
   Bytes: TBytes;
   Stream: TFileStream;
 begin
-  ForceDirectories(ExtractFileDir(APath));
+  ForceHostDirectories(ExtractFileDir(APath));
   Bytes := EncodeUTF8WithReplacement(AContent);
   Stream := TFileStream.Create(APath, fmCreate);
   try
@@ -537,13 +537,6 @@ begin
   Result := Copy(ASource, LineStart, Index - LineStart);
 end;
 
-function EscapeInlineSnapshot(const AValue: string): string;
-begin
-  Result := StringReplace(AValue, '\', '\\', [rfReplaceAll]);
-  Result := StringReplace(Result, '`', '\`', [rfReplaceAll]);
-  Result := StringReplace(Result, '${', '\${', [rfReplaceAll]);
-end;
-
 function PrepareInlineSnapshot(const ASnapshot, ASource: string;
   const ACallOffset: Integer; const ALineBreak: string): string;
 var
@@ -552,7 +545,7 @@ var
   Lines: TStringList;
   Snapshot: string;
 begin
-  Snapshot := EscapeInlineSnapshot(TrimSnapshot(ASnapshot));
+  Snapshot := EscapeSnapshotTemplateString(TrimSnapshot(ASnapshot));
   Lines := TStringList.Create;
   try
     Lines.Text := Snapshot;
@@ -900,7 +893,7 @@ var
 begin
   RequireRealSnapshotPath;
   Directory := ExtractFileDir(FSnapshotPath);
-  if not DirectoryExists(Directory) and not ForceDirectories(Directory) then
+  if not ForceHostDirectories(Directory) then
     raise Exception.Create('Cannot create snapshot directory: ' +
       ShownHostPath(Directory));
   RequireRealSnapshotPath;

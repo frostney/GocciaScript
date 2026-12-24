@@ -18,6 +18,8 @@ type
     class function Create(const ACapacity: Integer = DEFAULT_CAPACITY): TStringBuffer; static; {$IFDEF FPC}inline;{$ENDIF}
     procedure Append(const S: UnicodeString); {$IFDEF FPC}inline;{$ENDIF}
     procedure AppendChar(const C: WideChar); {$IFDEF FPC}inline;{$ENDIF}
+    // Replaces the character at AIndex, which counts from 1.
+    procedure ReplaceChar(const AIndex: Integer; const C: WideChar);
     { S and the platform's line break (sLineBreak) }
     procedure AppendLine(const S: UnicodeString);
     procedure Clear; {$IFDEF FPC}inline;{$ENDIF}
@@ -46,6 +48,12 @@ begin
   end;
   Inc(FLen);
   FData[FLen] := C;
+end;
+
+procedure TStringBuffer.ReplaceChar(const AIndex: Integer;
+  const C: WideChar);
+begin
+  FData[AIndex] := C;
 end;
 
 procedure TStringBuffer.Append(const S: UnicodeString);

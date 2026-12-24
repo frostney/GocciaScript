@@ -11,6 +11,7 @@ import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
+import { expectGrowsLinearly, parseWork } from "./test-cli/growth";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -383,6 +384,11 @@ console.log("Language early errors use the CLI parser...");
     {
       desc: "continue to a non-iteration label",
       source: "block: { continue block; }\n",
+      args: ["--compat-label"],
+    },
+    {
+      desc: "unlabeled break in a labeled block outside a loop or switch",
+      source: "block: { break; }\n",
       args: ["--compat-label"],
     },
     {
@@ -943,6 +949,29 @@ console.log("Strict-mode escapes in a string that names something...");
     assertSyntaxError(source, `\\1, \\8 or \\9 in ${desc}`, args, { messageIncludes: DECIMAL, line: 1, column });
 }
 
+// -- A string module export name that is not well-formed Unicode -------------
+
+console.log("A string module export name that is not well-formed Unicode...");
+{
+  // ES2026 §16.2.1.1: a ModuleExportName that is a StringLiteral whose SV is
+  // not well-formed Unicode (a lone surrogate) is a Syntax Error. A data
+  // module's namespace lists such a key (#3012); source text cannot name it.
+  // These rows are guards: main already gave this error at each place; they
+  // pin that a data module's namespace listing such keys leaves it so.
+  const MESSAGE = "String-literal module export names must be well-formed Unicode";
+  const MODULE = ["--source-type=module"];
+  const rows: [string, string, number][] = [
+    ["an import name that is a lone lead surrogate", 'import { "\\ud800" as x } from "./d.json";\n', 10],
+    ["an import name after a default import that is a lone lead surrogate", 'import d, { "\\ud800" as x } from "./d.json";\n', 13],
+    ["an export name that is a lone trail surrogate", 'const v = 1; export { v as "\\udc00" };\n', 28],
+    ["a namespace export name that is a lone lead surrogate", 'export * as "\\ud800" from "./d.json";\n', 13],
+    ["a re-exported name that ends in a lead surrogate", 'export { "a\\ud800" as b } from "./d.json";\n', 10],
+    ["a re-export's export name that is a reversed pair", 'export { b as "\\udc00\\ud800" } from "./d.json";\n', 15],
+  ];
+  for (const [desc, source, column] of rows)
+    assertSyntaxError(source, desc, MODULE, { messageIncludes: MESSAGE, line: 1, column });
+}
+
 // -- [no LineTerminator here] restrictions ------------------------------------
 
 console.log("[no LineTerminator here] restrictions...");
@@ -1415,19 +1444,108 @@ console.log("Unsupported/default-disabled syntax errors by default...");
     throw new Error(`Expected SyntaxError without ASI, got: ${compatVarNoAsiRes.json.error?.type}`);
 }
 
-// -- await using outside [+Await] code (ADR 0230) ------------------------------
+// -- await outside [+Await] code (ADR 0230 for await using) --------------------
 
 // ES2027 §14.3.1 / §14.7.5: an await using declaration and a
 // for (await using ...) head are [+Await] grammar only. Script code refuses
 // them outside async functions, in a block too, and a class static block
 // refuses them in every goal (§15.7.1); a synchronous function has no await.
+// ES2026 §15.8 / §14.7.5: an await expression and a for await head are the
+// same. Script code can name a variable `await`, so there an await expression
+// is refused where the token after `await` cannot go on after a name; module
+// code cannot, so there any operand shows that the operator was meant.
 // Each is the parser's SyntaxError at the `await`, with its caret and
-// suggestion, not the compiler's internal error.
-console.log("await using outside [+Await] code...");
+// suggestion, not the compiler's internal error nor a missing `;` or `)`.
+console.log("await outside [+Await] code...");
 {
   const SCRIPT_HINT = "Wrap it in an async function, or run the file as a module";
   const SYNC_HINT = "Wrap in an async function or use 'using' for synchronous disposal";
+  const ASYNC_HINT = "Make the enclosing function async (a constructor, getter or setter cannot be)";
+  const BODY_HINT = "Await the value in the body of an async function";
+  const AWAIT_SYNC = "'await' is only valid in async functions and at the top level of modules";
+  const FOR_AWAIT_SYNC = "'for await' is only valid in async functions and at the top level of modules";
+  const SCRIPT = ["--source-type=script"];
+  const MODULE = ["--source-type=module"];
+  // In a synchronous function, every operand that cannot follow a name
+  const operands = [
+    "1", "1n", "'s'", "true", "false", "null", "this", "new Map()", "class {}", "import('./x.js')", "{}",
+    "typeof 1", "void 0", "~1", "delete box.x", "#x in box", "load()", "from()", "async () => {}", "x => x",
+    "await load()",
+  ].flatMap((operand) =>
+    [[], MODULE].map((args) =>
+      [`await ${operand} in a synchronous function (${mode(args)})`, `const f = () => {\n  await ${operand};\n};\n`,
+        args, AWAIT_SYNC, 2, 3, ASYNC_HINT] as const));
+  // Wherever the expression stands, the `await` is reported and not what the
+  // code around it misses
+  const positions = ([
+    ["an initializer", "const f = () => { const r = await load(); };\n", 29],
+    ["a return value", "const f = () => { return await load(); };\n", 26],
+    ["a concise body", "const f = () => await load();\n", 17],
+    ["an argument", "const f = () => { use(await load()); };\n", 23],
+    ["a condition", "const f = () => { if (await load()) {} };\n", 23],
+    ["a template", "const f = () => `${await load()}`;\n", 20],
+    ["a for-of iterable", "const f = () => { for (const x of await load()) {} };\n", 35],
+    ["a binary operand", "const f = () => 1 + await load();\n", 21],
+    ["a method", "class C { m() { await load(); } }\n", 17],
+    ["a statement in a constructor", "class C { constructor() { await load(); } }\n", 27],
+    ["a statement in a getter", "const o = { get x() { return await load(); } };\n", 30],
+    ["a statement in a setter", "const o = { set x(v) { await load(); } };\n", 24],
+    ["a callback in an async function", "const f = async () => { xs.forEach((x) => { await load(x); }); };\n", 45],
+    ["a statement in a function in a class field initializer", "class C { x = () => { await load(); }; }\n", 23],
+    ["a statement in a function in a parameter default", "const f = (a = () => { await load(); }) => a;\n", 24],
+  ] as const).map(([where, source, column]) =>
+    [`an await expression as ${where}`, source, [], AWAIT_SYNC, 1, column, ASYNC_HINT] as const);
+  // These two have no await in a module or an async function either, so the
+  // message names them
+  const constructs = ([
+    ["a class field initializer", "class C { x = await load(); }\n", 15],
+    ["a class field initializer", "const f = async () => { class C { static #x = [await load()]; } };\n", 48],
+    ["a class field initializer", "const f = (a = class { x = await load(); }) => a;\n", 28],
+    ["function parameters", "const f = (a = await load()) => a;\n", 16],
+    ["function parameters", "const f = ({ a = await load() }) => a;\n", 18],
+    ["function parameters", "const o = { m(a = await load()) {} };\n", 19],
+    ["function parameters", "class C { x = (a = await load()) => a; }\n", 20],
+    // a setter's parameter is the setter's own code, whatever is around it (#2841)
+    ["function parameters", "const o = { set x(a = await 1) {} };\n", 23],
+    ["function parameters", "class C { set x(a = await 1) {} }\n", 21],
+    ["function parameters", "class C { static set x({ a = await 1 }) {} }\n", 30],
+    ["function parameters", "class C { x = { set y(a = await 1) {} }; }\n", 27],
+    ["function parameters", "class C { static { ({ set x(a = await 1) {} }); } }\n", 33],
+    ["function parameters", "const f = async () => ({ set x(a = await 1) {} });\n", 36],
+  ] as const).flatMap(([where, source, column]) =>
+    [[], SCRIPT, MODULE].map((args) =>
+      [`await in ${where}: ${JSON.stringify(source)} (${mode(args)})`, source, args,
+        `await is not allowed in ${where}`, 1, column, BODY_HINT] as const));
   for (const [desc, source, args, message, line, column, hint] of [
+    ...operands,
+    ...positions,
+    ...constructs,
+    ["a for await without a parenthesis in a synchronous function", "const f = () => { for await x; };\n", [],
+      FOR_AWAIT_SYNC, 1, 23, ASYNC_HINT],
+    ["a for await in a synchronous function", "const f = () => {\n  for await (const x of xs) {}\n};\n", [],
+      FOR_AWAIT_SYNC, 2, 7, ASYNC_HINT],
+    ["a for await in a static block in a synchronous function",
+      "const f = () => { class C { static { for await (const x of xs) {} } } };\n", [],
+      "await is not allowed in a class static block", 1, 42, ""],
+    ["a top-level await in a Script", "await load();\n", SCRIPT,
+      "'await' is only valid in async functions and modules", 1, 1, SCRIPT_HINT],
+    // valid in a Script, which can name a variable `await`
+    ["await (x) in a Module's synchronous function", "const f = () => { await (load()); };\n", MODULE,
+      AWAIT_SYNC, 1, 19, ASYNC_HINT],
+    ["await [x] after an import", "import 'goccia';\nconst f = () => { await [load()]; };\n", [],
+      AWAIT_SYNC, 2, 19, ASYNC_HINT],
+    ["await and an operand on the next line in a Module", "const f = () => { await\nload(); };\n", MODULE,
+      AWAIT_SYNC, 1, 19, ASYNC_HINT],
+    // a setter's parameter takes no yield from the generator around it (#2841)
+    ["yield and an operand in a setter's parameter in a generator",
+      "const o = { *g() { return { set x(a = yield 1) {} }; } };\n", [],
+      "Expected \")\" after setter parameter", 1, 45, ""],
+    // no operand: a Module is told that `await` cannot be a name
+    ["await as a name in a setter's parameter in an async function in a Module",
+      "const f = async () => ({ set x(a = await) {} });\n", MODULE,
+      "Module code must not use await as an identifier", 1, 36, ""],
+    ["await as a name in a Module", "const f = () => { use(await); };\n", MODULE,
+      "Module code must not use await as an identifier", 1, 23, ""],
     ["a top-level await using in a Script", "await using r = null;\n", ["--source-type=script"],
       "'await using' is only valid in async functions and modules", 1, 1, SCRIPT_HINT],
     ["an await using in a Script's block", "{ await using r = null; }\n", ["--source-type=script"],
@@ -1980,6 +2098,7 @@ console.log("JSX preprocessor termination...");
 
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
+  // U+2028 and U+2029 end a line as a line feed does.
   for (const [label, source] of [
     ["comment and line break after <", "const createElement = (t, p) => p;\nconst el = </* c */\n  div />;\nnotDefined;\n"],
     ["line break inside a closing tag", "const createElement = (t, p) => p;\nconst el = <div>x</div\n>;\nnotDefined;\n"],
@@ -1990,32 +2109,65 @@ console.log("JSX preprocessor termination...");
     ["line break after a tag's last spread", "const createElement = (t, p) => p;\nconst el = <div {...{ q: 1 }}\n/>;\nnotDefined;\n"],
     ["line break after a shorthand's name", "const createElement = (t, p) => p;\nconst q = 1, el = <div {q\n} />;\nnotDefined;\n"],
   ] as const) {
-    const res = runLoaderJson(source, [], { timeout: JSX_SCAN_TIMEOUT_MS });
-    if (res.json.error?.type !== "ReferenceError" || res.json.error?.line !== 4)
-      throw new Error(`JSX ${label}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
+    for (const lineEnd of ["\n", "\u2028", "\u2029"]) {
+      const res = runLoaderJson(source.replaceAll("\n", lineEnd), [], { timeout: JSX_SCAN_TIMEOUT_MS });
+      if (res.json.error?.type !== "ReferenceError" || res.json.error?.line !== 4)
+        throw new Error(`JSX ${label}, lines ended by ${JSON.stringify(lineEnd)}: expected a ReferenceError on line 4, got ${JSON.stringify(res.json.error)}`);
+    }
   }
 
-  // A byte at or above #128 is one byte of a multi-byte character. Embedding it
-  // literally would put a truncated sequence into the diagnostic and from there
-  // into the JSON error envelope, so the transformer renders it as '\xNN'.
-  // The stall needs a preceding well-formed attribute: a non-ASCII byte in the
-  // first attribute position makes IsJSXStart reject the construct as non-JSX
-  // before the attribute scan ever begins.
+  // The same for a syntax error, whose line the source map gives, after a
+  // container that holds only a comment and is left out of the output.
+  for (const lineEnd of ["\n", "\u2028", "\u2029"])
+    assertSyntaxError(`const a = <p>{// c${lineEnd}}</p>;${lineEnd}const = 3;`,
+      `JSX container with only a comment, lines ended by ${JSON.stringify(lineEnd)}`, [], {
+        timeout: JSX_SCAN_TIMEOUT_MS,
+        line: 3,
+      });
+
+  // With automatic semicolons, U+2028 and U+2029 end a statement, so an
+  // element can start the next one.
+  for (const lineEnd of ["\n", "\u2028", "\u2029"]) {
+    const res = runLoaderJson(`const createElement = (t) => t; let n = 1; n++${lineEnd}<b />; n;`, ["--compat-asi"], { timeout: JSX_SCAN_TIMEOUT_MS });
+    if (!res.json.ok)
+      throw new Error(`JSX element after a statement ended by ${JSON.stringify(lineEnd)}: ${JSON.stringify(res.json.error)}`);
+  }
+
+  // The transformer names a non-ASCII character as '\x' and its code point in
+  // hex, so the diagnostic stays ASCII on its way into the JSON error envelope.
+  // The stall needs a preceding well-formed attribute: a non-ASCII character in
+  // the first attribute position makes IsJSXStart reject the construct as
+  // non-JSX before the attribute scan ever begins.
   {
     const nonAsciiSource = 'const element = <svg fill="a" \u00fcnter="b" />;\n';
-    const label = "non-ASCII attribute byte";
+    const label = "non-ASCII attribute character";
     const res = runLoaderJson(nonAsciiSource, [], {
       timeout: JSX_SCAN_TIMEOUT_MS,
     });
     const message = String(res.json.error?.message ?? "");
     if (res.json.error?.type !== "SyntaxError")
       throw new Error(`${label}: expected a SyntaxError, got ${JSON.stringify(res.json.error)}`);
-    if (!/Unsupported attribute syntax at "\\x[0-9a-f]{2}"/.test(message))
-      throw new Error(`${label}: the stalled byte should be reported as a complete lowercase hex escape, got ${message}`);
+    if (message !== 'JSX: Unsupported attribute syntax at "\\xfc"')
+      throw new Error(`${label}: U+00FC should be reported as its code point in lowercase hex, got ${JSON.stringify(message)}`);
     // The whole point of the escape: nothing outside printable ASCII may
-    // reach the envelope, because a lone high byte is not valid UTF-8.
+    // reach the envelope.
     if (/[^\x09\x0a\x0d\x20-\x7e]/.test(message))
       throw new Error(`${label}: the diagnostic should stay ASCII-only, got ${JSON.stringify(message)}`);
+  }
+
+  // A character outside the Basic Multilingual Plane is named by its whole
+  // code point, not by the first of the two UTF-16 code units it takes.
+  {
+    const astralSource = 'const element = <svg fill="a" \u{1F600}nter="b" />;\n';
+    const label = "attribute character outside the Basic Multilingual Plane";
+    const res = runLoaderJson(astralSource, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+    });
+    const message = String(res.json.error?.message ?? "");
+    if (res.json.error?.type !== "SyntaxError")
+      throw new Error(`${label}: expected a SyntaxError, got ${JSON.stringify(res.json.error)}`);
+    if (message !== 'JSX: Unsupported attribute syntax at "\\x1f600"')
+      throw new Error(`${label}: the character should be named by its code point, got ${JSON.stringify(message)}`);
   }
 
   // The attribute-list stall is extension-sensitive, so it is pinned to real
@@ -2065,6 +2217,30 @@ console.log("JSX preprocessor termination...");
       if (normalizeLineEndings(res.json.output) !== "ab\n")
         throw new Error(`${label}: expected "ab", got ${JSON.stringify(res.json.output)}`);
     }
+
+    // In a TypeScript file a `<` after `new` opens the type parameters of a
+    // constructor type, so an element there is refused, as in TypeScript. A
+    // JavaScript file takes one (tests/language/jsx/new-element.jsx).
+    const newElementFile = join(tmp, "new-element.tsx");
+    writeFileSync(newElementFile, "class K {}\nconst createElement = (tag) => tag;\nnew <K />();\n");
+    assertSyntaxError("", "an element after new in a .tsx file", [newElementFile], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message: "Expected expression",
+      line: 3,
+      column: 5,
+    });
+
+    // The JSX transformer asks a parser of its own whether a `<` after `new`
+    // and a name opens type arguments. What that parser's lexer refuses, such
+    // as the lone quote of an element's text, must not cost a copy of the
+    // source's lines each time, which grows with the square of the size. On
+    // x86_64 Linux one read of 8,000 comparisons took at most 1.2 times as
+    // long as eight of 1,000, and with that copy at least 5.7 times; neither
+    // was measured on the macOS Intel runner.
+    expectGrowsLinearly("comparisons after new with a quote in an element's text", tmp, {
+      ...parseWork({ before: "", open: "new a < (<i>it's</i>);\n", inner: "", close: "", after: "" }, { jsx: true, fileName: "t.tsx" }),
+      unit: "comparisons",
+    }, 1000, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
@@ -2779,42 +2955,39 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time. The bound is on the report's own `compile_ns`, the time
-      // spent lexing, parsing and compiling, and not on the whole process's
-      // wall-clock time, which also counts start-up and the report write: a
-      // busy CI runner once took more than 3 s over a run whose parse had
-      // already finished (#3106). The compile profiler has no counter for the
+      // linear time. With `IsReturnTypeStart` scanning back to the matching '('
+      // again, the quadratic parse fixed in #2774, each shape at 16,000 levels
+      // took 23 s or more to compile on x86_64 Linux. goccia:ast's `parse`
+      // reads the same types with the same parser (the type syntax check that
+      // calls IsReturnTypeStart), so the check times one read of 4,000 levels
+      // of each shape against eight of 500 in one process
+      // (scripts/test-cli/growth.ts). On the macOS Intel runner a linear read
+      // took at most 2.65 times as long in 700 checks of these shapes, 628 of
+      // them beside the CLI checks and 72 alone, and that regression at least
+      // 6.7 times as long (6.85 on an arm64 Mac), so the bound is 4. It fails
+      // on growth near the square of the size, not on a parse that is slower in
+      // proportion to its size or grows as n^1.6, and it times the parse, not
+      // the compile after it. The compile profiler has no counter for the
       // return-type scan, so no count can stand in for the time here, as
-      // verifyArrowProbeBound's does in test-cli-profiling.ts. On x86_64
-      // Linux each shape compiles in under 0.1 s; with `IsReturnTypeStart`
-      // scanning back to the matching '(' again, the quadratic parse fixed in
-      // #2774, each takes 23 s or more. The wall-clock timeout only guards
-      // against a hang, and on that machine it is long enough for such a
-      // quadratic parse to finish and report its compile time.
-      const NESTED_PREDICATE_COMPILE_LIMIT_MS = 2_000;
+      // verifyArrowProbeBound's does in test-cli-profiling.ts. A fixed bound on
+      // one run's `compile_ns` was not seen failing; #3168 asks for the same
+      // treatment as the goccia:ast check below, whose fixed bound did. Each
+      // shape then runs as a file at full depth, with its compile time printed;
+      // the wall-clock timeout only guards against a hang.
       const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
-      const nestedDepth = 16_000;
       const nestedPredicateShapes = [
-        {
-          name: "optional method predicate ending in abstract new",
-          source: `let x: ${"{ m?(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "method predicate ending in abstract new",
-          source: `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "keyof predicate ending in abstract new",
-          source: `let x: ${"{ m(keyof: ".repeat(nestedDepth)}number${"): keyof is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
-        },
-        {
-          name: "method predicate ending in as",
-          source: `let x: ${"{ m(a: ".repeat(20_000)}number${"): a is as }".repeat(20_000)} = null as any;\nconsole.log(x);\n`,
-        },
+        { name: "optional method predicate ending in abstract new", open: "{ m?(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
+        { name: "method predicate ending in abstract new", open: "{ m(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
+        { name: "keyof predicate ending in abstract new", open: "{ m(keyof: ", close: "): keyof is abstract new () => 0 }", depth: 16_000 },
+        { name: "method predicate ending in as", open: "{ m(a: ", close: "): a is as }", depth: 20_000 },
       ];
-      for (const { name, source } of nestedPredicateShapes) {
+      for (const { name, open, close, depth } of nestedPredicateShapes) {
+        const shape = { before: "let x: ", open, inner: "number", close, after: " = null as any;\nconsole.log(x);\n" };
+        expectGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp,
+          parseWork(shape, { fileName: "t.ts" }), 500, { bound: 4, timeout: 180_000 });
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
-        writeFileSync(nestedPredicatesPath, source);
+        writeFileSync(nestedPredicatesPath,
+          shape.before + open.repeat(depth) + shape.inner + close.repeat(depth) + shape.after);
         const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: NESTED_PREDICATE_HANG_TIMEOUT_MS });
         if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
           throw new Error(`deeply nested return-type predicates (${name}) must parse, got ${JSON.stringify(nestedRes.json.error)}`);
@@ -2823,8 +2996,8 @@ console.log("Malformed type annotations...");
         const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
         if (!Number.isFinite(compileMs))
           throw new Error(`deeply nested return-type predicates (${name}): the report has no timing.compile_ns, got ${JSON.stringify(nestedRes.json.timing)}`);
-        if (compileMs > NESTED_PREDICATE_COMPILE_LIMIT_MS)
-          throw new Error(`deeply nested return-type predicates (${name}) must parse in linear time: compile took ${compileMs.toFixed(0)} ms, over the ${NESTED_PREDICATE_COMPILE_LIMIT_MS} ms bound`);
+        console.log(`  deeply nested return-type predicates (${name}), ${depth} levels as a file: ` +
+          `compile took ${compileMs.toFixed(0)} ms`);
       }
     } finally {
       clean(tmp);
@@ -3423,6 +3596,276 @@ console.log("interface or type before a line break under ASI...");
   }
 }
 
+// -- export default interface (#3072) -------------------------------------------
+
+console.log("export default interface...");
+{
+  // After `export default`, `interface` begins a declaration when a name
+  // follows it, on its line or a later one, with and without ASI, as in
+  // TypeScript. It is read as `export interface` is, so a head that does not
+  // reach its body is refused at the token where it stops (#3089), and it is
+  // erased as `export interface` is and gives the module no default export.
+  // With no name after `export default interface` the line is refused at
+  // `interface`, a reserved word in a module (ES2026 §12.7.2), so nothing
+  // after it is erased: not the statements up to the next brace, and not the
+  // block they end at.
+  // More declarations that run, and what an importing module sees, are in
+  // export-default-interface.ts under tests/language/types-as-comments and
+  // under tests/language/asi.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const defaultExportEnd = 'Expected ";" after default export';
+  const nested = "An export declaration may only appear at the top level of a module";
+  const after = 'console.log("after");\n';
+  const block = `{ console.log("in block"); }\n${after}`;
+
+  // Each is refused at its `interface`, in column 16 of the line given.
+  // `as`, `from`, `let` and `static` name the interface only where `<`,
+  // `extends` or the body follows them, as after `export interface`.
+  const noDeclaration: { desc: string; source: string; line: number; asi?: boolean }[] = [
+    // No name where one belongs.
+    { desc: "no name before a body", source: `export default interface {}\n${after}`, line: 1 },
+    { desc: "no name before a semicolon", source: `export default interface;\n${after}`, line: 1 },
+    { desc: "no name before an operator", source: `export default interface + 1;\n${after}`, line: 1 },
+    { desc: "no name before type parameters", source: `export default interface <T> {}\n${after}`, line: 1 },
+    {
+      desc: "no name before extends",
+      source: `interface A {}\nexport default interface extends A {}\n${after}`,
+      line: 2,
+    },
+    { desc: "no name before a block on the next line", source: `export default interface\n${block}`, line: 1, asi: true },
+    { desc: "no name as the last tokens of the file", source: "export default interface", line: 1 },
+    // A reserved word and a string name nothing.
+    { desc: "a reserved word where the name belongs", source: `export default interface class {}\n${after}`, line: 1 },
+    { desc: "enum where the name belongs", source: `export default interface enum {}\n${after}`, line: 1 },
+    { desc: "a string where the name belongs", source: `export default interface "D" {}\n${after}`, line: 1 },
+    { desc: "the name as before a type", source: `export default interface as number;\n${after}`, line: 1 },
+    // Written with an escape, `interface` is not the keyword.
+    { desc: "interface written with an escape", source: `export default \\u0069nterface D {}\n${after}`, line: 1 },
+  ];
+
+  // A head that does not reach its body, refused where and as the same head
+  // after `export interface` is, one row for each place the head can stop
+  // (the #3089 section below has the rest). A name on the next line, which
+  // `export interface` takes only without ASI, and a block after the head
+  // are not taken into it. The head reads no line break, so a row runs under
+  // ASI too only where a line break comes before the token it is refused at.
+  const noBody = 'Expected "{" before interface body';
+  const asAfterExportInterface = [
+    { desc: "a semicolon after the name", source: `export default interface D;\n${block}`, message: noBody, line: 1, column: 27 },
+    { desc: "a statement after the name", source: `export default interface D\n${after}`, message: noBody, line: 2, column: 1 },
+    { desc: "the name as the last token of the source", source: "export default interface D", message: noBody, line: 1, column: 27 },
+    {
+      desc: "a statement on the line after interface",
+      source: `export default interface\n${after}`,
+      message: noBody,
+      line: 2,
+      column: 8,
+    },
+    { desc: "a semicolon after the type parameters", source: `export default interface D<T>;\n${block}`, message: noBody, line: 1, column: 30 },
+    {
+      desc: "a statement after an entry",
+      source: `export default interface D extends A\n${after}${block}`,
+      message: 'Expected "," or "{" after extended interface',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "the body after extends",
+      source: `export default interface D extends {}\n${after}`,
+      message: 'Expected interface name after "extends"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "the body after a comma",
+      source: `export default interface D extends A, {}\n${after}`,
+      message: 'Expected interface name after ","',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "a private name after a dot",
+      source: `export default interface D extends A.#b {}\n${after}`,
+      message: 'Expected interface name after "."',
+      line: 1,
+      column: 38,
+    },
+    {
+      desc: "debugger as an entry",
+      source: `export default interface D extends debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `export default interface D extends \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a less-than sign that opens no list",
+      source: `export default interface D < 1;\n${block}`,
+      message: 'Unclosed "<" in type syntax',
+      line: 1,
+      column: 28,
+    },
+  ];
+  for (const { desc, source, message, line, column } of asAfterExportInterface) {
+    refused(`export default interface: ${desc}`, source, [], { message, line, column });
+    if (line > 1) refused(`export default interface: ${desc}`, source, ["--compat-asi"], { message, line, column });
+  }
+
+  // What is refused elsewhere: a modifier or a decorator before `interface`,
+  // which only a class takes after `export default`; the declaration inside a
+  // statement, refused at its `export` as `export interface` is; a body that
+  // does not close; and the other declarations TypeScript has no default
+  // export of, with `export default declare`.
+  const refusedElsewhere = [
+    {
+      desc: "abstract before interface",
+      source: `export default abstract interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "declare before interface",
+      source: `export default declare interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "async before interface",
+      source: `export default async interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "a decorator before export default interface",
+      source: `const dec = (value) => value;\n@dec export default interface D {}\n${after}`,
+      message: 'Decorators before "export default" can only be applied to a class declaration',
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "a decorator after export default",
+      source: `const dec = (value) => value;\nexport default @dec interface D {}\n${after}`,
+      message: "Decorators can only be applied to class expressions",
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "export default interface in a block",
+      source: `{\n  export default interface D {}\n}\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface in a function body",
+      source: `const f = () => {\n  export default interface D {}\n};\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface with a body that does not close",
+      source: `export default interface D {\n${after}`,
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "export default enum",
+      source: `export default enum E { A = 1 }\n${after}`,
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "export default type alias",
+      source: `export default type T = 1;\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "export default declare class",
+      source: `export default declare class C {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+  ] as const;
+
+  // The two forms of the report, the name on the line after `interface`, and
+  // the declaration as the last tokens of the source.
+  const erased = [
+    { desc: "an interface with an empty body", source: 'export default interface D {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface with a member", source: 'export default interface D { a: number }\nconsole.log("ran");\n', asi: true },
+    { desc: "the name on the line after interface", source: 'export default interface\nD {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface that ends the source", source: 'console.log("ran");\nexport default interface D {}', asi: false },
+  ] as const;
+
+  // How the source arrives does not change what is read, so each row runs
+  // from stdin, and the first accepted form also from a `.js` and a `.ts`
+  // file, which take it as they take `export interface`. A row runs under ASI
+  // too only where a line break comes inside the form, where the reading
+  // depends on it, and the two forms of the report run under both. The rows
+  // of a head that stops before its body repeat #3089's for the default form
+  // on purpose: ADR 0290 gives it every check `export interface` gets.
+  const tmp = mkdtemp("goccia-export-default-interface-");
+  try {
+    for (const { desc, source, line, asi } of noDeclaration)
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]])
+        refused(`export default interface: ${desc}`, source, flags, { message: reservedWord, line, column: 16 });
+
+    for (const { desc, source, message, line, column } of refusedElsewhere)
+      refused(desc, source, [], { message, line, column });
+
+    for (const [index, { desc, source, asi }] of erased.entries())
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]]) {
+        const inputs = index === 0 && flags.length === 0
+          ? sourceInputs(tmp, source)
+          : [{ where: "stdin", stdin: source, args: [] as string[] }];
+        for (const { where, stdin, args } of inputs) {
+          const label = `export default interface: ${desc} (${where}, ${mode(flags)})`;
+          const res = runLoaderJson(stdin, [...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== "ran\n")
+            throw new Error(`${label}: expected "ran\\n", got ${JSON.stringify(res.json.output)}`);
+        }
+      }
+
+    // `--compat-non-strict-mode` changes nothing here: a module is strict
+    // code with it too, so `interface` is not read as a variable, and the
+    // declaration is erased as without it.
+    for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
+      refused("export default interface with no name in non-strict mode", source, ["--compat-non-strict-mode"],
+        { message: reservedWord, line: 1, column: 16 });
+    const nonStrict = runLoaderJson(erased[0].source, ["--compat-non-strict-mode"]);
+    if (nonStrict.exitCode !== 0 || normalizeLineEndings(nonStrict.json.output) !== "ran\n")
+      throw new Error(`export default interface in non-strict mode: should run, got ${JSON.stringify(nonStrict.json)}`);
+
+    // Script code takes an export at the top level (ADR 0140), so the form is
+    // erased there as `export interface` is, while a default export of a
+    // value stays refused.
+    const inScript = runLoaderJson(erased[0].source, ["--source-type=script"]);
+    if (inScript.exitCode !== 0 || normalizeLineEndings(inScript.json.output) !== "ran\n")
+      throw new Error(`export default interface in script code: should run, got ${JSON.stringify(inScript.json)}`);
+    refused("export default of a value in script code", `export default 1;\n${after}`, ["--source-type=script"],
+      { message: "Cannot use import or export outside a module", line: 1, column: 1 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare global with no body (#3065) ----------------------------------------
 
 console.log("declare global with no body...");
@@ -3823,6 +4266,462 @@ console.log("An interface declaration needs its body...");
     `SyntaxError: ${nameAfterDot}\n`,
     "Suggestion: Qualified type names must follow '.' with an identifier (e.g., ns.Interface)\n",
   ]);
+}
+
+// -- An ambient class, enum, namespace or module needs its body (#3108, #3075) --
+
+console.log("An ambient class, enum, namespace or module needs its body...");
+{
+  // After the head of an ambient class (its name, type parameters, `extends`
+  // expression and `implements` list), after the name of an ambient enum, and
+  // after the name of a namespace or of a module named by an identifier comes
+  // the `{ ... }` body, on that line or a later one. Any other token there is
+  // a SyntaxError at that token, with and without ASI, and nothing runs. The
+  // `implements` list is read as an interface's `extends` list is: an entry is
+  // a name or a qualified name with or without type arguments, and after it
+  // comes a `,` or the `{`. The `extends` expression ends where an
+  // expression would: a `.` or a `?.` needs a name after it, and an operator,
+  // a `;` or a `}` starts none. A module named by a string has a body or ends
+  // where a statement ends: at a `;`, a `}`, the end of the source, or under
+  // ASI a line break. The skip used to go on to the next `{` or `;` instead,
+  // so the statements it passed were erased and the next block was taken for
+  // the body. TypeScript reports every source here as well, at the same token,
+  // except a `,` after the `extends` expression, which its parser reads and
+  // its checker refuses (TS1174), and an `implements` entry that is no name,
+  // which it reads as an expression. The declarations that are accepted are in
+  // ambient-declaration-bodies.ts under tests/language/types-as-comments and
+  // tests/language/asi.
+  const classBody = 'Expected "{" before class body';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const nameAfterImplements = 'Expected interface name after "implements"';
+  const nameAfterComma = 'Expected interface name after ","';
+  const nameAfterDot = 'Expected interface name after "."';
+  const enumBody = 'Expected "{" after enum name';
+  const namespaceBody = 'Expected "{" after namespace name';
+  const moduleBody = 'Expected "{" after module name';
+  const namespaceAfterDot = 'Expected namespace name after "."';
+  const moduleAfterDot = 'Expected module name after "."';
+  const stringModuleEnd = 'Expected "{" or ";" after module name';
+  const propertyAfterDot = 'Expected property name after "."';
+  const after = 'console.log("after");\n';
+  const block = '{ console.log("block"); }\n';
+
+  // After a class's head, a token that is not its `{`: a statement on the
+  // next line, the end of the source, a `;`, the closing brace of the
+  // enclosing block, and each kind of token on the head's line.
+  const withoutClassBody = [
+    { desc: "a statement on the line after the name", source: `declare class C\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after blank lines", source: `declare class C\n\n\n${after}`, line: 4, column: 1 },
+    { desc: "a statement after a comment that holds a line break", source: "let x = 0;\ndeclare class C /* no\nbody */ x = 1;\n", line: 3, column: 9 },
+    { desc: "a semicolon after the name", source: `declare class C;\n${after}`, line: 1, column: 16 },
+    { desc: "a statement on the name's line", source: "let x = 0; declare class C x = 1;\n", line: 1, column: 28 },
+    { desc: "the name as the last token of the source", source: "declare class C", line: 1, column: 16 },
+    { desc: "the name before the final line break", source: "declare class C\n", line: 2, column: 1 },
+    { desc: "the closing brace of the enclosing block", source: `{ declare class C }\n${after}`, line: 1, column: 19 },
+    { desc: "a statement after an abstract class's name", source: `declare abstract class C\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after an exported class's type parameters", source: `export declare class C<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after the type parameters", source: `declare class C<T>;\n${after}`, line: 1, column: 19 },
+    { desc: "a statement after the extends expression", source: `declare class C extends B\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after the extends type arguments", source: `declare class C extends B<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a second name", source: `declare class C D {}\n${after}`, line: 1, column: 17 },
+    { desc: "a keyword", source: `declare class C if {}\n${after}`, line: 1, column: 17 },
+    { desc: "a string", source: `declare class C "s" {}\n${after}`, line: 1, column: 17 },
+    { desc: "a number", source: `declare class C 1 {}\n${after}`, line: 1, column: 17 },
+    { desc: "a parenthesis", source: `declare class C()\n${after}`, line: 1, column: 16 },
+    { desc: "a bracket", source: `declare class C [1] {}\n${after}`, line: 1, column: 17 },
+    { desc: "a template", source: `declare class C \`t\` {}\n${after}`, line: 1, column: 17 },
+    { desc: "an equals sign", source: `declare class C = 1;\n${after}`, line: 1, column: 17 },
+    // The head stops before the string, which used to be reported for not
+    // ending.
+    { desc: "an equals sign before a string that does not end", source: `declare class C = "abc\n${after}`, line: 1, column: 17 },
+    { desc: "a dot", source: `declare class C.D {}\n${after}`, line: 1, column: 16 },
+    { desc: "a slash after the name", source: `declare class C / 2;\n${after}`, line: 1, column: 17 },
+    { desc: "a slash after the extends expression", source: `declare class C extends B / 2 {}\n${after}`, line: 1, column: 27 },
+    // TypeScript's parser reads a list here and its checker refuses it, as a
+    // class that is not ambient refuses it here.
+    { desc: "a comma after the extends expression", source: `declare class C extends A, B {}\n${after}`, line: 1, column: 26 },
+    { desc: "a statement after a class expression in the extends clause", source: "let x = 0;\ndeclare class C extends class {}\nx = 1;\n", line: 3, column: 1 },
+    { desc: "a number where a class expression's name belongs", source: `declare class C extends class 5 {} {}\n${after}`, line: 1, column: 31 },
+    {
+      desc: "a statement after the name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare class C\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // After an entry of the `implements` list, a token that is neither `,` nor
+  // `{`. A statement on the next line that starts with a name is read as an
+  // entry where one may follow, after `implements` or a `,`, and is refused at
+  // the first token no entry has.
+  const afterAnEntry = [
+    { desc: "a statement on the line after an entry", source: `declare class C implements A\n${after}`, line: 2, column: 1 },
+    { desc: "a second name after an entry", source: `declare class C implements A B { }\n${after}`, line: 1, column: 30 },
+    { desc: "a semicolon after an entry", source: `declare class C implements A;\n${after}`, line: 1, column: 29 },
+    { desc: "an entry as the last token of the source", source: "declare class C implements A", line: 1, column: 29 },
+    { desc: "a statement after type arguments", source: `declare class C implements A<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after two entries", source: `declare class C implements A, B\n${after}`, line: 2, column: 1 },
+    { desc: "a statement on the line after implements", source: "let x = 0;\ndeclare class C implements\nx = 1;\n", line: 3, column: 3 },
+    { desc: "a statement on the line after a comma", source: `declare class C implements A,\n${after}`, line: 2, column: 12 },
+    { desc: "an extends clause after the list", source: `declare class C implements A extends B {}\n${after}`, line: 1, column: 30 },
+    { desc: "a second implements", source: `declare class C implements A implements B {}\n${after}`, line: 1, column: 30 },
+    { desc: "an element access", source: `declare class C implements A["b"] {}\n${after}`, line: 1, column: 29 },
+    { desc: "a call", source: `declare class C implements A(B) {}\n${after}`, line: 1, column: 29 },
+    { desc: "a slash after an entry", source: `declare class C implements A / 2 {}\n${after}`, line: 1, column: 30 },
+    { desc: "a statement after an exported entry", source: `export declare class C implements A\n${after}`, line: 2, column: 1 },
+  ];
+
+  // Where an entry's name belongs, a token that is no name.
+  const withoutEntryName = [
+    { desc: "the body after implements", source: `declare class C implements {}\n${after}`, message: nameAfterImplements, line: 1, column: 28 },
+    { desc: "a semicolon after implements", source: `declare class C implements;\n${after}`, message: nameAfterImplements, line: 1, column: 27 },
+    { desc: "a parenthesized entry", source: `declare class C implements (A) {}\n${after}`, message: nameAfterImplements, line: 1, column: 28 },
+    { desc: "a string as an entry", source: `declare class C implements "a" {}\n${after}`, message: nameAfterImplements, line: 1, column: 28 },
+    { desc: "the body after a comma", source: `declare class C implements A, {}\n${after}`, message: nameAfterComma, line: 1, column: 31 },
+    { desc: "the body after a dot", source: `declare class C implements A. {}\n${after}`, message: nameAfterDot, line: 1, column: 31 },
+    {
+      desc: "debugger as an entry",
+      source: `declare class C implements debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `declare class C implements \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 28,
+    },
+  ];
+
+  // After an enum's name, a token that is not its `{`.
+  const withoutEnumBody = [
+    { desc: "a statement on the line after an enum's name", source: `declare enum E\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after an enum's name", source: `declare enum E;\n${after}`, line: 1, column: 15 },
+    { desc: "a statement on an enum name's line", source: "let x = 0; declare enum E x = 1;\n", line: 1, column: 27 },
+    { desc: "a statement after a const enum's name", source: `declare const enum E\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after an exported enum's name", source: `export declare enum E\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after an exported const enum's name", source: `export declare const enum E;\n${after}`, line: 1, column: 28 },
+    { desc: "an enum's name as the last token of the source", source: "declare enum E", line: 1, column: 15 },
+    { desc: "the closing brace after an enum's name", source: `{ declare enum E }\n${after}`, line: 1, column: 18 },
+    { desc: "type parameters after an enum's name", source: `declare enum E<T> {}\n${after}`, line: 1, column: 15 },
+    { desc: "a dot after an enum's name", source: `declare enum E.F {}\n${after}`, line: 1, column: 15 },
+    { desc: "an equals sign after an enum's name", source: `declare enum E = 1;\n${after}`, line: 1, column: 16 },
+    { desc: "a slash after an enum's name", source: `declare enum E / 2 {}\n${after}`, line: 1, column: 16 },
+    {
+      desc: "a statement after an enum's name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare enum E\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // After a namespace's name or a module's identifier, a token that is not
+  // its `{`, and after a `.` of a dotted name, a token that is no word.
+  const withoutNamespaceBody = [
+    { desc: "a statement on the line after a namespace's name", source: `declare namespace N\n${after}`, message: namespaceBody, line: 2, column: 1 },
+    { desc: "a semicolon after a namespace's name", source: `declare namespace N;\n${after}`, message: namespaceBody, line: 1, column: 20 },
+    { desc: "a statement on a namespace name's line", source: "let x = 0; declare namespace N x = 1;\n", message: namespaceBody, line: 1, column: 32 },
+    { desc: "a statement after a dotted name", source: `declare namespace A.B.C\n${after}`, message: namespaceBody, line: 2, column: 1 },
+    { desc: "a statement after an exported namespace's name", source: `export declare namespace N\n${after}`, message: namespaceBody, line: 2, column: 1 },
+    { desc: "a namespace's name as the last token of the source", source: "declare namespace N", message: namespaceBody, line: 1, column: 20 },
+    { desc: "the closing brace after a namespace's name", source: `{ declare namespace N }\n${after}`, message: namespaceBody, line: 1, column: 23 },
+    { desc: "type parameters after a namespace's name", source: `declare namespace N<T> {}\n${after}`, message: namespaceBody, line: 1, column: 20 },
+    { desc: "a slash after a namespace's name", source: `declare namespace N / 2 {}\n${after}`, message: namespaceBody, line: 1, column: 21 },
+    { desc: "the body after a dot", source: `declare namespace A. {}\n${after}`, message: namespaceAfterDot, line: 1, column: 22 },
+    { desc: "a second dot", source: `declare namespace A..B {}\n${after}`, message: namespaceAfterDot, line: 1, column: 21 },
+    { desc: "a string after a dot", source: `declare namespace A."b" {}\n${after}`, message: namespaceAfterDot, line: 1, column: 21 },
+    { desc: "a dot as the last token of the source", source: "declare namespace A.", message: namespaceAfterDot, line: 1, column: 21 },
+    { desc: "a statement on the line after a module's name", source: `declare module M\n${after}`, message: moduleBody, line: 2, column: 1 },
+    { desc: "a semicolon after a module's dotted name", source: `declare module A.B;\n${after}`, message: moduleBody, line: 1, column: 19 },
+    { desc: "a statement after an exported module's name", source: `export declare module M\n${after}`, message: moduleBody, line: 2, column: 1 },
+    { desc: "the body after a dot in a module's name", source: `declare module A. {}\n${after}`, message: moduleAfterDot, line: 1, column: 19 },
+    {
+      desc: "a statement after a namespace's name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare namespace N\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      message: namespaceBody,
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // An `extends` expression that has no end: a `.` or a `?.` with no name
+  // after it, or an operator, a `;` or a `}` where the expression starts. A block on the
+  // next line was taken for the body and erased. The class that is not
+  // ambient reports these with the same messages.
+  const extendsWithoutEnd = [
+    { desc: "a block after a dot with no name", source: `declare class C extends A.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a block after an optional chain with no name", source: `declare class C extends A?.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a block after new and a dot", source: `declare class C extends new.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a slash after a dot", source: `declare class C extends A. / 2 {}\n${after}`, message: propertyAfterDot, line: 1, column: 28 },
+    { desc: "an operator where the expression starts", source: `declare class C extends +\n${block}${after}`, message: "Expected expression", line: 1, column: 25 },
+    { desc: "a semicolon where the expression starts", source: `declare class C extends ;\n${after}`, message: "Expected expression", line: 1, column: 25 },
+    { desc: "the closing brace of the enclosing block where the expression starts", source: `{ declare class C extends }\n${after}`, message: "Expected expression", line: 1, column: 27 },
+  ];
+
+  // After a module's string, a token that is neither its `{` nor the end of a
+  // statement, on the string's line: refused with and without ASI.
+  const stringModuleOneLine = [
+    { desc: "a statement on the string's line", source: "let x = 0; declare module \"m\" x = 1;\n", line: 1, column: 31 },
+    { desc: "an extends clause after the string", source: `declare module "m" extends\n${after}`, line: 1, column: 20 },
+    { desc: "an equals sign after the string", source: `declare module "m" = 1;\n${after}`, line: 1, column: 20 },
+    { desc: "a parenthesis after the string", source: `declare module "m" (1);\n${after}`, line: 1, column: 20 },
+    { desc: "a dot after the string", source: `declare module "m".x;\n${after}`, line: 1, column: 19 },
+    // Without ASI the '/' is a punctuator; under ASI it starts a regular
+    // expression, as a statement's first token may, and that is refused too.
+    { desc: "a regular expression after the string", source: `declare module "m" /x/;\n${after}`, line: 1, column: 20 },
+    { desc: "a statement after an exported module's string", source: `export declare module "m" run();\n${after}`, line: 1, column: 27 },
+  ];
+
+  // A '}' after the string ends the declaration, as it ends a statement, and
+  // at the top level that '}' closes nothing.
+  const stringModuleBeforeBrace = { desc: "a closing brace after the string at the top level", source: `declare module "m" }\n${after}`, message: "Expected expression", line: 1, column: 20 };
+
+  // The same on the next line: refused without ASI, where the line break ends
+  // no statement. Under ASI it ends the declaration, so the line runs.
+  const stringModuleLaterLine = [
+    { desc: "an assignment on the line after the string", source: 'let x = 0;\ndeclare module "m"\nx = 1;\nconsole.log("x is", x);\n', line: 3, column: 1, output: "x is 1\n" },
+    // Under ASI the next line's '/' starts a regular expression, as it would
+    // at the start of any statement.
+    {
+      desc: "a regular expression on the line after the string",
+      source: 'let x = 0;\ndeclare module "m"\n/x/.test("x") && (x = 1);\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "an assignment in a function body on the line after the string",
+      source: 'const f = () => {\n  let x = 0;\n  declare module "m"\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
+      line: 4,
+      column: 3,
+      output: "f is 1\n",
+    },
+  ];
+
+  // A module named by a string as the last tokens of the source, with and
+  // without the final line break: a test file cannot end on it, so it runs
+  // here.
+  const stringModuleEndOfSource = [
+    { desc: "a module's string as the last token of the file", source: 'console.log("before");\ndeclare module "m"' },
+    { desc: "a module's string before the final line break", source: 'console.log("before");\ndeclare module "m"\n' },
+  ];
+
+  const rows = [
+    ...withoutClassBody.map((row) => ({ ...row, message: classBody })),
+    ...afterAnEntry.map((row) => ({ ...row, message: afterImplemented })),
+    ...withoutEntryName,
+    ...withoutEnumBody.map((row) => ({ ...row, message: enumBody })),
+    ...withoutNamespaceBody,
+    ...extendsWithoutEnd,
+    ...stringModuleOneLine.map((row) => ({ ...row, message: stringModuleEnd })),
+    stringModuleBeforeBrace,
+  ];
+  for (const flags of [[], ["--compat-asi"]]) {
+    for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column });
+
+    // With a block further down, the block was taken for the body: the lines
+    // before it were erased and the one after it ran. Now nothing runs.
+    const beforeBlock = [
+      { head: "declare class C", message: classBody },
+      { head: "declare class C implements A", message: afterImplemented },
+      { head: "declare enum E", message: enumBody },
+      { head: "declare namespace N", message: namespaceBody },
+      { head: "declare module M", message: moduleBody },
+    ];
+    for (const { head, message } of beforeBlock) {
+      const source = `${head}\nconsole.log("one");\nif (true) { console.log("two"); }\nconsole.log("after");\n`;
+      const res = runLoaderJson(source, flags);
+      const error = res.json.error;
+      if (res.exitCode !== 1 || error?.type !== "SyntaxError" || error.message !== message)
+        throw new Error(`${head} before a block (${mode(flags)}): expected "${message}", got exit ${res.exitCode} ${JSON.stringify(error)}`);
+      if (error.line !== 2 || error.column !== 1)
+        throw new Error(`${head} before a block (${mode(flags)}): expected the error at 2:1, got ${error.line}:${error.column}`);
+      if (normalizeLineEndings(res.json.output) !== "")
+        throw new Error(`${head} before a block (${mode(flags)}): nothing should run, got ${JSON.stringify(res.json.output)}`);
+    }
+
+    for (const { desc, source } of stringModuleEndOfSource) {
+      const res = runLoaderJson(source, flags);
+      if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "before\n")
+        throw new Error(`${desc} (${mode(flags)}): should print "before", got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+  }
+  for (const { desc, source, line, column, output } of stringModuleLaterLine) {
+    refused(desc, source, [], { message: stringModuleEnd, line, column });
+    const res = runLoaderJson(source, ["--compat-asi"]);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== output)
+      throw new Error(`${desc} (--compat-asi): should print ${JSON.stringify(output)}, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
+  // Each caller reaches the skip from a file too: for each message, the first
+  // row above that starts with `export` and the first that starts with
+  // `declare` run as `case.js` and `case.ts` as well.
+  const fileRows = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const caller = /^(export|declare) /.exec(row.source)?.[1];
+    if (caller != null && !fileRows.has(`${caller} ${row.message}`)) fileRows.set(`${caller} ${row.message}`, row);
+  }
+  const tmp = mkdtemp("goccia-ambient-body-");
+  try {
+    for (const { desc, source, message, line, column } of fileRows.values())
+      for (const { where, args } of sourceInputs(tmp, source).filter(({ where }) => where !== "stdin"))
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (${where})`, args, { message, line, column });
+  } finally {
+    clean(tmp);
+  }
+
+  // The error shows where the declaration stopped and offers a way out, in
+  // the text a person reads: the caret and the suggestion are not part of the
+  // JSON error that the checks above read.
+  const shown = (source: string, expected: string[]) => {
+    const res = runLoaderText(source);
+    const missing = expected.filter((text) => !res.text.includes(text));
+    if (res.exitCode !== 1 || missing.length > 0)
+      throw new Error(`${JSON.stringify(source)} should exit 1 and show ${JSON.stringify(missing)}, got ${res.exitCode}: ${res.text}`);
+  };
+  shown(`declare class C\n${after}`, [
+    `SyntaxError: ${classBody}\n`,
+    "Suggestion: Add '{' to start the class body\n",
+    "--> <stdin>:2:1\n",
+    '   2 | console.log("after");\n     | ^\n',
+  ]);
+  shown("declare class C implements A extends B {}\n", [
+    `SyntaxError: ${afterImplemented}\n`,
+    "Suggestion: Put the 'extends' clause before 'implements' (e.g., class Foo extends Bar implements Baz { ... })\n",
+  ]);
+  shown("declare class C implements {}\n", [
+    `SyntaxError: ${nameAfterImplements}\n`,
+    "Suggestion: Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })\n",
+  ]);
+  shown("declare enum E;\n", [
+    `SyntaxError: ${enumBody}\n`,
+    "Suggestion: Add '{' to start the enum body (e.g., enum Color { Red = 0, Green = 1 })\n",
+  ]);
+  shown("declare namespace N;\n", [
+    `SyntaxError: ${namespaceBody}\n`,
+    "Suggestion: Add '{' to start the body (e.g., declare namespace Shapes { ... })\n",
+  ]);
+  shown("declare namespace A. {}\n", [
+    `SyntaxError: ${namespaceAfterDot}\n`,
+    "Suggestion: Follow '.' with the name of the inner namespace (e.g., declare namespace Outer.Inner { ... })\n",
+  ]);
+  // A module's suggestions name a module.
+  shown("declare module M;\n", [
+    `SyntaxError: ${moduleBody}\n`,
+    "Suggestion: Add '{' to start the body (e.g., declare module Shapes { ... })\n",
+  ]);
+  shown("declare module A. {}\n", [
+    `SyntaxError: ${moduleAfterDot}\n`,
+    "Suggestion: Follow '.' with the name of the inner module (e.g., declare module Outer.Inner { ... })\n",
+  ]);
+  shown('declare module "m" x;\n', [
+    `SyntaxError: ${stringModuleEnd}\n`,
+    "Suggestion: Add a body in braces, or a ';' to end the declaration\n",
+  ]);
+}
+
+// -- An ambient class's extends expression ends after its type arguments (#3115) -
+
+console.log("An ambient class's extends expression ends after its type arguments...");
+{
+  // Type arguments end an ambient class's `extends` expression unless a call's
+  // `(` or a template follows them, where a class that is not ambient ends it:
+  // a member, an optional chain, an element access, a non-null `!` or a second
+  // list after them is `Expected "{" before class body` at that token, with
+  // and without ASI. The skip used to go on through them, so the head was
+  // erased with the file running on. TypeScript's parser refuses each of them
+  // too (TS1477, `',' expected`), except an optional chain other than a `?.`
+  // before a name (`?.()`, `?.[0]`, `?.<C>()`) and a `[0]` or `?.()` on the
+  // next line, which it reads: a class that is not ambient refuses those too.
+  // The declarations that are accepted are in ambient-declaration-bodies.ts
+  // under tests/language/types-as-comments.
+  const classBody = 'Expected "{" before class body';
+  const after = 'console.log("after");\n';
+  const block = '{ console.log("block"); }\n';
+
+  const rows = [
+    { desc: "a member after the type arguments", source: `declare class C extends A<B>.C {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional member after the type arguments", source: `declare class C extends A<B>?.C {}\n${after}`, line: 1, column: 29 },
+    { desc: "an element access after the type arguments", source: `declare class C extends A<B>[0] {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional call after the type arguments", source: `declare class C extends A<B>?.() {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional element access after the type arguments", source: `declare class C extends A<B>?.[0] {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional call with type arguments after the type arguments", source: `declare class C extends A<B>?.<[C]>() {}\n${after}`, line: 1, column: 29 },
+    { desc: "a non-null assertion after the type arguments", source: `declare class C extends A<B>! {}\n${after}`, line: 1, column: 29 },
+    // A list that is no JSX element: on standard input and in a `.js` file a
+    // `<D>` here is read as one.
+    { desc: "a second type argument list", source: `declare class C extends A<B><[D]> {}\n${after}`, line: 1, column: 29 },
+    { desc: "a member after a qualified name's type arguments", source: `declare class C extends A.B<D>.E {}\n${after}`, line: 1, column: 31 },
+    { desc: "a member after nested type arguments closed by >>", source: `declare class C extends A<B<D>>.E {}\n${after}`, line: 1, column: 32 },
+    { desc: "a member after the type arguments of a call's result", source: `declare class C extends A(1)<B>.c {}\n${after}`, line: 1, column: 32 },
+    { desc: "a member on the next line", source: `declare class C extends A<B>\n.C {}\n${after}`, line: 2, column: 1 },
+    { desc: "an element access on the next line", source: `declare class C extends A<B>\n[0] {}\n${after}`, line: 2, column: 1 },
+    { desc: "an optional call on the next line", source: `declare class C extends A<B>\n?.() {}\n${after}`, line: 2, column: 1 },
+    { desc: "a member after an exported class's type arguments", source: `export declare class C extends A<B>.C {}\n${after}`, line: 1, column: 36 },
+    { desc: "a member after the type arguments in a class expression's extends clause", source: `declare class C extends class extends A<B>.C {} {}\n${after}`, line: 1, column: 43 },
+    // The class that is not ambient, for comparison.
+    { desc: "a member after the type arguments of a class that is not ambient", source: `class C extends A<B>.C {}\n${after}`, line: 1, column: 21 },
+    { desc: "an element access after the type arguments of a class that is not ambient", source: `class C extends A<B>[0] {}\n${after}`, line: 1, column: 21 },
+  ];
+
+  const tmp = mkdtemp("goccia-ambient-extends-type-arguments-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, line, column } of rows) refused(desc, source, flags, { message: classBody, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A slash after a class's or a method's type parameters (#3113) ---------------
+
+console.log("A slash after a class's or a method's type parameters...");
+{
+  // No expression starts after the `>` that closes a class's type parameters
+  // (a declaration, an expression and an ambient class), a method's type
+  // parameters, or the type arguments of a class's `extends` or `implements`
+  // clause. The token there is read as a punctuator, so a `/` or a `/=` is
+  // refused at its position with the message any other token gets there, with
+  // and without ASI and on the next line too. It used to start a regular
+  // expression, reported where it had no end. TypeScript reports each of them
+  // at the same token. The heads that run are in class-type-parameter-heads.ts
+  // under tests/language/types-as-comments and tests/language/asi.
+  const classBody = 'Expected "{" before class body';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const methodParen = 'Expected "(" after a method name';
+  const after = 'console.log("after");\n';
+
+  const rows = [
+    { desc: "a slash after a class's type parameters", source: `class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    // A regular expression that ends was refused at its start before, and is still.
+    { desc: "a regular expression after a class's type parameters", source: `class C<T> /x/ {}\n${after}`, message: classBody, line: 1, column: 12 },
+    { desc: "a slash on the line after a class's type parameters", source: `class C<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "a slash-assign after a class's type parameters", source: `class C<T> /= 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    { desc: "a slash after type parameters closed by >>", source: `class C<T extends A<B>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
+    { desc: "a slash after a class expression's type parameters", source: `const D = class <T> / 2 {};\n${after}`, message: classBody, line: 1, column: 21 },
+    { desc: "a slash after the type parameters of a class expression in an extends clause", source: `class E extends class <T> / 2 {} {}\n${after}`, message: classBody, line: 1, column: 27 },
+    { desc: "a slash after an ambient class's type parameters", source: `declare class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 20 },
+    { desc: "a slash after the extends type arguments", source: `class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 22 },
+    { desc: "a slash on the line after the extends type arguments", source: `class C extends B<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "a slash after extends type arguments closed by >>", source: `class C extends A<B<D>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
+    { desc: "a slash after an ambient class's extends type arguments", source: `declare class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 30 },
+    { desc: "a slash after the implements type arguments", source: `class C implements I<T> / 2 {}\n${after}`, message: afterImplemented, line: 1, column: 25 },
+    { desc: "a slash after the second implements entry's type arguments", source: `class C implements I<T>, J<U> / 2 {}\n${after}`, message: afterImplemented, line: 1, column: 31 },
+    { desc: "a slash after a method's type parameters", source: `class C { m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "a slash on the line after a method's type parameters", source: `class C {\n  m<T>\n  / 2 () {}\n}\n${after}`, message: methodParen, line: 3, column: 3 },
+    { desc: "a slash-assign after a method's type parameters", source: `class C { m<T> /= 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "a slash after a static method's type parameters", source: `class C { static m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 23 },
+    { desc: "a slash after a generator method's type parameters", source: `class C { *m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 17 },
+  ];
+
+  const tmp = mkdtemp("goccia-class-type-parameter-slash-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
 }
 
 // -- declare and export type before what they declare (#3050) -------------------
@@ -5402,13 +6301,108 @@ console.log("declare enum, class and function before their name...");
           assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
             [...flags, ...args], { messageIncludes: message, line, column });
 
-      // A `/` is no word, so `implements` before it is the class's name, and what
-      // follows the name is read as before: the lexer refuses a regular expression
-      // with no end, and the statement after it is not erased.
+      // A `/` is no word, so `implements` before it is the class's name, and the
+      // `/` after the name is refused where the class's body belongs (#3108), so
+      // the statement after it is not erased.
       for (const { where, stdin, args } of sourceInputs(tmp, `declare class implements / 2;\n${after}`))
         assertSyntaxError(stdin, `a declared class named implements before a slash (${where}, ${flags.join(" ") || "no flags"})`,
-          [...flags, ...args], { messageIncludes: "Unterminated regular expression literal", line: 1, column: 30 });
+          [...flags, ...args], { messageIncludes: 'Expected "{" before class body', line: 1, column: 26 });
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- The name of an interface, a type alias, a namespace or a module (#3121, #3114)
+
+console.log("The name of an interface, a type alias, a namespace or a module...");
+{
+  // The name of an interface, a type alias, a namespace and a module binds
+  // nothing at run time, so it is checked as an ambient declaration's name is
+  // (#3064): `debugger` and a reserved word written with a Unicode escape are a
+  // SyntaxError at the name, worded as they are after `declare enum`, with and
+  // without ASI, so nothing after the declaration is erased. TypeScript reports
+  // each of them too (TS2427, TS2457, TS2819, TS1359). A namespace's parts
+  // after a `.` may be reserved words, and only a module is named by a string:
+  // a string after `namespace` is `Expected namespace name`, TypeScript's
+  // `Identifier expected`. An escape that spells no reserved word is a name, and
+  // so are the words only strict code reserves; those that run are in
+  // declaration-name-words.ts under tests/language/types-as-comments.
+  const reservedDebugger = 'Unexpected reserved word "debugger"';
+  const escapedKeyword = "Keyword must not contain escaped characters";
+  const namespaceName = "Expected namespace name";
+  const after = 'console.log("after");\n';
+
+  const rows = [
+    { desc: "an interface named if with an escape", source: `interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named class with an escape", source: `interface \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named debugger", source: `interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    { desc: "an interface named debugger with an escape", source: `interface \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    { desc: "an exported interface named if with an escape", source: `export interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 18 },
+    { desc: "an ambient interface named if with an escape", source: `declare interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 19 },
+    { desc: "an exported ambient interface named debugger", source: `export declare interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "a default-exported interface named if with an escape", source: `export default interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 26 },
+    { desc: "a default-exported interface named debugger", source: `export default interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "an interface with type parameters named new with an escape", source: `interface \\u006eew<T> {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface with an extends list named void with an escape", source: `interface v\\u006fid extends A {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "a type alias named if with an escape", source: `type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    { desc: "a type alias named debugger", source: `type debugger = number;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
+    { desc: "an exported type alias named if with an escape", source: `export type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 13 },
+    { desc: "an ambient type alias named if with an escape", source: `declare type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 14 },
+    { desc: "an exported ambient type alias named typeof with an escape", source: `export declare type \\u0074ypeof = number;\n${after}`, message: escapedKeyword, line: 1, column: 21 },
+    { desc: "a type alias with type parameters named this with an escape", source: `type \\u0074his<T> = T;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    // The name is checked before the rest of the declaration is read.
+    { desc: "a type alias named debugger with no =", source: `type debugger;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
+    { desc: "an interface named debugger with no body", source: `interface debugger\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    // In a block and in a function body.
+    { desc: "an interface named debugger in a block", source: `{ interface debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 13 },
+    { desc: "a type alias named if with an escape in a function body", source: `const f = () => {\n  type \\u0069f = number;\n};\n${after}`, message: escapedKeyword, line: 2, column: 8 },
+    // The first name of a namespace and of a module named by an identifier.
+    { desc: "a namespace named debugger", source: `declare namespace debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a module named debugger", source: `declare module debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 16 },
+    { desc: "an exported namespace named debugger", source: `export declare namespace debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "a namespace named class with an escape", source: `declare namespace \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 19 },
+    { desc: "a module named if with an escape", source: `declare module \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
+    { desc: "a namespace named debugger with an escape", source: `declare namespace \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a dotted namespace whose first part is debugger", source: `declare namespace debugger.Inner {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a dotted module whose first part is enum with an escape", source: `declare module \\u0065num.Inner.Last {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
+    { desc: "a namespace named debugger with no body", source: `declare namespace debugger\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a namespace named debugger in a block", source: `{ declare namespace debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 21 },
+    // A keyword after `namespace` begins no declaration: the line is `declare`
+    // and a second word, as `declare interface class {}` is.
+    { desc: "a namespace named class", source: `declare namespace class {}\n${after}`, message: 'Expected ";" between expressions', line: 1, column: 9 },
+    // A string after `namespace`, which only a module may have.
+    { desc: "a namespace named by a string", source: `declare namespace "m" {}\n${after}`, message: namespaceName, line: 1, column: 19 },
+    { desc: "a namespace named by a string with no body", source: `declare namespace "m";\n${after}`, message: namespaceName, line: 1, column: 19 },
+    { desc: "an exported namespace named by a string", source: `export declare namespace 'm' {}\n${after}`, message: namespaceName, line: 1, column: 26 },
+    { desc: "a namespace named by a string in a function body", source: `const f = () => {\n  declare namespace "m" {}\n};\n${after}`, message: namespaceName, line: 2, column: 21 },
+  ];
+
+  // The name on the line after the keyword. Without ASI it names the
+  // declaration. Under ASI it does so only after `export default interface`:
+  // elsewhere the keyword before the line break begins no declaration and the
+  // line is a SyntaxError of its own, except that an escaped `if` that starts a
+  // line after `type` is refused as the identifier it is there.
+  const laterLine = [
+    { desc: "an interface named if with an escape on the next line", source: `interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "an ambient interface named debugger on the next line", source: `declare interface\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a namespace named debugger on the next line", source: `declare namespace\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a module named class with an escape on the next line", source: `declare module\n\\u0063lass {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a namespace named by a string on the next line", source: `declare namespace\n"m" {}\n${after}`, message: namespaceName, line: 2, column: 1 },
+  ];
+  const laterLineEveryMode = [
+    { desc: "a default-exported interface named if with an escape on the next line", source: `export default interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a type alias named if with an escape on the next line", source: `type\n\\u0069f = number;\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+  ];
+
+  const tmp = mkdtemp("goccia-type-declaration-name-");
+  try {
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column } of [...rows, ...laterLineEveryMode])
+        refused(desc, source, flags, { message, line, column }, tmp);
+    }
+    for (const { desc, source, message, line, column } of laterLine) refused(desc, source, [], { message, line, column }, tmp);
   } finally {
     clean(tmp);
   }
@@ -6252,6 +7246,24 @@ console.log("A generic function type as the first type argument...");
       message: 'Expected "," or "{" after extended interface',
       column: 60,
     },
+    {
+      desc: "a declared class's type parameters",
+      source: `declare class A<F extends ${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 38,
+    },
+    {
+      desc: "a declared class's extended class's type arguments",
+      source: `declare class A extends B<${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 793,
+    },
+    {
+      desc: "a declared class's implemented interface's type arguments",
+      source: `declare class A implements I<${nested(33)}> { }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 41,
+    },
   ];
   // A type that is erased whole and the type of an `as` or `satisfies`
   // assertion report nothing for a '<<' they do not read, so 33 heads run
@@ -6377,17 +7389,26 @@ console.log("A generic function type as the first type argument...");
       message: 'Expected "{" before interface body',
       column: 12,
     },
+    // An ambient class's `implements` list is read as an interface's
+    // `extends` list is, and a namespace's name asks for its body, so each
+    // reports the '<<', where TypeScript reports it (#3108, #3075).
     {
       desc: "a declared class's implemented interface",
       source: `declare class A implements I<${fn} { }\n`,
-      message: 'Unexpected ">" in type syntax',
-      column: 32,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 29,
+    },
+    {
+      desc: "a declared class's extended class's type arguments",
+      source: `declare class C extends J<${fn} {}\n`,
+      message: 'Expected "{" before class body',
+      column: 26,
     },
     {
       desc: "a declared namespace's name",
       source: `declare namespace N<${fn} { }\n`,
-      message: 'Unexpected ">" in type syntax',
-      column: 23,
+      message: 'Expected "{" after namespace name',
+      column: 20,
     },
     {
       desc: "a type argument list that never closes after the head",
@@ -6584,15 +7605,18 @@ console.log("A generic function type as the first type argument...");
     // A template in a head's default is stepped by the scanner that asked for
     // the head, not by the look for it. A look that read the template too
     // would read the templates inside a head without '=>' twice, once in the
-    // look and once after it, and the work would double at each of these 24
-    // levels: that took 40 s, so the timeout is what such a regression fails.
+    // look and once after it, and the work would double at each level: on an
+    // arm64 Mac 20 levels took 2.5 s, 22 took 10 s and 24 took 44 s, so 28
+    // would take more than ten minutes, where the current read takes a few
+    // milliseconds, and the timeout only guards against a hang. A head with
+    // '=>' in each template is not read twice by such a look.
     const templateNest = (depth: number, afterTypeParameters: string): string => {
       let type = "string";
       for (let i = 0; i < depth; i++) type = `\`\${A<<T = ${type}${afterTypeParameters}}\``;
       return type;
     };
-    assertSyntaxError("", "'<<' without a head in each of 24 nested templates",
-      typeScript(`let a: ${templateNest(24, ">(x: T) oops>")} = null;\n`),
+    assertSyntaxError("", "'<<' without a head in each of 28 nested templates",
+      typeScript(`let a: ${templateNest(28, ">(x: T) oops>")} = null;\n`),
       { messageIncludes: notTypeSyntax, line: 1, column: 12, timeout: 20000 });
     expectOutput("a head in each of 24 nested templates", "",
       typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
@@ -6601,29 +7625,44 @@ console.log("A generic function type as the first type argument...");
     // and decides each '<<' there once. Heads nested through their parameter
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
-    // for each of them grows with the square of the size. The parse runs in
-    // the script, so the bound is on the report's own `exec_ns`, not on the
-    // process's wall-clock time, which also counts start-up and the report
-    // write (#3106). At this depth, on x86_64 Linux, the run takes under
-    // 0.1 s; with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every
-    // group again, it takes about 12 s, so the bound sits about 11 times from
-    // each. The timeout only guards against a hang.
-    const AST_PARSE_LIMIT_MS = 1_000;
-    const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
-    const astPath = join(tmp, "nested-parameter-lists.js");
-    const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
-    writeFileSync(astPath,
-      `import { parse } from "goccia:ast";\n` +
-      `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
-      `console.log("parsed", tree.root.children.length);\n`);
+    // for each of them grows with the square of the size. The check times one
+    // read of 12,000 levels against eight of 1,500 in one process
+    // (scripts/test-cli/growth.ts). The type reader stops reading a type's
+    // structure past MAX_TYPE_DEPTH (Goccia.Parser.TypeRanges.pas), two type
+    // depths per level here, so the tree goccia:ast reports stops growing past
+    // 128 levels and every read walks the same tree for a time that does not
+    // grow with the size: by the two sizes' times, about 25 of the 33 ms a read
+    // of 1,500 levels takes on the macOS Intel runner. A linear read there took
+    // at most 0.44 times as long in 176 checks, 158 of them beside the CLI
+    // checks and 18 alone, and with ParametersEnd in
+    // Goccia.Parser.TypeRanges.pas scanning every group again at least 4.0
+    // times as long (5.75 on an arm64 Mac under load), so the bound is 1.5. It
+    // fails on growth near the square of the size, not on a read that is slower
+    // in proportion to its size. It replaces one run of 32,000 levels against a
+    // fixed 1,000 ms, which failed on that runner (#3168).
     {
+      const label = "heads nested through their parameter lists, read by goccia:ast";
+      expectGrowsLinearly(label, tmp,
+        parseWork({ before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
+          { fileName: "t.ts", expressions: true }),
+        1500, { bound: 1.5, timeout: 180_000 });
+    }
+    // 32,000 of them still read, with the time the run took printed beside
+    // the check; the timeout only guards against a hang.
+    {
+      const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
+      const astPath = join(tmp, "nested-parameter-lists.js");
+      const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
+      writeFileSync(astPath,
+        `import { parse } from "goccia:ast";\n` +
+        `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
+        `console.log("parsed", tree.root.children.length);\n`);
       const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
       const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
       const execMs = Number(res.json.timing?.exec_ns) / 1e6;
       if (!Number.isFinite(execMs))
         throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
-      if (execMs > AST_PARSE_LIMIT_MS)
-        throw new Error(`${label} must take time linear in its size: the run took ${execMs.toFixed(0)} ms, over the ${AST_PARSE_LIMIT_MS} ms bound`);
+      console.log(`  ${label}: the run took ${execMs.toFixed(0)} ms`);
     }
 
     // A function's signature skipped under --warning-unsupported-features
@@ -6916,6 +7955,54 @@ console.log("Private-name membership test beside relational operators...");
     ["--compat-traditional-for-loop"],
     { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
   );
+}
+
+// -- A private name right after an operand (#3213) -------------------------------
+
+console.log("A private name right after an operand...");
+{
+  // ES2026 §13.3: only `.` and `?.` lead to a private member, so a private
+  // name right after an operand is a SyntaxError
+  // (tests/language/classes/private-members-across-lines.js has the ones after
+  // a dot).
+  for (const operand of ["this", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
+    const source = `class C {\n  #a = 1;\n  m(o) { return ${operand} #a; }\n}\n`;
+    const at = { line: 3, column: 18 + operand.length };
+    for (const args of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `a private name after ${operand} (${mode(args)})`, args, at);
+  }
+  // Under --compat-asi a line break ends the statement before the private name,
+  // which alone is no expression.
+  const nextLine = "class C { #a = 1; m() { return this\n#a; } }\n";
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode([])})`, [], { line: 2, column: 1 });
+  assertSyntaxError(nextLine, `a private name on the line after this (${mode(["--compat-asi"])})`, ["--compat-asi"],
+    { messageIncludes: 'Expected "in" after private field name', line: 2 });
+  // An erased type does not take the private name after it along.
+  for (const type of ["as C", "as C<T>", "satisfies C[]"])
+    assertSyntaxError(`class C { #a = 1; m() { return this ${type} #a; } }\n`, `a private name after this ${type}`, [],
+      { line: 1, column: 38 + type.length });
+}
+
+// -- Early errors of private names spelled like keywords (#2691) -----------------
+
+console.log("Early errors of private names spelled like keywords...");
+{
+  // The names that are accepted are in
+  // tests/language/classes/private-names-spelled-like-keywords.js.
+  const rejected: [string, string, string, number][] = [
+    ["an undeclared name", "class C { m() { return this.#in; } }", "Private field '#in' must be declared in an enclosing class", 30],
+    ["a name outside a class", "this.#in;", "Private field '#in' must be declared in an enclosing class", 7],
+    ["a name declared twice", "class C { #in; #in; }", "Duplicate private field '#in'", 17],
+    ["a field and a method of one name", "class C { #var; #var() {} }", "Duplicate private field '#var'", 25],
+    ["two getters", "class C { get #var() {} get #var() {} }", "Duplicate private field '#var'", 30],
+    ["delete of an optional chain", "class C { #in; m() { delete this?.#in; } }", "Private fields can not be deleted", 33],
+    ["an escaped spelling of the name constructor", "class C { #\\u{63}onstructor; }", "Classes may not have a private field named '#constructor'", 11],
+    ["a name alone", "class C { #in; m() { return #in; } }", 'Expected "in" after private field name', 32],
+    ["get as a private name before another name", "class C { #get x() {} }", 'Expected "(" for method', 16],
+    ["set as a private name before a private name", "class C { #set #x(v) {} }", 'Expected "(" for method', 16],
+  ];
+  for (const [desc, source, messageIncludes, column] of rejected)
+    assertSyntaxError(`${source}\n`, desc, [], { messageIncludes, line: 1, column });
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
@@ -11564,7 +12651,7 @@ console.log("Enum member names repeated...");
   // A repeated member that does not parse reports its own grammar error: the
   // name is compared once the member has parsed, as an import attribute's is.
   assertSyntaxError(enumOf("A = 1,\n  A"), "a repeated enum member without an initializer", [],
-    { messageIncludes: 'Expected "=" after enum member name', line: 5, column: 1 });
+    { messageIncludes: "Duplicate enum member 'A'", line: 4, column: 3 });
   assertSyntaxError(enumOf("A = 1,\n  A = )"), "a repeated enum member whose initializer does not parse", [],
     { messageIncludes: "Expected expression", line: 4, column: 7 });
 
@@ -11581,6 +12668,167 @@ console.log("Enum member names repeated...");
   if (normalizeLineEndings(res.json.output) !== "start\nSyntaxError|Duplicate enum member 'A'\n")
     throw new Error(`the Function constructor should throw the duplicate enum member error, got: ` +
       JSON.stringify(res.json.output));
+}
+
+// -- Enum members without an initializer (#1551) ------------------------------
+// A member without an initializer counts up from the previous member's value,
+// as in TypeScript: 0 when it is the first member, the previous value plus one
+// when that is a Number. After a member whose initializer is a literal of
+// another type (a string, a template, a BigInt, a boolean or null) there is no
+// number to count from, which the parser reports at the member, before any
+// code runs, as TypeScript reports "Enum member must have initializer". Any
+// other previous value is checked when the declaration runs
+// (tests/language/enums/enum-auto-initializers.js).
+
+console.log("Enum members without an initializer...");
+{
+  const message = (member: string, before: string) =>
+    `Enum member '${member}' has no initializer, and the member before it, '${before}', is not a number`;
+  const cases: [string, string, string, string, number, number, string[]][] = [
+    ["after a string", 'console.log("start");\nenum E {\n  A = "a",\n  B\n}\n', "B", "A", 4, 3, []],
+    ["after a single-quoted string", "console.log(\"start\");\nenum E { A = 'a', B }\n", "B", "A", 2, 19, []],
+    ["after a parenthesized string", 'console.log("start");\nenum E { A = ("a"), B }\n', "B", "A", 2, 21, []],
+    ["after a template", 'console.log("start");\nenum E { A = `a`, B }\n', "B", "A", 2, 19, []],
+    ["after a template with a substitution", 'console.log("start");\nenum E { A = `a${1}`, B }\n', "B", "A", 2, 23, []],
+    ["after a BigInt", 'console.log("start");\nenum E { A = 1n, B }\n', "B", "A", 2, 18, []],
+    ["after a boolean", 'console.log("start");\nenum E { A = true, B }\n', "B", "A", 2, 20, []],
+    ["after null", 'console.log("start");\nenum E { A = null, B }\n', "B", "A", 2, 20, []],
+    ["after numbered members and a string", 'console.log("start");\nenum E { A, B = "b", C, D }\n', "C", "B", 2, 22, []],
+    ["named by a string", 'console.log("start");\nenum E { A = "a", "b c" }\n', "b c", "A", 2, 19, []],
+    ["in a function that is never called", 'console.log("start");\nconst f = () => {\n  enum E { A = "a", B }\n};\n',
+      "B", "A", 3, 21, []],
+    ["in an exported enum", 'console.log("start");\nexport enum E { A = "a", B }\n', "B", "A", 2, 26,
+      ["--source-type=module"]],
+  ];
+  for (const [desc, source, member, before, line, column, args] of cases) {
+    assertSyntaxError(source, `an enum member without an initializer ${desc}`, args,
+      { messageIncludes: message(member, before), line, column });
+    const { json } = runLoaderJson(source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`an enum member without an initializer ${desc} should run no code, got output: ` +
+        JSON.stringify(json.output));
+  }
+  const text = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('enum E { A = "a", B }\n'), stdout: "pipe", stderr: "pipe" });
+  const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+  const hint = "Give the member a value of its own (MemberName = value): a member without one counts up from the " +
+    "number before it, or is 0 when it comes first";
+  if (!out.includes(`Suggestion: ${hint}`))
+    throw new Error(`an enum member without an initializer after a string should suggest "${hint}", got: ${out}`);
+  // A repeated name is the duplicate-member error, whatever the member before it is.
+  assertSyntaxError('console.log("start");\nenum E { A = "a", A }\n',
+    "a repeated enum member without an initializer after a string", [],
+    { messageIncludes: "Duplicate enum member 'A'", line: 2, column: 19 });
+  // The TypeError when the declaration runs is reported at the member without an initializer, not at the
+  // initializer before it.
+  const late = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('const s = "a";\nenum E { A = s, B }\n'), stdout: "pipe", stderr: "pipe" });
+  const lateOut = normalizeLineEndings(late.stdout.toString() + late.stderr.toString());
+  if (!lateOut.includes(message("B", "A")) || !/:2:17\b/.test(lateOut))
+    throw new Error(`an enum member without an initializer after a string variable should throw at 2:17, got: ${lateOut}`);
+}
+
+// -- A "/" after an unparenthesized new expression divides -----------------------
+
+console.log('A "/" after an unparenthesized new expression divides...');
+{
+  // Accepted divisions live in tests/language/expressions/new/. The first two
+  // sources here are ones the division goal makes a SyntaxError: reading the
+  // "/" as an operator leaves the rest of the line to be parsed as an
+  // expression, and there is no expression there. The third guards a
+  // diagnostic the same change touched.
+  const header = "class Ten { valueOf() { return 10; } }\n";
+
+  // `new Ten` + line break + `/1/.test("1")` is `new Ten / 1 / .test("1")`:
+  // no automatic semicolon is inserted, because "/" continues the expression,
+  // and "." has no operand before it. V8 refuses it at the same place.
+  refused(
+    "a regular expression literal on the line after a bare new",
+    `${header}new Ten\n/1/.test("1")\n`,
+    [],
+    { message: "Expected expression", line: 3, column: 4 },
+  );
+
+  // The same line break before "/=", which is one token: the declaration's
+  // initializer becomes `new Ten /= 2 / console.log(quotient)`, whose target
+  // is a new expression. V8 points at `new Ten` here too.
+  refused(
+    "a divide-assign on the line after a bare new",
+    `${header}let quotient = new Ten\n/=2/\nconsole.log(quotient);\n`,
+    [],
+    { message: "Invalid assignment target", line: 2, column: 16 },
+  );
+
+  // "?." lexes the same under either goal, so this case is refused on an engine
+  // without the change too. It is a guard, not a goal test: the look for "?."
+  // past the callee moved to the division goal with the rest, and this pins
+  // that its message and position came through that move unchanged.
+  refused(
+    "optional chaining in an unparenthesized new expression",
+    `${header}const box = { Ten };\nnew box?.Ten;\n`,
+    [],
+    {
+      message: "Optional chaining is not allowed in an unparenthesized new expression",
+      line: 3,
+      column: 8,
+    },
+  );
+}
+
+// -- An arrow function after await needs parentheses ----------------------------
+
+console.log("An arrow function after await needs parentheses...");
+{
+  // ES2026 §15.8 AwaitExpression : await UnaryExpression, and an arrow function
+  // is an AssignmentExpression. V8 and TypeScript refuse each of these too. The
+  // parenthesized ones run in tests/language/async-await/await-operand-start.js.
+  const message = "An arrow function or yield expression must be parenthesized to be an operand";
+  for (const [desc, operand] of [
+    ["a generic arrow function", "<T,>(x: T): T => x"],
+    ["a generic async arrow function", "async <T,>(x: T) => x"],
+    ["an arrow function", "(x) => x"],
+    ["an arrow function without parameters", "() => 1"],
+    ["an async arrow function", "async (x) => x"],
+    ["an async arrow function with a bare parameter", "async x => x"],
+  ] as const) {
+    refused(`${desc} after await in an async function`,
+      `const f = async () => await ${operand};\n`, [], { message, line: 1, column: 29 });
+    refused(`${desc} after await at a module's top level`,
+      `await ${operand};\n`, ["--source-type=module"], { message, line: 1, column: 7 });
+    refused(`${desc} after await in a file an import makes a module`,
+      `import "goccia:json";\nawait ${operand};\n`, [], { message, line: 2, column: 7 });
+    // Parentheses would not help here: ES2026 §15.7.1 refuses the await itself.
+    refused(`${desc} after await in a class static block`,
+      `class C { static { await ${operand}; } }\n`, [],
+      { message: "await is not allowed in a class static block", line: 1, column: 20 });
+  }
+
+  // `await x` is a whole operand here, so the "=>" after it is what does not
+  // fit, as in `void x => x`.
+  refused("an arrow function with a bare parameter after await",
+    "const f = async () => await x => x;\n", [],
+    { message: 'Expected ";" after variable declaration', line: 1, column: 31 });
+  // An async arrow function in a static block has an await of its own.
+  refused("an arrow function after await in an async arrow function in a class static block",
+    "class C { static { const f = async () => await (x) => x; } }\n", [], { message, line: 1, column: 48 });
+
+  // A file whose goal is still being detected: await with an operand makes it a
+  // module, except before "<", where await can also be a name that is compared.
+  refused("an arrow function after await in a file read by detection",
+    "await (x) => x;\n", [], { message, line: 1, column: 7 });
+  refused("a generic arrow function after await in a file read by detection",
+    "await <T,>(x: T): T => x;\n", [], { message: "Expected expression", line: 1, column: 10 });
+  refused("a generic arrow function after a name await in a script",
+    "const await = 1;\nawait <T,>(x) => x;\n", ["--source-type=script"],
+    { message: "Expected expression", line: 2, column: 10 });
+
+  // Any other "<" is no operand, and in a script "await" is a name it compares.
+  refused("a comparison sign after await in an async function",
+    "const f = async () => await < 3;\n", [], { message: 'Expected expression after "await"', line: 1, column: 23 });
+  const script = runLoaderJson("const await = 1, T = 2; console.log(await < 3, await < T > (0));\n",
+    ["--source-type=script"]);
+  if (script.exitCode !== 0 || normalizeLineEndings(script.json.output) !== "true true\n")
+    throw new Error(`await < 3 in a script should compare, got ${JSON.stringify(script.json)}`);
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------
@@ -11980,6 +13228,62 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       column: 16,
     },
     {
+      desc: "delete private field at the end of a parenthesized optional chain",
+      source: "class C {\n  #x = 1;\n  m() {\n    delete ((this?.a.#x));\n  }\n}\n",
+      messageIncludes: "Private fields can not be deleted",
+      line: 4,
+      column: 21,
+    },
+    {
+      desc: "assignment to a parenthesized optional chain",
+      source: "const o = {};\n(o?.a) = 1;\n",
+      messageIncludes: "Invalid assignment target",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "logical assignment to a parenthesized optional chain",
+      source: "const o = {};\n(o?.a) ??= 1;\n",
+      messageIncludes: "Invalid assignment target",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "increment of a parenthesized optional chain",
+      source: "const o = {};\n((o?.a))++;\n",
+      messageIncludes: "Invalid target for increment/decrement",
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "array destructuring into a parenthesized optional chain",
+      source: "const o = {};\n[(o?.a)] = [];\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "object destructuring into a parenthesized optional chain",
+      source: "const o = {};\n({ x: (o?.a) } = {});\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "for...of loop over a parenthesized optional chain",
+      source: "const o = {};\nfor ((o?.a) of []) {}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "unparenthesized optional chain as a template tag",
+      source: "const o = {};\no?.a.b`x`;\n",
+      messageIncludes: "Optional chains cannot be used as unparenthesized template tags",
+      line: 2,
+      column: 7,
+    },
+    {
       desc: "too many arguments in one call",
       source: `const f = () => {};\nf(${Array(65536).fill("0").join(",")});\n`,
       messageIncludes: "Too many arguments in one call: more than 65535",
@@ -12041,6 +13345,212 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       messageIncludes: "await is not allowed in a class static block",
       line: 4,
       column: 7,
+    },
+    // An async arrow in a static block has an await of its own (#3195), which reaches neither the block of a class
+    // inside that arrow, nor a plain arrow beside it, nor the arrow's own parameters.
+    {
+      desc: "await in the static block of a class inside an async arrow in a static block",
+      source: "class C {\n  static {\n    async () => { class D { static { await 1; } } };\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 38,
+    },
+    {
+      desc: "await in a plain arrow in a static block inside an async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      () => { await 1; };\n    }\n  }\n};\n",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
+      line: 4,
+      column: 15,
+    },
+    {
+      desc: "await in the parameters of an async arrow in a static block",
+      source: "class C {\n  static {\n    async (x = await 1) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 11,
+    },
+    // ES2026 §15.3 ArrowParameters[?Await]: a plain arrow's parameters directly in a static block are the block's
+    // code, so an await there is the block's error, at the await, and not a name with something unexpected after it.
+    {
+      desc: "await in a plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = await 1) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's object pattern default in a static block",
+      source: "class C {\n  static {\n    ({ a = await 1 }) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 12,
+    },
+    {
+      desc: "await in a plain arrow's array pattern default in a static block",
+      source: "class C {\n  static {\n    ([a = await 1]) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "await in a plain arrow's computed pattern key in a static block",
+      source: "class C {\n  static {\n    ({ [await 1]: a }) => a;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "await in a nested plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = (y = await 1) => y) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "await in a computed class key in a plain arrow's parameters in a static block",
+      source: "class C {\n  static {\n    (x = class { [await 1]() {} }) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 19,
+    },
+    {
+      desc: "await before a parenthesis in a plain arrow's parameter default in a static block",
+      source: "class C {\n  static {\n    (x = await (1)) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's parameter default in a static block in module code",
+      source: "class C {\n  static {\n    (x = await 1) => x;\n  }\n}\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class static block",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "await in a plain arrow's parameters in a static block inside an async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      (x = await 1) => x;\n    }\n  }\n};\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 4,
+      column: 12,
+    },
+    // The arrow's body is not the block's code: it has no await, and the message is the one for that.
+    {
+      desc: "await in a plain arrow's body beside its parameters in a static block",
+      source: "class C {\n  static {\n    (x = 1) => { await 1; };\n  }\n}\n",
+      messageIncludes: "'await' is only valid in async functions and at the top level of modules",
+      line: 3,
+      column: 18,
+    },
+    // A field initializer runs as a method of its own, where await is a name, in a static block and at the top level of
+    // a module too (#2839).
+    {
+      desc: "await in an instance field at the top level of a module",
+      source: "class O { x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "await in a static field at the top level of a module",
+      source: "class O { static x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "await in a private field at the top level of a module",
+      source: "class O { #p = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "await in an accessor field at the top level of a module",
+      source: "class O { accessor x = await 1; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "await in a parenthesized field initializer at the top level of a module",
+      source: "class O { x = (await 1); }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "await in an array in a field initializer at the top level of a module",
+      source: "class O { static s = [await 2]; }\n",
+      args: ["--source-type=module"],
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 23,
+    },
+    // In a Script the name is valid and the token after it is not. The rows pin that reading and a position, not the
+    // message's wording.
+    {
+      desc: "await in a field initializer, read as a Script",
+      source: "class O { x = await 1; }\n",
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "await in a field initializer in a static block",
+      source: "class C { static { class D { y = await 1; } } }\n",
+      messageIncludes: "await is not allowed in a class field initializer",
+      line: 1,
+      column: 34,
+    },
+    // A class in the parameters evaluates its heritage, computed keys and decorators in them.
+    {
+      desc: "await in a class heritage in the parameters of an async arrow in a static block",
+      source: "class C {\n  static {\n    async (x = class extends (await 1) {}) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "await in a computed class key in the parameters of an async arrow under a plain one in a static block",
+      source: "class C {\n  static {\n    () => async (x = class { [await 1]() {} }) => x;\n  }\n}\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 3,
+      column: 17,
+    },
+    {
+      desc: "await in a computed static field key in the parameters of an async arrow",
+      source: "async (x = class { static [await 1] = 2 }) => x;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "await in a class decorator in the parameters of an async arrow",
+      source: "async (x = @(await 1) class {}) => x;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "await in a member decorator in the parameters of an async arrow",
+      source: "async (x = class { @(await 1) m() {} }) => x;\n",
+      messageIncludes: "await is not allowed in function parameters",
+      line: 1,
+      column: 7,
+    },
+    {
+      desc: "yield in a computed class key in a generator method's parameters",
+      source: "({ *g(x = class { [yield 1]() {} }) {} });\n",
+      messageIncludes: "yield is not allowed in function parameters",
+      line: 1,
+      column: 4,
     },
     {
       desc: "bare super expression",
@@ -12598,6 +14108,244 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     if (normalizeLineEndings(res.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
       throw new Error(`caught Function early error changed: ${JSON.stringify(res.json.output)}`);
   }
+}
+
+// -- Namespaces (#1551) --------------------------------------------------------
+// A namespace body runs as the function tsc emits for it, so what TypeScript
+// refuses there (this, arguments, new.target, return, export forms other than
+// a declaration) is a SyntaxError before any code runs. A namespace merges with
+// an earlier function, class or namespace of its name, never with a let, const
+// or later class, and never adds to an enum, which is frozen once declared
+// (ADR 0305).
+
+console.log("Namespaces...");
+{
+  const start = 'console.log("start");\n';
+  const exportForm = "Export declarations are not permitted in a namespace";
+  const declared = "Identifier 'N' has already been declared";
+  const lexical = "Lexical declaration cannot appear in a single-statement context";
+  const cases: [string, string, string, number, number, string[]][] = [
+    ["this in a namespace body", "namespace N {\n  const t = this;\n}\n", "'this' cannot be referenced in a namespace body", 3, 13, []],
+    ["this in an arrow function in a namespace body", "namespace N { const f = () => this; }\n",
+      "'this' cannot be referenced in a namespace body", 2, 31, []],
+    ["arguments in a namespace body", "namespace N { const a = arguments; }\n",
+      "'arguments' cannot be referenced in a namespace body", 2, 25, []],
+    ["new.target in a namespace body", "namespace N { const t = new.target; }\n",
+      "new.target cannot be used in a namespace body", 2, 25, []],
+    ["return in a namespace body", "namespace N { return; }\n", "Illegal return statement", 2, 15, []],
+    ["export default in a namespace", "namespace N { export default 1; }\n", exportForm, 2, 15, []],
+    ["an export list in a namespace", "namespace N { const x = 1; export { x }; }\n", exportForm, 2, 28, []],
+    ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15, ["--source-type=module"]],
+    ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
+    ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 1, []],
+    ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
+    ["a namespace after an enum of its name", "enum N { A }\nnamespace N { export const x = 1; }\n",
+      "Namespace 'N' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 1, []],
+    ["a property of this in a namespace body", "namespace N { export const v = this.x; }\n",
+      "'this' cannot be referenced in a namespace body", 2, 32, []],
+    ["typeof this in a namespace body", "namespace N { console.log(typeof this); }\n",
+      "'this' cannot be referenced in a namespace body", 2, 34, []],
+    ["a method call on this in a namespace body", "namespace N { this.m(); }\n",
+      "'this' cannot be referenced in a namespace body", 2, 15, []],
+    ["a namespace as an if statement's body", "if (true) namespace N { export const a = 1; }\n", lexical, 2, 11, []],
+    ["a namespace as an else clause", "if (false) {} else namespace N { export const a = 1; }\n", lexical, 2, 20, []],
+    ["a namespace as a for-of body", "for (const x of [1]) namespace N { export const a = x; }\n", lexical, 2, 22, []],
+    ["a namespace as an if statement's body in a function",
+      "const f = () => { if (true) namespace N { export const a = 1; } };\n", lexical, 2, 29, []],
+    ["an enum as an if statement's body", "if (true) enum E { A }\n", lexical, 2, 11, []],
+    ["export = in a namespace", "namespace N { export = 1; }\n", exportForm, 2, 15, []],
+    ["export import in a namespace", "namespace N { export import X = Y; }\n", exportForm, 2, 15, []],
+    ["export type of a list in a namespace", "namespace N { export type { }; }\n", exportForm, 2, 15, []],
+    ["an import in a namespace", 'namespace N { import x from "./a.ts"; }\n',
+      "An import declaration may only appear at the top level of a module", 2, 15, []],
+    ["a const before a namespace of its name", "const N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
+    ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1,
+      ["--compat-var"]],
+    ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 1, []],
+    ["an exported enum in a second block of a namespace",
+      "namespace N { export enum E { A } }\nnamespace N { export enum E { B = 1 } }\n",
+      "Enum 'E' is already exported by another block of this namespace, and an enum is frozen when its declaration ends",
+      3, 22, []],
+    ["an exported namespace after another block's exported enum",
+      "namespace N { export enum E { A } }\nnamespace N { export namespace E { export const x = 1; } }\n",
+      "Namespace 'E' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 22, []],
+    ["a labelled namespace", "foo: namespace N { export const x = 1; }\n", "Invalid labeled declaration", 2, 1,
+      ["--compat-label"]],
+    ["an export list's name before an exported namespace", "const foo = 1;\nexport { foo as N };\nexport namespace N { export const x = 1; }\n",
+      "Duplicate export of 'N'", 4, 8, ["--source-type=module"]],
+  ];
+  for (const [desc, source, message, line, column, args] of cases) {
+    assertSyntaxError(start + source, desc, args, { messageIncludes: message, line, column });
+    const { json } = runLoaderJson(start + source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
+  }
+  const suggestionOf = (source: string) => {
+    const res = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    return normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+  };
+  const enumHint = "Make the values members of the enum, or give the namespace a name of its own";
+  const enumOut = suggestionOf("enum N { A }\nnamespace N { export const x = 1; }\n");
+  if (!enumOut.includes(`Suggestion: ${enumHint}`))
+    throw new Error(`a namespace after an enum of its name should suggest "${enumHint}", got: ${enumOut}`);
+  const exportHint = "Export a declaration from a namespace";
+  const exportOut = suggestionOf("namespace N { export default 1; }\n");
+  if (!exportOut.includes(`Suggestion: ${exportHint}`))
+    throw new Error(`export default in a namespace should suggest "${exportHint}", got: ${exportOut}`);
+  // A namespace of types alone emits nothing, so it merges with whatever shares its name.
+  for (const [desc, source] of [
+    ["a namespace of types after an enum of its name", "enum N { A }\nnamespace N { export type T = 1; }\nconsole.log(N.A);\n"],
+    ["a namespace of types after a const of its name", "const N = 0;\nnamespace N { export type T = 1; }\nconsole.log(N);\n"],
+  ]) {
+    const res = runLoaderJson(source, []);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "0\n")
+      throw new Error(`${desc} should run, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  // What runs: a namespace after a default-exported class merges with it; delete of an exported name deletes the
+  // namespace's property and never a global; a top-level read before the declaration is a ReferenceError; and
+  // `namespace` stays a name where no declaration follows it on its line.
+  for (const [desc, source, args, expected] of [
+    ["a namespace after a default-exported class of its name",
+      "export default class C {}\nnamespace C { export const x = 1; }\nconsole.log(C.x);\n", ["--source-type=module"], "1\n"],
+    ["delete of an exported name",
+      "globalThis.x = 1;\nnamespace N { export let x = 2; export const drop = () => delete x; }\n" +
+        "console.log(N.drop(), \"x\" in N, globalThis.x, N.drop());\n",
+      ["--compat-non-strict-mode"], "true false 1 true\n"],
+    ["namespace as a name on a line of its own", "const namespace = 5;\nnamespace\nconsole.log(namespace + 1);\n",
+      ["--compat-asi"], "6\n"],
+    ["namespace as a name in an expression", "const namespace = { N: 1 };\nconsole.log(namespace.N);\n", [], "1\n"],
+  ] as [string, string, string[], string][]) {
+    const res = runLoaderJson(source, args);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== expected)
+      throw new Error(`${desc} should print ${JSON.stringify(expected)}, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  {
+    const res = runLoaderJson("console.log(typeof N);\nnamespace N { export const x = 1; }\n", []);
+    if (res.exitCode === 0 || res.json.error?.type !== "ReferenceError" || normalizeLineEndings(res.json.output) !== "")
+      throw new Error(`a top-level read before a namespace should be a ReferenceError, got: ${JSON.stringify(res.json)}`);
+  }
+  // Seventy nested namespaces that each export x: each body reads its own namespace's property.
+  {
+    const depth = 70;
+    let source = "";
+    for (let i = 0; i < depth; i++) source += `${i > 0 ? "export " : ""}namespace N${i} { export const x = ${i}; `;
+    source += "export const read = () => x; ";
+    source += "}".repeat(depth) + "\n";
+    let path = "N0";
+    for (let i = 1; i < depth; i++) path += `.N${i}`;
+    source += `console.log(${path}.read(), ${path}.x);\n`;
+    const res = runLoaderJson(source, []);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== `${depth - 1} ${depth - 1}\n`)
+      throw new Error(`seventy nested namespaces should read their own x, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  // More with statements around one name than the compiler tracks is a SyntaxError, not a write past its table.
+  {
+    const depth = 65;
+    const source = "const o = {};\n" + "with (o) ".repeat(depth) + "x;\n";
+    assertSyntaxError(source, "sixty-five with statements around one name", ["--compat-non-strict-mode"],
+      { messageIncludes: "Too many with statements around one name: more than 64" });
+  }
+  // An exported const behind a with statement in the body stays read-only when no with object holds it.
+  {
+    const res = runLoaderJson(
+      "namespace N {\n  export const c = 1;\n  with ({}) { c = 2; }\n}\n", ["--compat-non-strict-mode"]);
+    if (res.exitCode === 0 || !JSON.stringify(res.json.error).includes("Assignment to constant variable 'c'"))
+      throw new Error(`assigning a namespace's exported const inside a with should throw, got: ${JSON.stringify(res.json)}`);
+    const held = runLoaderJson(
+      "namespace N {\n  export const c = 1;\n  const o = { c: 0 };\n  with (o) { c = 2; }\n  console.log(o.c, c);\n}\n",
+      ["--compat-non-strict-mode"]);
+    if (held.exitCode !== 0 || normalizeLineEndings(held.json.output) !== "2 1\n")
+      throw new Error(`a with object that holds the name should take the write, got: ${JSON.stringify(held.json)}`);
+  }
+  // An exported const is read-only from code that runs after the declaration that set it, as tsc reports it.
+  const late = suggestionOf("namespace N { export const x = 1; }\nnamespace N { x = 2; }\n");
+  if (!late.includes("TypeError: Assignment to constant variable 'x'") || !/:2:19\b/.test(late))
+    throw new Error(`assigning a namespace's exported const should throw a TypeError at 2:19, as for any const, got: ${late}`);
+}
+
+// -- goccia:ast per-call compat isolation (#1526) -------------------------------
+
+console.log("goccia:ast per-call compat isolation...");
+{
+  const toolSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const tree = parse("function f() { var x = 1; }\\n", { compat: ["function", "var"] });\n' +
+    'console.log(tree.root.children[0].kind);\n';
+  const toolRes = runLoaderJson(toolSource, ["--experimental-ast"]);
+  if (toolRes.exitCode !== 0)
+    throw new Error(`goccia:ast compat widen should succeed, got exit ${toolRes.exitCode}: ${JSON.stringify(toolRes.json.error)}`);
+  if (normalizeLineEndings(toolRes.json.output) !== "FunctionDeclaration\n")
+    throw new Error(`goccia:ast compat widen unexpected output: ${JSON.stringify(toolRes.json.output)}`);
+
+  const toolWithOwnFunction =
+    'import { parse } from "goccia:ast";\n' +
+    'parse("function f() {}\\n", { compat: ["function"] });\n' +
+    'function own() { return 1; }\n';
+  assertSyntaxError(toolWithOwnFunction,
+    "calling script still refuses function declarations in the recommended profile",
+    ["--experimental-ast"],
+    { messageIncludes: "'function' declarations are not supported" });
+
+  const fnIsolationSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const r = parse("function f() { var x = 1; while (false) {} return 1 == 1; }\\n", { compat: ["function", "var", "while-loops", "loose-equality"] });\n' +
+    'let varErr = "";\n' +
+    'try { new Function("var x = 1;"); } catch (e) { varErr = e.name; }\n' +
+    'let whileErr = "";\n' +
+    'try { new Function("while (false) {}"); } catch (e) { whileErr = e.name; }\n' +
+    'let eqErr = "";\n' +
+    'try { new Function("return 1 == 1;"); } catch (e) { eqErr = e.name; }\n' +
+    'let parseErr = "";\n' +
+    'try { parse("function f() {}\\n"); } catch (e) { parseErr = e.name; }\n' +
+    'console.log([r.root.children[0].kind, varErr, whileErr, eqErr, parseErr].join("|"));\n';
+  const fnRes = runLoaderJson(fnIsolationSource, ["--experimental-ast", "--unsafe-function-constructor"]);
+  if (fnRes.exitCode !== 0)
+    throw new Error(`goccia:ast compat isolation should succeed, got exit ${fnRes.exitCode}: ${JSON.stringify(fnRes.json.error)}`);
+  if (normalizeLineEndings(fnRes.json.output) !== "FunctionDeclaration|SyntaxError|SyntaxError|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast compat isolation unexpected output: ${JSON.stringify(fnRes.json.output)}`);
+
+  // Dynamic import after a widened parse still obeys the host's recommended profile.
+  const dynDir = mkdtemp("goccia-ast-compat-");
+  try {
+    const depPath = join(dynDir, "uses-fn.js");
+    const entryPath = join(dynDir, "entry.js");
+    writeFileSync(depPath, "export function f() { return 1; }\n");
+    writeFileSync(
+      entryPath,
+      'import { parse } from "goccia:ast";\n' +
+      'const tree = parse("function f() {}\\n", { compat: ["function"] });\n' +
+      'let importErr = "";\n' +
+      'try {\n' +
+      '  await import("./uses-fn.js");\n' +
+      '} catch (e) {\n' +
+      '  importErr = e.name;\n' +
+      '}\n' +
+      'console.log(tree.root.children[0].kind + "|" + importErr);\n',
+    );
+    const dynRes = runLoaderJson("", ["--experimental-ast", entryPath]);
+    if (dynRes.exitCode !== 0)
+      throw new Error(`goccia:ast dynamic import isolation should succeed, got exit ${dynRes.exitCode}: ${JSON.stringify(dynRes.json.error)}`);
+    if (normalizeLineEndings(dynRes.json.output) !== "FunctionDeclaration|SyntaxError\n")
+      throw new Error(`goccia:ast dynamic import isolation unexpected output: ${JSON.stringify(dynRes.json.output)}`);
+  } finally {
+    clean(dynDir);
+  }
+
+  // Script-only modes (non-strict-mode, annex-b) narrow to SyntaxError with compat: [] even when host enables them.
+  const narrowScriptSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const withKind = parse("with (o) { x = 1; }\\n", { module: false }).root.children[0].kind;\n' +
+    'const annexKind = parse("<!-- hi\\nconst a = 1;\\n", { module: false }).root.children[0].kind;\n' +
+    'let withErr = "";\n' +
+    'try { parse("with (o) { x = 1; }\\n", { module: false, compat: [] }); } catch (e) { withErr = e.name; }\n' +
+    'let annexErr = "";\n' +
+    'try { parse("<!-- hi\\nconst a = 1;\\n", { module: false, compat: [] }); } catch (e) { annexErr = e.name; }\n' +
+    'console.log([withKind, annexKind, withErr, annexErr].join("|"));\n';
+  const narrowRes = runLoaderJson(narrowScriptSource, ["--experimental-ast", "--compat-non-strict-mode", "--compat-annex-b"]);
+  if (narrowRes.exitCode !== 0)
+    throw new Error(`goccia:ast script-only narrowing should succeed, got exit ${narrowRes.exitCode}: ${JSON.stringify(narrowRes.json.error)}`);
+  if (normalizeLineEndings(narrowRes.json.output) !== "WithStatement|VariableDeclaration|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
 }
 
 console.log("\nAll test-cli-parser.ts tests passed.");

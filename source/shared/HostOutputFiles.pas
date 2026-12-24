@@ -359,13 +359,13 @@ var
 begin
   if HostPathIsSymlink(APath) then
     Refuse(APath, 'its directory is a symbolic link');
-  if not DirectoryExists(APath) then
+  if not HostDirectoryExists(APath) then
   begin
     Parent := ExtractFileDir(APath);
     if SameHostPath(Parent, APath) then
       Refuse(APath, 'its root directory does not exist');
     EnsureRecheckedDirectory(Parent, ExtractFileDir(ACanonicalPath));
-    if not CreateDir(APath) and not DirectoryExists(APath) then
+    if not CreateDir(APath) and not HostDirectoryExists(APath) then
       Refuse(APath, 'its directory cannot be created');
   end;
   if HostPathIsSymlink(APath) or
@@ -383,7 +383,7 @@ begin
     Refuse(APath, 'it names the config''s directory itself');
   if HostPathIsSymlink(APath) then
     Refuse(APath, 'it is a symbolic link');
-  if not DirectoryExists(ExtractFileDir(ExpandFileName(APath))) then
+  if not HostDirectoryExists(ExtractFileDir(ExpandFileName(APath))) then
     raise EHostOutputRefused.CreateFmt('Cannot write %s: the directory %s ' +
       'does not exist', [APath, ExtractFileDir(ExpandFileName(APath))]);
   Parent := CanonicalHostPath(ExtractFileDir(ExpandFileName(APath)));
@@ -400,6 +400,14 @@ var
   Entry: TConfinedOutput;
   Route, Canonical: string;
 begin
+  { A host call reads a name only up to an embedded NUL, so such a path
+    would write the file named before it. }
+  if HostPathHasNul(APath) then
+  begin
+    if IsConfinedHostOutput(APath) then
+      Refuse(APath, HOST_PATH_MALFORMED_REASON);
+    raise HostPathNulCreateError(APath);
+  end;
   if not FindConfinedOutput(APath, Entry, Route, Canonical) then
     Exit(TFileStream.Create(APath, fmCreate));
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
@@ -414,6 +422,12 @@ var
   Entry: TConfinedOutput;
   Route, Canonical, Parent: string;
 begin
+  if HostPathHasNul(APath) then
+  begin
+    if IsConfinedHostOutput(APath) then
+      Refuse(APath, HOST_PATH_MALFORMED_REASON);
+    raise HostPathNulCreateError(APath);
+  end;
   if FindConfinedOutput(APath, Entry, Route, Canonical) then
   begin
     {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}

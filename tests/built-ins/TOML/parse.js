@@ -158,6 +158,12 @@ items.metadata = true
     ).toThrow(SyntaxError);
   });
 
+  test("throws on an error after a key of 300,000 parts", () => {
+    // Freeing one nested table inside the other overflowed the native stack here on arm64 macOS and ended the
+    // process. Goccia.TOML.Test.pas has the same rule for a smaller stack.
+    expect(() => TOML.parse(`${"a.".repeat(299999)}a = 1\n!`)).toThrow(SyntaxError);
+  });
+
   test("throws on invalid literals", () => {
     expect(() => TOML.parse("flag = TRUE")).toThrow(SyntaxError);
     expect(() => TOML.parse("value = .7")).toThrow(SyntaxError);
@@ -178,5 +184,21 @@ items.metadata = true
     }
     expect(caught instanceof SyntaxError).toBe(true);
     expect(caught.message).toContain('"\uFFFF\uFFFE"');
+  });
+
+  test("parses long strings and comment runs spanning multiple limit polls", () => {
+    const body = "x".repeat(10000);
+    const comments = "# c\n".repeat(2000);
+    const parsed = TOML.parse(
+      `${comments}basic = "${body}"\nliteral = '${body}'\nmultiBasic = """\n${body}"""\nmultiLiteral = '''\n${body}'''\n`,
+    );
+    expect(parsed.basic).toBe(body);
+    expect(parsed.literal).toBe(body);
+    expect(parsed.multiBasic).toBe(body);
+    expect(parsed.multiLiteral).toBe(body);
+  });
+
+  test("rejects a control character past multiple limit polls", () => {
+    expect(() => TOML.parse(" ".repeat(10000) + "\x01")).toThrow(SyntaxError);
   });
 });

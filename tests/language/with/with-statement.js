@@ -403,4 +403,130 @@ describe("with statement", () => {
       }
     }).toThrow(TypeError);
   });
+
+  describe("whose object is a Proxy", () => {
+    const calls = [];
+    afterEach(() => {
+      calls.length = 0;
+    });
+
+    const proxy = new Proxy({}, {
+      has(_target, key) {
+        if (key !== "x") return false;
+        calls.push("has");
+        return true;
+      },
+      get(_target, key) {
+        if (key === Symbol.unscopables) calls.push("unscopables");
+        if (key !== "x") return undefined;
+        calls.push("get");
+        return 1;
+      },
+      set(_target, key) {
+        if (key === "x") calls.push("set");
+        return true;
+      },
+    });
+
+    test("asks for the name twice on a read, with Symbol.unscopables between", () => {
+      let value;
+      with (proxy) value = x;
+      expect(calls.splice(0)).toEqual(["has", "unscopables", "has", "get"]);
+      expect(value).toBe(1);
+    });
+
+    test("asks for the name twice on typeof, with Symbol.unscopables between", () => {
+      let value;
+      with (proxy) value = typeof x;
+      expect(calls.splice(0)).toEqual(["has", "unscopables", "has", "get"]);
+      expect(value).toBe("number");
+    });
+
+    test("asks for the name twice on an assignment, with Symbol.unscopables between", () => {
+      with (proxy) x = 2;
+      expect(calls.splice(0)).toEqual(["has", "unscopables", "has", "set"]);
+    });
+
+    describe("that has the name for the first question only", () => {
+      const leaving = () => {
+        let present = true;
+        return new Proxy({}, {
+          has(_target, key) {
+            if (key !== "y") return false;
+            const was = present;
+            present = false;
+            return was;
+          },
+        });
+      };
+
+      test("throws a ReferenceError on a strict read", () => {
+        let read;
+        with (leaving()) read = () => { "use strict"; return y; };
+        expect(read).toThrow(ReferenceError);
+      });
+
+      test("throws a ReferenceError on a strict typeof", () => {
+        let read;
+        with (leaving()) read = () => { "use strict"; return typeof y; };
+        expect(read).toThrow(ReferenceError);
+      });
+
+      test("throws a ReferenceError on a strict assignment", () => {
+        let assign;
+        with (leaving()) assign = () => { "use strict"; y = 5; };
+        expect(assign).toThrow(ReferenceError);
+      });
+
+      test("is undefined for a non-strict read", () => {
+        let value = 1;
+        with (leaving()) value = y;
+        expect(value).toBeUndefined();
+      });
+
+      test("is undefined for a non-strict typeof", () => {
+        let value;
+        with (leaving()) value = typeof y;
+        expect(value).toBe("undefined");
+      });
+    });
+  });
+
+  describe("that does not have a name a Proxy on globalThis's prototype chain owns", () => {
+    const calls = [];
+    afterEach(() => {
+      calls.length = 0;
+    });
+
+    const staying = new Proxy({}, {
+      has(_target, key) {
+        if (key !== "__withFallbackGlobal") return false;
+        calls.push("has");
+        return true;
+      },
+      get(_target, key, receiver) {
+        if (key !== "__withFallbackGlobal") return undefined;
+        calls.push(["get", receiver === globalThis]);
+        return 1;
+      },
+      set(_target, key, value, receiver) {
+        if (key === "__withFallbackGlobal") calls.push(["set", value, receiver === globalThis]);
+        return true;
+      },
+    });
+
+    test.each([
+      ["a compound assignment", () => { with ({}) __withFallbackGlobal += 2; }, 3],
+      ["an increment", () => { with ({}) __withFallbackGlobal++; }, 2],
+    ])("asks the Proxy three times for %s", (_name, run, stored) => {
+      const saved = Object.getPrototypeOf(globalThis);
+      Object.setPrototypeOf(globalThis, staying);
+      try {
+        run();
+      } finally {
+        Object.setPrototypeOf(globalThis, saved);
+      }
+      expect(calls.splice(0)).toEqual(["has", "has", ["get", true], "has", ["set", stored, true]]);
+    });
+  });
 });

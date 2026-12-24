@@ -1,5 +1,5 @@
 // The net capability's verdict on one destination, for a fetch-device host
-// that follows redirects and resolves names itself (wasi-fetch-device-request.mjs):
+// that follows redirects and resolves names itself (fetch-device-perform.mjs):
 // a port of the engine's rules (source/units/Goccia.Capabilities.pas,
 // NetRequestVerdict, and source/shared/NetworkAddress.pas) over the net rules
 // a request carries (its `net` field, TGocciaCapabilities.NetRulesJSON), so the
@@ -14,13 +14,14 @@
 //
 // Each answers 'allowed', 'denied', 'notAllowed' or 'privateNotNamed'.
 
+import { FETCH_DEVICE_METHODS } from './fetch-device-codec.mjs';
+
 /** @typedef {{ family: 4 | 6, bytes: number[] }} Address */
 /** @typedef {import('./fetch-device-codec.mjs').NetLayer} NetLayer */
 
 const PRIVATE_SCOPE = 'private';
 const MAX_PORT = 65535;
-const ALL_NET_METHODS = ['GET', 'HEAD', 'POST'];
-const NET_METHOD_SET = new Set(ALL_NET_METHODS);
+const NET_METHOD_SET = new Set(FETCH_DEVICE_METHODS);
 
 /** @param {string} text @returns {Set<string> | null} */
 function parseNetMethods(text) {
@@ -192,6 +193,9 @@ export function isPrivateAddress(address) {
   );
 }
 
+/** The rules of a host that allows these scopes and nothing else. @param {readonly string[]} allow @returns {NetLayer} */
+export const onlyTo = (allow) => ({ allowAll: false, allow: [...allow], denyAll: false, deny: [] });
+
 /**
  * @typedef {({ kind: 'private' }
  *   | { kind: 'cidr', address: Address, prefix: number, port: number }
@@ -291,7 +295,7 @@ function allowMethodMatches(scope, method) {
 /** @param {NetScope} scope @param {string} method */
 function denyMethodMatches(scope, method) {
   if (!scope.methods) return true;
-  if (method === '') return scope.methods.size === ALL_NET_METHODS.length;
+  if (method === '') return scope.methods.size === NET_METHOD_SET.size;
   return scope.methods.has(method);
 }
 

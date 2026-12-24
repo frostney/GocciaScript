@@ -9,6 +9,7 @@ uses
   SandboxVirtualFileSystem,
   TestingPascalLibrary,
 
+  Goccia.ModuleResolver,
   Goccia.Sandbox.Modules,
   Goccia.TestSetup;
 
@@ -22,6 +23,7 @@ type
   TSandboxModuleTests = class(TTestSuite)
   private
     procedure TestBoundedReadRejectsBeforeAccess;
+    procedure TestResolveRefusesSpecifierWithEmbeddedNul;
   public
     procedure SetupTests; override;
   end;
@@ -35,6 +37,8 @@ procedure TSandboxModuleTests.SetupTests;
 begin
   Test('Oversized module reads fail before accessing or copying sandbox bytes',
     TestBoundedReadRejectsBeforeAccess);
+  Test('Sandbox module resolver refuses a specifier or alias target with an embedded NUL',
+    TestResolveRefusesSpecifierWithEmbeddedNul);
 end;
 
 procedure TSandboxModuleTests.TestBoundedReadRejectsBeforeAccess;
@@ -82,6 +86,58 @@ begin
     end;
   finally
     Clock.Free;
+  end;
+end;
+
+procedure TSandboxModuleTests.TestResolveRefusesSpecifierWithEmbeddedNul;
+var
+  Fs: TSandboxVirtualFileSystem;
+  Resolver: TGocciaSandboxModuleResolver;
+  FailureMessage, Specifier: string;
+  Raised: Boolean;
+begin
+  Fs := TSandboxVirtualFileSystem.Create(1024);
+  try
+    Fs.WriteAllText('/key.txt', 'ok');
+    Resolver := TGocciaSandboxModuleResolver.Create(Fs, '/');
+    try
+      Resolver.AddAlias('bad-alias', '/key.txt' + #0 + 'zzz');
+
+      Specifier := '/key.txt' + #0 + 'zzz';
+      Raised := False;
+      FailureMessage := '';
+      try
+        Resolver.Resolve(Specifier, '/main.js');
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [Specifier]));
+
+      Raised := False;
+      FailureMessage := '';
+      try
+        Resolver.Resolve('bad-alias', '/main.js');
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['bad-alias']));
+    finally
+      Resolver.Free;
+    end;
+  finally
+    Fs.Free;
   end;
 end;
 

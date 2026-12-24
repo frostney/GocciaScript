@@ -17,7 +17,9 @@ export function buildSitemap(
 
   const top = [
     "/",
+    "/docs",
     "/installation",
+    "/results",
     "/compatibility",
     "/performance",
     "/playground",
@@ -32,7 +34,7 @@ export function buildSitemap(
     url: `${baseSiteUrl}${page.url}`,
     lastModified: getDocLastModified(page),
     changeFrequency: "weekly" as const,
-    priority: page.url === "/docs" ? 0.8 : 0.6,
+    priority: 0.6,
   }));
   return [...top, ...docs];
 }

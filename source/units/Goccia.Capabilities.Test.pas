@@ -34,6 +34,7 @@ type
     procedure TestSymlinkCanonicalization;
     procedure TestWalkStopsAtAnUnknownRealPath;
     procedure TestWalkKeepsTheSpellingWithoutCanonicalization;
+    procedure TestAPathOrScopeWithANulIsNeverJudgedBySpelling;
     procedure TestAnUnknownRealPathIsNeverAllowed;
     procedure TestALinkLoopIsNotJudgedByItsSpelling;
     procedure TestAScopeWithAnUnknownRealPathIsRefused;
@@ -70,6 +71,7 @@ type
     procedure TestNetMethodScopedAllowAndCanonicalJSON;
     procedure TestNetMethodScopedDenyCarvesOutMethod;
     procedure TestNetMethodScopedNarrowing;
+    procedure TestNetMethodScopesNameEveryMethod;
     procedure TestNetMethodScopedIDNAAndPrivate;
     procedure TestMalformedNetMethodPrefixesRejected;
   public
@@ -101,6 +103,8 @@ begin
     'canonicalization', TestWalkKeepsTheSpellingWithoutCanonicalization);
   Test('A path whose real path is unknown is denied and never allowed',
     TestAnUnknownRealPathIsNeverAllowed);
+  Test('A path or scope with an embedded NUL is never judged by its spelling',
+    TestAPathOrScopeWithANulIsNeverJudgedBySpelling);
   {$IFDEF UNIX}
   Test('A request through a link loop is refused, not judged by its spelling',
     TestALinkLoopIsNotJudgedByItsSpelling);
@@ -166,6 +170,8 @@ begin
     TestNetMethodScopedDenyCarvesOutMethod);
   Test('Narrowing with a method-scoped child layer restricts allowed methods',
     TestNetMethodScopedNarrowing);
+  Test('Net method scopes name PUT, PATCH and DELETE, and one without a list covers all six',
+    TestNetMethodScopesNameEveryMethod);
   Test('Method-scoped IDNA host and private grants enforce per-method checks',
     TestNetMethodScopedIDNAAndPrivate);
   Test('Malformed net method prefixes are rejected',
@@ -507,6 +513,70 @@ procedure TCapabilitiesTests.TestWalkKeepsTheSpellingWithoutCanonicalization;
 begin
   Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/badlink/key.txt'),
     @StandInUnavailable)).ToBe(StandInPath('data/badlink/key.txt'));
+end;
+
+procedure TCapabilitiesTests.TestAPathOrScopeWithANulIsNeverJudgedBySpelling;
+var
+  Capability: TGocciaCapability;
+  Capabilities: TGocciaCapabilities;
+  Refusals: Integer;
+begin
+  { A host call reads the name only up to the NUL, so the file before it is
+    what it would reach, and what the path is judged by on every build. }
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/key.txt') + #0 + 'zzz', @StandInResolve)).ToBe(
+    StandInPath('real/data/key.txt'));
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/key.txt') + #0 + 'zzz', @StandInUnavailable)).ToBe(
+    StandInPath('data/key.txt'));
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/badlink/key.txt') + #0, @StandInResolve)).ToBe('');
+  Expect<string>(CanonicalCapabilityPathWith(#0 + StandInPath('data/key.txt'),
+    @StandInResolve)).ToBe('');
+  { So a deny scope on that file covers the path, whatever follows the NUL. }
+  Capabilities := TGocciaCapabilities.None.Allow(gcRead, RootPath('a'))
+    .Deny(gcRead, RootPath('a/key.txt'));
+  Expect<Boolean>(Capabilities.AllowsPath(gcRead,
+    RootPath('a/key.txt') + #0 + 'zzz')).ToBe(False);
+  Expect<Boolean>(Capabilities.DeniesPath(gcRead,
+    RootPath('a/key.txt') + #0 + '.json')).ToBe(True);
+  Expect<Boolean>(Capabilities.AllowsPath(gcRead,
+    RootPath('a/other.txt') + #0 + 'zzz')).ToBe(True);
+  { A scope with a NUL would cover nothing, or what the text before the NUL
+    names: it is refused, allow and deny alike. }
+  Refusals := 0;
+  for Capability in [gcRead, gcFFI] do
+  begin
+    try
+      TGocciaCapabilities.None.Allow(Capability, RootPath('a') + #0 + 'zzz');
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+      begin
+        Expect<string>(E.Message).ToBe(HOST_PATH_MALFORMED_REASON);
+        Inc(Refusals);
+      end;
+    end;
+    try
+      TGocciaCapabilities.None.Deny(Capability, RootPath('a/key.txt') + #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+    { A scope of a NUL alone is not an unscoped grant or deny. }
+    try
+      TGocciaCapabilities.None.Allow(Capability, #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+    try
+      TGocciaCapabilities.None.Deny(Capability, ' ' + #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+  end;
+  Expect<Integer>(Refusals).ToBe(8);
 end;
 
 procedure TCapabilitiesTests.TestAnUnknownRealPathIsNeverAllowed;
@@ -1471,7 +1541,7 @@ end;
 
 const
   NET_VECTORS_FILE = 'scripts/lib/net-capability-vectors.tsv';
-  NET_VECTOR_COLUMNS = 7;
+  NET_VECTOR_COLUMNS = 8;
   { an unscoped allow (allowAll) in the allow column }
   NET_VECTOR_ALLOW_ALL = '(all)';
 
@@ -1508,7 +1578,7 @@ var
   Lines: TStringList;
   Fields, Scopes: TUnicodeStringArray;
   Capabilities, Narrowing: TGocciaCapabilities;
-  Line, Scope, Verdict: string;
+  Line, Method, Scope, Verdict: string;
   Port, Checked: Integer;
 begin
   Expect<Boolean>(NetVectorsPath <> '').ToBe(True);
@@ -1539,8 +1609,11 @@ begin
         Capabilities := Capabilities.Narrow(Narrowing);
       end;
       Port := StrToInt(Fields[4]);
+      Method := Fields[6];
+      if Method = '-' then
+        Method := '';
       if Fields[5] = '-' then
-        case Capabilities.NetHostVerdict(Fields[3], Port) of
+        case Capabilities.NetHostVerdict(Fields[3], Port, Method) of
           nhvAllowed:
             Verdict := 'allowed';
           nhvDenied:
@@ -1550,11 +1623,12 @@ begin
         else
           Verdict := 'notAllowed';
         end
-      else if Capabilities.AllowsNetAddress(Fields[3], Port, Fields[5]) then
+      else if Capabilities.AllowsNetAddress(Fields[3], Port, Fields[5],
+        Method) then
         Verdict := 'allowed'
       else
         Verdict := 'refused';
-      Expect<string>(Line + ' -> ' + Verdict).ToBe(Line + ' -> ' + Fields[6]);
+      Expect<string>(Line + ' -> ' + Verdict).ToBe(Line + ' -> ' + Fields[7]);
       Inc(Checked);
     end;
     Expect<Boolean>(Checked > 0).ToBe(True);
@@ -1621,6 +1695,53 @@ begin
   Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'POST')).ToBe(False);
 end;
 
+procedure TCapabilitiesTests.TestNetMethodScopesNameEveryMethod;
+const
+  METHODS: array[0..5] of string =
+    ('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE');
+var
+  Caps: TGocciaCapabilities;
+  Granted, Method, DenyScope: string;
+begin
+  Caps := TGocciaCapabilities.None.Allow(gcNet, 'api.example.com');
+  for Method in METHODS do
+    Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, Method))
+      .ToBe(True);
+  Expect<Boolean>(Caps.Allows(gcNet,
+    'GET+HEAD+POST+PUT+PATCH+DELETE api.example.com')).ToBe(True);
+
+  for Granted in METHODS do
+  begin
+    Caps := TGocciaCapabilities.None.Allow(gcNet,
+      LowerCase(Granted) + ' api.example.com');
+    for Method in METHODS do
+      Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, Method))
+        .ToBe(Method = Granted);
+  end;
+
+  { the list is written back in one order, whatever order it came in }
+  Caps := TGocciaCapabilities.None.Allow(gcNet,
+    'delete+patch+put+post api.example.com');
+  Expect<string>(Caps.NetRulesJSON).ToBe('[{"allowAll":false,' +
+    '"allow":["POST+PUT+PATCH+DELETE api.example.com"],"denyAll":false,"deny":[]}]');
+  Expect<Boolean>(Caps.Allows(gcNet, 'PUT+DELETE api.example.com')).ToBe(True);
+  Expect<Boolean>(Caps.Allows(gcNet, 'GET+PUT api.example.com')).ToBe(False);
+
+  { a deny that names every method refuses the host itself; one that leaves
+    a method out does not }
+  Caps := TGocciaCapabilities.None.Allow(gcNet, 'api.example.com')
+    .Deny(gcNet, 'GET+HEAD+POST api.example.com');
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443)).ToBe(True);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'POST'))
+    .ToBe(False);
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443, 'PUT'))
+    .ToBe(True);
+  Caps := Caps.Deny(gcNet, 'GET+HEAD+POST+PUT+PATCH+DELETE api.example.com');
+  Expect<Boolean>(Caps.AllowsNetHost('api.example.com', 443)).ToBe(False);
+  Expect<Boolean>(Caps.NetDenyScope('api.example.com', 443, DenyScope,
+    'DELETE')).ToBe(True);
+end;
+
 procedure TCapabilitiesTests.TestNetMethodScopedIDNAAndPrivate;
 var
   Caps: TGocciaCapabilities;
@@ -1642,7 +1763,8 @@ var
   Rejected: Boolean;
   BadScope: string;
 begin
-  for BadScope in ['PUT api.example.com', 'GET+GET api.example.com',
+  for BadScope in ['OPTIONS api.example.com', 'GET+GET api.example.com',
+      'PUT+PUT api.example.com', 'DELETE+delete api.example.com',
       'GET+ api.example.com', '+GET api.example.com', 'GET,HEAD api.example.com'] do
   begin
     Rejected := False;

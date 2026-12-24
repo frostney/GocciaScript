@@ -7,10 +7,15 @@ regression. The stop rules in `SKILL.md` for material replanning still apply.
 
 ## Required work closed without delivery
 
-Comment on the closed item with the source and merge evidence, create a linked
-replacement through `/create-issue`, add it to the milestone, and implement the
-replacement. A closure that records a material rejected or deferred product
-decision is material replanning, not a replacement.
+A pull request closed after `delivery-wait`'s `pr-merged` reported `landed`
+naming a commit counts as merged at that commit, and so does each issue it
+closed: check that commit on the default branch, and file no replacement
+for them.
+
+Otherwise, comment on the closed item with the source and merge evidence,
+create a linked replacement through `/create-issue`, add it to the milestone,
+and implement the replacement. A closure that records a material rejected or
+deferred product decision is material replanning, not a replacement.
 
 ## Filing an issue from the coordinator
 

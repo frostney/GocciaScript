@@ -2,20 +2,10 @@ import { createHash } from "node:crypto";
 
 export { AGENT_DISCOVERY_LINK_HEADER } from "./agent-discovery-header.mjs";
 
-import {
-  gocciaRunInputSchema,
-  MAX_GOCCIA_CODE_BYTES,
-} from "./goccia-tool-schema";
-import {
-  COMPILER_SUPPORT_ANSWER,
-  ECMASCRIPT_SCOPE_ANSWER,
-  GOCCIASCRIPT_PURPOSE,
-  GOCCIASCRIPT_SUMMARY,
-  NODE_COMPATIBILITY_ANSWER,
-  PRODUCTION_READY_ANSWER,
-  TYPE_ANNOTATIONS_ANSWER,
-  VITEST_COMPATIBILITY_ANSWER,
-} from "./positioning";
+import { versionOfTag } from "./github";
+import { MAX_GOCCIA_CODE_BYTES } from "./goccia-code-limit";
+import { gocciaRunInputSchema } from "./goccia-tool-schema";
+import { FACTS, GOCCIASCRIPT_SUMMARY } from "./positioning";
 
 export const API_CATALOG_PATH = "/.well-known/api-catalog";
 export const OAUTH_AUTHORIZATION_SERVER_PATH =
@@ -134,8 +124,14 @@ export function buildMcpServerCard(origin: string, version = "nightly") {
 
 export function versionFromReleaseTag(tagName: string | null | undefined) {
   if (!tagName) return "nightly";
-  return tagName.replace(/^v/i, "");
+  return versionOfTag(tagName);
 }
+
+const facts = (origin: string) =>
+  FACTS.map(
+    ({ topic, text, docs }) =>
+      `- ${topic}: ${text} Details: ${absoluteUrl(origin, docs)}`,
+  ).join("\n");
 
 export function buildGocciaApiSkillMd(origin: string) {
   return `# GocciaScript API Skill
@@ -151,14 +147,7 @@ Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN
 
 ## Important distinctions
 
-- Purpose: ${GOCCIASCRIPT_PURPOSE}
-- Evidence: test262 on every pull request (a regression fails CI), live results on the compatibility page; 40,000+ tests; nightly fuzzing and memory checks; weekly GC stress; the engine behind Shotcup's hosted sandboxes (shotcup.dev).
-- Production readiness: ${PRODUCTION_READY_ANSWER}
-- ECMAScript language support: ${ECMASCRIPT_SCOPE_ANSWER}
-- Type annotations: ${TYPE_ANNOTATIONS_ANSWER}
-- Host compatibility: ${NODE_COMPATIBILITY_ANSWER}
-- Vitest compatibility: ${VITEST_COMPATIBILITY_ANSWER}
-- Compiler support: ${COMPILER_SUPPORT_ANSWER}
+${facts(origin)}
 
 ## Execute code
 
@@ -195,7 +184,7 @@ Prefer modern JavaScript forms that GocciaScript supports by default. Compatibil
 - Use arrow functions, method shorthand, async methods, and class methods; the \`function\` keyword requires \`compatFunction\`.
 - Use \`===\` and \`!==\`, not \`==\` or \`!=\`.
 - Use \`for...of\`, \`for await...of\`, array methods, and iterators by default; traditional \`for\`, \`while\`, and \`do...while\` loops require compatibility flags.
-- Avoid dynamic code and scope-changing forms. The website API never installs \`eval\` (only an embedder can, through the engine's \`EnableEval\` option); \`Function()\` requires \`--unsafe-function-constructor\`; \`arguments\` and \`with\` require compatibility flags.
+- Avoid dynamic code and scope-changing forms. There is no \`eval\`: the host removes it, and no setting installs it; \`Function()\` requires \`--unsafe-function-constructor\`; \`arguments\` and \`with\` require compatibility flags.
 - Prefer named ES module imports/exports for internal examples. Default imports/exports, side-effect-only imports, and wildcard re-exports are also supported.
 
 ## Limits
@@ -211,19 +200,14 @@ export function buildLlmsTxt(origin: string) {
 
 ## Important distinctions
 
-- Purpose: ${GOCCIASCRIPT_PURPOSE}
-- Evidence: test262 on every pull request (a regression fails CI), live results on the compatibility page; 40,000+ tests; nightly fuzzing and memory checks; weekly GC stress; the engine behind Shotcup's hosted sandboxes (shotcup.dev).
-- Production readiness: ${PRODUCTION_READY_ANSWER}
-- ECMAScript language support: ${ECMASCRIPT_SCOPE_ANSWER}
-- Type annotations: ${TYPE_ANNOTATIONS_ANSWER}
-- Host compatibility: ${NODE_COMPATIBILITY_ANSWER}
-- Vitest compatibility: ${VITEST_COMPATIBILITY_ANSWER}
-- Compiler support: ${COMPILER_SUPPORT_ANSWER}
+${facts(origin)}
 
 ## Canonical sources
 
 - Homepage: ${absoluteUrl(origin, "/")}
+- Questions and answers: ${absoluteUrl(origin, "/docs/questions")}
 - Language policy: ${absoluteUrl(origin, "/docs/language")}
+- What is tested, with the latest results: ${absoluteUrl(origin, "/results")}
 - Live ECMAScript compatibility dashboard: ${absoluteUrl(origin, "/compatibility")}
 - Concise live compatibility summary: ${absoluteUrl(origin, COMPATIBILITY_MARKDOWN_PATH)}
 - FreePascal embedding API: ${absoluteUrl(origin, "/docs/embedding")}

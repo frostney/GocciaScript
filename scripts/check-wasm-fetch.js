@@ -4,10 +4,10 @@
 // server: the module runs under scripts/run-wasi.js with --fetch-device, whose
 // device performs each request through Node.
 //
-// - a 200 with its headers and body, a 404, a followed redirect, redirect
-//   "error", a body over the ceiling and a request past its signal's timeout
-//   answer as the built-in client answers them, and a request still waiting
-//   at the run's --timeout ends the run;
+// - a 200 with its headers and body, a gzip body, a 404, a followed redirect,
+//   redirect "error", a body over the ceiling and a request past its signal's
+//   timeout answer as the built-in client answers them, and a request still
+//   waiting at the run's --timeout ends the run;
 // - a host the net capability refuses is refused before the device sees a
 //   request; the device refuses a redirect hop the capability refuses before
 //   it requests it, even in the middle of a chain, and an address a name
@@ -31,6 +31,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 
 const RUN_WASI = path.join(__dirname, 'run-wasi.js');
 const RUN_TIMEOUT_MS = 60000;
@@ -105,6 +106,10 @@ function startServer() {
       case '/ftp':
         response.writeHead(302, 'Found', { location: `ftp://127.0.0.1:${port}/file` });
         response.end();
+        return;
+      case '/gzip':
+        response.writeHead(200, 'OK', { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+        response.end(zlib.gzipSync('hello decoded device'));
         return;
       case '/big':
         response.writeHead(200, 'OK', { 'content-type': 'application/octet-stream' });
@@ -187,6 +192,7 @@ async function checkFetch(runner, options = []) {
       `await show("missing", fetch("${base}/missing"));`,
       `await show("redirect", fetch("${base}/redirect"));`,
       `await show("refused", fetch("${base}/redirect", { redirect: "error" }));`,
+      `await show("gzip", fetch("${base}/gzip"));`,
       `await show("big", fetch("${base}/big"));`,
       `await show("hang", fetch("${base}/hang", { signal: AbortSignal.timeout(${SIGNAL_TIMEOUT_MS}) }));`,
       `await show("away", fetch("${base}/redirect-away"));`,
@@ -202,6 +208,7 @@ async function checkFetch(runner, options = []) {
       `missing 404 Not Found ${base}/missing false null nope`,
       `redirect 200 OK ${base}/ok true device hello device`,
       'refused TypeError redirect refused: the request\'s redirect mode is "error"',
+      `gzip 200 OK ${base}/gzip false null hello decoded device`,
       `big TypeError HTTP response body exceeds ${CEILING} byte limit`,
       'hang TimeoutError',
       `away PermissionDenied net: localhost:${server.port}`,

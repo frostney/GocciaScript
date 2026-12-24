@@ -198,6 +198,7 @@ type
     FCopy: TRepeatableOption;
     FCopyReadWrite: TRepeatableOption;
     FEntry: TStringOption;
+    FCwd: TStringOption;
     FDiff: TOptionalStringOption;
     FDiffFile: TStringOption;
     FMaxFsBytes: TByteSizeOption;
@@ -220,6 +221,7 @@ type
     property Copy: TRepeatableOption read FCopy;
     property CopyReadWrite: TRepeatableOption read FCopyReadWrite;
     property Entry: TStringOption read FEntry;
+    property Cwd: TStringOption read FCwd;
     property Diff: TOptionalStringOption read FDiff;
     property DiffFile: TStringOption read FDiffFile;
     property MaxFsBytes: TByteSizeOption read FMaxFsBytes;
@@ -281,6 +283,7 @@ uses
   SysUtils,
 
   CLI.Parser,
+  FileUtils,
 
   Goccia.DiagnosticPaths;
 
@@ -629,7 +632,7 @@ begin
         [AProgramName, CapabilityName(Capability),
          DescribeCapabilities(AHonored),
          PermissionKeyName(True, Capability)]);
-    Options.ValidateScopes(GetCurrentDir);
+    Options.ValidateScopes(HostCurrentDirectory);
   finally
     Options.Free;
   end;
@@ -677,27 +680,27 @@ end;
 const
   SOURCE_COMPATIBILITY_FLAGS: array[TGocciaCompatibility]
     of TGocciaCompatibilityFlagDescriptor = (
-    (OptionName: 'compat-asi';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ASI;
      HelpText: 'Enable automatic semicolon insertion (compatibility)'),
-    (OptionName: 'compat-var';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_VAR;
      HelpText: 'Enable var declarations (compatibility)'),
-    (OptionName: 'compat-function';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FUNCTION;
      HelpText: 'Enable function declarations and expressions (compatibility)'),
-    (OptionName: 'compat-traditional-for-loop';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_TRADITIONAL_FOR_LOOP;
      HelpText: 'Enable traditional C-style for(init; test; update) loops (compatibility)'),
-    (OptionName: 'compat-while-loops';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_WHILE_LOOPS;
      HelpText: 'Enable while and do...while loops (compatibility)'),
-    (OptionName: 'compat-loose-equality';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LOOSE_EQUALITY;
      HelpText: 'Enable loose equality and inequality (== and !=) (compatibility)'),
-    (OptionName: 'compat-non-strict-mode';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_NON_STRICT_MODE;
      HelpText: 'Enable non-strict-mode compatibility semantics'),
-    (OptionName: 'compat-arguments-object';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ARGUMENTS_OBJECT;
      HelpText: 'Enable implicit arguments objects (compatibility)'),
-    (OptionName: 'compat-label';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LABEL;
      HelpText: 'Enable labeled break and continue targets (compatibility)'),
-    (OptionName: 'compat-for-in-loop';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FOR_IN_LOOP;
      HelpText: 'Enable for...in property enumeration loops (compatibility)'),
-    (OptionName: 'compat-annex-b';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ANNEX_B;
      HelpText: 'Enable the Annex B globals escape and unescape and HTML-like comments in Script code (compatibility)'),
     (OptionName: 'experimental-js-module-source';
      HelpText: 'Enable experimental JavaScript ModuleSource objects')
@@ -1060,7 +1063,7 @@ const
   SANDBOX_GROUP = 'Sandbox';
   SANDBOX_CONFIG_HINT =
     '; declare sandbox inputs in the config''s "sandbox" section instead';
-  SANDBOX_OPTION_COUNT = 8;
+  SANDBOX_OPTION_COUNT = 9;
 
 type
   { A repeatable option whose help shows a placeholder of its own. }
@@ -1079,7 +1082,7 @@ type
     function FormatForHelp: string; override;
   end;
 
-  { `--diff` or `--diff=json|unified`. }
+  { `--diff` or `--diff=json|json-contents|unified`. }
   TSandboxDiffOption = class(TOptionalStringOption)
   public
     procedure ApplyExplicit(const AValue: string;
@@ -1102,14 +1105,14 @@ procedure TSandboxDiffOption.ApplyExplicit(const AValue: string;
 begin
   if AHasEquals and (AValue = '') then
     raise TParseError.Create(
-      '--diff= needs a format: use --diff=json or --diff=unified, or ' +
-      '--diff alone for json');
+      '--diff= needs a format: use --diff=json, --diff=json-contents or ' +
+      '--diff=unified, or --diff alone for json');
   Apply(AValue);
 end;
 
 function TSandboxDiffOption.FormatForHelp: string;
 begin
-  Result := '--' + LongName + '[=json|unified]';
+  Result := '--' + LongName + '[=json|json-contents|unified]';
 end;
 
 constructor TGocciaSandboxOptions.Create;
@@ -1147,8 +1150,14 @@ begin
     'successful run');
   FEntry := CreateString('entry', '<sandbox-path>',
     'Run a path inside the sandbox instead of a host file');
+  FCwd := CreateString('cwd', '<sandbox-path>',
+    'Directory inside the sandbox that relative paths start from ' +
+    '(default: /)');
+  { No key of the config's sandbox section stands in for it. }
+  FCwd.ConfigHint := '';
   FDiff := TSandboxDiffOption.Create('diff',
-    'Print sandbox filesystem changes after the run (default: json)',
+    'Print sandbox filesystem changes after the run (default: json); ' +
+    'json-contents adds each changed file''s bytes, in base64',
     SANDBOX_GROUP);
   FDiff.CommandLineOnly := True;
   FDiff.ConfigHint := SANDBOX_CONFIG_HINT;
@@ -1199,6 +1208,7 @@ begin
   FCopy.Free;
   FCopyReadWrite.Free;
   FEntry.Free;
+  FCwd.Free;
   FDiff.Free;
   FDiffFile.Free;
   FMaxFsBytes.Free;
@@ -1218,10 +1228,11 @@ begin
   Result[1] := FCopy;
   Result[2] := FCopyReadWrite;
   Result[3] := FEntry;
-  Result[4] := FDiff;
-  Result[5] := FDiffFile;
-  Result[6] := FMaxFsBytes;
-  Result[7] := FMaxFsNodes;
+  Result[4] := FCwd;
+  Result[5] := FDiff;
+  Result[6] := FDiffFile;
+  Result[7] := FMaxFsBytes;
+  Result[8] := FMaxFsNodes;
   for I := 0 to High(Removed) do
     Result[SANDBOX_OPTION_COUNT + I] := Removed[I];
 end;
@@ -1242,6 +1253,8 @@ function TGocciaSandboxOptions.FirstSandboxOnlyCommandLineOption: string;
 begin
   if FEntry.Present then
     Result := '--entry'
+  else if FCwd.Present then
+    Result := '--cwd'
   else if FDiff.Present then
     Result := '--diff'
   else if FDiffFile.Present then

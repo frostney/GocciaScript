@@ -54,6 +54,9 @@ type
     function HandleCustomExec(const ACommand: string;
       const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
       var AResult: TExecResult): Boolean;
+    procedure ExpectUsageError(const ACommand, AExpected: string);
+    procedure ExpectOutput(const ACommand, AExpected: string);
+    procedure ExpectNoMatch(const ACommand: string);
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -80,7 +83,45 @@ type
     procedure TestRoundOneRegressions;
     procedure TestRoundTwoRegressions;
     procedure TestRoundThreeRegressions;
+    procedure TestSplitFlagsNamesWholeCharacter;
+    procedure TestOptionLoopsNameWholeCharacter;
+    procedure TestSedScriptNamesWholeCharacter;
+    procedure TestSedDelimiterIsWholeCharacter;
+    procedure TestSedTransliteratesWholeCharacters;
+    procedure TestSortDelimiterIsWholeCharacter;
+    procedure TestCutDelimiterIsWholeCharacter;
+    procedure TestPrintfCharacterIsWholeCharacter;
+    procedure TestWcCountsWholeCharacters;
+    procedure TestGlobsMatchWholeCharacters;
+    procedure TestTwoCharacterDelimitersStillRefused;
+    procedure TestSedNumberAndGlobalFlag;
+    procedure TestSedSecondNumberRefused;
+    procedure TestSedRepeatedGlobalOrPrintRefused;
+    procedure TestSedNumberTakenByItsValue;
+    procedure TestSedBlanksBeforeFlags;
+    procedure TestSedCommandWithoutSeparatorRefused;
+    procedure TestSedSeparatorsBetweenCommands;
+    procedure TestSedEarlierRefusalKeepsItsMessage;
+    procedure TestSedQuitAfterTwoAddressesRefused;
+    procedure TestSedQuitWithOneAddressOrNone;
+    procedure TestSedOtherRefusalBeforeQuitAddresses;
+    procedure TestSedEmptyMatchStepsWholeCharacter;
+    procedure TestCutCharactersAreWhole;
+    procedure TestTrTranslatesWholeCharacters;
+    procedure TestTrSetsHoldWholeCharacters;
+    procedure TestTrBalancesMemoryWhenRefused;
+    procedure TestTrRangeLimitCountsWholeCharacters;
   end;
+
+// U+1F600 takes two UTF-16 code units; a message names it whole, names an
+// unpaired surrogate by its code point, and names a BMP character as itself.
+const
+  EMOJI = #$D83D#$DE00;
+  LONE_HIGH = #$D83D;
+  LONE_LOW = #$DE00;
+  SNOWMAN = #$2603;
+  // U+1F601 shares its high surrogate with U+1F600.
+  GRINNING = #$D83D#$DE01;
 
 function TShellTestClock.Now: TDateTime;
 begin
@@ -191,6 +232,62 @@ begin
     TestRoundTwoRegressions);
   Test('Round 3 review regressions (peak reservations, fallback regex depth, redir errors, empty matches)',
     TestRoundThreeRegressions);
+  Test('A refused option of cat, ls, wc and tr names the whole character',
+    TestSplitFlagsNamesWholeCharacter);
+  Test('A refused option of sort, sed and grep names the whole character',
+    TestOptionLoopsNameWholeCharacter);
+  Test('A refused sed s flag or command names the whole character',
+    TestSedScriptNamesWholeCharacter);
+  Test('A sed s delimiter outside the BMP is one character',
+    TestSedDelimiterIsWholeCharacter);
+  Test('sed y maps a character outside the BMP as one character',
+    TestSedTransliteratesWholeCharacters);
+  Test('A sort -t delimiter outside the BMP is one character',
+    TestSortDelimiterIsWholeCharacter);
+  Test('A cut -d delimiter outside the BMP is one character',
+    TestCutDelimiterIsWholeCharacter);
+  Test('printf %c writes a whole character outside the BMP',
+    TestPrintfCharacterIsWholeCharacter);
+  Test('wc -m counts a character outside the BMP once',
+    TestWcCountsWholeCharacters);
+  Test('A glob ? or bracket expression matches a whole character',
+    TestGlobsMatchWholeCharacters);
+  Test('A two-character sort -t or cut -d delimiter is still refused',
+    TestTwoCharacterDelimitersStillRefused);
+  Test('sed s with a number and g replaces from that match on',
+    TestSedNumberAndGlobalFlag);
+  Test('sed s refuses a second number among its flags',
+    TestSedSecondNumberRefused);
+  Test('sed s refuses g or p given twice and takes i and I again',
+    TestSedRepeatedGlobalOrPrintRefused);
+  Test('sed s takes its number by its value, leading zeros and all',
+    TestSedNumberTakenByItsValue);
+  Test('sed s skips blanks before each of its flags',
+    TestSedBlanksBeforeFlags);
+  Test('sed refuses a command followed by more than blanks before a separator',
+    TestSedCommandWithoutSeparatorRefused);
+  Test('sed takes blanks, ;, line breaks and -e between commands',
+    TestSedSeparatorsBetweenCommands);
+  Test('sed keeps the error of a script refused for what follows a command',
+    TestSedEarlierRefusalKeepsItsMessage);
+  Test('sed refuses q after two addresses',
+    TestSedQuitAfterTwoAddressesRefused);
+  Test('sed q takes one address or none, and other commands keep two',
+    TestSedQuitWithOneAddressOrNone);
+  Test('sed gives another refusal of the script before q''s addresses',
+    TestSedOtherRefusalBeforeQuitAddresses);
+  Test('sed s steps past an empty match by a whole character',
+    TestSedEmptyMatchStepsWholeCharacter);
+  Test('cut -c counts a character outside the BMP once',
+    TestCutCharactersAreWhole);
+  Test('tr translates, deletes and squeezes whole characters',
+    TestTrTranslatesWholeCharacters);
+  Test('tr sets, ranges and complements hold whole characters',
+    TestTrSetsHoldWholeCharacters);
+  Test('tr gives back exactly what it reserved when a reserve is refused',
+    TestTrBalancesMemoryWhenRefused);
+  Test('a tr range''s ends lie at most 4,096 characters apart, counted whole',
+    TestTrRangeLimitCountsWholeCharacters);
 end;
 
 procedure TTestSandboxShell.BeforeEach;
@@ -1100,6 +1197,673 @@ begin
   Res := FShell.Exec('echo aba | sed "s/a*/X/g"');
   Expect<Integer>(Res.ExitCode).ToBe(0);
   Expect<string>(Res.Output).ToBe('XbX'#10);
+end;
+
+procedure TTestSandboxShell.ExpectUsageError(const ACommand,
+  AExpected: string);
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec(ACommand);
+  Expect<Integer>(Res.ExitCode).ToBe(2);
+  Expect<string>(Res.ErrorOutput).ToBe(AExpected + #10);
+end;
+
+procedure TTestSandboxShell.ExpectOutput(const ACommand, AExpected: string);
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec(ACommand);
+  Expect<string>(Res.ErrorOutput).ToBe('');
+  Expect<Integer>(Res.ExitCode).ToBe(0);
+  Expect<string>(Res.Output).ToBe(AExpected);
+end;
+
+// A glob that matches nothing stays as written, and ls fails on it.
+procedure TTestSandboxShell.ExpectNoMatch(const ACommand: string);
+var
+  Res: TExecResult;
+begin
+  Res := FShell.Exec(ACommand);
+  Expect<Integer>(Res.ExitCode).ToBe(1);
+  Expect<string>(Res.Output).ToBe('');
+end;
+
+procedure TTestSandboxShell.TestSplitFlagsNamesWholeCharacter;
+begin
+  ExpectUsageError('echo a | cat -' + EMOJI, 'cat: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | cat -n' + EMOJI,
+    'cat: unknown option -' + EMOJI);
+  ExpectUsageError('ls -' + EMOJI, 'ls: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | wc -l' + EMOJI, 'wc: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | tr -' + EMOJI + ' a b',
+    'tr: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | cat -' + LONE_HIGH,
+    'cat: unknown option -U+D83D');
+  ExpectUsageError('echo a | cat -' + LONE_HIGH + 'x',
+    'cat: unknown option -U+D83D');
+  ExpectUsageError('echo a | cat -' + LONE_LOW,
+    'cat: unknown option -U+DE00');
+  ExpectUsageError('echo a | cat -' + SNOWMAN,
+    'cat: unknown option -' + SNOWMAN);
+end;
+
+procedure TTestSandboxShell.TestOptionLoopsNameWholeCharacter;
+begin
+  ExpectUsageError('echo a | sort -' + EMOJI,
+    'sort: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | sort -r' + EMOJI,
+    'sort: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | sed -n' + EMOJI + ' p',
+    'sed: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | grep -i' + EMOJI + ' a',
+    'grep: unknown option -' + EMOJI);
+  ExpectUsageError('echo a | sort -' + LONE_HIGH,
+    'sort: unknown option -U+D83D');
+  ExpectUsageError('echo a | sed -' + LONE_LOW + ' p',
+    'sed: unknown option -U+DE00');
+  ExpectUsageError('echo a | grep -' + SNOWMAN + ' a',
+    'grep: unknown option -' + SNOWMAN);
+end;
+
+procedure TTestSandboxShell.TestSedScriptNamesWholeCharacter;
+begin
+  ExpectUsageError('echo a | sed s/a/b/' + EMOJI,
+    'sed: unknown s flag: ' + EMOJI);
+  ExpectUsageError('echo a | sed s/a/b/g' + EMOJI,
+    'sed: unknown s flag: ' + EMOJI);
+  ExpectUsageError('echo a | sed ' + EMOJI,
+    'sed: unsupported sed command: ' + EMOJI);
+  ExpectUsageError('echo a | sed 1' + EMOJI,
+    'sed: unsupported sed command: ' + EMOJI);
+  ExpectUsageError('echo a | sed s/a/b/' + LONE_HIGH,
+    'sed: unknown s flag: U+D83D');
+  ExpectUsageError('echo a | sed ' + LONE_LOW,
+    'sed: unsupported sed command: U+DE00');
+  ExpectUsageError('echo a | sed s/a/b/' + SNOWMAN,
+    'sed: unknown s flag: ' + SNOWMAN);
+  ExpectUsageError('echo a | sed ' + SNOWMAN,
+    'sed: unsupported sed command: ' + SNOWMAN);
+end;
+
+// A lone surrogate is one character too, so it never matches half of the
+// U+1F600 pair in the input, and a BMP character keeps the result it had.
+
+procedure TTestSandboxShell.TestSedDelimiterIsWholeCharacter;
+begin
+  ExpectOutput('echo a | sed s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI, 'b'#10);
+  ExpectOutput('echo aa | sed s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI + 'g',
+    'bb'#10);
+  ExpectOutput('echo a | sed -n s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI + 'p',
+    'b'#10);
+  ExpectOutput('echo aaa | sed -n s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI +
+    '2p', 'aba'#10);
+  ExpectOutput('echo x' + EMOJI + 'y | sed ''s' + EMOJI + '\' + EMOJI +
+    EMOJI + '-' + EMOJI + '''', 'x-y'#10);
+  ExpectOutput('echo ab | sed ''s' + EMOJI + 'b' + EMOJI + '<\' + EMOJI +
+    '>' + EMOJI + 'g''', 'a<' + EMOJI + '>'#10);
+  ExpectUsageError('echo a | sed s' + EMOJI + 'a' + EMOJI + 'b' + LONE_HIGH,
+    'sed: unterminated s command');
+  ExpectUsageError('echo a | sed ''s' + EMOJI + '[' + EMOJI + ']' + EMOJI +
+    '-' + EMOJI + '''', 'sed: unknown s flag: -');
+  ExpectUsageError('echo a | sed s' + EMOJI + 'a' + EMOJI + 'b' + EMOJI + 'x',
+    'sed: unknown s flag: x');
+  ExpectOutput('echo a | sed s' + SNOWMAN + 'a' + SNOWMAN + 'b' + SNOWMAN,
+    'b'#10);
+  ExpectUsageError('echo a | sed ''s' + SNOWMAN + '[' + SNOWMAN + ']' +
+    SNOWMAN + '-' + SNOWMAN + '''', 'sed: unknown s flag: -');
+  ExpectOutput('echo a' + EMOJI + 'b | sed s' + LONE_LOW + EMOJI + LONE_LOW +
+    'X' + LONE_LOW, 'aXb'#10);
+  ExpectOutput('echo a | sed ''s' + LONE_HIGH + 'a' + LONE_HIGH + '\' +
+    LONE_HIGH + LONE_HIGH + '''', LONE_HIGH + #10);
+end;
+
+procedure TTestSandboxShell.TestSedTransliteratesWholeCharacters;
+begin
+  ExpectOutput('echo a' + EMOJI + ' | sed y/a' + EMOJI + '/bc/', 'bc'#10);
+  ExpectOutput('echo ab | sed y/ab/' + EMOJI + 'x/', EMOJI + 'x'#10);
+  ExpectOutput('echo ab | sed y' + EMOJI + 'ab' + EMOJI + 'xy' + EMOJI,
+    'xy'#10);
+  ExpectOutput('echo ' + EMOJI + GRINNING + ' | sed y/' + EMOJI + '/x/',
+    'x' + GRINNING + #10);
+  ExpectOutput('echo a' + EMOJI + ' | sed ''y' + EMOJI + 'a\' + EMOJI +
+    EMOJI + 'bc' + EMOJI + '''', 'bc'#10);
+  ExpectUsageError('echo ab | sed y/ab/' + EMOJI + '/',
+    'sed: y transform strings are not the same length');
+  ExpectUsageError('echo a | sed y/a' + EMOJI + '/bcd/',
+    'sed: y transform strings are not the same length');
+  ExpectOutput('echo a' + SNOWMAN + ' | sed y/a' + SNOWMAN + '/bc/', 'bc'#10);
+  ExpectOutput('echo ' + EMOJI + ' | sed y/' + LONE_HIGH + '/x/',
+    EMOJI + #10);
+  ExpectOutput('echo ' + EMOJI + ' | sed y/' + LONE_LOW + '/x/', EMOJI + #10);
+  ExpectOutput('echo ' + LONE_HIGH + EMOJI + ' | sed y/' + LONE_HIGH + '/x/',
+    'x' + EMOJI + #10);
+end;
+
+procedure TTestSandboxShell.TestSortDelimiterIsWholeCharacter;
+begin
+  ExpectOutput('printf ''a' + EMOJI + 'c\nb' + EMOJI + 'a\n'' | sort -t ' +
+    EMOJI + ' -k2', 'b' + EMOJI + 'a'#10'a' + EMOJI + 'c'#10);
+  ExpectOutput('printf ''a' + EMOJI + 'c\nb' + EMOJI + 'a\n'' | sort -t' +
+    EMOJI + ' -k2', 'b' + EMOJI + 'a'#10'a' + EMOJI + 'c'#10);
+  ExpectOutput('printf ''a' + EMOJI + '10\nb' + EMOJI + '9\n'' | sort -t ' +
+    EMOJI + ' -k2 -n', 'b' + EMOJI + '9'#10'a' + EMOJI + '10'#10);
+  ExpectOutput('printf ''x' + EMOJI + 'b' + EMOJI + '1\ny' + EMOJI + 'a' +
+    EMOJI + '2\n'' | sort -t ' + EMOJI + ' -k2,2',
+    'y' + EMOJI + 'a' + EMOJI + '2'#10'x' + EMOJI + 'b' + EMOJI + '1'#10);
+  ExpectOutput('printf ''a' + SNOWMAN + 'c\nb' + SNOWMAN + 'a\n'' | sort -t' +
+    SNOWMAN + ' -k2', 'b' + SNOWMAN + 'a'#10'a' + SNOWMAN + 'c'#10);
+  ExpectOutput('printf ''b' + EMOJI + 'a\na' + EMOJI + 'c\n'' | sort -t ' +
+    LONE_HIGH + ' -k2', 'a' + EMOJI + 'c'#10'b' + EMOJI + 'a'#10);
+  ExpectOutput('printf ''b' + EMOJI + 'a\na' + EMOJI + 'c\n'' | sort -t ' +
+    LONE_LOW + ' -k2', 'a' + EMOJI + 'c'#10'b' + EMOJI + 'a'#10);
+  ExpectOutput('printf ''a' + LONE_HIGH + 'c\nb' + LONE_HIGH +
+    'a\n'' | sort -t ' + LONE_HIGH + ' -k2',
+    'b' + LONE_HIGH + 'a'#10'a' + LONE_HIGH + 'c'#10);
+end;
+
+procedure TTestSandboxShell.TestCutDelimiterIsWholeCharacter;
+begin
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d ' + EMOJI + ' -f2', 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d' + EMOJI + ' -f2', 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b' + EMOJI + 'c | cut -d ' + EMOJI +
+    ' -f1,3', 'a' + EMOJI + 'c'#10);
+  ExpectOutput('printf ''abc\na' + EMOJI + 'b\n'' | cut -s -d ' + EMOJI +
+    ' -f1', 'a'#10);
+  ExpectOutput('echo a' + SNOWMAN + 'b' + SNOWMAN + 'c | cut -d ' + SNOWMAN +
+    ' -f1,3', 'a' + SNOWMAN + 'c'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d ' + LONE_HIGH + ' -f2',
+    'a' + EMOJI + 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | cut -d ' + LONE_LOW + ' -f2',
+    'a' + EMOJI + 'b'#10);
+  ExpectOutput('echo a' + EMOJI + 'b' + LONE_LOW + 'c | cut -d ' + LONE_LOW +
+    ' -f2', 'c'#10);
+end;
+
+procedure TTestSandboxShell.TestPrintfCharacterIsWholeCharacter;
+begin
+  ExpectOutput('printf %c ' + EMOJI + 'x', EMOJI);
+  ExpectOutput('printf %c ' + EMOJI, EMOJI);
+  ExpectOutput('printf %c%c ' + EMOJI + ' b', EMOJI + 'b');
+  ExpectOutput('printf %c ' + SNOWMAN + 'x', SNOWMAN);
+  ExpectOutput('printf %c ' + LONE_HIGH + 'x', LONE_HIGH);
+  ExpectOutput('printf %c ' + LONE_LOW + 'x', LONE_LOW);
+end;
+
+procedure TTestSandboxShell.TestWcCountsWholeCharacters;
+begin
+  ExpectOutput('printf a' + EMOJI + ' | wc -m', '2'#10);
+  ExpectOutput('printf a' + SNOWMAN + ' | wc -m', '2'#10);
+  ExpectOutput('printf ' + LONE_LOW + EMOJI + LONE_HIGH + ' | wc -m', '3'#10);
+end;
+
+procedure TTestSandboxShell.TestGlobsMatchWholeCharacters;
+begin
+  FFs.MakeDirectory('/e', True);
+  FFs.WriteAllText('/e/' + EMOJI, 'z');
+  FFs.MakeDirectory('/s', True);
+  FFs.WriteAllText('/s/' + SNOWMAN, 'z');
+  FFs.MakeDirectory('/h', True);
+  FFs.WriteAllText('/h/' + LONE_HIGH, 'z');
+  ExpectOutput('cd /e && ls ?', EMOJI + #10);
+  ExpectOutput('cd /e && ls [' + EMOJI + ']', EMOJI + #10);
+  ExpectOutput('cd /e && ls [!a]', EMOJI + #10);
+  ExpectOutput('cd /e && ls [a-' + EMOJI + ']', EMOJI + #10);
+  ExpectOutput('find /e -type f -name ''?''', '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -name ''[' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -name ''[a-' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('grep -r --include=''?'' z /e', '/e/' + EMOJI + ':z'#10);
+  ExpectOutput('find /e -type f -iname ''[' + EMOJI + ']''',
+    '/e/' + EMOJI + #10);
+  ExpectOutput('find /e -type f -path ''/e/?''', '/e/' + EMOJI + #10);
+  FFs.MakeDirectory('/x/' + EMOJI, True);
+  FFs.WriteAllText('/x/' + EMOJI + '/f', 'z');
+  FFs.WriteAllText('/x/ab', 'z');
+  ExpectOutput('grep -r --exclude-dir=''?'' z /x', '/x/ab:z'#10);
+  ExpectNoMatch('cd /e && ls ??');
+  ExpectNoMatch('cd /e && ls *' + LONE_LOW);
+  ExpectNoMatch('cd /e && ls [' + LONE_HIGH + ']*');
+  ExpectNoMatch('cd /e && ls ' + LONE_HIGH + '*');
+  ExpectOutput('find /e -type f -name ''' + LONE_HIGH + '*''', '');
+  ExpectOutput('find /e -type f -name ''*' + LONE_LOW + '''', '');
+  ExpectOutput('cd /s && ls ? [' + SNOWMAN + '] [a-' + SNOWMAN + ']',
+    SNOWMAN + #10 + SNOWMAN + #10 + SNOWMAN + #10);
+  ExpectOutput('find /s -type f -name ''?''', '/s/' + SNOWMAN + #10);
+  ExpectOutput('cd /h && ls ? [' + LONE_HIGH + ']',
+    LONE_HIGH + #10 + LONE_HIGH + #10);
+end;
+
+// Guards: these refusals read the same before and after a character outside
+// the BMP became one character, and name nothing by half.
+procedure TTestSandboxShell.TestTwoCharacterDelimitersStillRefused;
+begin
+  ExpectUsageError('echo a | sort -t ' + EMOJI + EMOJI,
+    'sort: -t requires a single character delimiter');
+  ExpectUsageError('echo a | sort -t ab',
+    'sort: -t requires a single character delimiter');
+  ExpectUsageError('echo a | sort -t' + EMOJI + EMOJI,
+    'sort: unknown option -t');
+  ExpectUsageError('echo a | sort -tab', 'sort: unknown option -t');
+  ExpectUsageError('echo a | cut -d ' + EMOJI + EMOJI + ' -f1',
+    'cut: -d requires a single character delimiter');
+  ExpectUsageError('echo a | cut -d' + EMOJI + EMOJI + ' -f1',
+    'cut: -d requires a single character delimiter');
+  ExpectUsageError('echo a | cut -dab -f1',
+    'cut: -d requires a single character delimiter');
+end;
+
+// GNU sed's answers: the matches before the number stay, that one and every
+// one after it are replaced; a line with fewer matches stays as it is.
+procedure TTestSandboxShell.TestSedNumberAndGlobalFlag;
+begin
+  ExpectOutput('echo aaaa | sed s/a/b/2g', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/g2', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/4g', 'aaab'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/1g', 'bbbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/5g', 'aaaa'#10);
+  ExpectOutput('echo aaaa | sed -n s/a/b/3gp', 'aabb'#10);
+  ExpectOutput('echo aaaa | sed -n s/a/b/5gp', '');
+  ExpectOutput('echo aaaa | sed -n s/a/b/2pg', 'abbb'#10);
+  ExpectOutput('echo abc | sed s/x*/-/2g', 'a-b-c-'#10);
+  ExpectOutput('echo abc | sed s/x*/-/3g', 'ab-c-'#10);
+  ExpectOutput('echo abc | sed s/b*/-/2g', 'a-c-'#10);
+  ExpectUsageError('echo aaaa | sed s/a/b/0g',
+    'sed: invalid s occurrence count: 0');
+  // Guards: a number alone, g alone and neither keep their results.
+  ExpectOutput('echo aaaa | sed s/a/b/2', 'abaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/g', 'bbbb'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/', 'baaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/5', 'aaaa'#10);
+end;
+
+// GNU sed reads the flags after s the same way: one number, g and p once
+// each, i and I as often as given, and blanks before any flag skipped.
+procedure TTestSandboxShell.TestSedSecondNumberRefused;
+begin
+  ExpectUsageError('echo aaaa | sed s/a/b/2p3',
+    'sed: repeated s occurrence count: 3');
+  ExpectUsageError('echo aaaa | sed s/a/b/2g3',
+    'sed: repeated s occurrence count: 3');
+  ExpectUsageError('echo aaaa | sed s/a/b/1i2',
+    'sed: repeated s occurrence count: 2');
+  ExpectUsageError('echo aaaa | sed s/a/b/2I03',
+    'sed: repeated s occurrence count: 03');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/2 3''',
+    'sed: repeated s occurrence count: 3');
+  // Guard: digits next to each other are one number.
+  ExpectOutput('echo aaaaaaaaaaaaa | sed s/a/b/12', 'aaaaaaaaaaaba'#10);
+end;
+
+procedure TTestSandboxShell.TestSedRepeatedGlobalOrPrintRefused;
+begin
+  ExpectUsageError('echo aaaa | sed s/a/b/gg', 'sed: repeated s flag: g');
+  ExpectUsageError('echo aaaa | sed s/a/b/g2g', 'sed: repeated s flag: g');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/g g''',
+    'sed: repeated s flag: g');
+  ExpectUsageError('echo aaaa | sed s/a/b/pp', 'sed: repeated s flag: p');
+  ExpectUsageError('echo aaaa | sed -n s/a/b/p2p', 'sed: repeated s flag: p');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/p p''',
+    'sed: repeated s flag: p');
+  ExpectOutput('echo Aaaa | sed s/a/b/iI', 'baaa'#10);
+  ExpectOutput('echo Aaaa | sed s/a/b/ii2', 'Abaa'#10);
+  // Guards: one number with g, p and i in any order.
+  ExpectOutput('echo AaAa | sed s/a/b/i2g', 'Abbb'#10);
+  ExpectOutput('echo aaaa | sed -n s/a/b/g2p', 'abbb'#10);
+end;
+
+procedure TTestSandboxShell.TestSedNumberTakenByItsValue;
+begin
+  ExpectOutput('echo aaaa | sed s/a/b/02', 'abaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/002g', 'abbb'#10);
+  ExpectOutput('echo aaaaaaaaaaaa | sed s/a/b/010', 'aaaaaaaaabaa'#10);
+  ExpectOutput('echo aaaa | sed s/a/b/0002147483647', 'aaaa'#10);
+  ExpectUsageError('echo aaaa | sed s/a/b/0',
+    'sed: invalid s occurrence count: 0');
+  ExpectUsageError('echo aaaa | sed s/a/b/00',
+    'sed: invalid s occurrence count: 0');
+  ExpectUsageError('echo aaaa | sed s/a/b/g0',
+    'sed: invalid s occurrence count: 0');
+  ExpectUsageError('echo aaaa | sed s/a/b/2147483648',
+    'sed: s occurrence count overflow');
+  ExpectUsageError('echo aaaa | sed s/a/b/0002147483648',
+    'sed: s occurrence count overflow');
+  ExpectUsageError('echo aaaa | sed s/a/b/99999999999999999999',
+    'sed: s occurrence count overflow');
+end;
+
+procedure TTestSandboxShell.TestSedBlanksBeforeFlags;
+begin
+  ExpectOutput('echo aaaa | sed ''s/a/b/ g''', 'bbbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/2 g''', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/'#9'2'#9'g''', 'abbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/ g p ''', 'bbbb'#10'bbbb'#10);
+  ExpectOutput('echo aaaa | sed -e ''s/a/b/ 2'' -e p',
+    'abaa'#10'abaa'#10);
+  // Guards: a blank before a ; or a line break still ends the flags.
+  ExpectOutput('echo aaaa | sed ''s/a/b/g ;p''', 'bbbb'#10'bbbb'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/2 '#10'p''', 'abaa'#10'abaa'#10);
+  ExpectOutput('echo aaaa | sed ''s/a/b/g'#13#10'p''', 'bbbb'#10'bbbb'#10);
+  // A carriage return alone ends the flags too; it is no blank.
+  ExpectOutput('echo xyz | sed ''s/a/b/'#13'p''', 'xyz'#10'xyz'#10);
+  // After a blank, p and a number are flags of s, not commands: the line
+  // with no match is printed once, as GNU sed prints it.
+  ExpectOutput('echo xyz | sed ''s/a/b/ p''', 'xyz'#10);
+  // Any other command after a blank is an unknown flag; w, e and m stay
+  // refused.
+  ExpectUsageError('echo aaaa | sed ''s/a/b/ s/a/c/''',
+    'sed: unknown s flag: s');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/ w''', 'sed: unknown s flag: w');
+  ExpectUsageError('echo aaaa | sed s/a/b/e', 'sed: unknown s flag: e');
+  ExpectUsageError('echo aaaa | sed ''s/a/b/ m''', 'sed: unknown s flag: m');
+end;
+
+// After a command, blanks and then a ;, a line feed, a carriage return or the
+// end of its script may follow, and nothing else. GNU sed and macOS sed refuse
+// each script refused here.
+procedure TTestSandboxShell.TestSedCommandWithoutSeparatorRefused;
+var
+  Res: TExecResult;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed pp',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p p''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p'#9'p''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed pd',
+    'sed: extra characters after p command: d');
+  ExpectUsageError('printf ''a\nb\n'' | sed =p',
+    'sed: extra characters after = command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed dp',
+    'sed: extra characters after d command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed qp',
+    'sed: extra characters after q command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed 3p5p',
+    'sed: extra characters after p command: 5');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''$!pp''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p$p''',
+    'sed: extra characters after p command: $');
+  ExpectUsageError('printf ''a\nb\n'' | sed p/a/p',
+    'sed: extra characters after p command: /');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p!p''',
+    'sed: extra characters after p command: !');
+  ExpectUsageError('printf ''a\nb\n'' | sed y/a/b/p',
+    'sed: extra characters after y command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''y/a/b/ p''',
+    'sed: extra characters after y command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed -n ''p;pp''',
+    'sed: extra characters after p command: p');
+  // The first such command is the one named, in a later -e script too.
+  ExpectUsageError('printf ''a\nb\n'' | sed ''pd;qp''',
+    'sed: extra characters after p command: d');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e p -e pp',
+    'sed: extra characters after p command: p');
+  // An error in one -e script is kept while the next one parses.
+  ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e p',
+    'sed: extra characters after p command: p');
+  // Nothing is printed: the script is refused before any line is read.
+  Res := FShell.Exec('printf ''a\nb\n'' | sed pd');
+  Expect<string>(Res.Output).ToBe('');
+end;
+
+// Guards: these pass on main too, and pin the separators the rule must still
+// take after a command.
+procedure TTestSandboxShell.TestSedSeparatorsBetweenCommands;
+begin
+  ExpectOutput('printf ''a\nb\n'' | sed ''p;p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p ;'#9'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p'#10'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p '#13#10'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  // A carriage return alone ends a command too, as it ends the flags of s.
+  ExpectOutput('printf ''a\nb\n'' | sed ''p'#13'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed '';;'#10'p ;;'#10'''', 'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p ''', 'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''1\n2\n3\n4\n5\n'' | sed ''3p;5p''',
+    '1'#10'2'#10'3'#10'3'#10'4'#10'5'#10'5'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''y/a/b/;p''', 'b'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''q ;p''', 'a'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''='#10'd''', '1'#10'2'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed -e p -e d', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed -e ''p '' -e ''p;'' -e d',
+    'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed -n -e p -e ''$p''', 'a'#10'b'#10'b'#10);
+end;
+
+// What follows a command may itself be refused, as an unsupported command or
+// an address with no command. That error is kept, from a later -e too, so a
+// script main refused keeps its message. Guards: these pass on main too, and
+// fail when the new error is given at once or after each -e script.
+procedure TTestSandboxShell.TestSedEarlierRefusalKeepsItsMessage;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed pz', 'sed: unsupported sed command: z');
+  ExpectUsageError('printf ''a\nb\n'' | sed p5', 'sed: missing command');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p}''', 'sed: unsupported sed command: }');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p#x''', 'sed: unsupported sed command: #');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e z',
+    'sed: unsupported sed command: z');
+end;
+
+// q takes at most one address. GNU sed and macOS sed refuse each script
+// refused here, with ! too and whichever line or pattern each address names.
+procedure TTestSandboxShell.TestSedQuitAfterTwoAddressesRefused;
+var
+  Res: TExecResult;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed 1,2q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed /a/,/b/q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed 2,1q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,$q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''$,/a/q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2!q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''/a/,$ ! q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1 , 2 q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p;1,2q;p''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p'#10'1,2q''',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed -n 1,2q',
+    'sed: q command only uses one address');
+  // In a later -e script too, and in an earlier one before a script that runs.
+  ExpectUsageError('printf ''a\nb\n'' | sed -e p -e 1,2q',
+    'sed: q command only uses one address');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e 1,2q -e p',
+    'sed: q command only uses one address');
+  // Nothing is printed: the script is refused before any line is read.
+  Res := FShell.Exec('printf ''a\nb\n'' | sed ''p;1,2q''');
+  Expect<string>(Res.Output).ToBe('');
+  Res := FShell.Exec('printf ''a\nb\n'' | sed -e p -e 1,2q');
+  Expect<string>(Res.Output).ToBe('');
+  // The script is refused before a file is read or written, as GNU sed and
+  // macOS sed refuse it: a missing file is not reported, and -i leaves the
+  // file as it was.
+  ExpectUsageError('sed 1,2q /missing.txt', 'sed: q command only uses one address');
+  FShell.Exec('printf ''a\nb\n'' > /quit.txt');
+  ExpectUsageError('sed -i 1,2q /quit.txt', 'sed: q command only uses one address');
+  ExpectOutput('cat /quit.txt', 'a'#10'b'#10);
+end;
+
+// Guards: these pass on main too, and pin q with one address or none, and the
+// other commands with two, = included, which GNU sed takes with two.
+procedure TTestSandboxShell.TestSedQuitWithOneAddressOrNone;
+begin
+  ExpectOutput('printf ''a\nb\n'' | sed q', 'a'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed 1q', 'a'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''$q''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed /b/q', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''1!q''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed ''2 ! q''', 'a'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -e p -e 2q', 'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -n ''p;2q''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed 1,2=', '1'#10'a'#10'2'#10'b'#10'c'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -n ''/a/,/b/=''', '1'#10'2'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed -n 1,2p', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed ''1,2!d''', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed 2,3s/./x/', 'a'#10'x'#10'x'#10);
+  ExpectOutput('printf ''a\nb\nc\n'' | sed 1,2y/ab/ba/', 'b'#10'a'#10'c'#10);
+end;
+
+// A script main refused for another reason keeps that error, whichever comes
+// first, as #3341's extra characters do. Guards: these pass on main too, and
+// fail when q's error is given at once, and 1,2qp and 1,2q;pp when it is
+// reported before the extra-characters error.
+procedure TTestSandboxShell.TestSedOtherRefusalBeforeQuitAddresses;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;z''',
+    'sed: unsupported sed command: z');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;5''', 'sed: missing command');
+  ExpectUsageError('printf ''a\nb\n'' | sed 1,2qp',
+    'sed: extra characters after q command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''1,2q;pp''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e 1,2q -e z',
+    'sed: unsupported sed command: z');
+end;
+
+procedure TTestSandboxShell.TestSedEmptyMatchStepsWholeCharacter;
+begin
+  ExpectOutput('echo ' + EMOJI + ' | sed s/x*/-/g', '-' + EMOJI + '-'#10);
+  ExpectOutput('echo a' + EMOJI + 'b | sed s/x*/-/2g',
+    'a-' + EMOJI + '-b-'#10);
+  ExpectOutput('echo ' + EMOJI + EMOJI + ' | sed s/x*/-/3',
+    EMOJI + EMOJI + '-'#10);
+  ExpectOutput('echo ' + SNOWMAN + ' | sed s/x*/-/g', '-' + SNOWMAN + '-'#10);
+  ExpectOutput('echo ' + LONE_HIGH + EMOJI + ' | sed s/x*/-/g',
+    '-' + LONE_HIGH + '-' + EMOJI + '-'#10);
+  // The empty match right after the b steps over the whole pair.
+  ExpectOutput('echo b' + EMOJI + ' | sed s/b*/-/g', '-' + EMOJI + '-'#10);
+end;
+
+procedure TTestSandboxShell.TestCutCharactersAreWhole;
+begin
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c 2', EMOJI + #10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c 1,3', 'ab'#10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c 2-', EMOJI + 'b'#10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c -2', 'a' + EMOJI + #10);
+  ExpectOutput('printf ''' + EMOJI + GRINNING + EMOJI + '\n'' | cut -c 2-3',
+    GRINNING + EMOJI + #10);
+  ExpectOutput('printf ''a' + EMOJI + 'b\n'' | cut -c3', 'b'#10);
+  ExpectOutput('printf ''a' + LONE_HIGH + 'b\n'' | cut -c 2',
+    LONE_HIGH + #10);
+  ExpectOutput('printf ''' + LONE_LOW + EMOJI + '\n'' | cut -c 2',
+    EMOJI + #10);
+  ExpectOutput('printf ''a' + SNOWMAN + 'b\n'' | cut -c 2', SNOWMAN + #10);
+end;
+
+procedure TTestSandboxShell.TestTrTranslatesWholeCharacters;
+begin
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr ' + EMOJI + ' x', 'axb');
+  ExpectOutput('printf ab | tr b ' + EMOJI, 'a' + EMOJI);
+  ExpectOutput('printf ''a' + EMOJI + EMOJI + 'b'' | tr -s ' + EMOJI,
+    'a' + EMOJI + 'b');
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr -d ' + EMOJI, 'ab');
+  ExpectOutput('printf ''a' + EMOJI + GRINNING + 'b'' | tr -d ' + EMOJI,
+    'a' + GRINNING + 'b');
+  ExpectOutput('printf ''' + EMOJI + 'a'' | tr ' + EMOJI + 'a ' + GRINNING +
+    'b', GRINNING + 'b');
+  ExpectOutput('printf ''aa' + EMOJI + EMOJI + ''' | tr -s a',
+    'a' + EMOJI + EMOJI);
+  ExpectOutput('printf ''a' + SNOWMAN + 'b'' | tr ' + SNOWMAN + ' x', 'axb');
+  ExpectOutput('printf ''' + EMOJI + ''' | tr ' + LONE_HIGH + ' x', EMOJI);
+  ExpectOutput('printf ''' + EMOJI + ''' | tr -d ' + LONE_LOW, EMOJI);
+  ExpectOutput('printf ''' + LONE_HIGH + 'a' + EMOJI + ''' | tr ' +
+    LONE_HIGH + ' x', 'xa' + EMOJI);
+end;
+
+procedure TTestSandboxShell.TestTrRangeLimitCountsWholeCharacters;
+const
+  // U+20600 is 4,096 code points above U+1F600, and U+20601 one more.
+  LIMIT_END = #$D841#$DE00;
+  PAST_LIMIT_END = #$D841#$DE01;
+
+  function RangeRefusal(const ACommand: string): string;
+  begin
+    Result := '';
+    try
+      FShell.Exec(ACommand);
+    except
+      on E: ESandboxShellLimitError do
+        Result := E.Message;
+    end;
+  end;
+
+begin
+  ExpectOutput('printf ''x' + EMOJI + ''' | tr ''' + EMOJI + '-' +
+    LIMIT_END + ''' y', 'xy');
+  Expect<string>(RangeRefusal('printf x | tr ''' + EMOJI + '-' +
+    PAST_LIMIT_END + ''' y')).ToBe('tr range too large');
+  Expect<string>(RangeRefusal('printf a | tr ''a-' + EMOJI + ''' x'))
+    .ToBe('tr range too large');
+  Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+end;
+
+procedure TTestSandboxShell.TestTrBalancesMemoryWhenRefused;
+const
+  COMMANDS: array[0..1] of string = ('tr -s ' + EMOJI, 'tr a ' + EMOJI);
+var
+  Opt: TSandboxShellExecOptions;
+  Res: TExecResult;
+  CommandIdx, Idx, Reserves: Integer;
+  Raised: Boolean;
+begin
+  // Each reserve the code-point path makes, the copy of the squeeze set
+  // included, is refused in turn; every refusal leaves the count where it was.
+  Opt := DefaultSandboxShellExecOptions;
+  Opt.HasStdin := True;
+  Opt.Stdin := 'a' + EMOJI + EMOJI + 'b';
+  for CommandIdx := Low(COMMANDS) to High(COMMANDS) do
+  begin
+    FMemoryReserveCount := 0;
+    FMemoryFailAfterReserves := 0;
+    Res := FShell.Exec(COMMANDS[CommandIdx], Opt);
+    Expect<Integer>(Res.ExitCode).ToBe(0);
+    Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+    Reserves := FMemoryReserveCount;
+    Expect<Boolean>(Reserves >= 2).ToBe(True);
+    for Idx := 1 to Reserves do
+    begin
+      FMemoryReserveCount := 0;
+      FMemoryFailAfterReserves := Idx;
+      Raised := False;
+      try
+        FShell.Exec(COMMANDS[CommandIdx], Opt);
+      except
+        on E: EShellTestMemoryAbort do
+          Raised := True;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Int64>(FReservedBytes).ToBe(FShell.EnvironmentReservedBytes);
+    end;
+  end;
+  FMemoryFailAfterReserves := 0;
+end;
+
+procedure TTestSandboxShell.TestTrSetsHoldWholeCharacters;
+begin
+  ExpectOutput('printf ''' + EMOJI + GRINNING + ''' | tr ''' + EMOJI + '-' +
+    GRINNING + ''' xy', 'xy');
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr -c a x', 'axx');
+  ExpectOutput('printf ''a' + EMOJI + 'b'' | tr -cd a', 'a');
+  ExpectOutput('printf ''a' + EMOJI + EMOJI + 'b'' | tr -cs a x', 'ax');
+  ExpectOutput('printf ''a' + EMOJI + ''' | tr -d ''[:alpha:]''', EMOJI);
+  ExpectOutput('printf ''a' + EMOJI + ''' | tr -c ''[:alpha:]'' x', 'ax');
+  ExpectOutput('printf abc | tr abc ' + EMOJI, EMOJI + EMOJI + EMOJI);
+  ExpectOutput('printf ''ab' + EMOJI + ''' | tr ''a' + EMOJI + ''' x',
+    'xbx');
+  ExpectOutput('printf ''ab' + EMOJI + ''' | tr -c b ' + GRINNING,
+    GRINNING + 'b' + GRINNING);
+  ExpectOutput('printf ''' + LONE_HIGH + EMOJI + ''' | tr -c ' + LONE_HIGH +
+    ' x', LONE_HIGH + 'x');
 end;
 
 begin

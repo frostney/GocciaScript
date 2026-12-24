@@ -12,7 +12,7 @@
 - **Cross-engine AWFY lane** — `scripts/awfy-driver.js` runs pinned AWFY and `perf/probes/` diagnostics under GocciaScript (with its JIT and as the interpreter), QuickJS, `node --jitless`, JavaScriptCore with its JIT off and on, and Node, timed warm with the engine order alternating, without mixing them into the benchmark-runner corpus
 - **Work and placement** — The PR comparison runs each build over five code layouts, and the AWFY driver's `--counters` records instructions retired and cache misses per Goccia sample, so an A/B tells work from code layout ([Code Placement](code-placement.md))
 - **JetStream 3 reference lane** — `scripts/jetstream-driver.js` runs a frozen, shell-portable subset of the pinned JetStream 3 corpus under the same engines while preserving upstream workload source
-- **Performance Barometer** — Main-branch AWFY and JetStream reports feed the unified `/performance` dashboard, which charts each engine relative to QuickJS with version-bounded history and visible failed-run gaps; the Goccia interpreter's AWFY and JetStream QuickJS ratios are what the first performance target is judged on ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md), [ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md))
+- **Performance page** — Main-branch AWFY and JetStream reports feed [`/performance`](https://www.gocciascript.dev/performance), which shows GocciaScript with its JIT and as the interpreter relative to QuickJS, for each hosted CPU on its own ([ADR 0318](adr/0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md))
 - **Web Tooling Goccia lane** — `scripts/web-tooling-driver.js` runs every pinned V8 Web Tooling workload under GocciaScript only and publishes retained JSON artifacts
 
 GocciaScript includes a benchmark runner for measuring execution performance. Benchmarks live in the `benchmarks/` directory and import the benchmark API from `"goccia:microbench"`.
@@ -439,7 +439,7 @@ Each sample is one process that creates one benchmark instance, runs
 `innerBenchmarkLoop(innerIterations)` call, verified as upstream's harness
 does. The sample's `durationMicros` is the window divided by
 `measuredIterations`, the steady-state time of one iteration; the comment, the
-ratios and the barometer use it. `firstIterationMicros` is the first warm-up
+ratios and the Performance page use it. `firstIterationMicros` is the first warm-up
 iteration, the cold figure, and `warmupMicros` holds each warm-up iteration's
 time. Each engine's stats add `medianFirstIterationMicros`.
 
@@ -469,8 +469,8 @@ mode and its base order. The JetStream driver alternates the same way.
 | Engine | What runs | Role |
 |---|---|---|
 | `goccia` | The `--goccia` binary with no environment set: the default build, which on Linux x86-64 runs hot code through its JIT | The engine under test |
-| `goccia-interpreter` | The same binary run as `env GOCCIA_JIT=0`, so each sample's command and the report's engine `env` show it: the bytecode interpreter alone. With `--goccia-baseline`/`--goccia-candidate` it runs for each binary, like `goccia` | What the first performance target counts ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)); runs in CI, opt-in locally |
-| `qjs` | QuickJS at the version `.github/scripts/install-quickjs.sh` pins | The comparator for the first performance target ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md)) |
+| `goccia-interpreter` | The same binary run as `env GOCCIA_JIT=0`, so each sample's command and the report's engine `env` show it: the bytecode interpreter alone. With `--goccia-baseline`/`--goccia-candidate` it runs for each binary, like `goccia` | The engine under test without its JIT ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)); runs in CI, opt-in locally |
+| `qjs` | QuickJS at the version `.github/scripts/install-quickjs.sh` pins | The main reference: the Performance page shows every engine relative to it |
 | `node-jitless` | `node --jitless`: V8's Ignition interpreter, no JIT tier, from the `--node` binary | Interpreter-class context; runs in CI |
 | `jsc` | The `--jsc` shell with `--useJIT=false` (as `JSC_useJIT=false`): JavaScriptCore's LLInt | Interpreter-class context; runs in CI, opt-in locally |
 | `node` | `node` with its JIT | Outside reference, for scale |
@@ -597,9 +597,8 @@ profile evidence for the mechanism.
 
 The JetStream lane supplements AWFY with a frozen set of modern, pure-JavaScript
 workloads from [`WebKit/JetStream`](https://github.com/WebKit/JetStream). It is
-one of the two lanes (with AWFY) that measure GocciaScript against QuickJS for
-the first performance target ([ADR 0176](adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md)), not an attempt to
-reproduce the official browser suite.
+one of the two lanes (with AWFY) that measure GocciaScript against QuickJS, not
+an attempt to reproduce the official browser suite.
 
 ```bash
 # List the frozen workload set
@@ -622,7 +621,7 @@ node scripts/jetstream-ci-report.js \
 ```
 
 `perf/jetstream/manifest.json` pins JetStream 3.0 commit
-`0643805aac80e8165b00f068b6670f8da3d0c6fb`, driver version, process
+`19027ebd82a40f3a39ab2b3c1ef5ad87118d4147`, driver version, process
 repetitions, and these six workloads: `hash-map`, `ai-astar`, `gaussian-blur`,
 `raytrace-public-class-fields`, `sync-fs`, and `lazy-collections`. The selection
 covers collections, control flow, numeric/array work, public class fields,
@@ -635,7 +634,8 @@ excluded because it does not complete inside the diagnostic time budget.
 `.github/workflows/jetstream-bump.yml` checks WebKit/JetStream `main` weekly,
 updates the manifest and current pin reference with
 `scripts/jetstream-bump-pin.ts`, and opens an automated PR only when
-the SHA changes. PR CI runs the complete frozen subset before merge.
+the SHA changes. PR CI runs the complete frozen subset before merge on a pull
+request that changes the engine or the subset.
 
 The driver concatenates the listed upstream files unchanged into one generated
 shell entry per workload. The generic adapter supplies timing, deterministic
@@ -665,15 +665,24 @@ preserving repetition-to-engine interleaving inside each workload and
 checkpointing the report after every sample so an outer cancellation still
 leaves diagnostic report data.
 
-The public Performance Barometer charts every engine relative to QuickJS, so
-`1.00×` is QuickJS and values above one mean the engine was proportionally
-slower (AWFY: `engine time / QuickJS time`; JetStream: `QuickJS score / engine score`), with a line each for the Goccia interpreter (which the first performance target counts), Goccia with its JIT, `node --jitless`, JSC (no JIT), Node.js and JSC with its JIT ([ADR 0234](adr/0234-the-barometer-also-measures-jsc-with-its-jit.md)). Daily summaries carry these as `quickjsRatios` together with compact runner `hardware` metadata; for older summaries the dashboard derives the ratios (except JSC with its JIT, which only summaries since ADR 0234 carry), reads `goccia` as the interpreter before #2187 (2026-11-26) and as the JIT after ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)), and keeps older reports without recorded CPU metadata readable as `Unrecorded runner CPU`. Main publishes JetStream reports under the independent `jetstream/`
-Blob namespace and AWFY reports under `awfy/`, each retaining per-run pointers under `daily/<YYYY-MM-DD>/<runId>.json`, and `/performance` combines their history. Pointers carry the normalized timeline summary, so the dashboard reads retained
-history without downloading every full report; only the latest report is fetched
-for the workload-detail tables. Because cross-engine ratios shift across hosted CI CPU models, each suite filters its trend chart to one runner hardware class by default (picking the recorded single-CPU class with the most complete runs once two or more runs share a class) and includes the hardware class in `compatibilityKey`, so trend lines never connect runs from different hardware classes ([ADR 0254](adr/0254-barometer-records-runner-hardware-and-compares-within-cpu-classes.md)). Trend lines also break when corpus, subset, driver, or
-reference-engine versions change, where Goccia gained its JIT, its interpreter engine joined or JSC with its JIT joined, and when a summary's `protocolKey` (the
-engine order plus each target's iteration counts) changes. Failed runs remain visible as gaps; the most
-recent complete point is labeled stale instead of being silently carried forward.
+### The Performance Page
+
+<!-- search: how fast, speed, compared with other engines, V8 -->
+[`/performance`](https://www.gocciascript.dev/performance) shows the AWFY and JetStream results of the main branch.
+
+- **What a figure is** — An engine's time for the same work, with QuickJS as `1.00×`: lower is faster (AWFY: `engine time / QuickJS time`). A JetStream score is higher when the engine is faster, so there it is `QuickJS score / engine score`, which reads the same way. A suite's figure is the geometric mean over its workloads.
+- **Engines** — GocciaScript is measured twice: as the default build, which on Linux x86-64 runs hot code through its JIT, and as the interpreter alone (`GOCCIA_JIT=0`). Node.js (`--jitless`) and JavaScriptCore are also measured with and without their JIT ([ADR 0226](adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md), [ADR 0234](adr/0234-the-barometer-also-measures-jsc-with-its-jit.md)).
+- **One CPU at a time** — Hosted runners have different CPUs, and the ratios differ between them, so no figure or line mixes two ([ADR 0254](adr/0254-barometer-records-runner-hardware-and-compares-within-cpu-classes.md)). A CPU's figure is the median of its complete runs on the latest complete run's UTC day and the three days before it, as far as they were measured in the same way as its newest run, and for Node.js and JavaScriptCore with the same version of that engine. "A CPU" is the machine with it: the CPU model, family and model number, the number of vCPUs, the operating system and architecture, and the host. The page opens with every CPU; the comparison with other engines and the trend open on the one with the most retained complete runs, or on the one the address names (`?cpu=`). The workloads are those of the latest run ([ADR 0318](adr/0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md)).
+- **Where a line stops** — A trend line stops, and a new one starts, where the corpus, the workloads, the driver, the QuickJS version, the set of measured engines or the protocol (`protocolKey`: the engine order and each target's iteration counts) changed, and at a run in which a workload failed. The page names the days its figures cover, and says so when a newer run is not complete.
+- **Every run** — [`/api/performance/dashboard`](https://www.gocciascript.dev/api/performance/dashboard) has all retained runs as JSON. Those from before [#2615](https://github.com/frostney/GocciaScript/pull/2615) (3 December 2026, 23:38 UTC) have no recorded CPU (`Unrecorded runner CPU`) and are not on the page. The default build has a JIT since [#2187](https://github.com/frostney/GocciaScript/pull/2187) (26 November 2026, 19:53 UTC), so a `goccia` result from an earlier run counts as the interpreter.
+
+Main publishes JetStream reports under the `jetstream/` Blob namespace and AWFY
+reports under `awfy/`, each with a pointer for every run at
+`daily/<YYYY-MM-DD>/<runId>.json`. A pointer carries the run's summary: its
+`quickjsRatios` and the runner's `hardware`. The website reads the history from
+those and fetches only the latest report in full, for its workloads. For
+summaries older than `quickjsRatios` it derives the ratios, except
+JavaScriptCore's with its JIT, which they did not measure.
 
 ## Web Tooling Goccia Lane
 
@@ -717,7 +726,8 @@ all pinned upstream workloads: `acorn`, `babel`, `babel-minify`, `babylon`,
 `.github/workflows/web-tooling-bump.yml` checks
 `v8/web-tooling-benchmark` `master` weekly, updates the manifest with
 `scripts/web-tooling-bump-pin.ts`, and opens an automated PR only when the SHA
-changes. PR CI runs every pinned workload before merge.
+changes. PR CI runs every pinned workload before merge on a pull request that
+changes the engine or the workloads.
 
 The driver prepares upstream's generated Terser/UglifyJS self-bundles, then
 generates one static entry and payload-only `fs.readFile`/`fs.readFileSync` adapter per

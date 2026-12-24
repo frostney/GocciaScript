@@ -76,6 +76,7 @@ type
     FStartColumn: Integer;
     FFileName: string;
     FSourceLines: TStringList;
+    FOmitErrorSource: Boolean;
     FHashbangSkipped: Boolean;
     FEOFEmitted: Boolean;
     FScanTimeNanoseconds: Int64;
@@ -101,13 +102,15 @@ type
       out AText: string; out ATokenType: TGocciaTokenType);
     // The hot paths below hold no managed local or temporary: in FPC one
     // gives the whole routine an implicit exception frame (setjmp) per call.
+    function NameTokenType(const ATokenType: TGocciaTokenType): TGocciaTokenType;
     procedure AddInternedIdentifier(const AStart, ALength: Integer);
     procedure AddNewIdentifier(const AStart, ALength: Integer);
     procedure RefreshTypeText(const ATokenType: TGocciaTokenType);
-    procedure RaiseUnexpectedCharacter(const AChar: Char);
+    procedure RaiseUnexpectedCharacter;
     procedure AppendStringEscape(var ASB: TStringBuffer; const AKind: Char;
       const AOctalValue: Integer);
     procedure ScanIdentifierSlow;
+    function StartsPrivateName: Boolean;
     procedure GrowIdentTable;
     function GetSourceLines: TStringList;
     function ScanNextTokenUntimed(const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
@@ -231,6 +234,11 @@ type
     property SourceCoordinates: TGocciaSourceCoordinates read FSourceCoordinates;
     property Source: string read FSource;
     property SourceLines: TStringList read GetSourceLines;
+    // Off by default. On, SourceLines is nil and an error holds no source, for
+    // a caller that catches the errors of many scans: an error copies every
+    // line.
+    property OmitErrorSource: Boolean read FOmitErrorSource
+      write FOmitErrorSource;
   end;
 
 implementation
@@ -602,6 +610,8 @@ end;
 
 function TGocciaLexer.GetSourceLines: TStringList;
 begin
+  if FOmitErrorSource then
+    Exit(nil);
   if not Assigned(FSourceLines) then
     FSourceLines := CreateECMAScriptSourceLines(FSource, @CheckCompileLimitsNow);
   Result := FSourceLines;
@@ -671,6 +681,19 @@ begin
     FStart - 1, FCurrent - 1, False);
 end;
 
+// ES2026 §12.7 PrivateIdentifier :: # IdentifierName. The token type of the name
+// just scanned, which ATokenType is by its spelling: right after '#' it is a
+// name even when it is spelled like a keyword. The '#' is only scanned with a
+// name right after it (StartsPrivateName).
+function TGocciaLexer.NameTokenType(
+  const ATokenType: TGocciaTokenType): TGocciaTokenType;
+begin
+  Result := ATokenType;
+  if (Result <> gttIdentifier) and (FTokens.Count > 0) and
+     (FTokens[FTokens.Count - 1].TokenType = gttHash) then
+    Result := gttIdentifier;
+end;
+
 // Wrapping arithmetic (hash, SWAR): no overflow or range checks, which a
 // development build turns on.
 {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
@@ -696,7 +719,8 @@ begin
       if (FIdentHashes[Slot] = H) and (Length(FIdentTexts[Slot]) = ALength) and
          CompareMem(Pointer(FIdentTexts[Slot]), P, ALength * SizeOf(Char)) then
       begin
-        FTokens.Add(FIdentTypes[Slot], FIdentTexts[Slot], FStart - 1, FCurrent - 1, False);
+        FTokens.Add(NameTokenType(FIdentTypes[Slot]), FIdentTexts[Slot],
+          FStart - 1, FCurrent - 1, False);
         Exit;
       end;
       Slot := (Slot + 1) and Mask;
@@ -712,12 +736,16 @@ var
   TokenType: TGocciaTokenType;
 begin
   InternIdentifier(AStart, ALength, Text, TokenType);
-  AddToken(TokenType, Text, False);
+  AddToken(NameTokenType(TokenType), Text, False);
 end;
 
-procedure TGocciaLexer.RaiseUnexpectedCharacter(const AChar: Char);
+// Refuses the character the token starts with, named whole: the source is
+// UTF-16, so a character outside the BMP is two code units (TextSemantics
+// DescribeCharacterAt).
+procedure TGocciaLexer.RaiseUnexpectedCharacter;
 begin
-  raise TGocciaLexerError.Create(Format('Unexpected character: %s', [AChar]),
+  raise TGocciaLexerError.Create(Format('Unexpected character: %s',
+    [DescribeCharacterAt(FSource, FStart)]),
     FLine, FStartColumn, FFileName, GetSourceLines,
     SSuggestInvalidCharacter);
 end;
@@ -2089,6 +2117,18 @@ begin
   ScanIdentifierSlow;
 end;
 
+// ES2026 §12.7 IdentifierStart, for the character right after a '#'.
+function TGocciaLexer.StartsPrivateName: Boolean;
+var
+  ByteLength: Integer;
+  CodePoint: Cardinal;
+begin
+  if Peek = '\' then
+    Exit(PeekNext = 'u');
+  Result := TryReadIdentifierCodePoint(CodePoint, ByteLength) and
+    IsSourceIdentifierStartCodePoint(CodePoint);
+end;
+
 procedure TGocciaLexer.ScanIdentifierSlow;
 var
   ByteLength, Index: Integer;
@@ -2137,7 +2177,7 @@ begin
   Text := SB.ToString;
 
   if (not HadEscape) and TryKeywordToken(Text, TokenType) then
-    AddToken(TokenType, Text)
+    AddToken(NameTokenType(TokenType), Text)
   else
     AddToken(gttIdentifier, Text, HadEscape);
 end;
@@ -2333,8 +2373,8 @@ begin
     '#':
       begin
         { a PrivateIdentifier is # immediately followed by an IdentifierName (no space between) }
-        if not (CharInSet(Peek, ['a'..'z', 'A'..'Z', '$', '_', '\']) or (Ord(Peek) >= $80)) then
-          RaiseUnexpectedCharacter('#');
+        if not StartsPrivateName then
+          RaiseUnexpectedCharacter;
         AddToken(gttHash);
       end;
     '@': AddToken(gttAt);
@@ -2363,7 +2403,7 @@ begin
          IsSourceIdentifierStartCodePoint(CodePoint) then
         ScanIdentifier
       else
-        RaiseUnexpectedCharacter(C);
+        RaiseUnexpectedCharacter;
     end
   end;
 end;

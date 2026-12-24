@@ -1,28 +1,32 @@
 import type { Metadata } from "next";
-import { PerformanceDashboard } from "@/components/performance-dashboard";
-import { loadPerformanceDashboardData } from "@/lib/performance-dashboard";
+import { Performance } from "@/components/performance";
+import { loadPerformanceView } from "@/lib/performance-view";
 
-export const dynamic = "force-dynamic";
+const title = "Performance";
+const description =
+  "How fast GocciaScript runs next to QuickJS, Node.js and JavaScriptCore, with its JIT and with the interpreter alone. Measured on Linux x64 with Are We Fast Yet and JetStream 3.";
 
 export const metadata: Metadata = {
-  title: "Performance Barometer",
-  description:
-    "GocciaScript's interpreter and its JIT against QuickJS, the bar for its first performance target, on pinned AWFY and JetStream 3 workloads, with interpreter-class engines for context and Node.js and JSC with their JITs for scale.",
+  title,
+  description,
   alternates: { canonical: "/performance" },
   openGraph: {
-    title: "Performance Barometer · GocciaScript",
-    description:
-      "GocciaScript's interpreter and its JIT against QuickJS, the bar for its first performance target, with interpreter-class engines for context and Node.js and JSC with their JITs for scale.",
+    title: `${title} · GocciaScript`,
+    description,
     url: "/performance",
   },
-  twitter: {
-    title: "Performance Barometer · GocciaScript",
-    description:
-      "GocciaScript's interpreter and its JIT against QuickJS, the bar for its first performance target, with interpreter-class engines for context and Node.js and JSC with their JITs for scale.",
-  },
+  twitter: { title: `${title} · GocciaScript`, description },
 };
 
-export default async function PerformancePage() {
-  const data = await loadPerformanceDashboardData();
-  return <PerformanceDashboard data={data} />;
+export default async function PerformancePage({
+  searchParams,
+}: PageProps<"/performance">) {
+  const { suite, cpu } = await searchParams;
+  return (
+    <Performance
+      view={await loadPerformanceView()}
+      suite={suite === "jetstream" ? "jetstream" : "awfy"}
+      cpu={typeof cpu === "string" ? cpu : undefined}
+    />
+  );
 }

@@ -110,6 +110,157 @@ No \\\\n's!",
     expect(() => JSON5.parse("/*")).toThrow(SyntaxError);
   });
 
+  const expectParseError = (input, expectedMessage, expectedLine, expectedColumn) => {
+    let caught = null;
+    try {
+      JSON5.parse(input);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SyntaxError);
+    expect(caught.message).toBe(expectedMessage);
+    expect(caught.lineNumber).toBe(expectedLine);
+    expect(caught.columnNumber).toBe(expectedColumn);
+  };
+
+  test("counts LF, CR, CRLF, U+2028, and U+2029 as line terminators in error positions", () => {
+    expectParseError("1\n\n}", "JSON5: invalid character '}' at 3:1", 3, 1);
+    expectParseError("1\r\n\r\n}", "JSON5: invalid character '}' at 3:1", 3, 1);
+    expectParseError("1\r\r}", "JSON5: invalid character '}' at 3:1", 3, 1);
+    expectParseError("1\u2028\u2028}", "JSON5: invalid character '}' at 3:1", 3, 1);
+    expectParseError("1\u2029\u2029}", "JSON5: invalid character '}' at 3:1", 3, 1);
+
+    expectParseError("1\n\r}", "JSON5: invalid character '}' at 3:1", 3, 1);
+    expectParseError("1\r\r\n}", "JSON5: invalid character '}' at 3:1", 3, 1);
+  });
+
+  test("counts line terminators inside single-line and multi-line comments", () => {
+    expectParseError("//c\r}", "JSON5: invalid character '}' at 2:1", 2, 1);
+    expectParseError("//c\r\n}", "JSON5: invalid character '}' at 2:1", 2, 1);
+    expectParseError("//c\u2028}", "JSON5: invalid character '}' at 2:1", 2, 1);
+    expectParseError("//c\u2029}", "JSON5: invalid character '}' at 2:1", 2, 1);
+
+    expectParseError("/*\r\r*/}", "JSON5: invalid character '}' at 3:3", 3, 3);
+    expectParseError("/*\r\n\u2028*/}", "JSON5: invalid character '}' at 3:3", 3, 3);
+    expectParseError("/*\r", "JSON5: invalid end of input at 2:1", 2, 1);
+    expectParseError("/*\r\n", "JSON5: invalid end of input at 2:1", 2, 1);
+    expectParseError("/*\u2028", "JSON5: invalid end of input at 2:1", 2, 1);
+    expectParseError("/*\u2029", "JSON5: invalid end of input at 2:1", 2, 1);
+  });
+
+  test("counts line terminators in string line continuations and unescaped U+2028/U+2029", () => {
+    expectParseError('"a\\\rb" }', "JSON5: invalid character '}' at 2:4", 2, 4);
+    expectParseError('"a\\\r\nb" }', "JSON5: invalid character '}' at 2:4", 2, 4);
+    expectParseError('"a\\\u2028b" }', "JSON5: invalid character '}' at 2:4", 2, 4);
+    expectParseError('"a\\\u2029b" }', "JSON5: invalid character '}' at 2:4", 2, 4);
+    expectParseError('"a\\\r', "JSON5: invalid end of input at 2:1", 2, 1);
+    expectParseError('"a\\\r\n', "JSON5: invalid end of input at 2:1", 2, 1);
+
+    expectParseError("'\u2028'}", "JSON5: invalid character '}' at 2:2", 2, 2);
+    expectParseError("'\u2029'}", "JSON5: invalid character '}' at 2:2", 2, 2);
+  });
+
+  test("reports errors on a line terminator on the line it ends", () => {
+    expectParseError('"\n"', "JSON5: invalid character '\\x0a' at 1:2", 1, 2);
+    expectParseError('"\r"', "JSON5: invalid character '\\x0d' at 1:2", 1, 2);
+    expectParseError('"x\r\ny"', "JSON5: invalid character '\\x0d' at 1:3", 1, 3);
+    expectParseError("tru\ne", "JSON5: invalid character '\\x0a' at 1:4", 1, 4);
+    expectParseError("tru\r\ne", "JSON5: invalid character '\\x0d' at 1:4", 1, 4);
+    expectParseError('"a\\\rb\nc"', "JSON5: invalid character '\\x0a' at 2:2", 2, 2);
+  });
+
+  test("reports invalid unicode escapes in property names at the backslash", () => {
+    expectParseError("{\\u0021:1}", "JSON5: invalid identifier character at 1:2", 1, 2);
+    expectParseError("{a\\u0021:1}", "JSON5: invalid identifier character at 1:3", 1, 3);
+    expectParseError("{\\u200C:1}", "JSON5: invalid identifier character at 1:2", 1, 2);
+    expectParseError("{\\uD800:1}", "JSON5: invalid identifier character at 1:2", 1, 2);
+    expectParseError("{\\u0061\\u0021:1}", "JSON5: invalid identifier character at 1:8", 1, 8);
+    expectParseError("{\u{1D49C}\\u0021:1}", "JSON5: invalid identifier character at 1:4", 1, 4);
+
+    expectParseError("{\r\\u0021:1}", "JSON5: invalid identifier character at 2:1", 2, 1);
+    expectParseError("{\r\n\\u0021:1}", "JSON5: invalid identifier character at 2:1", 2, 1);
+    expectParseError("{\u2028a\\u0021:1}", "JSON5: invalid identifier character at 2:2", 2, 2);
+    expectParseError("{\u2029\\u0061\\u0021:1}", "JSON5: invalid identifier character at 2:7", 2, 7);
+  });
+
+  test("reports non-unicode and malformed hex property-name escapes at the invalid character", () => {
+    expectParseError("{\\a:1}", "JSON5: invalid character 'a' at 1:3", 1, 3);
+    expectParseError("{a\\a:1}", "JSON5: invalid character 'a' at 1:4", 1, 4);
+    expectParseError("{\\", "JSON5: invalid end of input at 1:3", 1, 3);
+    expectParseError("{\\u000g:1}", "JSON5: invalid character 'g' at 1:7", 1, 7);
+    expectParseError("{a\\u000g:1}", "JSON5: invalid character 'g' at 1:8", 1, 8);
+  });
+
+  test("counts error columns in UTF-16 code units", () => {
+    expectParseError('"\u{1F600}" }', "JSON5: invalid character '}' at 1:6", 1, 6);
+  });
+
+  test("names a refused character of the Basic Multilingual Plane", () => {
+    expectParseError("[\u00A9]", "JSON5: invalid character '\u00A9' at 1:2", 1, 2);
+    expectParseError("[\u2603]", "JSON5: invalid character '\u2603' at 1:2", 1, 2);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole where an array element is expected", () => {
+    expectParseError("[\u{1F600}]", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole where a value is expected", () => {
+    expectParseError("\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:1", 1, 1);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole as an unquoted property name", () => {
+    expectParseError("{\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole after a backslash in a property name", () => {
+    expectParseError("{\\\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole in a property name's unicode escape", () => {
+    expectParseError("{\\u000\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:7", 1, 7);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole where a property's colon is expected", () => {
+    expectParseError("{a\u{1F600}:1}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole after a property's value", () => {
+    expectParseError("{a:1 \u{1F600}}", "JSON5: invalid character '\u{1F600}' at 1:6", 1, 6);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole after an array element", () => {
+    expectParseError("[1 \u{1F600}]", "JSON5: invalid character '\u{1F600}' at 1:4", 1, 4);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole inside a literal", () => {
+    expectParseError("tru\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:4", 1, 4);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole after a number's sign", () => {
+    expectParseError("-\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:2", 1, 2);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole in a number's exponent", () => {
+    expectParseError("1e\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole in a hexadecimal number", () => {
+    expectParseError("0x\u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("names a refused character outside the Basic Multilingual Plane whole in the input left after a number", () => {
+    expectParseError("1 \u{1F600}", "JSON5: invalid character '\u{1F600}' at 1:3", 1, 3);
+  });
+
+  test("counts a refused character's column in UTF-16 code units after one outside the Basic Multilingual Plane", () => {
+    expectParseError('"\u{1F600}" \u{1F600}', "JSON5: invalid character '\u{1F600}' at 1:6", 1, 6);
+  });
+
+  test("names an unpaired surrogate by its code point", () => {
+    expectParseError("[\uD83D]", "JSON5: invalid character 'U+D83D' at 1:2", 1, 2);
+    expectParseError("[\uDE00]", "JSON5: invalid character 'U+DE00' at 1:2", 1, 2);
+  });
+
   test("reviver receives context with source for primitives", () => {
     const sources = {};
     JSON5.parse(

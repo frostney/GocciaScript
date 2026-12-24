@@ -47,7 +47,7 @@ The old engine's number designs are recorded in [ADR 0001](adr/0001-number-dual-
 
 A string is a `ckString` cell (`TStr`): length, a cached hash and UTF-16 code units, so `length` and indexing follow ECMAScript's code-unit semantics. Concatenations of 256 or more characters build views on a growable `ckStrBuf` buffer (`ConcatStrings`), so a loop of `s += x` appends in place; a substring of 32 or more characters of a flat string or of a slice shares its characters (`SubString`, `cfSlice`), and one of a buffered string is a copy, reserved against the memory limit before it is made. `NewString`, `StrFromUnicode` and `StrToUnicode` convert to and from Pascal strings.
 
-Property keys are atoms: interned `TStr` records outside the collected heap, compared by pointer. `AtomOf` interns Pascal text, `Atomize` a string cell, `IntAtom` an integer's decimal text. Keys no source text can name are key atoms (`NewKeyAtom`) told apart by `Hdr.Extra`: `kfSymbol` for a symbol's key, `kfPrivate` for a class's private name, `kfInternal` for an engine slot, and `kfBuiltinSlot` beside `kfPrivate` for a private name that stands for a built-in's internal slot (below).
+Property keys are atoms: interned `TStr` records outside the collected heap, compared by pointer. `AtomOf` interns Pascal text, `Atomize` a string cell, `IntAtom` an integer's decimal text. Keys no source text can name are key atoms (`NewKeyAtom`) told apart by `Hdr.Extra`: `kfSymbol` for a symbol's key, `kfPrivate` for a class's private name, `kfInternal` for an engine slot, and `kfBuiltinSlot` for a key that stands for a built-in's internal slot: beside `kfPrivate` for a prelude class's private name (below), beside `kfInternal` for the key that brands an object native code made, such as a `ShadowRealm`, an FFI object or a module source ([ADR 0297](adr/0297-structured-clone-refuses-a-native-object-by-its-branding-internal-key.md)).
 
 ### Symbols
 
@@ -152,6 +152,17 @@ An array (`okArray`) keeps its indexed values in `Elements`, up to `ArrayDenseMa
 
 `OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices. An arguments object's virtual `length` comes after its indices and before its shape's keys (`@@iterator`, `callee`, then what the script added), the order ES2026 §10.4.4.6 CreateUnmappedArgumentsObject and §10.4.4.7 CreateMappedArgumentsObject create them in. `DemoteArguments` keeps that order when a write makes the object ordinary: it rebuilds the shape from its prototype's root shape with the indices and `length` first and then the keys the shape held.
 
+A function's `prototype` object is made on first use, but its key keeps the place it had when the function was created, right after `length` and `name`:
+
+- `InsertFunctionPrototype` puts it there, ahead of properties added before the first use.
+- Deleting `length` or `name` makes `prototype` first, so a `length` or `name` added again comes after it.
+
+```js
+const f = function () {};
+f.foo = 1;
+Reflect.ownKeys(f); // ["length", "name", "prototype", "foo"]
+```
+
 ### Prototype Chain and Property Lookup
 
 The prototype is part of the shape: `ProtoOf` reads `Shape^.Proto`, and `SetProto` moves the object to a shape under the new prototype's root shape. `GetFromObject` implements `[[Get]]` (ES2026 §10.1.8.1 OrdinaryGet) as a loop over the chain, so a long chain uses no native stack. At each object it:
@@ -159,7 +170,7 @@ The prototype is part of the shape: `ProtoOf` reads `Shape^.Proto`, and `SetProt
 1. hands a proxy to its `get` trap, a module namespace to its export lookup and a mapped arguments object to its parameter map;
 2. answers a typed array's integer index from its elements (§10.4.5.4);
 3. looks the key up in the shape and calls an accessor's getter with the original receiver;
-4. answers the virtual properties (`length` of arrays, arguments objects and String objects, String indices) and dense elements;
+4. answers the virtual properties (`length` of arrays, arguments objects and String objects, String indices) and dense elements, then makes a function's `prototype` if the function has one (`FunctionHasPrototype`) and it was never used;
 5. continues at `Shape^.Proto`.
 
 `GetV` adds the primitive receivers: a string answers `length` and indices itself, and every primitive continues at its wrapper prototype without allocating a wrapper. `GetElemV`, `SetV`, `SetElemV` and the strict forms (`SetVS`, `SetVT`) are the computed-key and `[[Set]]` counterparts; `HasPropertyV` is `[[HasProperty]]`. Compiled code reaches the same semantics through inline caches that record (shape, slot) for own properties and (receiver shape, holder, holder shape) for prototype hits ([Engine design § Objects](engine/design.md#objects)).
@@ -240,7 +251,7 @@ An object flagged `cfEmulatesUndefined` is the `[[IsHTMLDDA]]` object of ES2026 
 
 `length` and `name` are ordinary configurable shape properties (`FnShapeFor`). Which callables have a `prototype` and when it is made differs by kind:
 
-- A function made by the `function` keyword, and a generator or async generator function or method, has its `prototype` object made on first use (`MakeFunctionPrototype`, through `FunctionPrototypeOf`), but the property is the function's own from the start, writable, not enumerable and not configurable: before then `[[GetOwnProperty]]`, `[[DefineOwnProperty]]` and the CreateDataPropertyOrThrow of a class field and of a prelude get it from `OwnVirtual`, which makes the object. A shape alone therefore does not tell such a function's own properties apart from an ordinary object's, so the cached add transition of an assignment (`opSetProp`) or a class field's definition (`opDefField`) is taken only for an `okPlain` receiver, in every tier.
+- A function made by the `function` keyword, and a generator or async generator function or method, has its `prototype` object made on first use (`MakeFunctionPrototype`, through `FunctionPrototypeOf`), but the property is the function's own from the start, writable, not enumerable and not configurable: before then `[[GetOwnProperty]]`, `[[DefineOwnProperty]]` and the CreateDataPropertyOrThrow of a class field and of a prelude get it from `OwnVirtual`, which makes the object, while `[[HasProperty]]` (`HasPropertyV`, `InheritedHasV`) and `for-in` shadowing (`ForInOwnHas`) see it through `HasVirtualProp` without making the object. A shape alone therefore does not tell such a function's own properties apart from an ordinary object's, so the cached add transition of an assignment (`opSetProp`) or a class field's definition (`opDefField`) is taken only for an `okPlain` receiver, in every tier.
 - A class constructor gets its `prototype` when the class is set up (`opClassSetup`), not writable, not enumerable and not configurable.
 - An arrow function, a method, an async function, a bound function and a native function that is not a constructor have none.
 - A native function given a `prototype` property while the intrinsics are built is a built-in constructor; that property is stored, not writable and not configurable.
@@ -271,7 +282,7 @@ A private name is a key atom with `kfPrivate`, made fresh each time a script's c
 
 ### Enums
 
-An `enum` declaration (TC39 proposal-enum, as GocciaScript has it) compiles to the proposal's desugaring: the enum object is made first with a null prototype, the enum's name refers to it inside the initializers, and each member is defined on it in order by `opDefEnumMember` (DefinePropertyOrThrow) as an own data property, enumerable, non-writable and non-configurable from that moment (whatever its name, `__proto__` included, and whatever `Object.prototype` holds). The `enumFinalize` helper of the builtins5 prelude (`INTRINSIC_ENUM_FINALIZE`) then finishes that same object with the member names in declaration order: members restricted to Number, String, Symbol and BigInt values (`TypeError` otherwise), a `Symbol.iterator` that yields `[name, value]` entries in declaration order (not the object's own-key order, which puts integer-like names first), `Symbol.toStringTag` set to the enum's name, and no further extension. [Enum Declarations](language.md#enum-declarations-stage-1) has the language's rules and [ADR 0271](adr/0271-an-enum-declaration-defines-its-members-on-the-enum-itself.md) the reasons.
+An `enum` declaration (TC39 proposal-enum, as GocciaScript has it) compiles to the proposal's desugaring: the enum object is made first with a null prototype, the enum's name refers to it inside the initializers, and each member is defined on it in order by `opDefEnumMember` (DefinePropertyOrThrow), a member without an initializer taking the previous member's value plus one (0 for the first), checked to be a Number when the compiler cannot see it is one ([ADR 0303](adr/0303-enum-members-without-an-initializer-count-up.md)), as an own data property, enumerable, non-writable and non-configurable from that moment (whatever its name, `__proto__` included, and whatever `Object.prototype` holds). The `enumFinalize` helper of the builtins5 prelude (`INTRINSIC_ENUM_FINALIZE`) then finishes that same object with the member names in declaration order: members restricted to Number, String, Symbol and BigInt values (`TypeError` otherwise), a `Symbol.iterator` that yields `[name, value]` entries in declaration order (not the object's own-key order, which puts integer-like names first), `Symbol.toStringTag` set to the enum's name, and no further extension. [Enum Declarations](language.md#enum-declarations-stage-1) has the language's rules and [ADR 0271](adr/0271-an-enum-declaration-defines-its-members-on-the-enum-itself.md) the reasons.
 
 ## Collections
 

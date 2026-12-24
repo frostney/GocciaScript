@@ -655,7 +655,7 @@ begin
   { The store is one file; a directory would otherwise surface later as a
     read error on a run, or a failed write after --trust has asked. }
   if FTrustStore.Present and (FTrustStore.Value <> '') and
-     DirectoryExists(ExpandFileName(FTrustStore.Value)) then
+     HostDirectoryExists(ExpandFileName(FTrustStore.Value)) then
     raise Exception.CreateFmt('--%s=%s is a directory; pass the path of the ' +
       'trust store file (for example %s)', [TRUST_STORE_FLAG,
       FTrustStore.Value, IncludeTrailingPathDelimiter(FTrustStore.Value) +
@@ -984,7 +984,7 @@ begin
   EnsureConfigParsersRegistered;
   StartDir := ExtractFilePath(ExpandFileName(AFileName));
   if StartDir = '' then
-    StartDir := GetCurrentDir;
+    StartDir := HostCurrentDirectory;
   Result := DiscoverConfigFile(StartDir,
     [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
 end;
@@ -1135,7 +1135,7 @@ begin
   { A config's denies apply in every verdict; its allows only once trusted
     or accepted for the run. }
   Result := ResolveCapabilities(CapabilityOptions, AVerdict.Request,
-    AVerdict.GrantsAccepted, AHonored, GetCurrentDir);
+    AVerdict.GrantsAccepted, AHonored, HostCurrentDirectory);
 end;
 
 function TGocciaCLIApplication.VerdictCapabilities(
@@ -1668,12 +1668,12 @@ begin
   if APaths.Count > 0 then
   begin
     FirstPath := ExpandFileName(APaths[0]);
-    if DirectoryExists(FirstPath) then
+    if HostDirectoryExists(FirstPath) then
       Exit(FirstPath);
     if FileExists(FirstPath) or (ExtractFilePath(FirstPath) <> '') then
       Exit(ExtractFilePath(FirstPath));
   end;
-  Result := GetCurrentDir;
+  Result := HostCurrentDirectory;
 end;
 
 function TGocciaCLIApplication.MultifileEnabled: Boolean;
@@ -1885,7 +1885,7 @@ var
 begin
   Expanded := ExpandFileName(AValue);
 
-  if DirectoryExists(Expanded) then
+  if HostDirectoryExists(Expanded) then
   begin
     for E := 0 to High(CONFIG_FILE_EXTENSIONS) do
     begin
@@ -2008,7 +2008,7 @@ begin
     begin
       FEngineOptions.Capabilities.ValidateHonored(Name, HonoredCapabilities);
       ValidateHonoredSettings(FEngineOptions, Name, HonoredSettings);
-      FEngineOptions.Capabilities.ValidateScopes(GetCurrentDir);
+      FEngineOptions.Capabilities.ValidateScopes(HostCurrentDirectory);
     end;
 
     { Snapshot CLI origin: any option Present at this point was set
@@ -2065,7 +2065,7 @@ begin
         FEngineOptions.DiagnosticPathRoot :=
           DiagnosticPathRootOf(ExtractFileDir(ExpandFileName(FRootConfigPath)))
       else
-        FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(GetCurrentDir);
+        FEngineOptions.DiagnosticPathRoot := DiagnosticPathRootOf(HostCurrentDirectory);
       if FEngineOptions.HidePaths.Present then
         SetStackPathRoot(UTF8Decode(FEngineOptions.DiagnosticPathRoot))
       else

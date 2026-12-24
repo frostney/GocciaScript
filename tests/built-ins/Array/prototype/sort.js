@@ -139,6 +139,55 @@ describe("Array.prototype.sort", () => {
     expect(arr.map((item) => item.id).join("")).toBe("cabd");
   });
 
+  test("sort is stable and complete at every length up to 70", () => {
+    for (const length of Array.from({ length: 71 }, (_, i) => i)) {
+      const items = Array.from({ length }, (_, i) => ({ key: (i * 7919) % 11, place: i }));
+      const calls = { count: 0 };
+      const sorted = [...items].sort((a, b) => { calls.count += 1; return a.key - b.key; });
+      expect(sorted.length).toBe(length);
+      expect(sorted.every((item, i) => i === 0 || sorted[i - 1].key < item.key ||
+        (sorted[i - 1].key === item.key && sorted[i - 1].place < item.place))).toBe(true);
+      expect(new Set(sorted).size).toBe(length);
+      expect(calls.count <= length * 7).toBe(true);
+    }
+  });
+
+  test("the comparator's result is converted to a number", () => {
+    const by = (convert) => [3, 1, 2].sort((a, b) => convert(a - b));
+    expect(by((d) => String(d))).toEqual([1, 2, 3]);
+    expect(by((d) => d / 1000)).toEqual([1, 2, 3]);
+    expect(by((d) => ({ valueOf: () => d }))).toEqual([1, 2, 3]);
+    expect(by((d) => (d < 0 ? -Infinity : -0))).toEqual([1, 2, 3]);
+    expect(by(() => NaN)).toEqual([3, 1, 2]);
+    expect(by(() => undefined)).toEqual([3, 1, 2]);
+    expect(by((d) => d > 0)).toEqual([3, 1, 2]);
+    expect(() => by((d) => BigInt(d))).toThrow(TypeError);
+    expect(() => by(() => Symbol("s"))).toThrow(TypeError);
+  });
+
+  test("a comparator that throws leaves the array as it was", () => {
+    const arr = [3, 1, 2, 5, 4];
+    let calls = 0;
+    expect(() => arr.sort((a, b) => {
+      calls += 1;
+      if (calls === 4) throw new RangeError("stop");
+      return a - b;
+    })).toThrow(RangeError);
+    expect(calls).toBe(4);
+    expect(arr).toEqual([3, 1, 2, 5, 4]);
+  });
+
+  test("a comparator that collects garbage or changes the array sorts the values read before it ran", () => {
+    const arr = ["d", "b", "c", "a"].map((name) => ({ name }));
+    const [d, b, c, a] = arr;
+    arr.sort((x, y) => {
+      Goccia.gc();
+      arr.length = 0;
+      return x.name < y.name ? -1 : 1;
+    });
+    expect(arr).toEqual([a, b, c, d]);
+  });
+
   test("default sort converts to string comparison", () => {
     const arr = [80, 9, 700, 40, 1, 5, 200];
     arr.sort();

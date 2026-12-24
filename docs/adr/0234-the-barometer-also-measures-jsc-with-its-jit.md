@@ -40,8 +40,8 @@ package version of the shell into the report's engine metadata, and the CI
 reports fail a report that measured `jsc-jit` without one, as they do for
 `jsc`.
 
-**It is shown for scale.** QuickJS stays the only comparator target 1
-counts, and `jsc` stays interpreter-class context. `jsc-jit` joins
+**It is shown for scale.** QuickJS stays the main
+reference, and `jsc` stays interpreter-class context. `jsc-jit` joins
 JIT-enabled Node.js as an outside reference. The PR comments give it a column
 after Node.js, labelled "JSC (JIT)". The barometer charts it relative to
 QuickJS as a line of its own, "JSC with JIT (for scale)". Daily summaries
@@ -59,3 +59,5 @@ Goccia with its JIT a ratio over each JSC mode.
   dominate both lanes, and no job installs anything new.
 - `jsc` and `jsc-jit` run one shell, so they always record the same version,
   and the barometer's existing break on a JSC version change covers both.
+
+**Superseded in part by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** JSC with its JIT is a bar beside GocciaScript's, a median on one CPU, in place of a line of its own.

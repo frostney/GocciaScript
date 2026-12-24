@@ -1,0 +1,85 @@
+{
+  "src/app/apple-icon.tsx": {
+    "an inline `style`: use a component prop or token first": 1,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
+  },
+  "src/app/docs/(page)/[slug]/page.tsx": {
+    "a `className`: use a component prop or token first": 2
+  },
+  "src/app/docs/(page)/layout.tsx": {
+    "a `className`: use a component prop or token first": 2
+  },
+  "src/app/layout.tsx": {
+    "imports the stylesheet `./globals.css`: use component props and tokens": 1
+  },
+  "src/app/not-found.tsx": {
+    "a `className`: use a component prop or token first": 8,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 3,
+    "raw `<h1>`: use `Heading`": 1,
+    "raw `<p>`: use `Text`": 2
+  },
+  "src/app/opengraph-image.tsx": {
+    "an inline `style`: use a component prop or token first": 13,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 7,
+    "raw `<span>`: use `Text`": 6
+  },
+  "src/app/template.tsx": {
+    "a `className`: use a component prop or token first": 1,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
+  },
+  "src/components/animated-output.tsx": {
+    "a `className`: use a component prop or token first": 17,
+    "an inline `style`: use a component prop or token first": 2,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 5,
+    "raw `<span>`: use `Text`": 11
+  },
+  "src/components/console-panel.tsx": {
+    "a `className`: use a component prop or token first": 1
+  },
+  "src/components/docs-mdx.tsx": {
+    "a `className`: use a component prop or token first": 3,
+    "raw `<a>`: use `Link`": 1,
+    "raw `<span>`: use `Text`": 1
+  },
+  "src/components/docs-nav.tsx": {
+    "a `className`: use a component prop or token first": 1,
+    "raw `<details>`: use `Collapsible`": 1,
+    "raw `<summary>`: use `Collapsible`": 1
+  },
+  "src/components/highlighted-code.tsx": {
+    "a `className`: use a component prop or token first": 1,
+    "raw `<span>`: use `Text`": 1
+  },
+  "src/components/icons.tsx": {
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 2
+  },
+  "src/components/logo-mark.tsx": {
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1
+  },
+  "src/components/mermaid-block.tsx": {
+    "a `className`: use a component prop or token first": 6,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 4
+  },
+  "src/components/playground.tsx": {
+    "a `className`: use a component prop or token first": 42,
+    "an inline `style`: use a component prop or token first": 1,
+    "raw `<aside>`: use `LayoutPanel`": 1,
+    "raw `<button>`: use `Button` or `IconButton`": 1,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 16,
+    "raw `<p>`: use `Text`": 1,
+    "raw `<select>`: use the matching form control": 1,
+    "raw `<span>`: use `Text`": 10,
+    "raw `<textarea>`: use the matching form control": 1
+  },
+  "src/components/plot.tsx": {
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1
+  },
+  "src/components/site-shell.tsx": {
+    "a `className`: use a component prop or token first": 5,
+    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 3,
+    "raw `<span>`: use `Text`": 1
+  },
+  "src/lib/fonts.ts": {
+    "imports the stylesheet `../fonts/fonts.css`: use component props and tokens": 1
+  }
+}

@@ -36,6 +36,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { expectGrowsLinearly } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity } from "./test-cli/module-identity";
@@ -338,7 +339,7 @@ console.log("An uncaught failed property read is located at its property name...
   }
 }
 
-console.log("A failed strict-types parameter or catch parameter check is located at its parameter...");
+console.log("A failed strict-types parameter, catch parameter or return check is located at what it checks...");
 {
   const tmp = mkdtemp("goccia-strict-parameter-");
   try {
@@ -351,6 +352,12 @@ console.log("A failed strict-types parameter or catch parameter check is located
       ['const f = (a,\n  x: number = 1) => x;\nf(0, "a");\n', 2, 3],
       // a catch parameter, checked as the clause binds the caught value
       ['try {\n  throw 1;\n} catch (e: string) {\n}\n', 3, 10],
+      // a return type, checked at the value returned: a return's, a concise body's
+      ['const f = (x): number => {\n  return x;\n};\nf("a");\n', 2, 10],
+      ['const f = (x): number =>\n  x;\nf("a");\n', 2, 3],
+      // undefined, from a bare return at the statement and from the end of the body at its closing brace
+      ["const f = (): number => {\n  return;\n};\nf();\n", 2, 3],
+      ["const f = (): number => {\n};\nf();\n", 2, 1],
     ] as const;
     for (const [source, line, column] of cases) {
       writeFileSync(file, source);
@@ -362,7 +369,7 @@ console.log("A failed strict-types parameter or catch parameter check is located
       const { header, caretColumn } = codeFrameLocation(out);
       if (proc.exitCode === 0 || header !== `--> ${file}:${line}:${column}` || caretColumn !== column)
         throw new Error(
-          `A failed parameter check should be located at ${line}:${column} with the caret under it, got header "${header}", caret ${caretColumn}: ${out}`,
+          `A failed type check should be located at ${line}:${column} with the caret under it, got header "${header}", caret ${caretColumn}: ${out}`,
         );
     }
     // An indexed access type is the type of the property it names.
@@ -774,7 +781,7 @@ console.log("--deterministic child realms use stable distinct streams...");
 
   const bareRealmSource = [
     "const realm = $262.createRealm();",
-    'print([Math.random(), realm.evalScript("Math.random()"), realm.evalScript("$262.createRealm().evalScript(\\"Math.random()\\")")].join("|"));',
+    'print([Math.random(), realm.evalScript("Math.random()"), realm.evalScript("$262.createRealm().evalScript(\\"Math.random()\\")"), Date.now(), realm.evalScript("Date.now()"), Temporal.Now.instant(), performance.now()].join("|"));',
     "",
   ].join("\n");
   const bareRealm = spawnSync(
@@ -790,7 +797,7 @@ console.log("--deterministic child realms use stable distinct streams...");
     },
   );
   const bareRealmExpected =
-    "0.8833108082136426|0.11260056966858045|0.40713339556004036";
+    "0.8833108082136426|0.11260056966858045|0.40713339556004036|0|0|1970-01-01T00:00:00Z|0";
   if (
     bareRealm.exitCode !== 0 ||
     bareRealm.stdout.toString().trim() !== bareRealmExpected
@@ -2123,29 +2130,76 @@ console.log("--max-instructions (Object.groupBy and Map.groupBy over many groups
   if (run.exitCode !== 0) throw new Error(`groupBy over 4,000 groups should stay within --max-instructions=2000000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
 }
 
-console.log("--timeout (a Map and Sets of thousands of BigInt keys)...");
+console.log("Map and Set lookups of BigInt keys (a constant expected number of comparisons per key)...");
 {
   // A BigInt key is hashed by its value, its limb count and its sign, so each
-  // lookup takes constant expected time: the whole case takes about 0.1 s.
-  // With every BigInt in one bucket each lookup compared with the keys before
-  // it (8,000 keys took about 8 s), and a hash that ignored low zero limbs put
-  // the 16,000 powers of two into 32 buckets (about 4 s). Map lookups are
-  // native work the instruction budget does not see, so the deadline is the
-  // check.
-  const source = [
-    "const keys = Array.from({ length: 8000 }, (_, i) => BigInt(i) << 64n);",
-    "const map = new Map(keys.map((k, i) => [k, i]));",
-    "const set = new Set(keys);",
-    "let found = 0;",
-    "for (const k of keys) found += map.get(k) >= 0 && set.has(k) ? 1 : 0;",
-    "const powers = Array.from({ length: 16000 }, (_, i) => 1n << BigInt(i));",
-    "const powerSet = new Set(powers);",
-    "for (const k of powers) found += powerSet.has(k) ? 1 : 0;",
-    "found;",
-    "",
-  ].join("\n");
-  const run = runLoaderJson(source, ["--timeout=2000"], { timeout: 30_000 });
-  if (run.exitCode !== 0) throw new Error(`thousands of BigInt Map and Set keys should finish within --timeout=2000, got exit ${run.exitCode}: ${JSON.stringify(run.json.error)}`);
+  // insertion and lookup compares it with a constant expected number of keys,
+  // and a pass over n keys of a bounded size takes time linear in n. With
+  // every BigInt in one bucket each lookup compared with the keys before it
+  // (8,000 keys took about 8 s), and a hash that ignored low zero limbs put
+  // powers of two into 32 buckets (16,000 of them took about 4 s). Map
+  // lookups are native work the instruction budget does not see, so no count
+  // can stand in for the time: each check times one pass over 2,000 keys
+  // against eight over 250 in one process (scripts/test-cli/growth.ts). A
+  // pass builds a Map or a Set of the keys and looks each one up; the keys
+  // are made before the clock starts, and on an arm64 Mac the table's work is
+  // about 97 per cent of a pass, the loop around it the rest. On the macOS
+  // Intel runner, in 628 checks of the keys and 627 of the powers on the
+  // current engine, 120 of each alone and the rest beside the CLI checks, the
+  // larger pass took at most 1.30 and 1.51 times as long as the smaller ones,
+  // judged by the first nine rounds as the check judges, and at most 2.61 and
+  // 1.53 over any nine consecutive rounds of 25. The one-bucket hash took at
+  // least 7.54 times as long on the keys (39 checks), and the hash that
+  // ignored low zero limbs at least 5.44 times on the powers by the first
+  // nine rounds and 5.17 over any nine (314 checks), so the bounds are 4 and
+  // 2.8. That hash leaves the keys linear (at most 1.34 in 39 checks), so
+  // each regression has a check of its own. The old check's one run spent 140
+  // to 750 ms executing there, against its fixed 2,000 ms.
+  const tmp = mkdtemp("goccia-bigint-keys-");
+  try {
+    const timeout = 120_000;
+    // 2,000 keys, each but 0n of three limbs, which the one-bucket hash put
+    // together.
+    expectGrowsLinearly("Map and Set lookups of BigInt keys", tmp, {
+      source: [
+        "const prepare = (size) => {",
+        "  const keys = Array.from({ length: size }, (_, i) => BigInt(i) << 64n);",
+        "  return { keys, entries: keys.map((k, i) => [k, i]) };",
+        "};",
+        "const work = ({ keys, entries }) => {",
+        "  const map = new Map(entries);",
+        "  const set = new Set(keys);",
+        "  let found = 0;",
+        "  for (const k of keys) found += map.get(k) >= 0 && set.has(k) ? 1 : 0;",
+        "  if (found !== keys.length) throw new Error(\"found \" + found + \" of \" + keys.length + \" keys\");",
+        "};",
+      ].join("\n"),
+      unit: "keys",
+      run: "pass",
+      runs: "passes",
+    }, 250, { bound: 4, timeout });
+    // 2,000 powers of two, whose one set limb takes 32 values: a hash that
+    // ignores low zero limbs puts them into 32 buckets. A power's limbs grow
+    // with the size, so hashing and comparing one takes longer at the larger
+    // size and the current engine's pass grows faster than linearly here too,
+    // though far below what the 32 buckets cost.
+    expectGrowsLinearly("Set lookups of BigInt powers of two", tmp, {
+      source: [
+        "const prepare = (size) => Array.from({ length: size }, (_, i) => 1n << BigInt(i));",
+        "const work = (powers) => {",
+        "  const set = new Set(powers);",
+        "  let found = 0;",
+        "  for (const k of powers) found += set.has(k) ? 1 : 0;",
+        "  if (found !== powers.length) throw new Error(\"found \" + found + \" of \" + powers.length + \" powers\");",
+        "};",
+      ].join("\n"),
+      unit: "powers of two",
+      run: "pass",
+      runs: "passes",
+    }, 250, { bound: 2.8, timeout });
+  } finally {
+    clean(tmp);
+  }
 }
 
 console.log("--max-instructions (native work counted once, and by what it covers)...");
@@ -4396,6 +4450,15 @@ console.log("Console timer lifecycle...");
     throw new Error(`Console timers should remove the default timer, got: ${removedDefault}`);
   if (normalizeLineEndings(json.stderr) !== "")
     throw new Error(`Console timers should route output to stdout, got stderr: ${json.stderr}`);
+
+  const fixed = runLoaderJson(
+    'console.time("t");\nnew Array(100000).fill(0).map((x) => x + 1);\nconsole.timeLog("t");\nconsole.timeEnd("t");\n',
+    ["--deterministic"],
+  );
+  if (JSON.stringify(fixed.json.output) !== '["t: 0ms","t: 0ms"]')
+    throw new Error(
+      `Console timers should measure on a deterministic run's clock, got ${JSON.stringify(fixed.json.output)}${fixed.stderr}`,
+    );
 }
 
 // A host reading a piped GocciaRunner acts on console output mid-run: each
@@ -4921,6 +4984,16 @@ console.log("Assertion failure text...");
           "Promise rejected: Error { message: 7 }",
         ],
         ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
+        // an asymmetric matcher inside a value prints as it does on its own, a sample included
+        ["thrown object holding a matcher", "throw { n: expect.any(Number) };", "{ n: Any<Number> }"],
+        ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", 'Promise rejected: [ StringContaining "x" ]'],
+        // a failed assertion is told by its prototype chain: a Symbol.hasInstance a script puts on its class (once,
+        // for the runner's check) leaves it reported by its message
+        [
+          "failure whose class answers instanceof",
+          "let e; try { expect(1).toBe(2); } catch (x) { e = x; } Object.defineProperty(e.constructor, Symbol.hasInstance, { configurable: true, value() { delete e.constructor[Symbol.hasInstance]; return false; } }); throw e;",
+          "Expected 1 to be 2",
+        ],
       ]],
     ];
     const errorSrc = join(tmp, "error-values.test.js");
@@ -4944,6 +5017,13 @@ console.log("Assertion failure text...");
         "describe('each', () => {",
         "  test.each([[boom()]])('row %s', () => { expect(1).toBe(2); });",
         "  test.each([{ e: new TypeError('bad') }])('named $e', () => { expect(1).toBe(2); });",
+        "  test.each([[{ n: expect.any(Number) }]])('matcher %s', () => { expect(1).toBe(2); });",
+        "  test.each([[new Set([expect.closeTo(1)])]])('matcher %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: { n: expect.anything() } }])('named matcher $m', () => { expect(1).toBe(2); });",
+        // a title prints a matcher with a sample by its name, as a snapshot does, so its snapshot key stays
+        "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
+        "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
         "});",
         "",
       ].join("\n"),
@@ -4970,7 +5050,40 @@ console.log("Assertion failure text...");
       'Test "before each" in suite "hook": Callback threw an exception: Error: boom { code: 1 }',
       'Test "row Error: boom" in suite "each": Expected 1 to be 2',
       'Test "named TypeError: bad" in suite "each": Expected 1 to be 2',
+      'Test "matcher { n: Any<Number> }" in suite "each": Expected 1 to be 2',
+      'Test "matcher Set(1) { NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
+      'Test "named matcher { n: Anything }" in suite "each": Expected 1 to be 2',
+      'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
+      'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
+      'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
     ]);
+    // console.log prints in util.inspect's shapes: an object by its own
+    // enumerable properties, of which an asymmetric matcher has none. Only the
+    // test library's display, which messages and titles use, names a matcher,
+    // also while a getter it reads calls console.log.
+    const consoleMatcherSrc = join(tmp, "console-matcher.test.js");
+    writeFileSync(
+      consoleMatcherSrc,
+      [
+        "test('log', () => {",
+        "  console.log({ n: expect.any(Number) });",
+        "  console.log({ s: expect.stringContaining('x'), r: expect.stringMatching(/x/), a: expect.arrayContaining([1]), o: expect.objectContaining({ k: 1 }), b: expect.toBeOneOf([1]) });",
+        "  const logging = { get g() { console.log([expect.any(Number)]); return 1; } };",
+        "  let message;",
+        "  try { expect(logging).toEqual(2); } catch (e) { message = e.message; }",
+        "  expect(message).toBe('Expected { g: 1 } to equal 2');",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const consoleMatcher = spawnSync([resolve(TESTRUNNER), "-P", consoleMatcherSrc, "--no-progress"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const consoleMatcherOut = consoleMatcher.stdout.toString();
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]") ||
+        !containsLine(consoleMatcherOut, "{ s: {}, r: {}, a: {}, o: {}, b: {} }"))
+      throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".
     const errorDepthSrc = join(tmp, "error-depth.test.js");
@@ -4980,6 +5093,97 @@ console.log("Assertion failure text...");
     );
     expectFailures(failedTestsOf(errorDepthSrc, "--inspect-depth=1"), [
       'Test "depth": Expected { e: Error: boom } to be 1',
+    ]);
+    // A matcher's sample stops at the inspection depth where a plain value in
+    // its place would, and a matcher at that depth prints as an object there.
+    const matcherDepthSrc = join(tmp, "matcher-depth.test.js");
+    writeFileSync(
+      matcherDepthSrc,
+      [
+        "test('top', () => { expect([1]).toEqual(expect.arrayContaining([[2]])); });",
+        "test('nested', () => { expect({ s: 1 }).toEqual({ s: expect.objectContaining({ k: [2] }) }); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherDepthSrc, "--inspect-depth=1"), [
+      'Test "top": Expected [ 1 ] to equal ArrayContaining [[Array]]',
+      'Test "nested": Expected { s: 1 } to equal { s: [Object] }',
+    ]);
+    // A getter in a matcher's sample runs once in a test's report, where the
+    // matcher is printed twice, and again in the next test's.
+    const matcherReportSrc = join(tmp, "matcher-report.test.js");
+    writeFileSync(
+      matcherReportSrc,
+      [
+        "const sample = [1];",
+        "let reads = 0;",
+        "Object.defineProperty(sample, 1, { enumerable: true, get: () => ++reads });",
+        "const m = expect.arrayContaining(sample);",
+        "test('first', () => { throw [m, m]; });",
+        "test('second', () => { throw [m, m]; });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherReportSrc), [
+      'Test "first": [ ArrayContaining [1, 1], ArrayContaining [1, 1] ]',
+      'Test "second": [ ArrayContaining [1, 2], ArrayContaining [1, 2] ]',
+    ]);
+    // Each failure the runner reports is a message of its own: a hook's failure
+    // after the test's prints the sample as it is then.
+    const matcherHookSrc = join(tmp, "matcher-hook.test.js");
+    writeFileSync(
+      matcherHookSrc,
+      [
+        "const sample = [1];",
+        "const m = expect.arrayContaining(sample);",
+        "afterEach(() => { sample.push(2); throw m; });",
+        "test('throws', () => { throw m; });",
+        "",
+      ].join("\n"),
+    );
+    const matcherHook = spawnSync([resolve(TESTRUNNER), "-P", matcherHookSrc, "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+    const matcherHookOut = matcherHook.stdout.toString();
+    if (
+      !containsLine(matcherHookOut, "    \u274C throws: ArrayContaining [1]") ||
+      !containsLine(matcherHookOut, "    \u274C throws: Callback threw an exception: ArrayContaining [1, 2]")
+    )
+      throw new Error(`a hook's failure should print the sample as it is then, got: ${matcherHookOut}`);
+    // A thrown or rejected matcher is reported by its text: a stack, name,
+    // message or constructor a script puts on the matchers' prototype is not read.
+    const matcherForgedSrc = join(tmp, "matcher-forged.test.js");
+    writeFileSync(
+      matcherForgedSrc,
+      [
+        "const m = expect.arrayContaining([1]);",
+        "const forge = (values) => { for (const [k, v] of Object.entries(values)) Object.defineProperty(Object.getPrototypeOf(m), k, { configurable: true, value: v }); };",
+        "test('thrown', () => { forge({ stack: 'forged stack' }); throw m; });",
+        "test('rejected', () => { forge({ name: 'Error', message: 'forged', constructor: class Forged {} }); return Promise.reject(m); });",
+        // a name inherited from Error.prototype would make a rejected error's class name its report
+        "test('inherited', () => { const p = Object.getPrototypeOf(m); delete p.name; delete p.message; Object.setPrototypeOf(p, Error.prototype); return Promise.reject(m); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherForgedSrc), [
+      'Test "thrown": ArrayContaining [1]',
+      'Test "rejected": Promise rejected: ArrayContaining [1]',
+      'Test "inherited": Promise rejected: ArrayContaining [1]',
+    ]);
+    // A failed afterAll reports outside any test, so the next test's message
+    // prints the matcher's sample as it is then, not as the hook printed it.
+    const matcherAfterAllSrc = join(tmp, "matcher-after-all.test.js");
+    writeFileSync(
+      matcherAfterAllSrc,
+      [
+        "const sample = [1];",
+        "const m = expect.arrayContaining(sample);",
+        "describe('a', () => { test('x', () => {}); afterAll(() => { throw m; }); });",
+        "test('t', () => { sample.push(2); expect(0).toEqual(m); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherAfterAllSrc), [
+      'Hook "afterAll" in suite "a" failed: Callback threw an exception: ArrayContaining [1]',
+      'Test "t": Expected 0 to equal ArrayContaining [1, 2]',
     ]);
     // A test.each title is part of the key an external snapshot is stored
     // under, so a title that printed an error as "{}" stored its snapshot under

@@ -45,11 +45,8 @@ Consequences:
   record instead of being smoothed over.
 - Web Tooling stays a separate Goccia-only viability lane.
 
-**Superseded in part by [ADR 0176](0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md):** QuickJS is the bar
-for the interpreter's first performance target, not only a reference engine,
-and the barometer may say whether that bar is met. The lanes, ratio
-convention and measurement-contract segmentation stay.
-
 **Superseded in part by [ADR 0226](0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md):** the dashboard charts each engine relative to QuickJS, with lines for the Goccia interpreter (`GOCCIA_JIT=0`) and Goccia with its JIT, in place of one ratio of Goccia over each reference engine.
 
 **Superseded in part by [ADR 0178](0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md):** the barometer adds `node-jitless` and `jsc` (JavaScriptCore with its JIT off) ratios beside the QuickJS and Node.js ones, both lanes run six repetitions, and engines alternate their order in both lanes.
+
+**Superseded in part by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** the page says when GocciaScript is faster than QuickJS on every measured CPU, in place of making no such claim, it names the days its figures cover and says when a newer run is not complete, in place of a stale label, and a new Node.js version no longer breaks a line, because only GocciaScript is drawn over time.

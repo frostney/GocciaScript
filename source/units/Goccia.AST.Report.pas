@@ -107,6 +107,8 @@ type
     procedure Describe(const ANode: TGocciaASTNode; const AIndex: Integer);
     procedure VisitNode(const ANode: TGocciaASTNode);
     function IsWrittenByPreprocessor(const ANode: TGocciaASTNode): Boolean;
+    function HasWrittenParentheses(
+      const AExpression: TGocciaExpression): Boolean;
   public
     constructor Create(const AOriginMap: TGocciaOriginMap;
       const AExpressions: Boolean);
@@ -186,9 +188,10 @@ function MappedOffset(const AOriginMap: TGocciaOriginMap;
   const AOffset: Integer; const ABias: TGocciaOriginBias): Integer;
 
 { `goccia:ast`'s parse(source, options) as JSON text: source (newlines
-  normalized to LF), comments, root and, with tokens, tokens. AOptions is the
-  host's language profile; jsx, module, tokens, expressions and fileName are
-  the call's options. A syntax error raises EGocciaASTSyntaxError with the
+  normalized to LF), comments, root and, with tokens, tokens. AOptions carries
+  the language compatibility modes for this parse (the host's, or the call's
+  `compat` override); jsx, module, tokens, expressions and fileName are the
+  call's other options. A syntax error raises EGocciaASTSyntaxError with the
   message parse reports. }
 type
   EGocciaASTSyntaxError = class(Exception);
@@ -274,8 +277,9 @@ begin
 end;
 
 { Whether a node of this statement's kind carries `typeOnly`, and its value.
-  The module forms carry it either way, because the same kind is both a
-  runtime and an erased statement; the type declarations always carry true. }
+  The module forms and the namespace forms carry it either way, because the
+  same kind is both a runtime and an erased statement (a namespace of types
+  alone emits nothing); the type declarations always carry true. }
 function StatementTypeOnly(const AStatement: TGocciaStatement;
   out ATypeOnly: Boolean): Boolean;
 begin
@@ -283,6 +287,16 @@ begin
   begin
     ATypeOnly := TGocciaEmptyStatement(AStatement).ErasedTypeKind <> etkNone;
     Exit(ATypeOnly);
+  end;
+  if AStatement is TGocciaExportNamespaceDeclaration then
+  begin
+    ATypeOnly := not TGocciaExportNamespaceDeclaration(AStatement).Declaration.IsInstantiated;
+    Exit(True);
+  end;
+  if AStatement is TGocciaNamespaceDeclaration then
+  begin
+    ATypeOnly := not TGocciaNamespaceDeclaration(AStatement).IsInstantiated;
+    Exit(True);
   end;
   ATypeOnly := False;
   Result := (AStatement is TGocciaImportDeclaration) or
@@ -312,6 +326,8 @@ begin
   else if AStatement is TGocciaClassDeclaration then Result := 'ClassDeclaration'
   else if AStatement is TGocciaEnumDeclaration then Result := 'EnumDeclaration'
   else if AStatement is TGocciaExportEnumDeclaration then Result := 'ExportEnumDeclaration'
+  else if AStatement is TGocciaNamespaceDeclaration then Result := 'NamespaceDeclaration'
+  else if AStatement is TGocciaExportNamespaceDeclaration then Result := 'ExportNamespaceDeclaration'
   else if AStatement is TGocciaImportDeclaration then Result := 'ImportDeclaration'
   else if AStatement is TGocciaExportDefaultDeclaration then Result := 'ExportDefaultDeclaration'
   else if AStatement is TGocciaExportVariableDeclaration then Result := 'ExportVariableDeclaration'
@@ -756,7 +772,8 @@ begin
     if (FEnumerating is TGocciaExportVariableDeclaration) or
        (FEnumerating is TGocciaExportDestructuringDeclaration) or
        (FEnumerating is TGocciaExportFunctionDeclaration) or
-       (FEnumerating is TGocciaExportClassDeclaration) then
+       (FEnumerating is TGocciaExportClassDeclaration) or
+       (FEnumerating is TGocciaExportNamespaceDeclaration) then
       Result := ''
     else
       Result := StatementKind(TGocciaStatement(ANode));
@@ -866,6 +883,19 @@ begin
   Result := not (StartExact and EndExact);
 end;
 
+{ True when AExpression is in parentheses that a preprocessor wrote, as the JSX
+  transformer does around an element after `new` and around a container's
+  comparison: their `(` is no copy of the file's text. }
+function TASTFlattener.HasWrittenParentheses(
+  const AExpression: TGocciaExpression): Boolean;
+var
+  Offset: Integer;
+begin
+  Result := Assigned(FOriginMap) and
+    not FOriginMap.MapVerbatim(AExpression.ParenStartOffset,
+      AExpression.ParenStartOffset + 1, Offset);
+end;
+
 procedure TASTFlattener.VisitNode(const ANode: TGocciaASTNode);
 var
   Kind: string;
@@ -911,7 +941,8 @@ begin
   if FExpressions and (ANode is TGocciaExpression) then
   begin
     Expression := TGocciaExpression(ANode);
-    Parenthesized := Expression.HasParenRange;
+    Parenthesized := Expression.HasParenRange and
+      not HasWrittenParentheses(Expression);
     for I := Expression.TypeAssertionCount - 1 downto 0 do
     begin
       Assertion := Expression.TypeAssertions[I];
@@ -951,7 +982,12 @@ begin
   Saved := FEnumerating;
   FEnumerating := ANode;
   try
-    ANode.ForEachChild(Self);
+    { A namespace runs as a function the parser builds for it; what is
+      reported is its body as written (a dotted name's last part's). }
+    if ANode is TGocciaNamespaceDeclaration then
+      TGocciaNamespaceDeclaration(ANode).ForEachWrittenChild(Self)
+    else
+      ANode.ForEachChild(Self);
   finally
     FEnumerating := Saved;
   end;

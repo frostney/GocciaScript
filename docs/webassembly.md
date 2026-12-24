@@ -4,12 +4,12 @@
 
 ## Executive Summary
 
-- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`)
-- **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
+- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`); `HostPlatform.inc` names what a WASI host lacks
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
-- **Files the host offers** — `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
+- **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
+- **An npm package** — `packages/gocciascript` wraps the runner's module for Node, Bun and browsers, and shares its WASI host with the playground
 
 ## Building
 
@@ -23,8 +23,8 @@ FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 
 The modules replace `build/GocciaRunner` and `build/GocciaTestRunner`, so build without the variables again before
-running them natively. The host must preopen the directories a script reads. CI and the releases build them with ICU
-linked in ([ICU](#icu)):
+running them natively. The host preopens the directories a run reads or writes, and needs none for a program from stdin
+([Files the host preopens](#files-the-host-preopens)). CI and the releases build them with ICU linked in ([ICU](#icu)):
 
 ```bash
 bash scripts/build-wasm-icu.sh build/wasm-icu
@@ -34,7 +34,7 @@ GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./buil
 `build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
 them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
 [ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
-`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` `3.3.1+14` ships `wasm-ld` in its `cross/bin`, matching `exnref`
+`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` ships `wasm-ld` in its `cross/bin`, matching `exnref`
 RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
 links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
 dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
@@ -69,10 +69,11 @@ to compile an unsupported module.
 The module runs without threads, sockets or FFI:
 
 - Files run one at a time on the main thread.
-- `--timeout` is checked from the instruction counter, which then counts every instruction, and from the native
-  loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic: a run with a
-  timeout takes the slow dispatch path, about 2.2 times as long across AWFY (up to 3.5 times on a tight loop). A run
-  with `--max-instructions` counts them anyway.
+- `--timeout` is checked from the instruction counter, which then counts every instruction, after each collection, and
+  from the native loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic. A
+  run with a timeout or `--max-instructions` takes a copy of the interpreter's fast loop that counts
+  ([ADR 0309](adr/0309-counted-runs-take-a-fast-loop-on-hosts-without-threads.md)): 1.07 times as long across AWFY
+  as a run without a limit, and 1.29 times on a loop that does nothing.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
   asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
@@ -89,17 +90,49 @@ The module runs without threads, sockets or FFI:
   on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
   zeroed pages are not eagerly zero-filled.
 
+## Files the host preopens
+
+A WASI module reaches only the directories its host preopens. A program from stdin needs none: it runs with its output,
+errors and exit code as elsewhere. What names a file (a path argument, an import, `--config`, `--log`) needs its
+directory preopened, and fails with an error naming the file without it.
+
+```bash
+wasmtime run GocciaRunner.wasm < app.js                      # no files
+wasmtime run --dir . GocciaRunner.wasm app.js                # the current directory's files
+wasmtime run --dir .::/app GocciaRunner.wasm /app/app.js     # the same, at /app
+wasmedge --dir "/app:$PWD" GocciaRunner.wasm /app/app.js     # the same, under WasmEdge
+```
+
+FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
+host preopens none, there is no current directory, and relative paths start from `/`.
+
+A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
+`/host/cwd` in error messages and `import.meta.url`, `../lib` is `/host/lib`, and `../..` is `/`. `app` is `/app`, and
+beside `.` also `/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a
+directory named `app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module
+loader then read an imported data file as JavaScript
+([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `WASIPreopens` writes the runtime's own tables, as it
+offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
+
+With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
+the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
+([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
+`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
+a preopened directory's own name, only below it. Code that may be handed that directory therefore calls
+`HostDirectoryExists` and `ForceHostDirectories` (`FileUtils`), not `DirectoryExists` and `ForceDirectories`
+([#3289](https://github.com/frostney/GocciaScript/issues/3289)).
+
 ## Fetch through the host
 
 A module has no sockets, so the applications hand each request to their host through a file, keeping the module's
 imports to WASI preview 1 ([ADR 0237](adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)). A host that can
-perform HTTP requests preopens the directory `/.goccia` holding the file `fetch`, after the directories the run reads
-(FreePascal's runtime takes the first preopened directory as the current one). For each request the transport
-(`Goccia.CLI.FetchDevice`) opens that file, writes the request, reads the answer to its end and closes it; the host
-performs the request at the first read. Without the file, no transport is installed and `fetch` fails without
-connecting.
+perform HTTP requests preopens the directory `/.goccia` holding the file `fetch`, after the directories the run reads,
+as the first one preopened is the current one ([Files the host preopens](#files-the-host-preopens)). For each request
+the transport (`Goccia.CLI.FetchDevice`) opens that file, writes the request, reads the answer to its end and closes
+it; the host performs the request at the first read. Without the file, no transport is installed and `fetch` fails
+without connecting.
 
-The request is one UTF-8 JSON object (followed, when a `POST` request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
+The request is one UTF-8 JSON object (followed, when the request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
 
 ```json
 {"version":1,"method":"GET","url":"https://icanhazdadjoke.com/","headers":[["accept","application/json"]],
@@ -107,11 +140,13 @@ The request is one UTF-8 JSON object (followed, when a `POST` request has a non-
  "net":[{"allowAll":false,"allow":["icanhazdadjoke.com"],"denyAll":false,"deny":[]}]}
 ```
 
-`headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs` is the time left before the run's
-deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms, so that the engine's deadline
-ends the run or aborts the signal first (0: neither applies). `net` is the run's net rules, one object per capability
-layer. The answer is one line of UTF-8 JSON ended by a line feed,
-then the body's bytes:
+`method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`; only the last four can come with a body, and a host
+refuses a method it does not know. `headers` are `[name, value]` pairs whose characters are each one byte. `timeoutMs`
+is the time left before the run's deadline or the request's `AbortSignal.timeout()`, whichever is sooner, plus 500 ms,
+so that the engine's deadline ends the run or aborts the signal first (0: neither applies). `net` is the run's net
+rules, one object per capability layer. A deny the host cannot read, such as one that lists a method it does not know,
+denies every request, so a host is updated before its module's rules name a new method. The answer is one line of
+UTF-8 JSON ended by a line feed, then the body's bytes:
 
 ```text
 {"ok":true,"status":200,"statusText":"OK","url":"https://icanhazdadjoke.com/","redirected":false,"headers":[["content-type","application/json"]],"bodyLength":106}
@@ -121,6 +156,10 @@ then the body's bytes:
 A network error is `{"ok":false,"error":"<the TypeError's message>"}`, with `"deniedScope":"<host[:port]>"` when the
 host refused the destination, which rejects the fetch with `PermissionDenied` for that scope. Fields the transport does
 not know are skipped (`Goccia.FetchDevice.Protocol`).
+
+The body is what the script reads: a host that asks for a compressed response undoes the response's content codings, as
+the server's client does ([Compressed responses](built-ins-fetch.md#compressed-responses)) and a browser does by
+itself.
 
 Everything `fetch` decides before network work stays in the engine: the device never sees a host `--allow-net`
 refuses. A host that follows redirects and resolves names itself checks each hop and each resolved address against
@@ -135,21 +174,24 @@ the host performs the request.
 The playground's browser runner performs each request with a synchronous `XMLHttpRequest` in its worker, for the
 page's own allowed hosts only. A browser cannot do all that the server's client does:
 
-- It follows redirects itself and reports only the final URL, without disclosing whether a `POST` stayed `POST` or was
-  downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
+- It follows redirects itself and reports only the final URL, without disclosing whether a `POST`, `PUT`, `PATCH` or `DELETE`
+  kept its method or was downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
   request (by the engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has
-  already requested. Because the final method of an XHR `POST` is unknown (the browser host omits `finalMethod`), both
-  the browser host and the engine's transport conservatively require both `POST` and `GET` on the final destination
-  before returning a `POST` response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
+  already requested. Because the final method of such a request is unknown (the browser host omits `finalMethod`), both
+  the browser host and the engine's transport conservatively require both its method and `GET` on the final destination
+  before returning its response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
   fail only once a redirect was followed, and `"manual"` cannot answer with the redirect itself.
 - It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
 - CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
   it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and
-  exposes none beyond the CORS-safelisted ones.
+  exposes none beyond the CORS-safelisted ones. A `PUT`, `PATCH` or `DELETE` to another origin is always preflighted: the
+  server must allow the method in `Access-Control-Allow-Methods`.
 - It drops request headers it forbids, such as `Host` and `Connection`.
-- A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the server's client, which
-  speaks HTTP/1.1, reports one such as `OK`.
-- It checks the body against the ceiling once all of it has arrived.
+- A response over HTTP/2 or HTTP/3 has no reason phrase, so its `statusText` is empty where the native client reports
+  one such as `OK` over HTTP/1.1.
+- It sends an `Accept-Encoding` of its own, whatever the script asks for, and may undo a coding the server's client
+  leaves, such as `zstd`.
+- It checks the body against the ceiling once all of it has arrived and is decoded.
 
 ### Testing the device
 
@@ -199,7 +241,6 @@ branches on `WASI`.
 | `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
 | `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
-| `GOCCIA_NO_LIBM` | C math library | `FdLibm`, a port of fdlibm 5.3, computes `Math`'s functions, and `Goccia.NumberRemainder` `%` |
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
@@ -214,8 +255,8 @@ On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod`
   `--output=json` `timing.total_ns`, 5.8 ms warm precompiled instantiate + `_start`.
 - **Execution (14 AWFY workloads, geomean):** 0.95x of the native `darwin/arm64` interpreter (`GOCCIA_JIT=0`), and
   0.62x of QuickJS-ng v0.18.0 `qjs-wasi.wasm` under the manifest warm protocol (0.68x when every workload is warmed
-  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout` enabled (the playground's slow dispatch
-  path), execution is 1.35x of untimed `qjs-wasi.wasm`.
+  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout`, execution is 0.65x of
+  `qjs-wasi.wasm` without a limit (0.60x without `--timeout` in the same runs).
 
 Full per-workload figures and methodology live in
 [ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md).
@@ -238,10 +279,72 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 [ADR 0236](adr/0236-playground-runs-webassembly-modules-in-the-browser.md) and
 [ADR 0247](adr/0247-playground-runs-in-the-browser-by-default.md).
 
+## The npm package
+
+<!-- search: npm install, use from JavaScript, Node.js, Bun or a browser -->
+`packages/gocciascript` is the source of the npm package `gocciascript`
+([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). The package is not published yet. Its
+[README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
+
+- **The host is shared.** `src/wasi-shim.ts`, `src/fetch-device.ts`, `src/icu-data.ts`, `src/load-module.ts` and
+  `src/wasm-capabilities.ts` serve the playground too, whose worker imports them. The website's tests cover them, except
+  for `load-module.ts`, which the package's tests cover.
+- **A run** is one instance of the module in a worker: `src/run-request.ts` turns the options into
+  [sandbox mode](build-system.md#gocciarunner-sandbox-mode)'s command line and its JSON diff into the result, and
+  `src/runner.ts` keeps the workers, which later runs use again. The compiled module is shared; an instance, its memory
+  and its files never are.
+- **On Node** the worker asks the thread that started it for ICU's data and for each request of a script, and blocks
+  until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
+  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker does both itself.
+- **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
+  on `node:wasi` instead, on the real files.
+
+Build the package from a directory with the archive's layout, such as an extracted `wasm32-wasip1` archive, and test
+the tarball in projects that install it:
+
+```bash
+cd packages/gocciascript
+bun install
+bun scripts/build.ts --version 0.0.0-dev --wasm <directory> --out /tmp/gocciascript
+bun scripts/test.ts --package /tmp/gocciascript node
+```
+
+`scripts/test.ts` also takes `bun`, `eve` (an agent in development and as a deployment) and `browser` (Vite and Next.js
+in Chromium, Firefox and WebKit, after `npx playwright install`). The job `npm-package` of `pr.yml` runs them on the
+modules of the `wasm` job.
+
+### Publishing the npm package
+
+`.github/workflows/npm-publish.yml` publishes the package. It downloads a GitHub release's `wasm32-wasip1` archive,
+builds the package on that `GocciaRunner.wasm` unchanged, uses the tarball on Node and Bun, and publishes the same
+tarball. It has no token: npm accepts it as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), by its
+file name, this repository and the environment `npm`.
+
+- **Once, before the first release,** an owner of the package on npm publishes a prerelease version by hand, as npm trusts
+  a workflow only for a package it has. This command makes the workflow its publisher:
+
+  ```bash
+  npm trust github gocciascript --file npm-publish.yml --repo frostney/GocciaScript --env npm --allow-publish
+  ```
+
+  npm drops the entry unless the workflow publishes within two days, so run a trial next.
+
+- **The environment `npm`** may be used by `main` and by tags such as `0.22.0` only. Whoever can push such a tag can
+  publish, as with the GitHub release.
+- **A release** publishes itself: `ci.yml`'s job `npm` starts the workflow on the tag once the GitHub release exists. The
+  package has the release's version, and takes npm's tag `latest`, or `previous` when npm has a newer release. When that
+  run fails, or never starts because the `release` job failed after publishing, start it on the tag:
+  `gh workflow run npm-publish.yml --ref 0.22.0 -f release=0.22.0`.
+- **A trial** is a prerelease version, from a release or the nightly:
+  `gh workflow run npm-publish.yml -f release=nightly -f version=0.22.0-pre.1`. It gets the tag `next`, or `latest` as
+  long as npm has no release of the package. `-f dry-run=true` does everything but publish.
+- **A repeated run** for a version that npm has does nothing and succeeds.
+- **To approve each version by hand,** change `npm publish` to `npm stage publish` in the workflow.
+
 ## Testing
 
 `scripts/run-wasi.js` runs a module under Node's `node:wasi`, preopening each `--dir` (the current directory by
-default) at the same path inside it:
+default, none with `--no-dir`) at the same path inside it, or under the name in `--dir <path>::<name>`:
 
 ```bash
 node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
@@ -253,11 +356,15 @@ WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
 that traps or faults counts as listed only when its reason names the host stack. `scripts/check-wasm-modules.js`
 checks that both modules import only WASI, that `--timeout` ends a script that never stops and one stuck in BigInt
-arithmetic, and that a directory run in one instance fails a file that times out alone. With `--icu-data` it checks
-that `GocciaRunner` formats with ICU's data when its host offers the file and without locale data when it does not.
+arithmetic, that `--max-instructions` counts the same in the fast loop as outside it, that a directory run in one
+instance fails a file that times out alone, and that programs from stdin run, and fail, as elsewhere when the host
+preopens no directory (`run-wasi.js --no-dir`) or only `/.goccia`. It also checks that a script's imports, data files
+included, load from a directory preopened under a relative name, and that `--copy`, `--copy-rw`, `--config`, a config's
+`log` file and a snapshot work with the preopened directory itself. With `--icu-data` it checks that `GocciaRunner`
+formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
-a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
-only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
+address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).

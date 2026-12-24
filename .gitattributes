@@ -18,8 +18,10 @@ source/generated/*.res binary
 # the Windows manifest resource, which scripts/generate-windows-manifest.js writes
 source/shared/WindowsManifest.res binary linguist-generated=true
 
-# a fixture whose CRLF and CR line breaks the test reads: kept as written on every checkout
+# fixtures whose CRLF and CR line breaks tests read: kept as written on every checkout
 tests/language/modules/helpers/crlf-note.txt -text
+fixtures/modules/malformed-json5-cr.json5 -text
+fixtures/modules/malformed-jsonc-cr.jsonc -text
 
 # the test262 corrections: git applies them byte for byte, so a checkout must not convert their line breaks
 scripts/test262-patches/*.patch -text

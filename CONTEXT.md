@@ -63,7 +63,7 @@ The engine-owned, immutable `TGocciaCapabilities` value that decides what source
 _Avoid_: Permissions object, runtime surface, allowlist, sandbox policy.
 
 **Capability scope**:
-One allow or deny entry of a capability: an absolute path for `read` and `ffi`; a host, `host:port`, `*.domain`, IP, CIDR range, or `private` for `net` (optionally prefixed with `GET`, `HEAD`, `POST`, or a `+`-joined combination such as `GET+HEAD`); `node_modules[=<dir>]`, `github`, `github:<owner>`, or `github:<owner>/<repo>` for `import`. An entry with no scope covers every scope of its capability.
+One allow or deny entry of a capability: an absolute path for `read` and `ffi`; a host, `host:port`, `*.domain`, IP, CIDR range, or `private` for `net` (optionally prefixed with `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, or a `+`-joined combination such as `GET+HEAD`); `node_modules[=<dir>]`, `github`, `github:<owner>`, or `github:<owner>/<repo>` for `import`. An entry with no scope covers every scope of its capability.
 _Avoid_: Rule, pattern, allowed host when the capability is not `net`.
 
 **Narrowing**:
@@ -276,12 +276,8 @@ The GocciaScript-owned instruction format used by bytecode execution and stored 
 _Avoid_: Generic VM bytecode.
 
 **`.gcbundle`**:
-The planned bytecode artifact a host ships instead of source, the second performance target of [ADR 0176](docs/adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md). It is not shipped yet and is distinct from today's `.gbc` artifact.
+The planned bytecode artifact a host ships instead of source, part of 1.0 ([Vision](VISION.md#performance)). It is not shipped yet and is distinct from today's `.gbc` artifact.
 _Avoid_: `.gbc`, bundle, snapshot.
-
-**Eval engine option**:
-The engine knob, `EnableEval`, that installs the `eval()` global; it is off by default and exists only in the engine API, with no CLI flag or config key ([ADR 0179](docs/adr/0179-eval-is-an-engine-only-opt-in-installer.md)).
-_Avoid_: Eval flag, `--unsafe-eval`, eval config key.
 
 **Goccia VM**:
 The virtual machine that executes Goccia bytecode for GocciaScript.
@@ -522,7 +518,7 @@ A test262 result class for a run that failed outside the conformance contract �
 _Avoid_: Conformance fail, flaky test, harness error.
 
 **Performance Barometer**:
-The public view of GocciaScript performance against selected reference engines using retained, versioned benchmark reports. For the first performance target, an interpreter faster than QuickJS, QuickJS is the bar it measures progress against, not only a reference for scale. It charts each engine relative to QuickJS and measures GocciaScript twice: as the interpreter (`GOCCIA_JIT=0`), which the target counts, and as the default build, which runs its JIT on Linux x86-64. See [ADR 0176](docs/adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md) and [ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md).
+The public view of GocciaScript performance against selected reference engines using retained, versioned benchmark reports. It shows each engine relative to QuickJS, on one CPU at a time, and measures GocciaScript twice: as the interpreter (`GOCCIA_JIT=0`) and as the default build, which runs its JIT on Linux x86-64. Its page is the Performance page, `/performance`. See [ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md) and [ADR 0318](docs/adr/0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md).
 _Avoid_: Leaderboard, competitor ranking.
 
 **Reference engine**:
@@ -530,7 +526,7 @@ An independently developed JavaScript engine or runtime measured beside GocciaSc
 _Avoid_: Competitor, baseline engine, target engine.
 
 **Interpreter-class comparator**:
-A reference engine that runs with its JIT disabled, `node --jitless` or `jsc --useJIT=false`. It gives interpreter-to-interpreter context, and the first performance target does not count it ([ADR 0178](docs/adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
+A reference engine that runs with its JIT disabled, `node --jitless` or `jsc --useJIT=false`. It gives interpreter-to-interpreter context ([ADR 0178](docs/adr/0178-awfy-is-timed-warm-engines-alternate-and-interpreter-class-comparators-run-beside-quickjs.md)).
 _Avoid_: Target engine.
 
 **Warm timing**:
@@ -542,12 +538,12 @@ The benchmark repetition scheme in which each repetition runs the engines in the
 _Avoid_: Randomized order, fixed order.
 
 **Reference ratio**:
-A dimensionless comparison normalized so `1.00×` means aligned performance and a value above `1.00×` means GocciaScript was proportionally slower. For elapsed-time suites it is Goccia time divided by reference time; for score suites it is reference score divided by Goccia score. The Performance Barometer charts the same comparison with QuickJS as the reference and each engine in Goccia's place, so QuickJS is the `1.00×` line ([ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)).
+A dimensionless comparison normalized so `1.00×` means aligned performance and a value above `1.00×` means GocciaScript was proportionally slower. For elapsed-time suites it is Goccia time divided by reference time; for score suites it is reference score divided by Goccia score. The Performance Barometer shows the same comparison with QuickJS as the reference and each engine in Goccia's place, so QuickJS is the `1.00×` line ([ADR 0226](docs/adr/0226-the-barometer-measures-goccia-with-its-jit-and-as-the-interpreter.md)).
 _Avoid_: Speedup, ranking score.
 
-**North-star trend**:
-The retained direction of compatible reference-ratio measurements over time. A trend line breaks when the corpus, subset, driver, reference-engine version, measured engine set, or measurement protocol changes, and a Goccia line where the default build gained its JIT, rather than implying continuity across different measurement contracts. Target 1 of [ADR 0176](docs/adr/0176-the-interpreter-beats-quickjs-before-gcbundle-a-jit-and-a-compiled-executable.md) is judged on the Goccia interpreter's (`GOCCIA_JIT=0`) QuickJS ratios of this trend per platform at milestone acceptance, not on each PR.
-_Avoid_: Per-PR gate, competitive ranking.
+**Performance trend**:
+GocciaScript's time relative to QuickJS over the retained runs on one CPU. A trend line breaks where the corpus, subset, driver, QuickJS version, measured engine set or measurement protocol changed, where the default build gained its JIT, and at a run that did not finish, rather than implying continuity across different measurement contracts.
+_Avoid_: North-star trend, per-PR gate, competitive ranking.
 
 **Compile profile**:
 The profiler mode (`--profile=compile`) that reports, per source function, lex, parse and compile time and the compiler's work, recorded before execution. It is not part of `--profile=all`. See [Profiling](docs/profiling.md#compile-profile---profilecompile).
@@ -618,7 +614,7 @@ A class or object shorthand function that receives its call-site receiver as `th
 _Avoid_: Arrow method.
 
 **Compatibility flag**:
-An explicit boolean switch, a member of `Engine.Compatibility` in the engine and a canonical `compat-*` CLI flag or config key on the CLI hosts, that enables an ECMAScript form the recommended profile leaves out or a new Annex B surface ([ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md)). It is supported customization, not an escape hatch.
+An explicit boolean switch, a field of the engine's `Profile` and a canonical `compat-*` CLI flag or config key on the CLI hosts, that enables an ECMAScript form the recommended profile leaves out or a new Annex B surface ([ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md)). It is supported customization, not an escape hatch.
 _Avoid_: Feature flag when the option exists for compatibility semantics.
 
 **Compatibility flag set**:

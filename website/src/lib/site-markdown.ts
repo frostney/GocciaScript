@@ -1,5 +1,17 @@
-import { resolveRepositoryLinks } from "@/lib/docs-links";
+import { type CheckResult, loadCheckResults } from "@/lib/check-runs";
 import {
+  compatibilityReading,
+  modesReading,
+  NOT_COVERED,
+  NOT_COVERED_TITLE,
+} from "@/lib/compatibility-text";
+import { compatibilityFigures } from "@/lib/compatibility-view";
+import { resolveRepositoryLinks } from "@/lib/docs-links";
+import { docsList } from "@/lib/docs-list";
+import { withoutSearchWords } from "@/lib/docs-search-words";
+import {
+  DOCS_DESCRIPTION,
+  DOCS_TITLE,
   docsPageDescription,
   docsPageTitle,
   docsSource,
@@ -7,61 +19,110 @@ import {
 import { EXAMPLES, type Example } from "@/lib/examples";
 import {
   fetchLatestRelease,
-  GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
-  isPreStable,
   type ReleaseInfo,
 } from "@/lib/github";
 import {
-  HOMEBREW_INSTALL_COMMAND,
-  QUICK_INSTALL_COMMANDS,
-} from "@/lib/install-commands";
+  ALL_DOWNLOADS,
+  CONTROLS,
+  CONTROLS_LINK,
+  CONTROLS_TITLE,
+  type CodeSample,
+  EMBED,
+  EVIDENCE_TITLE,
+  HOSTS,
+  INSTALL_TITLE,
+  installMethods,
+  LANGUAGE,
+  SANDBOX,
+  TRY,
+  versionText,
+} from "@/lib/home";
+import { type Figure, homeFigures } from "@/lib/home-figures";
 import {
-  BUILTINS,
-  FEATURES,
-  PROFILE_DISABLED_FEATURES,
-} from "@/lib/landing-data";
+  DOWNLOADS,
+  downloads,
+  FIRST_RUN,
+  INSTALLATION_DESCRIPTION,
+  INSTALLATION_INTRO,
+  INSTALLATION_TITLE,
+  installWays,
+  PIN,
+  SOURCE,
+  WASM,
+} from "@/lib/installation";
+import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
-  loadPerformanceDashboardData,
-  type PerformanceDashboardData,
-  type PerformanceSuite,
-  type PerformanceSuiteData,
-} from "@/lib/performance-dashboard";
-import { GOCCIA_JIT_DEFAULT_SINCE_LABEL } from "@/lib/performance-engines";
+  HOW_MEASURED,
+  HOW_TO_READ,
+  performanceClaim,
+  performanceFigures,
+  whatIsShown,
+  workloadsReading,
+} from "@/lib/performance-text";
 import {
-  ECMASCRIPT_SCOPE_ANSWER,
-  GOCCIASCRIPT_SUMMARY,
-  NATIVE_PLATFORM_DESCRIPTION,
-  NODE_COMPATIBILITY_ANSWER,
-  PRODUCTION_READY_ANSWER,
-  PRODUCTION_READY_QUESTION,
-  TYPE_ANNOTATIONS_ANSWER,
-} from "@/lib/positioning";
+  loadPerformanceView,
+  type PerformanceView,
+  selectedCpu,
+} from "@/lib/performance-view";
+import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
+import { linkServedLogo } from "@/lib/readme-logo";
+import {
+  ABOUT_TEST262,
+  CHECKS_TITLE,
+  checkState,
+  checksSummary,
+  conformanceClaim,
+  conformanceDay,
+  linkText,
+  performanceRange,
+  RESULT_UNREADABLE,
+  RESULTS_READING,
+  RESULTS_TITLE,
+} from "@/lib/results-text";
+import {
+  ADD,
+  ADD_TITLE,
+  commandLine,
+  HOSTS_LINK,
+  HOSTS_TEXT,
+  HOSTS_TITLE,
+  LIMITS,
+  LIMITS_ALWAYS,
+  LIMITS_LINK,
+  LIMITS_TITLE,
+  ONE_CALL,
+  outputLines,
+  PROGRAMS,
+  type RunSample,
+  SANDBOX_DESCRIPTION,
+  SANDBOX_INTRO,
+  SANDBOX_TITLE,
+  TASK,
+} from "@/lib/sandbox";
 import { SITE_DESCRIPTION } from "@/lib/site-url";
+import type { Figures } from "@/lib/tables";
+import {
+  countShare,
+  TEST262_COUNT_NOTE,
+  test262CountText,
+  test262SummaryCount,
+} from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   loadTest262DashboardData,
-  type Test262CategorySummary,
   type Test262DashboardData,
-  type Test262SuiteSummary,
-  test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
-import {
-  TEST262_MODE_LABELS,
-  TEST262_MODES,
-  type Test262ModeBreakdown,
-  test262ModeRate,
-  test262ModeRates,
-} from "@/lib/test262-modes";
-import { compatibilityPercent } from "@/lib/test262-percent";
-import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
+import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
+  | { kind: "docs-index" }
   | { kind: "docs"; id: string }
   | { kind: "installation" }
   | { kind: "compatibility" }
   | { kind: "performance" }
+  | { kind: "results" }
   | { kind: "playground" }
   | { kind: "sandbox" };
 
@@ -93,22 +154,8 @@ function list(items: string[]): string {
   return items.map((item) => `- ${item}`).join("\n");
 }
 
-function releaseSummary(release: ReleaseInfo | null): string {
-  if (!release) {
-    return `Latest release: see [GitHub Releases](${GITHUB_RELEASES_URL}).`;
-  }
-
-  const published = release.publishedAt
-    ? `, published ${release.publishedAt.slice(0, 10)}`
-    : "";
-  const prestable = isPreStable(release)
-    ? " Pre-1.0: the host API and flags may change between releases; pin a version."
-    : "";
-  return `Latest release: [${release.tagName}](${release.htmlUrl})${published}.${prestable}`;
-}
-
 function docPageForId(id: string) {
-  return docsSource.getPage(id === "readme" ? undefined : [id]);
+  return docsSource.getPage([id]);
 }
 
 function pickExample(
@@ -132,7 +179,7 @@ export function resolveMarkdownRoute(
 
   const [section, id] = path;
   if (section === "docs") {
-    if (path.length === 1) return { kind: "docs", id: "readme" };
+    if (path.length === 1) return { kind: "docs-index" };
     if (path.length === 2 && id && docPageForId(id)) {
       return { kind: "docs", id };
     }
@@ -142,16 +189,36 @@ export function resolveMarkdownRoute(
   if (section === "installation") return { kind: "installation" };
   if (section === "compatibility") return { kind: "compatibility" };
   if (section === "performance") return { kind: "performance" };
+  if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
   return null;
+}
+
+/** `/docs`: every page of the docs in its group. */
+export function renderDocsIndexMarkdown(): string {
+  return [
+    frontmatter(`${DOCS_TITLE} - GocciaScript`, DOCS_DESCRIPTION),
+    "",
+    `# ${DOCS_TITLE}`,
+    "",
+    DOCS_DESCRIPTION,
+    "",
+    docsList(),
+    "",
+  ].join("\n");
 }
 
 async function docsMarkdown(id: string): Promise<string | null> {
   const page = docPageForId(id);
   if (!page) return null;
   const markdown = await page.data.getText("processed");
-  if (markdown) return resolveRepositoryLinks(markdown, page);
+  if (markdown) {
+    return linkServedLogo(
+      resolveRepositoryLinks(withoutSearchWords(markdown), page),
+      page.path,
+    );
+  }
 
   return [
     frontmatter(
@@ -166,407 +233,346 @@ async function docsMarkdown(id: string): Promise<string | null> {
 }
 
 async function homeMarkdown(): Promise<string> {
-  const [release, compatibility] = await Promise.all([
+  const [release, test262, performance] = await Promise.all([
     fetchLatestRelease(),
     loadTest262DashboardData(),
+    loadPerformanceView(),
   ]);
-  return renderHomeMarkdown(release, compatibility);
+  return renderHomeMarkdown(
+    release,
+    homeFigures(latestTest262Summary(test262), performance.suites.awfy),
+  );
 }
+
+/** A code sample, and what it printed. */
+function sampleLines({ code, language, output }: CodeSample): string[] {
+  const lines = [fence(code, language === "bash" ? "sh" : language)];
+  if (output) {
+    lines.push("", fence(output.map(({ text }) => text).join("\n"), "text"));
+  }
+  return lines;
+}
+
+const link = ({ href, label }: { href: string; label: string }) =>
+  `[${label}](${href})`;
 
 export function renderHomeMarkdown(
   release: ReleaseInfo | null,
-  compatibility: Test262DashboardData,
+  figures: readonly Figure[],
 ): string {
-  const summary = latestTest262Summary(compatibility);
-  const conformanceFigure = summary
-    ? `The latest published report${test262RunIncludesAnnexB(summary) ? "" : ", Annex B excluded,"} has ${compatibilityNumber(summary.passed)} of ${compatibilityNumber(summary.totalRun)} runs passing (${compatibilityPercent(summary.passed, summary.totalRun)}${modeClause(summary.byMode)}); see results `
-    : "See results ";
-  const heroExample = pickExample("coffee-typed");
-
   return [
     frontmatter("GocciaScript", SITE_DESCRIPTION),
     "",
-    "# GocciaScript",
+    `# ${HOME_TITLE}`,
     "",
-    SITE_DESCRIPTION,
+    HOME_INTRO,
     "",
-    GOCCIASCRIPT_SUMMARY,
+    list([link(EMBED), link(TRY), "[Questions and answers](/docs/questions)"]),
     "",
-    releaseSummary(release),
-    "",
-    "## Evidence",
-    "",
-    list([
-      `**Conformance.** test262, the official ECMAScript conformance suite, runs on every pull request and on main, and a regression against main fails the pull request. ${conformanceFigure}[by area on the compatibility dashboard](/compatibility).`,
-      "**Tested on every change.** 40,000+ JavaScript tests run on every pull request on Linux x64 and on six targets on main, plus differential suites checked against Bun and Vitest.",
-      `**Fuzzing and memory checks.** Every night, AFL++ fuzzes the engine and heap snapshot reader, and the full test suite runs under FreePascal's heap checker (heaptrc) and Valgrind memcheck; see the [nightly workflow](${GITHUB_REPO_URL}/actions/workflows/fuzz.yml). The [weekly GC-stress run](${GITHUB_REPO_URL}/actions/workflows/gc-stress.yml) collects garbage every 8 instructions across the whole test suite and the GC-sensitive part of test262.`,
-      "**In production.** GocciaScript is the engine behind [Shotcup's hosted sandboxes](https://shotcup.dev), where every run gets a fresh engine with hard limits.",
-      "**Prebuilt for six targets.** Every release and nightly provides binaries for macOS and Linux (x64 and arm64) and Windows (x64 and x86). [Install with the one-line installer or Homebrew on macOS](/installation).",
-    ]),
-    "",
-    "## Quick install",
-    "",
-    "macOS / Linux:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.macos, "sh"),
-    "",
-    "Windows PowerShell:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.windows, "powershell"),
-    "",
-    "## Start here",
-    "",
-    list([
-      "[Open the Playground](/playground?example=coffee-typed)",
-      "[Read the docs](/docs)",
-      "[Check ECMAScript compatibility](/compatibility)",
-      "[Installation options](/installation)",
-      `[Source on GitHub](${GITHUB_REPO_URL})`,
-    ]),
-    "",
-    "## Design principles",
-    "",
-    list(FEATURES.map((feature) => `**${feature.title}** - ${feature.body}`)),
-    "",
-    "## ECMAScript scope",
-    "",
-    ECMASCRIPT_SCOPE_ANSWER,
-    "",
-    "Use the [live compatibility dashboard](/compatibility) or its [concise Markdown alternate](/compatibility.md) for current generated test262 evidence.",
-    "",
-    "## Recommended language profile",
-    "",
-    "The recommended profile is policy, not the implementation ceiling. Every standard core form it disables has an explicit compatibility path. Dynamic source exposure remains a separate host decision: `eval` is installed only when an embedder opts in through the engine's `EnableEval` option, with no CLI flag or config key, while `Function()` requires an explicit unsafe opt-in.",
-    "",
-    "| Form | Implemented | Default profile | Enablement / exposure | Standards source |",
-    "|------|-------------|-----------------|-----------------------|------------------|",
-    ...PROFILE_DISABLED_FEATURES.map(
-      (item) =>
-        `| \`${item.name}\` | ${item.implemented ? "Yes" : "No"} | ${item.defaultProfile} | \`${item.enablement}\` | ${item.standardsSource} |`,
-    ),
-    "",
-    "## Type annotations",
-    "",
-    TYPE_ANNOTATIONS_ANSWER,
-    "",
-    "## Runtime surface",
-    "",
-    "GocciaScript includes structured-data imports and parsers, console output, SemVer helpers, import maps, and a built-in test runner with `test`, `describe`, and `expect`. GocciaRunner's sandbox mode adds import-only `fs`, `goccia` and `goccia:search` modules backed by a virtual filesystem of copied inputs, sandbox shell commands, nested execution, file search, and explicit diffs.",
-    "",
-    NODE_COMPATIBILITY_ANSWER,
-    "",
-    list(BUILTINS.map((item) => `\`${item.name}\``)),
-    "",
-    "## Native platform",
-    "",
-    NATIVE_PLATFORM_DESCRIPTION,
-    "",
-    `## ${PRODUCTION_READY_QUESTION}`,
-    "",
-    PRODUCTION_READY_ANSWER,
-    "",
-    "## Example",
-    "",
-    heroExample.desc,
-    "",
-    fence(heroExample.code, heroExample.ext ?? "js"),
-  ].join("\n");
-}
-
-async function installationMarkdown(): Promise<string> {
-  const release = await fetchLatestRelease();
-
-  return [
-    frontmatter(
-      "Installation - GocciaScript",
-      "Install GocciaScript with Homebrew, a one-line installer, prebuilt binaries, or a source build.",
-    ),
-    "",
-    "# Installation",
-    "",
-    "Pick the install method that fits your platform. Each release ships native binaries with GocciaScript's own compiler, VM and garbage collector, and no Node.js or other runtime underneath.",
-    "",
-    releaseSummary(release),
-    "",
-    "## Quick install",
-    "",
-    "macOS / Linux:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.macos, "sh"),
-    "",
-    "Windows PowerShell:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.windows, "powershell"),
-    "",
-    "You can inspect the install scripts directly at `/install` and `/install.ps1`.",
-    "",
-    "## Homebrew",
-    "",
-    "On macOS, install the latest release from the maintained `frostney/homebrew-tap`:",
-    "",
-    fence(HOMEBREW_INSTALL_COMMAND, "sh"),
-    "",
-    "## Pre-built binaries",
-    "",
-    `Download release archives from [GitHub Releases](${GITHUB_RELEASES_URL}). Each archive carries the whole toolchain — \`GocciaRunner\` (with its sandbox mode; \`GocciaScriptLoader\` before 0.14), \`GocciaScriptLoaderBare\`, \`GocciaTestRunner\`, \`GocciaTest262Runner\`, \`GocciaBundler\`, \`GocciaBenchmarkRunner\`, \`GocciaREPL\`, and \`GocciaFuzzHarness\` — alongside the \`tests/\`, \`fixtures/\`, \`benchmarks/\`, and \`examples/\` directories.`,
-    "",
-    "Everything unpacks into one versioned directory named after the archive (`gocciascript-<version>-<os>-<arch>/`), with every binary at its root. The quick-install scripts, and the manual commands on the [install page](/installation#binaries), both put exactly three binaries on your `PATH`: the runner (`GocciaRunner` from 0.14, `GocciaScriptLoader` before it), `GocciaTestRunner`, and `GocciaREPL`; the remaining tools are yours to copy out of that directory.",
-    "",
-    "## Build from source",
-    "",
-    "FreePascal is required.",
-    "",
-    fence(
-      [
-        "git clone https://github.com/frostney/GocciaScript",
-        "cd GocciaScript",
-        "./build.pas runner testrunner repl",
-        "./build/GocciaRunner --help",
-      ].join("\n"),
-      "sh",
-    ),
-    "",
-    "## Next",
-    "",
-    list([
-      "[Read the docs](/docs)",
-      "[Try the playground](/playground?example=coffee-typed)",
-      `[Source on GitHub](${GITHUB_REPO_URL})`,
-    ]),
-  ].join("\n");
-}
-
-function compatibilityNumber(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
-function modeClause(byMode: Test262ModeBreakdown | undefined): string {
-  const rates = test262ModeRates(byMode);
-  return rates ? `; ${rates}` : "";
-}
-
-/** Per-mode section. A report from before the runner recorded modes gets an
- *  explicit "not available" line instead of a guessed split. */
-function modeBreakdownLines(summary: Test262SuiteSummary): string[] {
-  if (!summary.byMode) {
-    return [
-      "### Strict and non-strict",
+    ...HOSTS.flatMap((host) => [
+      `${host.label}:`,
       "",
-      "Per-mode figures are not available for this report: it predates the runner recording the mode of each run.",
-    ];
-  }
-  const byMode = summary.byMode;
+      ...sampleLines(host),
+      "",
+    ]),
+    `## ${SANDBOX.title}`,
+    "",
+    SANDBOX.text,
+    "",
+    ...sampleLines(SANDBOX.sample),
+    "",
+    `${SANDBOX.usedBy} ${link(SANDBOX.user)}.`,
+    "",
+    link(SANDBOX.link),
+    "",
+    `## ${CONTROLS_TITLE}`,
+    "",
+    ...CONTROLS.flatMap((control) => [
+      `**${control.label}** (${control.flag}): ${control.text}`,
+      "",
+      ...sampleLines(control),
+      "",
+    ]),
+    link(CONTROLS_LINK),
+    "",
+    `## ${EVIDENCE_TITLE}`,
+    "",
+    list(
+      figures.map(
+        (figure) => `**${figure.value}** ${figure.text}. ${link(figure.link)}`,
+      ),
+    ),
+    "",
+    `## ${LANGUAGE.title}`,
+    "",
+    LANGUAGE.text,
+    "",
+    link(LANGUAGE.link),
+    "",
+    `## ${INSTALL_TITLE}`,
+    "",
+    versionText(release),
+    "",
+    ...installMethods(release).flatMap((method) => [
+      `**${method.label}.** ${method.text}`,
+      "",
+      ...sampleLines(method),
+      "",
+    ]),
+    link(ALL_DOWNLOADS),
+  ].join("\n");
+}
+
+export function renderInstallationMarkdown(
+  release: ReleaseInfo | null,
+): string {
+  const samples = (all: readonly CodeSample[]) =>
+    all.flatMap((sample) => [
+      `${sample.label}:`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]);
   return [
-    "### Strict and non-strict",
+    frontmatter("Installation - GocciaScript", INSTALLATION_DESCRIPTION),
     "",
-    "Each test that allows both modes runs once non-strict and once strict. Flagged tests run once and count under the mode they run in: `noStrict` and `raw` non-strict, `onlyStrict` strict, and module code counts as strict.",
+    `# ${INSTALLATION_TITLE}`,
     "",
-    "| Mode | Pass rate | Passing runs | Failed | Timeouts |",
-    "|------|-----------|--------------|--------|----------|",
-    ...TEST262_MODES.map((mode) => {
-      const counts = byMode[mode];
-      return `| ${TEST262_MODE_LABELS[mode]} | ${test262ModeRate(
-        byMode,
-        mode,
-      )} | ${compatibilityNumber(counts.passed)} / ${compatibilityNumber(
-        counts.run,
-      )} | ${compatibilityNumber(counts.failed)} | ${compatibilityNumber(
-        counts.timeouts,
-      )} |`;
-    }),
-  ];
-}
-
-function categoryModeCells(category: Test262CategorySummary): string {
-  if (!category.byMode) return "n/a | n/a";
-  return TEST262_MODES.map((mode) =>
-    test262ModeRate(category.byMode, mode),
-  ).join(" | ");
-}
-
-function compatibilityDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toISOString().slice(0, 10);
+    `${INSTALLATION_INTRO} ${versionText(release)}`,
+    "",
+    ...installWays(release).flatMap((way) => [
+      `**${way.label}.** ${way.text} ${link(way.link)}`,
+      "",
+      ...sampleLines(way),
+      "",
+    ]),
+    `## ${FIRST_RUN.title}`,
+    "",
+    list(FIRST_RUN.programs.map(({ name, text }) => `\`${name}\` ${text}`)),
+    "",
+    ...samples([FIRST_RUN.sample]),
+    link(FIRST_RUN.link),
+    "",
+    `## ${PIN.title}`,
+    "",
+    PIN.text,
+    "",
+    ...samples(PIN.samples(release)),
+    link(PIN.link),
+    "",
+    `## ${DOWNLOADS.title}`,
+    "",
+    DOWNLOADS.text,
+    "",
+    list(
+      downloads(release).map(
+        ({ system, text, builds }) =>
+          `**${system}:** ${builds
+            .map(({ label, url, size }) => `[${label}](${url}) (${size})`)
+            .join(", ")}. ${text}`,
+      ),
+    ),
+    "",
+    list(DOWNLOADS.links.map(link)),
+    "",
+    `## ${WASM.title}`,
+    "",
+    WASM.text,
+    "",
+    ...samples(WASM.samples(release)),
+    link(WASM.link),
+    "",
+    `## ${SOURCE.title}`,
+    "",
+    SOURCE.text,
+    "",
+    ...samples(SOURCE.samples),
+    link(SOURCE.link),
+  ].join("\n");
 }
 
 export function renderCompatibilityMarkdown(
   data: Test262DashboardData,
 ): string {
-  const summary = latestTest262Summary(data);
-  const latest = data.latest;
-  const currentResult =
-    summary && latest
-      ? [
-          "## Latest main-branch result",
-          "",
-          `- Overall test262 corpus pass rate: **${compatibilityPercent(
-            summary.passed,
-            summary.totalRun,
-          )}** (${compatibilityNumber(
-            summary.passed,
-          )} passed / ${compatibilityNumber(summary.totalRun)} runs)`,
-          ...(summary.totalDiscovered > 0
-            ? [
-                `- Test files discovered: ${compatibilityNumber(
-                  summary.totalDiscovered,
-                )}`,
-              ]
-            : []),
-          `- Failed: ${compatibilityNumber(summary.failed)}`,
-          `- Timeouts: ${compatibilityNumber(summary.timeouts)}`,
-          `- Wrapper infrastructure failures: ${compatibilityNumber(
-            summary.wrapperInfraFailures,
-          )}`,
-          `- Commit: \`${latest.shortSha}\``,
-          `- CI run: [#${latest.runNumber}](${latest.runUrl})`,
-          `- Run date: ${compatibilityDate(latest.createdAt)}`,
-          "",
-          ...modeBreakdownLines(summary),
-          "",
-          "### Top-level test262 groups",
-          "",
-          "| Group | Pass rate | Passing runs | Non-strict | Strict |",
-          "|-------|-----------|--------------|------------|--------|",
-          ...summary.byCategory.map(
-            (category) =>
-              `| ${category.category} | ${compatibilityPercent(
-                category.passed,
-                category.run,
-              )} | ${compatibilityNumber(
-                category.passed,
-              )} / ${compatibilityNumber(category.run)} | ${categoryModeCells(
-                category,
-              )} |`,
-          ),
-        ]
-      : [
-          "## Latest main-branch result",
-          "",
-          // The HTML dashboard shows the loader's diagnosis; carry the same one.
-          data.message ??
-            "The current test262 result is temporarily unavailable.",
-          "",
-          "Open the HTML dashboard or CI workflow for status.",
-        ];
-
+  const latest = latestTest262Summary(data) && data.latest;
+  const [areas, lowest] = latest
+    ? compatibilityFigures(data, latest, [], [], "")
+    : [];
   return [
     frontmatter(
-      "ECMAScript Compatibility - GocciaScript",
-      "Live test262 compatibility summary generated from the same data as the GocciaScript compatibility dashboard.",
+      "Compatibility - GocciaScript",
+      "The latest test262 result of GocciaScript, area by area, and what it does not cover, from the same data as the Compatibility page.",
     ),
     "",
-    "# ECMAScript Compatibility",
+    `# ${conformanceClaim(latest?.summary ?? null)}`,
     "",
-    "This is the concise Markdown representation of the authoritative GocciaScript compatibility page. It is generated from the same published main-branch test262 data as the HTML dashboard; it is not a second scorecard.",
+    ...(latest && areas && lowest
+      ? [
+          compatibilityReading(latest),
+          "",
+          ...figureTable(areas),
+          ...(lowest.rows.length > 0 ? figureTable(lowest) : []),
+          list([
+            `Share of ${test262SummaryCount(latest.summary).unit} passing: ${countShare(test262SummaryCount(latest.summary))}`,
+            `Runs passing: ${test262CountText({ passed: latest.summary.passed, total: latest.summary.totalRun })}`,
+            `Failed runs: ${latest.summary.failed.toLocaleString("en-US")}`,
+            `Timed-out runs: ${latest.summary.timeouts.toLocaleString("en-US")}`,
+            `Runs with a wrapper infrastructure failure: ${latest.summary.wrapperInfraFailures.toLocaleString("en-US")}`,
+            `Commit: \`${latest.shortSha}\``,
+            `CI run: [#${latest.runNumber}](${latest.runUrl}), ${dayAndTime(latest.createdAt)}`,
+          ]),
+        ]
+      : // The page shows the loader's diagnosis; carry the same one.
+        [data.message ?? RESULT_UNREADABLE]),
     "",
-    "The overall corpus pass rate describes this pinned test262 run. Read the top-level groups separately when evaluating core language, built-ins, Annex B, ECMA-402, or staging coverage.",
+    `## ${NOT_COVERED_TITLE}`,
     "",
-    "Every pass and fail count is a count of runs, not of test files: a test that allows both modes runs once non-strict and once strict. Reports published before the runner recorded the mode ran each file once and carry no strict or non-strict split.",
+    list(
+      NOT_COVERED.map(
+        ({ title, text, link }) =>
+          `**${title}.** ${text} [${link.label}](${link.href})`,
+      ),
+    ),
     "",
-    ...currentResult,
+    "## How it is counted",
     "",
+    TEST262_COUNT_NOTE,
+    "",
+    ...(latest ? [modesReading(latest), ""] : []),
     "## Links",
     "",
     list([
-      "[Open the dashboard](/compatibility)",
-      "[test262 harness docs](/docs/test262)",
+      "[Compatibility page, with charts](/compatibility)",
+      "[How test262 is run](/docs/test262)",
+      ...(latest ? [`[The latest result as JSON](${latest.jsonUrl})`] : []),
       `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
     ]),
-    "",
-    "The dashboard and this Markdown alternate build the view from published Vercel Blob reports with CDN caching. The dashboard remains the canonical human-facing page.",
   ].join("\n");
 }
 
-function performanceRatio(value: number | null): string {
-  return value === null ? "n/a" : `${value.toFixed(2)}x`;
-}
-
-function performanceSuiteLabel(suite: PerformanceSuite): string {
-  return suite === "awfy" ? "Are We Fast Yet" : "JetStream 3";
-}
-
-function performanceSuiteMarkdown(
-  suite: PerformanceSuite,
-  data: PerformanceSuiteData,
-): string[] {
-  const point = data.latestComplete;
-  const heading = `## ${performanceSuiteLabel(suite)}`;
-  if (!point) return [heading, "", "No complete report has been retained yet."];
-  const degraded = data.targets.filter(
-    (target) => target.status === "degraded",
-  );
+function figureTable({ title, columns, rows }: Figures): string[] {
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
   return [
-    heading,
+    `### ${title}`,
     "",
-    "Each engine relative to QuickJS (1.00x is QuickJS; above it the engine was proportionally slower):",
+    line(columns),
+    line(columns.map((_, index) => (index === 0 ? "---" : "---:"))),
+    ...rows.map(line),
     "",
-    `- Goccia interpreter (the target: below 1.00x): **${performanceRatio(point.gocciaInterpreterOverQuickjs)}**`,
-    `- Goccia with JIT: **${performanceRatio(point.gocciaJitOverQuickjs)}**`,
-    `- Node.js --jitless, interpreter-class context: **${performanceRatio(point.nodeJitlessOverQuickjs)}**`,
-    `- JSC (no JIT), interpreter-class context: **${performanceRatio(point.jscOverQuickjs)}**`,
-    `- Node.js with JIT (for scale): **${performanceRatio(point.nodeOverQuickjs)}**`,
-    `- JSC with JIT (for scale): **${performanceRatio(point.jscJitOverQuickjs)}**`,
-    `- Workloads: ${compatibilityNumber(point.workloadCount)} (${compatibilityNumber(point.failedWorkloadCount)} failed)`,
-    `- Runner: ${point.hardwareLabel}`,
-    `- Commit: \`${point.shortSha}\``,
-    `- CI run: [#${point.runNumber}](${point.runUrl})`,
-    `- Run date: ${compatibilityDate(point.createdAt)}${point.stale ? " (last complete report)" : ""}`,
-    ...(degraded.length > 0
-      ? [
-          // Targets come from the latest run, which differs from `point`
-          // when that run is incomplete: name the run they belong to.
-          `- Degraded workloads in the latest report${
-            point.stale && data.latest
-              ? ` ([#${data.latest.runNumber}](${data.latest.runUrl}), ${compatibilityDate(data.latest.createdAt)})`
-              : ""
-          }: ${degraded.map((target) => target.name).join(", ")}`,
-        ]
-      : []),
   ];
 }
 
-export function renderPerformanceMarkdown(
-  data: PerformanceDashboardData,
-): string {
-  const body =
-    data.status === "ready"
-      ? [
-          ...performanceSuiteMarkdown("awfy", data.awfy),
-          "",
-          ...performanceSuiteMarkdown("jetstream", data.jetstream),
-        ]
-      : [
-          "## Latest main-branch result",
-          "",
-          // The HTML dashboard shows the loader's diagnosis; carry the same one.
-          data.message ??
-            "The current performance reports are temporarily unavailable.",
-          "",
-          "Open the HTML dashboard or CI workflow for status.",
-        ];
+export function renderPerformanceMarkdown(view: PerformanceView): string {
+  const suites = Object.entries(PERFORMANCE_SUITE_LABELS).flatMap(
+    ([key, label]) => {
+      const suite = view.suites[key as keyof PerformanceView["suites"]];
+      const cpu = suite && selectedCpu(suite, undefined);
+      if (!suite || !cpu) {
+        return [`## ${label}`, "", "There is no complete result yet.", ""];
+      }
+      // Every run on every CPU is in the JSON.
+      const [cpus, workloads] = performanceFigures(
+        suite,
+        key as keyof PerformanceView["suites"],
+        cpu,
+      );
+      return [
+        `## ${label}`,
+        "",
+        whatIsShown(suite),
+        "",
+        ...figureTable(cpus),
+        ...(suite.workloads.length > 0
+          ? [...figureTable(workloads), workloadsReading(suite), ""]
+          : []),
+        `[CI run #${suite.latest.runNumber}](${suite.latest.runUrl}), commit \`${suite.latest.commit}\`.`,
+        "",
+      ];
+    },
+  );
 
   return [
     frontmatter(
-      "Performance Barometer - GocciaScript",
-      "GocciaScript's interpreter and its JIT against QuickJS, the bar for its first performance target, generated from the same data as the Performance Barometer page.",
+      "Performance - GocciaScript",
+      "How fast GocciaScript runs next to QuickJS, Node.js and JavaScriptCore, from the same data as the Performance page.",
     ),
     "",
-    "# Performance Barometer",
+    `# ${performanceClaim(view)}`,
     "",
-    "This is the concise Markdown representation of the GocciaScript Performance Barometer page. It is generated from the same retained main-branch AWFY and JetStream 3 reports as the HTML dashboard.",
+    HOW_TO_READ,
     "",
-    `A ratio compares an engine with QuickJS on the same pinned workloads: 1.00x means aligned, and above 1.00x means the engine was proportionally slower. The first performance target is an interpreter faster than QuickJS: the GocciaScript interpreter's two QuickJS ratios below 1.00x on every shipped platform. These reports measure Linux x64, where the default GocciaScript build runs hot code through its JIT; the interpreter is the same build run with GOCCIA_JIT=0, and runs before ${GOCCIA_JIT_DEFAULT_SINCE_LABEL} measured a build without a JIT, so they count as the interpreter. Node.js with --jitless and JavaScriptCore (JSC) with its JIT off are interpreter-class context comparators that the target does not count; Node.js and JSC, each with its JIT, are shown for scale. Because hosted CI runners span multiple CPU models and cross-engine ratios shift across hardware, the dashboard tracks each run's runner hardware class and compares trends within one CPU class while keeping older unrecorded reports readable.`,
+    ...(view.status === "ready"
+      ? suites
+      : [
+          // The page shows the loader's diagnosis; carry the same one.
+          view.message ??
+            "The current performance reports are temporarily unavailable.",
+          "",
+        ]),
+    "## How it is measured",
     "",
-    ...body,
-    "",
+    ...HOW_MEASURED.flatMap((text) => [text, ""]),
     "## Links",
     "",
     list([
-      "[Open the dashboard](/performance)",
-      "[Benchmark docs](/docs/benchmarks)",
-      `[CI workflow](${data.source.workflowUrl})`,
+      "[Performance page, with charts](/performance)",
+      "[Method and commands](/docs/benchmarks)",
+      "[Every run as JSON](/api/performance/dashboard)",
+      `[CI workflow](${GITHUB_REPO_URL}/actions/workflows/ci.yml)`,
     ]),
+  ].join("\n");
+}
+
+export function renderResultsMarkdown(
+  test262: Test262DashboardData,
+  performance: PerformanceView,
+  checks: CheckResult[],
+): string {
+  const summary = latestTest262Summary(test262);
+  const run = summary && test262.latest;
+  const { awfy } = performance.suites;
+  const summaryOfChecks = checksSummary(checks);
+  return [
+    frontmatter(
+      "Results - GocciaScript",
+      "What GocciaScript is tested on and how the latest runs went, from the same data as the Results page.",
+    ),
+    "",
+    `# ${RESULTS_TITLE}`,
+    "",
+    RESULTS_READING,
+    "",
+    `## ${conformanceClaim(summary)}`,
+    "",
+    ABOUT_TEST262,
+    "",
+    run ? conformanceDay(run.createdAt) : RESULT_UNREADABLE,
+    "",
+    list([
+      "[Results by area](/compatibility)",
+      ...(run ? [`[Latest test262 run](${run.runUrl})`] : []),
+    ]),
+    "",
+    `## ${performanceClaim(performance)}`,
+    "",
+    (awfy && performanceRange(awfy)) || RESULT_UNREADABLE,
+    "",
+    list([
+      "[Every CPU, workload and engine](/performance)",
+      ...(awfy ? [`[Latest benchmark run](${awfy.latest.runUrl})`] : []),
+    ]),
+    "",
+    `## ${CHECKS_TITLE}`,
+    "",
+    ...(summaryOfChecks ? [summaryOfChecks, ""] : []),
+    list(
+      checks.map(
+        (check) =>
+          `**${check.when}.** ${checkState(check)}. ${check.what} [${linkText(check)}](${check.latest?.url ?? check.runsUrl})`,
+      ),
+    ),
+    "",
+    "[How GocciaScript is tested](/docs/testing)",
   ].join("\n");
 }
 
@@ -601,83 +607,72 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
 }
 
 function sandboxMarkdown(): string {
-  const gocciaFlow = TOOL_CALL_FLOWS.goccia;
-  const runnerCommand = `# run from the directory holding goccia.json and main.js
-# once: review and trust the sandbox section
-./build/GocciaRunner --trust goccia.json
-
-./build/GocciaRunner main.js --diff=unified`;
-  const sandboxConfig = `{
-  "sandbox": {
-    "copy": ["project=/", "tools"],
-    "copy-rw": ["out"]
-  },
-  "max-fs-bytes": "32MiB"
-}`;
-  const vfsScript = `import fs from "fs";
-import { $, runScript } from "goccia";
-
-fs.mkdirSync("/out", { recursive: true });
-fs.writeFileSync("/out/summary.txt", "ready\\n");
-
-const audit = runScript("/tools/audit.js", {
-  sandbox: true,
-  copy: ["/tools/audit.js", "/out=/input"],
-  diff: true,
-});
-
-console.log(await $\`cat /out/summary.txt\`.text());
-console.log(audit.diff);`;
-
-  return [
-    frontmatter(
-      "Sandbox - GocciaScript",
-      "AI-agent execution under explicit host control, with capability gates, limits, structured results, and a virtual filesystem of copied inputs.",
-    ),
-    "",
-    "# Sandbox",
-    "",
-    "GocciaRunner's sandbox mode, a reference host built on the engine's capability model, runs AI-agent scripts under explicit host-defined capabilities. Scripts receive only the data, modules, and capabilities the host provides, run with explicit limits, and return structured results that the host can inspect.",
-    "",
-    "In filesystem workflows, host paths are copied into a virtual filesystem, sandbox writes stay in that filesystem, and changes are surfaced as explicit diffs.",
-    "",
-    "## Agent flow",
-    "",
-    list([
-      "AI agent emits GocciaScript via a tool call.",
-      "Goccia sandbox runs the script over `--copy` inputs and any `--modules` named on the command line, with capability gates, timeout, and memory cap.",
-      "The host receives a structured JSON result.",
+  const sample = (one: RunSample) => [
+    ...one.files.flatMap(({ name, language, text }) => [
+      `\`${name}\`:`,
+      "",
+      fence(text.trimEnd(), language),
+      "",
     ]),
+    ...one.options.flatMap((option) => [
+      fence(
+        [
+          `$ ${commandLine(one, option)}`,
+          ...outputLines(option.output).map(({ text }) => text),
+        ].join("\n"),
+        "text",
+      ),
+      "",
+    ]),
+  ];
+  return [
+    frontmatter("Sandbox - GocciaScript", SANDBOX_DESCRIPTION),
     "",
-    "## Virtual filesystem runner",
+    `# ${SANDBOX_TITLE}`,
     "",
-    'GocciaRunner\'s sandbox mode runs the entry inside an isolated virtual filesystem. `--copy` and the `sandbox` section of `goccia.json` copy files in before execution; they are snapshots, not live mounts, and only `--copy-rw` inputs are written back after a successful run. Source can import `"fs"` for Node-compatible synchronous, callback, and promise methods over the sandbox filesystem, and `"goccia"` for shell commands or nested execution.',
+    SANDBOX_INTRO,
     "",
-    fence(runnerCommand, "bash"),
+    ...sample(TASK),
+    "[Install](/installation)",
     "",
-    "`goccia.json`:",
+    `## ${LIMITS_TITLE}`,
     "",
-    fence(sandboxConfig, "json"),
+    LIMITS_ALWAYS,
     "",
-    "Inside the sandbox:",
+    ...LIMITS.flatMap((limit) => [
+      `### ${limit.label}: \`${limit.flag}\``,
+      "",
+      limit.text,
+      "",
+      ...sample(limit),
+    ]),
+    link(LIMITS_LINK),
     "",
-    fence(vfsScript, "javascript"),
+    `## ${HOSTS_TITLE}`,
     "",
-    "## Tool-call comparison",
+    HOSTS_TEXT,
     "",
-    `Task: ${TOOL_CALL_TASK}`,
+    ...PROGRAMS.flatMap((program) => [
+      `${program.label}:`,
+      "",
+      ...sampleLines(program),
+      "",
+    ]),
+    link(HOSTS_LINK),
     "",
-    "A typical shell-tool flow takes several dependent calls. The GocciaScript flow handles the same task in one sandboxed call:",
+    `## ${ONE_CALL.title}`,
     "",
-    fence(gocciaFlow.steps[0]?.call ?? "", "js"),
+    ONE_CALL.text,
     "",
-    "Result:",
+    list(ONE_CALL.figures.map(({ value, text }) => `**${value}** ${text}`)),
     "",
-    fence(gocciaFlow.steps[0]?.result ?? "", "json"),
+    link(ONE_CALL.link),
     "",
-    "## Sandbox preview",
+    `## ${ADD_TITLE}`,
     "",
-    "The interactive page lets you edit a script and JSON globals, execute the runtime, and inspect the host result.",
+    list(
+      ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
+    ),
   ].join("\n");
 }
 
@@ -691,17 +686,26 @@ export async function createSiteMarkdown(
   switch (route.kind) {
     case "home":
       return homeMarkdown();
+    case "docs-index":
+      return renderDocsIndexMarkdown();
     case "docs":
       return docsMarkdown(route.id);
     case "installation":
-      return installationMarkdown();
+      return renderInstallationMarkdown(await fetchLatestRelease());
     case "compatibility": {
       const data = await loadTest262DashboardData();
       return renderCompatibilityMarkdown(data);
     }
     case "performance": {
-      const data = await loadPerformanceDashboardData();
-      return renderPerformanceMarkdown(data);
+      return renderPerformanceMarkdown(await loadPerformanceView());
+    }
+    case "results": {
+      const [test262, performance, checks] = await Promise.all([
+        loadTest262DashboardData(),
+        loadPerformanceView(),
+        loadCheckResults(),
+      ]);
+      return renderResultsMarkdown(test262, performance, checks);
     }
     case "playground":
       return playgroundMarkdown(searchParams);

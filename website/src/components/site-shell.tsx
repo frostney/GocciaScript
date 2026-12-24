@@ -1,230 +1,176 @@
 "use client";
 
-import { AppShell } from "@astryxdesign/core/AppShell";
+import { Icon } from "@astryxdesign/core/Icon";
 import { IconButton } from "@astryxdesign/core/IconButton";
-import { LinkProvider } from "@astryxdesign/core/Link";
-import { MobileNav } from "@astryxdesign/core/MobileNav";
-import { SideNavItem, SideNavSection } from "@astryxdesign/core/SideNav";
-import { TopNav, TopNavHeading, TopNavItem } from "@astryxdesign/core/TopNav";
-import Image from "next/image";
+import { LinkProvider, Link as TextLink } from "@astryxdesign/core/Link";
+import { TopNav, TopNavItem } from "@astryxdesign/core/TopNav";
+import { VStack } from "@astryxdesign/core/VStack";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { GithubIcon, MoonIcon, SunIcon } from "@/components/icons";
+import { type ComponentType, useEffect, useId, useState } from "react";
+import { MoonIcon, SunIcon } from "@/components/icons";
+import { LogoMark } from "@/components/logo-mark";
+import type { PhoneMenuProps } from "@/components/phone-menu";
+import { useSiteTheme } from "@/components/site-theme";
 import { GITHUB_REPO_URL } from "@/lib/github";
+import { chooseTheme } from "@/lib/theme";
 
-type Theme = "cream" | "espresso";
-
-const TABS = [
-  { label: "Home", href: "/" },
-  { label: "Installation", href: "/installation" },
+const PAGES = [
   { label: "Docs", href: "/docs" },
-  { label: "Compatibility", href: "/compatibility" },
-  { label: "Performance", href: "/performance" },
   { label: "Playground", href: "/playground" },
   { label: "Sandbox", href: "/sandbox" },
-] as const;
+  {
+    label: "Results",
+    href: "/results",
+    // The pages with the details, which have no entry of their own.
+    parts: ["/compatibility", "/performance"],
+  },
+  { label: "Install", href: "/installation" },
+] satisfies { label: string; href: string; parts?: string[] }[];
 
-function isActive(pathname: string, href: string): boolean {
-  return href === "/" ? pathname === "/" : pathname.startsWith(href);
-}
+/** Where the menu button takes the place of the links, as in `globals.css`. */
+const PHONE_MENU = "(width < 720px)";
 
-export function SiteShell({ children }: { children: React.ReactNode }) {
-  const [conformancePercent, setConformancePercent] = useState<string | null>(
-    null,
-  );
-  const [theme, setTheme] = useState<Theme>("cream");
-  const userOverrideRef = useRef(false);
+const isActive = (pathname: string, page: (typeof PAGES)[number]) =>
+  [page.href, ...(page.parts ?? [])].some((path) => pathname.startsWith(path));
+
+/** The header, the page and the footer, which the layout renders on the server.
+ *  Astryx's `AppShell` would frame the same, but brings the animations of side
+ *  panels the site does not have. */
+export function SiteShell({
+  children,
+  footer,
+}: {
+  children: React.ReactNode;
+  footer: React.ReactNode;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuId = useId();
+  const [PhoneMenu, setPhoneMenu] =
+    useState<ComponentType<PhoneMenuProps> | null>(null);
+  const theme = useSiteTheme();
   const pathname = usePathname() ?? "/";
 
+  // The menu is loaded where its button is on show. A tap that comes first
+  // opens it as soon as it is there, and one after a failed load tries again.
+  const loadPhoneMenu = () => {
+    if (PhoneMenu) return;
+    import("@/components/phone-menu").then(
+      (menu) => setPhoneMenu(() => menu.PhoneMenu),
+      () => setMenuOpen(false),
+    );
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per page, and again when the window becomes narrow
   useEffect(() => {
-    const controller = new AbortController();
-    async function loadHeadline() {
-      try {
-        const response = await fetch("/api/test262/headline", {
-          signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const data = await response.json();
-        if (!controller.signal.aborted && typeof data.percent === "string") {
-          setConformancePercent(data.percent);
-        }
-      } catch {
-        // The live figure is optional; leave navigation unchanged on failure.
-      }
-    }
-    void loadHeadline();
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    const fromDom = document.documentElement.dataset.theme;
-    if (fromDom === "espresso" || fromDom === "cream") setTheme(fromDom);
-
-    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    if (!media) return;
-    if (fromDom !== "espresso" && fromDom !== "cream") {
-      setTheme(media.matches ? "espresso" : "cream");
-    }
-    const onChange = (event: MediaQueryListEvent) => {
-      if (!userOverrideRef.current) {
-        setTheme(event.matches ? "espresso" : "cream");
-      }
+    const narrow = window.matchMedia(PHONE_MENU);
+    const load = () => {
+      if (narrow.matches) loadPhoneMenu();
+      else setMenuOpen(false);
     };
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
+    load();
+    narrow.addEventListener("change", load);
+    return () => narrow.removeEventListener("change", load);
   }, []);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
-
-  const navigation = (
-    <div className="astryx-desktop-nav">
-      {TABS.map((tab) => (
-        <TopNavItem
-          key={tab.href}
-          as={Link}
-          href={tab.href}
-          label={tab.label}
-          isSelected={isActive(pathname, tab.href)}
-        />
-      ))}
-    </div>
-  );
-
-  const mobileNavigation = (
-    <MobileNav header="GocciaScript" label="Primary navigation" side="end">
-      <SideNavSection title="Explore" isHeaderHidden>
-        {TABS.map((tab) => (
-          <SideNavItem
-            key={tab.href}
-            as={Link}
-            href={tab.href}
-            label={
-              tab.href === "/compatibility" && conformancePercent
-                ? `Compatibility · test262 ${conformancePercent}`
-                : tab.label
-            }
-            isSelected={isActive(pathname, tab.href)}
-          />
-        ))}
-        <SideNavItem
-          href={GITHUB_REPO_URL}
-          label="GitHub"
-          icon={<GithubIcon size={16} />}
-        />
-      </SideNavSection>
-    </MobileNav>
-  );
 
   return (
     <LinkProvider component={Link}>
       <div className="shell" data-screen-label="GocciaScript website">
-        <AppShell
-          height="auto"
-          variant="section"
-          contentPadding={0}
-          mobileNav={{ content: mobileNavigation, breakpoint: "lg" }}
-          topNav={
-            <TopNav
-              className="site-top-nav"
-              label="Primary navigation"
-              heading={
-                <TopNavHeading
-                  as={Link}
-                  logo={
-                    <span className="astryx-brand">
-                      <Image
-                        src="/logo.png"
-                        alt=""
-                        width={36}
-                        height={36}
-                        priority
-                      />
-                      <span>
-                        Goccia<em>Script</em>
-                      </span>
-                    </span>
-                  }
-                  logoLabel="GocciaScript home"
-                  headingHref="/"
-                />
-              }
-              startContent={navigation}
-              endContent={
-                <div className="astryx-nav-actions">
-                  <IconButton
-                    label={
-                      theme === "espresso"
-                        ? "Switch to light mode"
-                        : "Switch to dark mode"
-                    }
-                    icon={
-                      theme === "espresso" ? (
-                        <SunIcon size={14} />
-                      ) : (
-                        <MoonIcon size={14} />
-                      )
-                    }
-                    variant="ghost"
-                    size="sm"
-                    aria-pressed={theme === "espresso"}
-                    onClick={() => {
-                      userOverrideRef.current = true;
-                      setTheme(theme === "espresso" ? "cream" : "espresso");
-                    }}
-                  />
-                  <div className="astryx-desktop-actions">
-                    {conformancePercent && (
-                      <Link
-                        className="nav-conformance"
-                        href="/compatibility"
-                        aria-label={`test262 ${conformancePercent}: live pass rate on main, runs in both modes combined. Open the compatibility dashboard`}
-                      >
-                        test262 {conformancePercent}
-                      </Link>
-                    )}
-                    <a
-                      className="nav-cta"
-                      href={GITHUB_REPO_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <GithubIcon size={14} />
-                      <span>GitHub</span>
-                    </a>
-                  </div>
-                </div>
-              }
-            />
-          }
+        <TextLink
+          href="#content"
+          color="inherit"
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+            // Without a step in the history for it.
+            event.preventDefault();
+            document.getElementById("content")?.focus();
+          }}
         >
-          {children}
-        </AppShell>
-
-        <footer className="footer">
-          <div className="container footer-inner">
-            <div className="footer-brand-row">
-              <div className="footer-brand">
-                <Image src="/logo.png" alt="" width={28} height={28} />
+          Skip to content
+        </TextLink>
+        <VStack as="header">
+          <TopNav
+            className="site-top-nav"
+            label="Primary navigation"
+            heading={
+              <Link
+                className="site-brand"
+                href="/"
+                aria-label="GocciaScript home"
+              >
+                <LogoMark size={36} />
                 <span>
-                  Goccia<em className="text-accent italic">Script</em>
+                  Goccia<em>Script</em>
                 </span>
+              </Link>
+            }
+            endContent={
+              <div className="site-nav-actions">
+                <div className="site-desktop-nav">
+                  {PAGES.map((page) => (
+                    <TopNavItem
+                      key={page.href}
+                      as={Link}
+                      href={page.href}
+                      label={page.label}
+                      isSelected={isActive(pathname, page)}
+                    />
+                  ))}
+                  <TopNavItem href={GITHUB_REPO_URL} label="GitHub" />
+                </div>
+                <IconButton
+                  label={
+                    theme === "dark"
+                      ? "Switch to light mode"
+                      : "Switch to dark mode"
+                  }
+                  icon={
+                    theme === "dark" ? (
+                      <SunIcon size={14} />
+                    ) : (
+                      <MoonIcon size={14} />
+                    )
+                  }
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={theme === "dark"}
+                  onClick={() =>
+                    chooseTheme(theme === "dark" ? "light" : "dark")
+                  }
+                />
+                <IconButton
+                  label="Open navigation"
+                  icon={<Icon icon="menu" />}
+                  variant="ghost"
+                  aria-haspopup="dialog"
+                  aria-expanded={menuOpen}
+                  aria-controls={PhoneMenu ? menuId : undefined}
+                  onClick={() => {
+                    setMenuOpen(true);
+                    loadPhoneMenu();
+                  }}
+                />
               </div>
-              <small className="text-ink-3 text-[0.82rem]">
-                — A drop of JavaScript, built for embedding.
-              </small>
-            </div>
-          </div>
-          <div className="mt-16">
-            <div className="container">
-              <div className="border-t border-rule-soft pt-6 text-[0.8rem] text-ink-3">
-                <span>© 2026 GocciaScript contributors</span>
-              </div>
-            </div>
-          </div>
-        </footer>
+            }
+          />
+        </VStack>
+        {PhoneMenu && (
+          <PhoneMenu
+            id={menuId}
+            isOpen={menuOpen}
+            onOpenChange={setMenuOpen}
+            links={PAGES.map((page) => ({
+              href: page.href,
+              label: page.label,
+              isSelected: isActive(pathname, page),
+            }))}
+          />
+        )}
+
+        <VStack as="main" id="content" tabIndex={-1}>
+          {children}
+        </VStack>
+
+        {footer}
       </div>
     </LinkProvider>
   );

@@ -165,7 +165,7 @@ type
     function SortedPaths(const AFs: TSandboxVirtualFileSystem): TStringArray;
     procedure AppendJsonChange(const ABuilder: TUnicodeStringList;
       var AFirst: Boolean; const AKind, APath: string;
-      const AOldBytes, ANewBytes: Int64);
+      const AOldBytes, ANewBytes: Int64; const AMoreFields: string = '');
     procedure AppendJsonMetadataChange(const ABuilder: TUnicodeStringList;
       var AFirst: Boolean; const APath: string;
       const ABaselineStat, ACurrentStat: TSandboxFsStat);
@@ -185,7 +185,10 @@ type
     destructor Destroy; override;
 
     procedure CaptureBaseline;
-    function DiffJson(const AIncludeMetadata: Boolean = False): string;
+    { AIncludeContents: each change that leaves a file carries its bytes, so
+      a host can apply the diff without reading the sandbox. }
+    function DiffJson(const AIncludeMetadata: Boolean = False;
+      const AIncludeContents: Boolean = False): string;
     function DiffUnified(const AIncludeMetadata: Boolean = False): string;
 
     property Fs: TSandboxVirtualFileSystem read FFs;
@@ -210,6 +213,7 @@ uses
   NumericText,
   TextSemantics,
 
+  Goccia.Base64,
   Goccia.EngineFault,
   Goccia.JSON.Utils,
   Goccia.NativeLimits,
@@ -603,13 +607,14 @@ end;
 
 procedure TGocciaSandboxContext.AppendJsonChange(
   const ABuilder: TUnicodeStringList; var AFirst: Boolean;
-  const AKind, APath: string; const AOldBytes, ANewBytes: Int64);
+  const AKind, APath: string; const AOldBytes, ANewBytes: Int64;
+  const AMoreFields: string);
 begin
   if not AFirst then
     ABuilder[ABuilder.Count - 1] := ABuilder[ABuilder.Count - 1] + ',';
   ABuilder.Add('    { "kind": "' + EscapeJSONString(AKind) + '", "path": "' +
     EscapeJSONString(APath) + '", "oldBytes": ' + IntToStr(AOldBytes) +
-    ', "newBytes": ' + IntToStr(ANewBytes) + ' }');
+    ', "newBytes": ' + IntToStr(ANewBytes) + AMoreFields + ' }');
   AFirst := False;
 end;
 
@@ -707,7 +712,7 @@ begin
 end;
 
 function TGocciaSandboxContext.DiffJson(
-  const AIncludeMetadata: Boolean): string;
+  const AIncludeMetadata, AIncludeContents: Boolean): string;
 var
   Builder: TUnicodeStringList;
   CurrentPaths: TStringArray;
@@ -717,6 +722,16 @@ var
   Path: string;
   CurrentStat: TSandboxFsStat;
   BaselineStat: TSandboxFsStat;
+
+  function ContentsField: string;
+  begin
+    if AIncludeContents and (CurrentStat.Kind = nkFile) then
+      Result := ', "contents": "' +
+        EncodeBase64Standard(FFs.SnapshotReadAllBytes(Path)) + '"'
+    else
+      Result := '';
+  end;
+
 begin
   { Not a TStringList: its lines would hold each path in the process code
     page. }
@@ -741,7 +756,7 @@ begin
       begin
         if CurrentStat.Kind = nkFile then
           AppendJsonChange(Builder, First, 'create', Path, 0,
-            CurrentStat.Size)
+            CurrentStat.Size, ContentsField)
         else
           AppendJsonChange(Builder, First, 'mkdir', Path, 0, 0);
         Continue;
@@ -751,7 +766,7 @@ begin
       if CurrentStat.Kind <> BaselineStat.Kind then
       begin
         AppendJsonChange(Builder, First, 'replace', Path,
-          BaselineStat.Size, CurrentStat.Size);
+          BaselineStat.Size, CurrentStat.Size, ContentsField);
         Continue;
       end;
 
@@ -759,7 +774,7 @@ begin
       begin
         if not FFs.SnapshotSameBytes(Path, FBaseline, Path) then
           AppendJsonChange(Builder, First, 'modify', Path,
-            BaselineStat.Size, CurrentStat.Size);
+            BaselineStat.Size, CurrentStat.Size, ContentsField);
       end;
     end;
 
@@ -800,6 +815,40 @@ begin
   end;
 end;
 
+{ Whether the text's last line has its line break; a text without lines misses
+  none. }
+function EndsLine(const AText: string): Boolean;
+begin
+  Result := (AText = '') or (AText[Length(AText)] = #10);
+end;
+
+{ Each line of AText after AMark, ended by sLineBreak. AShowMissingEnd says so
+  where the last line has no line break. }
+function MarkedLines(const AMark, AText: string;
+  const AShowMissingEnd: Boolean): string;
+var
+  Lines: TUnicodeStringList;
+  LineStart, LineEnd: Integer;
+begin
+  Lines := TUnicodeStringList.Create;
+  try
+    LineStart := 1;
+    while LineStart <= Length(AText) do
+    begin
+      LineEnd := Pos(#10, AText, LineStart);
+      if LineEnd = 0 then
+        LineEnd := Length(AText) + 1;
+      Lines.Add(AMark + Copy(AText, LineStart, LineEnd - LineStart));
+      LineStart := LineEnd + 1;
+    end;
+    if AShowMissingEnd and not EndsLine(AText) then
+      Lines.Add('\ No newline at end of file');
+    Result := JoinLines(Lines);
+  finally
+    Lines.Free;
+  end;
+end;
+
 function TGocciaSandboxContext.DiffUnified(
   const AIncludeMetadata: Boolean): string;
 var
@@ -808,6 +857,8 @@ var
   I: Integer;
   Path: string;
   Shown: string;
+  OldText, NewText: string;
+  EndsDiffer: Boolean;
   CurrentStat: TSandboxFsStat;
   BaselineStat: TSandboxFsStat;
 begin
@@ -831,10 +882,18 @@ begin
     Result := Result + '--- ' + Shown + sLineBreak;
     Result := Result + '+++ ' + Shown + sLineBreak;
     Result := Result + '@@ sandbox file changed @@' + sLineBreak;
+    NewText := FFs.SnapshotReadAllText(Path);
     if Assigned(FBaseline) and FBaseline.IsFile(Path) then
-      Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
-        sLineBreak;
-    Result := Result + '+' + FFs.SnapshotReadAllText(Path) + sLineBreak;
+    begin
+      OldText := FBaseline.SnapshotReadAllText(Path);
+      { Two texts that differ in their last line break only would look the
+        same without the marker diff writes. }
+      EndsDiffer := EndsLine(OldText) <> EndsLine(NewText);
+      Result := Result + MarkedLines('-', OldText, EndsDiffer) +
+        MarkedLines('+', NewText, EndsDiffer);
+    end
+    else
+      Result := Result + MarkedLines('+', NewText, False);
   end;
 
   for I := 0 to High(BaselinePaths) do
@@ -846,8 +905,8 @@ begin
     Result := Result + '--- ' + Shown + sLineBreak;
     Result := Result + '+++ ' + Shown + sLineBreak;
     Result := Result + '@@ sandbox file deleted @@' + sLineBreak;
-    Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
-      sLineBreak;
+    Result := Result +
+      MarkedLines('-', FBaseline.SnapshotReadAllText(Path), False);
   end;
 
   if AIncludeMetadata and Assigned(FBaseline) then
