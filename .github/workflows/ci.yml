@@ -1962,7 +1962,8 @@ jobs:
               ;;
           esac
 
-  # Proposes the release to frostney/homebrew-tap. When this fails, or is skipped
+  # Moves the formula in frostney/homebrew-tap to the release: opens a pull
+  # request there and merges it once its checks pass. When this fails, or is skipped
   # because `release` failed after publishing, the tag's CI run is red;
   # homebrew.yml can then be run by hand.
   homebrew:
