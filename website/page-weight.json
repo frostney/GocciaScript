@@ -1,6 +1,6 @@
 {
   "/": {
-    "js": 318,
+    "js": 319,
     "css": 47
   },
   "/compatibility": {
@@ -16,15 +16,19 @@
     "css": 47
   },
   "/performance": {
-    "js": 350,
+    "js": 351,
     "css": 47
   },
   "/playground": {
     "js": 322,
     "css": 47
   },
+  "/results": {
+    "js": 256,
+    "css": 47
+  },
   "/sandbox": {
-    "js": 303,
+    "js": 304,
     "css": 47
   }
 }

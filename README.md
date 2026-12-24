@@ -31,7 +31,9 @@ Today the host is a FreePascal application; see
   the current result by area, rendered from the published reports.
 - **Tested beyond the spec.** 40,000+ JavaScript tests run on every pull
   request that changes the engine, and on six targets on main, with
-  differential suites checked against Bun and Vitest.
+  differential suites checked against Bun and Vitest. The
+  [results page](https://www.gocciascript.dev/results) shows how the latest
+  runs went.
 - **Fuzzed and memory-checked.** Every night the engine and its heap snapshot
   reader are [fuzzed](https://github.com/frostney/GocciaScript/actions/workflows/fuzz.yml),
   and the full test suite runs under FreePascal's heap checker and under
