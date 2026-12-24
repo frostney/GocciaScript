@@ -415,3 +415,19 @@ test("a division in parentheses after a new expression's < is an operand in Java
 
   expect(new One < (four / 2) > (0)).toBe(true);
 });
+
+test("type arguments before '(' work while a template after '>' stays a comparison in JavaScript", () => {
+  class Box {
+    constructor(value) {
+      this.value = value;
+    }
+    valueOf() {
+      return 1;
+    }
+  }
+  const b = 2;
+  const c = 7;
+
+  expect(new Box < b > (c).value).toBe(7);
+  expect(new Box < b > `0`).toBe(true);
+});

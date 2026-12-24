@@ -138,6 +138,14 @@ type
     FIsTypeScript: Boolean;
     FNewEnd: Integer;
     FCalleeEnd: Integer;
+    // FNewTypeArgumentsEnd is the FLastSignificant of the '>' closing a `new`
+    // expression's type arguments, and FNewTemplateEnd is the closing '`' of a
+    // tagged template continuing that callee, so chained type arguments and
+    // templates (`new A<B>`t`<C>`u``, `new A<B>`t`<C>/5`) stay inside `new`
+    // without letting a trailing `.x` after the template look like a `new`
+    // callee.
+    FNewTypeArgumentsEnd: Integer;
+    FNewTemplateEnd: Integer;
     FBracketDepth: Integer;
     FCalleeBrackets: array of Integer;
     // The last character copied that is neither whitespace nor part of a
@@ -908,6 +916,7 @@ begin
   if ListEnd = 0 then
     Exit;
   FTypeEnd := ListEnd;
+  FNewTypeArgumentsEnd := ListEnd - 1;
   if ListEnd > FTypeScannedTo then
     FTypeScannedTo := ListEnd;
 end;
@@ -3279,7 +3288,7 @@ procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
   Before, GuardPosition, BraceDepth, ParenDepth: Integer;
-  HasLessThan, IsCallee: Boolean;
+  HasLessThan, IsCallee, ContinuesCallee: Boolean;
   Context: TScanContext;
 begin
   if AContainer then
@@ -3334,7 +3343,14 @@ begin
 
       if C = '`' then
       begin
+        Before := FLastSignificant;
+        ContinuesCallee := FIsTypeScript and
+          (((FCalleeEnd > 0) and (Before = FCalleeEnd)) or
+           ((FNewTypeArgumentsEnd > 0) and (Before = FNewTypeArgumentsEnd)) or
+           ((FNewTemplateEnd > 0) and (Before = FNewTemplateEnd)));
         CopyTemplate;
+        if ContinuesCallee then
+          FNewTemplateEnd := FLastSignificant;
         Continue;
       end;
 
@@ -3364,8 +3380,9 @@ begin
         Continue;
       end;
 
-      if (C = '<') and (FCalleeEnd > 0) and (FLastSignificant = FCalleeEnd) and
-         (FPos >= FTypeEnd) then
+      if (C = '<') and (FPos >= FTypeEnd) and
+         (((FCalleeEnd > 0) and (FLastSignificant = FCalleeEnd)) or
+          ((FNewTemplateEnd > 0) and (FLastSignificant = FNewTemplateEnd))) then
         NoteNewTypeArguments;
 
       if IsJSXStart then
@@ -3387,6 +3404,8 @@ begin
         // Its tokens were not copied, so FLastSignificant may not have moved.
         FNewEnd := 0;
         FCalleeEnd := 0;
+        FNewTypeArgumentsEnd := 0;
+        FNewTemplateEnd := 0;
         Continue;
       end;
 
