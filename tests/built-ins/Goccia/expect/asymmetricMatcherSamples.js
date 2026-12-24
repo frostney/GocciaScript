@@ -92,6 +92,14 @@ describe("toString and toAsymmetricMatcher", () => {
 });
 
 describe("a sample's contents", () => {
+  test.each([
+    ["a typed array", new Uint8Array([1, 2]), "[1, 2]"],
+    ["an ArrayBuffer", new Uint8Array([1, 2]).buffer, "[1, 2]"],
+    ["a BigInt64Array", new BigInt64Array([1n]), '{"0": 1n}'],
+  ])("%s prints without its name, as in Vitest", (_name, value, text) => {
+    expect(expectedText(1, expect.arrayContaining([value]))).toBe(`ArrayContaining [${text}]`);
+  });
+
   test("an expect.not matcher in another's sample prints with its own sample", () => {
     expect(expectedText([], expect.arrayContaining([expect.not.stringContaining("x"), expect.not.toBeOneOf([1])]))).toBe(
       'ArrayContaining [StringNotContaining "x", not.toBeOneOf<[1]>]',
