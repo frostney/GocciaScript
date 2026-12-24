@@ -727,7 +727,7 @@ only with what the host copies in, and can import `"fs"` and `"goccia"`
 ([Sandbox Modules](built-ins.md#sandbox-modules)).
 `--sandbox`, any `--copy` or `--copy-rw` input, or a trusted
 [`sandbox` config section](#the-sandbox-config-section) turns sandbox mode on.
-The options and diff output are listed under
+[Running Code You Don't Trust](sandbox.md) is the guide; the options and diff output are in
 [Build System — GocciaRunner sandbox mode](build-system.md#gocciarunner-sandbox-mode).
 
 Sandbox mode is the reference host for code that AI agents generate. An agent

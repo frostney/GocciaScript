@@ -133,6 +133,13 @@ whose `linux-x64` binaries need more than the build image's glibc
 
 ### Running in the browser
 
+The [Sandbox page](https://www.gocciascript.dev/sandbox) runs its scripts in the
+browser only, with the module of the release the playground starts with
+(`src/lib/sandbox-engine.ts`). Without a module, it shows the recorded output
+and no **Run** button. Its runs use the same worker, WASI host, limits, ICU data and
+fetch device as the playground's, which the rest of this section describes. It has
+no server to fall back to.
+
 For a version with `wasm`, the playground runs scripts in the browser by
 default and shows **Run in browser**, ticked
 ([ADR 0236](../docs/adr/0236-playground-runs-webassembly-modules-in-the-browser.md),
@@ -219,7 +226,7 @@ the limits
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
 `WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`
 runs the device against a stand-in `XMLHttpRequest`, and
-`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` and `src/__tests__/examples.test.ts` run the
+`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts`, `src/__tests__/examples.test.ts` and `src/__tests__/sandbox-samples.test.ts` run the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
 `pr.yml` does with the modules it builds; elsewhere those real-module tests are

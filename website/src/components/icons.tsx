@@ -33,13 +33,6 @@ function Icon({
   );
 }
 
-export const ShieldIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M12 3 L 19 6 V 12 C 19 16.5 15.5 20 12 21 C 8.5 20 5 16.5 5 12 V 6 Z" />
-    <path d="M9 12 l 2 2 l 4 -4" />
-  </Icon>
-);
-
 export const RunIcon = (p: IconProps) => (
   <Icon {...p} fill="currentColor" sw={0}>
     <path d="M7 5 v 14 l 12 -7 z" />
@@ -57,21 +50,6 @@ export const BookIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 5 C 9 3.5 6 3.5 3 4 V 19 C 6 18.5 9 18.5 12 20 C 15 18.5 18 18.5 21 19 V 4 C 18 3.5 15 3.5 12 5 z" />
     <path d="M12 5 V 20" />
-  </Icon>
-);
-
-export const BotIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="4" y="7" width="16" height="12" rx="3" />
-    <circle cx="9" cy="13" r="1" fill="currentColor" />
-    <circle cx="15" cy="13" r="1" fill="currentColor" />
-    <path d="M12 3 V 7 M9 19 v 2 M15 19 v 2" />
-  </Icon>
-);
-
-export const ArrowIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M4 12 h 16 M14 6 l 6 6 l -6 6" />
   </Icon>
 );
 

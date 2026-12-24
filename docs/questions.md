@@ -47,7 +47,7 @@ Often. `GocciaTestRunner` has the test API of Vitest and Jest: `describe`, `test
 
 ## How does the sandbox work?
 
-`GocciaRunner` copies the files you name into a filesystem in memory and runs the script there. The script has no access to your files, your processes, native libraries or the network, except for hosts you allow. Afterwards you can print what it changed as a diff. Only files copied with `--copy-rw` are written back, and only after a run that succeeded. See [Sandbox mode](permissions.md#sandbox-mode).
+`GocciaRunner` copies the files you name into a filesystem in memory and runs the script there. The script has no access to your files, your processes, native libraries or the network, except for hosts you allow. Afterwards you can print what it changed as a diff. Only files copied with `--copy-rw` are written back, and only after a run that succeeded. See [Running Code You Don't Trust](sandbox.md).
 
 ## Is it ready for production?
 

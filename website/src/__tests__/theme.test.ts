@@ -238,7 +238,7 @@ describe("text contrast", () => {
         .filter((rule) => rule.includes(`${declaration};`))
         .join();
     // Grey on a code panel.
-    for (const panel of [".tcc-call", ".astryx-code-block"])
+    for (const panel of [".console-panel", ".astryx-code-block"])
       expect(declaring("--ink-3: var(--code-dim)")).toContain(panel);
     // Links on a tinted box.
     const links = declaring(

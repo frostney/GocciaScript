@@ -1,13 +1,10 @@
 "use client";
 
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
-import { HStack } from "@astryxdesign/core/HStack";
-import { SelectableCard } from "@astryxdesign/core/SelectableCard";
-import { SelectableCardGroup } from "@astryxdesign/core/SelectableCardGroup";
-import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
+import { ChoiceRows } from "@/components/choice-rows";
 import { CodePanel } from "@/components/code-panel";
 import { Prose, TextLink } from "@/components/page-section";
 import {
@@ -68,34 +65,12 @@ export function ReachControls({ children }: { children: ReactNode }) {
     <>
       <VStack gap={6}>
         {children}
-        <SelectableCardGroup
+        <ChoiceRows
           label={CONTROLS_TITLE}
-          isLabelHidden
-          orientation="vertical"
+          rows={CONTROLS}
           value={id}
           onChange={setId}
-        >
-          {CONTROLS.map(({ id, label, flag, text }) => (
-            <SelectableCard
-              key={id}
-              value={id}
-              label={`${label}: ${text}`}
-              variant="row"
-              renderIndicator={() => null}
-              padding={3}
-            >
-              <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
-                <Text weight="semibold">{label}</Text>
-                <Text type="code" color="secondary">
-                  {flag}
-                </Text>
-              </HStack>
-              <Text color="secondary" display="block">
-                {text}
-              </Text>
-            </SelectableCard>
-          ))}
-        </SelectableCardGroup>
+        />
         <TextLink href={CONTROLS_LINK.href}>{CONTROLS_LINK.label}</TextLink>
       </VStack>
       <CodePanel sample={byId(CONTROLS, id)} />
