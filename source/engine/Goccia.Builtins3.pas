@@ -300,29 +300,6 @@ begin
   Result := True;
 end;
 
-function Object_DefineProperties(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Keys, D, DP: TValue; I, N: Integer; K: PStr; CallArgs: array[0..2] of TValue;
-begin
-  if not IsObject(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('Object.defineProperties called on non-object'));
-  if not IsObject(Arg(Args, Argc, 2)) then begin Res := Args[1]; Exit(True); end;
-  if not GetV(GlobalObj, AtomOf('Object'), DP) then Exit(False);
-  if not GetV(DP, AtomOf('defineProperty'), DP) then Exit(False);
-  Scratch2 := DP;
-  if not OwnKeys(ObjOf(Args[2]), True, Keys) then Exit(False);
-  PushRoot(Keys);
-  N := ArrayLen(ObjOf(Keys));
-  for I := 0 to N - 1 do
-  begin
-    K := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
-    if not GetV(Args[2], K, D) then begin PopRoots(1); Exit(False); end;
-    CallArgs[0] := Args[1]; CallArgs[1] := MkPtr(K); CallArgs[2] := D;
-    if not CallValue(Scratch2, VUndefined, @CallArgs[0], 3, DP) then begin PopRoots(1); Exit(False); end;
-  end;
-  PopRoots(1);
-  Res := Args[1];
-  Result := True;
-end;
-
 function IsSymbolKey(K: PStr): Boolean; inline;
 begin
   Result := (K^.Hdr.Extra and kfSymbol) <> 0;
@@ -838,7 +815,6 @@ begin
   Scratch := Lookup(GlobalObj, 'Object');
   N(Scratch, 'getOwnPropertyDescriptor', Object_GetOwnPropertyDescriptor, 2);
   N(Scratch, 'getOwnPropertyDescriptors', Object_GetOwnPropertyDescriptors, 1);
-  N(Scratch, 'defineProperties', Object_DefineProperties, 2);
   N(Scratch, 'getOwnPropertySymbols', Object_GetOwnPropertySymbols, 1);
   N(Scratch, 'assign', Object_Assign3, 2);
   N(Scratch, 'freeze', Object_Freeze3, 1);

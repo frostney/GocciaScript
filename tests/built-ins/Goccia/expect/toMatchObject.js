@@ -1576,3 +1576,283 @@ describe("toMatchObject compares two matchers' samples in full", () => {
     expect(A).not.toMatchObject(B);
   });
 });
+
+describe("toMatchObject with symbol keys, as Vitest compares them", () => {
+  const s = Symbol("s");
+
+  test("a shape's symbol keys are not compared", () => {
+    expect({ a: { [s]: 1 } }).toMatchObject({ a: { [s]: 2 } });
+  });
+
+  test("a received array's symbol keys count against an expected array", () => {
+    expect(Object.assign([1], { [s]: 1 })).not.toMatchObject([1]);
+  });
+
+  test("a received error's symbol key that the expected error lacks is allowed", () => {
+    expect(Object.assign(new Error("e"), { [s]: 1 })).toMatchObject(new Error("e"));
+  });
+});
+
+describe("toMatchObject with an expected error matches the received error's keys as a shape, as Vitest does", () => {
+  const withKeys = (message, keys) => Object.assign(new Error(message), keys);
+
+  test("a received key that the expected error lacks is allowed", () => {
+    expect(withKeys("e", { x: 1 })).toMatchObject(new Error("e"));
+  });
+
+  test("an expected key that the received error lacks does not match", () => {
+    expect(new Error("e")).not.toMatchObject(withKeys("e", { x: 1 }));
+  });
+
+  test("a key's value is matched as a shape", () => {
+    expect(withKeys("e", { x: { a: 1, b: 2 } })).toMatchObject(withKeys("e", { x: { a: 1 } }));
+    expect(withKeys("e", { x: { a: 1 } })).not.toMatchObject(withKeys("e", { x: { a: 2 } }));
+  });
+
+  test("the message, the name and the class must still match", () => {
+    expect(new Error("e")).not.toMatchObject(new Error("f"));
+    expect(new TypeError("e")).not.toMatchObject(new Error("e"));
+  });
+
+  test("an expected cause is matched as a shape", () => {
+    expect(new Error("e", { cause: { a: 1, b: 2 } })).toMatchObject(new Error("e", { cause: { a: 1 } }));
+    expect(new Error("e")).not.toMatchObject(new Error("e", { cause: { a: 1 } }));
+  });
+
+  test("an AggregateError's errors are matched as shapes", () => {
+    expect(new AggregateError([{ a: 1, b: 2 }], "m")).toMatchObject(new AggregateError([{ a: 1 }], "m"));
+  });
+
+  test("an error below a key or in an array is matched the same way", () => {
+    expect({ k: withKeys("e", { x: 1 }) }).toMatchObject({ k: new Error("e") });
+    expect([withKeys("e", { x: 1 })]).toMatchObject([new Error("e")]);
+  });
+
+  test("an error matches itself, whatever its name, message or getters", () => {
+    const named = Object.defineProperty(new Error("m"), "name", { value: NaN });
+    const told = Object.defineProperty(new Error("m"), "message", { value: NaN });
+    let n = 0;
+    const counting = Object.defineProperty(new Error("m"), "count", { get: () => ++n, enumerable: true });
+    expect(named).toMatchObject(named);
+    expect(told).toMatchObject(told);
+    expect(counting).toMatchObject(counting);
+    expect({ e: counting }).toMatchObject({ e: counting });
+  });
+
+  test("the name and the message are compared by ===", () => {
+    const named = (name) => Object.defineProperty(new Error("e"), "name", { value: name });
+    const told = (message) => Object.defineProperty(new Error("e"), "message", { value: message });
+    expect(named({ a: 1 })).not.toMatchObject(named({ a: 1 }));
+    expect(told(NaN)).not.toMatchObject(told(NaN));
+  });
+
+  test("a DOMException does not match an Error of the same name and message", () => {
+    expect(new DOMException("e", "Error")).not.toMatchObject(new Error("e"));
+    expect(new Error("e")).not.toMatchObject(new DOMException("e", "Error"));
+  });
+});
+
+describe("toMatchObject with errors whose cause or errors hold themselves, as Vitest compares them", () => {
+  const selfCaused = (message) => {
+    const e = new Error(message);
+    e.cause = e;
+    return e;
+  };
+
+  test("an error that is its own cause matches itself and a twin", () => {
+    const a = selfCaused("e");
+    expect(a).toMatchObject(a);
+    expect(a).toMatchObject(selfCaused("e"));
+    expect(a).not.toMatchObject(selfCaused("f"));
+  });
+
+  test("two errors that are each other's cause match a twin pair", () => {
+    const pair = () => {
+      const first = new Error("m");
+      const second = new Error("m");
+      first.cause = second;
+      second.cause = first;
+      return first;
+    };
+    expect(pair()).toMatchObject(pair());
+  });
+
+  test("an AggregateError that lists itself ends the walk and matches a twin", () => {
+    const listed = () => {
+      const e = new AggregateError([], "g");
+      e.errors.push(e);
+      return e;
+    };
+    expect(listed()).toMatchObject(listed());
+  });
+
+  test("a self-caused error below a key or in an array matches a twin", () => {
+    expect({ e: selfCaused("e") }).toMatchObject({ e: selfCaused("e") });
+    expect([selfCaused("e")]).toMatchObject([selfCaused("e")]);
+  });
+
+  test("a self-caused error with a key of its own does not match a twin without it, either way", () => {
+    const keyed = Object.assign(selfCaused("e"), { x: 1 });
+    expect(keyed).not.toMatchObject(selfCaused("e"));
+    expect(selfCaused("e")).not.toMatchObject(keyed);
+  });
+});
+
+describe("toMatchObject counts only an array's own indices, as Vitest does", () => {
+  test("a hole stays a hole when the prototype holds its index", () => {
+    const indexedPrototype = Object.assign(Object.create(Array.prototype), { 0: 1 });
+    expect(Object.setPrototypeOf([, 2], indexedPrototype)).not.toMatchObject([1, 2]);
+  });
+
+  test("an index on Object.prototype is no element, even after a comparison that found none there", () => {
+    // twenty elements, past the short-array check, so the prototype walk decides
+    const long = Array.from({ length: 20 }, (_, i) => i);
+    const holey = long.slice();
+    delete holey[0];
+    long[0] = 1;
+    expect(long).toEqual(long.slice());
+    // the prototype's value is the element's, so only counting the hole as no element tells them apart
+    Object.prototype[0] = 1;
+    try {
+      expect(holey).not.toMatchObject(long);
+    } finally {
+      delete Object.prototype[0];
+    }
+  });
+});
+
+describe("toMatchObject with two typed arrays matches their entries as shapes, as Vitest does", () => {
+  const typed = (keys) => Object.assign(new Uint8Array([1]), keys);
+
+  test("an entry's object describes a subset of the received one", () => {
+    expect(typed({ a: { x: 1, y: 2 } })).toMatchObject(typed({ a: { x: 1 } }));
+  });
+
+  test("an entry's object below a key describes a subset too", () => {
+    expect({ k: typed({ a: { x: 1, y: 2 } }) }).toMatchObject({ k: typed({ a: { x: 1 } }) });
+  });
+
+  test("the entries must still be as many", () => {
+    expect(typed({ a: 1, b: 2 })).not.toMatchObject(typed({ a: 1 }));
+  });
+
+  test("the elements must still be equal", () => {
+    expect(new Uint8Array([1, 2])).not.toMatchObject(new Uint8Array([1, 3]));
+  });
+
+  test("a typed array of another kind does not match", () => {
+    expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
+  });
+
+  test("a typed array subclass does not match its base class", () => {
+    class Bytes extends Uint8Array {}
+    expect(new Bytes([1])).not.toMatchObject(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toMatchObject(new Bytes([1]));
+  });
+
+  test("an own constructor tells two typed arrays of one kind apart", () => {
+    const relabelled = () => Object.defineProperty(new Uint8Array([1]), "constructor", { value: Int8Array });
+    expect(relabelled()).not.toMatchObject(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toMatchObject(relabelled());
+    expect(relabelled()).toMatchObject(relabelled());
+  });
+
+  test("the received entries are listed after its iterator has run", () => {
+    const pair = () => {
+      const a = new Uint8Array([1]), b = new Uint8Array([1]);
+      Object.defineProperty(a, Symbol.iterator, { value: ({ *values() { a.x = 1; b.x = 1; yield 1; } }).values });
+      return [a, b];
+    };
+    const [a, b] = pair();
+    expect(a).toMatchObject(b);
+    const [c, d] = pair();
+    expect({ k: c }).toMatchObject({ k: d });
+  });
+
+  test("a constructor getter that installs an iterator has it used", () => {
+    const relabel = () => {
+      const a = new Uint8Array([1]);
+      Object.defineProperty(a, "constructor", {
+        get() { a[0] = 2; a[Symbol.iterator] = ({ *values() { a[0] = 1; yield 1; } }).values; return Uint8Array; },
+      });
+      return a;
+    };
+    expect(relabel()).toMatchObject(new Uint8Array([1]));
+    expect({ k: relabel() }).toMatchObject({ k: new Uint8Array([1]) });
+  });
+});
+
+// Vitest's objectContaining and arrayContaining compare with the testers they are handed, and toMatchObject hands
+// them subsetEquality: equals(sample, received, [iterableEquality, subsetEquality]) takes the received value as the
+// subset of the sample's
+describe("toMatchObject hands objectContaining and arrayContaining its subset rule, as Vitest does", () => {
+  const s = Symbol("s");
+
+  test("an arrayContaining sample item may hold keys the received element lacks", () => {
+    expect({ p: [{ a: 1 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1, b: 2 }]) });
+    expect([{ a: 1 }]).toMatchObject(expect.arrayContaining([{ a: 1, b: 2 }]));
+  });
+
+  test("a received element with a key the sample item lacks does not match", () => {
+    expect({ p: [{ a: 1, b: 2 }] }).not.toMatchObject({ p: expect.arrayContaining([{ a: 1 }]) });
+    expect([{ a: 1, b: 2 }]).not.toMatchObject(expect.arrayContaining([{ a: 1 }]));
+  });
+
+  test("an objectContaining sample value may hold keys the received value lacks", () => {
+    expect({ p: { q: { a: 1 } } }).toMatchObject({ p: expect.objectContaining({ q: { a: 1, b: 2 } }) });
+    expect({ p: { q: { a: 1, b: 2 } } }).not.toMatchObject({ p: expect.objectContaining({ q: { a: 1 } }) });
+  });
+
+  test("the received value's symbol keys are not compared there", () => {
+    expect({ p: [{ a: 1, [s]: 2 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1 }]) });
+    expect({ p: [{ a: 1, [s]: 2 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1, [s]: 3 }]) });
+    expect({ p: { q: { a: 1, [s]: 2 } } }).toMatchObject({ p: expect.objectContaining({ q: { a: 1 } }) });
+    expect({ p: { q: { [s]: 1 } } }).toMatchObject({ p: expect.objectContaining({ q: { [s]: 2 } }) });
+  });
+
+  test("objectContaining's own keys, symbols among them, still compare", () => {
+    expect({ p: { q: 1, [s]: 1 } }).not.toMatchObject({ p: expect.objectContaining({ q: 1, [s]: 2 }) });
+  });
+
+  test("the inverse matchers invert the subset rule's answer", () => {
+    expect({ p: [{ a: 1 }] }).not.toMatchObject({ p: expect.not.arrayContaining([{ a: 1, b: 2 }]) });
+    expect({ p: { q: { a: 1 } } }).not.toMatchObject({ p: expect.not.objectContaining({ q: { a: 1, b: 2 } }) });
+    expect({ p: [{ a: 1, [s]: 2 }] }).not.toMatchObject({ p: expect.not.arrayContaining([{ a: 1 }]) });
+  });
+
+  test("an error in a sample matches the received error's keys as a shape", () => {
+    expect({ p: [new Error("e")] }).toMatchObject({ p: expect.arrayContaining([Object.assign(new Error("e"), { a: 1 })]) });
+  });
+
+  test("a matcher that is a Set member keeps the subset rule", () => {
+    expect({ p: new Set([[{ a: 1 }]]) }).toMatchObject({ p: new Set([expect.arrayContaining([{ a: 1, b: 2 }])]) });
+  });
+
+  test("toBeOneOf keeps its fresh .toEqual() comparison", () => {
+    expect({ p: { a: 1 } }).not.toMatchObject({ p: expect.toBeOneOf([{ a: 1, b: 2 }]) });
+    expect({ p: { a: 1, b: 2 } }).not.toMatchObject({ p: expect.toBeOneOf([{ a: 1 }]) });
+  });
+
+  test("under .toEqual() the matchers keep the full comparison", () => {
+    expect([{ a: 1 }]).not.toEqual(expect.arrayContaining([{ a: 1, b: 2 }]));
+    expect([{ a: 1, [s]: 2 }]).not.toEqual(expect.arrayContaining([{ a: 1 }]));
+  });
+
+  // Vitest's comparison starts again at the matcher each time and overflows its stack on these
+  test("a sample that leads back to its matcher ends the walk", () => {
+    const o = {};
+    const received = [o];
+    o.p = received;
+    const item = {};
+    const m = expect.arrayContaining([item]);
+    item.p = m;
+    expect(received).toMatchObject(m);
+    expect({ x: received }).toMatchObject({ x: m });
+    const self = {};
+    self.p = self;
+    const value = {};
+    const n = expect.objectContaining({ p: value });
+    value.p = n;
+    expect(self).toMatchObject(n);
+  });
+});

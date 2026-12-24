@@ -5185,6 +5185,26 @@ console.log("Assertion failure text...");
       'Hook "afterAll" in suite "a" failed: Callback threw an exception: ArrayContaining [1]',
       'Test "t": Expected 0 to equal ArrayContaining [1, 2]',
     ]);
+    // A hook's thrown value whose printing throws, by a getter under a string
+    // or a symbol key, is named by a fixed text: each failure is recorded and
+    // the file goes on, as in Vitest.
+    for (const key of ["b", "[s]"]) {
+      const unprintableSrc = join(tmp, `unprintable-${key === "b" ? "string" : "symbol"}.test.js`);
+      writeFileSync(
+        unprintableSrc,
+        [
+          "const s = Symbol('s');",
+          `describe('d', () => { afterEach(() => { throw { a: 1, get ${key}() { throw new Error('getter'); } }; }); test('one', () => {}); test('two', () => {}); });`,
+          "test('after', () => { expect(1).toBe(2); });",
+          "",
+        ].join("\n"),
+      );
+      expectFailures(failedTestsOf(unprintableSrc), [
+        'Test "one" in suite "d": Callback threw an exception: <unprintable value>',
+        'Test "two" in suite "d": Callback threw an exception: <unprintable value>',
+        'Test "after": Expected 1 to be 2',
+      ]);
+    }
     // A test.each title is part of the key an external snapshot is stored
     // under, so a title that printed an error as "{}" stored its snapshot under
     // that text. The title now names the error: under CI, which writes no

@@ -270,3 +270,13 @@ describe("toHaveProperty compares from the expected value's last key", () => {
     expect({ e: new Error("m") }).toHaveProperty("e", new Error("m", { cause: "c" }));
   });
 });
+
+describe("toHaveProperty with a value compares symbol keys as toEqual does", () => {
+  const s = Symbol("s");
+
+  test("the value's symbol key counts", () => {
+    expect({ a: { [s]: 1 } }).toHaveProperty("a", { [s]: 1 });
+    expect({ a: { [s]: 1 } }).not.toHaveProperty("a", { [s]: 2 });
+    expect({ a: {} }).not.toHaveProperty("a", { [s]: 1 });
+  });
+});
