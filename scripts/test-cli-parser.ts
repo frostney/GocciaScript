@@ -14348,4 +14348,67 @@ console.log("goccia:ast per-call compat isolation...");
     throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
 }
 
+// -- Arrow parameter defaults with type arguments (#2833) --------------------
+console.log("Arrow parameter defaults with malformed type arguments...");
+{
+  const dir = mkdtemp("goccia-arrow-default-type-args-");
+  try {
+    const assertTsFileSyntaxError = (
+      ext: string,
+      source: string,
+      desc: string,
+      messageIncludes: string,
+    ) => {
+      const filePath = join(dir, `case.${ext}`);
+      writeFileSync(filePath, source);
+      const res = runLoaderJson("", [filePath]);
+      if (res.exitCode !== 1 || res.json.error?.type !== "SyntaxError" ||
+          !String(res.json.error?.message).includes(messageIncludes)) {
+        throw new Error(
+          `${desc} (.${ext}) should fail with SyntaxError containing ${JSON.stringify(messageIncludes)}, ` +
+          `got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`,
+        );
+      }
+    };
+
+    const preamble = "const a = true, b = 1, c = 4, d = 2, e = 3; const f = (x) => x;\n";
+
+    // Unclosed type argument lists still fail in arrow parameter defaults.
+    assertTsFileSyntaxError("ts", `${preamble}((q = new Map<string, number()) => q)();\n`,
+      "unclosed new type arguments in arrow default", 'Expected ")" after expression');
+    assertTsFileSyntaxError("ts", `${preamble}((q = f<string, number(1)) => q)();\n`,
+      "unclosed call type arguments in arrow default", 'Expected ")" after expression');
+    assertTsFileSyntaxError("ts", `${preamble}((q = b as Map<string, number) => q)();\n`,
+      "unclosed as type arguments in arrow default", 'Unexpected ")" in type syntax');
+    assertTsFileSyntaxError("ts", `${preamble}((q = (b): Map<string, number => d) => q)();\n`,
+      "unclosed nested arrow return type arguments in arrow default", 'Expected ")" after expression');
+
+    // Empty type argument lists stay rejected in arrow parameter defaults.
+    assertTsFileSyntaxError("ts", `${preamble}((q = f<>()) => q)();\n`,
+      "empty call type arguments in arrow default", "Expected expression");
+    assertTsFileSyntaxError("ts", `${preamble}((q = new Map<>()) => q)();\n`,
+      "empty new type arguments in arrow default", "Expected expression");
+    assertTsFileSyntaxError("ts", `${preamble}((q = b as Map<, string>) => q)();\n`,
+      "empty slot in as type arguments in arrow default", 'Expected a type before ","');
+
+    // Trailing comma in class implements type arguments inside an arrow default stays rejected.
+    assertTsFileSyntaxError("ts", `((q = class C implements I<string,> {}) => q)();\n`,
+      "trailing comma in class implements type arguments in arrow default", 'Expected a type after ","');
+
+    // Tokens that TypeScript forbids after bare constructor type arguments stay rejected.
+    assertTsFileSyntaxError("ts", `${preamble}((q = new Map<string, number> + 1) => q)();\n`,
+      "bare new type arguments before + in arrow default", 'Expected ")" after expression');
+    assertTsFileSyntaxError("ts", `${preamble}((q = new Map<string, number>!) => q)();\n`,
+      "bare new type arguments before ! in arrow default", "Expected expression");
+    assertTsFileSyntaxError("ts", `${preamble}((q = new Map<string, number>.size) => q)();\n`,
+      "bare new type arguments before . in arrow default", "Expected expression");
+
+    // In .js, call-site type arguments are not recognized, so `f < b, c > (d)` stays a comparison lookalike.
+    assertTsFileSyntaxError("js", `${preamble}((q = f < b, c > (d)) => q)();\n`,
+      "comparison lookalike in .js arrow default", 'Expected ")" after expression');
+  } finally {
+    clean(dir);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
