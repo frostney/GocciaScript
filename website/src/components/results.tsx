@@ -53,7 +53,7 @@ export function Results({
   const run = summary && test262.latest;
   const { awfy } = performance.suites;
   return (
-    <VStack as="main">
+    <VStack>
       <PageSection isTop>
         <PageHead
           title={

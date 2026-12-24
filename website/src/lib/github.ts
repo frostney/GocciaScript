@@ -6,7 +6,7 @@ const GITHUB_API_URL = "https://api.github.com/repos/frostney/GocciaScript";
 /** Asks GitHub's API about the repository, with the token if there is one. */
 export function fetchFromGitHub(
   path: string,
-  init: RequestInit,
+  init: Omit<RequestInit, "headers">,
 ): Promise<Response> {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",

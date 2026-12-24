@@ -578,6 +578,7 @@ export function renderResultsMarkdown(
   const summary = latestTest262Summary(test262);
   const run = summary && test262.latest;
   const { awfy } = performance.suites;
+  const summaryOfChecks = checksSummary(checks);
   return [
     frontmatter(
       "Results - GocciaScript",
@@ -610,8 +611,7 @@ export function renderResultsMarkdown(
     "",
     `## ${CHECKS_TITLE}`,
     "",
-    checksSummary(checks),
-    "",
+    ...(summaryOfChecks ? [summaryOfChecks, ""] : []),
     list(
       checks.map(
         (check) =>

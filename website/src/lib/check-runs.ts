@@ -55,7 +55,13 @@ export type CheckRun = {
 /** `latest` is null when there is no result, or GitHub did not give one. */
 export type CheckResult = Check & { runsUrl: string; latest: CheckRun | null };
 
-type Run = { conclusion: string | null; created_at: string; html_url: string };
+type Run = {
+  conclusion: string | null;
+  created_at: string;
+  /** Of its last attempt, which is the one that counts. */
+  run_started_at?: string;
+  html_url: string;
+};
 
 const OUTCOMES: Record<string, CheckRun["outcome"]> = {
   success: "passed",
@@ -87,7 +93,7 @@ export async function loadUncachedCheckRun({
   return run
     ? {
         outcome: OUTCOMES[run.conclusion ?? ""] ?? "unfinished",
-        at: run.created_at,
+        at: run.run_started_at ?? run.created_at,
         url: run.html_url,
       }
     : null;
@@ -107,7 +113,10 @@ export function loadCheckResults(): Promise<CheckResult[]> {
     CHECKS.map(async (check) => ({
       ...check,
       runsUrl: `${GITHUB_REPO_URL}/actions/workflows/${check.workflow}?query=branch%3Amain`,
-      latest: await loadCachedCheckRun(check).catch(() => null),
+      latest: await loadCachedCheckRun(check).catch((error) => {
+        console.error(`No result for ${check.workflow}:`, error);
+        return null;
+      }),
     })),
   );
 }
