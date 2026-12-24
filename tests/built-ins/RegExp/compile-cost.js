@@ -45,13 +45,14 @@ const ROUNDS = 11;
 let serial = 0;
 const fresh = (source, count) =>
   Array.from({ length: count }, () => `${source}|z${serial++}`);
-// Appends a unique single BMP code point outside ASCII/surrogates (U+4E00..)
-// so every compile gets a distinct source while still folding as a chain of
-// single-character alternatives (#3147).
+// Appends a unique single BMP code point in U+4E00..U+D7FF (outside ASCII and
+// surrogates) so every compile gets a distinct source while still folding as a
+// chain of single-character alternatives (#3147).
+let singleSerial = 0;
 const freshSingle = (source, count) =>
   Array.from(
     { length: count },
-    () => `${source}|${String.fromCharCode(0x4E00 + serial++)}`,
+    () => `${source}|${String.fromCharCode(0x4E00 + (singleSerial++ % 0x8A00))}`,
   );
 const compileBatch = (sources) => {
   const start = performance.now();

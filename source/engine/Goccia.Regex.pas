@@ -587,8 +587,8 @@ end;
   instruction goes too, unless it lands on a split (the VM's empty-loop exit looks at jumps to splits). }
 procedure TRegexMatcher.Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
 var
-  N, P, X, E, I, K, Head, Tail, S, ClassCount, ClassCap, NewCap, DestPos, Depth, NewLen, T, Changes: Integer;
-  TotalRanges, ClassTablePeakBytes: Int64;
+  N, P, X, E, I, K, Head, Tail, S, DestPos, Depth, NewLen, T, Changes: Integer;
+  TotalRanges: Int64;
   Dead: array of Boolean;
   Targets: array of Integer;
   Map: array of Integer;
@@ -706,7 +706,13 @@ var
         if OutLen <> A then Ranges[OutLen] := Ranges[A];
         Inc(OutLen);
       end;
-    if OutLen < M then SetLength(Ranges, OutLen);
+    if OutLen < M then
+    begin
+      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+        Int64(Length(FProg.CharClasses)) * SizeOf(TRegExpCharClass) +
+        (Int64(M) + OutLen) * SizeOf(TRegExpCharRange));
+      SetLength(Ranges, OutLen);
+    end;
   end;
   { the least number of characters any path from From to To consumes; -1 when a path leaves [From, To] }
   function MinConsumed(From, To_: Integer): Integer;
@@ -752,8 +758,6 @@ begin
   SetLength(Dead, N + 1);
   SetLength(Targets, N + 1);
   SetLength(Dist, N + 1);
-  ClassCount := Length(FProg.CharClasses);
-  ClassCap := ClassCount;
   Changes := 0;
   { Targets is counted once and updated incrementally by R1; R2 and R3 only kill zero-target instructions. }
   CountTargets;
@@ -790,7 +794,7 @@ begin
             not IsGuardWord(Head - 1) and
             (Targets[Head - 2] = 0) and (Targets[Head - 1] = 0) and (Targets[Head] = 1) do
         Dec(Head, 3);
-      K := ClassCount;
+      K := Length(FProg.CharClasses);
       if K > REGEXP_MAX_OPERAND then Break;
       TotalRanges := RangeCountAt(Tail);
       S := Head;
@@ -799,28 +803,13 @@ begin
         Inc(TotalRanges, RangeCountAt(S + 1));
         Inc(S, 3);
       end;
-      if TotalRanges > High(Integer) then RaiseRegExpMemoryLimit;
-      if ClassCount >= ClassCap then
-      begin
-        NewCap := ClassCap * 2;
-        if NewCap < ClassCount + 8 then NewCap := ClassCount + 8;
-        if NewCap > REGEXP_MAX_OPERAND + 1 then NewCap := REGEXP_MAX_OPERAND + 1;
-        ClassTablePeakBytes := Int64(ClassCap + NewCap) * SizeOf(TRegExpCharClass);
-      end
-      else
-      begin
-        NewCap := ClassCap;
-        ClassTablePeakBytes := Int64(ClassCap) * SizeOf(TRegExpCharClass);
-      end;
-      { Count retained synthesized ranges, the class table (both old and new during a resize), and the
-        run's range buffer plus its shrunk copy when Normalize merges ranges in place. }
-      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes + ClassTablePeakBytes +
-        TotalRanges * 2 * SizeOf(TRegExpCharRange));
-      if NewCap > ClassCap then
-      begin
-        SetLength(FProg.CharClasses, NewCap);
-        ClassCap := NewCap;
-      end;
+      if TotalRanges > High(Integer) div SizeOf(TRegExpCharRange) then RaiseRegExpMemoryLimit;
+      { Count retained synthesized ranges, the class table, and the run's range buffer; Normalize
+        checks the transient shrink copy separately once the merged count is known, and the class
+        table resize is checked before growing FProg.CharClasses. }
+      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+        Int64(K) * SizeOf(TRegExpCharClass) +
+        TotalRanges * SizeOf(TRegExpCharRange));
       Ranges := nil;
       SetLength(Ranges, Integer(TotalRanges));
       DestPos := 0;
@@ -835,8 +824,11 @@ begin
       Cls.Ranges := Ranges;
       Cls.PageFirstRange := nil;
       Ranges := nil;
+      CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
+        Int64(Length(Cls.Ranges)) * SizeOf(TRegExpCharRange) +
+        Int64(2 * K + 1) * SizeOf(TRegExpCharClass));
+      SetLength(FProg.CharClasses, K + 1);
       FProg.CharClasses[K] := Cls;
-      Inc(ClassCount);
       Inc(SynthesizedRangeBytes, Int64(Length(Cls.Ranges)) * SizeOf(TRegExpCharRange));
       FCodeArr[Head] := UInt32(Ord(RX_CHAR_CLASS)) or (UInt32(K) shl 8);
       FCodeArr[Head + 1] := UInt32(Ord(RX_JUMP)) or (UInt32(E) shl 8);
@@ -940,12 +932,6 @@ begin
         end;
     end;
   until not Changed;
-  if ClassCount < ClassCap then
-  begin
-    CheckRegExpWorkspace(WorkspaceBytes + SynthesizedRangeBytes +
-      Int64(ClassCap + ClassCount) * SizeOf(TRegExpCharClass));
-    SetLength(FProg.CharClasses, ClassCount);
-  end;
   if Changes = 0 then Exit;
 
   { compaction: dead instructions go, targets are renumbered (a dead target means the next live one); a jump
