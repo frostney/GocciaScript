@@ -2290,6 +2290,14 @@ end;
 // ---------------------------------------------------------------------------
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
+{ Whether a request with AMethod may be sent again when the connection it was
+  on closed without an answer: the methods that ask and change nothing (RFC
+  9110, section 9.2.1). }
+function MayRepeatHTTPMethod(const AMethod: string): Boolean;
+begin
+  Result := IsReadOnlyHTTPMethod(AMethod) or (AMethod = 'OPTIONS');
+end;
+
 { The request and every redirect it follows, each a hop ARecorder is told of. }
 function RequestWithRedirects(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ABody: TBytes;
@@ -2521,7 +2529,7 @@ var
 
   { Performs the hop on Shared. False when it is to be made again: the server
     did nothing with the request, or a connection that had answered earlier
-    requests ended before it answered this GET or HEAD. }
+    requests ended before it answered this request, which may be repeated. }
   function PerformShared: Boolean;
   var
     Request: THTTP2Request;
@@ -2555,13 +2563,14 @@ var
     else if not (((Response.Outcome = hoRefused) and
         (Retries < REFUSED_RETRIES_MAXIMUM)) or
        ((Response.Outcome = hoLost) and Response.FollowedAnother and
-        not HasLost and IsReadOnlyHTTPMethod(Method))) then
+        not HasLost and MayRepeatHTTPMethod(Method))) then
       raise EHTTPError.Create(Response.Error);
     HasLost := HasLost or (Response.Outcome = hoLost);
   end;
 
   { Performs the hop on Connection. False when it is to be made again, as
-    PerformShared; only GET and HEAD are sent on a reused connection. }
+    PerformShared; only a method that may be repeated is sent on a reused
+    connection. }
   function PerformAlone: Boolean;
   var
     BodyStart, Index: Integer;
@@ -2614,8 +2623,8 @@ var
         if DeadlinePassed(DeadlineNs) then
           raise EHTTPError.Create(HTTP_REQUEST_TIMED_OUT_MESSAGE);
         { A reused connection the server closed between two hops, before
-          any response arrived, or with a 408: the hop (a GET or HEAD) is
-          made again, once, on a connection of its own. Any other response
+          any response arrived, or with a 408: the hop (a GET, HEAD or
+          OPTIONS) is made again, once, on a connection of its own. Any other response
           that did arrive is never requested twice. }
         if Reused and (E is EHTTPNoResponse) then
           Exit(False);
@@ -2636,8 +2645,8 @@ var
     Result := AddressDenial(Parsed, AAddress, Reason, MethodDenied) = adNone;
   end;
 
-  { Finds a connection to share, or an idle one to take. Only GET and HEAD
-    take an HTTP/1.1 connection: it may turn out dead, and a request that
+  { Finds a connection to share, or an idle one to take. Only GET, HEAD and
+    OPTIONS take an HTTP/1.1 connection: it may turn out dead, and a request that
     changes something is never sent twice. }
   procedure ChooseConnection;
   begin
@@ -2651,7 +2660,7 @@ var
         EndSharedUse;
     end;
     if Assigned(Shared) or (Retries > 0) or
-       not IsReadOnlyHTTPMethod(Method) then
+       not MayRepeatHTTPMethod(Method) then
       Exit;
     Connection := Pool.Take(Origin);
     if not Assigned(Connection) then
@@ -2898,10 +2907,10 @@ begin
 
           { The next hop reuses this connection only within the origin
             (scheme, host and port), on a message that ended cleanly, and
-            only for GET or HEAD, so a closed keep-alive socket never makes
+            only for GET, HEAD or OPTIONS, so a closed keep-alive socket never makes
             the client send a request that changes something twice. }
           if not Raw.Reusable or not SameHTTPOrigin(Parsed, NextParsed) or
-             not IsReadOnlyHTTPMethod(Method) then
+             not MayRepeatHTTPMethod(Method) then
             ReleaseConnection;
           ARecorder.ReportHop;
           Continue;

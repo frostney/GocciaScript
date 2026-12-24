@@ -1284,7 +1284,7 @@ begin
     TestRequestsAtOnceWithoutHTTP2);
   Test('A request an HTTP/2 server refused is sent again',
     TestHTTP2RequestTheServerRefused);
-  Test('Only GET and HEAD are sent again when an HTTP/2 connection is lost',
+  Test('Only GET, HEAD and OPTIONS are sent again when an HTTP/2 connection is lost',
     TestLostHTTP2Connection);
   Test('An HTTP/2 connection the server ends takes no more requests',
     TestHTTP2ServerThatGoesAway);
@@ -1375,7 +1375,7 @@ begin
     TestEmptyLocationIsFollowed);
   Test('Redirects within the origin share one connection',
     TestSameOriginRedirectsShareAConnection);
-  Test('A method other than GET and HEAD never rides a used connection',
+  Test('A method other than GET, HEAD and OPTIONS never rides a used connection',
     TestOtherMethodsNeverReuseAConnection);
   Test('A reused connection the server closed is replaced once',
     TestSilentlyClosedConnectionIsReplaced);
@@ -3123,6 +3123,16 @@ begin
     Expect<string>(Copy(Fixture.Fetch('/lost', 'POST'), 1, 6))
       .ToBe('error:');
     Expect<string>(Fixture.Finish).ToBe('1 GET /ok;POST /lost;');
+  finally
+    Fixture.Free;
+  end;
+
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/lost', 'OPTIONS')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish)
+      .ToBe('2 GET /ok;OPTIONS /lost;OPTIONS /lost;');
   finally
     Fixture.Free;
   end;
@@ -4910,8 +4920,8 @@ begin
 end;
 
 { A reused connection may have closed, and a request lost on one is sent once
-  more, so only GET and HEAD may ride one. The last case shows that the server
-  would have taken the second request on the first connection. }
+  more, so only GET, HEAD and OPTIONS may ride one. The last two cases show that
+  the server would have taken the second request on the first connection. }
 procedure THTTPClientTests.TestOtherMethodsNeverReuseAConnection;
 const
   REDIRECT: RawByteString = 'HTTP/1.1 307 Temporary Redirect'#13#10 +
@@ -4922,7 +4932,7 @@ var
   Response: THTTPResponse;
   Server: TKeepAliveServer;
 begin
-  for Method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'] do
+  for Method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET', 'OPTIONS'] do
   begin
     Server := TKeepAliveServer.Create([REDIRECT, KEEP_ALIVE_DONE]);
     try
@@ -4932,7 +4942,7 @@ begin
       Server.WaitFor;
       Expect<Integer>(Response.StatusCode).ToBe(200);
       Expect<Integer>(Server.Served).ToBe(2);
-      if Method = 'GET' then
+      if (Method = 'GET') or (Method = 'OPTIONS') then
         Connections := 1
       else
         Connections := 2;
