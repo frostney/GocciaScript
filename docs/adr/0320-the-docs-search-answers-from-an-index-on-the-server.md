@@ -46,4 +46,4 @@ Pagefind were used as they come.
   seconds on a laptop, which the dialog hides by asking for nothing when it opens. The CDN
   keeps the answers until the next deployment.
 - A change of the order can help one query and hurt another. A test holds what
-  has to come first for more than 30 of them.
+  has to be among the first three for more than 30 of them.

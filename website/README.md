@@ -52,7 +52,7 @@ Where the text of a link is the name of a file of the docs, such as `testing.md`
 
 - **The index.** `scripts/build-docs-search.ts` cuts every page at its headings (`src/lib/docs-sections.ts`) and writes the sections and their index to `src/generated/docs-search.json`. `dev` and `build` run it first, so while the dev server runs, restart it to find what you just wrote.
 - **The answers.** `/api/docs-search?q=` reads that file once and answers from memory (`src/lib/docs-search.ts`, [MiniSearch](https://github.com/lucaong/minisearch)). The CDN keeps each answer until the next deployment. The index, 6 MB, never goes to the browser.
-- **The order.** A word in a heading, or in the name or line `docs-groups.ts` gives a page, counts more than one in the text. A match on a page for users counts more than one on a page for contributors, and one in a decision record least. `src/__tests__/docs-search.test.ts` lists queries and what has to come first for each: add one there when you change the order, and look at the others.
+- **The order.** A word in a heading, or in the name or line `docs-groups.ts` gives a page, counts more than one in the text. A match on a page for users counts more than one on a page for contributors, and one in a decision record least. `src/__tests__/docs-search.test.ts` lists queries and the place that has to be among the first three for each: add one there when you change the order.
 
 [ADR 0320](../docs/adr/0320-the-docs-search-answers-from-an-index-on-the-server.md) records why the index stays on the server, and what it was compared with.
 

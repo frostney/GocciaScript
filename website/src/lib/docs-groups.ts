@@ -98,7 +98,7 @@ const USE: DocsGroup[] = [
       },
       {
         path: "docs/sandbox.md",
-        text: "Run a script on copies of its files, limit it, and see what it changed.",
+        text: "The sandbox: run a script on copies of its files, limit it, and see what it changed.",
       },
       {
         path: "docs/permissions.md",

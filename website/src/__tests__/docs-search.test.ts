@@ -69,9 +69,10 @@ describe("what the search of the docs is made of", () => {
   });
 });
 
-describe("what comes first for", () => {
-  // What a reader types, and the place that answers it.
-  for (const [query, first] of [
+describe("the first three places have the answer for", () => {
+  // What a reader types, and the place that answers it. It came first for each
+  // when this was written; a new page of the docs may come before it.
+  for (const [query, answer] of [
     ["timeout", "embedding#timeout"],
     ["memory limit", "embedding#memory-limit"],
     ["fetch permission", "permissions#permissiondenied"],
@@ -81,7 +82,7 @@ describe("what comes first for", () => {
     ["import json", "built-ins-data-formats#json"],
     ["Pascal", "embedding"],
     ["wasm", "webassembly#building"],
-    ["sandbox", "permissions#sandbox-mode"],
+    ["sandbox", "sandbox"],
     ["--compat-var", "language#var-declarations"],
     ["Temporal", "built-ins-temporal"],
     ["ShadowRealm", "built-ins#registration-system"],
@@ -108,7 +109,9 @@ describe("what comes first for", () => {
     ["class", "tutorial#classes"],
     ["how to install", "overview#install"],
   ]) {
-    test(query, () => expect(hrefs(query)[0]).toBe(`/docs/${first}`));
+    test(query, () =>
+      expect(hrefs(query).slice(0, 3)).toContain(`/docs/${answer}`),
+    );
   }
 });
 

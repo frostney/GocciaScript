@@ -8,7 +8,8 @@ export type DocsSection = {
   page: string;
   /** The heading, or the page's title for what comes before the first one. */
   heading: string;
-  /** The name and the line the groups (`docs-groups.ts`) give this place. */
+  /** What else this place is called, and the line the groups
+   *  (`docs-groups.ts`) give it. */
   name: string;
   about: string;
   text: string;
