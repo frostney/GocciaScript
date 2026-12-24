@@ -56,3 +56,23 @@ test("throws for null", () => {
 test("throws for undefined", () => {
   expect(() => Object.getOwnPropertySymbols(undefined)).toThrow(TypeError);
 });
+
+test("lists only the symbols of an array, a typed array and a String object", () => {
+  const a = Symbol("a");
+  const b = Symbol("b");
+  const array = Object.assign([1, 2, 3], { [b]: 1, x: 2, [a]: 3 });
+  const typed = Object.assign(new Uint8Array(3), { [a]: 1 });
+  const string = Object.assign(new String("abc"), { [b]: 1 });
+  expect(Object.getOwnPropertySymbols(array)).toEqual([b, a]);
+  expect(Object.getOwnPropertySymbols(typed)).toEqual([a]);
+  expect(Object.getOwnPropertySymbols(string)).toEqual([b]);
+});
+
+test("lists non-enumerable symbols and a deleted symbol no more", () => {
+  const a = Symbol("a");
+  const b = Symbol("b");
+  const o = Object.defineProperty({ [a]: 1 }, b, { value: 2, enumerable: false });
+  expect(Object.getOwnPropertySymbols(o)).toEqual([a, b]);
+  delete o[a];
+  expect(Object.getOwnPropertySymbols(o)).toEqual([b]);
+});

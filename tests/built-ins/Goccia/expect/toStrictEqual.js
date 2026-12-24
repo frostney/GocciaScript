@@ -830,3 +830,113 @@ describe("toStrictEqual with matchers whose samples hold themselves", () => {
     expect(m1).toStrictEqual(expect.arrayContaining([m3]));
   });
 });
+
+describe("toStrictEqual compares an object's own enumerable symbol keys, as Vitest does", () => {
+  const s = Symbol("s");
+
+  test("an object with a symbol key differs from one without it", () => {
+    expect({ [s]: 1 }).not.toStrictEqual({});
+  });
+
+  test("symbol keys holding different values differ", () => {
+    expect({ [s]: 1 }).not.toStrictEqual({ [s]: 2 });
+  });
+
+  test("symbol keys holding undefined match", () => {
+    expect({ [s]: undefined }).toStrictEqual({ [s]: undefined });
+    expect({ [s]: undefined }).not.toStrictEqual({});
+  });
+
+  test("an array's symbol keys count", () => {
+    expect(Object.assign([1], { [s]: 1 })).not.toStrictEqual([1]);
+  });
+});
+
+describe("toStrictEqual counts only an array's own indices, as Vitest does", () => {
+  test("a hole whose index the prototype holds stays a hole", () => {
+    const a = Object.setPrototypeOf([,], Object.assign(Object.create(Array.prototype), { 0: 1 }));
+    expect(a).not.toStrictEqual([1]);
+  });
+});
+
+describe("toStrictEqual compares the own entries of an iterable below an array loosely, as Vitest does", () => {
+  const str = (x) => Object.assign(new String("a"), { x });
+  const typed = (x) => Object.assign(new Uint8Array([1]), { x });
+
+  test("a String object in an array", () => {
+    expect([str({ k: undefined })]).toStrictEqual([str({})]);
+  });
+
+  test("a typed array in an array", () => {
+    expect([typed({ k: undefined })]).toStrictEqual([typed({})]);
+  });
+
+  test("a String object not in an array still counts a key holding undefined", () => {
+    expect(str({ k: undefined })).not.toStrictEqual(str({}));
+  });
+
+  test("a typed array not in an array still counts a key holding undefined", () => {
+    expect(typed({ k: undefined })).not.toStrictEqual(typed({}));
+  });
+
+  test("a plain object in an array still counts a key holding undefined", () => {
+    expect([{ o: { k: undefined } }]).not.toStrictEqual([{ o: {} }]);
+  });
+
+  test("the type check stays below the array", () => {
+    class Box {
+      constructor(k) {
+        this.k = k;
+      }
+    }
+    expect([str(new Box(1))]).not.toStrictEqual([str({ k: 1 })]);
+  });
+
+  test("an ArrayBuffer below the array is still compared byte by byte", () => {
+    const buffer = (bytes) => new Uint8Array(bytes).buffer;
+    expect([buffer([1, 2])]).toStrictEqual([buffer([1, 2])]);
+    expect([buffer([1, 2])]).not.toStrictEqual([buffer([1, 3])]);
+    expect([buffer([1])]).not.toStrictEqual([buffer([1, 0])]);
+  });
+
+  test("a typed array below the array still differs from one of another kind", () => {
+    expect([new Uint8Array([1])]).not.toStrictEqual([new Int8Array([1])]);
+  });
+});
+
+describe("toStrictEqual lists the expected keys of an error, String object or typed array late, as Vitest does", () => {
+  // a received value whose getter for x adds y to the expected value, which Vitest's eq lists after it reads x
+  const pair = (make) => {
+    const b = Object.assign(make(), { x: 1 });
+    const a = Object.defineProperty(make(), "x", {
+      get() {
+        b.y = 1;
+        return 1;
+      },
+      enumerable: true,
+    });
+    return { a, b };
+  };
+
+  test("an error", () => {
+    const { a, b } = pair(() => new Error("e"));
+    expect(a).not.toStrictEqual(b);
+  });
+
+  test("a String object", () => {
+    const { a, b } = pair(() => new String("a"));
+    expect(a).not.toStrictEqual(b);
+  });
+
+  test("a typed array", () => {
+    const { a, b } = pair(() => new Uint8Array([1]));
+    expect(a).not.toStrictEqual(b);
+  });
+
+  test("a String object or typed array below an array", () => {
+    const str = pair(() => new String("a"));
+    expect([str.a]).not.toStrictEqual([str.b]);
+    const typed = pair(() => new Uint8Array([1]));
+    expect([typed.a]).not.toStrictEqual([typed.b]);
+  });
+});
