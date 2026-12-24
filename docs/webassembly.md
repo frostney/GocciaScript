@@ -322,12 +322,22 @@ modules of the `wasm` job.
 
 `.github/workflows/npm-publish.yml` publishes the package. It downloads a GitHub release's `wasm32-wasip1` archive,
 builds the package on that `GocciaRunner.wasm` unchanged, uses the tarball on Node and Bun, and publishes the same
-tarball. npm accepts it as a [trusted publisher](https://docs.npmjs.com/trusted-publishers): it trusts that workflow
-file of this repository in the environment `npm`, which only `main` and release tags may use, so there is no token.
+tarball. It has no token: npm accepts it as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), by its
+file name, this repository and the environment `npm`.
 
+- **Once, before the first release,** an owner of the package on npm publishes a prerelease version by hand, as npm trusts
+  a workflow only for a package it has. This makes the workflow its publisher; npm drops the entry unless the workflow
+  publishes within two days, so run a trial:
+
+  ```bash
+  npm trust github gocciascript --file npm-publish.yml --repo frostney/GocciaScript --env npm --allow-publish
+  ```
+
+- **The environment `npm`** may be used by `main` and by tags such as `0.22.0` only. Whoever can push such a tag can
+  publish, as with the GitHub release.
 - **A release** publishes itself: `ci.yml`'s job `npm` starts the workflow on the tag once the GitHub release exists. The
-  package has the release's version, and takes npm's tag `latest` unless a newer release has it. When that run fails, or
-  never starts because the `release` job failed after publishing, start it on the tag:
+  package has the release's version, and takes npm's tag `latest`, or `previous` when npm has a newer release. When that
+  run fails, or never starts because the `release` job failed after publishing, start it on the tag:
   `gh workflow run npm-publish.yml --ref 0.22.0 -f release=0.22.0`.
 - **A trial** is a prerelease version, from a release or the nightly:
   `gh workflow run npm-publish.yml -f release=nightly -f version=0.22.0-pre.1`. It gets the tag `next`, or `latest` as

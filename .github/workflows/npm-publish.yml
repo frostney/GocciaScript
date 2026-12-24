@@ -76,7 +76,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
         run: |
-          gh release download "$RELEASE" --dir "$RUNNER_TEMP" --output archive.tar.gz \
+          gh release download "$RELEASE" --output "$RUNNER_TEMP/archive.tar.gz" \
             --pattern "gocciascript-$RELEASE-wasm32-wasip1.tar.gz" --repo "$GITHUB_REPOSITORY"
           mkdir "$RUNNER_TEMP/archive"
           tar -xzf "$RUNNER_TEMP/archive.tar.gz" -C "$RUNNER_TEMP/archive" --strip-components 1
@@ -145,4 +145,4 @@ jobs:
         env:
           TAG: ${{ needs.package.outputs.tag }}
           DRY_RUN: ${{ inputs.dry-run }}
-        run: npm publish ./package/gocciascript-*.tgz --tag "$TAG" --dry-run="$DRY_RUN"
+        run: npm publish ./package/gocciascript-*.tgz --tag "$TAG" --provenance --dry-run="$DRY_RUN"
