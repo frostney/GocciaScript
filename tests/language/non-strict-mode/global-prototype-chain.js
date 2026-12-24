@@ -204,6 +204,19 @@ describe("non-strict global name assigned a value that runs code", () => {
     },
   };
 
+  const finishing = {
+    [Symbol.iterator]() {
+      let done = true;
+      return {
+        next() {
+          calls.push("next");
+          done = !done;
+          return { value: undefined, done };
+        },
+      };
+    },
+  };
+
   const answering = (answers) => {
     let asked = 0;
     return new Proxy({}, {
@@ -231,6 +244,8 @@ describe("non-strict global name assigned a value that runs code", () => {
       ["return"],
     ],
     ["[[name]] = [iterable]", () => { [[__sloppyOrder]] = [iterable]; }, ["next"], "set undefined", ["return"]],
+    ["[...name] = iterable", () => { [...__sloppyOrder] = finishing; }, ["next", "next"], "set "],
+    ["for ([name] of [iterable])", () => { for ([__sloppyOrder] of [iterable]) {} }, ["next"], "set undefined", ["return"]],
     ["({ a: name } = source)", () => { ({ a: __sloppyOrder } = source); }, ["getter"], "set 1"],
     ["({ name } = source)", () => { ({ __sloppyOrder } = named); }, ["getter"], "set 1"],
     ["({ name = value() } = {})", () => { ({ __sloppyOrder = value(1) } = {}); }, ["value"], "set 1"],
@@ -272,8 +287,18 @@ describe("non-strict global name assigned a value that runs code", () => {
 
   test("asks nothing when the value to destructure is null", () => {
     withGlobalPrototype(answering([true, true]), () => {
-      expect(() => { ({ a: __sloppyOrder } = null); }).toThrow(TypeError);
+      expect(() => { ({ a: __sloppyOrder } = null); }).toThrow("Cannot read properties of null (reading 'a')");
     });
+    expect(calls).toEqual([]);
+  });
+
+  test("evaluates no member target when the value to destructure is null", () => {
+    const target = () => {
+      calls.push("target");
+      return {};
+    };
+
+    expect(() => { ({ a: target().x } = null); }).toThrow("Cannot read properties of null (reading 'a')");
     expect(calls).toEqual([]);
   });
 
