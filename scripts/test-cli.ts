@@ -5035,7 +5035,10 @@ console.log("Assertion failure text...");
         "  const revocable = Proxy.revocable(save, {}); revocable.revoke();",
         "  test.each([[revocable.proxy]])('revoked %s', () => { expect(1).toBe(2); });",
         "  test.each([{ v: [() => 1][0] }])('named fn $v', () => { expect(1).toBe(2); });",
+        "  test.each([[mock()]])('mock %s', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: mock() }])('named mock $m', () => { expect(1).toBe(2); });",
         "});",
+        "describe.each([[{ save() {} }.save]])('suite %o', () => { test('in it', () => { expect(1).toBe(2); }); });",
         "",
       ].join("\n"),
     );
@@ -5074,6 +5077,9 @@ console.log("Assertion failure text...");
       'Test "fn undefined" in suite "each": Expected 1 to be 2',
       'Test "revoked function () { [native code] }" in suite "each": Expected 1 to be 2',
       'Test "named fn [Function]" in suite "each": Expected 1 to be 2',
+      'Test "mock function Mock() { [native code] }" in suite "each": Expected 1 to be 2',
+      'Test "named mock [Function Mock]" in suite "each": Expected 1 to be 2',
+      'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the
@@ -6288,9 +6294,13 @@ console.log("console.log renders functions, classes and errors as util.inspect d
 
     // An object's own enumerable symbol keys follow its string keys, as Node
     // 24 prints them (#3432), wherever its own properties are printed; an
-    // array's other own keys follow its elements. The expected lines are
+    // array's other own keys follow its elements. The expected lines follow
     // Node's, without the class name Node puts in front of an instance and of
-    // an object without a prototype.
+    // an object without a prototype. Three differ from Node: it breaks the long
+    // line of escaped descriptions over several lines, it reads a proxy's
+    // target without calling the ownKeys trap (called once here), and it lists
+    // a proxied array's named and symbol keys, left out here so that printing
+    // the array calls no trap.
     const symbols = join(tmp, "symbol-keys.js");
     writeFileSync(
       symbols,

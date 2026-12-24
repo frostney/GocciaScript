@@ -200,11 +200,12 @@
   // name, and AsyncFunction, GeneratorFunction or AsyncGeneratorFunction in place of Function for those kinds; a
   // class reads as a function (Vitest's [Function Foo]). Its own properties are left out, as equality compares a
   // function by identity. The name is an own name that holds a string, and the kind the first Symbol.toStringTag
-  // on its prototype chain; neither getter is called, and a proxy that cannot be asked reads [Function]
+  // on its prototype chain; neither getter is called, and a proxy that cannot be asked reads [Function]. The walk
+  // stops at a proxy, so a proxied function prints as Function and only its name trap runs, as before (#2834)
   function displayFunction(f) {
     const name = ownData(f, 'name');
     let kind = 'Function', o = f;
-    for (let i = 0; i < 32 && o !== null; i++) {
+    for (let i = 0; i < 32 && o !== null && (ownKeyKinds(o) & PROXY_KEYS) === 0; i++) {
       let d;
       try { d = getOwnPropertyDescriptor(o, SymbolToStringTag); } catch { break; }
       if (d !== undefined) {

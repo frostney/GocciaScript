@@ -256,7 +256,8 @@
     let eachIndex = 0;
     // a function under %s: its source text, as Vitest's title prints it there. Function.prototype.toString answers
     // for any callable, a revoked proxy included (where Vitest's String() throws); the catch keeps a title from
-    // failing should it not
+    // failing should it not. A function with a toString of its own prints its source text, where Vitest's String()
+    // calls that toString
     function functionSource(f) {
       try { return FunctionPrototypeToString(f); } catch { return showData(f); }
     }

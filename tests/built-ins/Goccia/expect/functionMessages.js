@@ -135,7 +135,8 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
   });
 
-  // Vitest prints [Function 42] and [Function name() {}]: a name that is not a string is none here
+  // Vitest prints [Function 42] and [Function name() {}], and raises read for a name whose toString throws: a name
+  // that is not a string is none here
   test("a name that is not a string", () => {
     expect(messageOf(() => expect(withName({ value: 42 })).toBe(1))).toBe("Expected [Function] to be 1");
     expect(messageOf(() => expect(withName({ value: { toString() { throw new Error("read"); } } })).toBe(1)))
@@ -165,6 +166,30 @@ describe("printing a function's name never raises an error nor calls a getter", 
     // Vitest raises a TypeError
     expect(messageOf(() => expect(proxy).toBe(1))).toBe("Expected [Function] to be 1");
     expect(messageOf(() => expect({ p: proxy }).toEqual(1))).toBe("Expected { p: [Function] } to equal 1");
+  });
+
+  // Vitest's traps differ: it reads the name and Symbol.toStringTag through get, and prints [AsyncFunction af]
+  test("a proxy's traps run only to read its own name, and its kind prints as Function", () => {
+    const traps = [];
+    const log = (target) => new Proxy(target, {
+      get(t, k, r) { traps.push("get:" + String(k)); return Reflect.get(t, k, r); },
+      getOwnPropertyDescriptor(t, k) { traps.push("gopd:" + String(k)); return Reflect.getOwnPropertyDescriptor(t, k); },
+      getPrototypeOf(t) { traps.push("gpo"); return Reflect.getPrototypeOf(t); },
+      ownKeys(t) { traps.push("ownKeys"); return Reflect.ownKeys(t); },
+      has(t, k) { traps.push("has:" + String(k)); return Reflect.has(t, k); },
+    });
+    const p = log(save);
+    expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function save] to be 1");
+    expect(traps).toEqual(["gopd:name"]);
+    traps.length = 0;
+    const g = log(async () => 1);
+    expect(messageOf(() => expect(g).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(traps).toEqual(["gopd:name"]);
+    traps.length = 0;
+    const inner = [() => 1][0];
+    Object.setPrototypeOf(inner, log(Function.prototype));
+    expect(messageOf(() => expect(inner).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(traps).toEqual([]);
   });
 
   // Vitest raises the trap's error

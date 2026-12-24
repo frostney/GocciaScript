@@ -47,5 +47,8 @@ Not chosen:
 - A `test.each` title prints a function by this form under `%o`, `%O` and `$name`, and by its source text under `%s`,
   as Vitest's title does; a title that holds a function changes, and with it the key of an external snapshot stored
   under it ([ADR 0096](0096-host-injected-snapshot-testing.md)).
-- A function whose `name` is a getter, or not a string, prints as `[Function]` where Vitest prints that name.
+- A function whose `name` is a getter, or not a string, prints as `[Function]` where Vitest prints that name, or
+  raises what its getter throws.
+- A proxied function prints its kind as `Function`, so that printing it runs no trap but the one for its own `name`;
+  Vitest reads the kind through the proxy and prints `[AsyncFunction af]` for an async one.
 - `tests/built-ins/Goccia/expect/functionMessages.js` pins each form and each case that must not raise.
