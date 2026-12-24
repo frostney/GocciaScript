@@ -5,7 +5,7 @@ import type { PerformanceSuiteView } from "@/lib/performance-view";
 import { times } from "@/lib/ratio";
 import { test262FigureText, test262SummaryCount } from "@/lib/test262-counts";
 import type { Test262SuiteSummary } from "@/lib/test262-dashboard";
-import { dayAndMonth } from "@/lib/utc-date";
+import { dayIn } from "@/lib/utc-date";
 
 // The sentences the Results page and its Markdown alternate share. Each says
 // what the results say at the moment.
@@ -23,7 +23,7 @@ export const conformanceClaim = (summary: Test262SuiteSummary | null) =>
     : "test262, JavaScript's own test suite";
 
 export const conformanceDay = (at: string) =>
-  `The latest run was on ${dayAndMonth(at)}.`;
+  `The latest run was on ${dayIn(at)}.`;
 
 export const ABOUT_TEST262 =
   "test262 is the official test suite for JavaScript. Every pull request that changes the engine runs it too, and CI looks for tests that passed on main and now fail.";
@@ -53,19 +53,17 @@ export function performanceRange(suite: PerformanceSuiteView): string {
 
 export const CHECKS_TITLE = "Every change, every day, every week";
 
-const COUNT = ["None", "One", "Two", "Three", "Four"];
+const COUNT = ["", "One", "Two", "Three", "Four"];
 
-/** How the checks went, in a sentence. */
+/** How the checks went, in a sentence. Without every result it says nothing:
+ *  the one that is missing may have failed. */
 export function checksSummary(checks: CheckResult[]): string {
-  const known = checks.filter(({ latest }) => latest);
-  const bad = known.filter(({ latest }) => latest?.outcome !== "passed");
-  if (known.length === 0) return "";
+  if (checks.some(({ latest }) => !latest)) return "";
+  const bad = checks.filter(({ latest }) => latest?.outcome !== "passed");
   if (bad.length > 0) {
-    return `${COUNT[bad.length]} of these ${checks.length} checks did not pass when ${bad.length === 1 ? "it" : "they"} last ran.`;
+    return `${COUNT[bad.length] ?? bad.length} of these ${checks.length} checks did not pass when ${bad.length === 1 ? "it" : "they"} last ran.`;
   }
-  return known.length === checks.length
-    ? `All ${checks.length} checks passed when they last ran.`
-    : "";
+  return `All ${checks.length} checks passed when they last ran.`;
 }
 
 export const OUTCOME_TEXT = {
@@ -76,7 +74,7 @@ export const OUTCOME_TEXT = {
 
 export const checkState = ({ latest }: CheckResult) =>
   latest
-    ? `${OUTCOME_TEXT[latest.outcome]} on ${dayAndMonth(latest.at)}`
+    ? `${OUTCOME_TEXT[latest.outcome]} on ${dayIn(latest.at)}`
     : "There is no result to show right now";
 
 export const linkText = ({ latest, run }: CheckResult) =>

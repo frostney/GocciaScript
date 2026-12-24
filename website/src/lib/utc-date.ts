@@ -28,7 +28,10 @@ export function dayAndMonth(at: string | number): string {
 }
 
 /** "21 December", with its year if that is not the year of `now`. */
-export function dayIn(at: string | number, now: string | number): string {
+export function dayIn(
+  at: string | number,
+  now: string | number = Date.now(),
+): string {
   const year = new Date(at).getUTCFullYear();
   return year === new Date(now).getUTCFullYear()
     ? dayAndMonth(at)

@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 const title = "Results";
 const description =
-  "What GocciaScript is tested on and how the latest runs went: test262 conformance, speed next to QuickJS, and the nightly and weekly checks.";
+  "What GocciaScript is tested on and how the latest runs went: test262 conformance, speed next to QuickJS, and the checks on every change, every day and every week.";
 
 export const metadata: Metadata = {
   title,

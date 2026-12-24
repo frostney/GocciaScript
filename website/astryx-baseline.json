@@ -105,7 +105,7 @@
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 4
   },
   "src/components/playground.tsx": {
-    "a `className`: use a component prop or token first": 43,
+    "a `className`: use a component prop or token first": 42,
     "an inline `style`: use a component prop or token first": 1,
     "raw `<aside>`: use `LayoutPanel`": 1,
     "raw `<button>`: use `Button` or `IconButton`": 1,
@@ -135,7 +135,7 @@
     "a `className`: use a component prop or token first": 17,
     "raw `<a>`: use `Link`": 1,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 10,
-    "raw `<span>`: use `Text`": 5
+    "raw `<span>`: use `Text`": 4
   },
   "src/lib/fonts.ts": {
     "imports the stylesheet `../fonts/fonts.css`: use component props and tokens": 1

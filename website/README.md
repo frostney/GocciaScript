@@ -25,9 +25,16 @@ The logo's sources are SVG: `logo.svg` and `logo-dark.svg` in the repository roo
 
 The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme.ts`: each colour is a light and a dark value, amber marks the main action, links in text and the focus ring, green is what passed, and navigation and choices are in the text colour. After a change, run `bunx astryx theme build src/themes/goccia/gocciaTheme.ts`, which writes the `goccia.*` files beside it (`src/__tests__/theme.test.ts` fails when they are stale). `globals.css` uses the same colours by name. Code is on a dark panel in both themes: a panel sets `color-scheme: dark`, which picks the dark value of every colour inside it.
 
-`data-theme="light"` or `"dark"` on `<html>` says which theme is on show. A script in `<head>` sets it before the first paint, and Astryx's `<Theme>`, in `src/components/site-theme.tsx`, from then on. `src/lib/theme.ts` owns the choice: the visitor's own is kept in `localStorage` (`goccia.theme.v1`), and without one the site follows the system. The first line of `globals.css` names every cascade layer, with `reset` first: a layer missing from that list loads last and overrides the components (`theme.test.ts` checks it).
+`data-theme="light"` or `"dark"` on `<html>` says which theme is on show. A script in `<head>` sets it before the first paint, and `src/components/site-theme.tsx` from then on. The site has no Astryx `<Theme>` around it: that brings 35 KB of code for themes written in the browser, and this one is a stylesheet. Only readers who chose their own text size on a phone load one, which gives the page that size. `src/lib/theme.ts` owns the choice: the visitor's own is kept in `localStorage` (`goccia.theme.v1`), and without one the site follows the system. The first line of `globals.css` names every cascade layer, with `reset` first: a layer missing from that list loads last and overrides the components (`theme.test.ts` checks it).
 
 `AGENTS.md` carries Astryx's own guide for coding agents. After an upgrade, run `bunx astryx upgrade --from <old version> --apply` for its codemods and `bunx astryx init --features agents --agent codex` to renew the guide. `scripts/check-astryx.ts`, which `bun run test` runs, fails when a file gains code Astryx has a component, a prop or a token for (the findings of `bunx astryx doctor --built src`). What the site already had is recorded in `astryx-baseline.json`. When the check says there are fewer findings than recorded, run `bun scripts/check-astryx.ts --update`; when a finding only moved, with a renamed file for example, move its entry by hand. CI fails a pull request whose baseline holds more findings of any kind than the source has on its base branch, so it can only shrink.
+
+A build **fails** when a page loads over 5% more JavaScript or CSS at first than `page-weight.json` records for it, in KB as Brotli sends it (`scripts/check-page-weight.ts`, part of `build`). Vercel builds every pull request that changes the site, and `main`, so the deployment fails with it. `bunx next experimental-analyze` shows what a page is made of. Four things keep the pages light, and each is easy to undo by accident:
+
+- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
+- What only some visitors need is loaded with `import()`: the phone menu, PostHog, and the tools for an agent in the browser. So is Zod, which only those tools need in the browser.
+- `Section`, `VStack`, `Grid`, `Card` and `Badge` cost no JavaScript when a server component renders them.
+- Astryx has one stylesheet for all of its components. `scripts/lib/used-astryx-styles.mjs`, a PostCSS step of production builds, leaves out the rules for classes that no Astryx module the site can load names. It needs each component imported from its own path (`@astryxdesign/core/Card`), and stops the build otherwise. `scripts/check-component-styles.ts`, part of `build` too, fails when a class in the built code has lost its rule.
 
 An external image in the Markdown, such as the README's badges, is sized at build time so that the page can give its `<img>` a `width` and `height`: the build requests it from its host. An image in the repository is bundled by the build and needs no request. External images are sized by `remarkExternalImages` in `src/lib/docs-image-options.ts`, not by Fumadocs' image plugin (`external: false`), whose bundled reader never returns on some crafted answers (#2905). Unlike the requests of `scripts/fetch-binaries.ts` below, an image is requested once and not asked again. The step gives each such request 10 seconds, its body included, reads at most 512 KiB of the answer (4 KiB of an error page), and reads the size of an SVG, PNG, JPEG, GIF or WebP image with `src/lib/image-size.ts`, in time that grows in step with the bytes read. An image of another type (such as AVIF, BMP, ICO or TIFF), one whose size is not in its first 512 KiB (such as a JPEG with large metadata before its frame header), or one whose host refuses, fails, answers with an error, does not answer in time or sends bytes whose size cannot be read, is rendered without a size, and the build log names it in a one-line warning (`[Remark Image] Failed obtain image size for <url>`), so an image host cannot fail or stall the build (#2807). `src/__tests__/docs-images.test.ts` runs the build's image plugins against such answers and against crafted answers that held the build before.
 
@@ -139,7 +146,7 @@ default and shows **Run in browser**, ticked
   error and how to untick the checkbox instead, and a run that failed after
   its module started is never repeated.
 - The landing page's quick run and the WebMCP tools
-  (`src/components/webmcp-tools.tsx`) always use the API, as ADR 0247
+  (`src/lib/webmcp.ts`) always use the API, as ADR 0247
   explains.
 
 A browser run never reaches the API:
@@ -281,9 +288,8 @@ Two settings live outside this repo:
   variable's name and the status GitHub answered the token with, so a build
   shows whether the stored token still works. The pages' own lookups at
   request time (`src/lib/github.ts`: the release, and the runs that `/results`
-  shows) read `GITHUB_TOKEN` only. Without a
-  usable token the build's calls share a limit of 60/hour per IP with every
-  other caller on the build host:
+  shows) read `GITHUB_TOKEN` only. Without a usable token the build's calls
+  share a limit of 60/hour per IP with every other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
     refuses its release list. It vendors the plain version tags the live

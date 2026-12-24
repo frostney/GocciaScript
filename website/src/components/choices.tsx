@@ -34,7 +34,7 @@ export function ChoiceButtons({
           href={href}
           label={label}
           variant={value === chosen ? "choice-on" : "choice"}
-          aria-current={value === chosen ? "page" : undefined}
+          aria-current={value === chosen || undefined}
         />
       ))}
     </ButtonGroup>

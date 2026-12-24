@@ -60,7 +60,7 @@ export function Performance({
   const data = view.suites[suite];
   const cpu = data && selectedCpu(data, chosenCpu);
   return (
-    <VStack as="main">
+    <VStack>
       <PageSection isTop>
         <VStack gap={8}>
           <PageHead

@@ -68,7 +68,7 @@ export function Compatibility({
   const wholeRuns = compatibilityTimeline(data, undefined, range);
   const shown = area ? areaName(area) : ALL_TESTS;
   return (
-    <VStack as="main">
+    <VStack>
       <PageSection isTop>
         <VStack gap={8}>
           <PageHead
