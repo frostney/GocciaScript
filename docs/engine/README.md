@@ -221,8 +221,9 @@ items or 4,096 code units of a string; the parts of a dotted TOML key, every 1,0
 them; and the conversion of the parsed tree into the JSON text the engine builds its values from (`DataTreeToJSON`),
 every 1,024 nodes and every 4,096 code units of a string.
 So an import of a 20 MB file that holds one YAML scalar stops
-within about 30 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
-up to 1.4 s past the deadline.
+within about 15 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
+more than a second past the deadline. A plain scalar is then compared with `null`, `true` and `false` only when it is
+as long as the word.
 
 What still runs without a look at the limits is outside the parsers' loops. A garbage collection does not stop for a
 deadline: one on a heap of millions of parsed values takes tens of milliseconds (about 55 ms for the 2,000,000 objects

@@ -807,6 +807,62 @@ begin
     'an engine cancelled in a parse could not parse again: ' + RunResult.ResultText + RunResult.ErrorMessage);
 end;
 
+{ Once the scanner has read a long plain YAML scalar, resolving it (null, a boolean, a number or a string) reads no
+  more of its text: a pass over it there would run with no look at the limits, after the span the request is timed
+  against (#2999). The same scalar tagged !!str is a string without that step, so the two parse in about the same time,
+  each timed as the fastest of three runs; a plain scalar compared with "null", "true" and "false" whole took about a
+  third longer. A busy machine can delay one run, so the comparison is made again, three times in all. }
+procedure CheckYAMLPlainScalarEndsWithItsScan(AEngine: TGocciaEngine);
+const
+  COUNT = 20000000;
+  LEAST_TAGGED_MS = 40;
+  Opens: array[0..1] of UnicodeString = ('"a: "', '"a: !!str "');
+var
+  Clock: TReadyClock;
+  RunResult: TGocciaRunResult;
+  Attempt: Integer;
+  Times: array[0..1] of QWord;
+
+  { the fastest of three runs of the text that AOpen starts, from its "ready" to its end }
+  function Fastest(const AOpen: UnicodeString): QWord;
+  var
+    Sample: Integer;
+    FinishedAt, SampleMs: QWord;
+  begin
+    Result := High(QWord);
+    for Sample := 1 to 3 do
+    begin
+      Clock.ReadyAt := 0;
+      RunResult := AEngine.Run('yaml-plain.js', '{ const text = ' + AOpen + ' + "x".repeat(' + IntToStr(COUNT) +
+        ') + "\n"; import("goccia:yaml").then(({ parse }) => { console.log("ready"); parse(text).a.length; }); }');
+      FinishedAt := GetTickCount64;
+      Check(RunResult.Ok and (Clock.ReadyAt <> 0), 'the YAML parse of one long scalar failed: ' +
+        RunResult.ErrorMessage);
+      SampleMs := FinishedAt - Clock.ReadyAt;
+      if SampleMs < Result then Result := SampleMs;
+    end;
+  end;
+
+begin
+  Clock := TReadyClock.Create;
+  try
+    AEngine.OnConsole := Clock.Console;
+    for Attempt := 1 to 3 do
+    begin
+      Times[0] := Fastest(Opens[0]);
+      Times[1] := Fastest(Opens[1]);
+      Check(Times[1] >= LEAST_TAGGED_MS, 'the tagged scalar parses in ' + IntToStr(Times[1]) +
+        ' ms: too short to compare against');
+      if Times[0] <= Times[1] + Times[1] div 8 then Break;
+      Check(Attempt < 3, 'a plain YAML scalar of ' + IntToStr(COUNT) + ' code units parses in ' + IntToStr(Times[0]) +
+        ' ms, the same scalar tagged !!str in ' + IntToStr(Times[1]) + ' ms: resolving the plain one reads its text again');
+    end;
+  finally
+    AEngine.OnConsole := nil;
+    Clock.Free;
+  end;
+end;
+
 type
   { requests the old handle when the next run says it is ready, and tells that run once the request was made }
   TStaleRequester = class(TThread)
@@ -925,6 +981,7 @@ begin
     CheckNativeRequestThenReturn(Engine);
     CheckAbortDuringJSONCopy(Engine);
     CheckAbortDuringDataSpan(Engine);
+    CheckYAMLPlainScalarEndsWithItsScan(Engine);
     RunResult := Engine.Run('reuse-after-checks.js', '21 * 2;');
     Check(RunResult.Ok and (RunResult.ResultText = '42'), 'cancelled engine could not be reused');
   finally

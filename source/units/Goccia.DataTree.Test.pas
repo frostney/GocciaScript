@@ -519,7 +519,6 @@ begin
         EndCountingPolls;
       end;
       Expect<Integer>(GChargedPolls).ToBe(Expected);
-      // the walks over the key look at the limits all the same
       // the walks over the key look at the limits all the same: OwnKeys over
       // the 3,001 keys twice; and for a sequence key, its canonical string
       // and its identity, each once per container and once per 1,024 items

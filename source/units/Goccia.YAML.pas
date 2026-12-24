@@ -102,6 +102,13 @@ const
     removed }
   SPECIAL_FLOAT_MAX_LENGTH = 5;
 
+{ AText is AWord, in any case: a text of another length is not read, so a long
+  scalar or tag is compared in no time }
+function SameWord(const AText, AWord: string): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := (Length(AText) = Length(AWord)) and SameText(AText, AWord);
+end;
+
 function RemoveNumericSeparators(const AText: string): string;
 var
   I, OutLength, PollLeft: Integer;
@@ -496,10 +503,10 @@ end;
 
 function IsCoreScalarTag(const ATag: string): Boolean;
 begin
-  Result := SameText(ATag, TAG_STANDARD_STR) or SameText(ATag, TAG_STANDARD_NULL) or
-    SameText(ATag, TAG_STANDARD_BOOL) or SameText(ATag, TAG_STANDARD_INT) or
-    SameText(ATag, TAG_STANDARD_FLOAT) or SameText(ATag, TAG_STANDARD_TIMESTAMP) or
-    SameText(ATag, TAG_STANDARD_BINARY);
+  Result := SameWord(ATag, TAG_STANDARD_STR) or SameWord(ATag, TAG_STANDARD_NULL) or
+    SameWord(ATag, TAG_STANDARD_BOOL) or SameWord(ATag, TAG_STANDARD_INT) or
+    SameWord(ATag, TAG_STANDARD_FLOAT) or SameWord(ATag, TAG_STANDARD_TIMESTAMP) or
+    SameWord(ATag, TAG_STANDARD_BINARY);
 end;
 
 { TGocciaYAMLParser }
@@ -552,11 +559,11 @@ function TGocciaYAMLParser.ResolvePlainScalar(const AText: string): TGocciaDataN
 var
   NumericValue: Double;
 begin
-  if (AText = '') or SameText(AText, 'null') or (AText = '~') then
+  if (AText = '') or SameWord(AText, 'null') or (AText = '~') then
     Result := FTree.NewNull
-  else if SameText(AText, 'true') then
+  else if SameWord(AText, 'true') then
     Result := FTree.NewBoolean(True)
-  else if SameText(AText, 'false') then
+  else if SameWord(AText, 'false') then
     Result := FTree.NewBoolean(False)
   else if TryParseYAMLInteger(AText, NumericValue) or
           TryParseYAMLFloat(AText, NumericValue) then
@@ -580,34 +587,34 @@ begin
 
   Tag := AEvent.Tag;
   // the non-specific tag "!" makes any scalar a string (6.9.1)
-  if (Tag = TAG_NON_SPECIFIC) or SameText(Tag, TAG_STANDARD_STR) then
+  if (Tag = TAG_NON_SPECIFIC) or SameWord(Tag, TAG_STANDARD_STR) then
     Exit(FTree.NewString(Text));
 
-  if SameText(Tag, TAG_STANDARD_NULL) then
+  if SameWord(Tag, TAG_STANDARD_NULL) then
   begin
-    if (Text <> '') and not SameText(Text, 'null') and (Text <> '~') then
+    if (Text <> '') and not SameWord(Text, 'null') and (Text <> '~') then
       RaiseError(AEvent.StartMark,
         'The !!null tag requires an empty scalar, "null", or "~".');
     Exit(FTree.NewNull);
   end;
 
-  if SameText(Tag, TAG_STANDARD_BOOL) then
+  if SameWord(Tag, TAG_STANDARD_BOOL) then
   begin
-    if SameText(Text, 'true') then
+    if SameWord(Text, 'true') then
       Exit(FTree.NewBoolean(True));
-    if SameText(Text, 'false') then
+    if SameWord(Text, 'false') then
       Exit(FTree.NewBoolean(False));
     RaiseError(AEvent.StartMark, 'The !!bool tag requires "true" or "false".');
   end;
 
-  if SameText(Tag, TAG_STANDARD_INT) then
+  if SameWord(Tag, TAG_STANDARD_INT) then
   begin
     if not TryParseYAMLInteger(Text, NumericValue) then
       RaiseError(AEvent.StartMark, 'The !!int tag requires a valid integer scalar.');
     Exit(FTree.NewNumber(NumericValue));
   end;
 
-  if SameText(Tag, TAG_STANDARD_FLOAT) then
+  if SameWord(Tag, TAG_STANDARD_FLOAT) then
   begin
     if not (TryParseYAMLInteger(Text, NumericValue) or
             TryParseYAMLFloat(Text, NumericValue)) then
@@ -615,7 +622,7 @@ begin
     Exit(FTree.NewNumber(NumericValue));
   end;
 
-  if SameText(Tag, TAG_STANDARD_TIMESTAMP) then
+  if SameWord(Tag, TAG_STANDARD_TIMESTAMP) then
   begin
     if not IsValidYAMLTimestamp(Text) then
       RaiseError(AEvent.StartMark,
@@ -624,16 +631,16 @@ begin
   end;
 
   // the base64 text itself: decoded bytes have no string form
-  if SameText(Tag, TAG_STANDARD_BINARY) then
+  if SameWord(Tag, TAG_STANDARD_BINARY) then
   begin
     if not IsValidBase64Text(Text) then
       RaiseError(AEvent.StartMark, 'The !!binary tag requires valid base64 content.');
     Exit(FTree.NewTagged(Tag, FTree.NewString(Text)));
   end;
 
-  if SameText(Tag, TAG_STANDARD_SEQ) then
+  if SameWord(Tag, TAG_STANDARD_SEQ) then
     RaiseError(AEvent.StartMark, 'The !!seq tag requires a sequence value.');
-  if SameText(Tag, TAG_STANDARD_MAP) then
+  if SameWord(Tag, TAG_STANDARD_MAP) then
     RaiseError(AEvent.StartMark, 'The !!map tag requires a mapping value.');
 
   if AEvent.Style = yssPlain then
@@ -647,13 +654,13 @@ function TGocciaYAMLParser.ApplyCollectionTag(const AEvent: TGocciaYAMLEvent;
 begin
   if not AEvent.HasTag or (AEvent.Tag = TAG_NON_SPECIFIC) then
     Exit(ANode);
-  if SameText(AEvent.Tag, TAG_STANDARD_SEQ) then
+  if SameWord(AEvent.Tag, TAG_STANDARD_SEQ) then
   begin
     if ANode.Kind <> dnkArray then
       RaiseError(AEvent.StartMark, 'The !!seq tag requires a sequence value.');
     Exit(ANode);
   end;
-  if SameText(AEvent.Tag, TAG_STANDARD_MAP) then
+  if SameWord(AEvent.Tag, TAG_STANDARD_MAP) then
   begin
     if ANode.Kind <> dnkObject then
       RaiseError(AEvent.StartMark, 'The !!map tag requires a mapping value.');

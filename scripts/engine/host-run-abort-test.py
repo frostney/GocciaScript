@@ -28,7 +28,7 @@ with TemporaryDirectory(dir=binary.parent) as scratch, LoopbackHTTPServer(("127.
     thread = Thread(target=server.serve_forever)
     thread.start()
     try:
-        # The limit only ends a hung program. The checks take about 27 s on a development machine,
+        # The limit only ends a hung program. The checks take about 30 s on a development machine,
         # most of it waits of fixed length, and the JSON.parse, YAML and TOML checks time parses whose length depends on
         # the machine.
         subprocess.run([str(binary), f"http://127.0.0.1:{server.server_port}", str(server.request_ready)],
