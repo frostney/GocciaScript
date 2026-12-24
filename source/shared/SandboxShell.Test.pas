@@ -99,6 +99,9 @@ type
     procedure TestSedRepeatedGlobalOrPrintRefused;
     procedure TestSedNumberTakenByItsValue;
     procedure TestSedBlanksBeforeFlags;
+    procedure TestSedCommandWithoutSeparatorRefused;
+    procedure TestSedSeparatorsBetweenCommands;
+    procedure TestSedEarlierRefusalKeepsItsMessage;
     procedure TestSedEmptyMatchStepsWholeCharacter;
     procedure TestCutCharactersAreWhole;
     procedure TestTrTranslatesWholeCharacters;
@@ -258,6 +261,12 @@ begin
     TestSedNumberTakenByItsValue);
   Test('sed s skips blanks before each of its flags',
     TestSedBlanksBeforeFlags);
+  Test('sed refuses a command followed by more than blanks before a separator',
+    TestSedCommandWithoutSeparatorRefused);
+  Test('sed takes blanks, ;, line breaks and -e between commands',
+    TestSedSeparatorsBetweenCommands);
+  Test('sed keeps the error of a script refused for what follows a command',
+    TestSedEarlierRefusalKeepsItsMessage);
   Test('sed s steps past an empty match by a whole character',
     TestSedEmptyMatchStepsWholeCharacter);
   Test('cut -c counts a character outside the BMP once',
@@ -1539,6 +1548,93 @@ begin
   ExpectUsageError('echo aaaa | sed ''s/a/b/ w''', 'sed: unknown s flag: w');
   ExpectUsageError('echo aaaa | sed s/a/b/e', 'sed: unknown s flag: e');
   ExpectUsageError('echo aaaa | sed ''s/a/b/ m''', 'sed: unknown s flag: m');
+end;
+
+// After a command, blanks and then a ;, a line feed, a carriage return or the
+// end of its script may follow, and nothing else. GNU sed and macOS sed refuse
+// each script refused here.
+procedure TTestSandboxShell.TestSedCommandWithoutSeparatorRefused;
+var
+  Res: TExecResult;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed pp',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p p''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p'#9'p''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed pd',
+    'sed: extra characters after p command: d');
+  ExpectUsageError('printf ''a\nb\n'' | sed =p',
+    'sed: extra characters after = command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed dp',
+    'sed: extra characters after d command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed qp',
+    'sed: extra characters after q command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed 3p5p',
+    'sed: extra characters after p command: 5');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''$!pp''',
+    'sed: extra characters after p command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p$p''',
+    'sed: extra characters after p command: $');
+  ExpectUsageError('printf ''a\nb\n'' | sed p/a/p',
+    'sed: extra characters after p command: /');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p!p''',
+    'sed: extra characters after p command: !');
+  ExpectUsageError('printf ''a\nb\n'' | sed y/a/b/p',
+    'sed: extra characters after y command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''y/a/b/ p''',
+    'sed: extra characters after y command: p');
+  ExpectUsageError('printf ''a\nb\n'' | sed -n ''p;pp''',
+    'sed: extra characters after p command: p');
+  // The first such command is the one named, in a later -e script too.
+  ExpectUsageError('printf ''a\nb\n'' | sed ''pd;qp''',
+    'sed: extra characters after p command: d');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e p -e pp',
+    'sed: extra characters after p command: p');
+  // An error in one -e script is kept while the next one parses.
+  ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e p',
+    'sed: extra characters after p command: p');
+  // Nothing is printed: the script is refused before any line is read.
+  Res := FShell.Exec('printf ''a\nb\n'' | sed pd');
+  Expect<string>(Res.Output).ToBe('');
+end;
+
+// Guards: these pass on main too, and pin the separators the rule must still
+// take after a command.
+procedure TTestSandboxShell.TestSedSeparatorsBetweenCommands;
+begin
+  ExpectOutput('printf ''a\nb\n'' | sed ''p;p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p ;'#9'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p'#10'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p '#13#10'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  // A carriage return alone ends a command too, as it ends the flags of s.
+  ExpectOutput('printf ''a\nb\n'' | sed ''p'#13'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed '';;'#10'p ;;'#10'''', 'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''p ''', 'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''1\n2\n3\n4\n5\n'' | sed ''3p;5p''',
+    '1'#10'2'#10'3'#10'3'#10'4'#10'5'#10'5'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''y/a/b/;p''', 'b'#10'b'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''q ;p''', 'a'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed ''='#10'd''', '1'#10'2'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed -e p -e d', 'a'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed -e ''p '' -e ''p;'' -e d',
+    'a'#10'a'#10'b'#10'b'#10);
+  ExpectOutput('printf ''a\nb\n'' | sed -n -e p -e ''$p''', 'a'#10'b'#10'b'#10);
+end;
+
+// What follows a command may itself be refused, as an unsupported command or
+// an address with no command. That error is kept, from a later -e too, so a
+// script main refused keeps its message. Guards: these pass on main too, and
+// fail when the new error is given at once or after each -e script.
+procedure TTestSandboxShell.TestSedEarlierRefusalKeepsItsMessage;
+begin
+  ExpectUsageError('printf ''a\nb\n'' | sed pz', 'sed: unsupported sed command: z');
+  ExpectUsageError('printf ''a\nb\n'' | sed p5', 'sed: missing command');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p}''', 'sed: unsupported sed command: }');
+  ExpectUsageError('printf ''a\nb\n'' | sed ''p#x''', 'sed: unsupported sed command: #');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e z',
+    'sed: unsupported sed command: z');
 end;
 
 procedure TTestSandboxShell.TestSedEmptyMatchStepsWholeCharacter;
