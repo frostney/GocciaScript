@@ -1,3 +1,5 @@
+import { arrayHolding, objectHolding, lengthTwo } from "./helpers/self-holding.js";
+
 class Point {
   constructor(x) {
     this.x = x;
@@ -796,5 +798,35 @@ describe("toStrictEqual compares keys from the last one down and Set and Map mem
     expect({ v: { k: undefined } }).not.toStrictEqual({ v: {} });
     expect([{ k: undefined }]).not.toStrictEqual([{}]);
     expect({ a: undefined }).toStrictEqual({ a: expect.toBeOneOf([undefined, 1]) });
+  });
+});
+
+describe("toStrictEqual with matchers whose samples hold themselves", () => {
+  test("two arrayContaining matchers are equal", () => {
+    expect(arrayHolding()).toStrictEqual(arrayHolding());
+    expect({ k: [arrayHolding()] }).toStrictEqual({ k: [arrayHolding()] });
+  });
+
+  test("two objectContaining matchers are equal", () => {
+    expect(objectHolding()).toStrictEqual(objectHolding());
+  });
+
+  test("two of different polarity are not equal", () => {
+    expect(arrayHolding()).not.toStrictEqual(arrayHolding(expect.not));
+  });
+
+  test("two cycles of length two are equal", () => {
+    expect(lengthTwo()).toStrictEqual(lengthTwo());
+  });
+
+  test("cycles of length one and two are not equal", () => {
+    expect(arrayHolding()).not.toStrictEqual(lengthTwo());
+  });
+
+  test("a matcher sharing its sample with another equals a matcher that holds the other, as in Vitest", () => {
+    const sample = [];
+    const m1 = expect.arrayContaining(sample), m3 = expect.arrayContaining(sample);
+    sample.push(m1);
+    expect(m1).toStrictEqual(expect.arrayContaining([m3]));
   });
 });

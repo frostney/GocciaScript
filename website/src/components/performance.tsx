@@ -69,7 +69,9 @@ export function Performance({
                 {performanceClaim(view)}
               </Heading>
             }
-            text={data ? `${HOW_TO_READ} ${whatIsShown(data)}` : HOW_TO_READ}
+            text={
+              data && cpu ? `${HOW_TO_READ} ${whatIsShown(data)}` : HOW_TO_READ
+            }
           >
             <ChoiceButtons
               label="Benchmark suite"
@@ -81,7 +83,7 @@ export function Performance({
               }))}
             />
           </PageHead>
-          {data && data.cpus.length > 0 ? (
+          {data && cpu ? (
             <VStack as="figure" gap={3}>
               <SeriesKey
                 jit="With the JIT, the default on Linux x64"

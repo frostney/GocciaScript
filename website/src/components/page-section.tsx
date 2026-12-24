@@ -59,7 +59,9 @@ export function Prose({ children }: { children: ReactNode }) {
   );
 }
 
-/** A link in a page's text. */
+/** A link in a page's text. Next.js loads a page before it is asked for. A file,
+ *  such as the JSON of all runs, is a plain link, so that only a visitor who
+ *  wants it loads it. */
 export function TextLink({
   href,
   children,
@@ -68,7 +70,14 @@ export function TextLink({
   children: ReactNode;
 }) {
   return (
-    <Link href={href} type="large" weight="normal" color="primary" hasUnderline>
+    <Link
+      as={/^\/api\/|\.md$/.test(href) ? "a" : undefined}
+      href={href}
+      type="large"
+      weight="normal"
+      color="primary"
+      hasUnderline
+    >
       {children}
     </Link>
   );
