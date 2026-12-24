@@ -1682,6 +1682,15 @@ begin
   // Nothing is printed: the script is refused before any line is read.
   Res := FShell.Exec('printf ''a\nb\n'' | sed ''p;1,2q''');
   Expect<string>(Res.Output).ToBe('');
+  Res := FShell.Exec('printf ''a\nb\n'' | sed -e p -e 1,2q');
+  Expect<string>(Res.Output).ToBe('');
+  // The script is refused before a file is read or written, as GNU sed and
+  // macOS sed refuse it: a missing file is not reported, and -i leaves the
+  // file as it was.
+  ExpectUsageError('sed 1,2q /missing.txt', 'sed: q command only uses one address');
+  FShell.Exec('printf ''a\nb\n'' > /quit.txt');
+  ExpectUsageError('sed -i 1,2q /quit.txt', 'sed: q command only uses one address');
+  ExpectOutput('cat /quit.txt', 'a'#10'b'#10);
 end;
 
 // Guards: these pass on main too, and pin q with one address or none, and the

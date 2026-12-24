@@ -3159,10 +3159,10 @@ var
   // but a ;, a line feed, a carriage return or the end of its script. It carries
   // over from one -e script to the next and is reported only once every script
   // has parsed, so a script refused for what follows such a command, as pz is
-  // for its unsupported z, keeps the error it was refused with. AQuitErr names
-  // the first q given two addresses, as GNU sed and macOS sed refuse it; it
-  // carries over the same way and is reported only when no other error is, so
-  // a script refused for another reason, as 1,2q;z is, keeps that error.
+  // for its unsupported z, keeps the error it was refused with. AQuitErr is set
+  // by a q given two addresses, which GNU sed and macOS sed refuse; it carries
+  // over the same way and is reported only when no other error is, so a script
+  // refused for another reason, as 1,2q;z is, keeps that error.
   function ParseScript(const AScript: string; var AExtraErr, AQuitErr: string;
     out AErr: string): Boolean;
   var
@@ -3236,7 +3236,7 @@ var
           'd': Cmd.Kind := sckDelete;
           'q':
             begin
-              if Cmd.HasEnd and (AQuitErr = '') then
+              if Cmd.HasEnd then
                 AQuitErr := 'q command only uses one address';
               Cmd.Kind := sckQuit;
             end;
