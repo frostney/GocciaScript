@@ -369,7 +369,6 @@
     // AsymmetricMatcher's static block makes
     let matcherName;
     function show(v) {
-      if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
       if (shared && shared.display) return shared.display(v, undefined, matcherName);
       try { return String(v); } catch { return typeof v; }
     }
@@ -380,12 +379,12 @@
     // read) the first texts stand
     function unequal(a, e, n, relation) {
       const seen = { hidden: 0 };
-      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen, matcherName));
+      const side = (v) => (isAsym(v) || !shared || !shared.display ? show(v) : shared.display(v, seen, matcherName));
       let x = side(a), y = side(e);
       if (n === '' && x === y && seen.hidden > 0) {
         try {
-          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a, matcherName);
-          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e, matcherName);
+          const fx = isAsym(a) ? x : shared.displayFull(a, matcherName);
+          const fy = isAsym(e) ? y : shared.displayFull(e, matcherName);
           x = fx; y = fy;
         } catch { /* the first texts stand */ }
       }
@@ -400,7 +399,8 @@
     // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
     // value or when reading them throws
     function nameAndMessage(v) {
-      if (!isObject(v) || isError(v)) return undefined;
+      // (a matcher's name and message would be looked up on its class's prototype, which a script reaches)
+      if (!isObject(v) || isError(v) || isAsym(v)) return undefined;
       let name, message;
       try { name = v.name; message = v.message; } catch { return undefined; }
       return typeof name === 'string' && typeof message === 'string' ? name + ': ' + message : undefined;
@@ -429,27 +429,45 @@
     // match(other, eq) runs with the equality deepEqual hands a matcher: the testers of the comparison that reached it
     // with the loose key check (with the key check of that place when two matchers meet), or a fresh .toEqual()
     // comparison for a matcher whose spec sets ownEquality.
+    // A script reaches the class through any matcher's constructor, so the class has no static members: isAsym, specOf
+    // and matcherName are made in its static block, where they can read the field, and the library calls them, never
+    // a member looked up on the class. Its constructor takes a spec only with MATCHER_KEY, which no script holds, so a
+    // script cannot make a matcher of its own behaviour (a subclass's super() call included)
+    let isAsym, specOf;
+    const MATCHER_KEY = {};
     class AsymmetricMatcher {
       #spec;
-      constructor(spec) { this.#spec = spec; }
-      static is(v) { return v !== null && typeof v === 'object' && #spec in v; }
-      static spec(v) { return v.#spec; }
-      // matcherName, made here so it can read the field (and is no member of the class, which a script reaches
-      // through a matcher's constructor)
-      static { matcherName = (o) => (#spec in o ? o.#spec.display() : undefined); }
+      constructor(key, spec) {
+        if (key !== MATCHER_KEY)
+          throw new TypeError('AsymmetricMatcher is not a constructor: make a matcher with expect, as expect.any(Number)');
+        this.#spec = spec;
+      }
+      static {
+        isAsym = (v) => v !== null && typeof v === 'object' && #spec in v;
+        specOf = (v) => v.#spec;
+        // the namer the display calls for each object it prints, with the depth it prints that object at and the
+        // depth it stops at
+        matcherName = (o, depth, maxDepth) => (#spec in o ? printedText(o, depth, maxDepth) : undefined);
+      }
       asymmetricMatch(other) { return this.#spec.match(other, looseEquals); }
       toString() { return this.#spec.text(); }
-      toAsymmetricMatcher() { return this.#spec.display(); }
+      toAsymmetricMatcher() { return this.#spec.asymmetric(); }
     }
-    const isAsym = AsymmetricMatcher.is;
     function matcher(kind, names, sample, inverse, match, extra) {
       const spec = {
         // ownEquality is set here so that a script's Object.prototype.ownEquality cannot loosen a matcher's comparison
         kind, sample, inverse: !!inverse, hasSample: true, match, ownEquality: false,
         name: inverse ? names[1] : names[0],
+        // the text a snapshot prints for the matcher (formatAsymmetric), and a failure message for a matcher without
+        // describe
         display() { return spec.name; },
         // toString's text, which an expect.extend matcher keeps apart from display (see customMatcher)
         text() { return spec.display(); },
+        // toAsymmetricMatcher's text
+        asymmetric() { return spec.display(); },
+        // a failure message's text for a matcher with a sample, set by the matchers that print theirs: describe(ctx)
+        // prints the sample where ctx says (see messageText), and printing is set while it runs
+        describe: undefined, printing: false,
         // matchers of the same kind and polarity whose samples are equal
         equivalent(other, eq) {
           if (other.kind !== spec.kind || other.inverse !== spec.inverse) return false;
@@ -459,8 +477,54 @@
       };
       // (defined: Object.assign would reach a setter a script put on Object.prototype for a field such as precision)
       if (extra) { const e = extra(spec), ks = keysOf(e); for (let i = 0; i < ks.length; i++) put(spec, ks[i], e[ks[i]]); }
-      return new AsymmetricMatcher(spec);
+      return new AsymmetricMatcher(MATCHER_KEY, spec);
     }
+    // the text of the sample of stringContaining, stringMatching, arrayContaining and objectContaining after their
+    // name, and toBeOneOf's in angle brackets, as Vitest prints them in a message (its pretty-format with min set, on
+    // one line where Vitest's toBeOneOf breaks its sample over lines)
+    const describeSample = (spec) => ({ describe: (ctx) => spec.name + ' ' + sampleText(spec.sample, ctx) });
+    // A failure message prints a matcher with a sample as pretty-format prints it inside a value, under the limits a
+    // plain value has at the matcher's place in the message: ctx is where that is, the formatter's settings (s, whose
+    // maxDepth is the message's depth), indentation, depth and the objects it is inside of (refs). The sample of the
+    // five matchers above takes the matcher's own place, as pretty-format prints it (an arrayContaining's items one
+    // level below the matcher, as a plain array's would be there); an expect.extend matcher's arguments are the items
+    // of that place, one level below it, so a matcher nested in its own arguments stops growing where an array nested
+    // in itself would. A sample that holds its own matcher prints [Circular] there. When printing the sample throws (a
+    // getter in it), the matcher prints by its name, so the message still reports the failure
+    function messageText(m, ctx) {
+      const spec = specOf(m);
+      if (spec.describe === undefined) return spec.display();
+      if (spec.printing) return '[Circular]';
+      spec.printing = true;
+      try {
+        return spec.describe(ctx);
+      } catch {
+        return spec.text();
+      } finally {
+        spec.printing = false;
+      }
+    }
+    const sampleText = (v, ctx) => format(v, ctx.s, ctx.indentation, ctx.depth, ctx.refs, false);
+    // pretty-format's settings with min set, as Vitest prints a matcher in a message, to the given depth, and the
+    // place the display (console.js) prints a matcher at
+    const messageSettings = (maxDepth) => ({ ...MESSAGE_SETTINGS, maxDepth });
+    const messageContext = (depth, maxDepth) => ({ s: messageSettings(maxDepth), indentation: '', depth, refs: [] });
+    // The text of each matcher the display printed for the message being built, so a getter in a sample runs once in
+    // a message: a matcher in two places prints the text of the first (unequal prints each side a second time when
+    // the first texts are alike, and a matcher on both sides prints alike). A message ends where its AssertionError is
+    // made, and a test's report where the next test starts: endMessage starts the next one
+    let printedTexts = null;
+    const endMessage = () => { printedTexts = null; };
+    function printedText(m, depth, maxDepth) {
+      if (printedTexts === null) printedTexts = new WeakMapCtor();
+      let text = WeakMapPrototypeGet(printedTexts, m);
+      if (text === undefined) {
+        text = messageText(m, messageContext(depth, maxDepth));
+        WeakMapPrototypeSet(printedTexts, m, text);
+      }
+      return text;
+    }
+
     const not = (spec, v) => v !== spec.inverse;
 
     function anything() {
@@ -503,7 +567,7 @@
           if (!found) return not(spec, false);
         }
         return not(spec, true);
-      });
+      }, describeSample);
     }
     function enumerableSymbols(o) {
       return filterList(getOwnPropertySymbols(o), (s) => apply(propertyIsEnumerable, o, [s]));
@@ -521,7 +585,7 @@
         const o = ObjectCtor(v);
         for (let i = 0; i < keys.length; i++) if (!(keys[i] in o) || !eq(sample[keys[i]], o[keys[i]])) return not(spec, false);
         return not(spec, true);
-      });
+      }, describeSample);
     }
     function stringContaining(sample, inverse) {
       const text = stringOf(sample);
@@ -529,7 +593,7 @@
       return matcher('stringContaining', ['StringContaining', 'StringNotContaining'], sample, inverse, function match(v) {
         const s = stringOf(v);
         return not(this, s !== undefined && StringPrototypeIncludes(s, text));
-      });
+      }, describeSample);
     }
     const patternFlags = (re) => { let s = ''; for (let i = 0; i < FLAG_GETTERS.length; i++) if (FLAG_GETTERS[i][1](re)) s += FLAG_GETTERS[i][0]; return s; };
     function stringMatching(sample, inverse) {
@@ -548,6 +612,9 @@
       }, (spec) => ({
         equivalent: (other) => other.kind === spec.kind && other.inverse === spec.inverse &&
           sameTextPattern(WeakMapPrototypeGet(patternOf, other.sample), WeakMapPrototypeGet(patternOf, re)),
+        // the pattern's source and flags as they were read when it was made (RegExp.prototype.toString would look
+        // them up through getters a script may replace)
+        describe: () => { const p = WeakMapPrototypeGet(patternOf, re); return spec.name + ' /' + p[0] + '/' + p[1]; },
       }));
     }
     const sameTextPattern = (a, b) => a !== undefined && b !== undefined && a[0] === b[0] && a[1] === b[1];
@@ -609,7 +676,17 @@
         if (!isSet(sample)) throw new TypeError('You must provide an array or set to toBeOneOf');
         if (setSize(sample) === 0 || apply(setHas, sample, [v])) return not(this, true);
         return not(this, someList(setMembers(sample), (x) => eq(x, v)));
-      }, () => ({ ownEquality: true }));
+      }, (spec) => {
+        // Vitest adds toBeOneOf as it adds an expect.extend matcher: its toString is toBeOneOf (not.toBeOneOf for
+        // expect.not) and toAsymmetricMatcher that name with the sample in angle brackets; a snapshot prints it by
+        // its own name
+        const text = () => (spec.inverse ? 'not.toBeOneOf' : 'toBeOneOf');
+        return {
+          ownEquality: true, text,
+          asymmetric: () => text() + '<' + stringify(sample) + '>',
+          describe: (ctx) => text() + '<' + sampleText(sample, ctx) + '>',
+        };
+      });
     }
     function toSatisfy(predicate, inverse) {
       return matcher('toSatisfy', ['ToSatisfy', 'NotToSatisfy'], predicate, inverse, function match(v) {
@@ -637,9 +714,9 @@
     // spec.match is called as a method so the matchers above can read their own name and polarity
     // matchers whose answer reads the value alone and compares nothing (any may still run a class's Symbol.hasInstance)
     const PURE_MATCHERS = ['anything', 'any', 'stringContaining', 'stringMatching', 'closeTo'];
-    const pureMatcher = (m) => ArrayPrototypeIncludes(PURE_MATCHERS, AsymmetricMatcher.spec(m).kind);
+    const pureMatcher = (m) => ArrayPrototypeIncludes(PURE_MATCHERS, specOf(m).kind);
     function asymMatch(m, other, eq) {
-      const spec = AsymmetricMatcher.spec(m);
+      const spec = specOf(m);
       return apply(spec.match, spec, [other, eq]);
     }
 
@@ -978,9 +1055,9 @@
           if (paired !== undefined) return paired;
           const below = { a, b, next: path };
           const inner = { iters: run.iters, sparse: run.sparse, types: run.types, sub: undefined };
-          return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) => deepEqual(x, y, strict, below, inner));
+          return specOf(a).equivalent(specOf(b), (x, y) => deepEqual(x, y, strict, below, inner));
         }
-        const own = AsymmetricMatcher.spec(am ? a : b).ownEquality;
+        const own = specOf(am ? a : b).ownEquality;
         const loose = own || (run.iters === null && !run.sparse && !run.types);
         let compared = false;
         const eq = (x, y) => {
@@ -1426,7 +1503,7 @@
       // check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
       if (am !== bm) {
         const m = am ? a : b;
-        const own = AsymmetricMatcher.spec(m).ownEquality;
+        const own = specOf(m).ownEquality;
         return asymMatch(m, am ? b : a, own ? looseEquals : (x, y) => extendEquals(x, y, testers));
       }
       for (let i = 0; i < testers.length; i++) {
@@ -1442,7 +1519,7 @@
         const paired = pathPair(stack, a, b);
         if (paired !== undefined) return paired;
         const below = { a, b, next: stack };
-        return AsymmetricMatcher.spec(a).equivalent(AsymmetricMatcher.spec(b), (x, y) =>
+        return specOf(a).equivalent(specOf(b), (x, y) =>
           (WeakMapPrototypeGet(matcherFamilies, x) === true && WeakMapPrototypeGet(matcherFamilies, y) === true) ||
           testerEq(x, y, below, testers, strict));
       }
@@ -1699,7 +1776,12 @@
     }
 
     // ---------------- expect ----------------
-    class AssertionError extends Error { constructor(m) { super(m); this.name = 'AssertionError'; } }
+    // name is defined as an assignment would make it: assigning would call a setter a script put on Error.prototype
+    class AssertionError extends Error { constructor(m) { endMessage(); super(m); put(this, 'name', 'AssertionError'); } }
+    const AssertionErrorPrototype = AssertionError.prototype;
+    // an assertion's failure, by its prototype chain: instanceof would call a Symbol.hasInstance a script defined on
+    // the class, which it reaches through a failure's constructor
+    const isAssertionError = (e) => hasPrototype(e, AssertionErrorPrototype);
     let assertionCount = 0;
     let expectedAssertions = null, needAssertions = false;
 
@@ -1774,6 +1856,13 @@
       min: false, printBasicPrototype: true, printFunctionName: true, spacingInner: '\n', spacingOuter: '\n', plugins: [],
     };
     const stringify = (v) => toLF(format(v, STRINGIFY_SETTINGS, '', 0, [], false));
+    // a failure message's (messageSettings): pretty-format with min set, as Vitest's stringify(matcher, depth,
+    // { min: true }), and messages set, so a matcher inside prints its message text (messageText)
+    const MESSAGE_SETTINGS = {
+      callToJSON: true, escapeRegex: false, escapeString: false, indent: '', maxDepth: 10, maxWidth: Infinity,
+      min: true, printBasicPrototype: false, printFunctionName: true, spacingInner: ' ', spacingOuter: '', plugins: [],
+      messages: true,
+    };
     const quoteString = (s, escape) => '"' + (escape ? replaceMatches(s, /["\\]/g, (m) => '\\' + m[0]) : s) + '"';
     const escapeRegExpText = (s) => replaceMatches(s, /[$()*+.?[\\\]^{|}]/g, (m) => '\\' + m[0]);
     function stringTag(v) {
@@ -1865,7 +1954,7 @@
       return null;
     }
     function formatAsymmetric(m, s, indentation, depth, refs) {
-      const spec = AsymmetricMatcher.spec(m);
+      const spec = specOf(m);
       if (ArrayPrototypeIncludes(['arrayContaining', 'objectContaining', 'stringContaining', 'stringMatching'], spec.kind))
         return spec.name + ' ' + format(spec.sample, s, indentation, depth, refs, false);
       if (spec.kind === 'schemaMatching') {
@@ -1876,8 +1965,11 @@
       }
       return spec.display();
     }
-    // the items of a list as pretty-format writes them: one per line, cut at maxWidth
+    // the items of a list as pretty-format writes them: one per line, cut at maxWidth. Without closeWithComma each item
+    // ends with a comma and spacingInner, which is pretty-format's text only while spacingInner is spacingOuter; a
+    // failure message's settings (min) close every list as pretty-format does
     function listBody(count, item, s, indentation, closeWithComma) {
+      if (s.messages) closeWithComma = true;
       const next = indentation + s.indent;
       let out = s.spacingOuter;
       for (let i = 0; i < count; i++) {
@@ -1898,7 +1990,7 @@
     function format(v, s, indentation, depth, refs, calledToJSON) {
       const fromPlugin = formatWithSerializer(v, s, indentation, depth, refs);
       if (fromPlugin) return fromPlugin.printed;
-      if (isAsym(v)) return formatAsymmetric(v, s, indentation, depth, refs);
+      if (isAsym(v)) return s.messages ? messageText(v, { s, indentation, depth, refs }) : formatAsymmetric(v, s, indentation, depth, refs);
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
       switch (typeof v) {
@@ -2058,6 +2150,26 @@
     function requireSnapshots(name) {
       if (!snapshotNatives || !snapshotNatives.available())
         throw new Error(`${name} is only available when a snapshot host is installed`);
+    }
+
+    let addCustomMatcher, runPromiseMatcher, forwardPromiseMatcher;
+    // the promise of a Promise of the realm's (a subclass's included) settled by p's own state: the handlers' result,
+    // or their exception. The realm's then registers them, as on main, whatever a script made of then; the Promise
+    // that then makes through p's species (a constructor a script put on Promise.prototype.constructor or
+    // Promise[Symbol.species]) is left unread, so no species decides the outcome. A value that only inherits
+    // Promise.prototype makes then throw here, before any handler is registered
+    function settledByState(p, handlers) {
+      let resolve, reject;
+      const settled = new PromiseIntrinsic((res, rej) => { resolve = res; reject = rej; });
+      const settle = (f) => (x) => {
+        try {
+          resolve(f(x));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      apply(promiseThen, p, [settle(handlers[0]), settle(handlers[1])]);
+      return settled;
     }
 
     class Expectation {
@@ -2421,8 +2533,9 @@
       // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
       // throws fails the assertion, but none can make a failing matcher pass. Such an assertion counts when it is
       // made, as Vitest counts an expect call, so one nobody awaits counts for its own test and never for a later one,
-      // and so does one whose then getter throws
-      static custom(name, fn) {
+      // and so does one whose then getter throws. It is made in the static block (a script reaches the class through
+      // any expectation's constructor, so the library calls no member of it)
+      static { addCustomMatcher = (name, fn) => {
         // the first object on o's chain below Object.prototype that has an own then, or null
         const thenHolder = (o) => {
           for (let p = o; p !== null && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
@@ -2473,8 +2586,8 @@
           }
           this.#check(!!r.pass, () => message(r));
         });
-        PromiseExpectation.forward(name);
-      }
+        forwardPromiseMatcher(name);
+      }; }
     }
     // (by index: a for-of over an array would call the array iterator, which a script may have replaced)
     const ALIASES = [['toBeCalled', 'toHaveBeenCalled'], ['toBeCalledTimes', 'toHaveBeenCalledTimes'],
@@ -2482,17 +2595,19 @@
     for (let i = 0; i < ALIASES.length; i++) put(Expectation.prototype, ALIASES[i][0], Expectation.prototype[ALIASES[i][1]]);
 
     // expect(promise).resolves / .rejects: each matcher waits for the outcome, then runs on the value or the reason
+    // (made in its static block, as Expectation's custom matchers are: a script reaches the class through the
+    // expectation's constructor)
     class PromiseExpectation {
       #actual; #not; #mode;
       constructor(actual, negated, mode) { this.#actual = actual; this.#not = negated; this.#mode = mode; }
       get not() { return new PromiseExpectation(this.#actual, true, this.#mode); }
-      static run(pe, name, args) {
+      static { runPromiseMatcher = (pe, name, args) => {
         const actual = pe.#actual, negated = pe.#not, mode = pe.#mode;
         if (!isPromise(actual)) {
           assertionCount++;
           return PromiseReject(new AssertionError('Expected a Promise but received ' + show(actual)));
         }
-        return apply(promiseThen, actual, [
+        return settledByState(actual, [
           (v) => {
             if (mode === 'rejects') failed('Expected Promise to reject but it resolved with: ' + show(v));
             const ex = new Expectation(v, negated, false);
@@ -2503,16 +2618,16 @@
             const ex = new Expectation(e, negated, true);
             return apply(ex[name], ex, args);
           }]);
-      }
-      static forward(name) {
-        put(PromiseExpectation.prototype, name, function (...args) { return PromiseExpectation.run(this, name, args); });
-      }
+      }; }
     }
+    forwardPromiseMatcher = (name) => {
+      put(PromiseExpectation.prototype, name, function (...args) { return runPromiseMatcher(this, name, args); });
+    };
     const matcherNames = ObjectGetOwnPropertyNames(Expectation.prototype);
     for (let i = 0; i < matcherNames.length; i++) {
       const name = matcherNames[i];
       if (name !== 'constructor' && name !== 'not' && name !== 'resolves' && name !== 'rejects')
-        PromiseExpectation.forward(name);
+        forwardPromiseMatcher(name);
     }
 
     function expect(...args) {
@@ -2561,7 +2676,7 @@
       const keys = keysOf(obj);
       for (let i = 0; i < keys.length; i++) {
         const name = keys[i], fn = obj[name];
-        Expectation.custom(name, fn);
+        addCustomMatcher(name, fn);
         // Vitest makes a class for each matcher it adds, so two of its asymmetric matchers are of the same class only
         // when one call added both
         const family = new (class {})();
@@ -2592,6 +2707,12 @@
           finally { printing = false; }
         },
         text: () => spec.name,
+        // in a failure message each argument as Vitest's stringify prints it, with the depth of the message's place
+        describe: (ctx) => {
+          const s = ctx.s.min ? { ...STRINGIFY_SETTINGS, messages: true, maxDepth: ctx.s.maxDepth } : ctx.s;
+          return spec.name + '<' + toLF(ArrayPrototypeJoin(mapList(sample, (x) => format(x, s, '', ctx.depth + 1, [], false)),
+            ', ')) + '>';
+        },
         family,
         // Vitest compares two of them as objects: their polarity and sample, and under toStrictEqual their class
         equivalent: (other, eq) => other.kind === 'custom' && other.inverse === spec.inverse && eq(family, other.family) &&
@@ -2851,7 +2972,7 @@
             continue;
           }
           runnable = true;
-          assertionCount = 0; expectedAssertions = null; needAssertions = false;
+          assertionCount = 0; expectedAssertions = null; needAssertions = false; endMessage();
           finishedHooks = [];
           const testMark = work ? work.mark() : 0;
           const label = suiteName !== '' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;
@@ -2867,7 +2988,7 @@
           };
           // what a test or hook threw: an assertion keeps its message, anything else its stack
           const thrownFailure = (e) => {
-            if (e instanceof AssertionError) fail(e.message, undefined, true);
+            if (isAssertionError(e)) fail(e.message, undefined, true);
             else fail(throwValueDetail(e));
           };
           const body = async () => {
@@ -2882,7 +3003,7 @@
               try { ret = callTest ? callTest(item.fn) : item.fn(); } catch (e) { threw = true; thrownFailure(e); }
               if (!threw && isPromise(ret)) {
                 try { await ret; } catch (e) {
-                  if (e instanceof AssertionError) fail(e.message, undefined, true);
+                  if (isAssertionError(e)) fail(e.message, undefined, true);
                   else {
                     const reason = describeRejection(e);
                     fail('Returned Promise rejected: ' + reason, 'Promise rejected: ' + reason);

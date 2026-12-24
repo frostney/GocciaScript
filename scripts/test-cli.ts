@@ -4986,7 +4986,14 @@ console.log("Assertion failure text...");
         ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
         // an asymmetric matcher inside a value prints by name, as it does on its own
         ["thrown object holding a matcher", "throw { n: expect.any(Number) };", "{ n: Any<Number> }"],
-        ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", "Promise rejected: [ StringContaining ]"],
+        ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", 'Promise rejected: [ StringContaining "x" ]'],
+        // a failed assertion is told by its prototype chain: a Symbol.hasInstance a script puts on its class (once,
+        // for the runner's check) leaves it reported by its message
+        [
+          "failure whose class answers instanceof",
+          "let e; try { expect(1).toBe(2); } catch (x) { e = x; } Object.defineProperty(e.constructor, Symbol.hasInstance, { configurable: true, value() { delete e.constructor[Symbol.hasInstance]; return false; } }); throw e;",
+          "Expected 1 to be 2",
+        ],
       ]],
     ];
     const errorSrc = join(tmp, "error-values.test.js");
@@ -5077,6 +5084,40 @@ console.log("Assertion failure text...");
     );
     expectFailures(failedTestsOf(errorDepthSrc, "--inspect-depth=1"), [
       'Test "depth": Expected { e: Error: boom } to be 1',
+    ]);
+    // A matcher's sample stops at the inspection depth where a plain value in
+    // its place would, and a matcher at that depth prints as an object there.
+    const matcherDepthSrc = join(tmp, "matcher-depth.test.js");
+    writeFileSync(
+      matcherDepthSrc,
+      [
+        "test('top', () => { expect([1]).toEqual(expect.arrayContaining([[2]])); });",
+        "test('nested', () => { expect({ s: 1 }).toEqual({ s: expect.objectContaining({ k: [2] }) }); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherDepthSrc, "--inspect-depth=1"), [
+      'Test "top": Expected [ 1 ] to equal ArrayContaining [[Array]]',
+      'Test "nested": Expected { s: 1 } to equal { s: [Object] }',
+    ]);
+    // A getter in a matcher's sample runs once in a test's report, where the
+    // matcher is printed twice, and again in the next test's.
+    const matcherReportSrc = join(tmp, "matcher-report.test.js");
+    writeFileSync(
+      matcherReportSrc,
+      [
+        "const sample = [1];",
+        "let reads = 0;",
+        "Object.defineProperty(sample, 1, { enumerable: true, get: () => ++reads });",
+        "const m = expect.arrayContaining(sample);",
+        "test('first', () => { throw [m, m]; });",
+        "test('second', () => { throw [m, m]; });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(failedTestsOf(matcherReportSrc), [
+      'Test "first": [ ArrayContaining [1, 1], ArrayContaining [1, 1] ]',
+      'Test "second": [ ArrayContaining [1, 2], ArrayContaining [1, 2] ]',
     ]);
     // A test.each title is part of the key an external snapshot is stored
     // under, so a title that printed an error as "{}" stored its snapshot under

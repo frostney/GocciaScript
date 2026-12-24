@@ -1,0 +1,295 @@
+/*---
+description: A failure message prints what stringContaining, stringMatching, arrayContaining, objectContaining and toBeOneOf were given, within the limits a plain value has there
+features: [Goccia]
+---*/
+
+// the message of the assertion f makes fail
+const messageOf = (f) => {
+  try {
+    f();
+  } catch (e) {
+    return e.message;
+  }
+  throw new Error("the assertion passed");
+};
+// what follows " to equal " in the message of expect(received).toEqual(expected)
+const expectedText = (received, expected) => {
+  const m = messageOf(() => expect(received).toEqual(expected));
+  return m.slice(m.indexOf(" to equal ") + " to equal ".length);
+};
+
+expect.extend({
+  wraps() {
+    return { pass: false, message: () => "never" };
+  },
+});
+
+// each matcher, a value it fails for and the text it prints, as Vitest 4.1.10 prints it after "to deeply equal",
+// except toBeOneOf: Vitest breaks its sample over lines (toBeOneOf<Array [ ... ]>), the library keeps one line
+const CASES = [
+  ["stringContaining", () => expect.stringContaining("x"), "a", 'StringContaining "x"'],
+  ["not.stringContaining", () => expect.not.stringContaining("x"), "ax", 'StringNotContaining "x"'],
+  ["stringMatching", () => expect.stringMatching(/x/i), "a", "StringMatching /x/i"],
+  ["not.stringMatching", () => expect.not.stringMatching("x"), "x", "StringNotMatching /x/"],
+  ["arrayContaining", () => expect.arrayContaining([1]), [2], "ArrayContaining [1]"],
+  ["not.arrayContaining", () => expect.not.arrayContaining([2]), [2], "ArrayNotContaining [2]"],
+  ["objectContaining", () => expect.objectContaining({ k: 1 }), {}, 'ObjectContaining {"k": 1}'],
+  ["not.objectContaining", () => expect.not.objectContaining({ z: 1 }), { z: 1 }, 'ObjectNotContaining {"z": 1}'],
+  ["toBeOneOf", () => expect.toBeOneOf([1, 2]), 3, "toBeOneOf<[1, 2]>"],
+  ["not.toBeOneOf", () => expect.not.toBeOneOf([3]), 3, "not.toBeOneOf<[3]>"],
+];
+
+describe("each matcher prints its sample after its name", () => {
+  test.each(CASES)("%s at the top of the message", (name, make, received, text) => {
+    expect(expectedText(received, make())).toBe(text);
+  });
+
+  test.each(CASES)("%s inside an object", (name, make, received, text) => {
+    expect(expectedText({ s: received }, { s: make() })).toBe(`{ s: ${text} }`);
+  });
+
+  test.each(CASES)("%s inside an array", (name, make, received, text) => {
+    expect(expectedText([received], [make()])).toBe(`[ ${text} ]`);
+  });
+
+  test.each(CASES)("%s inside a Set", (name, make, received, text) => {
+    expect(expectedText(new Set([received]), new Set([make()]))).toBe(`Set(1) { ${text} }`);
+  });
+
+  test.each(CASES)("%s inside a Map", (name, make, received, text) => {
+    expect(expectedText(new Map([[1, received]]), new Map([[1, make()]]))).toBe(`Map(1) { 1 => ${text} }`);
+  });
+});
+
+describe("toString and toAsymmetricMatcher", () => {
+  test.each([
+    ["stringContaining", () => expect.stringContaining("x"), "StringContaining"],
+    ["not.stringContaining", () => expect.not.stringContaining("x"), "StringNotContaining"],
+    ["stringMatching", () => expect.stringMatching("x"), "StringMatching"],
+    ["not.stringMatching", () => expect.not.stringMatching("x"), "StringNotMatching"],
+    ["arrayContaining", () => expect.arrayContaining([1]), "ArrayContaining"],
+    ["not.arrayContaining", () => expect.not.arrayContaining([1]), "ArrayNotContaining"],
+    ["objectContaining", () => expect.objectContaining({ k: 1 }), "ObjectContaining"],
+    ["not.objectContaining", () => expect.not.objectContaining({ k: 1 }), "ObjectNotContaining"],
+  ])("%s keeps its name for both", (name, make, text) => {
+    // Vitest's toString is the name; these four have no toAsymmetricMatcher in Vitest, so it keeps the name too
+    expect(String(make())).toBe(text);
+    expect(make().toAsymmetricMatcher()).toBe(text);
+  });
+
+  test("toBeOneOf's are Vitest's, which adds it as it adds an expect.extend matcher", () => {
+    expect(String(expect.toBeOneOf([1, 2]))).toBe("toBeOneOf");
+    expect(expect.toBeOneOf([1, 2]).toAsymmetricMatcher()).toBe("toBeOneOf<Array [\n  1,\n  2,\n]>");
+  });
+
+  test("expect.not.toBeOneOf's are Vitest's", () => {
+    expect(String(expect.not.toBeOneOf([3]))).toBe("not.toBeOneOf");
+    expect(expect.not.toBeOneOf([3]).toAsymmetricMatcher()).toBe("not.toBeOneOf<Array [\n  3,\n]>");
+  });
+});
+
+describe("a sample's contents", () => {
+  test("a matcher in another's sample prints with its own sample", () => {
+    const m = expect.arrayContaining([expect.objectContaining({ a: expect.stringContaining("x") })]);
+    expect(expectedText([{ a: "y" }], m)).toBe('ArrayContaining [ObjectContaining {"a": StringContaining "x"}]');
+  });
+
+  test("an arrayContaining whose sample holds it prints [Circular] there", () => {
+    const sample = [1];
+    const m = expect.arrayContaining(sample);
+    sample.push(m);
+    expect(expectedText([5], m)).toBe("ArrayContaining [1, [Circular]]");
+  });
+
+  test("an objectContaining whose sample holds it prints [Circular] there", () => {
+    const sample = { a: 1 };
+    const m = expect.objectContaining(sample);
+    sample.m = m;
+    expect(expectedText({ b: 1 }, m)).toBe('ObjectContaining {"a": 1, "m": [Circular]}');
+  });
+
+  test("a sample that holds itself prints [Circular] there", () => {
+    const sample = { a: 1 };
+    sample.self = sample;
+    expect(expectedText({}, expect.objectContaining(sample))).toBe('ObjectContaining {"a": 1, "self": [Circular]}');
+  });
+
+  test("a long sample prints every item, as a plain array does", () => {
+    const items = Array.from({ length: 120 }, (_, i) => i + 1);
+    expect(expectedText([0], expect.arrayContaining(items))).toBe(`ArrayContaining [${items.join(", ")}]`);
+  });
+
+  test("a long string prints whole", () => {
+    expect(expectedText("a", expect.stringContaining("y".repeat(200)))).toBe(`StringContaining "${"y".repeat(200)}"`);
+  });
+});
+
+describe("the depth a sample prints to", () => {
+  const deep = () => ({ a: { b: { c: { d: { e: { f: 1 } } } } } });
+
+  test("a plain value stops at the fifth level", () => {
+    expect(expectedText({}, deep())).toBe("{ a: { b: { c: { d: { e: [Object] } } } } }");
+  });
+
+  test("an objectContaining's sample stops where a plain value in its place would", () => {
+    expect(expectedText({}, expect.objectContaining(deep()))).toBe(
+      'ObjectContaining {"a": {"b": {"c": {"d": {"e": [Object]}}}}}',
+    );
+  });
+
+  test("a sample one level down stops one level sooner, as a plain value there would", () => {
+    expect(expectedText({ s: 1 }, { s: deep() })).toBe("{ s: { a: { b: { c: { d: [Object] } } } } }");
+    expect(expectedText({ s: 1 }, { s: expect.objectContaining(deep()) })).toBe(
+      '{ s: ObjectContaining {"a": {"b": {"c": {"d": [Object]}}}} }',
+    );
+  });
+
+  test("an arrayContaining's sample stops where a plain array in its place would", () => {
+    const nested = [[[[[[1]]]]]];
+    expect(expectedText([0], nested)).toBe("[ [ [ [ [ [Array] ] ] ] ] ]");
+    expect(expectedText([0], expect.arrayContaining(nested))).toBe("ArrayContaining [[[[[[Array]]]]]]");
+  });
+
+  test("an expect.extend matcher prints its arguments as the items of a list in its place", () => {
+    expect(expectedText(1, expect.wraps(deep()))).toBe(
+      'wraps<Object {\n  "a": Object {\n    "b": Object {\n      "c": Object {\n        "d": [Object],\n      },\n    },\n  },\n}>',
+    );
+  });
+
+  test("expect.extend matchers nested in their own samples stop growing, as nested arrays do", () => {
+    const lengths = [];
+    let m = { a: 1 };
+    for (const layers of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
+      m = expect.wraps([m, m]);
+      if (layers === 4 || layers === 6 || layers === 10 || layers === 14) lengths.push(messageOf(() => expect(1).toEqual(m)).length);
+    }
+    expect(lengths[1]).toBe(lengths[0]);
+    expect(lengths[2]).toBe(lengths[0]);
+    expect(lengths[3]).toBe(lengths[0]);
+    expect(lengths[0]).toBeLessThan(200);
+  });
+});
+
+describe("reading a sample", () => {
+  // an arrayContaining sample whose second item is a getter: a failing comparison stops at the first item, so only
+  // a message reads the second
+  const withGetter = (get) => {
+    const sample = [1];
+    Object.defineProperty(sample, 1, { enumerable: true, get });
+    return sample;
+  };
+
+  test("a getter in a sample runs once when the message is built", () => {
+    let reads = 0;
+    const m = expect.arrayContaining(withGetter(() => {
+      reads++;
+      return 7;
+    }));
+    expect(messageOf(() => expect({ s: [2] }).toEqual({ s: m }))).toBe("Expected { s: [ 2 ] } to equal { s: ArrayContaining [1, 7] }");
+    expect(reads).toBe(1);
+  });
+
+  test("a getter in a sample does not run while the assertion passes", () => {
+    let reads = 0;
+    const m = expect.arrayContaining(withGetter(() => {
+      reads++;
+      return 7;
+    }));
+    expect({ s: [2] }).not.toEqual({ s: m });
+    expect(reads).toBe(0);
+  });
+
+  test("a getter that throws while the message is built leaves the failure reported, the matcher by its name", () => {
+    const m = expect.arrayContaining(withGetter(() => {
+      throw new RangeError("unreadable");
+    }));
+    expect(messageOf(() => expect({ s: [2] }).toEqual({ s: m }))).toBe("Expected { s: [ 2 ] } to equal { s: ArrayContaining }");
+  });
+
+  test("a getter in a sample runs once when the message prints both sides a second time", () => {
+    // two errors that print alike make the message print each side again in full; the matcher is on both sides
+    class Named extends Error {}
+    Named.prototype.name = "Named";
+    const own = new Error("m");
+    own.name = "Named";
+    let reads = 0;
+    const m = expect.arrayContaining(withGetter(() => {
+      reads++;
+      return 7;
+    }));
+    expect(messageOf(() => expect({ e: own, m }).toEqual({ e: new Named("m"), m }))).toBe(
+      "Expected { e: Named: m { name: 'Named' }, m: ArrayContaining [1, 7] } to equal { e: Named: m, m: ArrayContaining [1, 7] }",
+    );
+    expect(reads).toBe(1);
+  });
+
+  test("a getter in a sample runs once when the matcher is in two places of the message", () => {
+    let reads = 0;
+    const m = expect.arrayContaining(withGetter(() => {
+      reads++;
+      return 7;
+    }));
+    expect(messageOf(() => expect({ a: 1 }).toEqual({ a: m, b: { c: m } }))).toBe(
+      "Expected { a: 1 } to equal { a: ArrayContaining [1, 7], b: { c: ArrayContaining [1, 7] } }",
+    );
+    expect(messageOf(() => expect([m]).toEqual(m))).toBe("Expected [ ArrayContaining [1, 7] ] to equal ArrayContaining [1, 7]");
+    expect(messageOf(() => expect({ a: [2], b: [3] }).toMatchObject({ a: m, b: m }))).toBe(
+      "Expected { a: [ 2 ], b: [ 3 ] } to match object { a: ArrayContaining [1, 7], b: ArrayContaining [1, 7] }",
+    );
+    expect(reads).toBe(3);
+  });
+
+  test("a sample's getter runs again in the next message", () => {
+    let reads = 0;
+    const m = expect.arrayContaining(withGetter(() => {
+      reads++;
+      return reads;
+    }));
+    expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 1]");
+    expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 2]");
+  });
+});
+
+describe("a stringMatching sample", () => {
+  test("prints the pattern it was made with when a script replaces RegExp.prototype's source and flags", () => {
+    const m = expect.stringMatching(/ab+/i);
+    const proto = RegExp.prototype;
+    const saved = {
+      source: Object.getOwnPropertyDescriptor(proto, "source"),
+      flags: Object.getOwnPropertyDescriptor(proto, "flags"),
+    };
+    try {
+      Object.defineProperty(proto, "source", { configurable: true, get: () => "FORGED" });
+      Object.defineProperty(proto, "flags", { configurable: true, get: () => "z" });
+      expect(/ab+/i.source).toBe("FORGED");
+      expect(messageOf(() => expect("x").toEqual(m))).toBe("Expected x to equal StringMatching /ab+/i");
+    } finally {
+      Object.defineProperty(proto, "source", saved.source);
+      Object.defineProperty(proto, "flags", saved.flags);
+    }
+  });
+});
+
+describe("other messages that print a matcher", () => {
+  test("toThrow with a matcher", () => {
+    expect(
+      messageOf(() =>
+        expect(() => {
+          throw new Error("a");
+        }).toThrow(expect.stringContaining("x")),
+      ),
+    ).toBe('Expected the function to throw StringContaining "x" but it threw: Error: a');
+  });
+
+  test("toMatchObject", () => {
+    expect(messageOf(() => expect({ s: "a" }).toMatchObject({ s: expect.stringContaining("x") }))).toBe(
+      'Expected { s: \'a\' } to match object { s: StringContaining "x" }',
+    );
+  });
+
+  test("toStrictEqual", () => {
+    expect(messageOf(() => expect({ s: "a" }).toStrictEqual({ s: expect.stringMatching(/x/) }))).toBe(
+      "Expected { s: 'a' } to strictly equal { s: StringMatching /x/ }",
+    );
+  });
+});
