@@ -24908,11 +24908,11 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       mkfifo(benchPipe);
       const benchRes = await runWithFifoPayload(
         benchPipe,
-        'import { bench, group } from "goccia:microbench"; group("p", () => { bench("b", () => 1 + 1); });\n',
+        'import { bench, group } from "goccia:microbench"; group("p", () => { bench("bench-from-pipe", () => 1 + 1); });\n',
         [resolve(BENCHRUNNER), benchPipe, "--source-type=module", "--no-progress"],
         tmp,
       );
-      if (benchRes.timedOut || benchRes.exitCode !== 0)
+      if (benchRes.timedOut || benchRes.exitCode !== 0 || !benchRes.stdout.includes("bench-from-pipe"))
         throw new Error(`GocciaBenchmarkRunner named pipe failed (exit ${benchRes.exitCode}, timedOut=${benchRes.timedOut}): ${benchRes.stdout}${benchRes.stderr}`);
 
       const bundlePipe = join(tmp, "bundle.js");

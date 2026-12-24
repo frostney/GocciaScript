@@ -891,17 +891,16 @@ end;
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
 begin
-  { the trust gate asks by its key, whose directory has its links resolved:
-    the root config however its path is spelled }
-  if (FRootConfigPath <> '') and
+  { A piped root config can be read once: its held text answers however its
+    path is spelled (the trust gate asks by its key, whose directory has its
+    links resolved), parsed under the path asked for, so each entry's
+    SourcePath is that path, as reading the file gives. }
+  if FRootConfigHeld and (FRootConfigPath <> '') and
      ((ExpandFileName(APath) = FRootConfigPath) or
       (TrustKeyForPath(APath) = FRootConfigKey)) then
-  begin
-    Result := FRootConfigEntries;
-    ValidateConfigEntries(Result, FAllOptions);
-    Exit;
-  end;
-  Result := ParseConfigFile(APath);
+    Result := ParseConfigText(APath, FRootConfigText)
+  else
+    Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
 end;
 
