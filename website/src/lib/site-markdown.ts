@@ -5,7 +5,7 @@ import {
   NOT_COVERED,
   NOT_COVERED_TITLE,
 } from "@/lib/compatibility-text";
-import { compatibilityFigures, countShare } from "@/lib/compatibility-view";
+import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import {
   docsPageDescription,
@@ -69,6 +69,7 @@ import {
 import { SITE_DESCRIPTION } from "@/lib/site-url";
 import type { Figures } from "@/lib/tables";
 import {
+  countShare,
   TEST262_COUNT_NOTE,
   test262CountText,
   test262SummaryCount,
@@ -80,6 +81,7 @@ import {
   test262RunIncludesAnnexB,
 } from "@/lib/test262-dashboard";
 import { TOOL_CALL_FLOWS, TOOL_CALL_TASK } from "@/lib/tool-call-comparison";
+import { dayAndTime } from "@/lib/utc-date";
 
 export type MarkdownRoute =
   | { kind: "home" }
@@ -370,7 +372,9 @@ export function renderCompatibilityMarkdown(
   data: Test262DashboardData,
 ): string {
   const latest = latestTest262Summary(data) && data.latest;
-  const [areas] = latest ? compatibilityFigures(data, latest, [], "") : [];
+  const [areas, lowest] = latest
+    ? compatibilityFigures(data, latest, [], "")
+    : [];
   return [
     frontmatter(
       "Compatibility - GocciaScript",
@@ -379,11 +383,12 @@ export function renderCompatibilityMarkdown(
     "",
     `# ${conformanceClaim(latest?.summary ?? null)}`,
     "",
-    ...(latest && areas
+    ...(latest && areas && lowest
       ? [
           compatibilityReading(latest),
           "",
           ...figureTable(areas),
+          ...(lowest.rows.length > 0 ? figureTable(lowest) : []),
           list([
             `Share of ${test262SummaryCount(latest.summary).unit} passing: ${countShare(test262SummaryCount(latest.summary))}`,
             `Runs passing: ${test262CountText({ passed: latest.summary.passed, total: latest.summary.totalRun })}`,

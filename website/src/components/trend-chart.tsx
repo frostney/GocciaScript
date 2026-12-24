@@ -13,8 +13,11 @@ import {
   TEXT,
 } from "@/components/plot";
 import { times } from "@/lib/ratio";
-import { type Test262Count, test262FigureText } from "@/lib/test262-counts";
-import { compatibilityPercent } from "@/lib/test262-percent";
+import {
+  countShare,
+  type Test262Count,
+  test262FigureText,
+} from "@/lib/test262-counts";
 import { DAY_MS, dayAndTime, shortDay } from "@/lib/utc-date";
 
 const HEIGHT = 300;
@@ -64,12 +67,9 @@ const KINDS = {
     series: ["share"],
     max: () => 1,
     axis: (value) => `${value * 100}%`,
-    text: (_, { count }) =>
-      count ? compatibilityPercent(count.passed, count.total) : "",
+    text: (_, { count }) => (count ? countShare(count) : ""),
     read: ({ count }) =>
-      count
-        ? `${compatibilityPercent(count.passed, count.total)}, ${test262FigureText(count)} pass`
-        : "",
+      count ? `${countShare(count)}, ${test262FigureText(count)} pass` : "",
     whyALineStops: "A line stops where the tests were counted in another way.",
   },
   duration: {

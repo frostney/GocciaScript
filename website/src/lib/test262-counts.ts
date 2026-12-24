@@ -1,5 +1,6 @@
 // Client-safe, like `test262-modes.ts`: no imports from `test262-dashboard.ts`.
 import type { Test262ModeBreakdown } from "@/lib/test262-modes";
+import { compatibilityPercent } from "@/lib/test262-percent";
 
 /**
  * Tests, not runs. A test is one file of the suite; most run twice, once
@@ -82,3 +83,7 @@ export function test262CountText(
 export function test262FigureText(count: Test262Count): string {
   return `${test262CountText(count)} ${count.unit}`;
 }
+
+/** The share of a count that passed: `98.7%`, and never 100% while one fails. */
+export const countShare = ({ passed, total }: Test262TestCounts) =>
+  compatibilityPercent(passed, total);

@@ -131,10 +131,32 @@ describe("compatibility timeline", () => {
     ).toEqual(["2026-12-23T10:00:00Z"]);
   });
 
-  test("counts the days of a range back from the last run", () => {
-    const days = (range: "14d" | "30d") =>
-      compatibilityTimeline(data, "language", range).length;
-    expect([days("14d"), days("30d")]).toEqual([2, 3]);
+  test("breaks the line at a run without the area, or without a result", () => {
+    const language = summary({ language: [40, 40] });
+    const gaps = dataOf([
+      point("2026-12-20T10:00:00Z", language),
+      point("2026-12-21T10:00:00Z", summary({ annexB: [10, 10] })),
+      point("2026-12-22T10:00:00Z", language),
+      point("2026-12-23T10:00:00Z", summary({ language: [0, 0] })),
+      point("2026-12-24T10:00:00Z", language),
+    ]);
+    const lines = compatibilityTimeline(gaps, "language", "all");
+    expect(lines.map(({ line }) => line)).toEqual([1, 2, 3]);
+  });
+
+  test("counts the days of a range back from the last run's", () => {
+    const days = dataOf(
+      ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-23"].map((day) =>
+        point(`${day}T10:00:00Z`, latest),
+      ),
+    );
+    // 14 days, with 23 December as the last.
+    expect(
+      compatibilityTimeline(days, undefined, "14d").map(({ at }) =>
+        at.slice(0, 10),
+      ),
+    ).toEqual(["2026-12-10", "2026-12-11", "2026-12-23"]);
+    expect(compatibilityTimeline(data, "language", "30d")).toHaveLength(3);
   });
 });
 
@@ -170,7 +192,7 @@ describe("compatibility page", () => {
       ]),
     });
     expect(html).toContain("3,999 of 4,000 tests of test262 pass</h1>");
-    expect(html).toContain("1 run did not pass");
+    expect(html).toContain("1 test did not pass");
     expect(html).toContain("3,999 of 4,000 tests, &gt;99.9%");
   });
 
@@ -187,6 +209,43 @@ describe("compatibility page", () => {
     // Neither names one the page has.
     expect(page({ area: "gone", range: "x" })).toBe(page());
     expect(compatibilityHref("all")).toBe("/compatibility");
+  });
+
+  test("shows how long the whole suite took on days without the area", () => {
+    const html = page({ area: "annexB" });
+    // The runs of each chart: the share's, and the duration's.
+    expect(
+      [...html.matchAll(/aria-valuemax="(\d+)"/g)].map(([, runs]) => runs),
+    ).toEqual(["1", "4"]);
+  });
+
+  test("shows a report without modes or test counts, and names its year", () => {
+    const html = page({
+      data: dataOf([
+        point("2026-12-30T10:00:00Z", latest),
+        point(
+          "2027-01-02T10:00:00Z",
+          summary({ language: [39, 40] }, { modes: false, tests: false }),
+        ),
+      ]),
+    });
+    expect(html).toContain("39 of 40 tests of test262 pass</h1>");
+    expect(html).toContain("does not say which mode each test ran in");
+    expect(html).toContain("since 30 December 2026.");
+    expect(html).not.toContain("undefined");
+  });
+
+  test("keeps the old page's anchors", () => {
+    const html = page();
+    for (const id of [
+      "test262-categories",
+      "test262-timeline",
+      "test262-duration",
+      "test262-modes",
+      "least-covered-groups",
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
   });
 
   test("says why there is nothing to show, and still what is not covered", () => {

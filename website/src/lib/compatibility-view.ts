@@ -1,8 +1,10 @@
 import type { Figures } from "@/lib/tables";
 import {
+  countShare,
   type Test262Count,
   test262CategoryCount,
   test262CountText,
+  test262FigureText,
   test262SummaryCount,
 } from "@/lib/test262-counts";
 import type {
@@ -15,7 +17,7 @@ import {
   test262ModeRate,
 } from "@/lib/test262-modes";
 import { compatibilityPercent } from "@/lib/test262-percent";
-import { DAY_MS, dayAndMonth, dayAndTime, isoDay } from "@/lib/utc-date";
+import { DAY_MS, dayAndTime, dayIn, isoDay } from "@/lib/utc-date";
 
 // What the Compatibility page shows of the test262 history: one area over one
 // range of days, as the address names them.
@@ -115,7 +117,10 @@ export function compatibilityTimeline(
     const count = category
       ? test262CategoryCount(category)
       : test262SummaryCount(summary);
-    if (count.total === 0) return [];
+    if (count.total === 0) {
+      countedAs = null;
+      return [];
+    }
     const way = `${count.unit} ${Boolean(summary.byMode)}`;
     if (way !== countedAs) line += 1;
     countedAs = way;
@@ -130,9 +135,6 @@ export function compatibilityTimeline(
     ];
   });
 }
-
-export const countShare = ({ passed, total }: Test262Count) =>
-  compatibilityPercent(passed, total);
 
 /** The figures behind the page, for its tables. */
 export function compatibilityFigures(
@@ -151,7 +153,7 @@ export function compatibilityFigures(
       columns: ["Area", "Passing", "Share", ...modes],
       rows: areasOf(latest).map(({ key, name, count }) => [
         name,
-        `${test262CountText(count)} ${count.unit}`,
+        test262FigureText(count),
         countShare(count),
         ...TEST262_MODES.map((mode) =>
           test262ModeRate(
@@ -176,8 +178,8 @@ export function compatibilityFigures(
       columns: ["Day", "Passing", "Share", "Duration of the suite"],
       rows: points
         .map(({ at, count, minutes }) => [
-          dayAndMonth(at),
-          `${test262CountText(count)} ${count.unit}`,
+          dayIn(at, latest.createdAt),
+          test262FigureText(count),
           countShare(count),
           `${minutes.toFixed(1)} min`,
         ])

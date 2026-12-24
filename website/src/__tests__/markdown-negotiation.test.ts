@@ -279,7 +279,7 @@ describe("createSiteMarkdown", () => {
 
     expect(markdown).toContain("# 99 of 100 tests of test262 pass");
     expect(markdown).toContain(
-      "1 run did not pass, and the JSON result names each.",
+      "1 test did not pass, and the JSON result names every run that failed.",
     );
     expect(markdown).toContain(
       "| Area | Passing | Share | Non-strict runs | Strict runs |",

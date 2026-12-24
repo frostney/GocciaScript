@@ -1,4 +1,4 @@
-import { test262CountText } from "@/lib/test262-counts";
+import { test262CountText, test262SummaryCount } from "@/lib/test262-counts";
 import type { Test262TimelinePoint } from "@/lib/test262-dashboard";
 import { TEST262_MODE_LABELS, TEST262_MODES } from "@/lib/test262-modes";
 import { dayAndMonth } from "@/lib/utc-date";
@@ -10,12 +10,13 @@ export function compatibilityReading({
   createdAt,
   summary,
 }: Test262TimelinePoint): string {
-  const failed = summary.totalRun - summary.passed;
+  const { passed, total, unit } = test262SummaryCount(summary);
+  const failed = total - passed;
   return [
-    "test262 is the official test suite for JavaScript. GocciaScript runs all of it, on every change to the main branch.",
+    "test262 is the official test suite for JavaScript. GocciaScript runs all of it on the main branch.",
     `Latest run: ${dayAndMonth(createdAt)}.`,
     failed > 0 &&
-      `${failed.toLocaleString("en-US")} ${failed === 1 ? "run" : "runs"} did not pass, and the JSON result names each.`,
+      `${failed.toLocaleString("en-US")} ${failed === 1 ? unit.slice(0, -1) : unit} did not pass, and the JSON result names every run that failed.`,
   ]
     .filter(Boolean)
     .join(" ");

@@ -24,21 +24,20 @@ import {
   areasOf,
   compatibilityFigures,
   compatibilityTimeline,
-  countShare,
   RANGES,
   type Range,
 } from "@/lib/compatibility-view";
 import { conformanceClaim, RESULT_UNREADABLE } from "@/lib/results-text";
 import {
+  countShare,
   TEST262_COUNT_NOTE,
-  test262CountText,
   test262FigureText,
 } from "@/lib/test262-counts";
 import {
   latestTest262Summary,
   type Test262DashboardData,
 } from "@/lib/test262-dashboard";
-import { dayAndMonth } from "@/lib/utc-date";
+import { dayIn } from "@/lib/utc-date";
 
 const ALL_TESTS = "All tests";
 
@@ -66,6 +65,7 @@ export function Compatibility({
   const areas = latest ? areasOf(latest) : [];
   const area = areas.find(({ key }) => key === askedArea)?.key;
   const points = compatibilityTimeline(data, area, range);
+  const wholeRuns = compatibilityTimeline(data, undefined, range);
   const shown = area ? areaName(area) : ALL_TESTS;
   return (
     <VStack as="main">
@@ -129,7 +129,7 @@ export function Compatibility({
                   Over time
                 </Heading>
               }
-              text={`${shown}, in the last run of each day since ${dayAndMonth(points[0].at)}.`}
+              text={`${shown}, in the last run of each day since ${dayIn(points[0].at, latest?.createdAt ?? points[0].at)}.`}
             >
               <HStack gap={5} wrap="wrap" vAlign="end">
                 <ChoicePicker
@@ -187,12 +187,12 @@ export function Compatibility({
                   key={shown + range}
                   kind="duration"
                   label="How long a run of all of test262 takes"
-                  points={points.map(({ at, line, minutes }) => ({
+                  points={wholeRuns.map(({ at, line, minutes }) => ({
                     at,
                     line,
                     minutes,
                   }))}
-                  since={points[0].at.slice(0, 10)}
+                  since={wholeRuns[0].at.slice(0, 10)}
                 />
               </VStack>
             </Grid>
@@ -236,9 +236,11 @@ export function Compatibility({
             </VStack>
           </Grid>
           {latest && (
-            <FiguresAsTables
-              figures={compatibilityFigures(data, latest, points, shown)}
-            />
+            <VStack id="least-covered-groups">
+              <FiguresAsTables
+                figures={compatibilityFigures(data, latest, points, shown)}
+              />
+            </VStack>
           )}
         </VStack>
       </PageSection>
@@ -257,7 +259,7 @@ function AreaCount({ area: { name, what, count } }: { area: Area }) {
       <Text type="large" weight="normal" hasTabularNumbers>
         {all
           ? test262FigureText(count)
-          : `${test262CountText(count)} ${count.unit}, ${countShare(count)}`}
+          : `${test262FigureText(count)}, ${countShare(count)}`}
       </Text>
       <Text color="secondary">{what}</Text>
     </VStack>
