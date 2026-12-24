@@ -51,4 +51,6 @@ Not chosen:
   raises what its getter throws.
 - A proxied function prints its kind as `Function`, so that printing it runs no trap but the one for its own `name`;
   Vitest reads the kind through the proxy and prints `[AsyncFunction af]` for an async one.
+- A thrown function and `.toBeInstanceOf()`'s subject print in this form too. ADR 0287 read any object other than an
+  error that carries a string `name` and `message` as `Name: message`; a function is no longer read that way.
 - `tests/built-ins/Goccia/expect/functionMessages.js` pins each form and each case that must not raise.

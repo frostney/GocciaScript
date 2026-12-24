@@ -419,10 +419,11 @@
       try { return show(v); } catch { return '<unprintable value>'; }
     }
     // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
-    // value or when reading them throws
+    // value or when reading them throws. A function is left to show, which prints it by its own name and reads no
+    // getter
     function nameAndMessage(v) {
       // (a matcher's name and message would be looked up on its class's prototype, which a script reaches)
-      if (!isObject(v) || isError(v) || isAsym(v)) return undefined;
+      if (!isObject(v) || typeof v === 'function' || isError(v) || isAsym(v)) return undefined;
       let name, message;
       try { name = v.name; message = v.message; } catch { return undefined; }
       return typeof name === 'string' && typeof message === 'string' ? name + ': ' + message : undefined;
@@ -431,8 +432,9 @@
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name. It is
-    // printed once, so a getter in it, or in a matcher's sample inside it, runs once
+    // an instance-of subject: an error as show prints it, a function by its own name as the rest of the message
+    // prints one, another object prefixed by its constructor's name. It is printed once, so a getter in it, or in a
+    // matcher's sample inside it, runs once
     function describeInstance(v) {
       const named = nameAndMessage(v);
       if (named !== undefined) return named;

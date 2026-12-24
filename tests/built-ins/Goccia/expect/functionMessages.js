@@ -88,6 +88,24 @@ describe("a failure message prints a function by its name", () => {
       .toBe("Expected [Function save] to be an instance of Array");
   });
 
+  // Vitest prints [Function gn], calling the getter, and [Function sv]
+  test("toBeInstanceOf's subject by its own name, not as an error's name and message", () => {
+    let calls = 0;
+    const f = Object.defineProperty([() => 1][0], "name", { get() { calls++; return "gn"; } });
+    f.message = "hi";
+    expect(messageOf(() => expect(f).toBeInstanceOf(Array))).toBe("Expected [Function] to be an instance of Array");
+    expect(calls).toBe(0);
+    const sv = Object.assign({ sv() {} }.sv, { message: "hi" });
+    expect(messageOf(() => expect(sv).toBeInstanceOf(Array))).toBe("Expected [Function sv] to be an instance of Array");
+  });
+
+  // Vitest's message names no thrown value: expected error to be instance of TypeError
+  test("a thrown function by its own name, not as an error's name and message", () => {
+    const sv = Object.assign({ sv() {} }.sv, { message: "hi" });
+    expect(messageOf(() => expect(() => { throw sv; }).toThrow(TypeError)))
+      .toBe("Expected the function to throw TypeError but it threw: [Function sv]");
+  });
+
   test("toHaveProperty's expected value", () => {
     expect(messageOf(() => expect({}).toHaveProperty("a", save)))
       .toBe("Expected {} to have property a with value [Function save] but received undefined");
@@ -112,6 +130,7 @@ describe("a matcher's sample prints a function as the rest of the message does",
       .toBe("Expected [ 1 ] to equal ArrayContaining [[AsyncFunction af]]");
   });
 
+  // a guard: main printed this sample the same way
   test("a mock", () => {
     expect(messageOf(() => expect(1).toEqual(expect.arrayContaining([mock()]))))
       .toBe("Expected 1 to equal ArrayContaining [[Function Mock]]");
@@ -144,6 +163,7 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect(class K { static name() {} }).toBe(1))).toBe("Expected [Function] to be 1");
   });
 
+  // Vitest prints the long name as [Function: xx…x], with a colon, as its message does a text past chai's limit
   test("a long name and one with a line break, printed as they are", () => {
     const long = "x".repeat(300);
     expect(messageOf(() => expect(withName({ value: long })).toBe(1))).toBe(`Expected [Function ${long}] to be 1`);
@@ -168,7 +188,8 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect({ p: proxy }).toEqual(1))).toBe("Expected { p: [Function] } to equal 1");
   });
 
-  // Vitest's traps differ: it reads the name and Symbol.toStringTag through get, and prints [AsyncFunction af]
+  // Vitest's traps differ: it reads the name and Symbol.toStringTag through get, and prints [AsyncFunction] for the
+  // proxied async function
   test("a proxy's traps run only to read its own name, and its kind prints as Function", () => {
     const traps = [];
     const log = (target) => new Proxy(target, {
