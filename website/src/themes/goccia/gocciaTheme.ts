@@ -164,7 +164,8 @@ export const gocciaTheme = defineTheme({
       base: { borderColor: "var(--rule-soft)", borderRadius: "14px" },
       "variant:code": codePanel,
       "variant:code-first": codePanel,
-      // One of a list to choose from. The one chosen is a shade darker.
+      // One of a list to choose from. The one chosen is a shade darker and has
+      // a line in the text colour at its start.
       "variant:row": {
         backgroundColor: "transparent",
         borderColor: "var(--rule)",
@@ -177,7 +178,10 @@ export const gocciaTheme = defineTheme({
     },
     "selectable-card-group": { base: { gap: "0" } },
     "selectable-card": {
-      "selected:true": { backgroundColor: "var(--paper-2)" },
+      "selected:true": {
+        backgroundColor: "var(--paper-2)",
+        boxShadow: "inset 3px 0 0 var(--ink)",
+      },
     },
     text: {
       "type:figure": {

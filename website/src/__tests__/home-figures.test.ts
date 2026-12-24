@@ -39,6 +39,14 @@ test("the conformance figure counts, and never rounds", () => {
   expect(figure.hasPassed).toBe(true);
 });
 
+test("a report without a count of tests counts runs, and says so", () => {
+  const mode = { run: 50, passed: 50, ...counts };
+  const byMode = { strict: mode, "non-strict": { ...mode, passed: 49 } };
+  const [figure] = homeFigures({ ...summary("language"), byMode }, null);
+  expect(figure.value).toBe("99");
+  expect(figure.text).toStartWith("of 100 runs pass in test262");
+});
+
 test("it says that Annex B is left out while the run leaves it out", () => {
   const text = (...categories: string[]) =>
     homeFigures(summary(...categories), null)[0].text;
@@ -54,6 +62,8 @@ test("the performance figure spans the CPUs, slowest and fastest", () => {
   expect(value(run(at, EPYC, 0.25, 0.76), run(at, XEON, 0.25, 0.91))).toBe(
     "0.76–0.91×",
   );
+  const [, figure] = homeFigures(null, awfy(run(at, EPYC, 0.25, 0.76)));
+  expect(figure.text).toEndWith("interpreter only, Linux x64");
 });
 
 test("without results it makes no figure up", () => {

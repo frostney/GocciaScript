@@ -337,10 +337,6 @@ p:where(:not([class*="astryx-"])) {
   .site-brand {
     font-size: 1.3rem;
   }
-  /* The logo's amber reads only in large text. */
-  .site-brand em {
-    color: var(--accent);
-  }
   .site-brand svg {
     width: 30px;
     height: 30px;
@@ -1207,10 +1203,6 @@ p:where(:not([class*="astryx-"])) {
   outline: 2px solid var(--amber);
   outline-offset: 4px;
 }
-
-/* decorative drop */
-
-/* ---------- built-ins chips ---------- */
 
 /* ---------- docs ---------- */
 .docs-route {
@@ -2237,14 +2229,7 @@ p:where(:not([class*="astryx-"])) {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='8' viewBox='0 0 60 8' preserveAspectRatio='none'><path d='M0 4 Q 10 0 20 4 T 40 4 T 60 4' fill='none' stroke='%23e8a05c' stroke-width='1.5' stroke-linecap='round'/></svg>");
 }
 
-/* ai sdk code block */
-
-/* ---------- hero card icon-buttons ---------- */
-/* Keyboard-shortcut tail inside the hero Run button. Smaller scale than
-   .pg-run-kbd because .hero-action is itself a smaller button — letter-
-   spacing kept tight to avoid overflowing the button's min-width. */
-
-/* hero card editor — always editable transparent textarea over highlighted overlay */
+/* code editor — always editable transparent textarea over highlighted overlay */
 /* Outer scrolling box — caps the visible editor height. */
 /* Inner box — grows to match the textarea's content height. Both layers
    live here at the same coordinates so they render in lockstep regardless

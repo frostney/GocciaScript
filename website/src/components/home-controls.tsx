@@ -12,6 +12,7 @@ import { CodePanel } from "@/components/code-panel";
 import { Prose, TextLink } from "@/components/page-section";
 import {
   CONTROLS,
+  CONTROLS_LINK,
   CONTROLS_TITLE,
   HOSTS,
   INSTALL_TITLE,
@@ -79,7 +80,7 @@ export function ReachControls({ children }: { children: ReactNode }) {
               renderIndicator={() => null}
               padding={3}
             >
-              <HStack hAlign="between" vAlign="center" gap={4}>
+              <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
                 <Text weight="semibold">{label}</Text>
                 <Text type="code" color="secondary">
                   {flag}
@@ -91,7 +92,7 @@ export function ReachControls({ children }: { children: ReactNode }) {
             </SelectableCard>
           ))}
         </SelectableCardGroup>
-        <TextLink href="/docs/permissions">Permissions and limits</TextLink>
+        <TextLink href={CONTROLS_LINK.href}>{CONTROLS_LINK.label}</TextLink>
       </VStack>
       <CodePanel sample={byId(CONTROLS, id)} />
     </>

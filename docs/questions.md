@@ -6,7 +6,7 @@
 
 - **What it is** — A JavaScript engine to embed: your application chooses the language features, what a script can reach, and its limits
 - **Language** — All of core ECMAScript, with old forms off by default; TypeScript and JSX run without a build step
-- **Around it** — Neither a browser nor Node.js; it has a part of Node.js's API and a Vitest-compatible test runner
+- **Around it** — A part of Node.js's API, many web APIs, and a test runner with Vitest's API
 - **Status** — In production, and pre-1.0: pin a version
 
 ## What is GocciaScript for?
@@ -25,7 +25,7 @@ The [compatibility page](https://www.gocciascript.dev/compatibility) shows the l
 
 ## Can it run TypeScript or JSX?
 
-Yes. It runs `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs` and `.mts` files as they are. Types are read and then ignored, as the TC39 Type Annotations proposal describes. JSX becomes calls to `createElement`, which your code supplies. Namespaces and constructor parameter properties are not supported; [Type Annotations](type-annotations.md#not-supported) has the list.
+Yes. It runs `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs` and `.mts` files as they are. Types are read and then ignored, as the TC39 Type Annotations proposal describes. JSX becomes calls to `createElement`, which your code supplies. Namespaces run as the code that `tsc` makes of them. Constructor parameter properties are not supported; [Type Annotations](type-annotations.md#not-supported) has the list.
 
 ## Does it check types?
 
@@ -61,7 +61,7 @@ Free Pascal builds every binary, and it is what a program needs to embed the eng
 
 ## What does it need on my machine?
 
-Nothing besides its own file: the compiler, the virtual machine and the garbage collector are its own, with no other engine underneath. HTTPS on Linux uses the system's OpenSSL. There are builds for macOS and Linux on x64 and arm64, for Windows on x64 and x86, and for WebAssembly. See [WebAssembly](webassembly.md).
+Nothing besides its own file: the compiler, the virtual machine and the garbage collector are its own, with no other engine underneath. HTTPS on Linux uses the system's OpenSSL, and `Intl` takes its locale data from the system's ICU library where there is one. There are builds for macOS and Linux on x64 and arm64, for Windows on x64 and x86, and for WebAssembly. See [WebAssembly](webassembly.md).
 
 ## How do I try it?
 

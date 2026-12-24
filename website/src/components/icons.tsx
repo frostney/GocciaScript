@@ -40,36 +40,6 @@ export const ShieldIcon = (p: IconProps) => (
   </Icon>
 );
 
-export const ChipIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="6" y="6" width="12" height="12" rx="1.5" />
-    <path d="M9 3 v 3 M15 3 v 3 M9 18 v 3 M15 18 v 3 M3 9 h 3 M3 15 h 3 M18 9 h 3 M18 15 h 3" />
-    <rect x="10" y="10" width="4" height="4" rx="0.5" />
-  </Icon>
-);
-
-export const LeafIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M4 20 C 4 10 10 4 20 4 C 20 14 14 20 4 20 Z" />
-    <path d="M4 20 L 14 10" />
-  </Icon>
-);
-
-export const StackIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M12 3 L 21 8 L 12 13 L 3 8 Z" />
-    <path d="M3 12 L 12 17 L 21 12" />
-    <path d="M3 16 L 12 21 L 21 16" />
-  </Icon>
-);
-
-export const ClockIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="12" cy="12" r="9" />
-    <path d="M12 7 V 12 L 15 14" />
-  </Icon>
-);
-
 export const RunIcon = (p: IconProps) => (
   <Icon {...p} fill="currentColor" sw={0}>
     <path d="M7 5 v 14 l 12 -7 z" />
@@ -87,19 +57,6 @@ export const BookIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M12 5 C 9 3.5 6 3.5 3 4 V 19 C 6 18.5 9 18.5 12 20 C 15 18.5 18 18.5 21 19 V 4 C 18 3.5 15 3.5 12 5 z" />
     <path d="M12 5 V 20" />
-  </Icon>
-);
-
-export const PlayIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M5 4 v 16 l 14 -8 z" />
-  </Icon>
-);
-
-export const LockIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <rect x="5" y="11" width="14" height="9" rx="2" />
-    <path d="M8 11 V 7 a 4 4 0 0 1 8 0 V 11" />
   </Icon>
 );
 
@@ -131,29 +88,10 @@ export const SparkleIcon = (p: IconProps) => (
   </Icon>
 );
 
-export const GearIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <circle cx="12" cy="12" r="3" />
-    <path d="M12 3 v 2 M12 19 v 2 M3 12 h 2 M19 12 h 2 M5.6 5.6 l 1.4 1.4 M17 17 l 1.4 1.4 M5.6 18.4 l 1.4 -1.4 M17 7 l 1.4 -1.4" />
-  </Icon>
-);
-
-export const MenuIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M3 6h18M3 12h18M3 18h18" />
-  </Icon>
-);
-
 export const SidebarIcon = (p: IconProps) => (
   <Icon {...p}>
     <rect x="4" y="4" width="16" height="16" rx="2" />
     <path d="M9 4v16" />
-  </Icon>
-);
-
-export const PlusIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M12 5v14M5 12h14" />
   </Icon>
 );
 
@@ -165,15 +103,6 @@ export const FilePlusIcon = (p: IconProps) => (
   </Icon>
 );
 
-export const TestTubeIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M10 3 h 6" />
-    <path d="M12 3 v 6.5 l -5.1 7.8 a 2.5 2.5 0 0 0 2.1 3.9 h 6 a 2.5 2.5 0 0 0 2.1 -3.9 L12 9.5" />
-    <path d="M9.4 15 h 6.2" />
-    <path d="M10.4 18 h 4.2" />
-  </Icon>
-);
-
 export const FileTestIcon = (p: IconProps) => (
   <Icon {...p}>
     <path d="M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9z" />
@@ -181,12 +110,6 @@ export const FileTestIcon = (p: IconProps) => (
     <path d="M8 6v4M6 8h4" />
     <path d="M12.5 11v2.5l-2.3 3.5a1.3 1.3 0 0 0 1.1 2h3.4a1.3 1.3 0 0 0 1.1-2l-2.3-3.5V11" />
     <path d="M11.5 16h3" />
-  </Icon>
-);
-
-export const CloseIcon = (p: IconProps) => (
-  <Icon {...p}>
-    <path d="M18 6L6 18M6 6l12 12" />
   </Icon>
 );
 

@@ -26,7 +26,7 @@ export const FACTS: readonly Fact[] = [
   },
   {
     topic: "Node.js and the web",
-    text: "It is neither Node.js nor a browser. It has node:async_hooks, finds ES modules in node_modules when allowed to, and has fetch, URL and other web APIs. The sandbox has a Node-compatible fs module over a virtual filesystem. It does not load CommonJS.",
+    text: "GocciaScript provides a Node.js or web API when it fits the project and no package can provide it, and leaves the rest to packages. It has node:async_hooks, fetch, URL and other web APIs, and its sandbox has a Node-compatible fs module over a virtual filesystem. The same rule covers CommonJS, which it does not load today.",
     docs: "/docs/module-resolution",
   },
   {

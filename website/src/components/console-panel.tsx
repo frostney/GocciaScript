@@ -6,8 +6,8 @@ import type { ReactNode } from "react";
  *  Provides a slightly darker background than the surrounding editor
  *  panels so users immediately recognise the area as "console output".
  *  Drop `<AnimatedOutput>` (or any other output content) inside as
- *  `children`. Used across the playground, sandbox, and landing page
- *  hero for a consistent look. Its lines do not wrap. */
+ *  `children`. Used across the playground and sandbox for a
+ *  consistent look. Its lines do not wrap. */
 export function ConsolePanel({
   label,
   children,

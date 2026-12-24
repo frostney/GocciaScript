@@ -19,15 +19,19 @@ import type { ReleaseInfo } from "@/lib/github";
 import {
   ALL_DOWNLOADS,
   CONTROLS_TITLE,
+  EMBED,
   EVIDENCE_TITLE,
   INSTALL_TITLE,
   installMethods,
   LANGUAGE,
   SANDBOX,
+  TRY,
   versionText,
 } from "@/lib/home";
 import type { Figure } from "@/lib/home-figures";
-import { HOME_INTRO } from "@/lib/positioning";
+import { HOME_INTRO, HOME_TITLE } from "@/lib/positioning";
+
+const [TITLE_START, TITLE_END] = HOME_TITLE.split("Script");
 
 function SectionHeading({ children }: { children: string }) {
   return (
@@ -72,19 +76,16 @@ export function Home({
       <Section variant="page-hero">
         <VStack gap={6}>
           <Heading level={1} type="display-1" textWrap="balance">
-            A configurable Java<em>Script</em> engine to embed
+            {TITLE_START}
+            <em>Script</em>
+            {TITLE_END}
           </Heading>
           <VStack maxWidth="26rem">
             <Prose>{HOME_INTRO}</Prose>
           </VStack>
           <HStack gap={6} wrap="wrap" vAlign="center">
-            <Button
-              variant="primary"
-              size="lg"
-              label="Embed it"
-              href="/docs/embedding"
-            />
-            <TextLink href="/playground">Try it in the browser</TextLink>
+            <Button variant="primary" size="lg" {...EMBED} />
+            <TextLink href={TRY.href}>{TRY.label}</TextLink>
           </HStack>
           <InstallCommand />
         </VStack>
@@ -96,18 +97,15 @@ export function Home({
           <SectionHeading>{SANDBOX.title}</SectionHeading>
           <Prose>{SANDBOX.text}</Prose>
           <Prose>
-            GocciaScript is the engine behind{" "}
-            <TextLink href="https://shotcup.dev">
-              Shotcup&apos;s hosted sandboxes
-            </TextLink>
-            .
+            {SANDBOX.usedBy}{" "}
+            <TextLink href={SANDBOX.user.href}>{SANDBOX.user.label}</TextLink>.
           </Prose>
-          <TextLink href="/sandbox">How the sandbox works</TextLink>
+          <TextLink href={SANDBOX.link.href}>{SANDBOX.link.label}</TextLink>
         </VStack>
         <CodePanel sample={SANDBOX.sample} isFirst />
       </Section>
 
-      <Section variant="page-split" id="design-principles">
+      <Section variant="page-split">
         <ReachControls>
           <SectionHeading>{CONTROLS_TITLE}</SectionHeading>
         </ReachControls>
@@ -128,14 +126,19 @@ export function Home({
         </VStack>
       </PageSection>
 
-      <Section variant="page-split">
+      <Section variant="page-split" id="design-principles">
         <SectionHeading>{LANGUAGE.title}</SectionHeading>
         <VStack gap={6}>
           <Prose>
-            {LANGUAGE.files} <Text type="code">var</Text>,{" "}
-            <Text type="code">function</Text> declarations and{" "}
-            <Text type="code">==</Text> are off by default, and you can turn
-            each one on.
+            {LANGUAGE.text.split("`").map((part, index) =>
+              index % 2 === 0 ? (
+                part
+              ) : (
+                <Text key={part} type="code">
+                  {part}
+                </Text>
+              ),
+            )}
           </Prose>
           <TextLink href={LANGUAGE.link.href}>{LANGUAGE.link.label}</TextLink>
         </VStack>

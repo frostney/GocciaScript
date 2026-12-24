@@ -166,7 +166,8 @@ export const gocciaTheme = {
     },
     "selectable-card": {
       "selected:true": {
-        "backgroundColor": "var(--paper-2)"
+        "backgroundColor": "var(--paper-2)",
+        "boxShadow": "inset 3px 0 0 var(--ink)"
       }
     },
     "text": {

@@ -30,6 +30,12 @@ export type CodeSample = {
 
 const OUTLIER: readonly OutputLine[] = [{ text: "t-103: 910" }];
 
+export const EMBED = { href: "/docs/embedding", label: "Embed it" } as const;
+export const TRY = {
+  href: "/playground",
+  label: "Try it in the browser",
+} as const;
+
 export const HOSTS: readonly CodeSample[] = [
   {
     id: "cli",
@@ -64,6 +70,9 @@ RunResult := Engine.Run(
 export const SANDBOX = {
   title: "One sandboxed call for an agent's whole task",
   text: "Your agent sends one script instead of a shell command per step. The script sees only the copies you give it. You get its output and a diff of what it changed.",
+  usedBy: "GocciaScript is the engine behind",
+  user: { href: "https://shotcup.dev", label: "Shotcup's hosted sandboxes" },
+  link: { href: "/sandbox", label: "How the sandbox works" },
   sample: {
     id: "task",
     label: "task.ts",
@@ -97,6 +106,10 @@ console.log(res.status);`;
 export type Control = CodeSample & { flag: string; text: string };
 
 export const CONTROLS_TITLE = "You decide what a script can reach";
+export const CONTROLS_LINK = {
+  href: "/docs/permissions",
+  label: "Permissions and limits",
+} as const;
 
 export const CONTROLS: readonly Control[] = [
   {
@@ -125,7 +138,7 @@ const secrets = await import(path);`,
   {
     id: "host",
     label: "Network, one host",
-    flag: "--allow-net",
+    flag: "--allow-net=icanhazdadjoke.com",
     text: "Name the hosts. Everything else stays closed.",
     language: "ts",
     code: FETCH,
@@ -148,7 +161,7 @@ for (const x of forever) {}`,
   {
     id: "memory",
     label: "Memory",
-    flag: "--max-memory",
+    flag: "--max-memory=64MiB",
     text: "Caps the engine's heap. For a hard ceiling on the whole process, add an operating-system limit.",
     language: "ts",
     code: `const xs = [];
@@ -170,8 +183,7 @@ export const EVIDENCE_TITLE = "Check it before you rely on it";
 
 export const LANGUAGE = {
   title: "Modern JavaScript, with the old parts switched off",
-  files:
-    "Run .js, .ts, .jsx and .tsx without a build step, and import JSON, TOML, YAML and CSV like any other module.",
+  text: "Run .js, .ts, .jsx and .tsx without a build step, and import JSON, TOML, YAML and CSV like any other module. `var`, `function` declarations and `==` are off by default, and you can turn each one on.",
   link: { href: "/docs/language", label: "What the language supports" },
 } as const;
 
@@ -209,8 +221,9 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
             id: "wasm",
             label: "WebAssembly",
             language: "bash" as const,
-            code: `curl -LO ${GITHUB_REPO_URL}/releases/download/${release.tagName}/gocciascript-${version}-wasm32-wasip1.tar.gz`,
-            text: "One module for any language with a WASI runtime.",
+            code: `curl -L ${GITHUB_REPO_URL}/releases/download/${release.tagName}/gocciascript-${version}-wasm32-wasip1.tar.gz | tar xz
+cd gocciascript-${version}-wasm32-wasip1`,
+            text: "The runner and the test runner as modules for a WASI runtime, such as Wasmtime.",
           },
         ]
       : []),
