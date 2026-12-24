@@ -12,12 +12,21 @@ afterAll(() => wire.uninstall());
 
 const { vi, vitest, mock } = expectClean(await wire.watchAsync(() => import("vitest")));
 
-test("the namespace under both names, and a member it refuses", () => {
+test("the namespace under both names, and the members that do nothing at run time", () => {
   expect(vitest).toBe(vi);
-  const refused = wire.watch(() => vi.resetModules());
-  expect(refused.hits).toEqual([]);
-  expect(refused.error.message).toContain("vi.resetModules is not supported");
   expect(expectClean(wire.watch(() => vi.mocked(mock)))).toBe(mock);
+  // called through a computed name: the test runner hoists a written-out vi.mock
+  for (const name of ["mock", "unmock"])
+    expect(expectClean(wire.watch(() => vi[name]("./helpers/tripwire.js")))).toBe(undefined);
+});
+
+test.each([
+  "doMock", "doUnmock", "resetModules", "importActual", "importMock", "hoisted", "advanceTimersToNextFrame",
+  "runAllTicks", "setTimerTickMode", "waitFor", "waitUntil", "setConfig", "resetConfig",
+])("vi.%s refuses by name", (name) => {
+  const refused = wire.watch(() => vi[name]());
+  expect(refused.hits).toEqual([]);
+  expect(refused.error.message).toContain(`vi.${name} is not supported`);
 });
 
 test("vi.fn, vi.spyOn and the members that drain them", () => {
@@ -31,6 +40,11 @@ test("vi.fn, vi.spyOn and the members that drain them", () => {
   expect(expectClean(wire.watch(() => vi.resetAllMocks()))).toBe(vi);
   expect(expectClean(wire.watch(() => vi.restoreAllMocks()))).toBe(vi);
   expect(target.twice).toBe(twice);
+  // a spy on an inherited method leaves no own property behind
+  const inheriting = { __proto__: target };
+  expectClean(wire.watch(() => vi.spyOn(inheriting, "twice")));
+  expectClean(wire.watch(() => vi.restoreAllMocks()));
+  expect(Object.keys(inheriting)).toEqual([]);
 });
 
 test("vi.stubGlobal and vi.stubEnv", () => {
@@ -46,6 +60,9 @@ test("vi.stubGlobal and vi.stubEnv", () => {
   expectClean(wire.watch(() => vi.unstubAllEnvs()));
   expect(globalThis.process.env).toEqual({ SET: "before" });
   delete globalThis.process;
+  const missing = wire.watch(() => vi.stubEnv("SET", 1));
+  expect(missing.hits).toEqual([]);
+  expect(missing.error.message).toContain("vi.stubEnv needs a process.env");
 });
 
 test("vi's clock from a number, a string and a Date", () => {
@@ -66,18 +83,29 @@ test("vi's clock from a number, a string and a Date", () => {
 
 test("vi's timers", async () => {
   let fired = 0;
+  const schedule = () => { setTimeout(() => { fired++; }, 10); };
+  expect(expectClean(wire.watch(() => vi.isFakeTimers()))).toBe(false);
   expectClean(wire.watch(() => vi.useFakeTimers()));
-  setTimeout(() => { fired++; }, 10);
+  expect(expectClean(wire.watch(() => vi.isFakeTimers()))).toBe(true);
+  expect(expectClean(wire.watch(() => vi.getRealSystemTime()))).toBeGreaterThan(0);
+  schedule();
   expect(expectClean(wire.watch(() => vi.getTimerCount()))).toBe(1);
   expectClean(wire.watch(() => vi.advanceTimersByTime(10)));
-  setTimeout(() => { fired++; }, 10);
-  // an await of a promise looks up its constructor, as the specification has it
-  expectClean(await wire.watchAsync(() => vi.advanceTimersByTimeAsync(10)), ["Promise.prototype.constructor"]);
-  setTimeout(() => { fired++; }, 10);
-  expectClean(wire.watch(() => vi.runAllTimers()));
-  setTimeout(() => { fired++; }, 10);
+  for (const name of ["advanceTimersToNextTimer", "runAllTimers", "runOnlyPendingTimers"]) {
+    schedule();
+    expect(expectClean(wire.watch(() => vi[name]()))).toBe(vi);
+  }
+  expect(fired).toBe(4);
+  for (const name of ["advanceTimersByTimeAsync", "advanceTimersToNextTimerAsync", "runAllTimersAsync",
+    "runOnlyPendingTimersAsync"]) {
+    schedule();
+    // an await of a promise looks up its constructor, as the specification has it
+    expectClean(await wire.watchAsync(() => vi[name](10)), ["Promise.prototype.constructor"]);
+  }
+  expect(fired).toBe(8);
+  schedule();
   expectClean(wire.watch(() => vi.clearAllTimers()));
   expectClean(wire.watch(() => vi.setTimerTickMode("manual")));
   expectClean(wire.watch(() => vi.useRealTimers()));
-  expect(fired).toBe(3);
+  expect(fired).toBe(8);
 });
