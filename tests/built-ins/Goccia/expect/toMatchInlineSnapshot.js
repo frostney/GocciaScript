@@ -1,3 +1,5 @@
+import { printedWith } from "./helpers/printed-with.js";
+
 describe("toMatchInlineSnapshot", () => {
   test("round-trips lone high and low surrogates at start, middle and end", () => {
     expect("\uD800ab").toMatchInlineSnapshot(`"\uD800ab"`);
@@ -87,20 +89,6 @@ describe("toMatchInlineSnapshot", () => {
 
 // The texts are Vitest 4.1.10's.
 describe("the printer a snapshot serializer gets", () => {
-  // what value prints as when a serializer calls its printer with settings over its config
-  const printedWith = (settings, value) => {
-    const box = { value };
-    let text;
-    expect.addSnapshotSerializer({
-      test: (v) => v === box,
-      serialize(v, config, indentation, depth, refs, printer) {
-        text = printer(v.value, { ...config, ...settings }, indentation, depth, refs);
-        return "printed";
-      },
-    });
-    expect(box).toMatchInlineSnapshot(`printed`);
-    return text;
-  };
   const called = mock();
   called(1);
 

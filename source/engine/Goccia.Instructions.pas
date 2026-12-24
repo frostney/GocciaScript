@@ -144,7 +144,10 @@ type
                                R[-1 - C] (ToPropertyKey'd in place) }
     ,opSetSuperB             { PutValue(that super reference, R[A]) }
     ,opHasGlobalRef          { R[A] := whether the global environment has a binding for ICs[C].Key (9.1.1.4.1
-                               HasBinding: a strict assignment's reference, resolved before its value) }
+                               HasBinding: an assignment's reference, resolved before its value). It reads the cache
+                               its opSetGlobalRef fills, and fills none }
+    ,opSetGlobalRef          { PutValue of R[A] to that reference: R[B] what opHasGlobalRef answered, ICs[C] its
+                               cache }
     ,opGetMethod             { a method call's callee and this: R[A + 1] := R[B], then R[A] := R[A + 1].ICs[C] (as
                                opGetProp) }
     ,opIntrinsic             { R[A] := Intrinsics[C](R[A], ..., R[A + B - 1]): a helper of the builtins5 prelude for

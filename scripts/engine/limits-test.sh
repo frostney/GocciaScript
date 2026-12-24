@@ -101,6 +101,12 @@ check own-define-properties-budget --max-instructions=35000 'Fatal error: Execut
   'const d = new Array(10000).fill({}); Object.defineProperties({}, d); console.log(42);'
 check own-is-frozen-budget --max-instructions=45000 'Fatal error: Execution exceeded instruction limit of 45000' \
   'const a = Object.freeze(new Array(10000).fill(0)); Object.isFrozen(a); console.log(42);'
+# getOwnPropertySymbols reads an object's shape without listing its keys, one step per shape entry: 300 scans of 1,000
+# string keys (measured: 369,833, and 68,958 for the control that builds the object and reads one key 300 times)
+SYM_SRC='const o = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => ["k" + i, i]));
+for (const _ of Array.from({ length: 300 })) Object.getOwnPropertySymbols(o); console.log(42);'
+check own-symbols-control --max-instructions=200000 '42' "${SYM_SRC/Object.getOwnPropertySymbols(o)/o.k0}"
+check own-symbols-budget --max-instructions=200000 'Fatal error: Execution exceeded instruction limit of 200000' "$SYM_SRC"
 
 T='Fatal error: file timed out after 200ms'
 check loop --timeout=200 "$T" 'while (true) {}'

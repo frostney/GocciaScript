@@ -2,7 +2,8 @@ program EngineImageTest;
 
 { Engine images (Goccia.Clone, ADR 0274): an image of a bare engine (EngineInit) is captured, then clones run scripts
   on fresh threads and on threads that already had an engine, and must print what built engines print. Every clone's
-  arena must be given back once its engine and thread end. }
+  arena must be given back once its engine and thread end. The threadvars together stay small: every thread the process
+  starts gets a zeroed copy of them. }
 
 {$mode delphiunicode}{$H+}
 
@@ -77,7 +78,7 @@ end;
 function RunOne(const Source: UnicodeString): UnicodeString;
 var T: PFuncTemplate; Err: UnicodeString; V, S: TValue;
 begin
-  if not ParseAndCompile(Source, 'test.js', False, T, Err, 1) then Exit('compile: ' + Err);
+  if not ParseAndCompile(Source, 'test.js', True, T, Err, 1) then Exit('compile: ' + Err);
   if not RunScriptRes(T, V) then
   begin
     if ToStringV(Pending, S) and IsString(S) then Exit('throw: ' + StrToUnicode(StrOf(S)));
@@ -227,6 +228,163 @@ begin
     T[False].Free;
     T[True].Free;
   end;
+end;
+
+type
+  { clones one after another on one thread, each running every script: the first in a fresh arena, the others in the
+    arena it left; then one whose image is freed while it runs }
+  TKeptThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Image: TEngineImage;
+    Err: UnicodeString;
+  end;
+
+procedure TKeptThread.Execute;
+const
+  ROUNDS = 4;
+  { cells for several times what a kept arena holds on to of the nursery }
+  FILL = 'let n = 0; for (let i = 0; i < 40000; i++) { const o = { i, s: i }; n += o.i; } String(n)';
+var R, I: Integer; Hash, First: QWord; Arena: Pointer; Want: array of UnicodeString; Got: UnicodeString;
+begin
+  First := 0;
+  Arena := nil;
+  try
+    for R := 1 to ROUNDS do
+    begin
+      if not Image.Clone(Err) then Exit;
+      Hash := EngineCloneArenaHash;
+      if R = 1 then
+      begin
+        First := Hash;
+        Arena := NurseryStart;
+        if Hash = 0 then Err := 'a clone''s arena has no hash';
+      end
+      else if NurseryStart <> Arena then Err := UnicodeString(Format('clone %d took another arena than the kept one', [R]))
+      else if Hash <> First then
+        Err := UnicodeString(Format('clone %d started from other bytes in the kept arena than the first did in a fresh '
+          + 'one', [R]));
+      if Err <> '' then Exit;
+      if R = ROUNDS then FreeAndNil(Image);
+      for I := 0 to High(SCRIPTS) do
+      begin
+        Got := RunOne(SCRIPTS[I]);
+        if R = 1 then
+        begin
+          SetLength(Want, Length(Want) + 1);
+          Want[I] := Got;
+        end
+        else if Got <> Want[I] then
+          Err := UnicodeString(Format('clone %d in the kept arena, script %d: %s, the first clone: %s', [R, I, Got,
+            Want[I]]));
+      end;
+      if RunOne(FILL) <> '799980000' then Err := 'a clone''s script gives another result';
+      EngineDone;
+      RunThreadvarCleanups;
+      if EngineCloneArenasHeld <> 0 then Err := UnicodeString(Format('clone %d ended and holds an arena', [R]));
+      if EngineCloneArenasKept <> Ord(R < ROUNDS) then
+        Err := UnicodeString(Format('%d arena(s) kept after clone %d', [EngineCloneArenasKept, R]));
+      if Err <> '' then Exit;
+    end;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
+  end;
+end;
+
+type
+  { a clone that ends its engine once it is let go }
+  THeldThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Image: TEngineImage;
+    Ready, LetGo: PRTLEvent;
+    Err: UnicodeString;
+  end;
+
+procedure THeldThread.Execute;
+begin
+  try
+    if Image.Clone(Err) then
+    begin
+      RTLEventSetEvent(Ready);
+      RTLEventWaitFor(LetGo);
+      if RunOne('String(1 + 1)') <> '2' then Err := 'a held clone does not run';
+      EngineDone;
+      RunThreadvarCleanups;
+    end;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
+  end;
+  RTLEventSetEvent(Ready);
+end;
+
+{ Count clones of Image alive at once, then ended one after another: '' or what went wrong }
+function HoldAtOnce(Image: TEngineImage; Count: Integer): UnicodeString;
+var Threads: array of THeldThread; I: Integer;
+begin
+  Result := '';
+  Threads := nil;
+  SetLength(Threads, Count);
+  for I := 0 to High(Threads) do
+  begin
+    Threads[I] := THeldThread.Create(True, 64 * 1024 * 1024);
+    Threads[I].Image := Image;
+    Threads[I].Ready := RTLEventCreate;
+    Threads[I].LetGo := RTLEventCreate;
+    Threads[I].Start;
+    RTLEventWaitFor(Threads[I].Ready);
+  end;
+  if EngineCloneArenasHeld <> Count then
+    Result := UnicodeString(Format('%d clones at once hold %d arenas', [Count, EngineCloneArenasHeld]));
+  for I := 0 to High(Threads) do
+  begin
+    RTLEventSetEvent(Threads[I].LetGo);
+    Threads[I].WaitFor;
+    if Threads[I].Err <> '' then Result := Threads[I].Err;
+    RTLEventDestroy(Threads[I].Ready);
+    RTLEventDestroy(Threads[I].LetGo);
+    Threads[I].Free;
+  end;
+end;
+
+{ An arena given back is kept on Linux for the next clone of its image, which must start from the bytes a clone in a
+  fresh arena starts from (ADR 0328). At most eight are kept, and a freed image keeps none. '' or what went wrong; run
+  while no other image has clones }
+function KeptArena: UnicodeString;
+const KEPT_MOST = 8;
+var T: TKeptThread; One, Other: TEngineImage; Kept: Integer;
+begin
+  T := TKeptThread.Create(True, 64 * 1024 * 1024);
+  try
+    T.Image := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
+    T.Start;
+    T.WaitFor;
+    Result := T.Err;
+    T.Image.Free;
+  finally
+    T.Free;
+  end;
+  if Result <> '' then Exit;
+  One := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
+  Other := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
+  try
+    Result := HoldAtOnce(One, 2);
+    if Result = '' then Result := HoldAtOnce(Other, 1);
+    { the other image's clone takes none of the first's arenas and leaves one of its own }
+    if (Result = '') and (EngineCloneArenasKept <> 3) then
+      Result := UnicodeString(Format('two images keep %d arenas after three clones', [EngineCloneArenasKept]));
+    if Result = '' then Result := HoldAtOnce(One, KEPT_MOST + 1);
+    if (Result = '') and (EngineCloneArenasKept <> KEPT_MOST) then
+      Result := UnicodeString(Format('%d arenas kept after %d clones at once', [EngineCloneArenasKept, KEPT_MOST + 1]));
+  finally
+    One.Free;
+    Kept := EngineCloneArenasKept;
+    Other.Free;
+  end;
+  if (Result = '') and (Kept <> 1) then
+    Result := UnicodeString(Format('%d arenas kept for the image that is left', [Kept]));
 end;
 
 const
@@ -527,6 +685,43 @@ begin
   end;
 end;
 
+type
+  { how much memory each engine left on a thread that runs one after another and never the thread's cleanups, as a
+    host's own thread may }
+  TLeftoverThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Left: array[0..3] of Int64;
+    Err: UnicodeString;
+  end;
+
+procedure TLeftoverThread.Execute;
+const DATE = '(Temporal.PlainDate.from("2024-01-01").withCalendar("%s").year > 0) + ""';
+var I: Integer; Calendar, Got: UnicodeString;
+begin
+  try
+    for I := 0 to High(Left) do
+    begin
+      if I = High(Left) then Calendar := 'chinese' else Calendar := 'gregory';
+      EngineInit;
+      Got := RunOne(UnicodeString(Format(string(DATE), [string(Calendar)])));
+      EngineDone;
+      if Got <> 'true' then Err := Calendar + ': ' + Got;
+      Left[I] := GetFPCHeapStatus.CurrHeapUsed;
+    end;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
+  end;
+  RunThreadvarCleanups;
+end;
+
+const
+  { less than the calendars' caches take (491,520 bytes), and more than an engine leaves otherwise }
+  LEFTOVER_MOST_BYTES = 256 * 1024;
+  { the registered threadvars an engine image restores, together (docs/core-patterns.md, Thread State) }
+  THREADVARS_MOST_BYTES = 128 * 1024;
+
 var
   Image: TEngineImage;
   Template: TGocciaEngineTemplate;
@@ -537,12 +732,13 @@ var
   Nanos, BuildNs, CloneNs: Int64;
   Err, Stale: UnicodeString;
   ClockThread: TClockThread;
-  Broken: Integer;
+  Broken, Largest: Integer;
   Calls: LongInt;
   S: TEngineImageStats;
   Hot, HotClone: UnicodeString;
   HookThread: THookThread;
   HoldThread: THoldThread;
+  Leftover: TLeftoverThread;
   WasCloned: Boolean;
 
 procedure Fail(const Msg: UnicodeString);
@@ -555,6 +751,18 @@ begin
   Failures := 0;
   Want := RunThread(nil, 1, Nanos, Cloned, Err);
   if Err <> '' then Fail('built engine: ' + Err);
+  { the results compared below are the scripts' own }
+  if (Length(Want) = 0) or (Want[0] <> '2') then Fail('a built engine gives no result for the first script');
+  Leftover := TLeftoverThread.Create(True, 64 * 1024 * 1024);
+  try
+    Leftover.Start;
+    Leftover.WaitFor;
+    if Leftover.Err <> '' then Fail('engines one after another on a thread: ' + Leftover.Err);
+    if Leftover.Left[3] - Leftover.Left[2] > LEFTOVER_MOST_BYTES then
+      Fail(Format('an engine that read a Chinese date left %d bytes on its thread', [Leftover.Left[3] - Leftover.Left[2]]));
+  finally
+    Leftover.Free;
+  end;
   Image := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
   try
     if not EngineCloningSupported then
@@ -570,6 +778,14 @@ begin
       WriteLn(Format('image: arena %d bytes, kept %d in %d runs, %d arena and %d threadvar pointers, threadvars %d of %d '
         + 'bytes, captured in %.1f ms', [S.ArenaBytes, S.ImageBytes, S.Runs, S.ArenaPointers, S.ThreadPointers,
         S.ThreadBytes, S.ThreadSpan, S.CaptureNs / 1e6]));
+      if S.ThreadSpan > THREADVARS_MOST_BYTES then
+      begin
+        Largest := 0;
+        for K := 1 to ThreadStateCount - 1 do
+          if ThreadStateAt(K).Size > ThreadStateAt(Largest).Size then Largest := K;
+        Fail(Format('the threadvars span %d bytes, more than %d; the largest is %s with %d: make it on first use',
+          [S.ThreadSpan, THREADVARS_MOST_BYTES, ThreadStateAt(Largest).Name, ThreadStateAt(Largest).Size]));
+      end;
       { fresh threads, one engine each }
       BuildNs := 0;
       CloneNs := 0;
@@ -610,6 +826,15 @@ begin
   finally
     Image.Free;
   end;
+  if EngineCloneArenasKept <> 0 then
+    Fail(Format('%d arena(s) still kept after their image was freed', [EngineCloneArenasKept]));
+  {$IFDEF LINUX}
+  if EngineCloningSupported then
+  begin
+    Err := KeptArena;
+    if Err <> '' then Fail('a kept arena: ' + Err);
+  end;
+  {$ENDIF}
   { a global the builds set to their memory: refused on Linux, the one platform that scans the program's globals }
   {$IFDEF LINUX}
   if EngineCloningSupported then
@@ -785,6 +1010,8 @@ begin
   RunThreadvarCleanups;
   if EngineCloneArenasHeld <> 0 then
     Fail(Format('%d arena(s) still held after every template engine ended', [EngineCloneArenasHeld]));
+  if EngineCloneArenasKept <> 0 then
+    Fail(Format('%d arena(s) still kept after every template was freed', [EngineCloneArenasKept]));
   if Failures > 0 then
   begin
     WriteLn(Failures, ' failure(s)');

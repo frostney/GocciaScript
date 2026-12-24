@@ -13812,7 +13812,8 @@ await section("TestRunner: the prelude tripwire watches Temporal's and Intl's bu
     const dir = "tests/built-ins/prelude-intrinsics";
     const uses: Record<string, string[]> = {
       "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
-      "lazy-setup-intl-first.js": ["Intl"],
+      // Temporal after Intl: Intl's set-up does not run Temporal's (ADR 0326)
+      "lazy-setup-intl-first.js": ["Intl", "Temporal"],
     };
     const BUILD_BYTES = 32 * 1024;
     for (const [mode, env, args] of [
@@ -24512,6 +24513,286 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       if (runGbc.exitCode !== 0 || lines.join("\n") !== want) {
         throw new Error(`high-reg-accessors.gbc: expected ${want}, got exit ${runGbc.exitCode}: ${lines.join("\n")}\n${runGbc.stderr.toString()}`);
       }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, stacks, profiles and bytecode (#3133)...", async () => {
+  const tmp = makeNativeTmp();   // an imported file is reported by its real path, without 8.3 short names on Windows
+  try {
+    const runRaw = (args: string[]) => {
+      const proc = spawnSync(args, { stdout: "pipe", stderr: "pipe" });
+      return {
+        exitCode: proc.exitCode,
+        stdout: normalizeLineEndings(proc.stdout.toString()),
+        stderr: normalizeLineEndings(proc.stderr.toString()),
+        combined: normalizeLineEndings(`${proc.stdout.toString()}\n${proc.stderr.toString()}`),
+      };
+    };
+    // The position whole: ":5:1" is not found in ":5:12".
+    const reports = (text: string, position: string) =>
+      text.split(position).slice(1).some((rest) => !/^\d/.test(rest));
+
+    // 1. Uncaught runtime error on same line after JSX element (.jsx and .tsx), plus --output=json.
+    const sameLineSrc = [
+      "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+      'const e = <p a="1" b="2">x</p>; const y = missingVar;',
+      "",
+    ].join("\n");
+    for (const ext of ["jsx", "tsx"]) {
+      const file = join(tmp, `same-line.${ext}`);
+      writeFileSync(file, sameLineSrc);
+      const res = runRaw([RUNNER, file]);
+      if (res.exitCode === 0) throw new Error(`same-line.${ext} should fail`);
+      if (!reports(res.combined, `--> ${file}:2:43`)) {
+        throw new Error(`same-line.${ext}: expected --> ${file}:2:43, got:\n${res.combined}`);
+      }
+      if (!res.combined.includes('2 | const e = <p a="1" b="2">x</p>; const y = missingVar;')) {
+        throw new Error(`same-line.${ext}: expected original source line in frame, got:\n${res.combined}`);
+      }
+      const jsonRes = runRaw([RUNNER, "--output=json", file]);
+      const parsed = JSON.parse(jsonRes.stdout);
+      if (parsed.error?.line !== 2 || parsed.error?.column !== 43) {
+        throw new Error(`same-line.${ext} --output=json: expected 2:43, got ${JSON.stringify(parsed.error)}`);
+      }
+    }
+
+    // 2. Uncaught runtime error after multiline JSX text (plus Windows CRLF and raw U+2028).
+    const multiLines = [
+      "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+      "const a = <a>",
+      "  hello",
+      "</a>;",
+      "const b = missingVar;",
+      "",
+    ];
+    for (const [label, sep] of [["lf", "\n"], ["crlf", "\r\n"]] as const) {
+      const file = join(tmp, `multi-${label}.jsx`);
+      writeFileSync(file, multiLines.join(sep));
+      const res = runRaw([RUNNER, file]);
+      if (res.exitCode === 0 || !reports(res.combined, `--> ${file}:5:11`)) {
+        throw new Error(`multi-${label}.jsx: expected --> ${file}:5:11, got:\n${res.combined}`);
+      }
+    }
+    const u2028File = join(tmp, "u2028.jsx");
+    writeFileSync(
+      u2028File,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'const s = "ok";\u2028const b = missingVar;',
+        "",
+      ].join("\n"),
+    );
+    const u2028Json = JSON.parse(runRaw([RUNNER, "--output=json", u2028File]).stdout);
+    if (u2028Json.error?.line !== 6 || u2028Json.error?.column !== 11) {
+      throw new Error(`u2028.jsx: expected 6:11, got ${JSON.stringify(u2028Json.error)}`);
+    }
+
+    // 3. Unhandled rejection after multiline JSX text.
+    const rejFile = join(tmp, "rejection.jsx");
+    writeFileSync(
+      rejFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'Promise.reject(new Error("boom-rej"));',
+        "",
+      ].join("\n"),
+    );
+    const rejRes = runRaw([RUNNER, rejFile]);
+    if (rejRes.exitCode === 0 || !reports(rejRes.combined, `--> ${rejFile}:5:16`)) {
+      throw new Error(`rejection.jsx: expected --> ${rejFile}:5:16, got:\n${rejRes.combined}`);
+    }
+
+    // 4. GocciaTestRunner failure position after multiline JSX text.
+    const trFile = join(tmp, "tr-fail.jsx");
+    writeFileSync(
+      trFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'test("fails at original line", () => {',
+        "  expect(missingVar).toBe(1);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const trRes = runRaw([TESTRUNNER, "--no-progress", trFile]);
+    if (trRes.exitCode === 0 || !reports(trRes.combined, `${trFile}:6:10`)) {
+      throw new Error(`tr-fail.jsx: expected failure at ${trFile}:6:10, got:\n${trRes.combined}`);
+    }
+
+    // 5. Warning position (--warning-unsupported-features) and subsequent runtime error after multiline JSX.
+    const warnFile = join(tmp, "warn-after-jsx.jsx");
+    writeFileSync(
+      warnFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        "function skipped() { return 1; }",
+        "skipped();",
+        "",
+      ].join("\n"),
+    );
+    const warnRes = runRaw([RUNNER, "--warning-unsupported-features", warnFile]);
+    if (
+      warnRes.exitCode === 0 ||
+      !reports(warnRes.combined, `--> ${warnFile}:5:1`) ||
+      !reports(warnRes.combined, `--> ${warnFile}:6:1`)
+    ) {
+      throw new Error(`warn-after-jsx.jsx: expected warning at 5:1 and error at 6:1, got:\n${warnRes.combined}`);
+    }
+
+    // 6. Profiler function positions (--profile=functions and --profile=compile) after multiline JSX.
+    const profFile = join(tmp, "prof.jsx");
+    writeFileSync(
+      profFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        "const work = (n) => { let s = 0; for (const x of [1, 2, 3]) s += x + n; return s; };",
+        "work(10);",
+        "",
+      ].join("\n"),
+    );
+    const profFnRes = runRaw([RUNNER, "--profile=functions", profFile]);
+    if (profFnRes.exitCode !== 0 || !`${profFnRes.combined}\n`.includes(`${profFile}:5\n`)) {
+      throw new Error(`prof.jsx --profile=functions: expected ${profFile}:5, got:\n${profFnRes.combined}`);
+    }
+    const profCompileRes = runRaw([RUNNER, "--profile=compile", profFile]);
+    if (
+      profCompileRes.exitCode !== 0 ||
+      !reports(profCompileRes.combined, `${profFile}:5:14`) ||
+      reports(profCompileRes.combined, `${profFile}:3:14`)
+    ) {
+      throw new Error(
+        `prof.jsx --profile=compile: expected merged work record at ${profFile}:5:14 and none at :3:14, got:\n${profCompileRes.combined}`,
+      );
+    }
+
+    // 7. Imported JSX/TSX modules, bundled .gbc files, and valid --source-map output.
+    const leafFile = join(tmp, "leaf.tsx");
+    const midFile = join(tmp, "mid.jsx");
+    const entryFile = join(tmp, "entry.js");
+    writeFileSync(
+      leafFile,
+      [
+        "const createElement = (t: unknown, p: unknown, ...c: unknown[]) => ({ t, p, c });",
+        "const pad = <a>",
+        "  line1",
+        "  line2",
+        "</a>;",
+        'export const blow = (): number => { throw new Error("from-leaf"); };',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      midFile,
+      [
+        'import { blow } from "./leaf.tsx";',
+        "const createElement = (t, p, ...c) => ({ t, p, c });",
+        'export const callLeaf = () => <p a="1" b="2">text {blow()}</p>;',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(entryFile, 'import { callLeaf } from "./mid.jsx";\ncallLeaf();\n');
+
+    const directImportRes = runRaw([RUNNER, entryFile]);
+    if (directImportRes.exitCode === 0 || !reports(directImportRes.combined, `--> ${leafFile}:6:43`)) {
+      throw new Error(`entry.js import: expected --> ${leafFile}:6:43, got:\n${directImportRes.combined}`);
+    }
+    const entryGbc = join(tmp, "entry.gbc");
+    const leafGbc = join(tmp, "leaf.gbc");
+    const midGbc = join(tmp, "mid.gbc");
+    for (const [src, out] of [
+      [leafFile, leafGbc],
+      [midFile, midGbc],
+      [entryFile, entryGbc],
+    ] as const) {
+      const res = runRaw([BUNDLER, src, `--output=${out}`]);
+      if (res.exitCode !== 0) {
+        throw new Error(`GocciaBundler ${src} failed: ${res.combined}`);
+      }
+    }
+    const runEntryGbc = runRaw([RUNNER, entryGbc]);
+    if (runEntryGbc.exitCode === 0 || !reports(runEntryGbc.combined, `--> ${leafFile}:6:43`)) {
+      throw new Error(`entry.gbc: expected --> ${leafFile}:6:43, got:\n${runEntryGbc.combined}`);
+    }
+    // Remove sources and run the precompiled .gbc module graph with --prefer-bytecode.
+    unlinkSync(leafFile);
+    unlinkSync(midFile);
+    unlinkSync(entryFile);
+    const runAotGbc = runRaw([RUNNER, "--prefer-bytecode", entryGbc]);
+    if (runAotGbc.exitCode === 0 || !reports(runAotGbc.combined, `--> ${leafFile}:6:43`)) {
+      throw new Error(`entry.gbc --prefer-bytecode: expected --> ${leafFile}:6:43, got:\n${runAotGbc.combined}`);
+    }
+
+    const multiJsx = join(tmp, "multi-lf.jsx");
+    const multiGbc = join(tmp, "multi-lf.gbc");
+    const multiMap = join(tmp, "multi-lf.map");
+    const bundleMulti = runRaw([BUNDLER, multiJsx, "--source-map", `--output=${multiGbc}`]);
+    if (bundleMulti.exitCode !== 0) {
+      throw new Error(`GocciaBundler multi-lf.jsx failed: ${bundleMulti.combined}`);
+    }
+    if (!existsSync(multiMap)) throw new Error(`Expected bundler source map at ${multiMap}`);
+    assertValidSourceMap(multiMap);
+    const runMultiGbc = runRaw([RUNNER, multiGbc]);
+    if (runMultiGbc.exitCode === 0 || !reports(runMultiGbc.combined, `--> ${multiJsx}:5:11`)) {
+      throw new Error(`multi-lf.gbc: expected --> ${multiJsx}:5:11, got:\n${runMultiGbc.combined}`);
+    }
+
+    // Runner --source-map stays valid with attribute expressions, spreads, shorthands, and components.
+    const richMapJsx = join(tmp, "rich-map.jsx");
+    const richMapOut = join(tmp, "rich-map.jsx.map");
+    writeFileSync(
+      richMapJsx,
+      [
+        "const createElement = (t, p, ...c) => ({ t, p, c });",
+        "const Comp = (p) => p;",
+        "const s = 1; const extra = { k: 2 };",
+        'const a = <Comp x="1" y={s + 1} {s} {...extra}>hi</Comp>; const b = 2;',
+        "",
+      ].join("\n"),
+    );
+    const richMapRes = runRaw([RUNNER, "--source-map", richMapJsx]);
+    if (richMapRes.exitCode !== 0 || !existsSync(richMapOut)) {
+      throw new Error(`rich-map.jsx --source-map failed: ${richMapRes.combined}`);
+    }
+    assertValidSourceMap(richMapOut);
+
+    // 8. new Function inside a JSX file maps caller frame back to original JSX position.
+    const newFnFile = join(tmp, "new-fn.jsx");
+    writeFileSync(
+      newFnFile,
+      [
+        "const createElement = (t, p, ...c) => ({ t, p, c });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'const fn = new Function("throw new Error(\\"in-fn\\");");',
+        "try { fn(); } catch (e) { console.log(e.stack); }",
+        "",
+      ].join("\n"),
+    );
+    const newFnRes = runRaw([RUNNER, "--unsafe-function-constructor", newFnFile]);
+    if (
+      newFnRes.exitCode !== 0 ||
+      !newFnRes.stdout.includes(`at <module> (${newFnFile}:6:7)`)
+    ) {
+      throw new Error(`new-fn.jsx: expected caller frame at ${newFnFile}:6:7, got:\n${newFnRes.combined}`);
     }
   } finally {
     clean(tmp);

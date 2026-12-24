@@ -2790,3 +2790,221 @@ describe("asymmetric matchers whose samples hold themselves", () => {
     expect(equals(arrayHolding(), arrayHolding(expect.not))).toBe(false);
   });
 });
+
+// Vitest's equals lists an object's own enumerable symbols after its string keys,
+// without hasKey's filter, so a symbol holding undefined still counts under
+// toEqual and is compared first. It lists the expected object's keys only after
+// reading the received object's values, counts only an array's own indices, and
+// below an array, where sparseArrayEquality is used up, compares an iterable's
+// own entries loosely under toStrictEqual (#3262, #3271, #3291, #3253).
+describe("the keys deep equality lists", () => {
+  const s = Symbol("s");
+  const t = Symbol("t");
+  const holeyOver = (proto) => Object.setPrototypeOf([, 2], proto);
+  const indexed = () => Object.assign(Object.create(Array.prototype), { 0: 1 });
+
+  test("toEqual and toStrictEqual compare an own enumerable symbol key", () => {
+    expect({ [s]: 1 }).not.toEqual({ [s]: 2 });
+    expect({ [s]: 1 }).not.toEqual({});
+    expect({}).not.toStrictEqual({ [s]: 1 });
+    expect({ [s]: 1, [t]: 2 }).toEqual({ [t]: 2, [s]: 1 });
+  });
+
+  test("a non-enumerable symbol key is not compared", () => {
+    const hidden = Object.defineProperty({}, s, { value: 1, enumerable: false });
+    expect(hidden).toEqual({});
+  });
+
+  test("a symbol key holding undefined counts, so toEqual refuses even two of them", () => {
+    expect({ [s]: undefined }).not.toEqual({});
+    expect({}).not.toEqual({ [s]: undefined });
+    expect({ [s]: undefined }).not.toEqual({ [s]: undefined });
+    expect({ [s]: undefined }).toStrictEqual({ [s]: undefined });
+  });
+
+  test("an array's, an error's and a class instance's symbol keys count", () => {
+    class Point {}
+    expect(Object.assign([1], { [s]: 1 })).not.toEqual([1]);
+    expect(Object.assign(new Error("e"), { [s]: 1 })).not.toEqual(new Error("e"));
+    expect(Object.assign(new Point(), { [s]: 1 })).not.toStrictEqual(new Point());
+  });
+
+  test("an iterable's symbol keys are not compared", () => {
+    expect(Object.assign(new Set([1]), { [s]: 1 })).toEqual(new Set([1]));
+    expect(Object.assign(new Map(), { [s]: 1 })).toEqual(new Map());
+    expect(Object.assign(new Uint8Array([1]), { [s]: 1 })).toEqual(new Uint8Array([1]));
+    expect(Object.assign(new String("a"), { [s]: 1 })).toEqual(new String("a"));
+  });
+
+  test("toMatchObject ignores a shape's symbol keys but counts an array's", () => {
+    expect({ a: { [s]: 1 } }).toMatchObject({ a: { [s]: 2 } });
+    expect(Object.assign([1], { [s]: 1 })).not.toMatchObject([1]);
+  });
+
+  test("the matchers that share the comparison compare symbol keys", () => {
+    expect([{ [s]: 1 }]).not.toContainEqual({ [s]: 2 });
+    expect({ a: { [s]: 1 } }).not.toHaveProperty("a", { [s]: 2 });
+    expect({ [s]: 1 }).toEqual(expect.not.toBeOneOf([{ [s]: 2 }]));
+    expect([{ [s]: 1 }]).not.toEqual(expect.arrayContaining([{ [s]: 2 }]));
+    expect({ a: { [s]: 1 } }).not.toEqual(expect.objectContaining({ a: { [s]: 2 } }));
+    expect(extendContext.equals({ [s]: 1 }, { [s]: 2 })).toBe(false);
+  });
+
+  test("a symbol key is compared before the string keys", () => {
+    class Boom extends Error {}
+    const throwing = Object.defineProperty({ a: 2 }, s, {
+      get() {
+        throw new Boom("read");
+      },
+      enumerable: true,
+    });
+    expect(() => expect({ a: 1, [s]: 1 }).not.toEqual(throwing)).toThrow(Boom);
+  });
+
+  test("the expected object's keys are listed after the received object's values are read", () => {
+    const expected = { x: 1 };
+    const received = {
+      get x() {
+        expected.y = 1;
+        return 1;
+      },
+    };
+    expect(received).not.toEqual(expected);
+  });
+
+  test("toStrictEqual reads no value before it lists the expected keys, so the same getter changes nothing", () => {
+    const expected = { x: 1 };
+    const received = {
+      get x() {
+        expected.y = 1;
+        return 1;
+      },
+    };
+    expect(received).toStrictEqual(expected);
+  });
+
+  test("a received String object's getter that adds an expected entry makes them differ", () => {
+    const expected = Object.assign(new String("a"), { x: 1 });
+    const received = Object.defineProperty(new String("a"), "x", {
+      get() {
+        expected.y = 1;
+        return 1;
+      },
+      enumerable: true,
+    });
+    expect(received).not.toEqual(expected);
+  });
+
+  test("a hole stays a hole when the prototype holds its index", () => {
+    expect(holeyOver(indexed())).not.toEqual([1, 2]);
+    expect([1, 2]).not.toEqual(holeyOver(indexed()));
+    expect(holeyOver(indexed())).toEqual(holeyOver(indexed()));
+    expect(holeyOver(indexed())).not.toStrictEqual([1, 2]);
+  });
+
+  test("an index on Array.prototype is no element", () => {
+    try {
+      Array.prototype[0] = 1;
+      expect([, 2]).not.toEqual([1, 2]);
+    } finally {
+      delete Array.prototype[0];
+      Array.prototype.length = 0;
+    }
+  });
+
+  test("an Array subclass's and a Proxy's holes stay holes", () => {
+    class List extends Array {}
+    List.prototype[0] = 1;
+    const list = new List(2);
+    list[1] = 2;
+    expect(list).not.toEqual(List.from([1, 2]));
+    expect(new Proxy(holeyOver(indexed()), {})).not.toEqual([1, 2]);
+  });
+
+  test("toStrictEqual compares an iterable's own entries loosely below an array", () => {
+    expect([Object.assign(new String("a"), { x: { k: undefined } })]).toStrictEqual([
+      Object.assign(new String("a"), { x: {} }),
+    ]);
+    expect([Object.assign(new Uint8Array([1]), { x: { k: undefined } })]).toStrictEqual([
+      Object.assign(new Uint8Array([1]), { x: {} }),
+    ]);
+    expect(Object.assign(new String("a"), { x: { k: undefined } })).not.toStrictEqual(
+      Object.assign(new String("a"), { x: {} }),
+    );
+    expect([new Uint8Array([1])]).not.toStrictEqual([new Int8Array([1])]);
+    expect([{ o: { k: undefined } }]).not.toStrictEqual([{ o: {} }]);
+  });
+
+  test("toMatchObject matches an expected error's copy as a shape", () => {
+    expect(Object.assign(new Error("e"), { x: 1, [s]: 1 })).toMatchObject(new Error("e"));
+    expect(new Error("e", { cause: { a: 1, b: 2 } })).toMatchObject(new Error("e", { cause: { a: 1 } }));
+    expect(new Error("e")).not.toMatchObject(Object.assign(new Error("e"), { x: 1 }));
+    expect(new Error("e")).not.toMatchObject(new Error("f"));
+    const named = (name) => Object.defineProperty(new Error("e"), "name", { value: name });
+    expect(named({ a: 1 })).not.toMatchObject(named({ a: 1 }));
+  });
+
+  test("toMatchObject matches an error with itself", () => {
+    const named = Object.defineProperty(new Error("m"), "name", { value: NaN });
+    let n = 0;
+    const counting = Object.defineProperty(new Error("m"), "count", { get: () => ++n, enumerable: true });
+    expect(named).toMatchObject(named);
+    expect({ e: counting }).toMatchObject({ e: counting });
+  });
+
+  test("toMatchObject counts only an array's own indices", () => {
+    expect(Object.setPrototypeOf([, 2], Object.assign(Object.create(Array.prototype), { 0: 1 }))).not.toMatchObject([1, 2]);
+  });
+
+  test("toMatchObject ends at an error that is its own cause or lists itself", () => {
+    const selfCaused = () => {
+      const e = new Error("e");
+      e.cause = e;
+      return e;
+    };
+    const listed = () => {
+      const e = new AggregateError([], "g");
+      e.errors.push(e);
+      return e;
+    };
+    expect(selfCaused()).toMatchObject(selfCaused());
+    expect(listed()).toMatchObject(listed());
+    expect(Object.assign(selfCaused(), { x: 1 })).not.toMatchObject(selfCaused());
+  });
+
+  test("toMatchObject matches two typed arrays' entries as shapes", () => {
+    expect(Object.assign(new Uint8Array([1]), { a: { x: 1, y: 2 } })).toMatchObject(
+      Object.assign(new Uint8Array([1]), { a: { x: 1 } }),
+    );
+    expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
+    class Bytes extends Uint8Array {}
+    expect(new Bytes([1])).not.toMatchObject(new Uint8Array([1]));
+    expect(Object.defineProperty(new Uint8Array([1]), "constructor", { value: Int8Array })).not.toMatchObject(new Uint8Array([1]));
+    const a = new Uint8Array([1]), b = new Uint8Array([1]);
+    Object.defineProperty(a, Symbol.iterator, { value: ({ *values() { a.x = 1; b.x = 1; yield 1; } }).values });
+    expect(a).toMatchObject(b);
+    const c = new Uint8Array([1]);
+    Object.defineProperty(c, "constructor", {
+      get() { c[0] = 2; c[Symbol.iterator] = ({ *values() { c[0] = 1; yield 1; } }).values; return Uint8Array; },
+    });
+    expect(c).toMatchObject(new Uint8Array([1]));
+  });
+
+  test("toMatchObject hands objectContaining and arrayContaining its subset rule", () => {
+    const s = Symbol("s");
+    expect({ p: [{ a: 1 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1, b: 2 }]) });
+    expect([{ a: 1 }]).toMatchObject(expect.arrayContaining([{ a: 1, b: 2 }]));
+    expect({ p: [{ a: 1, b: 2 }] }).not.toMatchObject({ p: expect.arrayContaining([{ a: 1 }]) });
+    expect({ p: { q: { a: 1 } } }).toMatchObject({ p: expect.objectContaining({ q: { a: 1, b: 2 } }) });
+    expect({ p: [{ a: 1, [s]: 2 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1 }]) });
+    expect({ p: [{ a: 1, [s]: 2 }] }).toMatchObject({ p: expect.arrayContaining([{ a: 1, [s]: 3 }]) });
+    expect({ p: { q: { a: 1, [s]: 2 } } }).toMatchObject({ p: expect.objectContaining({ q: { a: 1 } }) });
+    expect({ p: { q: 1, [s]: 1 } }).not.toMatchObject({ p: expect.objectContaining({ q: 1, [s]: 2 }) });
+    expect({ p: [{ a: 1 }] }).not.toMatchObject({ p: expect.not.arrayContaining([{ a: 1, b: 2 }]) });
+    expect({ p: { q: { a: 1 } } }).not.toMatchObject({ p: expect.not.objectContaining({ q: { a: 1, b: 2 } }) });
+    expect({ p: [new Error("e")] }).toMatchObject({ p: expect.arrayContaining([Object.assign(new Error("e"), { a: 1 })]) });
+    expect({ p: new Set([[{ a: 1 }]]) }).toMatchObject({ p: new Set([expect.arrayContaining([{ a: 1, b: 2 }])]) });
+    expect({ p: { a: 1 } }).not.toMatchObject({ p: expect.toBeOneOf([{ a: 1, b: 2 }]) });
+    expect([{ a: 1, [s]: 2 }]).not.toEqual(expect.arrayContaining([{ a: 1 }]));
+  });
+});

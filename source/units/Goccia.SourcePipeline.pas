@@ -244,6 +244,7 @@ uses
   Goccia.Error.Messages,
   Goccia.FileExtensions,
   Goccia.NativeLimits,
+  Goccia.Profiler.Compile,
   Goccia.SourceSpan,
   Goccia.ThreadState;
 
@@ -704,6 +705,7 @@ var
   PreprocessorJSXComments: TGocciaCommentSpanArray;
   StartTime, ParseStart, ParseEnd, ParsePhaseTime: Int64;
   OrigLine, OrigCol, I, Steps: Integer;
+  CompileProfiler: TGocciaCompileProfiler;
 begin
   AParseAsModule := False;
   Steps := COMPILE_LIMIT_STEPS;
@@ -767,6 +769,9 @@ begin
         ParserOptions.ScriptAwaitFallback := AScriptAwaitFallback;
         Parser.ApplyOptions(ParserOptions);
         try
+          CompileProfiler := TGocciaCompileProfiler.Instance;
+          if Assigned(CompileProfiler) and Assigned(Result.FSourceMap) then
+            CompileProfiler.PushSourceMap(AFileName, Result.FSourceMap);
           try
             Inc(AParsePassCount);
             ParseStart := GetNanoseconds;
@@ -807,6 +812,8 @@ begin
               ValidateModuleEarlyErrors(Result.FProgramNode, AFileName,
                 Lexer.SourceLines);
           finally
+            if Assigned(CompileProfiler) and Assigned(Result.FSourceMap) then
+              CompileProfiler.PopSourceMap;
             // Capture even a failed parse, while the lexer still owns its scan time.
             ParseEnd := GetNanoseconds;
             Inc(ALexTime, (ParseStart - StartTime) + Lexer.ScanTimeNanoseconds);

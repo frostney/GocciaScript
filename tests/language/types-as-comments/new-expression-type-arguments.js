@@ -129,6 +129,20 @@ describe("type arguments after new", () => {
     expect(new Box<-1>().value).toBe(42);
   });
 
+  test("after a member of what a template's tag returns", () => {
+    const tag = () => ({ Box });
+
+    expect(new tag`t`.Box<number>("a").value).toBe(42);
+    expect(new tag`t`.Box < number > ("a")).toBeInstanceOf(Box);
+  });
+
+  test("right after a template", () => {
+    const tag = () => Box;
+
+    expect(new tag`t`<number>("a").value).toBe(42);
+    expect(new tag`t` < number > ("a")).toBeInstanceOf(Box);
+  });
+
   test("a negative bigint after ','", () => {
     expect(new Box<string, -1n>().value).toBe(42);
   });
@@ -414,4 +428,20 @@ test("a division in parentheses after a new expression's < is an operand in Java
   const four = 4;
 
   expect(new One < (four / 2) > (0)).toBe(true);
+});
+
+test("type arguments before '(' work while a template after '>' stays a comparison in JavaScript", () => {
+  class Box {
+    constructor(value) {
+      this.value = value;
+    }
+    valueOf() {
+      return 1;
+    }
+  }
+  const b = 2;
+  const c = 7;
+
+  expect(new Box < b > (c).value).toBe(7);
+  expect(new Box < b > `0`).toBe(true);
 });

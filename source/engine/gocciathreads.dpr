@@ -5,7 +5,8 @@ program gocciathreads;
 {$I Goccia.Checks.inc}
 
 uses
-  {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Goccia.Engine, Goccia.Builtins;
+  {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Goccia.Engine, Goccia.Builtins,
+  Goccia.ThreadCleanupRegistry;
 
 type
   TRunner = class(TThread)
@@ -53,6 +54,7 @@ begin
       Ok := EngineRunScript(Source, FileName, Err);
     finally
       EngineDone;
+      RunThreadvarCleanups;
     end;
   except
     on E: Exception do begin Ok := False; Err := UnicodeString(E.ClassName + ': ' + E.Message); end;

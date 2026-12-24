@@ -8,16 +8,11 @@ uses
   IntlTypes;
 
 function CanonicalizeUnicodeLocaleId(const ATag: string): string;
-function CanonicalizeLocaleList(const ATags: IntlTypes.TStringArray): IntlTypes.TStringArray;
-function SupportedLocalesOf(const ARequestedLocales: IntlTypes.TStringArray): IntlTypes.TStringArray;
-function ResolveLocaleFromRequested(const ARequestedLocales: IntlTypes.TStringArray): string;
-function BestAvailableLocale(const AAvailableLocales: IntlTypes.TStringArray;
-  const ALocale: string): string;
-function LookupMatcher(const AAvailableLocales, ARequestedLocales: IntlTypes.TStringArray): TIntlResolvedLocale;
-function BestFitMatcher(const AAvailableLocales, ARequestedLocales: IntlTypes.TStringArray): TIntlResolvedLocale;
 function DefaultLocale: string;
-{ the available locales: ICU's, canonicalized, the CLDR regional ones and the default (cached) }
-function AvailableLocaleList: IntlTypes.TStringArray;
+{ [[AvailableLocales]]: ICU's locales, canonicalized, the CLDR regional ones and the default, read once per process.
+  Without ICU no locale is available. IsAvailableLocale takes a canonical tag without a Unicode extension. }
+function HasAvailableLocales: Boolean;
+function IsAvailableLocale(const ATag: string): Boolean;
 
 implementation
 
@@ -27,11 +22,16 @@ uses
   BCP47,
   IntlICU,
   LazyPublishedCache,
+  OrderedStringMap,
 
   Goccia.Intl.CLDRData;
 
+type
+  { a set of canonical tags; the value is unused }
+  TLocaleSet = TOrderedStringMap<Boolean>;
+
 var
-  AvailableLocalesCache: TLazyPublishedCache<IntlTypes.TStringArray>;
+  AvailableLocalesCache: TLazyPublishedCache<TLocaleSet>;
 
 const
   CLDR_REGIONAL_AVAILABLE_LOCALES: array[0..8] of string = (
@@ -45,24 +45,6 @@ const
     'zh-Hant-TW',
     'zh-TW'
   );
-
-procedure AppendUniqueLocale(var ALocales: IntlTypes.TStringArray;
-  var ACount: Integer; const ALocale: string);
-var
-  I: Integer;
-begin
-  if ALocale = '' then
-    Exit;
-
-  for I := 0 to ACount - 1 do
-    if CompareText(ALocales[I], ALocale) = 0 then
-      Exit;
-
-  if ACount >= Length(ALocales) then
-    SetLength(ALocales, ACount + 16);
-  ALocales[ACount] := ALocale;
-  Inc(ACount);
-end;
 
 // ECMA-402 ES2026 §9.2.3 LookupMatchingLocaleByPrefix(availableLocales, requestedLocales)
 function LocaleWithoutUnicodeExtension(const AParsed: TBcp47Tag): string; overload;
@@ -100,45 +82,45 @@ begin
 end;
 
 function LoadAvailableLocales(const AKey: string;
-  out ALocales: IntlTypes.TStringArray): Boolean;
+  out ALocales: TLocaleSet): Boolean;
 var
   Available: IntlTypes.TStringArray;
   Canonical: string;
-  I, Count: Integer;
+  I: Integer;
 begin
-  SetLength(ALocales, 0);
+  ALocales := TLocaleSet.Create;
   if TryICUGetAvailableLocales(Available) then
   begin
-    Count := 0;
-    SetLength(ALocales, Length(Available));
     for I := 0 to High(Available) do
     begin
       // [[AvailableLocales]] holds no Unicode extension: ICU's en_US_POSIX
       // becomes en-US-u-va-posix, which is en-US once the extension goes
       Canonical := LocaleWithoutUnicodeExtension(
         CanonicalizeUnicodeLocaleId(Available[I]));
-      AppendUniqueLocale(ALocales, Count, Canonical);
+      if Canonical <> '' then
+        ALocales.Add(Canonical, True);
     end;
     for I := Low(CLDR_REGIONAL_AVAILABLE_LOCALES) to
       High(CLDR_REGIONAL_AVAILABLE_LOCALES) do
-      AppendUniqueLocale(ALocales, Count,
-        CLDR_REGIONAL_AVAILABLE_LOCALES[I]);
-    AppendUniqueLocale(ALocales, Count, DefaultLocale);
-    SetLength(ALocales, Count);
+      ALocales.Add(CLDR_REGIONAL_AVAILABLE_LOCALES[I], True);
+    ALocales.Add(DefaultLocale, True);
   end;
-  // The available-locale list is authoritative even when empty: if ICU is
-  // unavailable the engine resolves against an empty set and does not retry, so
-  // the load always publishes a usable value (preserving the pre-#894
-  // memoize-on-first-call behavior, where the loaded flag was set
-  // unconditionally and the cached list returned as-is).
+  // The set is authoritative even when empty: if ICU is unavailable the engine
+  // resolves against an empty set and does not retry, so the load always
+  // publishes a usable value.
   Result := True;
 end;
 
-// ECMA-402 ES2026 supportedLocalesOf constructors use [[AvailableLocales]].
-function AvailableLocaleList: IntlTypes.TStringArray;
+function HasAvailableLocales: Boolean;
 begin
   AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
-  Result := AvailableLocalesCache.Data;
+  Result := AvailableLocalesCache.Data.Count > 0;
+end;
+
+function IsAvailableLocale(const ATag: string): Boolean;
+begin
+  AvailableLocalesCache.Ensure('', @LoadAvailableLocales);
+  Result := AvailableLocalesCache.Data.ContainsKey(ATag);
 end;
 
 function SplitBySeparator(const AValue: string; const ASeparator: Char): IntlTypes.TStringArray;
@@ -375,7 +357,10 @@ begin
     end;
   end;
 
-  if TryICUCanonicalizeLocale(ATag, ICUCanonical) then
+  // only the variants are taken from ICU's form of the tag, so a tag without
+  // them needs no round trip through it
+  if (Length(Parsed.Variants) > 0) and
+     TryICUCanonicalizeLocale(ATag, ICUCanonical) then
   begin
     ICUParsed := ParseBcp47Tag(ICUCanonical);
     if not ICUParsed.IsValid then
@@ -392,191 +377,6 @@ begin
   ApplyLocaleAliases(Parsed);
 
   Result := CanonicalizeBcp47Tag(Parsed);
-end;
-
-// ECMA-402 ES2026 §9.2.1 CanonicalizeLocaleList(locales)
-function CanonicalizeLocaleList(const ATags: IntlTypes.TStringArray): IntlTypes.TStringArray;
-var
-  I, Count: Integer;
-  Canonical: string;
-  Seen: array of string;
-
-  function AlreadySeen(const AValue: string): Boolean;
-  var
-    J: Integer;
-  begin
-    Result := False;
-    for J := 0 to Count - 1 do
-    begin
-      if CompareText(Seen[J], AValue) = 0 then
-      begin
-        Result := True;
-        Exit;
-      end;
-    end;
-  end;
-
-begin
-  Count := 0;
-  SetLength(Result, Length(ATags));
-  SetLength(Seen, Length(ATags));
-
-  for I := 0 to High(ATags) do
-  begin
-    Canonical := CanonicalizeUnicodeLocaleId(ATags[I]);
-    if Canonical = '' then
-      Continue;
-
-    if AlreadySeen(Canonical) then
-      Continue;
-
-    Result[Count] := Canonical;
-    Seen[Count] := Canonical;
-    Inc(Count);
-  end;
-
-  SetLength(Result, Count);
-end;
-
-// ECMA-402 ES2026 §9.2.9 FilterLocales(availableLocales, requestedLocales, options)
-function SupportedLocalesOf(const ARequestedLocales: IntlTypes.TStringArray): IntlTypes.TStringArray;
-var
-  AvailableLocales: IntlTypes.TStringArray;
-  LookupLocale: string;
-  I, Count: Integer;
-begin
-  AvailableLocales := AvailableLocaleList;
-  Count := 0;
-  SetLength(Result, Length(ARequestedLocales));
-
-  for I := 0 to High(ARequestedLocales) do
-  begin
-    LookupLocale := LocaleWithoutUnicodeExtension(ARequestedLocales[I]);
-    if (LookupLocale <> '') and
-       (BestAvailableLocale(AvailableLocales, LookupLocale) <> '') then
-    begin
-      Result[Count] := ARequestedLocales[I];
-      Inc(Count);
-    end;
-  end;
-
-  SetLength(Result, Count);
-end;
-
-// ECMA-402 ES2026 §9.2.7 ResolveLocale: an unmatched request falls back to DefaultLocale().
-function ResolveLocaleFromRequested(const ARequestedLocales: IntlTypes.TStringArray): string;
-var
-  AvailableLocales: IntlTypes.TStringArray;
-  RequestedLocale, NoExtensionTag, AvailableLocale: string;
-  I: Integer;
-begin
-  AvailableLocales := AvailableLocaleList;
-
-  for I := 0 to High(ARequestedLocales) do
-  begin
-    RequestedLocale := ARequestedLocales[I];
-    NoExtensionTag := LocaleWithoutUnicodeExtension(RequestedLocale);
-    if NoExtensionTag = '' then
-      Continue;
-
-    AvailableLocale := BestAvailableLocale(AvailableLocales, NoExtensionTag);
-    if AvailableLocale <> '' then
-      Exit(AvailableLocale + Copy(RequestedLocale, Length(NoExtensionTag) + 1,
-        Length(RequestedLocale) - Length(NoExtensionTag)));
-  end;
-
-  Result := DefaultLocale;
-end;
-
-function BestAvailableLocale(const AAvailableLocales: IntlTypes.TStringArray;
-  const ALocale: string): string;
-var
-  Candidate: string;
-  I, LastHyphen: Integer;
-begin
-  Result := '';
-  Candidate := ALocale;
-
-  while Candidate <> '' do
-  begin
-    for I := 0 to High(AAvailableLocales) do
-    begin
-      if CompareText(AAvailableLocales[I], Candidate) = 0 then
-      begin
-        Result := AAvailableLocales[I];
-        Exit;
-      end;
-    end;
-
-    LastHyphen := 0;
-    for I := Length(Candidate) downto 1 do
-    begin
-      if Candidate[I] = '-' then
-      begin
-        LastHyphen := I;
-        Break;
-      end;
-    end;
-
-    if LastHyphen = 0 then
-      Exit;
-
-    Candidate := Copy(Candidate, 1, LastHyphen - 1);
-
-    while Length(Candidate) >= 2 do
-    begin
-      LastHyphen := 0;
-      for I := Length(Candidate) downto 1 do
-      begin
-        if Candidate[I] = '-' then
-        begin
-          LastHyphen := I;
-          Break;
-        end;
-      end;
-      if (LastHyphen > 0) and (Length(Candidate) - LastHyphen = 1) then
-        Candidate := Copy(Candidate, 1, LastHyphen - 1)
-      else
-        Break;
-    end;
-  end;
-end;
-
-function LookupMatcher(const AAvailableLocales, ARequestedLocales: IntlTypes.TStringArray): TIntlResolvedLocale;
-var
-  I: Integer;
-  NoExtensionTag, AvailableLocale: string;
-  Parsed: TBcp47Tag;
-begin
-  Result.Locale := '';
-  Result.Extension := '';
-
-  for I := 0 to High(ARequestedLocales) do
-  begin
-    Parsed := ParseBcp47Tag(ARequestedLocales[I]);
-    if not Parsed.IsValid then
-      Continue;
-
-    NoExtensionTag := LocaleWithoutUnicodeExtension(Parsed);
-    if NoExtensionTag = '' then
-      Continue;
-
-    AvailableLocale := BestAvailableLocale(AAvailableLocales, NoExtensionTag);
-    if AvailableLocale <> '' then
-    begin
-      Result.Locale := AvailableLocale;
-      if Length(NoExtensionTag) < Length(ARequestedLocales[I]) then
-        Result.Extension := ARequestedLocales[I];
-      Exit;
-    end;
-  end;
-
-  Result.Locale := DefaultLocale;
-end;
-
-function BestFitMatcher(const AAvailableLocales, ARequestedLocales: IntlTypes.TStringArray): TIntlResolvedLocale;
-begin
-  Result := LookupMatcher(AAvailableLocales, ARequestedLocales);
 end;
 
 function DefaultLocale: string;
@@ -599,6 +399,7 @@ initialization
   AvailableLocalesCache.Init;
 
 finalization
+  FreeAndNil(AvailableLocalesCache.Data);
   AvailableLocalesCache.Done;
 
 end.

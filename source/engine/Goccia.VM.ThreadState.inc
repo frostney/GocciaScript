@@ -130,6 +130,7 @@ ThreadStateAdd(AsyncFunctionShape, SizeOf(AsyncFunctionShape), 'Goccia.VM.AsyncF
 ThreadStateAdd(AsyncGenFunctionShape, SizeOf(AsyncGenFunctionShape), 'Goccia.VM.AsyncGenFunctionShape');
 ThreadStateAdd(AsyncGenStartHook, SizeOf(AsyncGenStartHook), 'Goccia.VM.AsyncGenStartHook');
 ThreadStateAdd(AsyncFromSyncHook, SizeOf(AsyncFromSyncHook), 'Goccia.VM.AsyncFromSyncHook');
+{ thread-owned: Goccia.VM.LimitTimersEnd }
 ThreadStateAdd(AuditHook, SizeOf(AuditHook), 'Goccia.VM.AuditHook');
 ThreadStateAdd(PermissionDeniedCtor, SizeOf(PermissionDeniedCtor), 'Goccia.VM.PermissionDeniedCtor');
 ThreadStateAdd(ToPrimitiveKey, SizeOf(ToPrimitiveKey), 'Goccia.VM.ToPrimitiveKey');

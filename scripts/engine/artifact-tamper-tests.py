@@ -41,6 +41,9 @@ function's registers. The verifier must refuse each, with its own message.
 Another case gives a closure 65,536 and then 65,537 upvalue descriptors: the verifier must accept the first, which
 a compiled function can have, and refuse the second (#3000).
 
+One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
+the verifier must refuse it.
+
 Prints "OK <case>" or "BAD <case>: <what>" per case and exits 1 when one is BAD.
 
 Usage: artifact-tamper-tests.py <GocciaBundler> <GocciaRunner>   (run from the repository root)"""
@@ -70,6 +73,7 @@ OP_REGEXP = opcode('opRegExp')
 OP_DEFGETTERC = opcode('opDefGetterC')
 OP_ADDPRIV = opcode('opAddPriv')
 OP_DEFGETTER = opcode('opDefGetter')
+OP_THROWCONST = opcode('opThrowConst')
 
 # (case, switch point, program): the field x's value comes from g() or G, an object until the switch point
 CASES = []
@@ -403,6 +407,31 @@ def run_typed_global_case(tmp):
     return None
 
 
+def run_throw_kind_case(tmp):
+    """opThrowConst's kind 4 (an enum member with nothing to count from) made 2, an unknown one"""
+    ts = os.path.join(tmp, 'throw.ts')
+    gbc = os.path.join(tmp, 'throw.gbc')
+    open(ts, 'w').write('const one = (): number => 1;\nenum E { a = one(), b }\nconsole.log(E.b);\n')
+    p = subprocess.run([BUNDLER, ts, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    kind4 = struct.pack('<I', OP_THROWCONST | (4 << 24))
+    hits = [m.start() for m in re.finditer(re.escape(kind4), data)]
+    if len(hits) != 1:
+        return 'found opThrowConst of kind 4 %d times, expected once' % len(hits)
+    for kind, want_ok in ((4, True), (2, False)):
+        ins = struct.pack('<I', OP_THROWCONST | (kind << 24))
+        open(gbc, 'wb').write(data[:hits[0]] + ins + data[hits[0] + 4:])
+        p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if want_ok and (p.returncode != 0 or '2' not in out.split()):
+            return 'kind %d: rc %d, expected the file to run and print 2, got %r' % (kind, p.returncode, out[-300:])
+        if not want_ok and (p.returncode == 0 or 'unknown throw kind 2' not in out):
+            return 'kind %d: rc %d, expected the verifier to refuse it, got %r' % (kind, p.returncode, out[-300:])
+    return None
+
+
 def run_flag_bits_case(tmp):
     """invalid flag bits on opRegExp (out of 0..255 or both u and v), opDefGetterC and opAddPriv must be refused
     by the bytecode verifier"""
@@ -598,6 +627,12 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD invalid flag bits and operands on opRegExp, opDefGetter, opDefGetterC and opAddPriv: %s' % why)
     else:
         print('OK invalid flag bits and operands on opRegExp, opDefGetter, opDefGetterC and opAddPriv')
+    why = run_throw_kind_case(tmp)
+    if why:
+        bad += 1
+        print('BAD a throw of an unknown kind: %s' % why)
+    else:
+        print('OK a throw of an unknown kind')
     why = run_upval_count_case(tmp)
     if why:
         bad += 1
