@@ -321,6 +321,8 @@ second`;
 
     const erased: (value = new holder<number>`t`.Item<string, boolean>) => number = () => 7;
     expect(erased()).toBe(7);
+    const substituted: (value = new holder<number>`${1}t${2}`.Item<string, boolean>) => number = () => 8;
+    expect(substituted()).toBe(8);
   });
 
   test("neighboring new expressions and comparisons keep their results", () => {

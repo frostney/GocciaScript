@@ -15859,7 +15859,6 @@ begin
           ReturnTypeStage := ftsNone;
         LocalStack.Open(tbkSubstitution, AIndex);
         NeedsOperand := True;
-        InNewCallee := False;
         JustClosedParenthesisAtTop := False;
         BeforePreviousToken := PreviousToken;
         PreviousToken := Token;
@@ -16191,7 +16190,8 @@ begin
             InNewCallee := True
           else if InNewCallee and
                   not (TokenType in [gttDot, gttOptionalChaining, gttHash,
-                    gttLeftBracket, gttRightBracket, gttTemplate]) and
+                    gttLeftBracket, gttRightBracket, gttTemplate,
+                    gttTemplateTail]) and
                   not IsIdentifierNameToken(TokenType) then
             InNewCallee := False;
         end;

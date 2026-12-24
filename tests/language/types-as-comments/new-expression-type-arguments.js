@@ -136,6 +136,13 @@ describe("type arguments after new", () => {
     expect(new tag`t`.Box < number > ("a")).toBeInstanceOf(Box);
   });
 
+  test("right after a template", () => {
+    const tag = () => Box;
+
+    expect(new tag`t`<number>("a").value).toBe(42);
+    expect(new tag`t` < number > ("a")).toBeInstanceOf(Box);
+  });
+
   test("a negative bigint after ','", () => {
     expect(new Box<string, -1n>().value).toBe(42);
   });
