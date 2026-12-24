@@ -12,6 +12,9 @@ import defer * as tlaDestructuringDefault from "./helpers/tla-detect-destructuri
 import defer * as tlaComputedClassKey from "./helpers/tla-detect-computed-class-key.js";
 import defer * as tlaClassExtends from "./helpers/tla-detect-class-extends.js";
 import defer * as tlaDecorator from "./helpers/tla-detect-decorator.js";
+import defer * as tlaElementDecorator from "./helpers/tla-detect-element-decorator.js";
+import defer * as tlaEnumInitializer from "./helpers/tla-detect-enum-initializer.ts";
+import defer * as tlaJsxContainer from "./helpers/tla-detect-jsx-container.jsx";
 
 import defer * as nonTlaAsyncArrow from "./helpers/tla-detect-non-tla-async-arrow.js";
 import defer * as nonTlaAsyncMethod from "./helpers/tla-detect-non-tla-async-method.js";
@@ -30,9 +33,12 @@ describe("module top-level await detection", () => {
       "computed-class-key",
       "decorator",
       "destructuring-default",
+      "element-decorator",
+      "enum-initializer",
       "expr",
       "for-await",
       "for-await-using",
+      "jsx-container",
       "template",
     ]);
 
@@ -45,6 +51,9 @@ describe("module top-level await detection", () => {
     expect(tlaComputedClassKey.value).toBe("computed-key");
     expect(tlaClassExtends.value).toBe("extended");
     expect(tlaDecorator.value).toBe("decorated");
+    expect(tlaElementDecorator.value).toBe("decorated-method");
+    expect(tlaEnumInitializer.value).toBe(3);
+    expect(tlaJsxContainer.value).toBe("contained");
   });
 
   test("await inside async arrows, async methods, static blocks, and class fields stays deferred", async () => {

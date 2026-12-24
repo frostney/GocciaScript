@@ -6662,7 +6662,8 @@ begin
           MarkInitialized(LocalName);
         end;
     end
-    { below the top level: the parser refuses these there, export default (compiled above) included }
+    { Not a complete check: the parser is what refuses an import or export below the top level. This stands behind it
+      for the kinds not compiled above (export default and export namespace are) and only in code that is compiled }
     else if KindOf(ModuleDeclKinds, ModuleDeclClasses, S) < Length(ModuleDeclClasses) then
       RaiseEarlyError('An import or export declaration may only appear at the top level of a module', S)
     else RaiseUnsupported('statement', S);
