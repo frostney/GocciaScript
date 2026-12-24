@@ -1203,59 +1203,107 @@ function ProxySetOM(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean)
 
 { 10.1.9.2 OrdinarySetWithOwnDescriptor with an explicit receiver (Reflect.set) }
 function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
-var D, Ex: TPropDesc; Found, FoundEx: Boolean; P, R: TValue; ND: TPropDesc; Idx: Int64; U: PUpval;
+var D, Ex: TPropDesc; Found, FoundEx: Boolean; Cur, P, R: TValue; ND: TPropDesc; Idx: Int64; U: PUpval; Base: Integer;
 begin
-  if ObjOf(O)^.OKind = okProxy then Exit(ProxySetOM(O, Key, V, Receiver, Ok));
-  { strict-types: a typed var's property of a global object as its own receiver, a setter's value included }
-  if (O = Receiver) and not GlobalTypeOK(ObjOf(O), Key, V) then Exit(False);
-  { 10.4.4.4 a mapped arguments object as its own receiver: a mapped index's parameter too }
-  if (ObjOf(O)^.OKind = okArgumentsOrd) and (O = Receiver) then
-  begin
-    U := ArgsMapCell(ObjOf(O), Key, Idx);
-    if (U <> nil) and not ArgsMapStore(ObjOf(O), U, Idx, V) then Exit(False);
-  end;
-  { 10.4.6.9 a namespace's [[Set]]: false }
-  if ObjOf(O)^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-  { 10.4.5.5 a typed array's [[Set]] of a canonical numeric key: its own receiver stores (TypedArraySetElement,
-    true); another receiver gets nothing for an invalid index (true), OrdinarySet for a valid one }
-  if (ObjOf(O)^.OKind = okTypedArray) and (CanonicalNumericNonIndex(Key) or IndexFromString(Key, Idx)) then
-  begin
-    if ViewImmutable(ObjOf(O)) then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-    if O = Receiver then
-    begin
-      Ok := True;
-      if CanonicalNumericNonIndex(Key) then Exit(TAStoreValue(O, -1, V));
-      Exit(TAStoreValue(O, Idx, V));
-    end;
-    if CanonicalNumericNonIndex(Key) or TAOutOfBounds(ObjOf(O)) or (Idx >= TALength(ObjOf(O))) then
-    begin
-      Ok := True;
-      Exit(True);
-    end;
-  end;
   Ok := False;
   SetFailReason := sfReadOnly;
+  Base := TempTop;
+  { the object the walk is at, the value and the receiver, Base .. Base + 2; a loop, since a prototype chain may be
+    longer than the native stack is deep }
   PushRoot(O); PushRoot(V); PushRoot(Receiver);
   Result := False;
-  if not GetOwnPropertyV(O, Key, D, Found) then begin PopRoots(3); Exit; end;
-  if not Found then
+  while True do
   begin
-    if not Object_GetPrototypeOfV(RootAt(TempTop - 3), P) then begin PopRoots(3); Exit; end;
-    if IsObject(P) then
+    Cur := RootAt(Base);
+    if ObjOf(Cur)^.OKind = okProxy then
     begin
-      Result := SetWithReceiver(P, Key, RootAt(TempTop - 2), RootAt(TempTop - 1), Ok);
+      V := RootAt(Base + 1);
+      Receiver := RootAt(Base + 2);
+      PopRoots(3);
+      Exit(ProxySetOM(Cur, Key, V, Receiver, Ok));
+    end;
+    { strict-types: a typed var's property of a global object as its own receiver, a setter's value included }
+    if (GTypeCount <> 0) and (Cur = RootAt(Base + 2)) and
+       not GlobalTypeOK(ObjOf(Cur), Key, RootAt(Base + 1)) then
+    begin
       PopRoots(3);
       Exit;
     end;
-    DataDesc(D, VUndefined, True, True, True);
+    { 10.4.4.4 a mapped arguments object as its own receiver: a mapped index's parameter too }
+    if (ObjOf(Cur)^.OKind = okArgumentsOrd) and (Cur = RootAt(Base + 2)) then
+    begin
+      U := ArgsMapCell(ObjOf(Cur), Key, Idx);
+      if (U <> nil) and not ArgsMapStore(ObjOf(Cur), U, Idx, RootAt(Base + 1)) then
+      begin
+        PopRoots(3);
+        Exit;
+      end;
+      Cur := RootAt(Base);
+    end;
+    { 10.4.6.9 a namespace's [[Set]]: false }
+    if ObjOf(Cur)^.OKind = okModuleNS then
+    begin
+      SetFailReason := sfReadOnly;
+      Ok := False;
+      PopRoots(3);
+      Exit(True);
+    end;
+    { 10.4.5.5 a typed array's [[Set]] of a canonical numeric key: its own receiver stores (TypedArraySetElement,
+      true); another receiver gets nothing for an invalid index (true), OrdinarySet for a valid one }
+    if (ObjOf(Cur)^.OKind = okTypedArray) and (CanonicalNumericNonIndex(Key) or IndexFromString(Key, Idx)) then
+    begin
+      if ViewImmutable(ObjOf(Cur)) then
+      begin
+        SetFailReason := sfReadOnly;
+        Ok := False;
+        PopRoots(3);
+        Exit(True);
+      end;
+      if Cur = RootAt(Base + 2) then
+      begin
+        Ok := True;
+        if CanonicalNumericNonIndex(Key) then Result := TAStoreValue(Cur, -1, RootAt(Base + 1))
+        else Result := TAStoreValue(Cur, Idx, RootAt(Base + 1));
+        PopRoots(3);
+        Exit;
+      end;
+      if CanonicalNumericNonIndex(Key) or TAOutOfBounds(ObjOf(Cur)) or (Idx >= TALength(ObjOf(Cur))) then
+      begin
+        Ok := True;
+        PopRoots(3);
+        Exit(True);
+      end;
+    end;
+    { ordinary plain object without the key: no elements, no virtual properties, no allocations }
+    if (ObjOf(Cur)^.OKind = okPlain) and (ObjOf(Cur)^.Elements = nil) and
+       (ShapeLookup(ObjOf(Cur)^.Shape, Key) < 0) then
+    begin
+      P := ObjOf(Cur)^.Shape^.Proto;
+      if not IsObject(P) then
+      begin
+        DataDesc(D, VUndefined, True, True, True);
+        Break;
+      end;
+      TempRoots[Base] := P;
+      Continue;
+    end;
+    if not GetOwnPropertyV(Cur, Key, D, Found) then begin PopRoots(3); Exit; end;
+    if Found then Break;
+    P := ObjOf(RootAt(Base))^.Shape^.Proto;
+    if not IsObject(P) then
+    begin
+      DataDesc(D, VUndefined, True, True, True);
+      Break;
+    end;
+    TempRoots[Base] := P;
   end;
   if IsDataDesc(D) or not IsAccessorDesc(D) then
   begin
     if not D.Writable then begin PopRoots(3); Exit(True); end;
-    if not IsObject(RootAt(TempTop - 1)) then begin SetFailReason := sfPrimitiveBase; PopRoots(3); Exit(True); end;
-    if not GetOwnPropertyV(RootAt(TempTop - 1), Key, Ex, FoundEx) then begin PopRoots(3); Exit; end;
+    if not IsObject(RootAt(Base + 2)) then begin SetFailReason := sfPrimitiveBase; PopRoots(3); Exit(True); end;
+    if not GetOwnPropertyV(RootAt(Base + 2), Key, Ex, FoundEx) then begin PopRoots(3); Exit; end;
     EmptyDesc(ND);
-    ND.HasValue := True; ND.Value := RootAt(TempTop - 2);
+    ND.HasValue := True; ND.Value := RootAt(Base + 1);
     if FoundEx then
     begin
       if IsAccessorDesc(Ex) or not Ex.Writable then
@@ -1273,12 +1321,12 @@ begin
       ND.HasConfigurable := True; ND.Configurable := True;
     end;
     SetFailReason := sfReadOnly;
-    Result := DefineOwnPropertyV(RootAt(TempTop - 1), Key, ND, Ok);
+    Result := DefineOwnPropertyV(RootAt(Base + 2), Key, ND, Ok);
     { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal; otherwise name the step
       from the receiver (through its proxies to the target), read through the root, which a collection kept current }
     if Result and not Ok and (SetFailReason <> sfProxyDefine) then
     begin
-      R := RootAt(TempTop - 1);
+      R := RootAt(Base + 2);
       while IsObject(R) and (ObjOf(R)^.OKind = okProxy) do R := ObjOf(R)^.Aux1;
       SetFailReason := sfReadOnly;
       if IsObject(R) and not FoundEx then
@@ -1293,15 +1341,15 @@ begin
   if not IsCallable(D.Set_) then
   begin
     SetFailReason := sfGetterOnly;
-    if IsObject(RootAt(TempTop - 1)) then NoteSetFailName(RootAt(TempTop - 1)) else NoteSetFailName(RootAt(TempTop - 3));
+    if IsObject(RootAt(Base + 2)) then NoteSetFailName(RootAt(Base + 2)) else NoteSetFailName(RootAt(Base));
     PopRoots(3);
     Exit(True);
   end;
   { strict-types: the setter of a typed var's accessor on a global object takes only a value of the var's type,
     whatever the receiver (a proxy forwarding to the global object, an object inheriting from it) }
-  if not GlobalTypeOK(ObjOf(RootAt(TempTop - 3)), Key, RootAt(TempTop - 2)) then begin PopRoots(3); Exit(False); end;
-  V := RootAt(TempTop - 2);
-  Result := CallValue(D.Set_, RootAt(TempTop - 1), @V, 1, R);
+  if (GTypeCount <> 0) and not GlobalTypeOK(ObjOf(RootAt(Base)), Key, RootAt(Base + 1)) then begin PopRoots(3); Exit(False); end;
+  V := RootAt(Base + 1);
+  Result := CallValue(D.Set_, RootAt(Base + 2), @V, 1, R);
   Ok := Result;
   PopRoots(3);
 end;

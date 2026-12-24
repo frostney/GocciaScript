@@ -10855,22 +10855,20 @@ begin
   Result := (O^.OKind in [okPlain, okFunction, okArray]) and ((O^.OFlags and 8) = 0);
 end;
 
-{ an object literal's __proto__: what [[SetPrototypeOf]] would do (an extensible ordinary object, no cycle) }
+{ an object literal's __proto__: what [[SetPrototypeOf]] would do (an extensible ordinary object, no cycle). The walk
+  ends without a count: every way to set a prototype refuses a cycle, except one behind a Proxy, where it stops }
 function OpdLiteralProto(Target, Proto: TValue): Boolean;
-var O: PObj; P: TValue; N: Integer;
+var O: PObj; P: TValue;
 begin
   Result := False;
   if not IsObject(Target) then Exit;
   O := ObjOf(Target);
   if (O^.OKind <> okPlain) or ((O^.OFlags and 8) <> 0) then Exit;
   P := Proto;
-  N := 0;
   while IsObject(P) do
   begin
     if ObjOf(P) = O then Exit;
     if ObjOf(P)^.OKind = okProxy then Break;
-    Inc(N);
-    if N > 100000 then Exit;
     P := ObjOf(P)^.Shape^.Proto;
   end;
   Result := True;
