@@ -4261,7 +4261,7 @@ begin
   end;
   U := ResolveUpval(FS, FD.Name);
   if U >= 0 then Emit(Ins(opSetUpv, Src, U, 0))
-  { B.3.2.2 and B.3.2.6 call SetMutableBinding on the global environment without resolving a reference }
+  { B.3.2.2 and B.3.2.3 call SetMutableBinding on the global environment without resolving a reference }
   else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
 

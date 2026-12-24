@@ -406,6 +406,10 @@ describe("with statement", () => {
 
   describe("whose object is a Proxy", () => {
     const calls = [];
+    afterEach(() => {
+      calls.length = 0;
+    });
+
     const proxy = new Proxy({}, {
       has(_target, key) {
         if (key !== "x") return false;
@@ -490,6 +494,10 @@ describe("with statement", () => {
 
   describe("that does not have a name a Proxy on globalThis's prototype chain owns", () => {
     const calls = [];
+    afterEach(() => {
+      calls.length = 0;
+    });
+
     const staying = new Proxy({}, {
       has(_target, key) {
         if (key !== "__withFallbackGlobal") return false;

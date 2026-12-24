@@ -70,6 +70,10 @@ describe("non-strict global name whose owner leaves globalThis's prototype chain
 
 describe("non-strict global name a Proxy on globalThis's prototype chain owns", () => {
   const calls = [];
+  afterEach(() => {
+    calls.length = 0;
+  });
+
   const target = {};
   const staying = new Proxy(target, {
     has(t, key) {

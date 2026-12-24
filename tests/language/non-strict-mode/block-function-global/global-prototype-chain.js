@@ -1,8 +1,8 @@
 /*---
 description: >
   A block's function copies its value to the global object with SetMutableBinding and resolves no name (ES2026
-  §B.3.2.2), so a Proxy on the global object's prototype chain is asked for the name once. A ShadowRealm's evaluate
-  makes the global property deletable, which leaves the copy to the Proxy.
+  §B.3.2.2 and §B.3.2.3), so a Proxy on the global object's prototype chain is asked for the name once. A
+  ShadowRealm's evaluate makes the global property deletable, which leaves the copy to the Proxy.
 features: [compat-non-strict-mode, compat-function, Proxy, ShadowRealm]
 ---*/
 

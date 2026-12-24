@@ -9485,7 +9485,8 @@ begin
   Result := True;
 end;
 
-{ A store to such a name. Resolved: an earlier instruction asked §9.1.1.4.1 HasBinding(N), so the one question here is
+{ A store to such a name. Resolved: this store resolves no reference, because an earlier instruction asked §9.1.1.4.1
+  HasBinding(N) or because Annex B's copy of a block's function asks no such question, so the one question here is
   §9.1.1.2.5 SetMutableBinding(N, V, S)'s; otherwise it is HasBinding's, and SetMutableBinding's follows where script
   can tell. A name that is not found throws in strict code either way (§6.2.5.6 PutValue(V, W) step 2.a, §9.1.1.2.5
   step 3). The value stays in its register, VStack[ValSlot], because a question can collect }
@@ -10968,7 +10969,7 @@ LReload:
             end;
             if CI < 0 then
             begin
-              { B = 1: an earlier instruction resolved the reference }
+              { B = 1: this store resolves no reference }
               if not XGlobalSetInherited(IC^.Key, Fr^.Base + A, (I shr 24) and $FFFF = 1, Tpl^.IsStrict) then goto LThrow;
               Continue;
             end;
