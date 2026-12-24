@@ -690,6 +690,31 @@ begin
   end;
 end;
 
+{ a search stopped by the abort leaves the thread's matcher usable by the next engine on the thread (#3336) }
+procedure CheckRegexNextEngine;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ResultForm := grfString;
+    CheckActiveAbort(Engine,
+      'const text = ("a".repeat(20000) + "c").repeat(160); console.log("ready"); /(?:a|x)*b/.test(text);');
+  finally
+    Engine.Free;
+  end;
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ResultForm := grfString;
+    RunResult := Engine.Run('regex-next-engine.js', '/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B");');
+    Check(RunResult.Ok and (RunResult.ResultText = 'aaBc'), 'the next engine could not match after a stopped search: ' +
+      RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+end;
+
 var
   Engine: TGocciaEngine;
   Profile: TLangProfile;
@@ -714,6 +739,17 @@ begin
       'console.log("ready"); Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0).value.then(() => console.log("settled"));');
     CheckActiveAbort(Engine,
       'console.log("ready"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);');
+    { a regular expression search and a lookbehind, each about a minute in a production build: the abort ends them
+      inside the matcher, past their handlers, and the next run matches again (#3336) }
+    CheckActiveAbort(Engine,
+      '{ const text = ("a".repeat(20000) + "c").repeat(160); console.log("ready"); ' +
+      'try { /(?:a|x)*b/.test(text); } catch { console.log("caught"); } finally { console.log("finally"); } }');
+    CheckActiveAbort(Engine,
+      '{ const text = "a".repeat(200000); console.log("ready"); ' +
+      'try { /(?<=b[a]{0,15000})a/.test(text); } catch { console.log("caught"); } finally { console.log("finally"); } }');
+    RunResult := Engine.Run('regex-reuse.js', '/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B") + "a,b".split(/,/).length;');
+    Check(RunResult.Ok and (RunResult.ResultText = 'aaBc2'), 'the engine could not match after a stopped search: ' +
+      RunResult.ResultText + RunResult.ErrorMessage);
     if ParamCount = 2 then
     begin
       BaseUrl := ParamStr(1);
@@ -735,6 +771,7 @@ begin
   finally
     Engine.Free;
   end;
+  CheckRegexNextEngine;
   Handle.Request;
   CheckProviderAbort;
   CheckCancelledModuleReloads;

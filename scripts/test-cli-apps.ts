@@ -12797,6 +12797,140 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
   }
 });
 
+/**
+ * The regular expression calls of #3336: one search, and the native loops of matches that replace, split and the
+ * global match make. `call` runs on `text`, which `build(scale)` makes, and grows with the scale. The work starts at
+ * about 50 ms in a production build.
+ */
+const REGEXP_DEADLINE_CASES: { name: string; build: (scale: number) => string; call: string }[] = [
+  // a search whose every start position backtracks over a run of "a"s: the matcher's own steps, at one start
+  { name: "A search", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "/(?:a|x)*b/.test(text)" },
+  // a lookbehind that walks back from every start position: each of its runs stays below one look's steps
+  { name: "A lookbehind", build: (scale) => `"a".repeat(${2_000 * scale})`, call: "/(?<=b[a]{0,15000})a/.test(text)" },
+  // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
+  { name: "A back reference", build: (scale) => `"a".repeat(${10_000 * scale})`, call: "/^(a*)\\1b/.test(text)" },
+  { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
+  { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
+  // each match's search stays below one look of the matcher, and the result is short: the loop that collects the
+  // matches is most of the call
+  {
+    name: "A global replace's search for its matches",
+    build: (scale) => `("a".repeat(5000) + "b").repeat(${500 * scale})`,
+    call: 'text.replace(/(?:a|aa)*b/g, "c").length',
+  },
+  { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
+  // a needle that nearly matches at every position: finding the positions is most of the call
+  {
+    name: "A replaceAll of a string, its search for the positions",
+    build: (scale) => `("a".repeat(500) + "b").repeat(${2_000 * scale})`,
+    call: 'text.replaceAll("a".repeat(100) + "b", "c").length',
+  },
+  { name: "A replaceAll of a string", build: (scale) => `"a".repeat(${4_000_000 * scale})`, call: 'text.replaceAll("a", "b").length' },
+  // a replacement template of a million code units: the result is built in a loop of its own, after the matches are
+  // found, and fewer than 1,024 of them take seconds
+  {
+    name: "A replace's build of the result",
+    build: (scale) => `"a".repeat(${50 * scale})`,
+    call: 'text.replace(/a|(b)/g, "$1".repeat(500000)).length',
+  },
+  {
+    name: "A replaceAll of a string, its build of the result",
+    build: (scale) => `"x".repeat(${50 * scale})`,
+    call: 'text.replaceAll("", "$&".repeat(500000)).length',
+  },
+];
+
+await section("Runner: a regular expression search or a loop of its matches under way when --timeout passes ends at the limit (#3336)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    for (const [index, { name, build, call }] of REGEXP_DEADLINE_CASES.entries()) {
+      expectParseEndsNearDeadline(name, (scale) => {
+        const script = join(tmp, `regexp-${index}.js`);
+        const control = join(tmp, `regexp-${index}-control.js`);
+        // the stop is the limit's abort: neither the catch nor the finally runs
+        writeFileSync(script, [
+          `const text = ${build(scale)};`,
+          'console.log("parsing");',
+          `try { const value = ${call}; console.log("finished " + value); }`,
+          'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [`const text = ${build(scale)};`, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [] };
+      });
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+/**
+ * Whether `script` runs to its end under --max-instructions=`budget`, with GOCCIA_JIT=0 when `jitOff` (#3336). A run
+ * that printed "finished" can still meet the limit with the instructions after it, which the run's end counts.
+ */
+function finishesWithin(script: string, budget: number, jitOff: boolean): boolean {
+  const proc = spawnSync([resolve(RUNNER), script, `--max-instructions=${budget}`], {
+    stdout: "pipe", stderr: "pipe", timeout: 180_000, env: jitOff ? { ...process.env, GOCCIA_JIT: "0" } : process.env,
+  });
+  const out = proc.stdout.toString() + proc.stderr.toString();
+  if (proc.exitCode === 0 && out.includes("finished")) return true;
+  if (proc.exitCode === 1 && out.includes(`Execution exceeded instruction limit of ${budget}`)) return false;
+  throw new Error(`${script} under --max-instructions=${budget}${jitOff ? " and GOCCIA_JIT=0" : ""}: ` +
+    `neither finished nor met the limit (exit ${proc.exitCode}):\n${out}`);
+}
+
+/** The smallest budget `script` runs to its end under, found by bisection between 1 and `high` (#3336). */
+function smallestBudget(script: string, high: number, jitOff: boolean): number {
+  if (!finishesWithin(script, high, jitOff)) throw new Error(`${script} should finish under --max-instructions=${high}`);
+  let low = 0;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (finishesWithin(script, mid, jitOff)) high = mid;
+    else low = mid;
+  }
+  return high;
+}
+
+await section("Runner: a loop of regular expression matches charges --max-instructions one unit per match, the same with the JIT off (#3336)...", async () => {
+  // Each loop finds `count` matches in one native call. A search's own steps are not charged, as a native loop
+  // charges its elements and not the work on each (docs/core-patterns.md): only the matches the loop goes through.
+  const tmp = makeNativeTmp();
+  try {
+    const loops: [string, (count: number) => string[]][] = [
+      ["match", (count) => [`const text = "a".repeat(${count});`, "text.match(/a/g);"]],
+      ["replace", (count) => [`const text = "a".repeat(${count});`, 'text.replace(/a/g, "b");']],
+      ["split", (count) => [`const text = "a".repeat(${count});`, "text.split(/a/);"]],
+      ["replaceAll", (count) => [`const text = "a".repeat(${count});`, 'text.replaceAll("a", "b");']],
+      // ten calls, each with a tenth of the matches and below one look at the limits: the charge settled at each end
+      ["settled", (count) => [`const text = "a".repeat(${count / 10});`, "for (const _ of Array(10)) text.match(/a/g);"]],
+    ];
+    for (const [name, lines] of loops) {
+      const write = (count: number): string => {
+        const script = join(tmp, `${name}-${count}.js`);
+        writeFileSync(script, [...lines(count), 'console.log("finished");', ""].join("\n"));
+        return script;
+      };
+      // 10,000 matches spend a budget of 5,000 and fit one of 1,000,000 (a loop used to cost nothing but its call)
+      const many = write(10_000);
+      const spent = parseLimitRun([many, "--max-instructions=5000"]);
+      if (spent.exitCode !== 1 || !spent.out.includes("Execution exceeded instruction limit of 5000") || spent.out.includes("finished"))
+        throw new Error(`${name}: 10,000 matches should spend a budget of 5,000 (exit ${spent.exitCode}):\n${spent.out}`);
+      if (!finishesWithin(many, 1_000_000, false)) throw new Error(`${name}: 10,000 matches should fit a budget of 1,000,000`);
+      // the smallest budget grows by exactly one unit per match, and is the same with the JIT off: 300 and 600
+      // matches stay below one look of the loops (the units charged when a loop ends), 1,500 and 3,000 pass it
+      for (const count of [300, 1_500]) {
+        const one = smallestBudget(write(count), 100_000, false);
+        const two = smallestBudget(write(2 * count), 100_000, false);
+        if (two - one !== count) throw new Error(`${name}: ${count} more matches should need ${count} more units, needed ${two - one}`);
+        const oneJitOff = smallestBudget(write(count), 100_000, true);
+        if (oneJitOff !== one) throw new Error(`${name}: ${count} matches need ${one} units with the JIT and ${oneJitOff} without`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
   // 2000 requests with a 64 KiB header each wait behind 16 that never get an
   // answer. Their host-side copies (~256 MiB) are charged against the limit, so
@@ -22787,6 +22921,68 @@ await section("TestRunner: a test file compiled past --timeout fails, and the ne
     const small = byName("b-small.test.js");
     if (run.exitCode === 0 || big?.ok !== false || big?.error?.type !== "TimeoutError" || small?.ok !== true)
       throw new Error(`the compile-heavy test file should time out and the small one pass under ${limitMs} ms, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A search that backtracks over a run of "a"s from every start position: about a minute in a production build, and
+// it takes longer on a slower machine, so a build that looks at no limit inside it runs far past every bound below
+// (#3336). The stop is the limit's abort: neither the catch nor the finally runs.
+const LONG_SEARCH_TEST = [
+  'const text = ("a".repeat(20000) + "c").repeat(160);',
+  'test("searches", () => {',
+  '  try { /(?:a|x)*b/.test(text); console.log("finished"); }',
+  '  catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+  "});",
+  // the next test in the same file matches again: a stopped search leaves the matcher usable
+  'test("matches after it", () => { expect(/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B")).toBe("aaBc"); });',
+  "",
+].join("\n");
+
+await section("TestRunner: --test-timeout stops a test inside a regular expression search, and the next test matches (#3336)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "search.test.js"), LONG_SEARCH_TEST);
+    const reportPath = join(tmp, "search.json");
+    const started = Date.now();
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), "search.test.js", "-P", "--test-timeout=300", "--no-progress", `--output=${reportPath}`],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 180_000 },
+    );
+    const elapsedMs = Date.now() - started;
+    const out = proc.stdout.toString() + proc.stderr.toString();
+    const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+    const failures: string[] = json.files?.[0]?.failedTests ?? [];
+    if (json.passed !== 1 || json.failed !== 1 || !failures.some((f) => f.includes("searches") && f.includes("TIMEOUT")))
+      throw new Error(`the search should time out and the next test pass, got ${json.passed}/${json.failed}: ${failures.join(", ")}\n${out}`);
+    if (/finished|caught|finally ran/.test(out)) throw new Error(`the stopped search should run no handler:\n${out}`);
+    if (elapsedMs > 20_000) throw new Error(`the run should end soon after the test's 300 ms, ended after ${elapsedMs} ms`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: --timeout stops a test file inside a regular expression search, and the next file in the same process runs (#3336)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a-search.test.js"), LONG_SEARCH_TEST);
+    writeFileSync(join(tmp, "b-after.test.js"), 'test("matches", () => { expect("a,b".split(/,/).length).toBe(2); });\n');
+    const started = Date.now();
+    const run = spawnSync(
+      [resolve(TESTRUNNER), "a-search.test.js", "b-after.test.js", "-P", "--jobs=1", "--timeout=500ms", "--no-progress", "--output=json"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 180_000 },
+    );
+    const elapsedMs = Date.now() - started;
+    const report = JSON.parse(run.stdout.toString());
+    const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
+    const search = byName("a-search.test.js");
+    const after = byName("b-after.test.js");
+    if (run.exitCode === 0 || search?.ok !== false || search?.error?.type !== "TimeoutError" || after?.ok !== true)
+      throw new Error(`the searching file should time out and the next one pass, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+    if (/finished|caught|finally ran/.test(run.stdout.toString() + run.stderr.toString()))
+      throw new Error(`the stopped search should run no handler:\n${run.stdout}${run.stderr}`);
+    if (elapsedMs > 20_000) throw new Error(`the run should end soon after the file's 500 ms, ended after ${elapsedMs} ms`);
   } finally {
     clean(tmp);
   }

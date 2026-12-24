@@ -1087,15 +1087,20 @@ begin
 end;
 
 function MatchGlobal(Args: PValue; C: PCompiled; var Res: TValue): Boolean;
-var A: PObj; S: PStr; Sc: TRegexMatcher; Ok: Boolean; St, En: Integer; M: TValue;
+var A: PObj; S: PStr; Sc: TRegexMatcher; Ok: Boolean; St, En, PollLeft, Owed: Integer; M: TValue;
 begin
   if not SetLastIndex(Args[1], 0) then Exit(False);
   A := NewArray(0, 4);
   PushRoot(MkPtr(A));
   S := StrOf(Args[0]);
   St := 0;
+  PollLeft := MATCH_LOOP_POLL_STEPS;
+  Owed := 0;
   while St <= S^.Len do
   begin
+    { a look at the run's limits every MATCH_LOOP_POLL_STEPS matches, each match one instruction unit }
+    Dec(PollLeft);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
     Sc := C^.M;
     Ok := ExecMatch(C, Args[1], S, St, C^.Sticky);
     if Sc.Failed then
@@ -1118,9 +1123,11 @@ begin
       Exit(ThrowMemoryLimit);
     end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), M);
+    Inc(Owed);
     if En = St then St := NextIndex(StrOf(Args[0]), En, C^.Unicode) else St := En;
     S := StrOf(Args[0]);
   end;
+  if (Owed > 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
   if ArrayLen(ObjOf(RootAt(TempTop - 1))) = 0 then Res := VNull else Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -1315,7 +1322,7 @@ function ReplaceWithRegExp(Args: PValue; Argc: Integer; var Res: TValue): Boolea
 var S: PStr; C: PCompiled; Subject, Out_, Rep: UnicodeString; Sc: TRegexMatcher; Ok, Global, IsFn: Boolean;
   St, En, G, K, N, NM, Pos_, I: Integer; RV, SV, GV: TValue; CallArgs: array of TValue; Start: Int64;
   CapsDyn: array of Integer; CapsBuf: array[0..63] of Integer; Caps: PInteger; CapsLen: Integer;
-  NG: TGocciaRegExpNamedGroups; Rooted: Integer; GObj: PObj; Key: PStr;
+  NG: TGocciaRegExpNamedGroups; Rooted: Integer; GObj: PObj; Key: PStr; PollLeft, Owed: Integer;
 begin
   C := CompiledOf(Args[1]);
   Global := C^.Global;
@@ -1337,8 +1344,13 @@ begin
   Caps := @CapsBuf[0];
   CapsLen := Length(CapsBuf);
   St := Start;
+  PollLeft := MATCH_LOOP_POLL_STEPS;
+  Owed := 0;
   while St <= Length(Subject) do
   begin
+    { a look at the run's limits every MATCH_LOOP_POLL_STEPS matches, each match one instruction unit }
+    Dec(PollLeft);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then Exit(False);
     S := StrOf(Args[0]);
     Sc := C^.M;
     Ok := ExecMatch(C, Args[1], S, St, C^.Sticky);
@@ -1371,6 +1383,7 @@ begin
         Caps[NM * (N + 1) * 2 + G * 2 + 1] := -1;
       end;
     Inc(NM);
+    Inc(Owed);
     Sc.TryGetGroup(0, St, En);
     if not Global then Break;
     if En = St then St := NextIndex(StrOf(Args[0]), En, C^.Unicode) else St := En;
@@ -1386,11 +1399,15 @@ begin
     if not Ok then Exit(False);
   end;
   if NM = 0 then begin Res := Args[0]; Exit(True); end;
-  { the replacements }
+  if not PollMatchLoop(PollLeft, Owed) then Exit(False);
+  { the replacements, with a look at the run's limits every MATCH_LOOP_POLL_STEPS of them, or sooner by the length of
+    the template each one walks (the matches are charged) }
   Out_ := '';
   Pos_ := 0;
   for I := 0 to NM - 1 do
   begin
+    Dec(PollLeft, 1 + Length(Rep) shr 6);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then Exit(False);
     St := Caps[I * (N + 1) * 2]; En := Caps[I * (N + 1) * 2 + 1];
     Out_ := Out_ + Copy(Subject, Pos_ + 1, St - Pos_);
     if IsFn then
@@ -1476,7 +1493,7 @@ end;
 
 { 22.2.6.14 for an unmodified RegExp (and RegExp's own species): the sticky splitter is unobservable }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen: Integer;
+var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen, PollLeft, Owed: Integer;
   Lim: Int64; V: TValue;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(TNativeFn(ObjOf(StrSplitOrig)^.Native)(Args, Argc, Res));
@@ -1503,8 +1520,14 @@ begin
     Exit(True);
   end;
   P := 0; Q := 0;
+  PollLeft := MATCH_LOOP_POLL_STEPS;
+  Owed := 0;
   while Q < SLen do
   begin
+    { a look at the run's limits every MATCH_LOOP_POLL_STEPS positions tried, each part split off one instruction
+      unit }
+    Dec(PollLeft);
+    if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
     S := StrOf(Args[0]);
     Sc := C^.M;
     Ok := ExecMatch(C, Args[1], S, Q, True);
@@ -1516,17 +1539,22 @@ begin
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     if not SubStringValue(S, P, Q - P, V) then begin PopRoots(1); Exit(False); end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
-    if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
+    Inc(Owed);
+    if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     for G := 1 to Sc.CaptureCount do
     begin
       S := StrOf(Args[0]);
       if not CaptureValue(Sc, G, S, V) then begin PopRoots(1); Exit(False); end;
       ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
-      if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
+      if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     end;
+    if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then Break;
     P := En;
     Q := P;
   end;
+  { the parts split off since the last look }
+  if (Owed > 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
+  if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
   S := StrOf(Args[0]);
   if not SubStringValue(S, P, SLen - P, V) then begin PopRoots(1); Exit(False); end;
   ArrayPush(ObjOf(RootAt(TempTop - 1)), V);

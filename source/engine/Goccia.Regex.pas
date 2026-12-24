@@ -85,6 +85,9 @@ type
     FLen: Integer;
     FStepLimit: Int64;
     FMatchIndex, FMatchEnd: Integer;
+    { the steps left before the next look at the thread's Interrupt when a run of the matcher ended: the next run of
+      the same search goes on from it, so the lookarounds of a search share one countdown however short each is }
+    FPollLeft: Int64;
     FErr: Integer;                   { 0, or why the last Exec stopped (step limit, backtrack cap, stack, bytecode) }
     FGrowthWanted: Int64;            { the bytes a growth the last Exec was refused asked for (FErr 6) }
     { ^(?:lit|lit|...)$ (no capture, no m flag, literal code units only): a match is the whole subject equal to
@@ -1235,6 +1238,8 @@ begin
     FillChar(C^.Bits[0], Length(C^.Bits) * SizeOf(UInt64), 0);
   end;
   ScanPos := StartPos;
+  StepCount := 0;
+  NextPoll := FPollLeft;
 
 LAttempt:
   if Scan then FillChar(Slots^, SlotCount * SizeOf(Integer), $FF);
@@ -1243,13 +1248,14 @@ LAttempt:
   Top := 0;
   Entries := 0;
   RepeatDepth := 0;
+  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before }
+  Dec(NextPoll, StepCount);
   StepCount := 0;
-  NextPoll := REGEX_POLL_STEPS;
   if UseBits then BitsReset(C) else MemoReset(C);
 
   while True do
   begin
-    if PC >= CodeLen then Exit(False);
+    if PC >= CodeLen then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
     Inc(StepCount);
     if StepCount > StepLimit then begin FErr := 1; Exit(False); end;
     { the run's deadline (or a host abort) interrupts a long match: Interrupted }
@@ -1575,6 +1581,9 @@ LAttempt:
             Inc(RefPos, RefW);
             Inc(ComparePos, InW);
           end;
+          { one step compares the whole group, which can be the whole input: the next look at the Interrupt comes
+            sooner by 3 steps a code unit, as a simple loop's run counts them, and the step limit stays as it was }
+          Dec(NextPoll, 3 * Int64(RefPos - RefStart));
           if not Matched then goto LFail;
           if Backward then InputPos := InputPos - (RefEnd - RefStart) else InputPos := ComparePos;
           Inc(PC);
@@ -1648,6 +1657,7 @@ LAttempt:
       RX_MATCH:
         begin
           if EndPos <> nil then EndPos^ := InputPos;
+          FPollLeft := NextPoll - StepCount;
           Exit(True);
         end;
 
@@ -1664,7 +1674,7 @@ LAttempt:
   LPop:
     if Top = 0 then
     begin
-      if not Scan then Exit(False);
+      if not Scan then begin FPollLeft := NextPoll - StepCount; Exit(False); end;
       { the next start position }
       if ScanPos >= Len then Exit(False);
       if Uni and IsHigh(Ord(Inp[ScanPos])) and (ScanPos + 1 < Len) and IsLow(Ord(Inp[ScanPos + 1])) then Inc(ScanPos, 2)
@@ -1793,6 +1803,7 @@ begin
   FUseBits := Int64(FCodeLen + 1) * FStride <= 1 shl 24;   { at most 2 MB of bits per depth }
   FStepLimit := Int64(Len) * STEPS_PER_INPUT_UNIT;
   if FStepLimit < MIN_STEP_LIMIT then FStepLimit := MIN_STEP_LIMIT;
+  FPollLeft := REGEX_POLL_STEPS;
   P := Start;
   { a start inside a surrogate pair moves to the pair (Unicode mode) }
   if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);

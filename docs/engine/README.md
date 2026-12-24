@@ -210,6 +210,22 @@ TOML comment lines are each read to their end first, however long. Strings that 
 length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
 polls in 100 ms steps: without that every bounded run took at least 100 ms.
 
+A regular expression search looks at the deadline and the host's abort while it runs ([ADR
+0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
+countdown across all the start positions it tries and the lookarounds it runs. A back reference counts toward that
+countdown three steps per code unit it compares. The skip to the next start position that can match does not look:
+it reads the input once at most, about 40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, about 15 s of work, ends within a few
+milliseconds of `--timeout=100`. The step limit is apart and unchanged: it counts per start position, and
+`Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
+
+The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are a
+global `match`, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. Each match costs
+one step of an instruction limit, as each part of a `split` with a string does. The matcher's own steps cost nothing:
+a search is one call, as an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end,
+and a deadline or the host's abort stops it. The loop that builds a replacement looks sooner the longer its template
+is. `matchAll`, a replacer function, a `Symbol` method called directly and a subclass's `exec` run through the
+prelude's JavaScript and stop as script code does.
+
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
 which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has

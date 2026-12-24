@@ -581,6 +581,16 @@ function PollInterrupt: Boolean; inline;
   limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
   start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
+const
+  { the iterations of a native loop over a search's matches between two looks at the run's limits (PollMatchLoop) }
+  MATCH_LOOP_POLL_STEPS = 1024;
+{ the look of a native loop over a search's matches (String.prototype.match, replace, replaceAll and split with a
+  regular expression or a string): the loop counts Left down once per iteration and calls this at 0, and counts in
+  Owed the matches since the last charge, one instruction unit each, as one part of a split with a string costs. It
+  charges Owed and looks at the limits, then sets Left to MATCH_LOOP_POLL_STEPS and Owed to 0. The loop charges what it
+  still owes once it ends. True to go on, False with the abort (or the memory refusal) pending, as
+  PollInstructionUnits }
+function PollMatchLoop(var Left, Owed: Integer): Boolean; noinline;
 { whether the run counts instructions (InstrCounted), for another unit's inline code: a threadvar another unit reads
   inline goes through a noinline routine of the unit that declares it (docs/core-patterns.md) }
 function InstrCountedNow: Boolean; noinline;
@@ -1896,6 +1906,15 @@ begin
     Exit(AbortInstructions);
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+function PollMatchLoop(var Left, Owed: Integer): Boolean;
+var Units: Integer;
+begin
+  Left := MATCH_LOOP_POLL_STEPS;
+  Units := Owed;
+  Owed := 0;
+  Result := PollInstructionUnits(QWord(Units));
 end;
 
 function InstrCountedNow: Boolean;
