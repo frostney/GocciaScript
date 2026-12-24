@@ -12694,24 +12694,29 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * fastest of three of the control: a busy machine only adds time, so the
  * fastest run is the nearest to the work itself. A --timeout counts the run
  * without the engine's boot, so the limit is set from the runs' own times, a
- * quarter of the way into the parse. The limited run ends in an error, which
- * reports only its end-to-end time, so that time is held against the script's
- * fastest end-to-end time: the limited run must end with the timeout error at
- * least a quarter of a parse earlier than the script ever ended. That leaves
- * half a parse for the stop itself, which may first finish the parser's copy
- * of the text and gives it back before the run ends: with the longest white
- * space text, 84 to 122 ms on Linux, up to 0.44 of its parse. A parse that runs on to its end ends no earlier than the script. The
+ * quarter of the way into the parse. A control that starts the same parse and
+ * fails at once (`controlParses`) has already spent the time to copy the text
+ * and to give the copy back, so its own time is a limit inside the span: the
+ * run has the giving back still to do by then. The limited run ends in an
+ * error, which reports only its end-to-end time, so that time is held against
+ * the script's fastest end-to-end time: the limited run must end with the
+ * timeout error at least a quarter of a parse earlier than the script ever
+ * ended. That leaves the stop itself half a parse or more. It may first finish
+ * the parser's copy of the text, and gives the copy back before the run ends:
+ * with the longest white space text, 79 to 122 ms on Linux, up to 0.47 of its
+ * parse. A parse that runs on to its end ends no earlier than the script. The
  * limited run must also have printed "parsing", since a stop before the parse
- * says nothing about it, and not "finished". A parse too short to hold a limit, even at the largest
- * size, fails the case instead of passing it, unless the section checked the
- * span with no time window first (`windowFree`), which then decides. A limited run that a busy
- * machine delayed gets two more attempts, each timed anew.
+ * says nothing about it, and not "finished". A parse too short to hold a limit,
+ * even at the largest size, fails the case instead of passing it, unless the
+ * section checked the span with no time window first (`windowFree`), which then
+ * decides. A limited run that a busy machine delayed gets two more attempts,
+ * each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
   // a case whose text has reached the most the target holds (mostTextUnits) says so in `largest`; a case that does
   // not grows to scale 16
-  write: (scale: number) => { script: string; control: string; args: string[]; largest?: boolean },
+  write: (scale: number) => { script: string; control: string; args: string[]; largest?: boolean; controlParses?: boolean },
   // the shortest parse a limit is set inside: a case whose text is held to a size a 32-bit target can allocate may
   // need less than the default
   minParseMs = 200,
@@ -12758,7 +12763,7 @@ function expectParseEndsNearDeadline(
       control = fastest(files.control, files.args, false);
     }
     const parseMs = full.runMs - control.runMs;
-    const limit = Math.ceil(control.runMs + parseMs / 4);
+    const limit = Math.ceil(control.runMs + (files.controlParses ? 0 : parseMs / 4));
     const boundMs = full.totalMs - parseMs / 4;
     const limited = parseTimedRun([files.script, ...files.args, `--timeout=${limit}ms`]);
     const out = String(limited.json.stdout ?? "");
@@ -12922,14 +12927,14 @@ await section("Runner: JSON.parse white space between tokens ends at --timeout (
         "",
       ].join("\n"));
       // the control parses a text as long whose first code unit fails: the parse copies it whole and stops there, so
-      // the limit, set past the control's time, falls inside the white space
+      // the limit, the control's time, falls inside the white space
       writeFileSync(control, [
         `const text = ("x" + "\\r".repeat(1048575)).repeat(${pieces});`,
         'console.log("parsing");',
         'try { JSON.parse(text); } catch (e) { console.log("built " + text.length); }',
         "",
       ].join("\n"));
-      return { script, control, args: [], largest: count === most };
+      return { script, control, args: [], largest: count === most, controlParses: true };
     }, 100, "its --max-instructions check");
   } finally {
     clean(tmp);
@@ -13031,14 +13036,14 @@ await section("Runner: a run of TOML comment lines ends at --timeout (#2999)..."
         "",
       ].join("\n"));
       // the control's text is as long and starts with "=": the parse copies it and scans it for control characters,
-      // then fails at its first character, so the limit, set past the control's time, falls inside the comment lines
+      // then fails at its first character, so the limit, the control's time, falls inside the comment lines
       writeFileSync(control, [
         `import * as TOML from "goccia:toml";\nconst text = ("=" + " ".repeat(1048575)).repeat(${pieces});`,
         'console.log("parsing");',
         'try { TOML.parse(text); } catch (e) { console.log("built " + text.length); }',
         "",
       ].join("\n"));
-      return { script, control, args: [], largest: pieces === most };
+      return { script, control, args: [], largest: pieces === most, controlParses: true };
     }, 200, "its --max-instructions check");
   } finally {
     clean(tmp);
