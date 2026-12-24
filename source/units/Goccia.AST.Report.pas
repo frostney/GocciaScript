@@ -277,8 +277,9 @@ begin
 end;
 
 { Whether a node of this statement's kind carries `typeOnly`, and its value.
-  The module forms carry it either way, because the same kind is both a
-  runtime and an erased statement; the type declarations always carry true. }
+  The module forms and the namespace forms carry it either way, because the
+  same kind is both a runtime and an erased statement (a namespace of types
+  alone emits nothing); the type declarations always carry true. }
 function StatementTypeOnly(const AStatement: TGocciaStatement;
   out ATypeOnly: Boolean): Boolean;
 begin
@@ -286,6 +287,16 @@ begin
   begin
     ATypeOnly := TGocciaEmptyStatement(AStatement).ErasedTypeKind <> etkNone;
     Exit(ATypeOnly);
+  end;
+  if AStatement is TGocciaExportNamespaceDeclaration then
+  begin
+    ATypeOnly := not TGocciaExportNamespaceDeclaration(AStatement).Declaration.IsInstantiated;
+    Exit(True);
+  end;
+  if AStatement is TGocciaNamespaceDeclaration then
+  begin
+    ATypeOnly := not TGocciaNamespaceDeclaration(AStatement).IsInstantiated;
+    Exit(True);
   end;
   ATypeOnly := False;
   Result := (AStatement is TGocciaImportDeclaration) or
@@ -315,6 +326,8 @@ begin
   else if AStatement is TGocciaClassDeclaration then Result := 'ClassDeclaration'
   else if AStatement is TGocciaEnumDeclaration then Result := 'EnumDeclaration'
   else if AStatement is TGocciaExportEnumDeclaration then Result := 'ExportEnumDeclaration'
+  else if AStatement is TGocciaNamespaceDeclaration then Result := 'NamespaceDeclaration'
+  else if AStatement is TGocciaExportNamespaceDeclaration then Result := 'ExportNamespaceDeclaration'
   else if AStatement is TGocciaImportDeclaration then Result := 'ImportDeclaration'
   else if AStatement is TGocciaExportDefaultDeclaration then Result := 'ExportDefaultDeclaration'
   else if AStatement is TGocciaExportVariableDeclaration then Result := 'ExportVariableDeclaration'
@@ -759,7 +772,8 @@ begin
     if (FEnumerating is TGocciaExportVariableDeclaration) or
        (FEnumerating is TGocciaExportDestructuringDeclaration) or
        (FEnumerating is TGocciaExportFunctionDeclaration) or
-       (FEnumerating is TGocciaExportClassDeclaration) then
+       (FEnumerating is TGocciaExportClassDeclaration) or
+       (FEnumerating is TGocciaExportNamespaceDeclaration) then
       Result := ''
     else
       Result := StatementKind(TGocciaStatement(ANode));
@@ -968,7 +982,12 @@ begin
   Saved := FEnumerating;
   FEnumerating := ANode;
   try
-    ANode.ForEachChild(Self);
+    { A namespace runs as a function the parser builds for it; what is
+      reported is its body as written (a dotted name's last part's). }
+    if ANode is TGocciaNamespaceDeclaration then
+      TGocciaNamespaceDeclaration(ANode).ForEachWrittenChild(Self)
+    else
+      ANode.ForEachChild(Self);
   finally
     FEnumerating := Saved;
   end;

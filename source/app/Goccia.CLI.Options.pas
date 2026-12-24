@@ -198,6 +198,7 @@ type
     FCopy: TRepeatableOption;
     FCopyReadWrite: TRepeatableOption;
     FEntry: TStringOption;
+    FCwd: TStringOption;
     FDiff: TOptionalStringOption;
     FDiffFile: TStringOption;
     FMaxFsBytes: TByteSizeOption;
@@ -220,6 +221,7 @@ type
     property Copy: TRepeatableOption read FCopy;
     property CopyReadWrite: TRepeatableOption read FCopyReadWrite;
     property Entry: TStringOption read FEntry;
+    property Cwd: TStringOption read FCwd;
     property Diff: TOptionalStringOption read FDiff;
     property DiffFile: TStringOption read FDiffFile;
     property MaxFsBytes: TByteSizeOption read FMaxFsBytes;
@@ -1061,7 +1063,7 @@ const
   SANDBOX_GROUP = 'Sandbox';
   SANDBOX_CONFIG_HINT =
     '; declare sandbox inputs in the config''s "sandbox" section instead';
-  SANDBOX_OPTION_COUNT = 8;
+  SANDBOX_OPTION_COUNT = 9;
 
 type
   { A repeatable option whose help shows a placeholder of its own. }
@@ -1080,7 +1082,7 @@ type
     function FormatForHelp: string; override;
   end;
 
-  { `--diff` or `--diff=json|unified`. }
+  { `--diff` or `--diff=json|json-contents|unified`. }
   TSandboxDiffOption = class(TOptionalStringOption)
   public
     procedure ApplyExplicit(const AValue: string;
@@ -1103,14 +1105,14 @@ procedure TSandboxDiffOption.ApplyExplicit(const AValue: string;
 begin
   if AHasEquals and (AValue = '') then
     raise TParseError.Create(
-      '--diff= needs a format: use --diff=json or --diff=unified, or ' +
-      '--diff alone for json');
+      '--diff= needs a format: use --diff=json, --diff=json-contents or ' +
+      '--diff=unified, or --diff alone for json');
   Apply(AValue);
 end;
 
 function TSandboxDiffOption.FormatForHelp: string;
 begin
-  Result := '--' + LongName + '[=json|unified]';
+  Result := '--' + LongName + '[=json|json-contents|unified]';
 end;
 
 constructor TGocciaSandboxOptions.Create;
@@ -1148,8 +1150,14 @@ begin
     'successful run');
   FEntry := CreateString('entry', '<sandbox-path>',
     'Run a path inside the sandbox instead of a host file');
+  FCwd := CreateString('cwd', '<sandbox-path>',
+    'Directory inside the sandbox that relative paths start from ' +
+    '(default: /)');
+  { No key of the config's sandbox section stands in for it. }
+  FCwd.ConfigHint := '';
   FDiff := TSandboxDiffOption.Create('diff',
-    'Print sandbox filesystem changes after the run (default: json)',
+    'Print sandbox filesystem changes after the run (default: json); ' +
+    'json-contents adds each changed file''s bytes, in base64',
     SANDBOX_GROUP);
   FDiff.CommandLineOnly := True;
   FDiff.ConfigHint := SANDBOX_CONFIG_HINT;
@@ -1200,6 +1208,7 @@ begin
   FCopy.Free;
   FCopyReadWrite.Free;
   FEntry.Free;
+  FCwd.Free;
   FDiff.Free;
   FDiffFile.Free;
   FMaxFsBytes.Free;
@@ -1219,10 +1228,11 @@ begin
   Result[1] := FCopy;
   Result[2] := FCopyReadWrite;
   Result[3] := FEntry;
-  Result[4] := FDiff;
-  Result[5] := FDiffFile;
-  Result[6] := FMaxFsBytes;
-  Result[7] := FMaxFsNodes;
+  Result[4] := FCwd;
+  Result[5] := FDiff;
+  Result[6] := FDiffFile;
+  Result[7] := FMaxFsBytes;
+  Result[8] := FMaxFsNodes;
   for I := 0 to High(Removed) do
     Result[SANDBOX_OPTION_COUNT + I] := Removed[I];
 end;
@@ -1243,6 +1253,8 @@ function TGocciaSandboxOptions.FirstSandboxOnlyCommandLineOption: string;
 begin
   if FEntry.Present then
     Result := '--entry'
+  else if FCwd.Present then
+    Result := '--cwd'
   else if FDiff.Present then
     Result := '--diff'
   else if FDiffFile.Present then

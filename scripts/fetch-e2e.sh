@@ -4,7 +4,7 @@
 # Spins up a local HTTP server, makes real requests, validates responses.
 #
 # Usage: bash scripts/fetch-e2e.sh
-# Requires: ./build/GocciaRunner, python3
+# Requires: ./build/GocciaRunner, python3; on Linux also node and openssl
 
 set -euo pipefail
 
@@ -16,32 +16,39 @@ PORT_FILE="/tmp/goccia-fetch-port-$$.txt"
 IPV6_PORT_FILE="/tmp/goccia-fetch-ipv6-port-$$.txt"
 # CI sets this to a hosts-file fixture whose only address is ::1.
 IPV6_FIXTURE_HOST="${GOCCIA_FETCH_IPV6_HOST:-}"
+HTTP2_DIR=""
 SERVER_PID=""
+HTTP2_SERVER_PID=""
 
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+  [ -n "$HTTP2_SERVER_PID" ] && kill "$HTTP2_SERVER_PID" 2>/dev/null || true
   rm -f "$TMPFILE" "$PORT_FILE" "$IPV6_PORT_FILE"
+  [ -n "$HTTP2_DIR" ] && rm -rf "$HTTP2_DIR" || true
 }
 trap cleanup EXIT
 
 # --- Start test server ---
 
+# Waits until the server with process $1 has written its ports to the file $2; $3 names the server. Loaded CI hosts can
+# take more than five seconds to start it, so the wait is bounded generously, and a server that ended is told from a slow
+# one.
+wait_for_ports() {
+  for _ in $(seq 1 300); do
+    [ -s "$2" ] && return 0
+    if ! kill -0 "$1" 2>/dev/null; then
+      echo "FAIL: the $3 test server exited before writing its port" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  echo "FAIL: the $3 test server did not write its port within 30 seconds" >&2
+  return 1
+}
+
 python3 scripts/fetch_test_server.py "$PORT_FILE" "$IPV6_PORT_FILE" &
 SERVER_PID=$!
-# Loaded CI hosts can take more than five seconds to start Python. Keep the
-# readiness check bounded, and distinguish startup failure from slow startup.
-for _ in $(seq 1 300); do
-  [ -s "$PORT_FILE" ] && break
-  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "FAIL: fetch test server exited before writing its port" >&2
-    exit 1
-  fi
-  sleep 0.1
-done
-if [ ! -s "$PORT_FILE" ]; then
-  echo "FAIL: fetch test server did not write its port within 30 seconds" >&2
-  exit 1
-fi
+wait_for_ports "$SERVER_PID" "$PORT_FILE" fetch || exit 1
 PORT="$(cat "$PORT_FILE")"
 BASE="http://127.0.0.1:${PORT}"
 
@@ -894,6 +901,14 @@ const later = new Set([await port(), await port(), await port()])
 console.log(first === second, together.has(first), together.size, [...later].every((p) => together.has(p)))
 " "true true 4 true"
 
+check "interim responses are read past, and a response may have no header lines" 0 "
+const report = async (path) => {
+  const r = await fetch('${BASE}' + path)
+  return [r.status, r.redirected, [...r.headers.keys()].join(), await r.text()].join('|')
+}
+console.log(await report('/interim'), await report('/bare'), await report('/interim'))
+" "200|false|content-length|final 204|false|| 200|false|content-length|final"
+
 # Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
 echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
 PORTS="$("$RUNNER" "$ALLOW_HOST" --jobs=1 "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
@@ -903,6 +918,43 @@ if [ "$PORTS" -eq 2 ]; then
 else
   echo "  FAIL: engines do not share connections ($PORTS client ports for two engines)"
   FAIL=$((FAIL + 1))
+fi
+
+# HTTP/2 (ADR 0316), against Node.js's server. Only the OpenSSL backend offers it, which also trusts the certificate
+# made here through SSL_CERT_FILE.
+if [ "$(uname -s)" = "Linux" ]; then
+  HTTP2_DIR="$(mktemp -d)"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -keyout "$HTTP2_DIR/key.pem" -out "$HTTP2_DIR/certificate.pem" 2>/dev/null
+  node scripts/fetch-http2-test-server.mjs "$HTTP2_DIR/ports" "$HTTP2_DIR/certificate.pem" "$HTTP2_DIR/key.pem" &
+  HTTP2_SERVER_PID=$!
+  if wait_for_ports "$HTTP2_SERVER_PID" "$HTTP2_DIR/ports" HTTP/2; then
+    read -r HTTP2_PORT HTTP2_LIMITED_PORT < "$HTTP2_DIR/ports"
+    HTTP2_BASE="https://localhost:$HTTP2_PORT"
+    export SSL_CERT_FILE="$HTTP2_DIR/certificate.pem"
+
+    HTTP2_FLAGS="--allow-net=localhost --allow-net=private"
+    check_with "requests at once share one HTTP/2 connection" "$HTTP2_FLAGS" 0 "
+const together = await Promise.all(Array.from({ length: 12 }, () => fetch('${HTTP2_BASE}/together?count=12').then((r) => r.text())))
+const about = await fetch('${HTTP2_BASE}/about', { method: 'POST', headers: { 'X-Name': 'value' }, body: 'x'.repeat(200000) })
+const { method, name, bytes, port } = await about.json()
+console.log(new Set(together).size, port === together[0], about.headers.get('x-version'), method, name, bytes, about.status + '[' + about.statusText + ']')
+" "1 true 2.0 POST value 200000 200[]"
+
+    check_with "HTTP/2 responses are followed, decoded and read whole" "$HTTP2_FLAGS" 0 "
+const responses = await Promise.all(['/moved', '/gzip', '/large'].map((path) => fetch('${HTTP2_BASE}' + path)))
+const [moved, gzip, large] = responses
+console.log(responses.map((r) => r.headers.get('x-version')).join(), moved.redirected, (await moved.json()).method, await gzip.text(), (await large.text()).length)
+" "2.0,2.0,2.0 true GET unpacked 3145728"
+
+    check_with "a server that allows one HTTP/2 request at a time answers many" "$HTTP2_FLAGS" 0 "
+const answers = await Promise.all(Array.from({ length: 16 }, () => fetch('https://localhost:${HTTP2_LIMITED_PORT}/slow').then(async (r) => r.headers.get('x-version') + ' ' + await r.text())))
+console.log(answers.length, [...new Set(answers)].join())
+" "16 2.0 slow"
+    unset SSL_CERT_FILE
+  else
+    FAIL=$((FAIL + 1))
+  fi
 fi
 
 echo ""

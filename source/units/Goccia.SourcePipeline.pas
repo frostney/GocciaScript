@@ -433,6 +433,13 @@ begin
   else if AStmt is TGocciaExportEnumDeclaration then
     AddNameOnce(ALexicalNames,
       TGocciaExportEnumDeclaration(AStmt).Declaration.Name)
+  else if (AStmt is TGocciaNamespaceDeclaration) and
+          TGocciaNamespaceDeclaration(AStmt).IsInstantiated then
+    AddNameOnce(ALexicalNames, TGocciaNamespaceDeclaration(AStmt).Name)
+  else if (AStmt is TGocciaExportNamespaceDeclaration) and
+          TGocciaExportNamespaceDeclaration(AStmt).Declaration.IsInstantiated then
+    AddNameOnce(ALexicalNames,
+      TGocciaExportNamespaceDeclaration(AStmt).Declaration.Name)
   else if AStmt is TGocciaExportDefaultDeclaration then
     if TGocciaExportDefaultDeclaration(AStmt).LocalName <>
        GOCCIA_DEFAULT_EXPORT_BINDING then

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import { buildGocciaApiSkillMd, buildLlmsTxt } from "@/lib/agent-discovery";
 import {
   buildHomeStructuredData,
@@ -93,14 +94,32 @@ describe("GocciaScript positioning", () => {
       /for\.\.\.in/i,
       /while\/do\.\.\.while/i,
       /non-strict Script semantics/i,
-      /embedder opts in through the engine's EnableEval option/i,
+      /There is no eval: the host removes it, and no setting installs it/i,
       /Annex B.+test262 conformance target/i,
-      /the ones that already ship stay as they are, always on or behind their existing flags, and new ones will go behind an opt-in Engine\.Compatibility flag/i,
+      /the ones that already ship stay as they are, always on or behind their existing flags, and new ones will go behind an opt-in Profile field/i,
       /all of test262 in every mode test262 requires/i,
       /tracks TC39 proposals, including stage 1 and 2/i,
       /there are no presets/i,
     ]);
     expect(ECMASCRIPT_SCOPE_ANSWER).not.toMatch(/not a pre-1\.0 target/i);
+  });
+
+  test("names no engine setting that was removed", async () => {
+    const texts = [
+      "../../../VISION.md",
+      "../../../CONTEXT.md",
+      "../lib/positioning.ts",
+      "../lib/agent-discovery.ts",
+      "../lib/landing-data.ts",
+      "../lib/site-markdown.ts",
+      "../components/landing.tsx",
+    ];
+    for (const text of texts)
+      expect(
+        await Bun.file(path.join(import.meta.dir, text)).text(),
+      ).not.toMatch(
+        /EnableEval|EnableShadowRealm|Engine\.Compatibility|FunctionConstructor\.Enabled/,
+      );
   });
 
   test("keeps type annotations standards-first", () => {
@@ -211,6 +230,7 @@ describe("GocciaScript positioning", () => {
       /\.js, \.jsx, \.ts, \.tsx, \.mjs and \.mts/,
       /types-as-comments/i,
       /createElement/,
+      /Namespaces run as the code tsc emits/,
       /does not type-check/i,
     ]);
   });
