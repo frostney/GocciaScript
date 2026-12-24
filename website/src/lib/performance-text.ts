@@ -66,7 +66,7 @@ export function workloadsReading({
 }
 
 export const HOW_MEASURED = [
-  "Both suites run on hosted CI machines after every push to the main branch. JetStream 3 is six fixed workloads from the full suite. Every engine runs the same programs on the same machine, in alternating order. Are We Fast Yet is timed after warm-up.",
+  "Both suites run on the main branch, on hosted CI machines. JetStream 3 is six fixed workloads from the full suite. Every engine runs the same programs on the same machine, in alternating order. Are We Fast Yet is timed after warm-up.",
   "Results from different CPUs are never mixed into one figure or one trend. A figure of Node.js or JavaScriptCore covers only the runs with its newest version.",
 ];
 

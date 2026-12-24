@@ -58,7 +58,7 @@ export function Performance({
   const data = view.suites[suite];
   const cpu = data && selectedCpu(data, chosenCpu);
   return (
-    <VStack as="main">
+    <VStack>
       <PageSection isTop>
         <VStack gap={8}>
           <PageHead
@@ -79,7 +79,7 @@ export function Performance({
                   href={performanceHref(key, chosenCpu)}
                   label={PERFORMANCE_SUITE_LABELS[key]}
                   variant={key === suite ? "choice-on" : "choice"}
-                  aria-current={key === suite ? "page" : undefined}
+                  aria-current={key === suite || undefined}
                 />
               ))}
             </ButtonGroup>
