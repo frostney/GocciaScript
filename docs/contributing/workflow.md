@@ -191,8 +191,10 @@ website or the nightly carries is delivered once CI passes.
   build, after which the site stays on the last build that completed. A later
   build of `main` that completes contains the merge as well. A page's address
   joins its path under `docs/` with `-`, a directory's `README.md` is the
-  directory, and the root `README.md` is `/docs`: this page is
+  directory, and the root `README.md` is `/docs/overview`: this page is
   `/docs/contributing-workflow`, and `docs/adr/README.md` is `/docs/adr`.
+  [Its place in the menu](../../website/README.md#the-docs-menu) is
+  listed by hand.
 - **The nightly prerelease**, for a change to what its archives carry: the
   programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
   `nightly.yml` republishes the `nightly` release from a `main` commit whose

@@ -19,7 +19,7 @@ test("the Markdown view of the README links the served logo", () => {
   expect(linkServedLogo(picture, "docs/other.md")).toBe(picture);
 });
 
-test("the docs index draws the site's mark for the README's logo", () => {
+test("the README's page draws the site's mark for its logo", () => {
   const alt = picture.match(/!\[([^\]]+)\]/)?.[1];
   const { img: Img } = docsMdxComponents({ path: "README.md" } as DocsPage);
   const html = renderToStaticMarkup(<Img src="./logo.svg" alt={alt} />);

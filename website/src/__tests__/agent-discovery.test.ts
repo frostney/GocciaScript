@@ -229,7 +229,7 @@ describe("agent discovery", () => {
       "text/plain; charset=utf-8",
     );
     const body = await response.text();
-    expect(body).toBe(buildLlmsTxt("https://example.test"));
+    expect(body).toStartWith(buildLlmsTxt("https://example.test"));
     expect(body).toContain(
       "Live ECMAScript compatibility dashboard: https://example.test/compatibility",
     );

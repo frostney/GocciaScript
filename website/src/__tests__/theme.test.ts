@@ -246,7 +246,7 @@ describe("text contrast", () => {
     );
     for (const box of [
       ".prestable-banner",
-      ".docs-main th",
+      ".docs-prose th",
       ".docs-mobile-nav",
     ])
       expect(links).toContain(box);
