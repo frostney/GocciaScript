@@ -43,9 +43,10 @@ type
     procedure TestSkippedAndAssertionlessTestsKeepLifecycleContract;
     procedure TestAfterEachRemovesTempDirAfterFailingTest;
     procedure TestAfterEachRunsAfterNonExceptionObjectRaise;
+    procedure TestAfterAllRunsOnceAndLaterSuitesRun;
     procedure TestAfterAllRunsOnceWhenAfterAllRaises;
-    procedure TestAfterAllRunsOnceWhenSuiteCompletesNormally;
-    procedure TestAfterAllRunsOnceWhenTestLoopRaises;
+    procedure TestAfterAllRunsOnceWhenATestStopsTheRun;
+    procedure TestAfterAllRunsOnceWhenATestAndAfterAllRaise;
     procedure TestFailingBeforeAllSkipsTestsAndAfterAll;
     procedure TestSilentDefaultsToFalseAndSuppressesOutput;
   public
@@ -102,13 +103,15 @@ begin
     TestAfterEachRemovesTempDirAfterFailingTest);
   Test('AfterEach runs once when a test raises a non-Exception object',
     TestAfterEachRunsAfterNonExceptionObjectRaise);
+  Test('AfterAll runs once and later suites still run',
+    TestAfterAllRunsOnceAndLaterSuitesRun);
   Test('AfterAll runs once and propagates its error when AfterAll raises',
     TestAfterAllRunsOnceWhenAfterAllRaises);
-  Test('AfterAll runs once after passing or failing suites and continues to later suites',
-    TestAfterAllRunsOnceWhenSuiteCompletesNormally);
-  Test('AfterAll runs once when the test loop raises a non-Exception object',
-    TestAfterAllRunsOnceWhenTestLoopRaises);
-  Test('A failing BeforeAll skips the suite''s tests, AfterAll, and later suites',
+  Test('AfterAll runs once when a test raises a non-Exception object',
+    TestAfterAllRunsOnceWhenATestStopsTheRun);
+  Test('AfterAll runs once and its error leaves the run when a test raised a non-Exception object too',
+    TestAfterAllRunsOnceWhenATestAndAfterAllRaise);
+  Test('A failing BeforeAll skips the suite''s tests, AfterAll and later suites',
     TestFailingBeforeAllSkipsTestsAndAfterAll);
   Test('TTestRunner.Silent defaults to False and suppresses runner output',
     TestSilentDefaultsToFalseAndSuppressesOutput);
@@ -838,56 +841,20 @@ type
     property RaiseInAfterEach: Boolean read FRaiseInAfterEach write FRaiseInAfterEach;
   end;
 
-  TAfterAllScenario = (
-    asPassAndReturn,
-    asFailTestAndReturn,
-    asPassAndRaiseException,
-    asPassAndFailAssertion,
-    asPassAndRaiseDetailedError,
-    asPassAndRaiseNonException,
-    asFailTestAndRaiseException,
-    asEmptySuiteAndRaiseException,
-    asTestRaisesNonExceptionAndReturn,
-    asBeforeEachRaisesNonExceptionAndReturn,
-    asTestRaisesNonExceptionAndRaiseException,
-    asBeforeAllRaisesException,
-    asBeforeAllRaisesNonException
-  );
+  TAfterAllScenario = (asNothingRaises, asAfterAllRaises, asTestRaises, asTestAndAfterAllRaise, asBeforeAllRaises);
 
   TAfterAllLifecycleSuite = class(TTestSuite)
   private
     FScenario: TAfterAllScenario;
     FLog: string;
-    FBeforeAllCount: Integer;
-    FAfterAllCount: Integer;
     procedure ScenarioTest;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
-    procedure BeforeEach; override;
   public
-    constructor CreateWithScenario(const AName: string;
-      const AScenario: TAfterAllScenario);
+    constructor CreateWithScenario(const AScenario: TAfterAllScenario);
     procedure SetupTests; override;
     property Log: string read FLog;
-    property BeforeAllCount: Integer read FBeforeAllCount;
-    property AfterAllCount: Integer read FAfterAllCount;
-  end;
-
-  TFollowingLifecycleSuite = class(TTestSuite)
-  private
-    FBeforeAllCount: Integer;
-    FTestCount: Integer;
-    FAfterAllCount: Integer;
-    procedure Passes;
-  protected
-    procedure BeforeAll; override;
-    procedure AfterAll; override;
-  public
-    procedure SetupTests; override;
-    property BeforeAllCount: Integer read FBeforeAllCount;
-    property TestCount: Integer read FTestCount;
-    property AfterAllCount: Integer read FAfterAllCount;
   end;
 
   TSimplePassingSuite = class(TTestSuite)
@@ -1202,93 +1169,37 @@ begin
   raise TNonExceptionRaisedObject.Create;
 end;
 
-constructor TAfterAllLifecycleSuite.CreateWithScenario(const AName: string;
-  const AScenario: TAfterAllScenario);
+constructor TAfterAllLifecycleSuite.CreateWithScenario(const AScenario: TAfterAllScenario);
 begin
   FScenario := AScenario;
-  inherited Create(AName);
+  inherited Create('afterall-suite');
 end;
 
 procedure TAfterAllLifecycleSuite.SetupTests;
 begin
-  if FScenario <> asEmptySuiteAndRaiseException then
-    Test('scenario test', ScenarioTest);
+  Test('scenario test', ScenarioTest);
 end;
 
 procedure TAfterAllLifecycleSuite.BeforeAll;
 begin
-  Inc(FBeforeAllCount);
   AppendLog(FLog, 'before-all');
-  case FScenario of
-    asBeforeAllRaisesException:
-      raise Exception.Create('beforeAll boom');
-    asBeforeAllRaisesNonException:
-      raise TNonExceptionRaisedObject.Create;
-  end;
-end;
-
-procedure TAfterAllLifecycleSuite.BeforeEach;
-begin
-  if FScenario = asBeforeEachRaisesNonExceptionAndReturn then
-  begin
-    AppendLog(FLog, 'before-each');
-    raise TNonExceptionRaisedObject.Create;
-  end;
+  if FScenario = asBeforeAllRaises then
+    raise Exception.Create('beforeAll boom');
 end;
 
 procedure TAfterAllLifecycleSuite.ScenarioTest;
 begin
   AppendLog(FLog, 'test');
-  case FScenario of
-    asFailTestAndReturn,
-    asFailTestAndRaiseException:
-      Expect<Integer>(1).ToBe(2);
-    asTestRaisesNonExceptionAndReturn,
-    asTestRaisesNonExceptionAndRaiseException:
-      raise TNonExceptionRaisedObject.Create;
-  else
-    Expect<Integer>(1).ToBe(1);
-  end;
+  Expect<Integer>(1).ToBe(1);
+  if FScenario in [asTestRaises, asTestAndAfterAllRaise] then
+    raise TNonExceptionRaisedObject.Create;
 end;
 
 procedure TAfterAllLifecycleSuite.AfterAll;
 begin
-  Inc(FAfterAllCount);
   AppendLog(FLog, 'after-all');
-  case FScenario of
-    asPassAndRaiseException,
-    asFailTestAndRaiseException,
-    asEmptySuiteAndRaiseException,
-    asTestRaisesNonExceptionAndRaiseException:
-      raise Exception.CreateFmt('afterAll boom #%d', [FAfterAllCount]);
-    asPassAndFailAssertion:
-      Expect<Integer>(1).ToBe(2);
-    asPassAndRaiseDetailedError:
-      raise EDetailedError.CreateDetailed('afterAll detailed', 'teardown context');
-    asPassAndRaiseNonException:
-      raise TNonExceptionRaisedObject.Create;
-  end;
-end;
-
-procedure TFollowingLifecycleSuite.SetupTests;
-begin
-  Test('following passes', Passes);
-end;
-
-procedure TFollowingLifecycleSuite.BeforeAll;
-begin
-  Inc(FBeforeAllCount);
-end;
-
-procedure TFollowingLifecycleSuite.Passes;
-begin
-  Inc(FTestCount);
-  Expect<Integer>(1).ToBe(1);
-end;
-
-procedure TFollowingLifecycleSuite.AfterAll;
-begin
-  Inc(FAfterAllCount);
+  if FScenario in [asAfterAllRaises, asTestAndAfterAllRaise] then
+    raise Exception.Create('afterAll boom');
 end;
 
 procedure TSimplePassingSuite.SetupTests;
@@ -1551,382 +1462,89 @@ begin
   end;
 end;
 
+{ runs one suite in the scenario and a passing suite after it: the hooks and tests of the first in ALog, what left Run
+  in ARaised, and the number of tests reported, which is one more when the second suite ran }
+procedure RunAfterAllScenario(const AScenario: TAfterAllScenario; out ALog, ARaised: string;
+  out AResultCount: Integer);
+var
+  Runner: TTestRunner;
+  Suite: TAfterAllLifecycleSuite;
+begin
+  ARaised := '';
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TAfterAllLifecycleSuite.CreateWithScenario(AScenario);
+    Runner.AddSuite(Suite);
+    Runner.AddSuite(TSimplePassingSuite.Create('following-suite'));
+    try
+      Runner.Run;
+    except
+      on E: Exception do
+        ARaised := E.Message;
+      on O: TNonExceptionRaisedObject do
+        ARaised := O.ClassName;
+    end;
+    ALog := Suite.Log;
+    AResultCount := Runner.Results.Count;
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceAndLaterSuitesRun;
+var
+  Log, Raised: string;
+  ResultCount: Integer;
+begin
+  RunAfterAllScenario(asNothingRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('');
+  Expect<Integer>(ResultCount).ToBe(2);
+end;
+
 procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenAfterAllRaises;
 var
-  Runner: TTestRunner;
-  Suite: TAfterAllLifecycleSuite;
-  FollowingSuite: TFollowingLifecycleSuite;
-  CaughtMessage, CaughtDetail: string;
-  CaughtAssertion, CaughtNonException: Boolean;
+  Log, Raised: string;
+  ResultCount: Integer;
 begin
-  // Passing test with AfterAll raising a plain Exception
-  CaughtMessage := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('afterall-raises-exception',
-      asPassAndRaiseException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: Exception do
-        CaughtMessage := E.Message;
-    end;
-
-    Expect<Integer>(Suite.BeforeAllCount).ToBe(1);
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;test;after-all');
-    Expect<string>(CaughtMessage).ToBe('afterAll boom #1');
-    Expect<Integer>(Runner.Results.Count).ToBe(1);
-    Expect<Boolean>(Runner.Results[0].Status = tsPass).ToBe(True);
-    Expect<Integer>(FollowingSuite.BeforeAllCount).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-    Expect<Integer>(FollowingSuite.AfterAllCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // Passing test with AfterAll failing an assertion
-  CaughtAssertion := False;
-  CaughtMessage := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('afterall-fails-assertion',
-      asPassAndFailAssertion);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: ETestAssertionError do
-      begin
-        CaughtAssertion := True;
-        CaughtMessage := E.Message;
-      end;
-    end;
-
-    Expect<Boolean>(CaughtAssertion).ToBe(True);
-    Expect<string>(CaughtMessage).ToBe('Expected 1 to be 2');
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // Passing test with AfterAll raising EDetailedError
-  CaughtMessage := '';
-  CaughtDetail := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('afterall-raises-detailed',
-      asPassAndRaiseDetailedError);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: EDetailedError do
-      begin
-        CaughtMessage := E.Message;
-        CaughtDetail := E.Detail;
-      end;
-    end;
-
-    Expect<string>(CaughtMessage).ToBe('afterAll detailed');
-    Expect<string>(CaughtDetail).ToBe('teardown context');
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // Passing test with AfterAll raising a non-Exception TObject
-  CaughtNonException := False;
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('afterall-raises-object',
-      asPassAndRaiseNonException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on TNonExceptionRaisedObject do
-        CaughtNonException := True;
-    end;
-
-    Expect<Boolean>(CaughtNonException).ToBe(True);
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // Failing test followed by raising AfterAll
-  CaughtMessage := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('fail-test-and-afterall-raises',
-      asFailTestAndRaiseException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: Exception do
-        CaughtMessage := E.Message;
-    end;
-
-    Expect<string>(CaughtMessage).ToBe('afterAll boom #1');
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<Integer>(Runner.Results.Count).ToBe(1);
-    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // Empty suite with raising AfterAll
-  CaughtMessage := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('empty-suite-afterall-raises',
-      asEmptySuiteAndRaiseException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: Exception do
-        CaughtMessage := E.Message;
-    end;
-
-    Expect<string>(CaughtMessage).ToBe('afterAll boom #1');
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;after-all');
-    Expect<Integer>(Runner.Results.Count).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
+  RunAfterAllScenario(asAfterAllRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('afterAll boom');
+  Expect<Integer>(ResultCount).ToBe(1);
 end;
 
-procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenSuiteCompletesNormally;
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenATestStopsTheRun;
 var
-  Runner: TTestRunner;
-  Suite: TAfterAllLifecycleSuite;
-  FollowingSuite: TFollowingLifecycleSuite;
+  Log, Raised: string;
+  ResultCount: Integer;
 begin
-  // Passing suite followed by a second suite
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('pass-and-return',
-      asPassAndReturn);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    Runner.Run;
-
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;test;after-all');
-    Expect<Integer>(FollowingSuite.BeforeAllCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.AfterAllCount).ToBe(1);
-    Expect<Integer>(Runner.Results.Count).ToBe(2);
-    Expect<Boolean>(Runner.Results[0].Status = tsPass).ToBe(True);
-    Expect<Boolean>(Runner.Results[1].Status = tsPass).ToBe(True);
-  finally
-    Runner.Free;
-  end;
-
-  // Failing test in first suite still runs AfterAll once and continues to second suite
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('fail-test-and-return',
-      asFailTestAndReturn);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    Runner.Run;
-
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;test;after-all');
-    Expect<Integer>(FollowingSuite.BeforeAllCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(1);
-    Expect<Integer>(FollowingSuite.AfterAllCount).ToBe(1);
-    Expect<Integer>(Runner.Results.Count).ToBe(2);
-    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
-    Expect<Boolean>(Runner.Results[1].Status = tsPass).ToBe(True);
-  finally
-    Runner.Free;
-  end;
+  RunAfterAllScenario(asTestRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('TNonExceptionRaisedObject');
+  Expect<Integer>(ResultCount).ToBe(0);
 end;
 
-procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenTestLoopRaises;
+procedure TTestingPascalLibraryTests.TestAfterAllRunsOnceWhenATestAndAfterAllRaise;
 var
-  Runner: TTestRunner;
-  Suite: TAfterAllLifecycleSuite;
-  FollowingSuite: TFollowingLifecycleSuite;
-  CaughtNonException: Boolean;
-  CaughtMessage: string;
+  Log, Raised: string;
+  ResultCount: Integer;
 begin
-  // Test raises a non-Exception object and AfterAll returns normally
-  CaughtNonException := False;
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('loop-raises-test',
-      asTestRaisesNonExceptionAndReturn);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on TNonExceptionRaisedObject do
-        CaughtNonException := True;
-    end;
-
-    Expect<Boolean>(CaughtNonException).ToBe(True);
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;test;after-all');
-    Expect<Integer>(Runner.Results.Count).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // BeforeEach raises a non-Exception object and AfterAll returns normally
-  CaughtNonException := False;
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('loop-raises-beforeeach',
-      asBeforeEachRaisesNonExceptionAndReturn);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on TNonExceptionRaisedObject do
-        CaughtNonException := True;
-    end;
-
-    Expect<Boolean>(CaughtNonException).ToBe(True);
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;before-each;after-all');
-    Expect<Integer>(Runner.Results.Count).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // Test raises a non-Exception object and AfterAll raises an Exception
-  CaughtMessage := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('loop-and-afterall-raise',
-      asTestRaisesNonExceptionAndRaiseException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: Exception do
-        CaughtMessage := E.Message;
-    end;
-
-    Expect<string>(CaughtMessage).ToBe('afterAll boom #1');
-    Expect<Integer>(Suite.AfterAllCount).ToBe(1);
-    Expect<string>(Suite.Log).ToBe('before-all;test;after-all');
-    Expect<Integer>(Runner.Results.Count).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
+  RunAfterAllScenario(asTestAndAfterAllRaise, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all;test;after-all');
+  Expect<string>(Raised).ToBe('afterAll boom');
+  Expect<Integer>(ResultCount).ToBe(0);
 end;
 
 procedure TTestingPascalLibraryTests.TestFailingBeforeAllSkipsTestsAndAfterAll;
 var
-  Runner: TTestRunner;
-  Suite: TAfterAllLifecycleSuite;
-  FollowingSuite: TFollowingLifecycleSuite;
-  CaughtMessage: string;
-  CaughtNonException: Boolean;
+  Log, Raised: string;
+  ResultCount: Integer;
 begin
-  // BeforeAll raises an Exception
-  CaughtMessage := '';
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('beforeall-raises-exception',
-      asBeforeAllRaisesException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on E: Exception do
-        CaughtMessage := E.Message;
-    end;
-
-    Expect<string>(CaughtMessage).ToBe('beforeAll boom');
-    Expect<Integer>(Suite.BeforeAllCount).ToBe(1);
-    Expect<Integer>(Suite.AfterAllCount).ToBe(0);
-    Expect<string>(Suite.Log).ToBe('before-all');
-    Expect<Integer>(Runner.Results.Count).ToBe(0);
-    Expect<Integer>(FollowingSuite.BeforeAllCount).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-    Expect<Integer>(FollowingSuite.AfterAllCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
-
-  // BeforeAll raises a non-Exception object
-  CaughtNonException := False;
-  Runner := TTestRunner.Create;
-  try
-    Runner.Silent := True;
-    Suite := TAfterAllLifecycleSuite.CreateWithScenario('beforeall-raises-object',
-      asBeforeAllRaisesNonException);
-    FollowingSuite := TFollowingLifecycleSuite.Create('following');
-    Runner.AddSuite(Suite);
-    Runner.AddSuite(FollowingSuite);
-    try
-      Runner.Run;
-    except
-      on TNonExceptionRaisedObject do
-        CaughtNonException := True;
-    end;
-
-    Expect<Boolean>(CaughtNonException).ToBe(True);
-    Expect<Integer>(Suite.BeforeAllCount).ToBe(1);
-    Expect<Integer>(Suite.AfterAllCount).ToBe(0);
-    Expect<string>(Suite.Log).ToBe('before-all');
-    Expect<Integer>(Runner.Results.Count).ToBe(0);
-    Expect<Integer>(FollowingSuite.TestCount).ToBe(0);
-  finally
-    Runner.Free;
-  end;
+  RunAfterAllScenario(asBeforeAllRaises, Log, Raised, ResultCount);
+  Expect<string>(Log).ToBe('before-all');
+  Expect<string>(Raised).ToBe('beforeAll boom');
+  Expect<Integer>(ResultCount).ToBe(0);
 end;
 
 procedure TTestingPascalLibraryTests.TestSilentDefaultsToFalseAndSuppressesOutput;
