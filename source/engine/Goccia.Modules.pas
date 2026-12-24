@@ -2375,9 +2375,9 @@ end;
 
 { ExecuteAsyncModule: the body runs to its first await; the promise its function returns settles when it ends }
 procedure ExecuteAsyncModule(M: TModRec);
-var NextF, P, F: TValue;
+var P, F: TValue;
 begin
-  if not GetV(GetRoot(M, rGen), AtomNext, NextF) or not CallValue(NextF, GetRoot(M, rGen), nil, 0, P) then
+  if not CallValue(AsyncGeneratorNext, GetRoot(M, rGen), nil, 0, P) then
   begin
     P := Pending;
     Pending := VUndefined;

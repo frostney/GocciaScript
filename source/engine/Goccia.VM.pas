@@ -435,7 +435,7 @@ var
   LimitTimerMoveGaveUp: LongInt = 0;
   { tests only: a timer cannot be made, as when the system has no room for one, so a test can see that a deadline
     which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
-    made. Set as LimitTimerMoveAwaitsFireMs is }
+    made, 3 its thread cannot. Set as LimitTimerMoveAwaitsFireMs is }
   LimitTimerFailsStart: LongInt = 0;
   { tests only: every timer thread sleeps in the plain timed wait it uses where the system has no critical timer, as
     on macOS when no kqueue can be made, so a test can show that the critical timer is what stops a run on time
@@ -1002,8 +1002,12 @@ type
     its time, and more in a process at background priority: ADR 0281 has the kernel's rule), so there this thread
     sleeps on a kqueue timer marked critical, which the system barely delays (KQ, ADR 0314). Where the system has
     none, or no kqueue can be made, it sleeps on Wake. The engine thread also fires a passed deadline itself where
-    it looks at the clock (FireLimitTimerIfDue) }
-  TLimitTimer = class(TThread)
+    it looks at the clock (FireLimitTimerIfDue). It is a thread of the system unit's (BeginThread) and not a TThread,
+    whose WaitFor cannot simply wait for the thread's end on the main thread (EndLimitTimer) }
+  TLimitTimer = class
+    Thread: TThreadID;
+    { set by the engine's thread, which then wakes this one: the thread ends }
+    Stopping: Boolean;
     Deadline: QWord;
     { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
       (LimitsSetDeadline) rather than exit }
@@ -1036,7 +1040,8 @@ type
       be made, and then this thread sleeps on Wake }
     KQ: LongInt;
     {$ENDIF}
-    procedure Execute; override;
+    { what the thread runs until Stopping }
+    procedure Execute;
     { asleep until woken (WakeUp), or at most Ms milliseconds when Ms is above 0 }
     procedure Nap(Ms: QWord);
     { wakes this thread from its nap, or makes its next nap return at once }
@@ -1506,7 +1511,7 @@ end;
 procedure TLimitTimer.Execute;
 var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
-  while not Terminated do
+  while not Stopping do
   begin
     EnterCriticalSection(Lock);
     D := Deadline;
@@ -1526,7 +1531,7 @@ begin
       if LimitTimerHoldsFire then
       begin
         InterLockedExchange(LimitTimerHolding, 1);
-        while not Terminated and (Deadline = D) do Nap(0);
+        while not Stopping and (Deadline = D) do Nap(0);
       end;
       { one of the two threads at a time: the engine's holds the lock while it moves the deadline }
       Waits := LimitTimerMoveWaits;
@@ -1540,7 +1545,7 @@ begin
         begin
           InterLockedExchange(LimitTimerHolding, 2);
           Since := GetTickCount64;
-          while not Terminated and (LimitTimerMoveWaits = Waits) and
+          while not Stopping and (LimitTimerMoveWaits = Waits) and
             (GetTickCount64 - Since < LimitTimerKeepsLockMs) do Sleep(1);
         end;
         { Interrupt first, and a barrier before the frame bound: a call that sees the frame bound at 0 must see
@@ -1561,6 +1566,14 @@ begin
     end;
     Nap(Due - Now);
   end;
+end;
+
+{ the timer thread's body. Nothing it calls raises, and it catches nothing: a fault in it ends the process, where a
+  TThread would keep it and leave the run without its deadline }
+function RunLimitTimer(Timer: Pointer): PtrInt;
+begin
+  TLimitTimer(Timer).Execute;
+  Result := 0;
 end;
 {$ENDIF}
 
@@ -1597,6 +1610,17 @@ procedure CountForDeadline; forward;
 {$ENDIF}
 
 {$IFNDEF GOCCIA_NO_THREADS}
+{ frees a timer whose thread has ended or was never made }
+procedure FreeLimitTimer(T: TLimitTimer; HasLock: Boolean);
+begin
+  if T.Wake <> nil then RTLEventDestroy(T.Wake);
+  if HasLock then DoneCriticalSection(T.Lock);
+  {$IFDEF DARWIN}
+  if T.KQ >= 0 then FpClose(T.KQ);
+  {$ENDIF}
+  T.Free;
+end;
+
 { the engine's thread takes the timer's lock }
 procedure LockLimitTimer(T: TLimitTimer);
 begin
@@ -1662,8 +1686,8 @@ end;
 {$ENDIF}
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
-  (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
-  can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
+  (CountForDeadline). The engine's thread holds the timer only once its event, its lock and its thread are made:
+  making any of them can fail, and the end of a timer joins its thread (EndLimitTimer).
   An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
   nil does not sleep. On macOS the timer also gets its kqueue; one the system cannot make (no file descriptor left)
   fails nothing: the timer then naps on its event, as late as the system wakes that }
@@ -1671,7 +1695,7 @@ procedure StartLimitTimer(Ms: Int64);
 var
   T: TLimitTimer;
   {$IFNDEF GOCCIA_NO_THREADS}
-  Made: Boolean;
+  Made, Locks: Boolean;
   {$ENDIF}
   {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
   Sooner: Boolean;
@@ -1694,7 +1718,7 @@ begin
     end;
   end;
   {$ENDIF}
-  T := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
+  T := TLimitTimer.Create;
   AimLimitTimer(T, Ms);
   {$IFDEF GOCCIA_NO_THREADS}
   LimitTimer := T;
@@ -1704,9 +1728,10 @@ begin
   T.KQ := -1;
   {$ENDIF}
   Made := False;
+  Locks := False;
   try
     T.Wake := RTLEventCreate;
-    { tests only (LimitTimerFailsStart): 1 no event was made, 2 the lock cannot be made }
+    { tests only (LimitTimerFailsStart): 1 no event was made, 2 the lock cannot be made, 3 the thread cannot }
     if LimitTimerFailsStart = 1 then
     begin
       RTLEventDestroy(T.Wake);
@@ -1715,21 +1740,18 @@ begin
     if (T.Wake = nil) or (LimitTimerFailsStart = 2) then
       raise EThread.Create('The deadline''s timer could not be started');
     InitCriticalSection(T.Lock);
+    Locks := True;
     {$IFDEF DARWIN}
     { a timer with no kqueue still keeps its deadline, as late as the system's plain timed wait wakes }
     T.KQ := MakeTimerQueue;
     {$ENDIF}
+    if LimitTimerFailsStart <> 3 then T.Thread := BeginThread(@RunLimitTimer, T);
+    if T.Thread = TThreadID(0) then raise EThread.Create('The deadline''s timer could not be started');
     Made := True;
   finally
-    if not Made then
-    begin
-      { freed without having started: its thread ends without running Execute }
-      if T.Wake <> nil then RTLEventDestroy(T.Wake);
-      T.Free;
-    end;
+    if not Made then FreeLimitTimer(T, Locks);
   end;
   LimitTimer := T;
-  T.Start;
   {$ENDIF}
 end;
 
@@ -2304,21 +2326,17 @@ begin
 end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
-{ the timer thread stopped and freed. TThread.WaitFor on the main thread polls CheckSynchronize in 100 ms steps
-  until the thread has finished, and nothing wakes it sooner: waiting for Finished first makes the join immediate,
-  where WaitFor alone cost every bounded run 100 ms }
+{ the timer thread stopped, joined and freed. The join sleeps until the thread has ended and takes no turns of its
+  own: TThread.WaitFor on the main thread looks for the end every 100 ms only (it polls CheckSynchronize), and a loop
+  of ThreadSwitch until the end gave the processor to the machine's other threads, on a hosted Intel Mac runner for
+  more than 30 ms in 89 of 5,030 runs (ADR 0324) }
 procedure EndLimitTimer(T: TLimitTimer);
 begin
-  T.Terminate;
+  T.Stopping := True;
   T.WakeUp;
-  while not T.Finished do ThreadSwitch;
-  T.WaitFor;
-  RTLEventDestroy(T.Wake);
-  DoneCriticalSection(T.Lock);
-  {$IFDEF DARWIN}
-  if T.KQ >= 0 then FpClose(T.KQ);
-  {$ENDIF}
-  T.Free;
+  WaitForThreadTerminate(T.Thread, 0);
+  CloseThread(T.Thread);
+  FreeLimitTimer(T, True);
 end;
 {$ENDIF}
 

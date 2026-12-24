@@ -612,6 +612,63 @@ legacyString: yes
     expect(value.legacyString).toBe("yes");
   });
 
+  // 2^63 - 1, 2^63, 2^64, 2^64 + 5, and around the middle of two doubles: 2^64 + 2048 rounds down to the even one,
+  // 2^64 + 2049 up, and the middle 2^64 + 6144 up to the even one
+  test.each([
+    ["9223372036854775807", 2 ** 63],
+    ["0x7fffffffffffffff", 2 ** 63],
+    ["0o777777777777777777777", 2 ** 63],
+    ["0b" + "1".repeat(63), 2 ** 63],
+    ["9223372036854775808", 2 ** 63],
+    ["0x8000000000000000", 2 ** 63],
+    ["0o1000000000000000000000", 2 ** 63],
+    ["0b1" + "0".repeat(63), 2 ** 63],
+    ["18446744073709551616", 2 ** 64],
+    ["0x10000000000000000", 2 ** 64],
+    ["0o2000000000000000000000", 2 ** 64],
+    ["0b1" + "0".repeat(64), 2 ** 64],
+    ["18446744073709551621", 2 ** 64],
+    ["0x1_0000_0000_0000_0005", 2 ** 64],
+    ["0o2000000000000000000005", 2 ** 64],
+    ["0b1" + "0".repeat(61) + "101", 2 ** 64],
+    ["18446744073709553664", 2 ** 64],
+    ["0x10000000000000800", 2 ** 64],
+    ["18446744073709557760", 2 ** 64 + 8192],
+    ["0x10000000000001800", 2 ** 64 + 8192],
+    ["18446744073709553665", 2 ** 64 + 4096],
+    ["0x10000000000000801", 2 ** 64 + 4096],
+    ["0o2000000000000000004001", 2 ** 64 + 4096],
+    ["0b1" + "0".repeat(52) + "100000000001", 2 ** 64 + 4096],
+  ])("reads an integer of any size as the nearest number: %s", (text, value) => {
+    expect(YAML.parse(`a: ${text}`).a).toBe(value);
+    expect(YAML.parse(`a: +${text}`).a).toBe(value);
+    expect(YAML.parse(`a: -${text}`).a).toBe(-value);
+    expect(YAML.parse(`a: !!int ${text}`).a).toBe(value);
+    expect(YAML.parse(`a: "${text}"`).a).toBe(text);
+  });
+
+  test("reads an integer too large for a number as Infinity", () => {
+    expect(YAML.parse("a: " + "9".repeat(400)).a).toBe(Infinity);
+    expect(YAML.parse("a: -0x" + "f".repeat(400)).a).toBe(-Infinity);
+  });
+
+  test("leading zeros never change an integer", () => {
+    for (const zeros of ["0".repeat(300), "0_".repeat(300)]) {
+      expect(YAML.parse(`a: ${zeros}7`).a).toBe(7);
+      expect(YAML.parse(`a: 0x${zeros}f`).a).toBe(15);
+      expect(YAML.parse(`a: 0o${zeros}7`).a).toBe(7);
+      expect(YAML.parse(`a: 0b${zeros}1`).a).toBe(1);
+    }
+  });
+
+  test("minus zero is the integer 0, however long it is", () => {
+    for (const zero of ["0", "0x0", "0o0", "0b0"]) {
+      expect(YAML.parse(`a: -${zero}`).a).toBe(0);
+      expect(YAML.parse(`a: -${zero}${"0".repeat(300)}`).a).toBe(0);
+      expect(YAML.parse(`a: !!int -${zero}${"_0".repeat(300)}`).a).toBe(0);
+    }
+  });
+
   test("reads the special floats with separators in them", () => {
     // separators are dropped before .inf and .nan are looked for, as for every other float
     const value = YAML.parse("a: ._inf\nb: -._inf\nc: .n_an\nd: +.I_NF\ne: _.inf\nf: _-.inf\ng: _.nan\nh: _x\n");

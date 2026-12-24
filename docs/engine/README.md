@@ -238,24 +238,29 @@ file before that.
 
 Strings that `join`, `JSON.stringify`, `padStart`,
 `padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
-length`. A timer thread that ends with its run is joined by waiting for it to finish before `TThread.WaitFor`, which on
-the main thread polls in 100 ms steps: without that each such run took at least 100 ms.
+length`.
+
+The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
+(`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
+100 ms on the main thread, and a loop that yields until the end gives the processor away on a busy Mac ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 A regular expression search looks at the deadline and the host's abort while it runs ([ADR
 0317](../adr/0317-regexp-searches-look-at-the-run-limits.md)). The matcher looks every 65,536 of its steps, on one
-countdown for the whole search: across all the start positions it tries and the lookarounds it runs, a lookaround inside
-a lookaround too. Each search starts a countdown of its own. A back reference counts toward it three steps per code unit
-it compares, and each write of all the capture slots (two per group) a step per four slots: an attempt's clearing, a
-choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of groups looks as often as
-one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
+countdown: across all the start positions a search tries, the lookarounds it runs, a lookaround inside a lookaround too,
+and the pattern's next searches ([ADR 0325](../adr/0325-the-searches-of-one-pattern-share-a-countdown.md)).
+So the short searches of a loop over matches look as often as one long search. A back reference counts toward it three
+steps per code unit it compares, and each write of all the capture slots (two per group) a step per four slots: an
+attempt's clearing, a choice point's save and restore, a lookaround's copy in and out. So a pattern of thousands of
+groups looks as often as one of a few. The skip to the next start position that can match does not look: it reads the input once at most, about
 40 ms per 50 million code units on a desktop Mac. So `/(?:a|x)*b/.test(("a".repeat(20000) + "c").repeat(40))`, which ran
 18 s under `--timeout=100`, ends within a few milliseconds of it. The step limit is apart and unchanged: it counts per
 start position, and `Maximum regular expression step count exceeded` comes for the same patterns and inputs as before.
 
 The native loops over a search's matches look at all the limits every 1,024 matches, behind a countdown. These are
 `match` with a global pattern, `replace` and `replaceAll` with a pattern or a string, and `split` with a pattern. A
-`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 64 groups. Between two
-looks such a loop goes through at most 1,024 searches, each below one look of the matcher: about 0.2 s on a desktop Mac.
+`split` pushes all of a pattern's groups for each part, so it looks sooner by one position per 8 groups. The searches
+between two looks of the loop share the matcher's countdown, so together they take at most 65,536 steps without a look.
 Each match, or each part a `split` makes, costs one step of an instruction limit, as each part of a `split` with a
 string does; a `replace` of one match costs its one step. The matcher's own steps cost nothing: a search is one call, as
 an `indexOf` is. So a single long search under `--max-instructions` alone runs to its end, and a deadline or the host's
@@ -263,6 +268,11 @@ abort stops it. The loop that builds a replacement looks sooner the longer its t
 script code called for each match, and `matchAll` hands out one match each time script code asks for the next: both stop
 as script code does. A `Symbol` method called directly and a subclass's `exec` run through the prelude's JavaScript,
 which does too.
+
+`repeat`, `padStart` and `padEnd` write a long text in pieces of at most 65,536 code units, and look at the limits
+after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A text of 500 million code units is 1 GB of fresh memory, and on a
+busy or virtual machine the system can take long to hand it out ([ADR
+0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
