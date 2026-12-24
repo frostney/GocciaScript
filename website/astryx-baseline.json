@@ -27,19 +27,11 @@
     "a `className`: use a component prop or token first": 1,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 1
   },
-  "src/components/anchor-heading.tsx": {
-    "a `className`: use a component prop or token first": 2,
-    "raw `<a>`: use `Link`": 1
-  },
   "src/components/animated-output.tsx": {
     "a `className`: use a component prop or token first": 17,
     "an inline `style`: use a component prop or token first": 2,
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 5,
     "raw `<span>`: use `Text`": 11
-  },
-  "src/components/command-tabs.tsx": {
-    "a `className`: use a component prop or token first": 2,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 2
   },
   "src/components/console-panel.tsx": {
     "a `className`: use a component prop or token first": 1
@@ -59,20 +51,7 @@
     "raw `<span>`: use `Text`": 1
   },
   "src/components/icons.tsx": {
-    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 10
-  },
-  "src/components/install.tsx": {
-    "a `className`: use a component prop or token first": 23,
-    "raw `<a>`: use `Link`": 7,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 12,
-    "raw `<h1>`: use `Heading`": 1,
-    "raw `<h2>`: use `Heading`": 1,
-    "raw `<p>`: use `Text`": 9
-  },
-  "src/components/latest-version.tsx": {
-    "a `className`: use a component prop or token first": 2,
-    "raw `<a>`: use `Link`": 1,
-    "raw `<p>`: use `Text`": 2
+    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 2
   },
   "src/components/logo-mark.tsx": {
     "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 1

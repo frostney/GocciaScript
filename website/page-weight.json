@@ -1,38 +1,38 @@
 {
   "/": {
-    "js": 299,
-    "css": 41
+    "js": 294,
+    "css": 40
   },
   "/compatibility": {
-    "js": 350,
-    "css": 41
+    "js": 345,
+    "css": 40
   },
   "/docs": {
-    "js": 257,
-    "css": 41
+    "js": 250,
+    "css": 40
   },
   "/docs/[slug]": {
-    "js": 306,
-    "css": 41
+    "js": 301,
+    "css": 40
   },
   "/installation": {
-    "js": 286,
-    "css": 41
+    "js": 283,
+    "css": 40
   },
   "/performance": {
-    "js": 350,
-    "css": 41
+    "js": 345,
+    "css": 40
   },
   "/playground": {
-    "js": 323,
-    "css": 41
+    "js": 294,
+    "css": 40
   },
   "/results": {
-    "js": 256,
-    "css": 41
+    "js": 251,
+    "css": 40
   },
   "/sandbox": {
-    "js": 302,
-    "css": 41
+    "js": 296,
+    "css": 40
   }
 }

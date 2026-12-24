@@ -77,7 +77,6 @@ html:not([data-theme]) {
 /* Code is on a dark panel in both themes. Every palette colour is a
    `light-dark()` pair, so the panel's own scheme picks the dark one of each.
    Astryx's CodeBlock gets the same from the theme. */
-.cmd-tabs,
 .console-panel,
 .pg-panes,
 .pg-example-minimap {
@@ -143,18 +142,14 @@ body {
 }
 
 /* The rules for links, headings and paragraphs are for the site's own. An
-   Astryx component has the look the theme gives it, but for
-   `AnchorH2`, which stands among the site's own headings. */
+   Astryx component has the look the theme gives it. */
 a:where(:not([class*="astryx-"])) {
   color: var(--accent);
   text-decoration: none;
 }
 /* Amber reads at 4.5:1 on the light theme's paper, not on a darker ground. */
-.prestable-banner,
-.install-next,
 .docs-prose blockquote,
-.docs-prose th,
-.install-method-featured {
+.docs-prose th {
   --accent: light-dark(var(--amber-2), var(--amber));
 }
 a:where(:not([class*="astryx-"])):hover {
@@ -162,59 +157,15 @@ a:where(:not([class*="astryx-"])):hover {
   text-underline-offset: 3px;
 }
 
-/* Links inside a sentence, which their colour alone does not set apart. */
-.prestable-banner a,
-.install-method p a:not(.install-link),
-.install-next p a {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-/* Anchor headings — `#` link reveals on hover, slug-derived id */
+/* A part of a page that a link names stops below the menu. */
 html {
   scroll-padding-top: 6rem;
-}
-/* Opt-in modifier for headings that should stay on a single line — the
-   default `.section-head` max-width (60ch) is fine for prose, but a
-   short tagline like "Modern JavaScript, without the quirks." renders
-   wider than 60ch at the clamp(2rem, 4vw, 3.25rem) h2 font size and
-   wraps. Lift the cap, force one line, and allow wrap on narrow
-   viewports so it doesn't overflow on phones. */
-
-.anchor-heading {
-  position: relative;
-  scroll-margin-top: 6rem;
-}
-.anchor-heading .heading-anchor {
-  display: inline-block;
-  margin-left: 0.5rem;
-  font-family: var(--mono);
-  font-size: 0.85rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  text-decoration: none;
-  opacity: 0;
-  transition:
-    opacity 0.15s,
-    color 0.15s;
-  vertical-align: middle;
-}
-.anchor-heading:hover .heading-anchor,
-.anchor-heading:focus-within .heading-anchor,
-.anchor-heading .heading-anchor:focus-visible {
-  opacity: 1;
 }
 /* A heading the search of the docs leads to has the focus, and nothing to
    press. */
 main :is(h1, h2, h3, h4, h5, h6):focus {
   outline: none;
 }
-.anchor-heading .heading-anchor:hover {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-/* Buttons styled as inline links */
 
 code,
 pre {
@@ -222,10 +173,10 @@ pre {
   font-feature-settings: "liga" 0;
 }
 
-h1:where(:not([class*="astryx-"]), .anchor-heading),
-h2:where(:not([class*="astryx-"]), .anchor-heading),
-h3:where(:not([class*="astryx-"]), .anchor-heading),
-h4:where(:not([class*="astryx-"]), .anchor-heading) {
+h1:where(:not([class*="astryx-"])),
+h2:where(:not([class*="astryx-"])),
+h3:where(:not([class*="astryx-"])),
+h4:where(:not([class*="astryx-"])) {
   font-family: var(--display);
   font-weight: 400;
   letter-spacing: -0.01em;
@@ -233,17 +184,17 @@ h4:where(:not([class*="astryx-"]), .anchor-heading) {
   line-height: 1.08;
   color: var(--ink);
 }
-h1:where(:not([class*="astryx-"]), .anchor-heading) {
+h1:where(:not([class*="astryx-"])) {
   font-size: clamp(3rem, 7vw, 5.5rem);
 }
-h2:where(:not([class*="astryx-"]), .anchor-heading) {
+h2:where(:not([class*="astryx-"])) {
   font-size: clamp(2rem, 4vw, 3.25rem);
 }
-h3:where(:not([class*="astryx-"]), .anchor-heading) {
+h3:where(:not([class*="astryx-"])) {
   font-size: clamp(1.4rem, 2.2vw, 1.85rem);
   letter-spacing: -0.005em;
 }
-h4:where(:not([class*="astryx-"]), .anchor-heading) {
+h4:where(:not([class*="astryx-"])) {
   font-size: 1.15rem;
   font-family: var(--body);
   font-weight: 600;
@@ -388,196 +339,6 @@ p:where(:not([class*="astryx-"])) {
   text-decoration: none;
 }
 
-/* Pre-1.0 stability note */
-.prestable-banner {
-  /* Constrained to its column by the `.install-hero` grid. A capped
-     max-width keeps it readable on very wide single-column layouts
-     (e.g. mobile portrait → desktop transition). */
-  max-width: 70ch;
-  margin: 0;
-  padding: 1rem 1.25rem;
-  background: color-mix(in oklab, var(--amber) 10%, var(--paper-2));
-  border: 1px solid color-mix(in oklab, var(--amber) 40%, var(--rule-soft));
-  border-radius: 12px;
-  color: var(--ink);
-  font-size: 0.95rem;
-  line-height: 1.5;
-}
-.prestable-banner strong {
-  color: var(--amber-2);
-  font-weight: 600;
-}
-.prestable-banner code {
-  font-family: var(--mono);
-  background: var(--paper);
-  border: 1px solid var(--rule-soft);
-  padding: 0.05em 0.3em;
-  border-radius: 4px;
-  font-size: 0.88em;
-}
-.prestable-banner a {
-  font-weight: 500;
-}
-
-/* /install page */
-
-/* Proper 50/50 hero — heading + intro on the left, banner + version
-   meta + GitHub action links on the right. Collapses to a single
-   stacked column on narrow viewports. The OS-tabbed installer
-   itself lives in `.install-methods` below as the featured first
-   method (no longer a floating right-side card). */
-.install-hero {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2.5rem 3rem;
-  align-items: start;
-  margin-bottom: 4rem;
-}
-@media (max-width: 900px) {
-  .install-hero {
-    grid-template-columns: 1fr;
-  }
-}
-.install-hero-text,
-.install-hero-meta {
-  min-width: 0;
-}
-.install-hero-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-/* The featured first method (Quick install — one-liner) gets a soft
-   accent backdrop and stronger border to read as the recommended
-   entry point. Subsequent methods stay neutral. */
-.install-method.install-method-featured {
-  padding: 1.5rem 1.5rem 1.25rem;
-  background: color-mix(in oklab, var(--accent) 4%, var(--paper-2));
-  border: 1px solid color-mix(in oklab, var(--accent) 24%, var(--rule-soft));
-  border-radius: 14px;
-}
-.install-method.install-method-featured h2 {
-  margin-top: 0;
-}
-
-/* Astryx owns the control behavior. This project-owned frame makes the
-   selector and its code result read as one dark panel. */
-.cmd-tabs-wrap {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  max-width: 100%;
-}
-.cmd-tabs {
-  width: fit-content;
-  max-width: 100%;
-  gap: 0.25rem;
-  padding: 0.25rem;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  border-bottom: 0;
-  border-radius: 12px 12px 0 0;
-}
-.cmd-tabs-wrap [role="tabpanel"] pre {
-  border-start-start-radius: 0;
-}
-
-.install-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  margin: 0;
-}
-.install-latest {
-  margin: 0;
-  font-size: 1rem;
-  color: var(--ink-2);
-}
-.install-latest a {
-  color: inherit;
-  text-decoration: none;
-  border-bottom: 1px solid color-mix(in oklab, var(--accent) 40%, transparent);
-  transition: border-color 0.15s;
-}
-.install-latest a:hover {
-  border-bottom-color: var(--accent);
-}
-.install-latest strong {
-  font-family: var(--mono);
-  font-weight: 700;
-  color: var(--accent);
-}
-.install-meta-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.85rem;
-  align-items: center;
-}
-.install-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.55rem 0.9rem;
-  border-radius: 999px;
-  background: var(--paper-2);
-  border: 1px solid var(--rule-soft);
-  color: var(--ink-2);
-  font-size: 0.88rem;
-  text-decoration: none;
-  transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s;
-}
-.install-link:hover {
-  background: var(--paper-3);
-  border-color: var(--rule);
-  color: var(--ink);
-  text-decoration: none;
-}
-.install-methods {
-  display: flex;
-  flex-direction: column;
-  gap: 2.5rem;
-  margin-bottom: 3rem;
-}
-.install-method h2 {
-  font-size: 1.6rem;
-  margin-bottom: 0.4rem;
-}
-.install-method p {
-  color: var(--ink-2);
-  margin-bottom: 0.85rem;
-  max-width: 70ch;
-}
-/* Auxiliary line below a method (e.g. "View install script before
-   piping it into your shell"). Sits tighter against the command
-   panel above and uses muted ink so it doesn't compete with the
-   method's primary description. The compound selector beats the
-   `.install-method p` rule above on specificity without `!important`. */
-.install-method p.install-method-aux {
-  margin-top: 0.85rem;
-  margin-bottom: 0;
-  font-size: 0.85rem;
-  color: var(--ink-2);
-}
-.install-next {
-  margin-top: 1rem;
-  padding: 1.5rem 1.75rem;
-  background: color-mix(in oklab, var(--accent) 6%, var(--paper-2));
-  border: 1px solid color-mix(in oklab, var(--accent) 25%, var(--rule-soft));
-  border-radius: 14px;
-}
-.install-next h2 {
-  font-size: 1.4rem;
-  margin-bottom: 0.4rem;
-}
-.install-next p {
-  color: var(--ink-2);
-  margin: 0;
-}
-
 /* Syntax highlighting tokens */
 .tk-k {
   color: var(--forest);
@@ -610,41 +371,6 @@ p:where(:not([class*="astryx-"])) {
 .tk-pp {
   color: var(--violet);
   font-weight: 600;
-}
-
-/* ---------- sections / cards ---------- */
-.section-head {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin-bottom: 2.5rem;
-  width: 100%;
-  max-width: 60ch;
-}
-@media (min-width: 768px) {
-  .container > .section-head,
-  .container > .mt-12 > .section-head {
-    max-width: 80vw;
-  }
-}
-/* Brand-mark shape inside any section-head heading — `Goccia<em>Script</em>`
-   (italic + accent). */
-.section-head h1 em,
-.section-head h2 em {
-  font-style: italic;
-  color: var(--accent);
-}
-.section-kicker {
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.18em;
-  color: var(--accent);
-}
-.section-head p {
-  color: var(--ink-2);
-  font-size: 1.05rem;
-  margin: 0;
 }
 
 /* ---------- charts (src/components/plot.tsx) ---------- */

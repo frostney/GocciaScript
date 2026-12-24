@@ -1,4 +1,5 @@
-import { GITHUB_REPO_URL, parseSemverTag } from "@/lib/github";
+import { GITHUB_REPO_URL, versionOfTag } from "@/lib/github";
+import type { System } from "@/lib/os";
 import { CANONICAL_SITE_URL } from "@/lib/site-url";
 
 // Resolved against the canonical URL rather than appended to it: the canonical
@@ -6,18 +7,8 @@ import { CANONICAL_SITE_URL } from "@/lib/site-url";
 const installScriptUrl = (path: string) =>
   new URL(path, CANONICAL_SITE_URL).href;
 
-const UNIX_INSTALL_COMMAND = `curl -fsSL ${installScriptUrl("/install")} | sh`;
-
 const WINDOWS_X86_REQUIREMENT =
   "# 32-bit Windows needs a CPU with SSE2: a Pentium 4, Athlon 64 or later.";
-
-export const QUICK_INSTALL_COMMANDS = {
-  macos: UNIX_INSTALL_COMMAND,
-  linux: UNIX_INSTALL_COMMAND,
-  // The installer picks the x86 build on 32-bit Windows; the comment travels
-  // with the command to every page that shows it.
-  windows: `${WINDOWS_X86_REQUIREMENT}\nirm ${installScriptUrl("/install.ps1")} | iex`,
-} as const;
 
 const FPC_TOOLCHAIN_SCRIPTS =
   "https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts";
@@ -42,21 +33,55 @@ $env:INSTANTFPCOPTIONS = "-Fu./source/shared"
 instantfpc build.pas runner testrunner repl
 .\\build\\GocciaRunner.exe --help`;
 
-export const FPC_TOOLCHAIN_INSTALL_URL =
-  "https://github.com/frostney/fpc-toolchain#install-locally";
+export const SYSTEM_LABELS = {
+  unix: "macOS and Linux",
+  windows: "Windows",
+} as const satisfies Record<System, string>;
 
-export const HOMEBREW_INSTALL_COMMAND =
-  "brew install frostney/tap/gocciascript";
+/** Each way to install with one command. A page adds what it says of it. */
+export const INSTALL_WAYS = {
+  unix: {
+    id: "unix",
+    label: SYSTEM_LABELS.unix,
+    language: "bash",
+    code: `curl -fsSL ${installScriptUrl("/install")} | sh`,
+  },
+  homebrew: {
+    id: "homebrew",
+    label: "Homebrew",
+    language: "bash",
+    code: "brew install frostney/tap/gocciascript",
+  },
+  windows: {
+    id: "windows",
+    label: SYSTEM_LABELS.windows,
+    language: "powershell",
+    // The installer picks the x86 build on 32-bit Windows; the comment travels
+    // with the command to every page that shows it.
+    code: `${WINDOWS_X86_REQUIREMENT}\nirm ${installScriptUrl("/install.ps1")} | iex`,
+  },
+} as const;
 
-/** The runner binary a release archive carries. 0.14 renamed
- *  `GocciaScriptLoader` to `GocciaRunner`; the install page renders
- *  commands for the latest release, which may still predate the rename.
- *  Tags that are not semver (the rolling `nightly`) and the `v0.0.0`
- *  placeholder use the current name. */
-export function runnerBinaryForRelease(tag: string): string {
-  const semver = parseSemverTag(tag);
-  if (semver && semver.major === 0 && semver.minor > 0 && semver.minor < 14) {
-    return "GocciaScriptLoader";
-  }
-  return "GocciaRunner";
+/** The same command for one version and another directory. */
+export const pinnedInstallCommands = (version: string) => ({
+  unix: `curl -fsSL ${installScriptUrl("/install")} |
+  GOCCIA_VERSION=${version} INSTALL_DIR=~/bin sh`,
+  windows: `$env:GOCCIA_VERSION = "${version}"
+$env:GOCCIA_INSTALL_DIR = "$HOME\\goccia"
+irm ${installScriptUrl("/install.ps1")} | iex`,
+});
+
+/** Gets the WebAssembly modules of a release into a directory of its name. In
+ *  PowerShell, `curl` can be another program, and a pipe can change the bytes
+ *  of an archive. */
+export function wasmDownload(tag: string) {
+  const directory = `gocciascript-${versionOfTag(tag)}-wasm32-wasip1`;
+  const url = `${GITHUB_REPO_URL}/releases/download/${tag}/${directory}.tar.gz`;
+  return {
+    directory,
+    commands: {
+      unix: `curl -L ${url} | tar xz`,
+      windows: `curl.exe -LO ${url}\ntar xzf ${directory}.tar.gz`,
+    } satisfies Record<System, string>,
+  };
 }
