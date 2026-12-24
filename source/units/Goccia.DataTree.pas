@@ -120,6 +120,8 @@ type
     EnterDepth: TGocciaDataTextProc;
     LeaveDepth: TGocciaDataProc;
     CheckWork: TGocciaDataProc;
+    { the same look at the limits without a charge }
+    CheckLimits: TGocciaDataProc;
     { raises the engine's TypeError with the message }
     TypeError: TGocciaDataTextProc;
   end;
@@ -132,6 +134,13 @@ var
 procedure EnterDataDepth(const AOperation: string);
 procedure LeaveDataDepth;
 procedure CheckDataWork;
+{ CheckDataWork without a charge, for a pass over the whole text or tree
+  (a control-character scan, DataTreeToJSON) }
+procedure CheckDataLimits;
+{ one step of a scan that polls once per AEvery steps (DATA_WORK_POLL_CHARS
+  or DATA_WORK_POLL_NODES) through CheckDataWork, so that only a long scan is
+  charged; ALeft counts down from AEvery }
+procedure StepDataWork(var ALeft: Integer; const AEvery: Integer); {$IFDEF FPC}inline;{$ENDIF}
 
 { The tree under ANode as compact JSON for an engine that rebuilds it in
   script: an array of entries, the node first and each other node it reaches
@@ -185,6 +194,22 @@ procedure CheckDataWork;
 begin
   if Assigned(DataTreeGuards.CheckWork) then
     DataTreeGuards.CheckWork;
+end;
+
+procedure CheckDataLimits;
+begin
+  if Assigned(DataTreeGuards.CheckLimits) then
+    DataTreeGuards.CheckLimits;
+end;
+
+procedure StepDataWork(var ALeft: Integer; const AEvery: Integer);
+begin
+  Dec(ALeft);
+  if ALeft = 0 then
+  begin
+    ALeft := AEvery;
+    CheckDataWork;
+  end;
 end;
 
 { TGocciaDataNode }
@@ -294,12 +319,7 @@ begin
   PollLeft := DATA_WORK_POLL_NODES;
   for Pair in FProperties do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_NODES;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
     if TryParseArrayIndex(Pair.Key, Index) then
     begin
       Indices[Count] := Index;
@@ -314,26 +334,16 @@ begin
   SetLength(Indices, Count);
   TArrayHelper<Cardinal>.Sort(Indices);
   SetLength(Result, Count + J);
+  // each key was charged above: writing the index keys' text looks at the
+  // limits without a charge
   for I := 0 to Count - 1 do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_NODES;
-      CheckDataWork;
-    end;
+    if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+      CheckDataLimits;
     Result[I] := IntToStr(Indices[I]);
   end;
   for I := 0 to J - 1 do
-  begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_NODES;
-      CheckDataWork;
-    end;
     Result[Count + I] := Others[I];
-  end;
 end;
 
 function TGocciaDataNode.IsContainer: Boolean;
@@ -365,12 +375,7 @@ begin
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to FItems.Count - 1 do
         begin
-          Dec(PollLeft);
-          if PollLeft = 0 then
-          begin
-            PollLeft := DATA_WORK_POLL_NODES;
-            CheckDataWork;
-          end;
+          StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ',';
           if FItems[I].Kind <> dnkNull then
@@ -530,7 +535,7 @@ begin
     if ACharPollLeft = 0 then
     begin
       ACharPollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
+      CheckDataLimits;
     end;
   end;
   ABuffer.AppendChar('"');
@@ -574,7 +579,7 @@ begin
       if NodePollLeft = 0 then
       begin
         NodePollLeft := DATA_WORK_POLL_NODES;
-        CheckDataWork;
+        CheckDataLimits;
       end;
       Node := Order[Index];
       if Index > 0 then
@@ -613,7 +618,7 @@ begin
               if NodePollLeft = 0 then
               begin
                 NodePollLeft := DATA_WORK_POLL_NODES;
-                CheckDataWork;
+                CheckDataLimits;
               end;
               Buffer.AppendChar(',');
               Buffer.Append(IntToStr(IdOf(Node.Items[I])));
@@ -629,7 +634,7 @@ begin
               if NodePollLeft = 0 then
               begin
                 NodePollLeft := DATA_WORK_POLL_NODES;
-                CheckDataWork;
+                CheckDataLimits;
               end;
               Buffer.AppendChar(',');
               AppendJSONString(Buffer, Pair.Key, CharPollLeft);

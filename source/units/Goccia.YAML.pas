@@ -108,12 +108,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if AText[I] <> '_' then
     begin
       Inc(OutLength);
@@ -150,12 +145,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if AText[I] = '_' then
     begin
       if (I = 1) or (I = Length(AText)) then
@@ -188,12 +178,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(ADigits) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     case ADigits[I] of
       '0'..'9':
         DigitValue := Ord(ADigits[I]) - Ord('0');
@@ -290,13 +275,20 @@ var
     Signless: string;
   DotIndex, ExponentIndex, I, PollLeft: Integer;
 begin
+  { past its separators a float starts with a digit, a sign or a dot, and the
+    special values are spelled with separators too (._inf is .inf): every other
+    plain scalar is no float, and is not copied to find out }
   if (AText = '') or
-     not CharInSet(AText[1], ['0'..'9', '+', '-', '.']) then
+     ((AText[1] <> '_') and not CharInSet(AText[1], ['0'..'9', '+', '-', '.'])) then
+    Exit(False);
+  Sanitized := RemoveNumericSeparators(AText);
+  if (Sanitized = '') or
+     not CharInSet(Sanitized[1], ['0'..'9', '+', '-', '.']) then
     Exit(False);
 
-  if Length(AText) <= 5 then
+  if Length(Sanitized) <= 5 then
   begin
-    Lowered := LowerCase(AText);
+    Lowered := LowerCase(Sanitized);
     if (Lowered = '.inf') or (Lowered = '+.inf') then
     begin
       AValue := Infinity;
@@ -326,12 +318,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(Signless) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if (Signless[I] = 'e') or (Signless[I] = 'E') then
     begin
       if ExponentIndex <> 0 then
@@ -384,7 +371,6 @@ begin
     end;
   end;
 
-  Sanitized := RemoveNumericSeparators(AText);
   AValue := DecimalTextToNumber(Sanitized);
   Result := not IsNan(AValue);
 end;
@@ -408,12 +394,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if not CharInSet(AText[I], [' ', #9, #10, #13]) then
     begin
       Inc(OutLength);
@@ -433,12 +414,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     case AText[I] of
       '\':
         Result := Result + '\\';
@@ -478,12 +454,7 @@ begin
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to AValue.Count - 1 do
         begin
-          Dec(PollLeft);
-          if PollLeft = 0 then
-          begin
-            PollLeft := DATA_WORK_POLL_NODES;
-            CheckDataWork;
-          end;
+          StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
           Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
@@ -497,12 +468,7 @@ begin
         PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to Length(KeyNames) - 1 do
         begin
-          Dec(PollLeft);
-          if PollLeft = 0 then
-          begin
-            PollLeft := DATA_WORK_POLL_NODES;
-            CheckDataWork;
-          end;
+          StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
           if I > 0 then
             Result := Result + ', ';
           Result := Result + EscapeCompositeKeyString(KeyNames[I]) + ': ' +
@@ -853,12 +819,7 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
     PollLeft := DATA_WORK_POLL_NODES;
     for Key in Source.OwnKeys do
     begin
-      Dec(PollLeft);
-      if PollLeft = 0 then
-      begin
-        PollLeft := DATA_WORK_POLL_NODES;
-        CheckDataWork;
-      end;
+      StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
       if not ATarget.HasProperty(Key) then
       begin
         ATarget.SetProperty(Key, Source.GetProperty(Key));
@@ -881,12 +842,7 @@ begin
     PollLeft := DATA_WORK_POLL_NODES;
     for I := 0 to Source.Count - 1 do
     begin
-      Dec(PollLeft);
-      if PollLeft = 0 then
-      begin
-        PollLeft := DATA_WORK_POLL_NODES;
-        CheckDataWork;
-      end;
+      StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
       MergeMapping(Source.Items[I]);
     end;
     Exit;
@@ -933,12 +889,7 @@ begin
       SetLength(Entries, AKey.Count);
       for I := 0 to AKey.Count - 1 do
       begin
-        Dec(PollLeft);
-        if PollLeft = 0 then
-        begin
-          PollLeft := DATA_WORK_POLL_NODES;
-          CheckDataWork;
-        end;
+        StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
         Entries[I] := KeyIdentity(AKey.Items[I]);
       end;
       Result := '[' + string.Join(', ', Entries) + ']';
@@ -950,12 +901,7 @@ begin
     SetLength(Entries, Length(KeyNames));
     for I := 0 to Length(KeyNames) - 1 do
     begin
-      Dec(PollLeft);
-      if PollLeft = 0 then
-      begin
-        PollLeft := DATA_WORK_POLL_NODES;
-        CheckDataWork;
-      end;
+      StepDataWork(PollLeft, DATA_WORK_POLL_NODES);
       if not (Assigned(Recorded) and Recorded.TryGetValue(KeyNames[I], EntryKey)) then
         EntryKey := EscapeCompositeKeyString(KeyNames[I]);
       Entries[I] := EntryKey + ': ' + KeyIdentity(AKey.GetProperty(KeyNames[I]));

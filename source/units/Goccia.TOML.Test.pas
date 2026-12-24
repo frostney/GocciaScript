@@ -22,25 +22,69 @@ type
     procedure TestParseDocumentTracksScalarKinds;
     procedure TestParseDocumentTracksArrayElementKinds;
     procedure TestParseDocumentCleansAbruptContainerNodes;
-    procedure TestPrepareInputPollsLongInput;
-    procedure TestParseStringsPollLongValues;
-    procedure TestSkipBlankLinesAndCommentsPolls;
+    procedure TestControlCharacterScanPollsWithoutACharge;
+    procedure TestLongStringsChargeEveryPollChars;
+    procedure TestCommentLinesChargeEveryPollChars;
+    procedure TestShortLinesChargeOnlyTheirItems;
+    procedure TestLongNumbersChargeTheirValueScans;
   public
     procedure SetupTests; override;
   end;
 
 type
-  ETOMLWorkLimitStop = class(Exception);
+  ETOMLPollStop = class(Exception);
 
 var
-  GTOMLWorkPollCount: Integer;
-  GTOMLWorkStopAfter: Integer;
+  GChargedPolls, GFreePolls, GStopAtCharged, GStopAtFree: Integer;
+  GParseFailed: Boolean;
 
-procedure CountTOMLDataWork;
+procedure CountChargedPoll;
 begin
-  Inc(GTOMLWorkPollCount);
-  if (GTOMLWorkStopAfter > 0) and (GTOMLWorkPollCount >= GTOMLWorkStopAfter) then
-    raise ETOMLWorkLimitStop.Create('stopped by test work guard');
+  Inc(GChargedPolls);
+  if GChargedPolls = GStopAtCharged then
+    raise ETOMLPollStop.Create('stopped at a charged poll');
+end;
+
+procedure CountFreePoll;
+begin
+  Inc(GFreePolls);
+  if GFreePolls = GStopAtFree then
+    raise ETOMLPollStop.Create('stopped at a poll without a charge');
+end;
+
+{ parses AText with its charged polls (CheckDataWork) and its polls without a
+  charge (CheckDataLimits) counted; the poll numbered AStopAtCharged or
+  AStopAtFree (0: none) stops the parse, as a spent limit does. True when it
+  stopped; GParseFailed when the text was refused instead }
+function ParseCountingPolls(const AText: string;
+  const AStopAtCharged, AStopAtFree: Integer): Boolean;
+var
+  Parser: TGocciaTOMLParser;
+  Saved: TGocciaDataTreeGuards;
+begin
+  Saved := DataTreeGuards;
+  Parser := TGocciaTOMLParser.Create;
+  try
+    DataTreeGuards.CheckWork := @CountChargedPoll;
+    DataTreeGuards.CheckLimits := @CountFreePoll;
+    GChargedPolls := 0;
+    GFreePolls := 0;
+    GStopAtCharged := AStopAtCharged;
+    GStopAtFree := AStopAtFree;
+    GParseFailed := False;
+    Result := False;
+    try
+      Parser.ParseDocument(AText).Free;
+    except
+      on ETOMLPollStop do
+        Result := True;
+      on EGocciaTOMLParseError do
+        GParseFailed := True;
+    end;
+  finally
+    DataTreeGuards := Saved;
+    Parser.Free;
+  end;
 end;
 
 procedure TTOMLParserTests.SetupTests;
@@ -57,12 +101,16 @@ begin
     TestParseDocumentPreservesUnicodeKeysAndValues);
   Test('ParseDocument cleans abrupt container nodes',
     TestParseDocumentCleansAbruptContainerNodes);
-  Test('PrepareInput polls before reporting a late control character',
-    TestPrepareInputPollsLongInput);
-  Test('ParseBasicString and ParseLiteralString poll inside long strings',
-    TestParseStringsPollLongValues);
-  Test('SkipBlankLinesAndComments polls inside long comment runs',
-    TestSkipBlankLinesAndCommentsPolls);
+  Test('the control-character scan looks at the limits without a charge',
+    TestControlCharacterScanPollsWithoutACharge);
+  Test('a long string is charged once per 4,096 code units, in each form',
+    TestLongStringsChargeEveryPollChars);
+  Test('a run of comment lines is charged once per 4,096 code units',
+    TestCommentLinesChargeEveryPollChars);
+  Test('a long number is charged for each pass over its digits',
+    TestLongNumbersChargeTheirValueScans);
+  Test('short lines are charged once each and no more',
+    TestShortLinesChargeOnlyTheirItems);
 end;
 
 procedure TTOMLParserTests.TestParseDocumentCleansAbruptContainerNodes;
@@ -288,134 +336,95 @@ begin
   end;
 end;
 
-procedure TTOMLParserTests.TestPrepareInputPollsLongInput;
+procedure TTOMLParserTests.TestControlCharacterScanPollsWithoutACharge;
 var
-  Parser: TGocciaTOMLParser;
-  Previous: TGocciaDataProc;
-  Stopped: Boolean;
+  Text: string;
 begin
-  Previous := DataTreeGuards.CheckWork;
-  Parser := TGocciaTOMLParser.Create;
-  try
-    DataTreeGuards.CheckWork := @CountTOMLDataWork;
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := 1;
-    Stopped := False;
-    try
-      Parser.ParseDocument(StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1).Free;
-    except
-      on ETOMLWorkLimitStop do
-        Stopped := True;
-    end;
-    Expect<Boolean>(Stopped).ToBe(True);
-  finally
-    DataTreeGuards.CheckWork := Previous;
-    Parser.Free;
+  Text := StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1;
+  // three whole pieces before the last one, whose control character fails
+  // the parse before its first item
+  Expect<Boolean>(ParseCountingPolls(Text, 0, 0)).ToBe(False);
+  Expect<Boolean>(GParseFailed).ToBe(True);
+  Expect<Integer>(GFreePolls).ToBe(3);
+  Expect<Integer>(GChargedPolls).ToBe(0);
+  // a limit spent during the scan ends it before the late character
+  Expect<Boolean>(ParseCountingPolls(Text, 0, 1)).ToBe(True);
+end;
+
+procedure TTOMLParserTests.TestLongStringsChargeEveryPollChars;
+var
+  Body: string;
+  Forms: array[0..3] of string;
+  I: Integer;
+begin
+  Body := StringOfChar('x', DATA_WORK_POLL_CHARS * 3);
+  Forms[0] := 'a = "' + Body + '"' + #10;
+  Forms[1] := 'a = ''' + Body + '''' + #10;
+  Forms[2] := 'a = """' + #10 + Body + '"""' + #10;
+  Forms[3] := 'a = ''''''' + #10 + Body + '''''''' + #10;
+  for I := Low(Forms) to High(Forms) do
+  begin
+    // the line's own poll, then one per 4,096 code units the line holds
+    Expect<Boolean>(ParseCountingPolls(Forms[I], 0, 0)).ToBe(False);
+    Expect<Boolean>(GParseFailed).ToBe(False);
+    Expect<Integer>(GChargedPolls).ToBe(4);
+    // the second charged poll comes inside the string
+    Expect<Boolean>(ParseCountingPolls(Forms[I], 2, 0)).ToBe(True);
   end;
 end;
 
-procedure TTOMLParserTests.TestParseStringsPollLongValues;
-var
-  BasicPolls, LiteralPolls, MultilineBasicPolls, MultilineLiteralPolls,
-    PreparePolls: Integer;
-  LongBody: string;
-  Parser: TGocciaTOMLParser;
-  Previous: TGocciaDataProc;
-  Root: TGocciaTOMLNode;
-  Stopped: Boolean;
-begin
-  Previous := DataTreeGuards.CheckWork;
-  Parser := TGocciaTOMLParser.Create;
-  LongBody := StringOfChar('x', DATA_WORK_POLL_CHARS * 3);
-  try
-    DataTreeGuards.CheckWork := @CountTOMLDataWork;
-    // PrepareInput polls once per DATA_WORK_POLL_CHARS; the string scan adds
-    // another poll per DATA_WORK_POLL_CHARS beyond that.
-    PreparePolls := Length(LongBody) div DATA_WORK_POLL_CHARS;
-
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := 0;
-    Root := Parser.ParseDocument('a = "' + LongBody + '"' + #10);
-    Root.Free;
-    BasicPolls := GTOMLWorkPollCount;
-    Expect<Boolean>(BasicPolls >= PreparePolls * 2).ToBe(True);
-
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := 0;
-    Root := Parser.ParseDocument('a = ''' + LongBody + '''' + #10);
-    Root.Free;
-    LiteralPolls := GTOMLWorkPollCount;
-    Expect<Boolean>(LiteralPolls >= PreparePolls * 2).ToBe(True);
-
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := 0;
-    Root := Parser.ParseDocument('a = """' + #10 + LongBody + '"""' + #10);
-    Root.Free;
-    MultilineBasicPolls := GTOMLWorkPollCount;
-    Expect<Boolean>(MultilineBasicPolls >= PreparePolls * 2).ToBe(True);
-
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := 0;
-    Root := Parser.ParseDocument('a = ''''''' + #10 + LongBody + '''''''' + #10);
-    Root.Free;
-    MultilineLiteralPolls := GTOMLWorkPollCount;
-    Expect<Boolean>(MultilineLiteralPolls >= PreparePolls * 2).ToBe(True);
-
-    // Stop after PrepareInput finishes, inside ParseBasicString.
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := PreparePolls + 2;
-    Stopped := False;
-    try
-      Parser.ParseDocument('a = "' + LongBody + '"' + #10).Free;
-    except
-      on ETOMLWorkLimitStop do
-        Stopped := True;
-    end;
-    Expect<Boolean>(Stopped).ToBe(True);
-  finally
-    DataTreeGuards.CheckWork := Previous;
-    Parser.Free;
-  end;
-end;
-
-procedure TTOMLParserTests.TestSkipBlankLinesAndCommentsPolls;
+procedure TTOMLParserTests.TestCommentLinesChargeEveryPollChars;
 var
   Comments: string;
-  I, PreparePolls: Integer;
-  Parser: TGocciaTOMLParser;
-  Previous: TGocciaDataProc;
-  Root: TGocciaTOMLNode;
-  Stopped: Boolean;
+  I: Integer;
 begin
-  Previous := DataTreeGuards.CheckWork;
-  Parser := TGocciaTOMLParser.Create;
   Comments := '';
   for I := 1 to DATA_WORK_POLL_CHARS do
     Comments := Comments + '# c' + #10;
-  try
-    DataTreeGuards.CheckWork := @CountTOMLDataWork;
-    PreparePolls := Length(Comments) div DATA_WORK_POLL_CHARS;
+  // after the document's last line: only the scan over the comments polls
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10 + Comments, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(5);
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10 + Comments, 2, 0)).ToBe(True);
+  // one long comment line
+  Expect<Boolean>(ParseCountingPolls('a = 1' + #10 + '#' +
+    StringOfChar('c', DATA_WORK_POLL_CHARS * 3) + #10, 2, 0)).ToBe(True);
+end;
 
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := 0;
-    Root := Parser.ParseDocument(Comments + 'a = 1' + #10);
-    Root.Free;
-    Expect<Boolean>(GTOMLWorkPollCount >= PreparePolls * 2).ToBe(True);
+procedure TTOMLParserTests.TestShortLinesChargeOnlyTheirItems;
+var
+  I: Integer;
+  Text: string;
+begin
+  Text := '';
+  for I := 1 to 3000 do
+    Text := Text + 'k' + IntToStr(I) + ' = "' + StringOfChar('x', 10) + '" # c' + #10;
+  // the instruction count of a text without a long span is what it was:
+  // one unit per line; the control-character scan looks without a charge
+  Expect<Boolean>(ParseCountingPolls(Text, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(3000);
+  Expect<Integer>(GFreePolls).ToBe((Length(Text) - 1) div DATA_WORK_POLL_CHARS);
+end;
 
-    // Stop after PrepareInput finishes, inside SkipBlankLinesAndComments.
-    GTOMLWorkPollCount := 0;
-    GTOMLWorkStopAfter := PreparePolls + 2;
-    Stopped := False;
-    try
-      Parser.ParseDocument(Comments + 'a = 1' + #10).Free;
-    except
-      on ETOMLWorkLimitStop do
-        Stopped := True;
-    end;
-    Expect<Boolean>(Stopped).ToBe(True);
-  finally
-    DataTreeGuards.CheckWork := Previous;
-    Parser.Free;
+{ a number's token is read as a span, and then its digits are checked and
+  converted, each pass charged once per 4,096 code units: a string of the same
+  length is charged for the span alone, and the number of 12,289 code units 15
+  times more, three for each of the passes over its digits (a hexadecimal
+  number with leading zeros is refused, so it is not one of the forms) }
+procedure TTOMLParserTests.TestLongNumbersChargeTheirValueScans;
+const
+  Forms: array[0..1] of string = ('0o', '0b');
+var
+  Digits: string;
+  I, StringCharges: Integer;
+begin
+  Digits := StringOfChar('0', DATA_WORK_POLL_CHARS * 3);
+  Expect<Boolean>(ParseCountingPolls('a = "' + Digits + '1"' + #10, 0, 0)).ToBe(False);
+  StringCharges := GChargedPolls;
+  for I := 0 to High(Forms) do
+  begin
+    Expect<Boolean>(ParseCountingPolls('a = ' + Forms[I] + Digits + '1' + #10, 0, 0)).ToBe(False);
+    Expect<Boolean>(GParseFailed).ToBe(False);
+    Expect<Integer>(GChargedPolls - StringCharges).ToBe(15);
   end;
 end;
 

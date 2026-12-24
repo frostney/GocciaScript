@@ -26,23 +26,33 @@ type
     procedure TestDirectivesNeedADocumentStart;
     procedure TestErrorsNameTheirLine;
     procedure TestUnknownAliasIsAnError;
-    procedure TestScannerPollsLongSpans;
+    function ScanCountingPolls(const AText: string;
+      const AStopAtCharged, AStopAtFree: Integer): Boolean;
+    procedure TestControlCharacterScanPollsWithoutACharge;
+    procedure TestLongTokensChargeEveryPollChars;
+    procedure TestShortTokensChargeNothing;
   public
     procedure SetupTests; override;
   end;
 
 type
-  EYAMLWorkLimitStop = class(Exception);
+  EYAMLPollStop = class(Exception);
 
 var
-  GYAMLWorkPollCount: Integer;
-  GYAMLWorkStopAfter: Integer;
+  GChargedPolls, GFreePolls, GStopAtCharged, GStopAtFree: Integer;
 
-procedure CountYAMLDataWork;
+procedure CountChargedPoll;
 begin
-  Inc(GYAMLWorkPollCount);
-  if (GYAMLWorkStopAfter > 0) and (GYAMLWorkPollCount >= GYAMLWorkStopAfter) then
-    raise EYAMLWorkLimitStop.Create('stopped by test work guard');
+  Inc(GChargedPolls);
+  if GChargedPolls = GStopAtCharged then
+    raise EYAMLPollStop.Create('stopped at a charged poll');
+end;
+
+procedure CountFreePoll;
+begin
+  Inc(GFreePolls);
+  if GFreePolls = GStopAtFree then
+    raise EYAMLPollStop.Create('stopped at a poll without a charge');
 end;
 
 procedure TYAMLEventParserTests.SetupTests;
@@ -61,8 +71,12 @@ begin
   Test('directives need a document start', TestDirectivesNeedADocumentStart);
   Test('errors name their line', TestErrorsNameTheirLine);
   Test('an unknown alias is an error', TestUnknownAliasIsAnError);
-  Test('scanner polls inside control-character scans, long scalars and comments',
-    TestScannerPollsLongSpans);
+  Test('the control-character scan looks at the limits without a charge',
+    TestControlCharacterScanPollsWithoutACharge);
+  Test('a long token is charged once per 4,096 code units, in each form',
+    TestLongTokensChargeEveryPollChars);
+  Test('short tokens are charged nothing, however long the text',
+    TestShortTokensChargeNothing);
 end;
 
 { the stream's events in test.event notation, one per line }
@@ -161,59 +175,80 @@ begin
   Expect<Boolean>(ErrorMessage('--- &a x' + #10 + '--- *a' + #10) <> '').ToBe(True);
 end;
 
-procedure TYAMLEventParserTests.TestScannerPollsLongSpans;
+{ the events of AText with the scanner's charged polls (CheckDataWork) and
+  its polls without a charge (CheckDataLimits) counted; the poll numbered
+  AStopAtCharged or AStopAtFree (0: none) stops the scan, as a spent limit
+  does. True when it stopped }
+function TYAMLEventParserTests.ScanCountingPolls(const AText: string;
+  const AStopAtCharged, AStopAtFree: Integer): Boolean;
+var
+  Saved: TGocciaDataTreeGuards;
+begin
+  Saved := DataTreeGuards;
+  try
+    DataTreeGuards.CheckWork := @CountChargedPoll;
+    DataTreeGuards.CheckLimits := @CountFreePoll;
+    GChargedPolls := 0;
+    GFreePolls := 0;
+    GStopAtCharged := AStopAtCharged;
+    GStopAtFree := AStopAtFree;
+    Result := False;
+    try
+      EventLines(AText);
+    except
+      on EYAMLPollStop do
+        Result := True;
+    end;
+  finally
+    DataTreeGuards := Saved;
+  end;
+end;
+
+procedure TYAMLEventParserTests.TestControlCharacterScanPollsWithoutACharge;
+var
+  Text: string;
+begin
+  Text := StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1;
+  Expect<Boolean>(Pos('U+0001', ErrorMessage(Text)) > 0).ToBe(True);
+  Expect<Boolean>(ScanCountingPolls(Text, 0, 1)).ToBe(True);
+  Expect<Integer>(GChargedPolls).ToBe(0);
+end;
+
+procedure TYAMLEventParserTests.TestLongTokensChargeEveryPollChars;
 var
   Body: string;
-  Cases: array[0..5] of string;
-  I, PreparePolls: Integer;
-  Previous: TGocciaDataProc;
-  Stopped: Boolean;
+  Forms: array[0..5] of string;
+  I: Integer;
 begin
-  Previous := DataTreeGuards.CheckWork;
   Body := StringOfChar('x', DATA_WORK_POLL_CHARS * 3);
-  PreparePolls := Length(Body) div DATA_WORK_POLL_CHARS;
-  Cases[0] := 'a: ' + Body + #10;
-  Cases[1] := 'a: "' + Body + '"' + #10;
-  Cases[2] := 'a: ''' + Body + '''' + #10;
-  Cases[3] := 'a: |' + #10 + '  ' + Body + #10;
-  Cases[4] := 'a: >' + #10 + '  ' + Body + #10;
-  Cases[5] := '#' + Body + #10 + 'a: 1' + #10;
-  try
-    DataTreeGuards.CheckWork := @CountYAMLDataWork;
-    for I := Low(Cases) to High(Cases) do
-    begin
-      GYAMLWorkPollCount := 0;
-      GYAMLWorkStopAfter := 0;
-      EventLines(Cases[I]);
-      Expect<Boolean>(GYAMLWorkPollCount >= PreparePolls * 2).ToBe(True);
-
-      // Stop after RejectControlCharacters finishes, inside the token scan.
-      GYAMLWorkPollCount := 0;
-      GYAMLWorkStopAfter := PreparePolls + 2;
-      Stopped := False;
-      try
-        EventLines(Cases[I]);
-      except
-        on EYAMLWorkLimitStop do
-          Stopped := True;
-      end;
-      Expect<Boolean>(Stopped).ToBe(True);
-    end;
-
-    // Stop inside RejectControlCharacters before seeing a late control char.
-    GYAMLWorkPollCount := 0;
-    GYAMLWorkStopAfter := 1;
-    Stopped := False;
-    try
-      EventLines(StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1);
-    except
-      on EYAMLWorkLimitStop do
-        Stopped := True;
-    end;
-    Expect<Boolean>(Stopped).ToBe(True);
-  finally
-    DataTreeGuards.CheckWork := Previous;
+  Forms[0] := 'a: ' + Body + #10;
+  Forms[1] := 'a: "' + Body + '"' + #10;
+  Forms[2] := 'a: ''' + Body + '''' + #10;
+  Forms[3] := 'a: |' + #10 + '  ' + Body + #10;
+  Forms[4] := 'a: >' + #10 + '  ' + Body + #10;
+  Forms[5] := '#' + Body + #10 + 'a: 1' + #10;
+  for I := Low(Forms) to High(Forms) do
+  begin
+    // one charge per 4,096 code units the token's scan reads
+    Expect<Boolean>(ScanCountingPolls(Forms[I], 0, 0)).ToBe(False);
+    Expect<Integer>(GChargedPolls).ToBe(3);
+    // the first one comes inside the token
+    Expect<Boolean>(ScanCountingPolls(Forms[I], 1, 0)).ToBe(True);
   end;
+end;
+
+procedure TYAMLEventParserTests.TestShortTokensChargeNothing;
+var
+  I: Integer;
+  Text: string;
+begin
+  Text := '';
+  for I := 1 to 2000 do
+    Text := Text + 'k' + IntToStr(I) + ': v' + IntToStr(I) + ' # c' + #10;
+  // the parser charges its events; the scanner adds nothing for short tokens
+  Expect<Boolean>(ScanCountingPolls(Text, 0, 0)).ToBe(False);
+  Expect<Integer>(GChargedPolls).ToBe(0);
+  Expect<Integer>(GFreePolls).ToBe((Length(Text) - 1) div DATA_WORK_POLL_CHARS);
 end;
 
 begin

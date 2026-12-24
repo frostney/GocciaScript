@@ -197,16 +197,36 @@ the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ow
 does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
 `defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
 String object's millions of characters are millions of keys, whose index atoms count against the memory limit for as
-long as the engine lives. `JSON.parse`, and with it a JSON module import, charges one step per value it reads and one
-per 4,096 code units of a single string's value (however the string is written), of a white-space run, or of a number's
-digits, as `JSON.stringify` charges one per
-element or member it writes; it polls every 1,024 values, behind a countdown, and charges the rest when the text is
-read, so a parse under way when the deadline passes, the budget is spent or the host aborts ends at its next poll with
-the limit's error and frees what it built. The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their
-file imports poll once per YAML event, once per TOML table header, key-value line, array, inline table and entry
-of either, once per 4,096 code units scanned (including their upfront control-character scans, scalars, strings, white
-space and comments), and once per 1,024 nodes or entries and 4,096 string code units when `DataTreeToJSON` serializes
-the parsed tree (`CheckDataWork`, through `CheckNativeWork`). Strings that `join`, `JSON.stringify`, `padStart`,
+long as the engine lives.
+
+`JSON.parse`, and with it a JSON module import, charges one step per value it reads, as `JSON.stringify` charges one per
+element or member it writes. It polls every 1,024 values, behind a countdown, and charges the rest when the text is
+read. A long span polls on its own: a string's value (however the string is written), a run of white space and a
+number's digits each charge one step per 4,096 code units. Before it reads, it copies the whole text in pieces of 65,536
+code units, with a look at the limits between them that charges nothing. A parse under way when the deadline passes, the
+budget is spent or the host aborts ends at its next poll with the limit's error and frees what it built.
+
+The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their file imports charge one step per YAML event,
+and one per TOML table header, key-value line, array, inline table and entry of either (`CheckDataWork`, through
+`CheckNativeWork`). A token longer than 4,096 code units charges one more step for each 4,096 it reads: a YAML scalar
+or other token, with the blank lines and comments before it, a TOML string, or a run of TOML comment lines. A YAML
+merge charges two steps per 1,024 keys, one as it lists them and one as it copies them. Short tokens and small merges
+charge nothing more, so a document without a long span counts the steps it counted before.
+
+Two passes over the whole text or tree look at the limits without a charge (`CheckDataLimits`, through
+`CheckNativeLimits`): the scan for control characters that each parser makes before it starts, every 4,096 code units,
+and the conversion of the parsed tree into the JSON text the engine builds its values from (`DataTreeToJSON`), every
+1,024 nodes and every 4,096 code units of a string. So an import of a 20 MB file that holds one YAML scalar stops
+within about 30 ms of a deadline that passes while it reads, on an arm64 Mac; it used to read the whole scalar first,
+up to 1.4 s past the deadline.
+
+What still runs without a look at the limits is outside the parsers' loops. A garbage collection does not stop for a
+deadline: one on a heap of millions of parsed values takes tens of milliseconds (about 55 ms for the 2,000,000 objects
+of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stopped parse built takes 7 to 11 ms for
+20,000 TOML tables. A YAML or TOML parse copies its whole text into UTF-8 before it reads, about 150 ms for 160 million
+code units, and copies the JSON text it builds once more at the end. An import reads and decodes its file before that.
+
+Strings that `join`, `JSON.stringify`, `padStart`,
 `padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
 length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
 polls in 100 ms steps: without that every bounded run took at least 100 ms.

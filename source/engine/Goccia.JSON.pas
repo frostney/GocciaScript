@@ -37,10 +37,12 @@ const
   { the code units of one string's value, whitespace run or number's digits read between two polls, each poll one
     unit: a single long token stops too }
   JSON_POLL_CHARS = 4096;
-  { a number longer than this many code units is summarized in JNumber's own scan (at most
-    JSON_MAX_SIGNIFICANT_DIGITS significant digits plus a sticky digit) instead of copying the whole text into
-    StringToNumber: binary64 decimal conversion depends on at most 768 significant digits and whether any later digit
-    is nonzero }
+  { the code units of a whitespace run read inline before the loop that polls takes over (JWs) }
+  JSON_WS_INLINE = 32;
+  { a number longer than this many code units is read by JNumberLong, which polls as it scans and hands
+    StringToNumber a short text: its first JSON_MAX_SIGNIFICANT_DIGITS significant digits, a sticky '1' when a later
+    digit is not zero, and the exponent. StringToNumber keeps 768 significant digits and a sticky digit (NumericText),
+    fewer than these, so its cut and its rounding decide the value, as they do for the whole text }
   JSON_LONG_NUMBER_CHARS = 1024;
   JSON_MAX_SIGNIFICANT_DIGITS = 800;
   { exponent clamp for a summarized long number: larger than any string length, safe in Int64 }
@@ -149,31 +151,40 @@ begin
   else Result := ThrowError('SyntaxError', What + ' in JSON at position ' + UnicodeString(IntToStr(J.P - 1)));
 end;
 
-{ a run of whitespace code units: polls one unit per JSON_POLL_CHARS code units }
-function JWsSkip(var J: TJParser): Boolean; noinline;
-var PollLeft, Stop, Before: Integer;
+{ the rest of a run of white space that began at Start: read in pieces of JSON_POLL_CHARS code units counted from
+  Start, with a poll (one unit) after each whole piece, so the loop over a piece carries no count }
+function JWsSkip(var J: TJParser; Start: Integer): Boolean; noinline;
+var Base, C, TextEnd, Stop: PWideChar; Whole: Boolean;
 begin
-  PollLeft := JSON_POLL_CHARS;
+  Base := PWideChar(J.S);
+  C := Base + (J.P - 1);
+  TextEnd := Base + J.N;
+  Stop := Base + (Start - 1);
   while True do
   begin
-    Stop := J.P + PollLeft;
-    if Stop > J.N + 1 then Stop := J.N + 1;
-    Before := J.P;
-    while (J.P < Stop) and ((J.S[J.P] = ' ') or (J.S[J.P] = #9) or (J.S[J.P] = #10) or (J.S[J.P] = #13)) do Inc(J.P);
-    Dec(PollLeft, J.P - Before);
-    if PollLeft = 0 then
-    begin
-      PollLeft := JSON_POLL_CHARS;
-      if not PollInstructionUnits(1) then Exit(False);
-    end;
-    if (J.P < Stop) or (J.P > J.N) then Exit(True);
+    Stop := Stop + JSON_POLL_CHARS;
+    Whole := Stop <= TextEnd;
+    if not Whole then Stop := TextEnd;
+    while (C < Stop) and ((C^ = ' ') or (C^ = #9) or (C^ = #10) or (C^ = #13)) do Inc(C);
+    if (C < Stop) or not Whole then Break;
+    J.P := C - Base + 1;
+    if not PollInstructionUnits(1) then Exit(False);
   end;
+  J.P := C - Base + 1;
+  Result := True;
 end;
 
+{ white space between tokens. The first JSON_WS_INLINE code units of a run are read here, which covers the
+  indentation of a formatted document; a longer run goes on in JWsSkip }
 function JWs(var J: TJParser): Boolean; inline;
+var Start: Integer;
 begin
-  if (J.P <= J.N) and ((J.S[J.P] = ' ') or (J.S[J.P] = #9) or (J.S[J.P] = #10) or (J.S[J.P] = #13)) then
-    Exit(JWsSkip(J));
+  Start := J.P;
+  while (J.P <= J.N) and ((J.S[J.P] = ' ') or (J.S[J.P] = #9) or (J.S[J.P] = #10) or (J.S[J.P] = #13)) do
+  begin
+    Inc(J.P);
+    if J.P - Start = JSON_WS_INLINE then Exit(JWsSkip(J, Start));
+  end;
   Result := True;
 end;
 
@@ -298,7 +309,7 @@ function JNumberLongValue(var J: TJParser; Neg: Boolean; IntStart, IntEnd, FracS
   HasSticky, HasExp, ExpNeg: Boolean; ExpVal: Int64; var Res: TValue): Boolean; noinline;
 var
   IntLen, FracLen, SigLen, TakeFrac: Integer;
-  SignedExp, DecimalExp, DecimalOrder, LeadingFracZeros: Int64;
+  SignedExp, DecimalExp, LeadingFracZeros: Int64;
   Compact: UnicodeString;
 begin
   if HasExp then
@@ -319,17 +330,6 @@ begin
     begin
       TakeFrac := JSON_MAX_SIGNIFICANT_DIGITS - SigLen;
       if TakeFrac > FracLen then TakeFrac := FracLen;
-    end;
-    DecimalOrder := Int64(IntLen) - 1 + SignedExp;
-    if DecimalOrder > 308 then
-    begin
-      if Neg then Res := MkDouble(NegInfinity) else Res := MkDouble(Infinity);
-      Exit(True);
-    end;
-    if DecimalOrder < -324 then
-    begin
-      if Neg then Res := MkDouble(-0.0) else Res := MkInt(0);
-      Exit(True);
     end;
     DecimalExp := Int64(IntLen) - Int64(SigLen + TakeFrac) + SignedExp;
     Compact := '';
@@ -352,17 +352,6 @@ begin
     Exit(True);
   end;
   LeadingFracZeros := FirstFracNonZero - FracStart;
-  DecimalOrder := -LeadingFracZeros - 1 + SignedExp;
-  if DecimalOrder > 308 then
-  begin
-    if Neg then Res := MkDouble(NegInfinity) else Res := MkDouble(Infinity);
-    Exit(True);
-  end;
-  if DecimalOrder < -324 then
-  begin
-    if Neg then Res := MkDouble(-0.0) else Res := MkInt(0);
-    Exit(True);
-  end;
   SigLen := FracEnd - FirstFracNonZero;
   if SigLen > JSON_MAX_SIGNIFICANT_DIGITS then SigLen := JSON_MAX_SIGNIFICANT_DIGITS;
   DecimalExp := -LeadingFracZeros - Int64(SigLen) + SignedExp;

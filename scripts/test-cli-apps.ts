@@ -12945,11 +12945,11 @@ await section("Runner: TOML PrepareInput and YAML control-character scans end at
   }
 });
 
-await section("Runner: DataTreeToJSON serialization of a large tree ends at --timeout (#2999)...", async () => {
+await section("Runner: a YAML import of many large merges ends at --timeout (#2999)...", async () => {
   const tmp = makeNativeTmp();
   try {
     writeFileSync(join(tmp, "small.yaml"), "copies: [1]\n");
-    expectParseEndsNearDeadline("DataTreeToJSON", (scale) => {
+    expectParseEndsNearDeadline("YAML merges", (scale) => {
       const baseKeys = Array.from({ length: 2000 }, (_, i) => `k${i}: ${i}`).join(", ");
       const lines = [`base: &b { ${baseKeys} }`, "copies:"];
       for (let i = 0; i < 250 * scale; i++) lines.push("  - <<: *b");
@@ -12958,6 +12958,50 @@ await section("Runner: DataTreeToJSON serialization of a large tree ends at --ti
       const control = writeImportCase(tmp, "datatree-control", 'import { copies } from "./small.yaml";\nconsole.log("small " + copies.length);\n');
       return { script, control, args: [] };
     });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a parse stopped inside a long span leaves the next file of the run to parse (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each of the first three files reads one long span 40 times: 5,000,000 YAML or TOML comment lines, or
+    // 20,000,000 code units of JSON white space. A span charges one instruction per 4,096 code units, so the first
+    // read spends a budget of 4,000 inside it, while a parser that charged nothing there would finish all 40, and
+    // 40 reads take longer than the deadline of 60 ms on any machine.
+    const repeat = (call: string) => [
+      'console.log("parsing");',
+      `try { for (const _ of Array(40)) ${call}; console.log("finished"); }`,
+      'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+      "",
+    ].join("\n");
+    const files = [
+      ["1-yaml.js", 'import * as Y from "goccia:yaml";\nconst text = "# c\\n".repeat(5_000_000) + "a: 1\\n";\n' + repeat("Y.parse(text)")],
+      ["2-toml.js", 'import * as T from "goccia:toml";\nconst text = "# c\\n".repeat(5_000_000) + "a = 1\\n";\n' + repeat("T.parse(text)")],
+      ["3-json.js", 'const text = " ".repeat(20_000_000) + "1";\n' + repeat("JSON.parse(text)")],
+      ["4-after.js", 'import * as Y from "goccia:yaml";\nimport * as T from "goccia:toml";\n' +
+        'console.log([Y.parse("a: [1, 2]").a.length, T.parse("b = 3").b, JSON.parse("[4]")[0]].join(" "));\n'],
+    ].map(([name, body]) => {
+      const file = join(tmp, name);
+      writeFileSync(file, body);
+      return file;
+    });
+    for (const [limit, type] of [["--max-instructions=4000", "InstructionLimitError"], ["--timeout=60ms", "TimeoutError"]]) {
+      // one worker, so the four files run one after another in the same thread
+      const proc = spawnSync([RUNNER, "--output=json", "--jobs=1", limit, ...files], { stdout: "pipe", stderr: "pipe" });
+      const json = JSON.parse(proc.stdout.toString());
+      for (const [i, file] of json.files.slice(0, 3).entries()) {
+        const out: string[] = file?.output ?? [];
+        if (file?.ok !== false || file?.error?.type !== type || out.some((line) => /finished|caught|finally ran/.test(line)))
+          throw new Error(`${limit}: file ${i + 1} should end with ${type} inside its parse, got ${JSON.stringify(file?.error)} ` +
+            JSON.stringify(out));
+      }
+      const after = json.files[3];
+      if (after?.ok !== true || JSON.stringify(after?.output) !== JSON.stringify(["2 3 4"]))
+        throw new Error(`${limit}: the file after the stopped parses should parse, got ${JSON.stringify(after?.error)} ` +
+          JSON.stringify(after?.output));
+    }
   } finally {
     clean(tmp);
   }

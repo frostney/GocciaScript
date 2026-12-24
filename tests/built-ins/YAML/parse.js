@@ -612,6 +612,19 @@ legacyString: yes
     expect(value.legacyString).toBe("yes");
   });
 
+  test("reads the special floats with separators in them", () => {
+    // separators are dropped before .inf and .nan are looked for, as for every other float
+    const value = YAML.parse("a: ._inf\nb: -._inf\nc: .n_an\nd: +.I_NF\ne: _.inf\nf: _-.inf\ng: _.nan\nh: _x\n");
+    expect(value.a).toBe(Infinity);
+    expect(value.b).toBe(-Infinity);
+    expect(Number.isNaN(value.c)).toBe(true);
+    expect(value.d).toBe(Infinity);
+    expect(value.e).toBe(Infinity);
+    expect(value.f).toBe(-Infinity);
+    expect(Number.isNaN(value.g)).toBe(true);
+    expect(value.h).toBe("_x");
+  });
+
   test("leaves invalid implicit numeric scalars as strings", () => {
     const value = YAML.parse(`
 doubleUnderscore: 1__2

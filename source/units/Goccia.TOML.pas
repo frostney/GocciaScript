@@ -81,6 +81,7 @@ type
     procedure Advance(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
     procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
     procedure PollWork;
+    function TextRunEnd(const AStop: Char): Integer;
     procedure AppendCodePoint(var ATarget: string;
       const ACodePoint: Cardinal);
     procedure AssignValue(const ATargetTable: TGocciaTOMLNode;
@@ -177,6 +178,13 @@ begin
   Result := (Ord(AChar) < 32) or (Ord(AChar) = 127);
 end;
 
+{ a code unit a comment holds as it is: no line break and no control
+  character but tab }
+function IsCommentText(const AChar: Char): Boolean;
+begin
+  Result := ((Ord(AChar) >= 32) and (Ord(AChar) <> 127)) or (AChar = #9);
+end;
+
 function IsDigit(const AChar: Char): Boolean;
 begin
   Result := (AChar >= '0') and (AChar <= '9');
@@ -251,12 +259,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for C in AText do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if C <> '_' then
     begin
       Inc(I);
@@ -333,12 +336,7 @@ begin
       PollLeft := DATA_WORK_POLL_CHARS;
       for C in Digits do
       begin
-        Dec(PollLeft);
-        if PollLeft = 0 then
-        begin
-          PollLeft := DATA_WORK_POLL_CHARS;
-          CheckDataWork;
-        end;
+        StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
         if Copy(AToken, 1, 2) = '0o' then
           Value64 := (Value64 * 8) + Ord(C) - Ord('0')
         else
@@ -490,7 +488,7 @@ begin
       Inc(I);
     end;
     if I <= TextLength then
-      CheckDataWork;
+      CheckDataLimits;
   end;
 end;
 
@@ -515,7 +513,7 @@ begin
     SkipBlankLinesAndComments;
     while not IsAtEnd do
     begin
-      CheckDataWork;
+      PollWork;
       if PeekChar = '[' then
         ParseTableHeader
       else
@@ -572,6 +570,28 @@ procedure TGocciaTOMLParser.PollWork;
 begin
   FWorkPollLeft := DATA_WORK_POLL_CHARS;
   CheckDataWork;
+end;
+
+{ where the run of comment text (IsCommentText) that starts at FIndex ends,
+  short of AStop and a backslash when AStop is '"' (#0 for a comment), and at
+  the next poll at most, so that Advance over it polls when it is due and the
+  scan carries no count of its own }
+function TGocciaTOMLParser.TextRunEnd(const AStop: Char): Integer;
+var
+  C: Char;
+  Stop: Integer;
+begin
+  Stop := FIndex + FWorkPollLeft;
+  if Stop > Length(FText) + 1 then
+    Stop := Length(FText) + 1;
+  Result := FIndex;
+  while Result < Stop do
+  begin
+    C := FText[Result];
+    if not IsCommentText(C) or (C = AStop) or ((AStop = '"') and (C = '\')) then
+      Break;
+    Inc(Result);
+  end;
 end;
 
 procedure TGocciaTOMLParser.StepWork(const ACount: Integer);
@@ -637,11 +657,12 @@ begin
   if not Result then
     Exit;
 
+  Advance;
   while not IsAtEnd and not IsNewlineChar(CurrentChar) do
   begin
-    if IsControlCharacter(CurrentChar) and (CurrentChar <> #9) then
+    if not IsCommentText(CurrentChar) then
       RaiseParseError('Comments cannot contain control characters.');
-    Advance;
+    Advance(TextRunEnd(#0) - FIndex);
   end;
 end;
 
@@ -713,7 +734,7 @@ function TGocciaTOMLParser.ParseBasicString(const AMultiline,
   AIsKey: Boolean): string;
 var
   Buffer: string;
-  QuoteRun, StartIndex: Integer;
+  QuoteRun, RunEnd, StartIndex: Integer;
 begin
   Buffer := '';
   if AMultiline then
@@ -841,8 +862,13 @@ begin
     if IsControlCharacter(CurrentChar) and (CurrentChar <> #9) then
       RaiseParseError('Basic strings cannot contain control characters.');
 
-    Buffer := Buffer + CurrentChar;
-    Advance;
+    // this code unit and the plain text after it, copied at once
+    if CurrentChar = '"' then
+      RunEnd := FIndex + 1
+    else
+      RunEnd := TextRunEnd('"');
+    Buffer := Buffer + Copy(FText, FIndex, RunEnd - FIndex);
+    Advance(RunEnd - FIndex);
   end;
 
   if AIsKey then
@@ -855,7 +881,7 @@ function TGocciaTOMLParser.ParseLiteralString(const AMultiline,
   AIsKey: Boolean): string;
 var
   Buffer: string;
-  QuoteRun: Integer;
+  QuoteRun, RunEnd: Integer;
 begin
   Buffer := '';
   if AMultiline then
@@ -902,8 +928,13 @@ begin
     if IsControlCharacter(CurrentChar) and (CurrentChar <> #9) then
       RaiseParseError('Literal strings cannot contain control characters.');
 
-    Buffer := Buffer + CurrentChar;
-    Advance;
+    // this code unit and the plain text after it, copied at once
+    if CurrentChar = '''' then
+      RunEnd := FIndex + 1
+    else
+      RunEnd := TextRunEnd('''');
+    Buffer := Buffer + Copy(FText, FIndex, RunEnd - FIndex);
+    Advance(RunEnd - FIndex);
   end;
 
   if AIsKey then
@@ -1269,7 +1300,7 @@ var
 begin
   EnterDataDepth('TOML parsing');
   try
-    CheckDataWork;
+    PollWork;
     Result := TGocciaTOMLNode.CreateArray(FTree.NewArray);
     try
       Advance;
@@ -1282,7 +1313,7 @@ begin
 
       while True do
       begin
-        CheckDataWork;
+        PollWork;
         ElementNode := ParseValue(',]');
         Result.Items.Add(ElementNode);
         Result.Value.Add(ElementNode.Value);
@@ -1322,7 +1353,7 @@ var
 begin
   EnterDataDepth('TOML parsing');
   try
-    CheckDataWork;
+    PollWork;
     InlineNode := TGocciaTOMLNode.CreateTable(FTree.NewObject, False, False,
       True, False);
     try
@@ -1336,7 +1367,7 @@ begin
 
       while True do
       begin
-        CheckDataWork;
+        PollWork;
         KeyPath := ParseKeyPath;
         SkipWhitespace(True);
         if CurrentChar <> '=' then
@@ -1472,12 +1503,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     C := AText[I];
     if C = '_' then
     begin
@@ -1563,12 +1589,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for C in Digits do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     Value64 := (Value64 * 8) + Ord(C) - Ord('0');
   end;
   if Value64 > UInt64(High(Int64)) then
@@ -1595,12 +1616,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for C in Digits do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     Value64 := (Value64 * 2) + Ord(C) - Ord('0');
   end;
   if Value64 > UInt64(High(Int64)) then

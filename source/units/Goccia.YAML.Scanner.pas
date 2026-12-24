@@ -406,12 +406,7 @@ begin
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 2 to Length(AName) do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := DATA_WORK_POLL_CHARS;
-      CheckDataWork;
-    end;
+    StepDataWork(PollLeft, DATA_WORK_POLL_CHARS);
     if AName[I] = ':' then
       Exit(True);
     if not (IsAlphaCharacter(AName[I]) and (AName[I] <> '_')) and
@@ -492,7 +487,7 @@ begin
       Inc(I);
     end;
     if I <= TextLength then
-      CheckDataWork;
+      CheckDataLimits;
   end;
 end;
 
@@ -1128,6 +1123,9 @@ begin
     FetchStreamStart;
     Exit;
   end;
+  { each token's scan, with the blanks and comments before it, counts its own
+    code units: only a long one is charged (StepWork) }
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
   SkipToNextToken;
   StaleSimpleKeys;
   UnrollIndent(FMark.Column);
