@@ -81,3 +81,5 @@ Goccia lines break where the default build gained the JIT.
   barometer report both modes, whichever way that question is decided.
 
 **Refined by [ADR 0234](0234-the-barometer-also-measures-jsc-with-its-jit.md):** the barometer also charts JSC with its JIT, for scale, as a line of its own.
+
+**Superseded in part by [ADR 0318](0318-the-performance-page-compares-on-one-cpu-and-sends-one-view.md):** only GocciaScript is drawn over time, with its JIT and as the interpreter. The other engines are bars beside it, each a median on one CPU, in place of a line each.

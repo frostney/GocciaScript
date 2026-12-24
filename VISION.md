@@ -30,10 +30,11 @@ Applications embed GocciaScript to add scripting. Today the host is a FreePascal
 
 An engine starts with modern defaults: the recommended language profile (arrow functions, classes, modules, strict semantics, `let`/`const`) and no dynamic code generation. They are the starting point for new code, not a limit on what the engine supports. A host changes the ones it needs with these knobs:
 
-- **`Engine.Compatibility`** — The ECMAScript forms the recommended profile leaves out, and new Annex B surfaces ([ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md)); the command-line hosts expose each as a `--compat-*` flag
-- **`Engine.FunctionConstructor.Enabled`** — The `Function()` constructor (`--unsafe-function-constructor`)
-- **`EnableShadowRealm`** — The `ShadowRealm` global (`--unsafe-shadowrealm`)
-- **`EnableEval`** — The `eval()` global, through the engine API only, with no command-line flag or config key ([ADR 0179](docs/adr/0179-eval-is-an-engine-only-opt-in-installer.md))
+- **The compatibility fields of `Profile`** — The ECMAScript forms the recommended profile leaves out, and new Annex B surfaces ([ADR 0177](docs/adr/0177-annex-b-is-part-of-the-test262-conformance-target.md)); the command-line hosts expose each as a `--compat-*` flag
+- **`Profile.FunctionCtor`** — The `Function()` constructor (`--unsafe-function-constructor`)
+- **`Profile.ShadowRealm`** — The `ShadowRealm` global (`--unsafe-shadowrealm`)
+
+There is no such knob for `eval()`: the host removes the global from every realm.
 
 Compatibility flags are supported customization for running the whole of ECMAScript, not escape hatches. What scripts may reach outside the process is a separate setting, the capability set the host grants. See [Language](docs/language.md) for the profile and every compatibility path, and [Embedding — Changing the Defaults](docs/embedding.md#changing-the-defaults) for the knobs together.
 
@@ -56,7 +57,7 @@ GocciaScript also tracks TC39 proposals, including stage 1 and stage 2 proposals
 
 ## Performance
 
-An application that embeds GocciaScript runs its scripts at the engine's speed, so excellent performance is a goal. The [Performance Barometer](https://www.gocciascript.dev/performance) shows what the current builds measure beside other engines, and [Benchmarks](docs/benchmarks.md) explains how. This work is planned:
+An application that embeds GocciaScript runs its scripts at the engine's speed, so excellent performance is a goal. The [Performance page](https://www.gocciascript.dev/performance) shows what the current builds measure beside other engines, and [Benchmarks](docs/benchmarks.md) explains how. This work is planned:
 
 - **`.gcbundle` bytecode artifacts**, so a host can ship compiled code instead of source; they are part of 1.0
 - **A baseline JIT on every target** (1.1.0), with the interpreter as the tier of record; today only Linux x86-64 has one
@@ -75,7 +76,7 @@ AI agents need to run the code they generate in a constrained environment. `Gocc
 
 See [Permissions — Sandbox mode](docs/permissions.md#sandbox-mode) for the full contract.
 
-The sandbox is a *reduced attack surface*, not a formally verified security boundary. The engine has not been audited by a third party. The sandboxing relies on the host not exposing dangerous APIs and not opting in to `eval` (`EnableEval`), `--unsafe-function-constructor` or `--unsafe-shadowrealm` (each of which re-enables dynamic code generation, via `eval()`, `Function()` and `ShadowRealm.prototype.evaluate` respectively).
+The sandbox is a *reduced attack surface*, not a formally verified security boundary. The engine has not been audited by a third party. The sandboxing relies on the host not exposing dangerous APIs and not opting in to `--unsafe-function-constructor` or `--unsafe-shadowrealm` (each of which re-enables dynamic code generation, via `Function()` and `ShadowRealm.prototype.evaluate` respectively).
 
 ## Toolchain
 

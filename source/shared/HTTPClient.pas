@@ -1433,6 +1433,7 @@ end;
 const
   MALFORMED_CHUNK_ERROR = 'Invalid HTTP response: malformed chunked body';
   NO_HEADER_TERMINATOR_ERROR = 'Invalid HTTP response: no header terminator';
+  UNASKED_UPGRADE_ERROR = 'Invalid HTTP response: an upgrade no request asked for';
 
 { A chunk-size line's size: one or more hexadecimal digits and nothing else.
   A size larger than any Integer parses to HTTP_LENGTH_OVERSIZED, which every body
@@ -1588,7 +1589,7 @@ function ReadResponse(const ASock: TSocket;
 var
   Buf: array[0..RECV_BUF_SIZE - 1] of Byte;
   RawHeader: TBytes;
-  N, HeaderEnd, I, J, ContentLen, ChunkSize: Integer;
+  N, HeaderEnd, Interim, InterimBytes, I, J, ContentLen, ChunkSize: Integer;
   DeclaredLength: Int64;
   TrailerBytes: Integer;
   Line, HeaderBlock, Protocol: string;
@@ -1600,7 +1601,7 @@ var
   ChunkBuf: TBytes;
   ChunkBufLimit: Integer;
   Remaining: Integer;
-  Persistent, FramingInDoubt: Boolean;
+  HasAnswered, MayBeRepeated, Persistent, FramingInDoubt: Boolean;
   TransferEncodingFields: Integer;
 
   function RemainingTimeoutMilliseconds: Integer;
@@ -1674,6 +1675,61 @@ var
     if Result < 0 then
       raise EHTTPError.Create('HTTP connection failed while reading the response');
   end;
+
+  { Reads until RawHeader holds a whole response head, and sets HeaderEnd to
+    where its last line ends. }
+  procedure ReceiveHead;
+  begin
+    HeaderEnd := FindHeaderTerminator(RawHeader);
+    while HeaderEnd < 0 do
+    begin
+      try
+        N := Receive(Buf, RECV_BUF_SIZE);
+      except
+        on E: Exception do
+        begin
+          { On a reused connection, a failed read before the first byte (a
+            reset, or the TLS backend's read error) is no response at all; a
+            timeout stays a timeout. }
+          if AReused and not HasAnswered and not DeadlinePassed(ADeadlineNs) then
+            raise EHTTPNoResponse.Create(E.Message);
+          raise;
+        end;
+      end;
+      if (N <= 0) and not HasAnswered then
+        raise EHTTPNoResponse.Create(NO_HEADER_TERMINATOR_ERROR);
+      if N <= 0 then
+        raise EHTTPError.Create(NO_HEADER_TERMINATOR_ERROR);
+      if not HasAnswered then
+        ARecorder.BeginStep(hesReceive);
+      HasAnswered := True;
+      if N > MAX_HTTP_RESPONSE_HEADER_BYTES - InterimBytes -
+         Length(RawHeader) then
+        raise EHTTPError.CreateFmt(HTTP_RESPONSE_LIMIT_MESSAGE,
+          [MAX_HTTP_RESPONSE_HEADER_BYTES]);
+      AppendBytes(RawHeader, @Buf[0], N, MAX_HTTP_RESPONSE_HEADER_BYTES);
+      HeaderEnd := FindHeaderTerminator(RawHeader);
+    end;
+  end;
+
+  { The status of the head in RawHeader when it is an interim response's (RFC
+    9110 section 15.2), or 0. }
+  function InterimStatus: Integer;
+  const
+    { where IsStatusLine finds the code }
+    CODE_START = 10;
+    CODE_LENGTH = 3;
+  var
+    StatusLine: string;
+  begin
+    StatusLine := IsomorphicDecode(RawHeader, 0, FindCRLF(RawHeader));
+    if not IsStatusLine(StatusLine) then
+      Exit(0);
+    Result := StrToInt(Copy(StatusLine, CODE_START, CODE_LENGTH));
+    if (Result < HTTP_STATUS_FIRST) or (Result >= HTTP_STATUS_FIRST_FINAL) then
+      Result := 0;
+  end;
+
 begin
   Result.StatusCode := 0;
   Result.StatusText := '';
@@ -1681,35 +1737,21 @@ begin
   SetLength(Result.Body, 0);
   Result.Reusable := False;
 
-  // Read until we find the end of headers (CRLFCRLF)
+  { The header limit holds for the final head and the interim ones before it
+    together, so a server cannot send those without end. }
   SetLength(RawHeader, 0);
-  HeaderEnd := -1;
+  HasAnswered := False;
+  InterimBytes := 0;
   repeat
-    try
-      N := Receive(Buf, RECV_BUF_SIZE);
-    except
-      on E: Exception do
-      begin
-        { On a reused connection, a failed read before the first byte (a
-          reset, or the TLS backend's read error) is no response at all; a
-          timeout stays a timeout. }
-        if AReused and (Length(RawHeader) = 0) and
-           not DeadlinePassed(ADeadlineNs) then
-          raise EHTTPNoResponse.Create(E.Message);
-        raise;
-      end;
-    end;
-    if (N <= 0) and (Length(RawHeader) = 0) then
-      raise EHTTPNoResponse.Create(NO_HEADER_TERMINATOR_ERROR);
-    if N <= 0 then Break;
-    if Length(RawHeader) = 0 then
-      ARecorder.BeginStep(hesReceive);
-    AppendBytes(RawHeader, @Buf[0], N, MAX_HTTP_RESPONSE_HEADER_BYTES);
-    HeaderEnd := FindHeaderTerminator(RawHeader);
-  until HeaderEnd >= 0;
-
-  if HeaderEnd < 0 then
-    raise EHTTPError.Create(NO_HEADER_TERMINATOR_ERROR);
+    ReceiveHead;
+    Interim := InterimStatus;
+    if Interim = 0 then
+      Break;
+    if Interim = HTTP_STATUS_SWITCHING_PROTOCOLS then
+      raise EHTTPError.Create(UNASKED_UPGRADE_ERROR);
+    Inc(InterimBytes, HeaderEnd + 4);
+    RemoveLeadingBytes(RawHeader, HeaderEnd + 4);
+  until False;
 
   // Split headers from any body bytes already received
   HeaderBlock := IsomorphicDecode(RawHeader, 0, HeaderEnd);
@@ -1722,17 +1764,25 @@ begin
   else
     SetLength(BodyBytes, 0);
 
-  // Parse status line: "HTTP/1.1 200 OK"
+  // Split the status line, "HTTP/1.1 200 OK", from the header lines, if any
   I := Pos(CRLF, HeaderBlock);
   if I > 0 then
-    Line := Copy(HeaderBlock, 1, I - 1)
+  begin
+    Line := Copy(HeaderBlock, 1, I - 1);
+    Delete(HeaderBlock, 1, I + 1);
+  end
   else
+  begin
     Line := HeaderBlock;
+    HeaderBlock := '';
+  end;
 
   { On a reused connection, bytes the previous response left behind are no
     status line: the connection is given up before any of them is read as
-    a body. }
-  if AReused and not IsStatusLine(Line) then
+    a body. A server that sent an interim response has the request, which is
+    then never made twice. }
+  MayBeRepeated := AReused and (InterimBytes = 0);
+  if MayBeRepeated and not IsStatusLine(Line) then
     raise EHTTPNoResponse.Create('Invalid HTTP response: malformed status line');
   { HTTP/1.1 connections persist unless a Connection field says close
     (RFC 9112 section 9.3); an HTTP/1.0 one is never reused here. }
@@ -1756,11 +1806,10 @@ begin
   end;
   { RFC 9110 section 15.5.9: a server says 408 as it closes an idle
     connection, and the request may be sent again on another one. }
-  if AReused and (Result.StatusCode = HTTP_STATUS_REQUEST_TIMEOUT) then
+  if MayBeRepeated and (Result.StatusCode = HTTP_STATUS_REQUEST_TIMEOUT) then
     raise EHTTPNoResponse.Create('HTTP connection closed while it was idle');
 
   // Parse header lines
-  HeaderBlock := Copy(HeaderBlock, Pos(CRLF, HeaderBlock) + 2, Length(HeaderBlock));
   SetLength(Lines, 0);
   while Length(HeaderBlock) > 0 do
   begin
@@ -1820,8 +1869,7 @@ begin
 
   if AIsHead or HTTPStatusHasNoBody(Result.StatusCode) then
   begin
-    Result.Reusable := Persistent and (Result.StatusCode div 100 <> 1) and
-      (Length(BodyBytes) = 0);
+    Result.Reusable := Persistent and (Length(BodyBytes) = 0);
     Exit;
   end;
   { A redirect the caller will refuse whatever its body holds (redirect

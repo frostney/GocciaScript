@@ -230,6 +230,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path == "/interim":
+            self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+            self.wfile.write(b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n")
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal")
+        elif self.path == "/bare":
+            self.wfile.write(b"HTTP/1.1 204 No Content\r\n\r\n")
         elif self.path == "/nul-header":
             body = b"ok"
             self.send_response(200)
