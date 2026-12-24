@@ -10,6 +10,7 @@ import { captureClientEvent } from "@/components/analytics";
 import { AnimatedOutput } from "@/components/animated-output";
 import { useRunShortcut } from "@/components/command-tabs";
 import { ConsolePanel } from "@/components/console-panel";
+import { EditorHint } from "@/components/editor-hint";
 import { HighlightedCode } from "@/components/highlighted-code";
 import {
   CopyIcon,
@@ -67,6 +68,7 @@ import {
   isModeSelectable,
   type PlaygroundModeSupport,
 } from "@/lib/share";
+import { useTabLeaves } from "@/lib/use-tab-leaves";
 import {
   type BrowserEngineEntry,
   DEFAULT_EXECUTION_MODE,
@@ -504,6 +506,8 @@ export function Playground({
   const versionId = useId();
   const browserRunId = useId();
   const editorId = useId();
+  const editorHintId = useId();
+  const tabLeaves = useTabLeaves();
 
   // The dropdown shows whatever `vendor/manifest.json` advertised, in the
   // server's order. Fall back to a single `nightly` entry when the manifest
@@ -1310,6 +1314,7 @@ export function Playground({
 
   return (
     <div className="pg-shell pg-full">
+      <h1 className="sr-only">Playground</h1>
       <div className="pg-toolbar">
         <div className="pg-toolbar-icons">
           <IconButton
@@ -1573,6 +1578,7 @@ export function Playground({
                   ref={taRef}
                   id={editorId}
                   aria-label={`GocciaScript editor — ${example.label}`}
+                  aria-describedby={editorHintId}
                   spellCheck={false}
                   value={code}
                   onChange={(e) => {
@@ -1586,6 +1592,7 @@ export function Playground({
                   }}
                   onScroll={syncScroll}
                   onKeyDown={(e) => {
+                    if (tabLeaves(e)) return;
                     const target = e.currentTarget;
                     const s = target.selectionStart;
                     const en = target.selectionEnd;
@@ -1745,6 +1752,7 @@ export function Playground({
                     }
                   }}
                 />
+                <EditorHint id={editorHintId} />
               </div>
             </div>
           </div>
@@ -1770,7 +1778,7 @@ export function Playground({
                 {output.length} lines
               </span>
             </div>
-            <ConsolePanel>
+            <ConsolePanel label="Output">
               <AnimatedOutput
                 // Run id derived from the output identity — bumping the
                 // banner / clearing for a new execution remounts the

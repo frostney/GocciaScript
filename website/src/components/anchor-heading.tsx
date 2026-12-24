@@ -40,6 +40,19 @@ function AnchorLink({ slug }: { slug: string }) {
   );
 }
 
+export function AnchorH1({ id, children, className }: Props) {
+  const slug = id ?? slugify(extractText(children));
+  return (
+    <h1
+      id={slug}
+      className={`anchor-heading${className ? ` ${className}` : ""}`}
+    >
+      {children}
+      <AnchorLink slug={slug} />
+    </h1>
+  );
+}
+
 export function AnchorH2({ id, children, className }: Props) {
   const slug = id ?? slugify(extractText(children));
   return (

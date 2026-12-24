@@ -298,7 +298,7 @@ function HeroRunnableCard({ code }: { code: string }) {
           />
         </div>
       </div>
-      <ConsolePanel className="hero-console">
+      <ConsolePanel label="Output" className="hero-console">
         <AnimatedOutput
           runKey={runTick}
           lines={
@@ -721,7 +721,10 @@ console.log("total:", total);`;
                   id={panelConsoleId}
                   aria-labelledby={tabConsoleId}
                 >
-                  <ConsolePanel className="arch-console">
+                  <ConsolePanel
+                    label="Output of the bundle"
+                    className="arch-console"
+                  >
                     <AnimatedOutput
                       runKey={`console-${active}`}
                       showCaret={false}

@@ -1,11 +1,14 @@
 "use client";
 
-import { useRef } from "react";
+import { useId, useRef } from "react";
+import { EditorHint } from "@/components/editor-hint";
 import { highlightGoccia, highlightJson, type Token } from "@/lib/highlight";
+import { useTabLeaves } from "@/lib/use-tab-leaves";
 
 type Language = "goccia" | "json";
 
 export function HighlightedTextarea({
+  label,
   value,
   onChange,
   language = "goccia",
@@ -13,6 +16,8 @@ export function HighlightedTextarea({
   lineNumbers = false,
   onSubmit,
 }: {
+  /** What the editor holds, for a screen reader. */
+  label: string;
   value: string;
   onChange: (next: string) => void;
   language?: Language;
@@ -27,6 +32,9 @@ export function HighlightedTextarea({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const hlRef = useRef<HTMLPreElement>(null);
   const gutterRef = useRef<HTMLPreElement>(null);
+
+  const hintId = useId();
+  const tabLeaves = useTabLeaves();
 
   const sync = () => {
     if (taRef.current && hlRef.current) {
@@ -77,11 +85,14 @@ export function HighlightedTextarea({
         <textarea
           ref={taRef}
           className="hta-ta"
+          aria-label={label}
+          aria-describedby={hintId}
           spellCheck={false}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onScroll={sync}
           onKeyDown={(e) => {
+            if (tabLeaves(e)) return;
             if (e.key === "Tab") {
               e.preventDefault();
               const target = e.currentTarget;
@@ -104,6 +115,7 @@ export function HighlightedTextarea({
             }
           }}
         />
+        <EditorHint id={hintId} />
       </div>
     </div>
   );
