@@ -12697,20 +12697,21 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * quarter of the way into the parse. A control that starts the same parse and
  * fails at once (`controlParses`) has already spent the time to copy the text
  * and to give the copy back, so its own time is a limit inside the span: the
- * run has the giving back still to do by then. The limited run ends in an
- * error, which reports only its end-to-end time, so that time is held against
- * the script's fastest end-to-end time: the limited run must end with the
- * timeout error at least a quarter of a parse earlier than the script ever
- * ended. That leaves the stop itself half a parse or more. It may first finish
- * the parser's copy of the text, and gives the copy back before the run ends:
- * with the longest white space text, 79 to 122 ms on Linux, up to 0.47 of its
- * parse. A parse that runs on to its end ends no earlier than the script. The
- * limited run must also have printed "parsing", since a stop before the parse
- * says nothing about it, and not "finished". A parse too short to hold a limit,
- * even at the largest size, fails the case instead of passing it, unless the
- * section checked the span with no time window first (`windowFree`), which then
- * decides. A limited run that a busy machine delayed gets two more attempts,
- * each timed anew.
+ * run has the giving back still to do by then. That holds only where the span
+ * is the first part of the parse that asks about the limit. The limited run
+ * ends in an error, which reports only its end-to-end time, so that time is
+ * held against the script's fastest end-to-end time: the limited run must end
+ * with the timeout error at least a quarter of a parse earlier than the script
+ * ever ended. That leaves the stop itself half a parse or more. It may first
+ * finish the parser's copy of the text, and gives the copy back before the run
+ * ends: with the longest white space text, 79 to 122 ms on Linux, up to 0.47
+ * of its parse. A parse that runs on to its end ends no earlier than the
+ * script. The limited run must also have printed "parsing", since a stop
+ * before the parse says nothing about it, and not "finished". A parse too
+ * short to hold a limit, even at the largest size, fails the case instead of
+ * passing it, unless the section checked the span with no time window first
+ * (`windowFree`), which then decides. A limited run that a busy machine
+ * delayed gets two more attempts, each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
@@ -13036,14 +13037,14 @@ await section("Runner: a run of TOML comment lines ends at --timeout (#2999)..."
         "",
       ].join("\n"));
       // the control's text is as long and starts with "=": the parse copies it and scans it for control characters,
-      // then fails at its first character, so the limit, the control's time, falls inside the comment lines
+      // then fails at its first character, so the limit, set past the control's time, falls inside the comment lines
       writeFileSync(control, [
         `import * as TOML from "goccia:toml";\nconst text = ("=" + " ".repeat(1048575)).repeat(${pieces});`,
         'console.log("parsing");',
         'try { TOML.parse(text); } catch (e) { console.log("built " + text.length); }',
         "",
       ].join("\n"));
-      return { script, control, args: [], largest: pieces === most, controlParses: true };
+      return { script, control, args: [], largest: pieces === most };
     }, 200, "its --max-instructions check");
   } finally {
     clean(tmp);
