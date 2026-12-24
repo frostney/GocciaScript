@@ -1,0 +1,40 @@
+{
+  "description": "Run JavaScript and TypeScript in a sandbox: the GocciaScript engine as WebAssembly, for Node, browsers, just-bash and eve",
+  "keywords": [
+    "javascript",
+    "typescript",
+    "sandbox",
+    "webassembly",
+    "wasm",
+    "agents",
+    "just-bash",
+    "eve"
+  ],
+  "homepage": "https://www.gocciascript.dev",
+  "bugs": "https://github.com/frostney/GocciaScript/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frostney/GocciaScript.git",
+    "directory": "packages/gocciascript"
+  },
+  "license": "MIT",
+  "type": "module",
+  "bin": { "gocciascript": "cli.js" },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "browser": "./browser.js",
+      "default": "./index.js"
+    },
+    "./just-bash": { "types": "./just-bash.d.ts", "default": "./just-bash.js" },
+    "./eve": { "types": "./eve.d.ts", "default": "./eve.js" },
+    "./GocciaRunner.wasm": "./GocciaRunner.wasm",
+    "./package.json": "./package.json"
+  },
+  "engines": { "node": ">=22.12" },
+  "peerDependencies": { "eve": "^1.25.0", "just-bash": "^3.6.0" },
+  "peerDependenciesMeta": {
+    "eve": { "optional": true },
+    "just-bash": { "optional": true }
+  }
+}

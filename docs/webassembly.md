@@ -10,6 +10,7 @@
 - **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
+- **An npm package** — `packages/gocciascript` wraps the runner's module for Node, Bun and browsers, and shares its WASI host with the playground
 
 ## Building
 
@@ -284,6 +285,38 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 [Running in the browser](../website/README.md#running-in-the-browser),
 [ADR 0236](adr/0236-playground-runs-webassembly-modules-in-the-browser.md) and
 [ADR 0247](adr/0247-playground-runs-in-the-browser-by-default.md).
+
+## The npm package
+
+`packages/gocciascript` is the source of the npm package `gocciascript`
+([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). The package is not published yet. Its
+[README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
+
+- **The host is shared.** `src/wasi-shim.ts`, `src/fetch-device.ts`, `src/icu-data.ts` and `src/wasm-capabilities.ts`
+  serve the playground too, whose worker imports them. The website's tests cover them.
+- **A run** is one instance of the module in a worker: `src/run-request.ts` turns the options into
+  [sandbox mode](build-system.md#gocciarunner-sandbox-mode)'s command line and its JSON diff into the result, and
+  `src/runner.ts` keeps the workers, which later runs use again. The compiled module is shared; an instance, its memory
+  and its files never are.
+- **On Node** the worker asks the thread that started it for ICU's data and for each request of a script, and blocks
+  until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
+  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker does both itself.
+- **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
+  on `node:wasi` instead, on the real files.
+
+Build the package from a directory with the archive's layout, such as an extracted `wasm32-wasip1` archive, and test
+the tarball in projects that install it:
+
+```bash
+cd packages/gocciascript
+bun install
+bun scripts/build.ts --version 0.0.0-dev --wasm <directory> --out /tmp/gocciascript
+bun scripts/test.ts --package /tmp/gocciascript node
+```
+
+`scripts/test.ts` also takes `bun`, `eve` (an agent in development and as a deployment) and `browser` (Vite and Next.js
+in Chromium, Firefox and WebKit, after `npx playwright install`). The job `npm-package` of `pr.yml` runs them on the
+modules of the `wasm` job.
 
 ## Testing
 
