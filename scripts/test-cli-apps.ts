@@ -24530,6 +24530,9 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
         combined: normalizeLineEndings(`${proc.stdout.toString()}\n${proc.stderr.toString()}`),
       };
     };
+    // The position whole: ":5:1" is not found in ":5:12".
+    const reports = (text: string, position: string) =>
+      text.split(position).slice(1).some((rest) => !/^\d/.test(rest));
 
     // 1. Uncaught runtime error on same line after JSX element (.jsx and .tsx), plus --output=json.
     const sameLineSrc = [
@@ -24542,7 +24545,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       writeFileSync(file, sameLineSrc);
       const res = runRaw([RUNNER, file]);
       if (res.exitCode === 0) throw new Error(`same-line.${ext} should fail`);
-      if (!res.combined.includes(`--> ${file}:2:43`)) {
+      if (!reports(res.combined, `--> ${file}:2:43`)) {
         throw new Error(`same-line.${ext}: expected --> ${file}:2:43, got:\n${res.combined}`);
       }
       if (!res.combined.includes('2 | const e = <p a="1" b="2">x</p>; const y = missingVar;')) {
@@ -24568,7 +24571,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       const file = join(tmp, `multi-${label}.jsx`);
       writeFileSync(file, multiLines.join(sep));
       const res = runRaw([RUNNER, file]);
-      if (res.exitCode === 0 || !res.combined.includes(`--> ${file}:5:11`)) {
+      if (res.exitCode === 0 || !reports(res.combined, `--> ${file}:5:11`)) {
         throw new Error(`multi-${label}.jsx: expected --> ${file}:5:11, got:\n${res.combined}`);
       }
     }
@@ -24603,7 +24606,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       ].join("\n"),
     );
     const rejRes = runRaw([RUNNER, rejFile]);
-    if (rejRes.exitCode === 0 || !rejRes.combined.includes(`--> ${rejFile}:5:16`)) {
+    if (rejRes.exitCode === 0 || !reports(rejRes.combined, `--> ${rejFile}:5:16`)) {
       throw new Error(`rejection.jsx: expected --> ${rejFile}:5:16, got:\n${rejRes.combined}`);
     }
 
@@ -24623,7 +24626,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       ].join("\n"),
     );
     const trRes = runRaw([TESTRUNNER, "--no-progress", trFile]);
-    if (trRes.exitCode === 0 || !trRes.combined.includes(`${trFile}:6:10`)) {
+    if (trRes.exitCode === 0 || !reports(trRes.combined, `${trFile}:6:10`)) {
       throw new Error(`tr-fail.jsx: expected failure at ${trFile}:6:10, got:\n${trRes.combined}`);
     }
 
@@ -24644,8 +24647,8 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     const warnRes = runRaw([RUNNER, "--warning-unsupported-features", warnFile]);
     if (
       warnRes.exitCode === 0 ||
-      !warnRes.combined.includes(`--> ${warnFile}:5:1`) ||
-      !warnRes.combined.includes(`--> ${warnFile}:6:1`)
+      !reports(warnRes.combined, `--> ${warnFile}:5:1`) ||
+      !reports(warnRes.combined, `--> ${warnFile}:6:1`)
     ) {
       throw new Error(`warn-after-jsx.jsx: expected warning at 5:1 and error at 6:1, got:\n${warnRes.combined}`);
     }
@@ -24671,8 +24674,8 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     const profCompileRes = runRaw([RUNNER, "--profile=compile", profFile]);
     if (
       profCompileRes.exitCode !== 0 ||
-      !profCompileRes.combined.includes(`${profFile}:5:14`) ||
-      profCompileRes.combined.includes(`${profFile}:3:14`)
+      !reports(profCompileRes.combined, `${profFile}:5:14`) ||
+      reports(profCompileRes.combined, `${profFile}:3:14`)
     ) {
       throw new Error(
         `prof.jsx --profile=compile: expected merged work record at ${profFile}:5:14 and none at :3:14, got:\n${profCompileRes.combined}`,
@@ -24707,7 +24710,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     writeFileSync(entryFile, 'import { callLeaf } from "./mid.jsx";\ncallLeaf();\n');
 
     const directImportRes = runRaw([RUNNER, entryFile]);
-    if (directImportRes.exitCode === 0 || !directImportRes.combined.includes(`--> ${leafFile}:6:43`)) {
+    if (directImportRes.exitCode === 0 || !reports(directImportRes.combined, `--> ${leafFile}:6:43`)) {
       throw new Error(`entry.js import: expected --> ${leafFile}:6:43, got:\n${directImportRes.combined}`);
     }
     const entryGbc = join(tmp, "entry.gbc");
@@ -24724,7 +24727,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       }
     }
     const runEntryGbc = runRaw([RUNNER, entryGbc]);
-    if (runEntryGbc.exitCode === 0 || !runEntryGbc.combined.includes(`--> ${leafFile}:6:43`)) {
+    if (runEntryGbc.exitCode === 0 || !reports(runEntryGbc.combined, `--> ${leafFile}:6:43`)) {
       throw new Error(`entry.gbc: expected --> ${leafFile}:6:43, got:\n${runEntryGbc.combined}`);
     }
     // Remove sources and run the precompiled .gbc module graph with --prefer-bytecode.
@@ -24732,7 +24735,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     unlinkSync(midFile);
     unlinkSync(entryFile);
     const runAotGbc = runRaw([RUNNER, "--prefer-bytecode", entryGbc]);
-    if (runAotGbc.exitCode === 0 || !runAotGbc.combined.includes(`--> ${leafFile}:6:43`)) {
+    if (runAotGbc.exitCode === 0 || !reports(runAotGbc.combined, `--> ${leafFile}:6:43`)) {
       throw new Error(`entry.gbc --prefer-bytecode: expected --> ${leafFile}:6:43, got:\n${runAotGbc.combined}`);
     }
 
@@ -24746,7 +24749,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     if (!existsSync(multiMap)) throw new Error(`Expected bundler source map at ${multiMap}`);
     assertValidSourceMap(multiMap);
     const runMultiGbc = runRaw([RUNNER, multiGbc]);
-    if (runMultiGbc.exitCode === 0 || !runMultiGbc.combined.includes(`--> ${multiJsx}:5:11`)) {
+    if (runMultiGbc.exitCode === 0 || !reports(runMultiGbc.combined, `--> ${multiJsx}:5:11`)) {
       throw new Error(`multi-lf.gbc: expected --> ${multiJsx}:5:11, got:\n${runMultiGbc.combined}`);
     }
 
