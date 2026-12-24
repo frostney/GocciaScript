@@ -139,6 +139,8 @@ export function CodePanel({
       label={sample.label}
       isFirst={isFirst}
     >
+      {/* Tailwind's rule for `hidden` hides the others: Astryx's own loses to
+          the display of a VStack. */}
       {(tabs?.samples ?? [sample]).map(({ id, code, language, output }) => (
         <VStack key={id} hidden={id !== sample.id}>
           <PanelCode

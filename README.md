@@ -384,7 +384,7 @@ CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
 from the checkout's root, and on Linux and macOS `build.pas` compiles with it
 ([Build System — Prerequisites](docs/build-system.md#prerequisites)). On Linux
 it needs `xz` to unpack, and the build needs GCC and the C library's files to
-link: on Debian and Ubuntu, `apt-get install gcc xz-utils`:
+link: on Debian and Ubuntu, `apt-get install gcc libc6-dev xz-utils`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default

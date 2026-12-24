@@ -242,7 +242,7 @@ export const WASM = {
 
 export const SOURCE = {
   title: "Build it from source",
-  text: "You need Git, and on Linux also GCC and xz. The commands install the FreePascal compiler that GocciaScript is built with, beside any other. The one from a package manager is too old.",
+  text: "You need Git, and on Linux also GCC and xz. The commands install the FreePascal compiler that GocciaScript is built with, beside any other. The one from a package manager is too old. The programs are in the build directory.",
   link: { href: "/docs/build-system", label: "All targets and build modes" },
   samples: perSystem({
     unix: SOURCE_BUILD_COMMANDS,

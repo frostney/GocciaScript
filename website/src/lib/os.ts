@@ -3,7 +3,8 @@ export type OsKey = "macos" | "linux" | "windows";
 /** The systems that differ in their commands. */
 export type System = "unix" | "windows";
 
-export const systemOf = (os: OsKey): System =>
+/** Of an `OsKey`, or of a `System` itself. */
+export const systemOf = (os: string): System =>
   os === "windows" ? "windows" : "unix";
 
 /** Best-guess `OsKey` from a navigator user-agent string. Falls back

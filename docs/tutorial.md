@@ -49,7 +49,7 @@ You should see the script's output followed by a short run summary (the timings 
 ```text
 Hello from GocciaScript!
 Running script (bytecode): hello.js
-  Lex: 24.21µs | Parse: 9.74µs | Compile: 46.62µs | Execute: 30.32µs | Total: 3.43ms
+  Lex: (in Compile) | Parse: (in Compile) | Compile: 45.08µs | Execute: 51.79µs | Total: 2.96ms
 ```
 
 That's it — GocciaScript files are plain `.js` files. No special extension, no transpilation step.

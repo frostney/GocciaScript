@@ -18,7 +18,7 @@ import {
   type SystemSample,
   shownWay,
 } from "@/lib/installation";
-import { type OsKey, type System, systemOf } from "@/lib/os";
+import { type System, systemOf } from "@/lib/os";
 
 const SystemContext = createContext<{
   system: System;
@@ -39,9 +39,9 @@ export function SystemChoice({ children }: { children: ReactNode }) {
   useEffect(() => {
     try {
       const os = localStorage.getItem(CHOICE_KEY);
-      // The page wrote `macos` and `linux` before.
-      // A `#homebrew` link has its say first.
-      if (os) setChosen((current) => current ?? systemOf(os as OsKey));
+      // The page once wrote `macos` and `linux`. A `#homebrew` link counts for
+      // more: `InstallWays`, a child, has followed it in an effect before this.
+      if (os) setChosen((current) => current ?? systemOf(os));
     } catch {
       // Storage is off: the page shows the visitor's own system.
     }

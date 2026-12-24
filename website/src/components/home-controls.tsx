@@ -17,7 +17,7 @@ import {
   type InstallMethod,
   MOVED_SECTIONS,
 } from "@/lib/home";
-import { QUICK_INSTALL_COMMANDS } from "@/lib/install-commands";
+import { INSTALL_WAYS } from "@/lib/install-commands";
 import { systemOf } from "@/lib/os";
 
 const byId = <Item extends { id: string }>(
@@ -38,10 +38,10 @@ export function HostTabs() {
 
 /** The one line that installs GocciaScript on the visitor's machine. */
 export function InstallCommand() {
-  const command = QUICK_INSTALL_COMMANDS[useVisitorOs()];
+  const { code } = INSTALL_WAYS[systemOf(useVisitorOs())];
   return (
     <CodeBlock
-      code={command}
+      code={code}
       language="bash"
       hasLanguageLabel={false}
       width="fit-content"

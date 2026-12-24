@@ -70,6 +70,16 @@ describe.each([
       for (const line of code.split("\n")) expect(text).toContain(line);
   });
 
+  test("shows one tab of each panel, and hides the others", () => {
+    const hidden = [
+      installWays(release),
+      PIN.samples(release),
+      WASM.samples(release),
+      SOURCE.samples,
+    ].reduce((sum, { length }) => sum + length - 1, 0);
+    expect(html.match(/<div[^>]* hidden=""/g)).toHaveLength(hidden);
+  });
+
   test("tells nobody to install a package that npm does not have", () => {
     expect(`${html}${renderInstallationMarkdown(release)}`).not.toMatch(
       /\bnpm\b|\bnpx\b|\bbunx\b/,

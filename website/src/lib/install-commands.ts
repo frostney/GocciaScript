@@ -7,18 +7,8 @@ import { CANONICAL_SITE_URL } from "@/lib/site-url";
 const installScriptUrl = (path: string) =>
   new URL(path, CANONICAL_SITE_URL).href;
 
-const UNIX_INSTALL_COMMAND = `curl -fsSL ${installScriptUrl("/install")} | sh`;
-
 const WINDOWS_X86_REQUIREMENT =
   "# 32-bit Windows needs a CPU with SSE2: a Pentium 4, Athlon 64 or later.";
-
-export const QUICK_INSTALL_COMMANDS = {
-  macos: UNIX_INSTALL_COMMAND,
-  linux: UNIX_INSTALL_COMMAND,
-  // The installer picks the x86 build on 32-bit Windows; the comment travels
-  // with the command to every page that shows it.
-  windows: `${WINDOWS_X86_REQUIREMENT}\nirm ${installScriptUrl("/install.ps1")} | iex`,
-} as const;
 
 const FPC_TOOLCHAIN_SCRIPTS =
   "https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts";
@@ -43,9 +33,6 @@ $env:INSTANTFPCOPTIONS = "-Fu./source/shared"
 instantfpc build.pas runner testrunner repl
 .\\build\\GocciaRunner.exe --help`;
 
-export const HOMEBREW_INSTALL_COMMAND =
-  "brew install frostney/tap/gocciascript";
-
 export const SYSTEM_LABELS = {
   unix: "macOS and Linux",
   windows: "Windows",
@@ -57,19 +44,21 @@ export const INSTALL_WAYS = {
     id: "unix",
     label: SYSTEM_LABELS.unix,
     language: "bash",
-    code: QUICK_INSTALL_COMMANDS.macos,
+    code: `curl -fsSL ${installScriptUrl("/install")} | sh`,
   },
   homebrew: {
     id: "homebrew",
     label: "Homebrew",
     language: "bash",
-    code: HOMEBREW_INSTALL_COMMAND,
+    code: "brew install frostney/tap/gocciascript",
   },
   windows: {
     id: "windows",
     label: SYSTEM_LABELS.windows,
     language: "powershell",
-    code: QUICK_INSTALL_COMMANDS.windows,
+    // The installer picks the x86 build on 32-bit Windows; the comment travels
+    // with the command to every page that shows it.
+    code: `${WINDOWS_X86_REQUIREMENT}\nirm ${installScriptUrl("/install.ps1")} | iex`,
   },
 } as const;
 

@@ -30,10 +30,10 @@ The variables go before `sh`, not before `curl`:
 curl -fsSL https://www.gocciascript.dev/install | GOCCIA_VERSION=0.21.0 INSTALL_DIR=~/.local/bin sh
 ```
 
-`GocciaRunner` has no option that prints its version. A script can:
+`GocciaRunner` has no option that prints its version. A script can print it, before the runner's own two lines:
 
 ```sh
-echo 'Goccia.version;' | GocciaRunner --print
+echo 'console.log(Goccia.version);' | GocciaRunner
 ```
 
 To remove GocciaScript, delete the files in that directory whose names start with `Goccia`, and on Windows those that start with `icu` too. With Homebrew, run `brew uninstall gocciascript`.
@@ -46,13 +46,16 @@ To remove GocciaScript, delete the files in that directory whose names start wit
 
 ## Install from an archive
 
-Each [release](https://github.com/frostney/GocciaScript/releases) has an archive for each system, named `gocciascript-<version>-<system>-<processor>`. It unpacks into one directory of that name, which holds:
+Each [release](https://github.com/frostney/GocciaScript/releases) has an archive for each system, named `gocciascript-<version>-<system>-<processor>`. It unpacks into one directory of that name. For macOS, Linux and Windows, that holds:
 
 - `GocciaRunner`, which runs scripts, and `GocciaScriptLoaderBare`, which runs one on the engine alone, without `console`, timers, web APIs and imports
 - `GocciaTestRunner`, `GocciaBenchmarkRunner` and `GocciaREPL`
 - `GocciaBundler`, which compiles a script to bytecode
 - `GocciaTest262Runner` and `GocciaFuzzHarness`, which test the engine itself
 - the directories `tests`, `fixtures`, `benchmarks` and `examples`
+- on Windows, the ICU libraries for `Intl`, and their license
+
+The WebAssembly archive has the same directories, two modules, `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, and the data for `Intl` in `icu`.
 
 Releases before 0.14 have `GocciaScriptLoader` in place of `GocciaRunner`.
 
@@ -79,8 +82,8 @@ On Windows, in PowerShell. Keep the programs and the `icu` files in one director
 Invoke-WebRequest https://github.com/frostney/GocciaScript/releases/download/0.21.0/gocciascript-0.21.0-windows-x64.zip -OutFile gocciascript.zip
 Expand-Archive gocciascript.zip -DestinationPath .
 $bin = "$env:USERPROFILE\bin"
-New-Item -ItemType Directory -Force $bin
-Move-Item gocciascript-0.21.0-windows-x64\Goccia*.exe, gocciascript-0.21.0-windows-x64\icu* $bin
+New-Item -ItemType Directory -Force $bin | Out-Null
+Move-Item -Force gocciascript-0.21.0-windows-x64\Goccia*.exe, gocciascript-0.21.0-windows-x64\icu* $bin
 $path = [Environment]::GetEnvironmentVariable("Path", "User")
 if (($path -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", (($path, $bin | Where-Object { $_ }) -join ";"), "User") }
 ```
