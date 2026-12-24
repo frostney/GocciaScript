@@ -18020,11 +18020,21 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
         'fs.readFileSync("missing.txt");',
       ].join("\n") },
       { path: "/tools/name.js", text: 'export const name = "+module";' },
+      { path: "/tools/cd.js", text: [
+        'import fs from "fs"; import { $ } from "goccia";',
+        'console.log(fs.existsSync("in.txt")); await $`cd /work`.run();',
+        'console.log(fs.readFileSync("in.txt", "utf8"), fs.globSync("*").join(), (await $`pwd`.text()).trim());',
+      ].join("\n") },
     ]);
     const cwdRun = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/run.js", "--cwd=/work"], { cwd: tmp });
     if (cwdRun.stdout !== "/work out.txt,sub out.txt,sub true /work/sub input+module!\n" ||
         !cwdRun.stderr.includes("ENOENT: no such file or directory, readFile 'missing.txt'"))
       throw new Error(`--cwd should be where relative paths start, got (exit ${cwdRun.exitCode}):\n${cwdRun.stdout}${cwdRun.stderr}`);
+    // fs, the searches and the shell share one working directory, so a `cd`
+    // moves it for all of them, with or without --cwd.
+    const cdRun = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/cd.js"], { cwd: tmp });
+    if (cdRun.stdout !== "false\ninput in.txt /work\n")
+      throw new Error(`a cd should move where fs paths start, got (exit ${cdRun.exitCode}):\n${cdRun.stdout}${cdRun.stderr}`);
     for (const [value, message] of [
       ["/none", "--cwd /none: the sandbox has no such directory"],
       ["/work/in.txt", "--cwd /work/in.txt: the sandbox has no such directory"],

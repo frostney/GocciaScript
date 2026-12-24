@@ -118,7 +118,7 @@ function DefaultSandboxPathFor(const AHostPath, ASpec, AOrigin: string): string;
 function TryInferDiffFormat(const AFileName: string;
   out AFormat: TGocciaSandboxDiffFormat): Boolean;
 
-{ `json` or `unified`. False for anything else. }
+{ `json`, `json-contents` or `unified`. False for anything else. }
 function TryParseDiffFormat(const AValue: string;
   out AFormat: TGocciaSandboxDiffFormat): Boolean;
 

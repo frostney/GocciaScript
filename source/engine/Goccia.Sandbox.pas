@@ -362,9 +362,7 @@ end;
 { a relative path starts at the sandbox's working directory, as the shell's and a glob's do }
 function AtCwd(const Path: UnicodeString): UnicodeString;
 begin
-  Result := Path;
-  if (Path <> '') and (Path[1] <> '/') and (Path[1] <> '\') and (Box.Shell.WorkingDirectory <> '/') then
-    Result := Box.Shell.WorkingDirectory + '/' + Path;
+  Result := Box.Fs.Normalize(Path, Box.Shell.WorkingDirectory);
 end;
 
 { sbRead(path, text): the file's text, or its bytes as an ArrayBuffer }

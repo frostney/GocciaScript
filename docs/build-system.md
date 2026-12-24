@@ -523,7 +523,7 @@ reach, how inputs are copied in and written back, and the config section.
 | `--copy <host>[=<sandbox>]` | Copy a host file or directory into the sandbox (default `/<basename>`); the script may change the copy, but it is never written back; enables sandbox mode. Repeatable |
 | `--copy-rw <host>[=<sandbox>]` | Copy like `--copy`, then write changed files back to the host after a successful run |
 | `--entry <sandbox-path>` | Run a path inside the sandbox instead of a host file |
-| `--cwd <sandbox-path>` | Directory inside the sandbox where relative paths given to `fs`, `$` and the searches start (default: `/`); imports stay relative to their file |
+| `--cwd <sandbox-path>` | Directory inside the sandbox where relative paths given to `fs`, `$`, the searches and `runScript` start (default: `/`); imports stay relative to their file |
 | `--diff[=json\|json-contents\|unified]` | Print sandbox filesystem changes after the run (default: `json`); `json-contents` adds each changed file's bytes |
 | `--diff-file <path>` | Write the diff to a host file instead of printing it; the format comes from `.json` or `.diff` unless `--diff=<format>` names it |
 | `--max-fs-bytes=<bytes>` | Maximum bytes in the sandbox filesystem (default: `16MiB`) |
