@@ -2,12 +2,12 @@
 
 <!-- doc-length-limit: 1050 -->
 <!-- The single reference for grants, config trust, and sandbox mode (ADR 0122). -->
+<!-- search: security, allow, deny, block or restrict file and network access -->
 
 *The capability model: what an engine may reach outside its process, how grants and denies combine, and how a denial surfaces.*
 
 ## Executive Summary
 
-<!-- search: security, allow, deny, block or restrict file and network access -->
 - **One immutable set per engine** — `TGocciaCapabilities` grants `read`, `net`, `ffi`, and `import`; the engine receives it at construction and never changes it
 - **Deny by default, deny wins** — an engine created without a set gets `None`, and a deny always beats an allow regardless of the order they were added in
 - **The module graph is exempt** — static imports with literal specifiers of files inside the project need no `read` grant; every other host read does

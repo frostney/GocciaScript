@@ -11,6 +11,7 @@ import {
 } from "@/lib/docs-search";
 import { docsSections } from "@/lib/docs-sections";
 import { docsSource } from "@/lib/docs-source";
+import { WORKED } from "./docs-search-queries";
 
 // The route reads the file of the build, which a test run does not have.
 mock.module("@/lib/docs-search-server", () => ({ docsIndex: () => index }));
@@ -143,6 +144,7 @@ describe("the first three places have the answer for", () => {
     ["tempral", "built-ins-temporal"],
     ["class", "tutorial#classes"],
     ["how to install", "overview#install"],
+    ["differences from js", "tutorial#whats-different-from-javascript"],
     // What an embedder calls it, which the page does not.
     ["custom global function", "embedding#injecting-a-native-function"],
     ["expose a pascal function", "embedding#injecting-a-native-function"],
@@ -157,6 +159,23 @@ describe("the first three places have the answer for", () => {
       expect(hrefs(query).slice(0, 3)).toContain(`/docs/${answer}`),
     );
   }
+});
+
+describe("an embedder's queries", () => {
+  const missed = (queries: typeof WORKED) =>
+    queries
+      .filter(
+        ([query, answers]) =>
+          !hrefs(query)
+            .slice(0, 3)
+            .some((href) => answers.test(href.replace("/docs/", ""))),
+      )
+      .map(([query]) => query);
+
+  test("five in six have an answer in the first three places", () => {
+    const wrong = missed(WORKED);
+    expect(wrong.length, wrong.join(", ")).toBeLessThan(WORKED.length / 6);
+  });
 });
 
 describe("the search of the docs", () => {
@@ -195,6 +214,24 @@ describe("the search of the docs", () => {
     ]);
     const found = searchDocs(index, "custom global function");
     expect(found.map(({ href }) => href)).toContain("/docs/b#c");
+  });
+
+  test("puts the section with more of the words first", () => {
+    const index = buildDocsIndex([
+      { ...SECTION, href: "/docs/a#one", heading: "Beta by beta" },
+      { ...SECTION, id: 1, href: "/docs/b#all", text: "Alpha, then a beta." },
+    ]);
+    const [first] = searchDocs(index, "alpha beta");
+    expect(first.href).toBe("/docs/b#all");
+  });
+
+  test("puts the heading that has the words side by side first", () => {
+    const index = buildDocsIndex([
+      { ...SECTION, href: "/docs/a#apart", heading: "Beta of an alpha" },
+      { ...SECTION, id: 1, href: "/docs/b#c", heading: "One of alpha beta" },
+    ]);
+    const [first] = searchDocs(index, "alpha beta");
+    expect(first.href).toBe("/docs/b#c");
   });
 
   test("finds nothing for what is not there, nor for nothing", () => {

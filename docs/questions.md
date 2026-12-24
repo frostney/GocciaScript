@@ -57,11 +57,12 @@ It is pre-1.0. The host API and the command-line flags can change between releas
 
 ## Which compilers does it support?
 
-<!-- search: Free Pascal, Delphi, Lazarus, fpc -->
+<!-- search: Free Pascal, fpc -->
 Free Pascal builds every binary, and it is what a program needs to embed the engine. Delphi support is planned for a later release. See [Build System](build-system.md).
 
 ## What does it need on my machine?
 
+<!-- search: dependencies, shared library, DLL, runtime -->
 Nothing besides its own file: the compiler, the virtual machine and the garbage collector are its own, with no other engine underneath. HTTPS on Linux uses the system's OpenSSL, and `Intl` takes its locale data from the system's ICU library where there is one. There are builds for macOS and Linux on x64 and arm64, for Windows on x64 and x86, and for WebAssembly. See [WebAssembly](webassembly.md).
 
 ## How do I try it?

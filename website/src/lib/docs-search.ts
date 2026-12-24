@@ -54,9 +54,10 @@ function tokenize(text: string): string[] {
 }
 
 /** "Generators" and "generator" are one word, and so are "classes" and
- *  "class". */
+ *  "class", and "JS" and "JavaScript". */
 function processTerm(term: string): string {
   const word = term.toLowerCase();
+  if (word === "js") return "javascript";
   if (word.length <= 3) return word;
   return word.replace(/(ss|sh|ch|x)es$|([^s])s$/, "$1$2");
 }
@@ -64,7 +65,9 @@ function processTerm(term: string): string {
 /** What a question has beside the words it is about. None is a keyword of
  *  the language that a reader looks for alone. */
 const FILLERS = new Set(
-  "a an and are can do does how i is it my the to what where".split(" "),
+  "a an and are by can do does from how i is it my on the to what where".split(
+    " ",
+  ),
 );
 
 /** The words of a query without the fillers, if there are others. */
@@ -105,7 +108,7 @@ export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
     const heading = wordsOf(section.heading);
     const isTop = rank < 2 && !href.includes("#");
     return (
-      (section.queryTerms.length / askedCount) ** 1.5 *
+      (section.queryTerms.length / askedCount) *
       [1, 0.3, 0.1][rank] *
       (isTop ? 1.7 : 1) *
       (name && wordsOf(name).startsWith(askedWords) ? 3 : 1) *

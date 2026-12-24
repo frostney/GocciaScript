@@ -1,7 +1,7 @@
 <!-- doc-length-limit: 920 -->
 # Embedding the Engine
 
-<!-- search: run scripts from your own application, host program, API, SDK, Free Pascal, Lazarus -->
+<!-- search: run scripts from your own application, host program, API, SDK -->
 *For Pascal developers who want to embed the GocciaScript engine in their own applications.*
 
 ## Executive Summary
@@ -17,7 +17,7 @@ Embedding is GocciaScript's primary goal ([Vision](../VISION.md#primary-an-engin
 ## Building an Embedding
 
 <!-- search: which units to use, uses clause, compile, link, dependencies, compiler version, fpc -->
-The engine needs FPC 3.3.1 from fpc-toolchain; `build.pas` refuses an older compiler. A program that embeds the engine compiles with the paths `build.pas` passes for its own engine programs (`GocciaArgs`):
+The engine needs FPC 3.3.1 from fpc-toolchain; `build.pas` refuses an older compiler. Delphi cannot build it yet ([Which compilers does it support?](questions.md#which-compilers-does-it-support)). A program that embeds the engine compiles with the paths `build.pas` passes for its own engine programs (`GocciaArgs`):
 
 - units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`);
 - includes from the same directories, plus `build/engine/gen`, where `build.pas` writes each JS prelude of `source/engine/prelude` as a Pascal constant when it builds any engine program, and a directory holding `Goccia.PreludeSnapshot.inc`;
@@ -87,7 +87,7 @@ The host's globals and modules are installed once, by `PrepareHost(Err)` or by t
 
 ### Running a Script or a Module
 
-<!-- search: execute, evaluate code from a string or a file -->
+<!-- search: execute or evaluate source code -->
 `SourceKind` chooses the entry's goal:
 
 | `SourceKind` | Entry runs as |
@@ -118,7 +118,7 @@ Show(Engine.Run('session', 'x + limits.max'));                   // 52
 
 ### Reading Return Values
 
-<!-- search: get the result of a script, convert a value to a Pascal string, completion value -->
+<!-- search: get the result of a script, return an object or an array, convert a value to a Pascal string -->
 Values live on the engine's thread and never leave it. A host reads the entry's completion value as text, by setting `ResultForm` before the run:
 
 | `ResultForm` | `TGocciaRunResult.ResultText` |
@@ -160,7 +160,7 @@ GocciaScript 0.15.0 removed the tree-walk interpreter and folded the executor in
 
 ## Engine Lifecycle & Realm Isolation
 
-<!-- search: isolate scripts from each other, reset, clean state, untrusted code -->
+<!-- search: isolate scripts from each other, reset, clean state -->
 Each `TGocciaEngine` owns its thread's heap, atoms, shapes, stacks, intrinsics and job queue; `Destroy` frees all of them (`Goccia.Engine` `EngineDone`). The next engine on the thread starts from fresh intrinsics, so a script that changed `Array.prototype`, even with a non-configurable property, cannot affect it.
 
 - **Test runners and conformance harnesses** create an engine per file. `GocciaTestRunner` does, on a thread per file.
@@ -171,7 +171,7 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 
 ### Threading
 
-<!-- search: run scripts in parallel, concurrent, multithreaded, workers, thread-safe, thread safety -->
+<!-- search: several threads, run scripts in parallel, concurrent, multithreaded, workers, thread-safe, thread safety -->
 One engine exists per thread at a time; values never cross threads. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
 
 - The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
@@ -233,7 +233,7 @@ A `TGocciaEngine` host has no global `eval`: the host deletes it from every real
 
 ## Runtime Extensions
 
-<!-- search: which globals and web APIs a script gets, turn off the console, remove built-ins -->
+<!-- search: which globals and web APIs a script gets, turn off the console -->
 The engine has no runtime extension classes. Its host surface is a set of JS preludes (`source/engine/prelude`) that `PrepareHost` installs with the natives they need (`Goccia.HostAPI` `InstallHostGlobals`):
 
 - **Globals**: `console`, `performance`, the timer functions, `queueMicrotask`, `URL` and `URLSearchParams`, `fetch` with `Headers` and `Response`, `AbortController`, `structuredClone`, `TextEncoder` and `TextDecoder`, `atob` and `btoa`, `DOMException`, `PermissionDenied`, and the `Goccia` object.
@@ -287,7 +287,7 @@ scheduling.
 
 ### Sandbox filesystem
 
-<!-- search: virtual files in memory, restrict file access, untrusted code -->
+<!-- search: virtual files in memory, restrict file access -->
 `TGocciaSandboxHost` (`Goccia.CLI.SandboxHost`) runs a program over an in-memory filesystem, as `GocciaRunner`'s sandbox mode does: each run gets a thread and an engine of its own, imports and data files come from the virtual filesystem, and scripts see the import-only `"fs"`, `"goccia"` and `goccia:search` [sandbox modules](built-ins.md#sandbox-modules). The embedder fills `Host.Context.Fs` (a `TSandboxVirtualFileSystem`) before the run.
 
 ```pascal
@@ -369,7 +369,7 @@ Engine.OnModuleWarning := Host.ModuleWarning;
 
 ## Injecting Custom Globals
 
-<!-- search: add, create, register, define, set or expose a global variable, constant, object or function; pass data into a script; host object -->
+<!-- search: add, create, define, set or expose a global variable, constant or object; pass data into a script -->
 Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
 
 ```pascal
@@ -391,8 +391,8 @@ if not Engine.PrepareHost(Err) or
 
 ### Injecting a Native Function
 
-<!-- search: expose, register, add or define a custom host function in Pascal; call Pascal from JavaScript; callback, method, class, record, host object, global function, binding -->
-`TGocciaEngine` has no method for Pascal functions. A host defines one with the `Goccia.VM` routines the host's own natives use (`Goccia.HostAPI`), after `PrepareHost`, on the engine's thread. A native is a `TNativeFn` (`Goccia.Core`): `Args[0]` is `this`, `Args[1..Argc]` the arguments; it writes its result and returns True, or returns False with an exception pending. The function value must stay rooted while anything allocates:
+<!-- search: expose, register, add or define a custom host function in Pascal; call Pascal from JavaScript; callback, method, global function, host object -->
+`TGocciaEngine` has no method for Pascal functions, and nothing exposes a Pascal class or record as a whole: give the script a function for each thing it may do with one. A host defines a function with the `Goccia.VM` routines the host's own natives use (`Goccia.HostAPI`), after `PrepareHost`, on the engine's thread. A native is a `TNativeFn` (`Goccia.Core`): `Args[0]` is `this`, `Args[1..Argc]` the arguments; it writes its result and returns True, or returns False with an exception pending. The function value must stay rooted while anything allocates:
 
 ```pascal
 {$POINTERMATH ON}
@@ -444,7 +444,7 @@ if R.Ok and Engine.InjectInlineGlobal('order', '{"price": 4, "count": 3}', Err) 
 
 Injecting `order` again replaces its value for the next call. A Module's functions stay in the module: the script exposes one with `globalThis.onOrder = onOrder`.
 
-A native that receives a function calls it with `CallValue(F, This, Args, Argc, Res)` (`Goccia.VM`). It returns `False` with the exception pending when the function throws, and the native returns `False` to pass that on. Root what the native keeps across the call. Use it only while a run is under way: after `Run` has returned, no timeout or instruction limit stops the function.
+A native that receives a function calls it with `CallValue(F, This, Args, Argc, Res)` (`Goccia.VM`). It returns `False` with the exception pending when the function throws, and the native returns `False` to pass that on. `Args` points to the arguments only, without the `this` a native's own `Args[0]` holds. Root what the native keeps across the call. Use it only while a run is under way: after `Run` has returned, no timeout, instruction limit or abort handle stops the function.
 
 ### Holding a built-in before a script runs
 
@@ -491,7 +491,7 @@ if not LazyHeld(BlobHold, BlobCtor) then Exit(False);  // the exception is pendi
 
 ### Sharing native bytes with a script
 
-<!-- search: zero copy, buffer, binary data, shared memory, pass an array -->
+<!-- search: zero copy, buffer, binary data -->
 A native object that keeps its bytes in a Pascal `TBytes`, such as a pixel surface its native code draws into, can give a script those bytes without a copy. `ExternalArrayBuffer(Bytes, V)` (`Goccia.TypedArrays`, on the engine's thread after `PrepareHost`) sets `V` to an ordinary fixed-length `ArrayBuffer` of the running realm whose bytes are `Bytes`' own memory: a view's write changes `Bytes`, and a native write shows in every view. The bytes never move, unlike an engine-allocated buffer's, whose cell a collection can move.
 
 The buffer holds a reference to `Bytes` (its reference count), so the memory lives as long as either the embedder or the buffer holds it. The engine drops that reference when the buffer is collected, when it is detached, and when the engine ends. Keep the object that owns `Bytes` from replacing them while the buffer exists. `slice` and `structuredClone` copy the bytes, `resize` is refused as for any fixed-length buffer, and `transfer` copies them into an ordinary buffer and detaches this one. The bytes count against the engine's memory limit only as the embedder charged them (`THeapExternalCharge`); wrapping them charges nothing more. An empty `Bytes` gives an ordinary empty buffer. Past 1 GiB (`Goccia.Typed` `MAX_BUFFER_BYTES`, the limit a script's own `ArrayBuffer` allocation has too), it returns `False` with a `RangeError` pending and keeps nothing. While a native call through FFI holds the buffer's address, the bytes stay alive even if a callback detaches the buffer. A pointer field of an FFI struct refuses such a buffer, and a view of it, with a `TypeError`: the field would outlive the call that keeps the bytes alive. Access the bytes from the engine's thread only, or serialise every access across threads yourself: the engine treats the buffer as one no other thread touches, so one- and two-byte `Atomics` on its views update exactly their own bytes with plain loads and stores, not atomically.
@@ -538,7 +538,7 @@ The host must keep nothing made from those templates: no function, and no runnin
 
 ## Module Resolution
 
-<!-- search: custom module loader, import paths, path aliases -->
+<!-- search: import paths, path aliases -->
 `Resolver` is the run's import resolution (a `TModuleResolver`, normally a `TGocciaModuleResolver` from `Goccia.Modules.Resolver`); the engine does not own it. With none, imports resolve relative and absolute paths only, trying the extensions of `ModuleImportExtensions` (`Goccia.FileExtensions`), and a bare specifier is refused. A resolver of the host's own starts with no extensions:
 
 ```pascal
@@ -589,7 +589,7 @@ Result := True;
 
 ### Provided modules
 
-<!-- search: custom module loader, load modules on demand, from a database or the network, plugin -->
+<!-- search: load modules on demand, from a database or the network, plugin -->
 `TGocciaEngine.DefineModuleProvider(Specifier, Provider, Err)` registers a module that the engine asks the embedder for when a script first imports it. Until then the registration keeps only the callback and the specifier, and the module's content stays out of the engine's heap, so an embedder that creates one engine per run can offer many library modules without each run paying for the ones it does not import. A virtual module's inline content, by contrast, is a string in the heap from the moment it is defined. The specifier follows the [native modules](#native-modules)' rules: a virtual address outside the runtime's `goccia:` namespace that no other module uses, registered on the engine's thread before the run, also with `Bare`.
 
 The `TGocciaModuleProvider` callback runs on the engine thread when the module first loads, with the specifier, and fills a `TGocciaModuleProviderAnswer` (`Goccia.HostAPI`):
@@ -613,7 +613,7 @@ if not Engine.DefineModuleProvider('host:streams', Libraries.Provide, Err) then
 
 ### Virtual Modules
 
-<!-- search: register a module from a string, module in memory -->
+<!-- search: module from a string, module in memory -->
 Virtual modules supply modules that are not files ([Virtual Module Configuration](virtual-modules.md)). Define them before the run:
 
 ```pascal
@@ -715,7 +715,7 @@ if not R.Ok then
 
 ## Execution Limits
 
-<!-- search: stop a runaway script, infinite loop, quota, resources -->
+<!-- search: stop a runaway script, quota, resources -->
 Four limits bound a run. Each is a property read by `Run`; 0 means none (`MaxMemory` 0: the default ceiling). Every limit leaves the JIT on: compiled code charges its instructions as the interpreter does (the count is the same with the JIT on and off), polls the timeout's interrupt and the abort handle at its back edges and checks the frame bound at its calls ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The optimizing tier does not run under an instruction budget or a frame bound, and an engine that installed one of its regions runs such runs in the interpreter. A run with `Coverage` or a profile runs without the JIT.
 
 When `Run` or `RunArtifact` returns an `Aborted` reason, fails with an uncaught exception, or its entry does not compile or load, the engine discards the work pending when the run ends, including work the host queued before it: queued jobs, timers and intervals, finalization work, asynchronous waits and [asynchronous host work](#asynchronous-host-work). It stops waiting for outstanding fetches and drops their completions. A request already dispatched may finish on its worker. After an uncaught exception, a module whose asynchronous evaluation the run started and did not finish records the uncaught value as its evaluation error, so a later import rejects with it as it would had the module thrown (ES2026 §16.2.1.6.1.3.5 AsyncModuleExecutionRejected). After an abort of any kind (a timeout, the instruction or memory limit, the abort handle's cancellation), the module evaluations the run started and did not finish load again on a later run instead, whichever run made their records: a later import evaluates such a module afresh, its top-level code and that code's side effects included ([Module Evaluations an Abort Cut Short](#module-evaluations-an-abort-cut-short)). `InjectModuleGlobals`, `RunTests` and `RunBenchmarks` discard the same work when they fail or abort, and `RunTests` also when the work the tests left ends with an uncaught error after their report, which `LateError` then returns (`LateRejection` is then empty: the discard takes pending rejections with it); a module their failure leaves unfinished records the error they failed with, one their abort cut short loads again, and their `Err` is the limit's message after an abort. Globals and changes made before the failure remain visible to later runs on the same engine. A nested sandbox run (`runScript`) runs on an engine of its own, so a child that fails leaves its caller's work alone.
@@ -731,12 +731,12 @@ Engine.MaxFrames := 5000;
 
 ### Timeout
 
-<!-- search: stop or kill a script that runs too long, infinite loop, deadline, maximum time -->
+<!-- search: stop or kill a script that runs too long, infinite loop, deadline, maximum execution time -->
 `TimeoutMs` arms a timer thread that interrupts the engine thread at the deadline (`Goccia.VM` `LimitsArm`); on a host without threads the instruction counter looks at the deadline instead ([WebAssembly](webassembly.md#what-the-host-lacks)). The run ends past every handler with `Aborted = gaTimeout` and `Execution timed out after Nms`, where N is `TimeoutMs`. That holds in test mode too, where a test or a describe callback can run under a sooner deadline of its own ([GocciaTestRunner](engine/README.md#gocciatestrunner)): a run that `TimeoutMs` ends reports `TimeoutMs`, not what was left of it when that deadline ended. The deadline counts from the moment `Run` hands the entry's source to the compiler, or `RunArtifact` starts loading its bytecode file, and covers the entry's parse and compile, its code, its event loop and, in test and benchmark mode, the suites ([ADR 0277](adr/0277-a-runs-deadline-covers-its-compile.md)). In test mode the test runner's `vi.mock` hoisting runs inside it too. The lexer, the parser, the JSX transform and the compiler look at the deadline as they go, at the places [ADR 0277](adr/0277-a-runs-deadline-covers-its-compile.md#decision) lists, so a source that takes longer to compile than the run has ends as a timeout before any of it runs, with the same `Aborted`, message and result a timeout met while running gives. Each of those looks reads the clock, so a compile stops at its first look past the deadline, also one that running code starts (the `Function` constructor, a dynamic `import()`); other running code stops when the timer thread fires, as does a wait the run is in. [Execution limits](engine/README.md#execution-limits) has what that timer means for a host: the waits its fire ends, how late it can wake, and on macOS the file descriptor it holds. Measured on an idle machine with sources that each repeat one construct, a run stopped in its compile ended within 160 ms of its deadline, most within 100 ms; [ADR 0277](adr/0277-a-runs-deadline-covers-its-compile.md#consequences) names the spans behind the largest figures, which read to their end. A bytecode file's load is not looked at while it runs; a module the run imports is compiled under the same deadline, and an import inside a `try` does not catch it. The engine's setup before that point, the host's `PrepareHost` and the [host environment](host-environment.md) module, are not counted: the host environment module and `InjectModuleGlobals` each run under a deadline of their own, of the same length, armed when they start. A native data file's parse (a JSON, YAML or TOML import) is counted, and looks at the deadline as `JSON.parse` does ([Execution limits](engine/README.md#execution-limits)).
 
 ### Instruction Limit
 
-<!-- search: limit CPU, count steps, gas, fuel, infinite loop -->
+<!-- search: limit CPU, count steps, gas, fuel -->
 `MaxInstructions` counts dispatched instructions; a native loop whose trip count the script controls charges one step per poll (`PollInterrupt`), as `Array.prototype.fill`, the element loops of the typed-array built-ins and the own-key loops of `Object.keys` and its kin (one step per key listed, and one per key a built-in then walks) do. The JSON, YAML and TOML parsers charge their work too, and a parse under way stops at the deadline, the budget or the abort handle at its next poll ([Engine § Execution limits](engine/README.md#execution-limits) has what each charges and what it reads between two polls). A `set` or the constructor between typed arrays of one element type copies their bytes in one move and charges no steps; a same-type `slice` copies element by element and charges one step per element. The run ends with `Aborted = gaInstructionLimit` and `Execution exceeded instruction limit of N`.
 
 A capped entry reports its count in `TGocciaRunResult`, including the charge that found an exhausted cap.

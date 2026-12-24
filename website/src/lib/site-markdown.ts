@@ -208,12 +208,18 @@ export function renderDocsIndexMarkdown(): string {
   ].join("\n");
 }
 
+// They are for the search alone (`docs-sections.ts`).
+const SEARCH_COMMENT = /^<!-- search: .* -->\n+/gm;
+
 async function docsMarkdown(id: string): Promise<string | null> {
   const page = docPageForId(id);
   if (!page) return null;
   const markdown = await page.data.getText("processed");
   if (markdown) {
-    return linkServedLogo(resolveRepositoryLinks(markdown, page), page.path);
+    return linkServedLogo(
+      resolveRepositoryLinks(markdown, page),
+      page.path,
+    ).replace(SEARCH_COMMENT, "");
   }
 
   return [

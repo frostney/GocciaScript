@@ -1,6 +1,6 @@
 # Virtual Module Configuration
 
-<!-- search: register a module from a string or JSON, module in memory -->
+<!-- search: module from a string or JSON, module in memory -->
 Virtual modules let a host supply ECMAScript modules without writing them to
 the ambient filesystem. Use them for host-provided application dependencies;
 use global injection only when application code must consume an implicit

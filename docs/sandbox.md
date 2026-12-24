@@ -111,6 +111,8 @@ run = subprocess.run(
 print(run.stdout)
 ```
 
+Any other language does the same: start the program, then read its output and its exit code.
+
 `GocciaRunner` is a reference host: an example of what a program that embeds the engine can build on its permissions and its filesystem in memory. A program written in Free Pascal runs the sandbox inside its own process, without `GocciaRunner`: see [Sandbox filesystem](embedding.md#sandbox-filesystem).
 
 ## Keep the options in a file
