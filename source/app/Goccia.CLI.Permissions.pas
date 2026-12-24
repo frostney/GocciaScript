@@ -436,6 +436,7 @@ const
   SANDBOX_REMOVED_FILES_KEY = 'files';
   SANDBOX_VALID_KEYS = 'copy, copy-rw, entry, diff, diff-file';
   DIFF_FORMAT_JSON = 'json';
+  DIFF_FORMAT_JSON_CONTENTS = 'json-contents';
   DIFF_FORMAT_UNIFIED = 'unified';
 
 type
@@ -591,6 +592,7 @@ begin
       end
       else if (AEntry.Kind = cvkString) and not AEntry.InArray and
         ((AEntry.Value = DIFF_FORMAT_JSON) or
+         (AEntry.Value = DIFF_FORMAT_JSON_CONTENTS) or
          (AEntry.Value = DIFF_FORMAT_UNIFIED)) then
       begin
         if not Overridden then
@@ -598,7 +600,8 @@ begin
       end
       else
         raise EGocciaConfigPermissionError.CreateFmt(
-          '%s: "%s" must be true, false, "json", or "unified"',
+          '%s: "%s" must be true, false, "json", "json-contents", or ' +
+          '"unified"',
           [ALocation, AEntry.Key]);
     end;
     skDiffFile:
