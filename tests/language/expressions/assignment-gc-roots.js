@@ -204,11 +204,10 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
     }
   });
 
-  test("strict global assignment delivers the live value to a prototype Proxy set trap and inherited setter after a collecting has trap", () => {
+  test("strict global assignment delivers the live value to a prototype Proxy set trap after a collecting has trap", () => {
     const orig = Object.getPrototypeOf(globalThis);
     const indices = Array.from({ length: 40 }, (_, i) => i);
 
-    // Prototype Proxy with both has (collects) and set traps.
     let proxyReceived = null;
     const setProxy = new Proxy({}, {
       has(_target, prop) {
@@ -244,6 +243,11 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
       delete globalThis.__gocciaGlobalProxySetTarget;
       Object.setPrototypeOf(globalThis, orig);
     }
+  });
+
+  test("strict global assignment delivers the live value to an inherited setter behind a collecting Proxy has trap", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
 
     // Multi-hop prototype chain: globalThis -> holder -> Proxy (has collects) -> base setter.
     let inheritedReceived = null;
@@ -280,8 +284,12 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
       delete globalThis.__gocciaGlobalInheritedSetter;
       Object.setPrototypeOf(globalThis, orig);
     }
+  });
 
-    // Proxy has trap defines an own setter on globalThis while collecting.
+  test("strict global assignment delivers the live value to an own setter defined by a collecting Proxy has trap", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+
     let ownSetterReceived = null;
     const definingProxy = new Proxy({}, {
       has(_target, prop) {
@@ -319,18 +327,13 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
     }
   });
 
-  test("strict global assignment still throws when a prototype Proxy has trap returns false or throws", () => {
+  test("strict global assignment throws ReferenceError when a prototype Proxy has trap returns false after collecting", () => {
     const orig = Object.getPrototypeOf(globalThis);
     const indices = Array.from({ length: 40 }, (_, i) => i);
-    const boom = new RangeError("has trap failed");
-    let shouldThrow = false;
     const proxy = new Proxy({}, {
       has(_target, prop) {
         if (prop === "__gocciaGlobalMissingTarget") {
           churn();
-          if (shouldThrow) {
-            throw boom;
-          }
           return false;
         }
         return false;
@@ -345,18 +348,42 @@ describe.runIf(hasGoccia)("assignment expression GC roots", () => {
       for (const i of indices) {
         expect(() => storeMissing({ n: i })).toThrow(ReferenceError);
       }
-      shouldThrow = true;
+    } finally {
+      delete globalThis.__gocciaGlobalMissingTarget;
+      Object.setPrototypeOf(globalThis, orig);
+    }
+  });
+
+  test("strict global assignment propagates errors thrown by a prototype Proxy has trap after collecting", () => {
+    const orig = Object.getPrototypeOf(globalThis);
+    const indices = Array.from({ length: 40 }, (_, i) => i);
+    const boom = new RangeError("has trap failed");
+    const proxy = new Proxy({}, {
+      has(_target, prop) {
+        if (prop === "__gocciaGlobalThrowingTarget") {
+          churn();
+          throw boom;
+        }
+        return false;
+      },
+    });
+    const storeThrowing = (x) => {
+      __gocciaGlobalThrowingTarget = x;
+    };
+
+    Object.setPrototypeOf(globalThis, proxy);
+    try {
       for (const i of indices) {
         let caught = null;
         try {
-          storeMissing({ n: i });
+          storeThrowing({ n: i });
         } catch (e) {
           caught = e;
         }
         expect(caught).toBe(boom);
       }
     } finally {
-      delete globalThis.__gocciaGlobalMissingTarget;
+      delete globalThis.__gocciaGlobalThrowingTarget;
       Object.setPrototypeOf(globalThis, orig);
     }
   });

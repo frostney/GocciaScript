@@ -4,9 +4,11 @@
 
 const orig = Object.getPrototypeOf(globalThis);
 let bad = 0;
+let blockBad = 0;
 function check(what, ok) {
   if (!ok) {
     bad++;
+    blockBad++;
     console.log("FAIL", what);
   }
 }
@@ -22,6 +24,7 @@ function collectAndChurn() {
 
 // 1. Direct own property creation on globalThis after Proxy has trap collects (all young cell kinds)
 {
+  blockBad = 0;
   const proxy = new Proxy({}, {
     has(_target, prop) {
       if (prop === "gSetTarget") {
@@ -60,7 +63,7 @@ function collectAndChurn() {
       store(fn);
       check("fn-" + i, globalThis.gSetTarget === fn && globalThis.gSetTarget() === i);
 
-      if (bad > 0) break;
+      if (blockBad > 0) break;
     }
     collectAndChurn();
     check("post-gc-live", typeof globalThis.gSetTarget === "function" && globalThis.gSetTarget() === 39);
@@ -72,6 +75,7 @@ function collectAndChurn() {
 
 // 2. Proxy set trap and inherited setter behind a collecting Proxy has trap
 {
+  blockBad = 0;
   let proxyVal = null;
   const proxy = new Proxy({}, {
     has(_target, prop) {
@@ -97,7 +101,7 @@ function collectAndChurn() {
       const obj = { tag: "pset", n: i };
       store(obj);
       check("proxy-set-" + i, proxyVal === obj && proxyVal.tag === "pset" && proxyVal.n === i);
-      if (bad > 0) break;
+      if (blockBad > 0) break;
     }
   } finally {
     delete globalThis.gProxySet;
@@ -106,6 +110,7 @@ function collectAndChurn() {
 }
 
 {
+  blockBad = 0;
   let setterVal = null;
   const base = {};
   Object.defineProperty(base, "gChainSetter", {
@@ -126,7 +131,7 @@ function collectAndChurn() {
       const obj = { tag: "chain", n: i };
       store(obj);
       check("chain-setter-" + i, setterVal === obj && setterVal.tag === "chain" && setterVal.n === i);
-      if (bad > 0) break;
+      if (blockBad > 0) break;
     }
   } finally {
     delete globalThis.gChainSetter;
@@ -136,6 +141,7 @@ function collectAndChurn() {
 
 // 3. Proxy has trap defines an own setter on globalThis while collecting
 {
+  blockBad = 0;
   let ownVal = null;
   const proxy = new Proxy({}, {
     has(_target, prop) {
@@ -159,7 +165,7 @@ function collectAndChurn() {
       const obj = { tag: "def", n: i };
       store(obj);
       check("def-in-has-" + i, ownVal === obj && ownVal.tag === "def" && ownVal.n === i);
-      if (bad > 0) break;
+      if (blockBad > 0) break;
     }
   } finally {
     delete globalThis.gDefInHas;
@@ -169,6 +175,7 @@ function collectAndChurn() {
 
 // 4. Neighbouring behaviour: has=false throws ReferenceError, throwing has propagates
 {
+  blockBad = 0;
   const err = new TypeError("has-boom");
   let doThrow = false;
   const proxy = new Proxy({}, {
@@ -188,14 +195,15 @@ function collectAndChurn() {
       let caught = null;
       try { store({ n: i }); } catch (e) { caught = e; }
       check("missing-ref-" + i, caught instanceof ReferenceError);
-      if (bad > 0) break;
+      if (blockBad > 0) break;
     }
+    blockBad = 0;
     doThrow = true;
     for (let i = 0; i < 40; i++) {
       let caught = null;
       try { store({ n: i }); } catch (e) { caught = e; }
       check("missing-throw-" + i, caught === err);
-      if (bad > 0) break;
+      if (blockBad > 0) break;
     }
   } finally {
     delete globalThis.gMissing;

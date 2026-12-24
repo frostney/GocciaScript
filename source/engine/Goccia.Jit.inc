@@ -2274,15 +2274,14 @@ end;
 { opSetGlobal (the interpreter's): a global lexical binding that is not const has its index cached in the IC
   (Shape nil, Depth -2 - the index), which the code reads }
 function JH_SetGlobal(Fr: PFrame; I: QWord): Boolean;
-var A, CI: Integer; IC: PPropIC; O: PObj; Bool: Boolean; V: TValue;
+var A, CI: Integer; IC: PPropIC; O: PObj; Bool: Boolean;
 begin
   A := (I shr 8) and $FFFF;
-  V := VStack[Fr^.Base + A];
   IC := @Fr^.Tpl^.ICs[I shr 40];
   O := ObjOf(GlobalObj);
   if O^.Shape = IC^.Shape then
   begin
-    SetSlot(O, IC^.Slot, V);
+    SetSlot(O, IC^.Slot, VStack[Fr^.Base + A]);
     Exit(True);
   end;
   CI := GLexFind(IC^.Key);
@@ -2294,7 +2293,7 @@ begin
       IC^.Shape := nil;
       IC^.Depth := -2 - CI;
     end;
-    Exit(GLexSet(CI, V));
+    Exit(GLexSet(CI, VStack[Fr^.Base + A]));
   end;
   CI := ShapeLookup(O^.Shape, IC^.Key);
   { (a strict-types typed var's property is never cached: its store is checked in SetVS) }
@@ -2302,7 +2301,7 @@ begin
      (GlobalVarType(IC^.Key) = 0) then
   begin
     IC^.Shape := O^.Shape; IC^.Slot := CI;
-    SetSlot(O, CI, V);
+    SetSlot(O, CI, VStack[Fr^.Base + A]);
     Exit(True);
   end;
   { 6.2.5.6 PutValue: an unresolvable reference in strict code throws }
@@ -2315,7 +2314,7 @@ begin
       Exit(False);
     end;
   end;
-  { InheritedHasV can run script code and collect, so re-read the rooted register rather than V }
+  { InheritedHasV can run script code and collect, so read the rooted register directly }
   Result := SetVS(GlobalObj, IC^.Key, VStack[Fr^.Base + A], Fr^.Tpl^.IsStrict);
 end;
 
