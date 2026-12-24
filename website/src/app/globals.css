@@ -288,7 +288,7 @@ p:where(:not([class*="astryx-"])) {
    smaller name of the site. */
 @media (width < 800px) {
   .site-desktop-nav > * {
-    padding-inline: 0.5rem;
+    padding-inline: var(--spacing-2);
   }
   .site-brand {
     font-size: 1.3rem;

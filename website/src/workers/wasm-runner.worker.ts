@@ -44,12 +44,7 @@ async function compile(url: string): Promise<WebAssembly.Module> {
   const onProgress = () =>
     scope.postMessage({ type: "loading", id: loadingId });
   try {
-    return await load(url, { onProgress }).catch((error) => {
-      if (!(error instanceof ModuleNotLoaded && error.status === 404))
-        throw error;
-      // An earlier deployment or an intermediary may have cached the 404.
-      return load(url, { onProgress, cache: "reload" });
-    });
+    return await load(url, { onProgress });
   } catch (error) {
     if (
       error instanceof ModuleNotLoaded &&

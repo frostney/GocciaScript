@@ -79,6 +79,16 @@ test("a download that fails says so in the same words everywhere", async () => {
   expect(error.message).toBe("the download failed");
 });
 
+test("a 404 that the browser kept is asked for again", async () => {
+  let gone = true;
+  answers["/back"] = () => {
+    if (!gone) return answers["/whole"]();
+    gone = false;
+    return new Response("no", { status: 404 });
+  };
+  expect(await load("/back")).toBeInstanceOf(WebAssembly.Module);
+});
+
 test("the status tells a module that is gone from one that is broken", async () => {
   expect((await load("/gone").catch((error) => error)).status).toBe(404);
   const broken = await load("/not-wasm").catch((error) => error);

@@ -21,15 +21,14 @@ export class ModuleNotLoaded extends Error {
 }
 
 export type LoadOptions = {
-  cache?: RequestCache;
-  /** Called with each piece of the download. */
+  /** Called with each answer and with each piece of the download. */
   onProgress?: () => void;
   stallMs?: number;
 };
 
 export async function loadModule(
   url: string,
-  { cache, onProgress, stallMs = STALL_LIMIT_MS }: LoadOptions = {},
+  { onProgress, stallMs = STALL_LIMIT_MS }: LoadOptions = {},
 ): Promise<WebAssembly.Module> {
   const download = new AbortController();
   let stalled = false;
@@ -51,14 +50,22 @@ export async function loadModule(
     }
     clearTimeout(timer);
   };
-  try {
+  const ask = async (cache?: RequestCache) => {
     expectMore();
     const response = await fetch(url, { cache, signal: download.signal });
+    onProgress?.();
+    return response;
+  };
+  try {
+    let response = await ask();
+    // The browser may have kept the 404 of an earlier deployment.
+    if (response.status === 404) response = await ask("reload");
     if (!response.ok)
       throw new ModuleNotLoaded(
         `loading ${url} failed: HTTP ${response.status}`,
         response.status,
       );
+    expectMore();
     const received = watch(response.clone());
     const [module] = await Promise.all([compile(response), received]);
     return module;
