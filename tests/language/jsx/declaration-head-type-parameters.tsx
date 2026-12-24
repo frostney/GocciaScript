@@ -9,7 +9,7 @@ const createElement = (tag: unknown, props: unknown, ...children: unknown[]) => 
   children,
 });
 
-test("nested class, method, interface and type alias lists ending in >> or >>> run next to JSX", () => {
+test("an interface's and a type alias's nested lists are erased before an element", () => {
   interface Wrap<T> {
     value: T;
   }
@@ -18,7 +18,14 @@ test("nested class, method, interface and type alias lists ending in >> or >>> r
   }
   type Deep<T extends Wrap<Wrap<number>>> = T;
   type WithDefault<T = Wrap<string>> = T;
+  const text: WithDefault = { value: "a" };
+  expect((<span>{text.value}</span>).children).toEqual(["a"]);
+});
 
+test("a class's and its methods' nested lists run beside an element", () => {
+  interface Wrap<T> {
+    value: T;
+  }
   class Base<T> {
     kind = "base";
   }

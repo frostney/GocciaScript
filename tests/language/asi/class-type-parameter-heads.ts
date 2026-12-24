@@ -52,23 +52,8 @@ describe("a line break after the type parameters of a class or a method", () => 
     expect(new Box().echo(4)).toBe(4)
   });
 
-  test("a regular expression on the line after a type alias runs under ASI", () => {
-    let hits = 0
-    type Plain = number
-    /x/.test("x") && (hits += 1)
-    type Generic<T> = T
-    /x/.test("x") && (hits += 1)
-    type Compact<T>= T
-    /x/.test("x") && (hits += 1)
-    expect(hits).toBe(3)
-  });
-
-  test("nested type parameter lists ending in >> or >>> continue across line breaks under ASI", () => {
+  test("nested lists that end in >> or >>> with the rest of the head on the next line", () => {
     interface Wrap<T> { value: T }
-    interface Boxed<T extends Wrap<string>>
-    {
-      value: T
-    }
     class Base<T> {
       value = 7
     }

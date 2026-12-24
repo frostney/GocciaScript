@@ -4,13 +4,20 @@ features: [types-as-comments]
 ---*/
 
 describe("regular expressions around function heads", () => {
-  test("a regular expression in a function default parameter and after a function body runs", () => {
+  test("a regular expression in a function's default parameter runs", () => {
     function match<T extends RegExp>(pattern: T = /x/ as T): boolean {
       return pattern.test("x");
     }
-    let afterBody = false;
-    /x/.test("x") && (afterBody = true);
     expect(match()).toBe(true);
+  });
+
+  test("a regular expression on the line after a function's body runs", () => {
+    let afterBody = false;
+    function identity<T>(v: T): T {
+      return v;
+    }
+    /x/.test("x") && (afterBody = true);
+    expect(identity(1)).toBe(1);
     expect(afterBody).toBe(true);
   });
 
@@ -34,7 +41,7 @@ describe("regular expressions around function heads", () => {
     expect((await asyncGen(4).next()).value).toBe(4);
   });
 
-  test("valid nested function type parameter lists ending in >> or >>> still run", async () => {
+  test("a function declaration's nested lists that end in >> or >>> run", async () => {
     interface Wrap<T> { value: T }
     function declTwo<T extends Wrap<string>>(v: T): T {
       return v;
@@ -55,6 +62,18 @@ describe("regular expressions around function heads", () => {
       yield v;
     }
 
+    const w = { value: "x" };
+    const ww = { value: { value: 9 } };
+    expect(declTwo(w)).toBe(w);
+    expect(declThree(ww)).toBe(ww);
+    expect(declDefault(w)).toBe(w);
+    expect(genDecl(w).next().value).toBe(w);
+    expect(await asyncDecl(ww)).toBe(ww);
+    expect((await asyncGenDecl(w).next()).value).toBe(w);
+  });
+
+  test("a function expression's nested lists that end in >> or >>> run", async () => {
+    interface Wrap<T> { value: T }
     const exprTwo = function <T extends Wrap<string>>(v: T): T {
       return v;
     };
@@ -70,12 +89,6 @@ describe("regular expressions around function heads", () => {
 
     const w = { value: "x" };
     const ww = { value: { value: 9 } };
-    expect(declTwo(w)).toBe(w);
-    expect(declThree(ww)).toBe(ww);
-    expect(declDefault(w)).toBe(w);
-    expect(genDecl(w).next().value).toBe(w);
-    expect(await asyncDecl(ww)).toBe(ww);
-    expect((await asyncGenDecl(w).next()).value).toBe(w);
     expect(exprTwo(w)).toBe(w);
     expect(exprGen(ww).next().value).toBe(ww);
     expect(await exprAsync(w)).toBe(w);

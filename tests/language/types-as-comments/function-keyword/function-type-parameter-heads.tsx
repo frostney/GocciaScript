@@ -10,7 +10,7 @@ const createElement = (tag: unknown, props: unknown, ...children: unknown[]) => 
 });
 
 describe("generic function heads in TSX", () => {
-  test("all four function declaration and expression kinds with type parameters and nested >> or >>> run in TSX", async () => {
+  test("function declarations of all four kinds run beside an element", async () => {
     interface Wrap<T> {
       value: T;
     }
@@ -25,6 +25,20 @@ describe("generic function heads in TSX", () => {
     }
     async function* asyncGenDecl<T extends Wrap<string>>(v: T) {
       yield v;
+    }
+
+    const w = { value: "x" };
+    const ww = { value: { value: 5 } };
+    const el = <div>{declTwo(w).value}</div>;
+    expect(el.children).toEqual(["x"]);
+    expect(genDecl(ww).next().value).toBe(ww);
+    expect(await asyncDecl(w)).toBe(w);
+    expect((await asyncGenDecl(w).next()).value).toBe(w);
+  });
+
+  test("function expressions of all four kinds run beside an element", async () => {
+    interface Wrap<T> {
+      value: T;
     }
     const plain = function <T extends Wrap<string>>(v: T): T {
       return v;
@@ -41,11 +55,8 @@ describe("generic function heads in TSX", () => {
 
     const w = { value: "x" };
     const ww = { value: { value: 5 } };
-    const el = <div>{declTwo(w).value}{plain(w).value}</div>;
-    expect(el.children).toEqual(["x", "x"]);
-    expect(genDecl(ww).next().value).toBe(ww);
-    expect(await asyncDecl(w)).toBe(w);
-    expect((await asyncGenDecl(w).next()).value).toBe(w);
+    const el = <div>{plain(w).value}</div>;
+    expect(el.children).toEqual(["x"]);
     expect(gen(ww).next().value).toBe(ww);
     expect(await asyncFn(w)).toBe(w);
     expect((await asyncGen(w).next()).value).toBe(w);

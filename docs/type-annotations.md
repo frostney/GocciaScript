@@ -186,12 +186,13 @@ const names = new Map<string, string>();
 // `const C = class implements Container {}` and
 // `export default class implements Container {}`. `class implements {}`
 // still treats `implements` as the class name and is a SyntaxError.
-// No expression starts in the head of a class, a class member, a function, an
-// interface, an enum or a type alias (after its name, its type parameters, or the type
-// arguments of a class's `extends` or `implements` clause), so a `/` or `/=`
-// there is the SyntaxError any other token there is, at the `/` (`class Box / 2 {}`
-// and `class Box<T> / 2 {}` are `Expected "{" before class body`), not the
-// start of a regular expression (ADR 0298).
+// No expression starts right after the name or the type parameters of a class,
+// a class member, a function, an interface, an enum or a type alias, nor after
+// the type arguments of a class's `extends` or `implements` clause. So a `/` or
+// `/=` there is the SyntaxError any other token there is, at the `/`
+// (`class Box / 2 {}` and `class Box<T> / 2 {}` are `Expected "{" before class
+// body`), not the start of a regular expression (ADR 0329). `declare function`
+// is the exception: a `/` after its name still starts one.
 class Box<T> implements Container {
   public value: T;
   private label?: string;

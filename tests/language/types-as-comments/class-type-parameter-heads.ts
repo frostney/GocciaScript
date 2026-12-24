@@ -59,36 +59,66 @@ describe("the token after the type parameters of a class or a method", () => {
     expect(new Box<number>().value).toBe(6);
   });
 
-  test("regular expressions in field initializers, computed keys, default parameters and decorators stay regular expressions", () => {
+  test("regular expressions in field initializers stay regular expressions", () => {
+    class Box {
+      field = /x/;
+      accessor stored = /y/;
+      static shared = /z/;
+    }
+    const box = new Box();
+    expect([box.field.source, box.stored.source, Box.shared.source]).toEqual(["x", "y", "z"]);
+  });
+
+  test("a regular expression in a computed member name stays a regular expression", () => {
+    class Box {
+      [/x/.source]() {
+        return 4;
+      }
+    }
+    expect(new Box().x()).toBe(4);
+  });
+
+  test("a regular expression in a method's default parameter stays a regular expression", () => {
+    class Box {
+      read(value: RegExp = /w/) {
+        return value.source;
+      }
+    }
+    expect(new Box().read()).toBe("w");
+  });
+
+  test("a regular expression in a class decorator's argument stays a regular expression", () => {
     let decorated = false;
     const tag = (pattern: RegExp) => (value: unknown) => {
       decorated = pattern.test("x");
       return value;
     };
     @tag(/x/)
-    class Box {
-      field = /x/;
-      accessor stored = /y/;
-      static shared = /z/;
-      [/x/.source](value: RegExp = /w/) {
-        return this.field.test("x") && this.stored.test("y") && Box.shared.test("z") && value.test("w");
-      }
-    }
-    const box = new Box();
+    class Box {}
     expect(decorated).toBe(true);
-    expect(box.x()).toBe(true);
   });
 
-  test("valid nested type parameter and heritage lists ending in >> or >>> still run", async () => {
+  test("an interface's nested lists that end in >> or >>> are erased", () => {
     interface Wrap<T> { value: T }
     interface Nested<T extends Wrap<string>> { item: T }
     interface DeepNested<T extends Wrap<Wrap<number>>> { item: T }
     interface DefaultNested<T = Wrap<string>> { item: T }
     interface Extended extends Wrap<Wrap<number>> {}
+    const extended: Extended = { value: { value: 1 } };
+    expect(extended.value.value).toBe(1);
+  });
+
+  test("a type alias's nested lists that end in >> or >>> are erased", () => {
+    type Wrap<T> = { value: T };
     type AliasTwo<T extends Wrap<string>> = T;
     type AliasThree<T extends Wrap<Wrap<number>>> = T;
     type AliasDefault<T = Wrap<string>> = T;
+    const alias: AliasDefault = { value: "a" };
+    expect(alias.value).toBe("a");
+  });
 
+  test("a class's nested lists that end in >> or >>> run", () => {
+    interface Wrap<T> { value: T }
     class Base<T> {
       tag = "base";
     }
@@ -96,6 +126,12 @@ describe("the token after the type parameters of a class or a method", () => {
       value = { value: "ok" };
     }
     class Three<T extends Wrap<Wrap<number>>> extends Base<Wrap<Wrap<T>>> {}
+    expect(new Two().tag).toBe("base");
+    expect(new Three().tag).toBe("base");
+  });
+
+  test("a method's nested lists that end in >> or >>> run", async () => {
+    interface Wrap<T> { value: T }
     class WithDefault<T = Wrap<string>, U = Wrap<Wrap<number>>> {
       id<V extends Wrap<T>>(v: V): V {
         return v;
@@ -129,8 +165,6 @@ describe("the token after the type parameters of a class or a method", () => {
     const inst = new WithDefault();
     const w = { value: "a" };
     const ww = { value: { value: 1 } };
-    expect(new Two().tag).toBe("base");
-    expect(new Three().tag).toBe("base");
     expect(inst.id(w)).toBe(w);
     expect(inst.deep(ww)).toBe(ww);
     expect(inst.def(w)).toBe(w);

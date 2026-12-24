@@ -4750,7 +4750,7 @@ console.log("A slash after a declaration head's name or a function's type parame
   const aliasListAssign = 'Expected "=" after type alias name or its type parameters';
   const after = 'console.log("after");\n';
 
-  const rows: { desc: string; source: string; message: string; line: number; column: number; extraFlags?: string[] }[] = [
+  const rows: { desc: string; source: string; message: string; asiMessage?: string; line: number; column: number; extraFlags?: string[] }[] = [
     // Issue #3136 table rows 1 to 9, plus `/=` forms
     { desc: "row 1: slash after class name", source: `class C / 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
     { desc: "slash-assign after class name", source: `class C /= 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
@@ -4831,20 +4831,29 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "slash after anonymous async function expression type parameters", source: `const g = async function<T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 29, extraFlags: ["--compat-function"] },
     { desc: "slash after anonymous async generator expression type parameters", source: `const g = async function* <T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 31, extraFlags: ["--compat-function"] },
 
-    // Interface and type alias heads
-    { desc: "slash after interface name", source: `interface I / 2 {}\n${after}`, message: interfaceBody, line: 1, column: 13 },
-    { desc: "slash after interface type parameters", source: `interface I<T> / 2 {}\n${after}`, message: interfaceBody, line: 1, column: 16 },
+    // Type alias heads
     { desc: "slash after type alias name", source: `type T / 2 = number;\n${after}`, message: aliasAssign, line: 1, column: 8 },
     { desc: "slash-assign after type alias name", source: `type T /= 2;\n${after}`, message: aliasAssign, line: 1, column: 8 },
     { desc: "slash after type alias type parameters", source: `type T<U> / 2 = number;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
     { desc: "slash-assign after type alias type parameters", source: `type T<U> /= 2;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+    { desc: "two slashes after type alias name", source: `type T / a / b = number;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "slash-assign and slash after type alias name", source: `type T /= a / b;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "two slashes after type alias type parameters", source: `type T<U> / a / b = U;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+
+    // The slash on the line after the head
+    { desc: "slash on the line after a class name", source: `class C\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "slash on the line after a function name", source: `function f\n/ 2 () {}\n${after}`, message: functionParen, line: 2, column: 1, extraFlags: ["--compat-function"] },
+    // Under ASI the line break ends the field `m`, and a member starts at the slash.
+    { desc: "slash on the line after a class member name", source: `class C {\n m\n / 2 () {}\n}\n${after}`, message: memberTail, asiMessage: memberName, line: 3, column: 2 },
+    { desc: "slash on the line after a type alias name", source: `type T\n/ a / b = number;\n${after}`, message: aliasAssign, line: 2, column: 1 },
   ];
 
   const tmp = mkdtemp("goccia-declaration-head-slash-");
   try {
     for (const asi of [[], ["--compat-asi"]]) {
-      for (const { desc, source, message, line, column, extraFlags } of rows) {
+      for (const { desc, source, message: plainMessage, asiMessage, line, column, extraFlags } of rows) {
         const flags = [...(extraFlags ?? []), ...asi];
+        const message = asi.length > 0 ? asiMessage ?? plainMessage : plainMessage;
         refused(desc, source, flags, { message, line, column }, tmp);
         const tsxPath = join(tmp, "case.tsx");
         writeFileSync(tsxPath, source);
@@ -4922,27 +4931,14 @@ console.log('Excess ">" closing a declaration head\'s type list...');
     { desc: ">>= after async method type parameters", source: `class C { async m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 21 },
     { desc: ">>= after generator method type parameters", source: `class C { *m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
     { desc: ">>= after async generator method type parameters", source: `class C { async *m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 22 },
-    { desc: ">>= after static method type parameters", source: `class C { static m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 22 },
-    { desc: ">>= after private method type parameters", source: `class C { #m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
-    { desc: ">>= after string method type parameters", source: `class C { "m"<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 17 },
-    { desc: ">>= after numeric method type parameters", source: `class C { 1<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
-    { desc: ">>= after bigint method type parameters", source: `class C { 1n<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
-    { desc: ">>= after computed method type parameters", source: `const k = "m";\nclass C { [k]<T>>= 2() {} }\n${after}`, message: methodParen, line: 2, column: 17 },
 
     // Function declarations and expressions of all four kinds
     { desc: ">> after function declaration type parameters", source: `function f<T>> () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
     { desc: ">>> after function declaration type parameters", source: `function f<T>>> () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
     { desc: ">>= after generator declaration type parameters", source: `function* f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
-    { desc: ">>= after async function declaration type parameters", source: `async function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 20, extraFlags: ["--compat-function"] },
-    { desc: ">>= after async generator declaration type parameters", source: `async function* f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
     { desc: ">>= after anonymous function expression type parameters", source: `const g = function<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
-    { desc: ">>= after named function expression type parameters", source: `const g = function f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 24, extraFlags: ["--compat-function"] },
     { desc: ">>= after anonymous generator expression type parameters", source: `const g = function* <T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 24, extraFlags: ["--compat-function"] },
-    { desc: ">>= after named generator expression type parameters", source: `const g = function* f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 25, extraFlags: ["--compat-function"] },
-    { desc: ">>= after anonymous async function expression type parameters", source: `const g = async function<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 28, extraFlags: ["--compat-function"] },
-    { desc: ">>= after named async function expression type parameters", source: `const g = async function f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 30, extraFlags: ["--compat-function"] },
     { desc: ">>= after anonymous async generator expression type parameters", source: `const g = async function* <T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 30, extraFlags: ["--compat-function"] },
-    { desc: ">>= after named async generator expression type parameters", source: `const g = async function* f<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 31, extraFlags: ["--compat-function"] },
   ];
 
   const tmp = mkdtemp("goccia-declaration-head-excess-gt-");

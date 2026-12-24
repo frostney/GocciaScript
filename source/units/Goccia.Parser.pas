@@ -2362,10 +2362,15 @@ end;
   too, a '>>' or '>>>' included:
   - The type of an `as` or `satisfies` assertion, where an operator can follow
     the type (`v as Array<number>>= 2` is `(v as Array<number>) >= 2`).
-  - A declaration head's type parameter or heritage type argument list
-    (CollectGenericParameters and SkipDeclarationTypeList), so the list closes
-    at its own '>' and the head reports the leftover '>', '>>', '>=' or '>>='
-    instead of an unclosed '<' (#3137).
+  - Every list CollectGenericParameters and SkipDeclarationTypeList read. Most
+    belong to a declaration's head: the type parameters of a class, a method,
+    a function (skipped ones included) and an interface, and the type
+    arguments in their heritage clauses. The list closes at its own '>' and
+    the head reports the leftover '>', '>>', '>=' or '>>=' instead of an
+    unclosed '<' (#3137, ADR 0329). The others are read by probes of the kind
+    described next: SkipToGenericArrowParameters for an arrow function,
+    ReadsTemplateTypeSubstitutions for the type arguments before a template
+    literal, and IsTypeDeclaration for the name after `type` or `interface`.
 
   The collectors also run inside speculative probes over source that turns
   out to be an expression, such as `c ? (a) : b < d >= e`. This never raises,
@@ -19954,7 +19959,13 @@ begin
       // outside initializers/statements so an ASI exit never turns a leading
       // regex on the next statement into division.
       if InTypeAliasHeadBeforeAssign then
-        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType
+      begin
+        CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+        // No '/' can stand there. The caller reports it, so nothing after it
+        // is read, which could be taken for a regular expression.
+        if CurrentType in [gttSlash, gttSlashAssign] then
+          Exit;
+      end
       else if ScanState.NeedsOperand or
          ((FScanBracketTop = ScanState.StackBase) and
           not (((AMode = ssmStatement) or
