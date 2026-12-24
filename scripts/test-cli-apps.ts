@@ -13144,12 +13144,14 @@ const REGEXP_DEADLINE_CASES: {
     setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_500 * scale}));`,
     call: "text.split(re).length",
   },
-  // a needle that nearly matches at every position: finding the positions is most of the call. 10,000 matches or
-  // more, as above
+  // most positions match the first seven characters of the needle, and the empty replacement keeps the result short:
+  // the search for the positions is most of the call. The work starts at about 20 ms, not 50: a longer needle goes to
+  // the linear algorithm at once, and the largest text, 95,200,000 characters, its copy and the result just fit a
+  // 32-bit build's 700 MB
   {
     name: "A replaceAll of a string, its search for the positions",
-    build: (scale) => `("a".repeat(200) + "b").repeat(${10_000 * scale})`,
-    call: 'text.replaceAll("a".repeat(100) + "b", "c").length',
+    build: (scale) => `("a".repeat(16) + "b").repeat(${350_000 * scale})`,
+    call: 'text.replaceAll("a".repeat(7) + "b", "").length',
   },
   // at most 40,000,000 matches: their positions, the copies of the text and the result fit a 32-bit build's 700 MB
   {

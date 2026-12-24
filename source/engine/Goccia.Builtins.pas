@@ -1629,32 +1629,358 @@ begin
   Result := True;
 end;
 
+type
+  { Crochemore-Perrin Two-Way critical factorization of a non-empty search string.
+    Holds only scalar values (no pointers into heap strings), so split and replaceAll
+    can keep it on the stack across allocations, collections and script callbacks.
+    PrepareTwoWay's plan is for FindInTwoWay; PrepareTwoWayReverse's reads the search string
+    from its end and stays inside LastFindInTwoWay. }
+  TStringSearchPlan = record
+    Prepared: Boolean;
+    Periodic: Boolean;
+    Ell: Integer;
+    Period: Integer;
+  end;
+
+const
+  { extra comparison slack before switching from the direct scan to Two-Way search }
+  STRING_SEARCH_FALLBACK_SLACK = 64;
+  { the shortest partial match that counts towards the switch }
+  STRING_SEARCH_COUNTED_MATCH = 8;
+
+{ Maximal suffix of the N characters Q[0], Q[Step], Q[2 * Step], ... under standard (Invert = False) or
+  reversed (Invert = True) character order: Step is 1 for a search string read forwards, and -1 with Q at its last
+  character for one read backwards; Crochemore & Perrin, "Two-Way String-Matching", JACM 38(3), 1991. }
+procedure MaximalSuffix(Q: PWideChar; Step, N: Integer; Invert: Boolean; out Ell, Per: Integer);
+var Ms, J, K, P: Integer; A, B: WideChar;
+begin
+  Ms := -1;
+  J := 0;
+  K := 1;
+  P := 1;
+  while J + K < N do
+  begin
+    A := Q[(J + K) * Step];
+    B := Q[(Ms + K) * Step];
+    if A = B then
+    begin
+      if K = P then begin Inc(J, P); K := 1; end
+      else Inc(K);
+    end
+    else if (not Invert and (A < B)) or (Invert and (A > B)) then
+    begin
+      Inc(J, K);
+      K := 1;
+      P := J - Ms;
+    end
+    else
+    begin
+      Ms := J;
+      J := Ms + 1;
+      K := 1;
+      P := 1;
+    end;
+  end;
+  Ell := Ms + 1;
+  Per := P;
+end;
+
+procedure PrepareTwoWay(Q: PWideChar; N: Integer; out Plan: TStringSearchPlan); noinline;
+var Ell1, P1, Ell2, P2, Ell, Per: Integer;
+begin
+  MaximalSuffix(Q, 1, N, False, Ell1, P1);
+  MaximalSuffix(Q, 1, N, True, Ell2, P2);
+  if Ell1 >= Ell2 then begin Ell := Ell1; Per := P1; end
+  else begin Ell := Ell2; Per := P2; end;
+  Plan.Prepared := True;
+  Plan.Ell := Ell;
+  { equal only when Per is the period of the whole search string, which is then longer than Ell }
+  if CompareByte(Q[0], Q[Per], SizeInt(Ell) * SizeOf(WideChar)) = 0 then
+  begin
+    Plan.Periodic := True;
+    Plan.Period := Per;
+  end
+  else
+  begin
+    Plan.Periodic := False;
+    if Ell >= N - Ell then Plan.Period := Ell + 1
+    else Plan.Period := N - Ell + 1;
+  end;
+end;
+
+{ the Two-Way search from From on. LastFindInTwoWay below is the same search read from the end: a change to one belongs
+  in the other. They stay apart so that neither pays for a direction at each character }
+function FindInTwoWay(P: PWideChar; SLen: Integer; Q: PWideChar; N, From: Integer;
+  var Plan: TStringSearchPlan): Integer; noinline;
+var Last, Pos_, Ell, Per, Mem, I, J: Integer; Pivot: WideChar;
+begin
+  Last := SLen - N;
+  if From > Last then Exit(-1);
+  if not Plan.Prepared then PrepareTwoWay(Q, N, Plan);
+  Ell := Plan.Ell;
+  Per := Plan.Period;
+  Pivot := Q[Ell];
+  Pos_ := From;
+  if Plan.Periodic then
+  begin
+    Mem := 0;
+    while Pos_ <= Last do
+    begin
+      if Mem <= Ell then
+      begin
+        if P[Pos_ + Ell] <> Pivot then
+        begin
+          Inc(Pos_);
+          Mem := 0;
+          while (Pos_ <= Last) and (P[Pos_ + Ell] <> Pivot) do Inc(Pos_);
+          if Pos_ > Last then Exit(-1);
+        end;
+        I := Ell + 1;
+      end
+      else I := Mem;
+      while (I < N) and (P[Pos_ + I] = Q[I]) do Inc(I);
+      if I < N then
+      begin
+        Inc(Pos_, I - Ell + 1);
+        Mem := 0;
+      end
+      else
+      begin
+        J := Ell - 1;
+        while (J >= Mem) and (P[Pos_ + J] = Q[J]) do Dec(J);
+        if J < Mem then Exit(Pos_);
+        Inc(Pos_, Per);
+        Mem := N - Per;
+      end;
+    end;
+  end
+  else
+  begin
+    while Pos_ <= Last do
+    begin
+      if P[Pos_ + Ell] <> Pivot then
+      begin
+        Inc(Pos_);
+        while (Pos_ <= Last) and (P[Pos_ + Ell] <> Pivot) do Inc(Pos_);
+        if Pos_ > Last then Exit(-1);
+      end;
+      I := Ell + 1;
+      while (I < N) and (P[Pos_ + I] = Q[I]) do Inc(I);
+      if I < N then
+        Inc(Pos_, I - Ell + 1)
+      else
+      begin
+        J := Ell - 1;
+        while (J >= 0) and (P[Pos_ + J] = Q[J]) do Dec(J);
+        if J < 0 then Exit(Pos_);
+        Inc(Pos_, Per);
+      end;
+    end;
+  end;
+  Result := -1;
+end;
+
+procedure PrepareTwoWayReverse(Q: PWideChar; N: Integer; out Plan: TStringSearchPlan); noinline;
+var Ell1, P1, Ell2, P2, Ell, Per: Integer;
+begin
+  MaximalSuffix(Q + (N - 1), -1, N, False, Ell1, P1);
+  MaximalSuffix(Q + (N - 1), -1, N, True, Ell2, P2);
+  if Ell1 >= Ell2 then begin Ell := Ell1; Per := P1; end
+  else begin Ell := Ell2; Per := P2; end;
+  Plan.Prepared := True;
+  Plan.Ell := Ell;
+  { QRev[0..Ell-1] equals QRev[Per..Per+Ell-1] iff the same forward slices of Q are equal }
+  if CompareByte(Q[N - Ell], Q[N - Per - Ell], SizeInt(Ell) * SizeOf(WideChar)) = 0 then
+  begin
+    Plan.Periodic := True;
+    Plan.Period := Per;
+  end
+  else
+  begin
+    Plan.Periodic := False;
+    if Ell >= N - Ell then Plan.Period := Ell + 1
+    else Plan.Period := N - Ell + 1;
+  end;
+end;
+
+{ FindInTwoWay read from the end, from Start down to 0: a change to one belongs in the other }
+function LastFindInTwoWay(P, Q: PWideChar; N, Start: Integer): Integer; noinline;
+var Plan: TStringSearchPlan; Base, LastIdx, Pos_, Ell, Per, Mem, I, J: Integer; Pivot: WideChar;
+begin
+  if Start < 0 then Exit(-1);
+  PrepareTwoWayReverse(Q, N, Plan);
+  Ell := Plan.Ell;
+  Per := Plan.Period;
+  LastIdx := N - 1;
+  Base := Start + LastIdx;
+  Pivot := Q[LastIdx - Ell];
+  Pos_ := 0;
+  if Plan.Periodic then
+  begin
+    Mem := 0;
+    while Pos_ <= Start do
+    begin
+      if Mem <= Ell then
+      begin
+        if P[Base - Pos_ - Ell] <> Pivot then
+        begin
+          Inc(Pos_);
+          Mem := 0;
+          while (Pos_ <= Start) and (P[Base - Pos_ - Ell] <> Pivot) do Inc(Pos_);
+          if Pos_ > Start then Exit(-1);
+        end;
+        I := Ell + 1;
+      end
+      else I := Mem;
+      while (I < N) and (P[Base - Pos_ - I] = Q[LastIdx - I]) do Inc(I);
+      if I < N then
+      begin
+        Inc(Pos_, I - Ell + 1);
+        Mem := 0;
+      end
+      else
+      begin
+        J := Ell - 1;
+        while (J >= Mem) and (P[Base - Pos_ - J] = Q[LastIdx - J]) do Dec(J);
+        if J < Mem then Exit(Start - Pos_);
+        Inc(Pos_, Per);
+        Mem := N - Per;
+      end;
+    end;
+  end
+  else
+  begin
+    while Pos_ <= Start do
+    begin
+      if P[Base - Pos_ - Ell] <> Pivot then
+      begin
+        Inc(Pos_);
+        while (Pos_ <= Start) and (P[Base - Pos_ - Ell] <> Pivot) do Inc(Pos_);
+        if Pos_ > Start then Exit(-1);
+      end;
+      I := Ell + 1;
+      while (I < N) and (P[Base - Pos_ - I] = Q[LastIdx - I]) do Inc(I);
+      if I < N then
+        Inc(Pos_, I - Ell + 1)
+      else
+      begin
+        J := Ell - 1;
+        while (J >= 0) and (P[Base - Pos_ - J] = Q[LastIdx - J]) do Dec(J);
+        if J < 0 then Exit(Start - Pos_);
+        Inc(Pos_, Per);
+      end;
+    end;
+  end;
+  Result := -1;
+end;
+
+{ compares Q[0..N-1] with P at every position from Start to Last. Found: Result is the first match. Otherwise Result is
+  the position to go on from: past Last when none is left, or earlier when partial matches have cost more than twice
+  the characters passed and the slack. Only partial matches of STRING_SEARCH_COUNTED_MATCH characters and more count:
+  shorter ones cost a constant per position, and ordinary text is full of them. }
+function ScanForward(P, Q: PWideChar; N, Start, Last: Integer; out Found: Boolean): Integer;
+var At, AtLast: PWideChar; J: Integer; F: WideChar; Work: Int64;
+begin
+  F := Q[0];
+  Work := 0;
+  At := P + Start;
+  AtLast := P + Last;
+  while At <= AtLast do
+  begin
+    if At^ = F then
+    begin
+      J := 1;
+      while (J < N) and (At[J] = Q[J]) do Inc(J);
+      if J = N then begin Found := True; Exit(Integer(At - P)); end;
+      if J >= STRING_SEARCH_COUNTED_MATCH then
+      begin
+        Inc(Work, J);
+        if Work > Int64(At - P - Start) * 2 + STRING_SEARCH_FALLBACK_SLACK then begin Inc(At); Break; end;
+      end;
+    end;
+    Inc(At);
+  end;
+  Found := False;
+  Result := Integer(At - P);
+end;
+
+{ ScanForward from Start down to 0, comparing from the last character: Result is below 0 when none is left. A change to
+  one belongs in the other }
+function ScanBackward(P, Q: PWideChar; N, Start: Integer; out Found: Boolean): Integer;
+var LastChar, Stop: PWideChar; J: Integer; L: WideChar; Work: Int64;
+begin
+  { both strings are read back from their last character: LastChar - J is compared with Q - J }
+  Q := Q + (N - 1);
+  L := Q^;
+  Work := 0;
+  Stop := P + (N - 1);
+  LastChar := Stop + Start;
+  while LastChar >= Stop do
+  begin
+    if LastChar^ = L then
+    begin
+      J := 1;
+      while (J < N) and (LastChar[-J] = Q[-J]) do Inc(J);
+      if J = N then begin Found := True; Exit(Integer(LastChar - Stop)); end;
+      if J >= STRING_SEARCH_COUNTED_MATCH then
+      begin
+        Inc(Work, J);
+        if Work > Int64(Start - (LastChar - Stop)) * 2 + STRING_SEARCH_FALLBACK_SLACK then begin Dec(LastChar); Break; end;
+      end;
+    end;
+    Dec(LastChar);
+  end;
+  Found := False;
+  Result := Integer(LastChar - Stop);
+end;
+
 { the first index at or after From (an Int64: a script's position is clamped here, never truncated first) where Sub
-  starts in S, or -1 }
-function FindIn(S, Sub: PStr; From: Int64): Integer;
-var I, J, N, Last: Integer; P, Q: PWideChar; F: WideChar;
+  starts in S, or -1. Plan keeps a prepared Two-Way factorization across repeated searches (split, replaceAll). }
+function FindInPlan(S, Sub: PStr; From: Int64; var Plan: TStringSearchPlan): Integer;
+var N, Last: Integer; Found: Boolean; P, Q: PWideChar;
 begin
   if From > S^.Len then From := S^.Len;
   if From < 0 then From := 0;
-  if Sub^.Len = 0 then Exit(Integer(From));
+  N := Sub^.Len;
+  if N = 0 then Exit(Integer(From));
+  Last := S^.Len - N;
+  if From > Last then Exit(-1);
   { nothing here allocates: the character pointers stay valid }
   P := StrChars(S);
   Q := StrChars(Sub);
-  N := Sub^.Len;
-  F := Q[0];
-  Last := S^.Len - N;
-  I := Integer(From);
-  while I <= Last do
+  Result := Integer(From);
+  if not Plan.Prepared then
   begin
-    if P[I] = F then
-    begin
-      J := 1;
-      while (J < N) and (P[I + J] = Q[J]) do Inc(J);
-      if J = N then Exit(I);
-    end;
-    Inc(I);
+    Result := ScanForward(P, Q, N, Result, Last, Found);
+    if Found then Exit;
+    if Result > Last then Exit(-1);
   end;
-  Result := -1;
+  Result := FindInTwoWay(P, S^.Len, Q, N, Result, Plan);
+end;
+
+function FindIn(S, Sub: PStr; From: Int64): Integer;
+var Plan: TStringSearchPlan;
+begin
+  Plan.Prepared := False;
+  Result := FindInPlan(S, Sub, From, Plan);
+end;
+
+{ the last index at or before X (an Int64: clamped here) where Sub starts in S, or -1 }
+function LastFindIn(S, Sub: PStr; X: Int64): Integer;
+var N: Integer; Found: Boolean; P, Q: PWideChar;
+begin
+  if X < 0 then X := 0;
+  N := Sub^.Len;
+  Result := S^.Len - N;
+  if X < Result then Result := Integer(X);
+  if Result < 0 then Exit(-1);
+  if N = 0 then Exit;
+  { nothing here allocates: the character pointers stay valid }
+  P := StrChars(S);
+  Q := StrChars(Sub);
+  Result := ScanBackward(P, Q, N, Result, Found);
+  if Found or (Result < 0) then Exit;
+  Result := LastFindInTwoWay(P, Q, N, Result);
 end;
 
 { Convert searchString (Args[1], rooted in Args[1] when present) and position
@@ -1686,22 +2012,12 @@ begin
 end;
 
 function StrProto_LastIndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64;
+var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   { ES2026 §22.1.3.11 step 7: a NaN position searches from the end (SearchArgs's NaNPos) }
   if not SearchArgs(Args, Argc, MaxInt, MaxInt, S, Sub, X) then Exit(False);
-  if X < 0 then X := 0;
-  Start := S^.Len - Sub^.Len;
-  if X < Start then Start := X;
-  for I := Start downto 0 do
-  begin
-    Ok := True;
-    for J := 0 to Sub^.Len - 1 do
-      if StrChars(S)[I + J] <> StrChars(Sub)[J] then begin Ok := False; Break; end;
-    if Ok then begin Res := MkInt(I); Exit(True); end;
-  end;
-  Res := MkInt(-1);
+  Res := MkInt(LastFindIn(S, Sub, X));
   Result := True;
 end;
 
@@ -2014,7 +2330,7 @@ function StrProto_PadEnd(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin Result := StrProto_Pad(Args, Argc, Res, False); end;
 
 function StrProto_Split(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, Sep: PStr; A: PObj; I, P, Start: Integer; Part: TValue; LimD: Double; Lim: Int64;
+var S, Sep: PStr; A: PObj; I, P, Start: Integer; Part: TValue; LimD: Double; Lim: Int64; Plan: TStringSearchPlan;
 begin
   if not ThisStr(Args, S) then Exit(False);
   Lim := 4294967295;
@@ -2052,10 +2368,11 @@ begin
   end
   else
   begin
+    Plan.Prepared := False;
     Start := 0;
     while True do
     begin
-      P := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Start);
+      P := FindInPlan(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Start, Plan);
       if P < 0 then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       if not SubStringValue(StrOf(Args[0]), Start, P - Start, Part) then begin PopRoots(2); Exit(False); end;
@@ -2127,7 +2444,7 @@ end;
 function StrProto_Replace(Args: TArgs; Argc: Integer; var Res: TValue; All: Boolean): Boolean;
 var S, Pat, Rep, RS: PStr; T, P, R, U: UnicodeString; Positions: array of Integer; N, I, Pos_, Last, Adv, Used: Integer;
   CR, M: TValue; CallArgs: array[0..2] of TValue; Functional: Boolean; Charge: THeapExternalCharge;
-  Grown: Int64; Cap, PollLeft, Owed: Integer;
+  Grown: Int64; Cap, PollLeft, Owed: Integer; Plan: TStringSearchPlan;
   { room in U for Extra more code units: within MAX_STRING_LENGTH, and U's growth charged against the memory limit
     before it is made (U is outside the heap; after a collection when it does not fit: the values are rooted here).
     U grows by doubling, or by halves of that down to what is needed when twice does not fit, and the text is moved
@@ -2218,7 +2535,8 @@ begin
   Adv := Max(1, Length(P));
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
-  Pos_ := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), 0);
+  Plan.Prepared := False;
+  Pos_ := FindInPlan(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), 0, Plan);
   while Pos_ >= 0 do
   begin
     { a look at the run's limits every MATCH_LOOP_POLL_STEPS matches, each match one instruction unit }
@@ -2247,7 +2565,7 @@ begin
     Inc(Owed);
     if not All then Break;
     if Pos_ + Adv > Length(T) then Break;
-    Pos_ := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Pos_ + Adv);
+    Pos_ := FindInPlan(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Pos_ + Adv, Plan);
   end;
   PopRoots(1);
   if (Owed > 0) and not PollMatchLoop(PollLeft, Owed) then

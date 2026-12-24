@@ -218,6 +218,8 @@ String prototype methods are implemented on string values:
 
 `replace`, `replaceAll`, `split`, `match`, `matchAll`, and `search` also honor custom objects implementing the corresponding `Symbol.replace`, `Symbol.split`, `Symbol.match`, `Symbol.matchAll`, or `Symbol.search` hooks.
 
+`indexOf`, `lastIndexOf`, `includes`, and `split`, `replace`, and `replaceAll` with a string to search for find their matches in time proportional to the lengths of the text and the search string, also when both repeat the same characters.
+
 `[Symbol.iterator]()` returns an iterator that yields individual characters.
 
 ### RegExp

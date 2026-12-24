@@ -1,3 +1,10 @@
+import {
+  buildDifferentialCorpus,
+  periodicSingle,
+  plainReplace,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
+
 describe('String.prototype.replace', () => {
   test('replaces only the first occurrence', () => {
     expect('aabbcc'.replace('b', 'x')).toBe('aaxbcc');
@@ -154,5 +161,21 @@ describe('String.prototype.replace', () => {
   test('throws TypeError when called on null or undefined', () => {
     expect(() => ''.replace.call(null, /x/, 'y')).toThrow(TypeError);
     expect(() => ''.replace.call(undefined, /x/, 'y')).toThrow(TypeError);
+  });
+
+  test('matches a plain search over generated repetitive strings and lone surrogates', () => {
+    const corpus = buildDifferentialCorpus();
+    for (const [text, search] of corpus) {
+      expect(text.replace(search, 'X')).toBe(plainReplace(text, search, 'X'));
+      expect(text.replace(search, () => 'Y')).toBe(plainReplace(text, search, 'Y'));
+    }
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.replace search cost", () => {
+  const run = (h, p) => h.replace(p, "x");
+
+  test("periodic single-character search stays linear", () => {
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
   });
 });
