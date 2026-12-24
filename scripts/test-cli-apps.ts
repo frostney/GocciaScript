@@ -12807,22 +12807,27 @@ const REGEXP_DEADLINE_CASES: { name: string; build: (scale: number) => string; c
   { name: "A search", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "/(?:a|x)*b/.test(text)" },
   // a lookbehind that walks back from every start position: each of its runs stays below one look's steps
   { name: "A lookbehind", build: (scale) => `"a".repeat(${2_000 * scale})`, call: "/(?<=b[a]{0,15000})a/.test(text)" },
+  // a lookbehind that matches at every start position, and the rest of the pattern fails after it
+  { name: "A lookbehind that matches", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?<=[a]{0,15000})ab/.test(text)" },
+  // a lookahead inside a lookahead: the inner one's steps count toward the outer search's looks too
+  { name: "A nested lookahead", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?=a(?=[a]{0,10000}Z))/.test(text)" },
   // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
   { name: "A back reference", build: (scale) => `"a".repeat(${10_000 * scale})`, call: "/^(a*)\\1b/.test(text)" },
   { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
   { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
   // each match's search stays below one look of the matcher, and the result is short: the loop that collects the
-  // matches is most of the call
+  // matches is most of the call. 10,000 matches or more, so the loop looks often enough at every scale
   {
     name: "A global replace's search for its matches",
-    build: (scale) => `("a".repeat(5000) + "b").repeat(${500 * scale})`,
+    build: (scale) => `("a".repeat(250) + "b").repeat(${10_000 * scale})`,
     call: 'text.replace(/(?:a|aa)*b/g, "c").length',
   },
   { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
-  // a needle that nearly matches at every position: finding the positions is most of the call
+  // a needle that nearly matches at every position: finding the positions is most of the call. 10,000 matches or
+  // more, as above
   {
     name: "A replaceAll of a string, its search for the positions",
-    build: (scale) => `("a".repeat(500) + "b").repeat(${2_000 * scale})`,
+    build: (scale) => `("a".repeat(200) + "b").repeat(${10_000 * scale})`,
     call: 'text.replaceAll("a".repeat(100) + "b", "c").length',
   },
   { name: "A replaceAll of a string", build: (scale) => `"a".repeat(${4_000_000 * scale})`, call: 'text.replaceAll("a", "b").length' },
@@ -12891,6 +12896,11 @@ function smallestBudget(script: string, high: number, jitOff: boolean): number {
   return high;
 }
 
+/** Whether `budget` is the smallest budget `script` runs to its end under: it fits, and one unit less does not (#3336). */
+function isSmallestBudget(script: string, budget: number, jitOff: boolean): boolean {
+  return finishesWithin(script, budget, jitOff) && !finishesWithin(script, budget - 1, jitOff);
+}
+
 await section("Runner: a loop of regular expression matches charges --max-instructions one unit per match, the same with the JIT off (#3336)...", async () => {
   // Each loop finds `count` matches in one native call. A search's own steps are not charged, as a native loop
   // charges its elements and not the work on each (docs/core-patterns.md): only the matches the loop goes through.
@@ -12920,10 +12930,10 @@ await section("Runner: a loop of regular expression matches charges --max-instru
       // matches stay below one look of the loops (the units charged when a loop ends), 1,500 and 3,000 pass it
       for (const count of [300, 1_500]) {
         const one = smallestBudget(write(count), 100_000, false);
-        const two = smallestBudget(write(2 * count), 100_000, false);
-        if (two - one !== count) throw new Error(`${name}: ${count} more matches should need ${count} more units, needed ${two - one}`);
-        const oneJitOff = smallestBudget(write(count), 100_000, true);
-        if (oneJitOff !== one) throw new Error(`${name}: ${count} matches need ${one} units with the JIT and ${oneJitOff} without`);
+        if (!isSmallestBudget(write(2 * count), one + count, false))
+          throw new Error(`${name}: ${count} more matches should need exactly ${count} more units than the ${one} of ${count}`);
+        if (!isSmallestBudget(write(count), one, true))
+          throw new Error(`${name}: ${count} matches need ${one} units with the JIT, and should need as many without`);
       }
     }
   } finally {
@@ -22980,8 +22990,10 @@ const LONG_SEARCH_TEST = [
   '  try { /(?:a|x)*b/.test(text); console.log("finished"); }',
   '  catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
   "});",
-  // the next test in the same file matches again: a stopped search leaves the matcher usable
-  'test("matches after it", () => { expect(/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B")).toBe("aaBc"); });',
+  // the next test in the same file matches again, the stopped pattern too: a stopped search leaves its matcher usable
+  'test("matches after it", () => {',
+  '  expect(/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B") + /(?:a|x)*b/.test("aab")).toBe("aaBctrue");',
+  "});",
   "",
 ].join("\n");
 

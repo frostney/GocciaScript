@@ -1646,8 +1646,12 @@ LAttempt:
           end;
           for J := 0 to SlotCount - 1 do NC^.Slots[J] := Slots[J];
           if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted then begin FErr := 3; Exit(False); end;
+          { the lookaround goes on with this run's countdown, and this run with what the lookaround left of it, so a
+            lookaround inside a lookaround counts its steps too }
+          FPollLeft := NextPoll - StepCount;
           Matched := Run(Depth + 1, @NC^.Slots[0], InputPos, PC + 1, nil, Op = RX_LOOKBEHIND, False);
           if FErr <> 0 then Exit(False);
+          NextPoll := StepCount + FPollLeft;
           if Negated = Matched then goto LFail;
           if not Negated then
             for J := 0 to SlotCount - 1 do Slots[J] := NC^.Slots[J];

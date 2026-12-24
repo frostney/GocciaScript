@@ -584,8 +584,8 @@ function PollInstructionUnits(Units: QWord): Boolean;
 const
   { the iterations of a native loop over a search's matches between two looks at the run's limits (PollMatchLoop) }
   MATCH_LOOP_POLL_STEPS = 1024;
-{ the look of a native loop over a search's matches (String.prototype.match, replace, replaceAll and split with a
-  regular expression or a string): the loop counts Left down once per iteration and calls this at 0, and counts in
+{ the look of a native loop over a search's matches (String.prototype.match and split with a regular expression,
+  replace and replaceAll with a regular expression or a string): the loop counts Left down once per iteration and calls this at 0, and counts in
   Owed the matches since the last charge, one instruction unit each, as one part of a split with a string costs. It
   charges Owed and looks at the limits, then sets Left to MATCH_LOOP_POLL_STEPS and Owed to 0. The loop charges what it
   still owes once it ends. True to go on, False with the abort (or the memory refusal) pending, as
@@ -1914,6 +1914,9 @@ begin
   Left := MATCH_LOOP_POLL_STEPS;
   Units := Owed;
   Owed := 0;
+  { without threads only the run itself sees the deadline pass, and a charge of no units (a loop that builds the
+    result) does not reach the instruction counter's slow path, where it looks }
+  PollLimitTimer;
   Result := PollInstructionUnits(QWord(Units));
 end;
 

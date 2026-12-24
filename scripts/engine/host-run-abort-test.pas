@@ -707,8 +707,8 @@ begin
   Engine := TGocciaEngine.Create;
   try
     Engine.ResultForm := grfString;
-    RunResult := Engine.Run('regex-next-engine.js', '/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B");');
-    Check(RunResult.Ok and (RunResult.ResultText = 'aaBc'), 'the next engine could not match after a stopped search: ' +
+    RunResult := Engine.Run('regex-next-engine.js', '/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B") + /(?:a|x)*b/.test("aab");');
+    Check(RunResult.Ok and (RunResult.ResultText = 'aaBctrue'), 'the next engine could not match after a stopped search: ' +
       RunResult.ResultText + RunResult.ErrorMessage);
   finally
     Engine.Free;
@@ -747,8 +747,10 @@ begin
     CheckActiveAbort(Engine,
       '{ const text = "a".repeat(200000); console.log("ready"); ' +
       'try { /(?<=b[a]{0,15000})a/.test(text); } catch { console.log("caught"); } finally { console.log("finally"); } }');
-    RunResult := Engine.Run('regex-reuse.js', '/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B") + "a,b".split(/,/).length;');
-    Check(RunResult.Ok and (RunResult.ResultText = 'aaBc2'), 'the engine could not match after a stopped search: ' +
+    { the two stopped patterns among them: the engine keeps each pattern's compiled matcher }
+    RunResult := Engine.Run('regex-reuse.js', '/(a)(?<=a)b/.exec("xab")[1] + "abc".replace(/b/g, "B") + "a,b".split(/,/).length + ' +
+      '/(?:a|x)*b/.test("aab") + /(?<=b[a]{0,15000})a/.test("ba");');
+    Check(RunResult.Ok and (RunResult.ResultText = 'aaBc2truetrue'), 'the engine could not match after a stopped search: ' +
       RunResult.ResultText + RunResult.ErrorMessage);
     if ParamCount = 2 then
     begin

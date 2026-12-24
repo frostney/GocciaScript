@@ -3,7 +3,7 @@
 **Date:** 2026-12-24
 **Area:** `engine`, `limits`
 **Refines:** [ADR 0314](0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md)'s consequence
-"the regular expression calls that look at no limit ... are left as they were"; ADR 0314's decisions stand.
+that "the regular expression calls that look at no limit" are left as they were; ADR 0314's decisions stand.
 **Related:** [ADR 0314](0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md),
 [ADR 0197](0197-engines-share-an-instruction-budget-through-reserves.md), [ADR 0207](0207-a-runs-limits-live-in-the-engine.md)
 **Issue:** [#3336](https://github.com/frostney/GocciaScript/issues/3336)
@@ -20,13 +20,14 @@ handler, so nothing but the delay was wrong.
 ## Decision
 
 - **One countdown for a search.** The matcher's countdown to its next look goes on across the start positions it
-  tries and the lookarounds it runs. A back reference, one step however long its group, brings the next look three
+  tries and the lookarounds it runs, a lookaround inside a lookaround too; each search starts one of its own. A back reference, one step however long its group, brings the next look three
   steps closer per code unit it compares. A look sees the deadline and the host's abort
   (`InterruptPending`), as before.
 - **The step limit keeps its meaning.** It still counts per start position, so
   `Maximum regular expression step count exceeded` comes for the same patterns and inputs.
 - **The loops over matches look every 1,024 matches**, behind a countdown, and so do the loops that build a
-  replacement's result, sooner the longer the template.
+  replacement's result, sooner the longer the template. Between two looks a loop goes through at most 1,024
+  searches, each below one look of the matcher: about 0.2 s on a desktop Mac.
 - **A match costs one step of an instruction limit; the matcher's steps cost nothing.** `docs/core-patterns.md` has a
   native loop poll once per step of the loop the script asked for, as a `split` with a string charges each part. A
   search is one call, as an `indexOf` is: the matcher's steps are its own way of doing that call, and charging them
