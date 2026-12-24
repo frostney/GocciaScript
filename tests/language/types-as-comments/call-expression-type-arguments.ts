@@ -256,6 +256,29 @@ describe("type arguments read as type syntax whole", () => {
   });
 });
 
+// A comparison chain that is no type argument list decides the lists inside it
+// that would fail as well. A negative number is one the token scan turns away
+// and the type reader takes, so such a list is left to its own reading.
+describe("a negative number in a conditional type after a comparison chain", () => {
+  const id = (value) => value;
+  const a = 1;
+  const b = 2;
+
+  test("in a call's type arguments", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<string extends -1 ? 1 : 2>(3)];
+
+    expect(results.pop()).toBe(3);
+  });
+
+  test("after a mapped type", () => {
+    // prettier-ignore
+    const results = [a < b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id<{ [K in "a"]: K } extends object ? -1 : 1>(4)];
+
+    expect(results.pop()).toBe(4);
+  });
+});
+
 // An index signature keeps a list from being read as type syntax whole, so the
 // token scan decides each of these.
 describe("type arguments the token scan decides", () => {

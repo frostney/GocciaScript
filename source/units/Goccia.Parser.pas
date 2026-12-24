@@ -17956,8 +17956,8 @@ end;
 // hold a type whose values are strings, numbers, bigints, booleans, null or
 // undefined, so the substitutions worth reading are short: names and
 // qualified names with type arguments, literals, `keyof`, `typeof` and
-// `infer`, indexed access, parentheses, object types of property
-// signatures, unions, intersections, conditional types and nested
+// `infer`, indexed access, parentheses, mapped types, object types of
+// property signatures, unions, intersections, conditional types and nested
 // templates, and the function, array, tuple and import types their type
 // arguments can take. This steps over a template made of those and
 // returns False at anything else, which keeps the comparison reading: a
@@ -18649,9 +18649,9 @@ end;
 // (CanFollowConstructorTypeArguments). On
 // failure the cursor and lexer are back at the '<', and the probe goes on
 // with its usual scan, which then gives up at any template literal: the
-// list had one and is not type syntax, so it is an expression. This reader
-// accepts no list that scan would turn away, so a list without a template
-// reads as it did before.
+// list had one and is not type syntax, so it is an expression. Without a
+// template this reader accepts one kind of list that scan turns away: one with
+// a negative number at its top level, `f<T extends -1 ? A : B>(x)`.
 function TGocciaParser.TryReadTypeArgumentList(const AConstructor: Boolean;
   const ACallOnly: Boolean): Boolean;
 var
@@ -18925,8 +18925,9 @@ begin
         Exit;
 
       // A probe that failed further left may have decided this one's scan
-      // already (RememberNotTypeArguments). When no template literal appeared
-      // in that scanned range, TryReadTypeArgumentList cannot succeed either.
+      // already (RememberNotTypeArguments). When no template literal and no
+      // negative number appeared in that scanned range,
+      // TryReadTypeArgumentList cannot succeed either.
       LookupStarts := nil;
       if Assigned(ANotTypeArgumentStarts) then
         LookupStarts := ANotTypeArgumentStarts
@@ -19081,8 +19082,9 @@ begin
         Exit;
 
       // A probe that failed further left may have decided this one's scan
-      // already (RememberNotTypeArguments). When no template literal appeared
-      // in that scanned range, TryReadTypeArgumentList cannot succeed either.
+      // already (RememberNotTypeArguments). When no template literal and no
+      // negative number appeared in that scanned range,
+      // TryReadTypeArgumentList cannot succeed either.
       LookupStarts := nil;
       if not ElementTypeArguments then
       begin
@@ -19203,7 +19205,9 @@ end;
 // first reads its list as type syntax (TryReadTypeArgumentList), and only
 // when that fails does it consult what is remembered and scan. That scan
 // gives up at the first template literal, so every scan that reaches one
-// fails there.
+// fails there. Lists the reader takes and the scan does not hold a template or
+// a negative number (TryReadTypeArgumentList), so each remembered '<' also
+// says whether neither was seen, and its probe can do without the reader too.
 //
 // The scan's other rules count only at the top level of the list a probe is
 // in: the denylist, a '?' that no `extends` accounts for, and a
@@ -19237,7 +19241,7 @@ var
   // for, the next such '?' linked through QuestionBelow; and the first such
   // '?' after the ',' that ends that type argument.
   DenyAt, QuestionAt, QuestionAfterComma: THashMap<Int64, Integer>;
-  Decided, PreviousIsDot, PreviousEndsOperand, SawTemplate: Boolean;
+  Decided, PreviousIsDot, PreviousEndsOperand, NeedsReader: Boolean;
   Starts: THashMap<Integer, Boolean>;
 
   function TypeAt(const AIndex: Integer): TGocciaTokenType; {$IFDEF FPC}inline;{$ENDIF}
@@ -19309,7 +19313,7 @@ begin
   OpenTemplate := -1;
   PreviousIsDot := False;
   PreviousEndsOperand := False;
-  SawTemplate := False;
+  NeedsReader := False;
   for I := 0 to Count - 1 do
   begin
     if Assigned(FCompileProfile) then
@@ -19320,7 +19324,7 @@ begin
     begin
       if TokenType = gttTemplateHead then
       begin
-        SawTemplate := True;
+        NeedsReader := True;
         if TemplateLevel = 0 then
         begin
           OpenTemplate := I;
@@ -19342,6 +19346,13 @@ begin
       PreviousEndsOperand := False;
       Continue;
     end;
+    // A '-' that may be a number's sign. An `is` counts as a predicate's
+    // whatever is before it: a needless read only costs time. The list starts
+    // with a '<', so a '-' has a token before it.
+    if (TokenType = gttMinus) and
+       StartsTypeArgumentLiteral(FTokens[AFirst + I - 1], (I > 1) and
+         (TypeAt(I - 2) in [gttDot, gttOptionalChaining]), True) then
+      NeedsReader := True;
     if AConstructor then
     begin
       // A '-' right after a '<' is at the top level of the scan that began
@@ -19463,7 +19474,7 @@ begin
           Decided := True;
         if Decided then
           Starts.AddOrSetValue(
-            FTokens[AFirst + I].Span.StartOffset, not SawTemplate);
+            FTokens[AFirst + I].Span.StartOffset, not NeedsReader);
       end;
       // What this token is to the probe whose top level it is at.
       if (I = 0) or InTemplate[I] then

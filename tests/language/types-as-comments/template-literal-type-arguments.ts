@@ -195,13 +195,22 @@ describe("comparisons with templates and calls", () => {
 
     // prettier-ignore
     expect(a < { [(c in box) + "k"]: `${b}` } > (c)).toBe(false);
-    // An expression in a mapped type's place for a type.
+  });
+
+  test("an expression where a mapped type has its value type keeps the comparison reading", () => {
+    const box = new Box();
+
     // prettier-ignore
     expect(a < { [b in box]: `${two()}` } > (c)).toBe(false);
     // prettier-ignore
-    expect(a < { [b in box]: `${b}`, k: 1 } > (c)).toBe(false);
-    // prettier-ignore
     expect(typeof (new Box < { [b in box]: `${two()}` } > (c))).toBe("boolean");
+  });
+
+  test("another member after what looks like a mapped type keeps the comparison reading", () => {
+    const box = new Box();
+
+    // prettier-ignore
+    expect(a < { [b in box]: `${b}`, k: 1 } > (c)).toBe(false);
   });
 
   test("a tagged template in a substitution keeps the comparison reading", () => {
