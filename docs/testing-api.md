@@ -172,7 +172,7 @@ expect({ [s]: undefined }).toStrictEqual({ [s]: undefined });
 
 This holds for plain objects, class instances, arrays and errors. A failure message prints an object's symbol keys (`Expected { [Symbol(s)]: 1 } to equal { [Symbol(s)]: 2 }`), but not an array's, a `String` object's, a typed array's, an error's, a `Date`'s, a `RegExp`'s, a `Promise`'s, a `WeakMap`'s or a `WeakSet`'s, as Vitest's prints none there (Vitest's does print them for a `BigInt64Array`, `BigUint64Array` or `Float16Array`, where this one does not). A `Set`, `Map`, `String` object or typed array is compared as an iterable, which compares no symbol key, and a non-enumerable symbol is never compared.
 
-Only an array's own enumerable keys count. A named key takes part, so `Object.assign([1], { x: 1 })` does not equal `[1]` and `"a".match(/a/)` does not equal `["a"]`, and an index that is not enumerable or that only the prototype holds is no element, so a hole stays a hole:
+Only an array's own enumerable keys count. A named key takes part, so `Object.assign([1], { x: 1 })` does not equal `[1]` and `"a".match(/a/)` does not equal `["a"]` (`.toStrictEqual()` also needs the keys in the same order, as Vitest's `sparseArrayEquality` compares both key lists), and an index that is not enumerable or that only the prototype holds is no element, so a hole stays a hole:
 
 ```javascript
 const proto = Object.assign(Object.create(Array.prototype), { 0: 1 });

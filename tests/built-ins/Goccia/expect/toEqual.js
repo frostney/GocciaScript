@@ -2723,3 +2723,17 @@ describe("a failure whose two sides print alike says that the difference is not 
     expect(messageOf(() => expect([1]).not.toEqual([1]))).toBe("Expected [ 1 ] not to equal [ 1 ]");
   });
 });
+
+describe("a comparison that meets one object at every level", () => {
+  // #3431's tenth case: each level is a fresh comparison inside the matcher, so no cycle is found and the stack
+  // overflows, as Vitest's does; telling o apart from a Set or a Map is done once, not again at every level
+  test("ends with a RangeError, as Vitest's overflows its stack", () => {
+    const o = {};
+    const received = [o];
+    o.p = received;
+    const s = {};
+    const matcher = expect.arrayContaining([s]);
+    s.p = matcher;
+    expect(() => expect(received).toEqual(matcher)).toThrow(RangeError);
+  });
+});
