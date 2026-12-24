@@ -1,4 +1,4 @@
-import { parseSemverTag } from "@/lib/github";
+import { GITHUB_REPO_URL, parseSemverTag } from "@/lib/github";
 import { CANONICAL_SITE_URL } from "@/lib/site-url";
 
 // Resolved against the canonical URL rather than appended to it: the canonical
@@ -18,6 +18,18 @@ export const QUICK_INSTALL_COMMANDS = {
   // with the command to every page that shows it.
   windows: `${WINDOWS_X86_REQUIREMENT}\nirm ${installScriptUrl("/install.ps1")} | iex`,
 } as const;
+
+const FPC_TOOLCHAIN_SCRIPTS =
+  "https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts";
+
+/** `toolchain.lock` in the repository names the compiler build, and `build.pas`
+ *  runs with that build's `instantfpc`. */
+export const SOURCE_BUILD_COMMANDS = `git clone ${GITHUB_REPO_URL}
+cd GocciaScript
+curl -fsSL ${FPC_TOOLCHAIN_SCRIPTS}/install.sh | sh -s -- --lock toolchain.lock --default
+export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
+./build.pas runner testrunner repl
+./build/GocciaRunner --help`;
 
 export const HOMEBREW_INSTALL_COMMAND =
   "brew install frostney/tap/gocciascript";

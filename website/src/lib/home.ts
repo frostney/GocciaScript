@@ -7,6 +7,7 @@ import {
 import {
   HOMEBREW_INSTALL_COMMAND,
   QUICK_INSTALL_COMMANDS,
+  SOURCE_BUILD_COMMANDS,
 } from "@/lib/install-commands";
 
 // The words and the code of the home page, shared by the page and its Markdown
@@ -217,8 +218,8 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
       id: "pascal",
       label: "Pascal",
       language: "bash",
-      code: `git clone ${GITHUB_REPO_URL}\ncd GocciaScript\n./build.pas runner`,
-      text: "Your program compiles the engine from source, with the Free Pascal 3.3.1 build from fpc-toolchain. The embedding guide has the steps.",
+      code: SOURCE_BUILD_COMMANDS,
+      text: "Your program compiles the engine from source. On macOS and Linux, these commands get the compiler and build the command-line tools. The embedding guide shows how to use the engine from Pascal.",
     },
   ];
 }
