@@ -164,7 +164,7 @@ describe("non-strict global name a Proxy on globalThis's prototype chain owns", 
 });
 
 /* The reference of `name = value` is resolved before the value is evaluated (ES2026 §13.15.2 step 1.a, and
-   §13.15.5.3 and §13.15.5.5 for a name in a pattern): the first question comes before the value, the second
+   §13.15.5.3, §13.15.5.5 and §13.15.5.6 for a name in a pattern): the first question comes before the value, the second
    one before the set, and a name the first question does not find is set without a second one. */
 describe("non-strict global name assigned a value that runs code", () => {
   const calls = [];
@@ -287,7 +287,7 @@ describe("non-strict global name assigned a value that runs code", () => {
 
   test("asks nothing when the value to destructure is null", () => {
     withGlobalPrototype(answering([true, true]), () => {
-      expect(() => { ({ a: __sloppyOrder } = null); }).toThrow("Cannot read properties of null (reading 'a')");
+      expect(() => { ({ a: __sloppyOrder } = null); }).toThrow(new TypeError("Cannot read properties of null (reading 'a')"));
     });
     expect(calls).toEqual([]);
   });
@@ -298,7 +298,7 @@ describe("non-strict global name assigned a value that runs code", () => {
       return {};
     };
 
-    expect(() => { ({ a: target().x } = null); }).toThrow("Cannot read properties of null (reading 'a')");
+    expect(() => { ({ a: target().x } = null); }).toThrow(new TypeError("Cannot read properties of null (reading 'a')"));
     expect(calls).toEqual([]);
   });
 
