@@ -175,16 +175,16 @@ begin
   Result := True;
 end;
 
-function ParseUnsignedIntegerBase(const ADigits: string; const ABase: Integer;
-  out AValue: Int64): Boolean;
+{ the value of ADigits, digits of ABase that IsValidDigitRun accepted, without
+  their separators: exact within a signed 64-bit integer, and past it the
+  double nearest to it, which the digits after APrefix are converted to again }
+function UnsignedIntegerValue(const APrefix, ADigits: string;
+  const ABase: Integer): Double;
 var
   DigitValue, I, PollLeft: Integer;
   Value: Int64;
 begin
   Value := 0;
-  if ADigits = '' then
-    Exit(False);
-
   PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(ADigits) do
   begin
@@ -194,75 +194,53 @@ begin
         DigitValue := Ord(ADigits[I]) - Ord('0');
       'a'..'f':
         DigitValue := Ord(ADigits[I]) - Ord('a') + 10;
-      'A'..'F':
-        DigitValue := Ord(ADigits[I]) - Ord('A') + 10;
     else
-      Exit(False);
+      DigitValue := Ord(ADigits[I]) - Ord('A') + 10;
     end;
 
-    if DigitValue >= ABase then
-      Exit(False);
+    if Value > (High(Int64) - DigitValue) div ABase then
+      Exit(NonDecimalIntegerTextToNumber(APrefix + ADigits, @CheckDataWork));
     Value := Value * ABase + DigitValue;
   end;
 
-  AValue := Value;
-  Result := True;
+  Result := Value;
 end;
 
 function TryParseYAMLInteger(const AText: string; out AValue: Double): Boolean;
 var
-  Digits, Signless, Sanitized: string;
-  Sign: Int64;
+  Digits, Prefix, Signless, Sanitized: string;
+  Base: Integer;
   IntegerValue: Int64;
+  Negative: Boolean;
 begin
   if AText = '' then
     Exit(False);
 
-  Sign := 1;
   Signless := AText;
-  if (Signless[1] = '+') or (Signless[1] = '-') then
-  begin
-    if Signless[1] = '-' then
-      Sign := -1;
+  Negative := Signless[1] = '-';
+  if Negative or (Signless[1] = '+') then
     Delete(Signless, 1, 1);
-  end;
 
   if Signless = '' then
     Exit(False);
 
-  if (Length(Signless) > 2) and (LowerCase(Copy(Signless, 1, 2)) = '0x') then
+  Prefix := LowerCase(Copy(Signless, 1, 2));
+  Base := 10;
+  if Prefix = '0x' then
+    Base := 16
+  else if Prefix = '0o' then
+    Base := 8
+  else if Prefix = '0b' then
+    Base := 2;
+  if (Base <> 10) and (Length(Signless) > 2) then
   begin
     Digits := Copy(Signless, 3, MaxInt);
-    if not IsValidDigitRun(Digits, 16) then
+    if not IsValidDigitRun(Digits, Base) then
       Exit(False);
-    Digits := RemoveNumericSeparators(Digits);
-    if not ParseUnsignedIntegerBase(Digits, 16, IntegerValue) then
-      Exit(False);
-    AValue := Sign * IntegerValue;
-    Exit(True);
-  end;
-
-  if (Length(Signless) > 2) and (LowerCase(Copy(Signless, 1, 2)) = '0o') then
-  begin
-    Digits := Copy(Signless, 3, MaxInt);
-    if not IsValidDigitRun(Digits, 8) then
-      Exit(False);
-    Digits := RemoveNumericSeparators(Digits);
-    if not ParseUnsignedIntegerBase(Digits, 8, IntegerValue) then
-      Exit(False);
-    AValue := Sign * IntegerValue;
-    Exit(True);
-  end;
-
-  if (Length(Signless) > 2) and (LowerCase(Copy(Signless, 1, 2)) = '0b') then
-  begin
-    Digits := Copy(Signless, 3, MaxInt);
-    if not IsValidDigitRun(Digits, 2) then
-      Exit(False);
-    Digits := RemoveNumericSeparators(Digits);
-    if not ParseUnsignedIntegerBase(Digits, 2, IntegerValue) then
-      Exit(False);
-    AValue := Sign * IntegerValue;
+    AValue := UnsignedIntegerValue(Prefix, RemoveNumericSeparators(Digits), Base);
+    // -0x0 is the integer 0, as -0 is
+    if Negative and (AValue <> 0) then
+      AValue := -AValue;
     Exit(True);
   end;
 
@@ -271,12 +249,11 @@ begin
 
   Sanitized := RemoveNumericSeparators(AText);
   if TryStrToInt64(Sanitized, IntegerValue) then
-  begin
-    AValue := IntegerValue;
-    Exit(True);
-  end;
-
-  Result := False;
+    AValue := IntegerValue
+  else
+    // past a signed 64-bit integer
+    AValue := DecimalTextToNumber(Sanitized, @CheckDataWork);
+  Result := True;
 end;
 
 function TryParseYAMLFloat(const AText: string; out AValue: Double): Boolean;

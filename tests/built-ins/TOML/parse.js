@@ -113,6 +113,42 @@ nanValue = nan
     expect(Number.isNaN(value.nanValue)).toBe(true);
   });
 
+  test.each([
+    ["decimal", "9223372036854775807"],
+    ["hexadecimal", "0x7fffffffffffffff"],
+    ["octal", "0o777777777777777777777"],
+    ["binary", "0b" + "1".repeat(63)],
+  ])("reads the largest 64-bit integer in %s", (_, text) => {
+    expect(TOML.parse(`a = ${text}\n`).a).toBe(2 ** 63);
+  });
+
+  // 2^63, 2^64 and 2^64 + 5 in each base. TOML: "If an integer cannot be represented losslessly, an error must be thrown."
+  test.each([
+    ["decimal 2^63", "9223372036854775808"],
+    ["decimal below -2^63", "-9223372036854775809"],
+    ["hexadecimal 2^63", "0x8000000000000000"],
+    ["hexadecimal 2^64", "0x10000000000000000"],
+    ["hexadecimal 2^64 + 5", "0x10000000000000005"],
+    ["octal 2^63", "0o1000000000000000000000"],
+    ["octal 2^64", "0o2000000000000000000000"],
+    ["octal 2^64 + 5", "0o2000000000000000000005"],
+    ["binary 2^63", "0b1" + "0".repeat(63)],
+    ["binary 2^64", "0b1" + "0".repeat(64)],
+    ["binary 2^64 + 5", "0b1" + "0".repeat(61) + "101"],
+  ])("throws on an integer past 64 bits: %s", (_, text) => {
+    expect(() => TOML.parse(`a = ${text}\n`)).toThrow(SyntaxError);
+  });
+
+  test.each([["0x", "f", 15], ["0o", "7", 7], ["0b", "1", 1]])(
+    "leading zeros after %s never change an integer",
+    (prefix, digit, value) => {
+      for (const zeros of [1, 20, 254, 300, 5000]) {
+        expect(TOML.parse(`a = ${prefix}${"0".repeat(zeros)}${digit}\n`).a).toBe(value);
+        expect(TOML.parse(`a = ${prefix}${"0_".repeat(zeros)}${digit}\n`).a).toBe(value);
+      }
+    },
+  );
+
   test("throws on duplicate keys and incompatible redefinitions", () => {
     expect(() =>
       TOML.parse(`

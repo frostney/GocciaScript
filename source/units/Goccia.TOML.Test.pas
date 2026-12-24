@@ -573,11 +573,10 @@ end;
 { a number's token is read as a span, and then its digits are checked and
   converted, each pass charged once per 4,096 code units: a string of the same
   length is charged for the span alone, and the number of 12,289 code units 15
-  times more, three for each of the passes over its digits (a hexadecimal
-  number with leading zeros is refused, so it is not one of the forms) }
+  times more, three for each of the passes over its digits }
 procedure TTOMLParserTests.TestLongNumbersChargeTheirValueScans;
 const
-  Forms: array[0..1] of string = ('0o', '0b');
+  Forms: array[0..2] of string = ('0x', '0o', '0b');
 var
   Digits: string;
   I, StringCharges: Integer;
