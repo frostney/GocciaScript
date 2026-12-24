@@ -50,6 +50,10 @@ export function createIcuDataLoader(
   };
 }
 
+/** The name of ICU's data file at `url`, where nothing has renamed it. */
+export const icuFileName = (url: string) =>
+  decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
+
 /** The `icuData` option of a run on a module whose version has ICU's data
  *  file at `url`: the file keeps its name, which ICU looks for. */
 export function icuDataOption(
@@ -57,7 +61,7 @@ export function icuDataOption(
   load: IcuDataLoader,
 ): { name: string; load: () => Uint8Array | null } {
   return {
-    name: decodeURIComponent(url.slice(url.lastIndexOf("/") + 1)),
+    name: icuFileName(url),
     load: () => load(url),
   };
 }

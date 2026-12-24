@@ -167,6 +167,7 @@ workflows:
         - website/src/__tests__/wasm-*.ts
         - website/src/__tests__/examples.test.ts
         - website/src/__tests__/sandbox-samples.test.ts
+        - website/src/__tests__/webassembly-samples.test.ts
         - website/src/__tests__/fetch-device-xhr.ts
         - packages/gocciascript/src/**
         - packages/gocciascript/tsconfig.json
@@ -178,6 +179,12 @@ workflows:
         - packages/gocciascript/scripts/**
         - packages/gocciascript/src/**
         - packages/gocciascript/tests/**
+        # the code of the website's WebAssembly page, which the tests run
+        - website/tsconfig.json
+        - website/src/lib/format-memory.ts
+        - website/src/lib/github.ts
+        - website/src/lib/run-sample.ts
+        - website/src/lib/webassembly.ts
         - scripts/lib/**
         - LICENSE
     test:

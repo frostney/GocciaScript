@@ -91,7 +91,9 @@ npm install gocciascript just-bash
 import { defineSandbox } from "eve/sandbox";
 import { GocciaSandbox } from "gocciascript/eve";
 
-export const environment = GocciaSandbox.environment({ timeoutMs: 1000 });
+export const environment = GocciaSandbox.environment({
+  timeoutMs: 1000,
+});
 export default defineSandbox(() => environment.open());
 ```
 
@@ -106,7 +108,15 @@ export default defineAgent({
 });
 ```
 
-Tell the model how to write scripts: add `guidance` to its instructions ([Syntax](#syntax)).
+Tell the model how to write scripts ([Syntax](#syntax)):
+
+```ts
+// agent/instructions/goccia.ts
+import { defineInstructions } from "eve/instructions";
+import { guidance } from "gocciascript/eve";
+
+export default defineInstructions({ content: guidance });
+```
 
 A session's files are kept in the directory that the `directory` option names, or without it in eve's cache directory.
 Where that cache cannot be written, as on Vercel Functions, they are kept in the system's temporary directory. **A new

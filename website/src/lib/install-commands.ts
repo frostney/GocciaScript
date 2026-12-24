@@ -48,6 +48,9 @@ export const FPC_TOOLCHAIN_INSTALL_URL =
 export const HOMEBREW_INSTALL_COMMAND =
   "brew install frostney/tap/gocciascript";
 
+/** The engine as WebAssembly, for JavaScript hosts. */
+export const NPM_INSTALL = "npm install gocciascript";
+
 /** The runner binary a release archive carries. 0.14 renamed
  *  `GocciaScriptLoader` to `GocciaRunner`; the install page renders
  *  commands for the latest release, which may still predate the rename.

@@ -40,7 +40,8 @@ export type VendorEntry = {
  *  data file when its archive has one, which a module reads on its first use
  *  of ICU (`docs/webassembly.md#icu`). Each path carries a prefix of the
  *  archive's SHA-256, so a URL never changes content and can be cached for
- *  good. `brotliBytes` gives each file's precompressed brotli quality 11 size
+ *  good. `bytes` gives each file's own size, and `brotliBytes` its precompressed
+ *  brotli quality 11 size
  *  (what brotli-capable browsers actually download); `gzipBytes` keeps the
  *  gzip size as a fallback for manifests staged before brotli precompression
  *  and for clients without `br`. */
@@ -54,6 +55,7 @@ export type VendorWasmModules = {
   loader: string;
   testRunner: string;
   icuData?: string;
+  bytes?: VendorWasmModuleSizes;
   brotliBytes?: VendorWasmModuleSizes;
   gzipBytes?: VendorWasmModuleSizes;
 };
@@ -119,29 +121,13 @@ function withValidWasm(entry: VendorEntry): VendorEntry {
     const { wasm: _malformed, ...rest } = entry;
     return rest;
   }
-  const hasBadBrotli =
-    entry.wasm.brotliBytes !== undefined &&
-    !isValidSizes(entry.wasm.brotliBytes);
-  const hasBadGzip =
-    entry.wasm.gzipBytes !== undefined && !isValidSizes(entry.wasm.gzipBytes);
-  if (!hasBadBrotli && !hasBadGzip) {
-    return entry;
-  }
-  const {
-    brotliBytes: _droppedBrotli,
-    gzipBytes: _droppedGzip,
-    ...base
-  } = entry.wasm;
+  const { bytes, brotliBytes, gzipBytes, ...urls } = entry.wasm;
+  const sizes = Object.entries({ bytes, brotliBytes, gzipBytes });
   return {
     ...entry,
     wasm: {
-      ...base,
-      ...(!hasBadBrotli && entry.wasm.brotliBytes !== undefined
-        ? { brotliBytes: entry.wasm.brotliBytes }
-        : {}),
-      ...(!hasBadGzip && entry.wasm.gzipBytes !== undefined
-        ? { gzipBytes: entry.wasm.gzipBytes }
-        : {}),
+      ...urls,
+      ...Object.fromEntries(sizes.filter(([, size]) => isValidSizes(size))),
     },
   };
 }
@@ -435,6 +421,17 @@ export function listBrowserEngines(
     engines[entry.tag] = { modules: entry.wasm, features: entry.features };
   }
   return engines;
+}
+
+/** The newest version whose module the npm package's own code can run: the
+ *  package starts it with options the engine has from `--cwd` on. */
+export function packageModules(
+  manifest: VendorManifest,
+): { version: string; modules: VendorWasmModules } | null {
+  const [found] = Object.entries(listBrowserEngines(manifest)).filter(
+    ([, { features }]) => features.loader.includes("--cwd"),
+  );
+  return found ? { version: found[0], modules: found[1].modules } : null;
 }
 
 export function resolvePublicDefaultVersion(manifest: VendorManifest): string {

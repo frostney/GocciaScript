@@ -328,7 +328,12 @@ p:where(:not([class*="astryx-"])) {
     display: none;
   }
 }
-@media (max-width: 767px) {
+/* Just above that, the links fit on one line with less room around each and a
+   smaller name of the site. */
+@media (width < 800px) {
+  .site-desktop-nav > * {
+    padding-inline: 0.5rem;
+  }
   .site-brand {
     font-size: 1.3rem;
   }

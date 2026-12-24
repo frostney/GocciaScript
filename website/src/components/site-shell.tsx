@@ -19,6 +19,7 @@ const PAGES = [
   { label: "Docs", href: "/docs" },
   { label: "Playground", href: "/playground" },
   { label: "Sandbox", href: "/sandbox" },
+  { label: "WebAssembly", href: "/webassembly" },
   {
     label: "Results",
     href: "/results",

@@ -58,6 +58,19 @@ export function OptionText({ children }: { children: string }) {
   );
 }
 
+/** A text whose parts between backticks are code. */
+export function CodeText({ children }: { children: string }) {
+  return children.split("`").map((part, index) =>
+    index % 2 === 0 ? (
+      part
+    ) : (
+      <Text key={index} type="code">
+        {part}
+      </Text>
+    ),
+  );
+}
+
 /** A paragraph of a page. */
 export function Prose({ children }: { children: ReactNode }) {
   return (

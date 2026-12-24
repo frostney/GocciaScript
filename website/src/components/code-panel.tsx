@@ -7,6 +7,7 @@ import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { type ReactNode, useId } from "react";
+import { TextLink } from "@/components/page-section";
 import type { CodeSample, OutputLine } from "@/lib/home";
 import { pascal } from "@/lib/pascal-language";
 
@@ -83,18 +84,21 @@ export function PanelFrame({
   );
 }
 
-/** The code on a panel. */
+/** The code on a panel, with a `title` where the panel has several. */
 export function PanelCode({
+  title,
   code,
   language,
   hasCopyButton = false,
 }: {
+  title?: string;
   code: string;
   language: keyof typeof LANGUAGES;
   hasCopyButton?: boolean;
 }) {
   return (
     <CodeBlock
+      title={title}
       code={code}
       language={LANGUAGES[language]}
       container="section"
@@ -140,6 +144,14 @@ export function CodePanel({
         <>
           <Divider />
           <PanelOutput lines={sample.output} />
+        </>
+      )}
+      {sample.link && (
+        <>
+          <Divider />
+          <VStack padding={4} hAlign="start">
+            <TextLink href={sample.link.href}>{sample.link.label}</TextLink>
+          </VStack>
         </>
       )}
     </PanelFrame>

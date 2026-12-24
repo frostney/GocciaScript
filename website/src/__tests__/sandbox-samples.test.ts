@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { LIMITS, type RunSample, sandboxRequest, TASK } from "@/lib/sandbox";
+import type { RunSample } from "@/lib/run-sample";
+import {
+  type CommandOption,
+  LIMITS,
+  sandboxRequest,
+  TASK,
+} from "@/lib/sandbox";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import { stubXhr } from "./fetch-device-xhr";
 import { WASM_MODULES_AVAILABLE, WASM_RUNNER_PATH } from "./wasm-test-env";
 
-const SAMPLES: readonly RunSample[] = [TASK, ...LIMITS];
+const SAMPLES: readonly RunSample<CommandOption>[] = [TASK, ...LIMITS];
 
 describe.skipIf(!WASM_MODULES_AVAILABLE)("the Sandbox page's samples", () => {
   const module = () =>

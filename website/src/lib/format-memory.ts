@@ -24,6 +24,11 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+/** The size of a download, in megabytes of 1,000,000 bytes, as a browser and
+ *  npm count them. */
+export const formatDownload = (bytes: number) =>
+  `${(bytes / 1e6).toFixed(1)} MB`;
+
 /** Build the ` · X KB GC peak · Y KB GC allocated · N GCs` suffix that gets
  *  appended to a runner output's exit/timing line.
  *

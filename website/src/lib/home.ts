@@ -27,7 +27,14 @@ export type CodeSample = {
   code: string;
   language: "bash" | "powershell" | "ts" | "python" | "pascal";
   output?: readonly OutputLine[];
+  /** Where to read more. */
+  link?: { href: string; label: string };
 };
+
+const WEBASSEMBLY = {
+  href: "/webassembly",
+  label: "GocciaScript in agents, Node.js and browsers",
+} as const;
 
 const OUTLIER: readonly OutputLine[] = [{ text: "t-103: 910" }];
 
@@ -51,6 +58,7 @@ export const HOSTS: readonly CodeSample[] = [
     language: "bash",
     code: "wasmtime run --dir .::/app GocciaRunner.wasm \\\n  /app/outliers.ts --timeout=500",
     output: OUTLIER,
+    link: WEBASSEMBLY,
   },
   {
     id: "native",
@@ -226,6 +234,10 @@ export function installMethods(release: ReleaseInfo | null): InstallMethod[] {
             code: `curl -L ${GITHUB_REPO_URL}/releases/download/${release.tagName}/gocciascript-${version}-wasm32-wasip1.tar.gz | tar xz
 cd gocciascript-${version}-wasm32-wasip1`,
             text: "The runner and the test runner as modules for a WASI runtime, such as Wasmtime.",
+            link: {
+              href: "/webassembly#hosts",
+              label: "How each host runs it",
+            },
           },
         ]
       : []),

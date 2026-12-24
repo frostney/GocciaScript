@@ -16,6 +16,7 @@ import type { RunOptions, RunResult, RunSourceOptions } from "./types";
 import {
   CELL,
   type Cells,
+  type IcuFile,
   type Question,
   type RunMessage,
   type WorkerMessage,
@@ -42,7 +43,7 @@ export type RunnerHost = {
   maxWorkers: number;
   startWorker(): WorkerHandle;
   loadModule(): Promise<WebAssembly.Module>;
-  icuUrl: string | null;
+  icu: IcuFile | null;
   createCells(): Cells | null;
   /** Answers a worker's question, before `signal` aborts. */
   answer(
@@ -202,7 +203,7 @@ export function createRunner(host: RunnerHost) {
     try {
       return await runOn(
         takeWorker(),
-        { module, request, cells: host.createCells(), icuUrl: host.icuUrl },
+        { module, request, cells: host.createCells(), icu: host.icu },
         options,
       );
     } finally {

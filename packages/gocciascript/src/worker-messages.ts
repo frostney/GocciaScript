@@ -11,6 +11,10 @@ export const CELL = {
 } as const;
 export type Cells = Int32Array<SharedArrayBuffer>;
 
+/** ICU's data file: the name ICU looks for, and an address, in which a bundler
+ *  may have changed that name. */
+export type IcuFile = { name: string; url: string };
+
 export type RunMessage = {
   module: WebAssembly.Module;
   request: RunRequest;
@@ -18,7 +22,7 @@ export type RunMessage = {
    *  isolated. */
   cells: Cells | null;
   /** Where the worker itself reads ICU's data, when it does. */
-  icuUrl: string | null;
+  icu: IcuFile | null;
 };
 
 /** What a worker that cannot do it itself asks for, while its run waits. */

@@ -24,6 +24,7 @@ export function buildSitemap(
     "/performance",
     "/playground",
     "/sandbox",
+    "/webassembly",
   ].map((path) => ({
     url: path === "/" ? normalizedSiteUrl : `${baseSiteUrl}${path}`,
     lastModified: appLastModified,

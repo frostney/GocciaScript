@@ -2,6 +2,9 @@
 
 *For contributors building or testing the applications as WebAssembly modules.*
 
+To use the modules or the npm package, start with the
+[WebAssembly page](https://www.gocciascript.dev/webassembly).
+
 ## Executive Summary
 
 - **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`); `HostPlatform.inc` names what a WASI host lacks
@@ -283,8 +286,9 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 ## The npm package
 
 `packages/gocciascript` is the source of the npm package `gocciascript`
-([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). The package is not published yet. Its
-[README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
+([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). Its
+[README](../packages/gocciascript/README.md), which npm shows, describes the interface, and the website's
+[WebAssembly page](https://www.gocciascript.dev/webassembly) shows how to use it.
 
 - **The host is shared.** `src/wasi-shim.ts`, `src/fetch-device.ts`, `src/icu-data.ts` and `src/wasm-capabilities.ts`
   serve the playground too, whose worker imports them. The website's tests cover them.
@@ -295,6 +299,8 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 - **On Node** the worker asks the thread that started it for ICU's data and for each request of a script, and blocks
   until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
   `scripts/run-wasi.js --fetch-device`. **In a browser** the worker does both itself.
+- **The website** runs that page's scripts with the package's own code: `src/browser-runner.ts` takes the addresses of
+  the module and of the locale data, which `browser.ts` has inside the package and the website serves itself.
 - **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
   on `node:wasi` instead, on the real files.
 

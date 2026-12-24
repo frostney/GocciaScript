@@ -39,7 +39,7 @@ function pool() {
       return worker;
     },
     loadModule: async () => ({}) as WebAssembly.Module,
-    icuUrl: null,
+    icu: null,
     createCells: () => null,
     answer: async () => null,
   });
