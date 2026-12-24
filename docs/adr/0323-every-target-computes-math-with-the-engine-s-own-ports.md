@@ -12,16 +12,17 @@ switch and "Without a C math library, the engine uses fdlibm": every target does
 ## Context
 
 ADR 0100 decided that the engine does not import a platform `libm`. The engine that replaced the interpreter did:
-`Math`'s functions, `**` and `%` were the C library's wherever there was one, and the Pascal ports' only in the
-WebAssembly builds (ADR 0235). So `Math.cbrt(27)` was `3.0000000000000004` on Linux and `3` in the browser, and a
-result, a hash or a seeded simulation made on one platform did not match another. The bindings also tied a Linux binary
-to the glibc versions of those functions (ADR 0248).
+`Math`'s functions and `%` were the C library's wherever there was one, and so was `**` but on macOS and for the
+exponent -1. The Pascal ports computed the rest, and all of them in the WebAssembly builds (ADR 0235). So
+`Math.cbrt(27)` was `3.0000000000000004` on Linux and `3` in the browser, and a result, a hash or a seeded simulation
+made on one platform did not match another. The bindings also tied a Linux binary to the glibc versions of those
+functions (ADR 0248).
 
 ## Decision
 
 - **The ports are the only implementation.** `FdLibm` computes `Math`'s 21 functions, `Goccia.NumberExponentiation`
   `**` and `Math.pow`, and `Goccia.NumberRemainder` `%`, on every target. `Goccia.CMath` and the `GOCCIA_NO_LIBM`
-  switch are gone, and no program imports a math function from a C library. This restores ADR 0100's rule.
+  switch are gone, and the engine imports no math function from a C library. This restores ADR 0100's rule.
 - **fdlibm is the library** because V8's functions derive from it. Of 23 operations compared with Node 24 over
   4,000 arguments each, 18 gave the same bits every time; with glibc, two did. `cosh` and `sinh` are two of the 18 and
   still differ between 709.78 and their overflow at 710.48, where the port rounds once and V8 three times. `cbrt`,
@@ -29,7 +30,8 @@ to the glibc versions of those functions (ADR 0248).
 - **`FdlibmAtan2` takes FreeBSD's correction** for an `x` that is negative and more than 2^60 times smaller than `y`:
   fdlibm 5.3 is one ulp off there.
 - **`%` divides a word at a time.** The port of musl's `fmod` went one bit of the quotient at a time. The remainder is
-  exact, so only its speed changes: it is level with glibc's for integers and about 20% slower for fractions.
+  exact, so only its speed changes: a script's `%` takes 2 to 8% longer than with glibc's, and a third longer when
+  the operands are hundreds of powers of two apart.
 
 Rejected:
 
@@ -41,7 +43,8 @@ Rejected:
 ## Consequences
 
 - A script computes the same numbers on Linux, macOS, Windows and WebAssembly. Each function's test in
-  `tests/built-ins/Math/` pins results whose last bit differs between libraries, and a checksum of 1,000 more.
+  `tests/built-ins/Math/` pins results whose last bit differs between libraries, and a checksum of 1,000 more; the
+  tests of `**` and `%` pin values too.
 - Results on the native targets change in the last bits once: for 0 to 6% of the arguments of most functions, 13% for
   `atan2` and 50% for `cbrt`, where the port rounds correctly far more often.
 - A call takes longer than glibc's: about 5% for `sin`, 30% for `log`, 70% for `exp` and `x ** 3`, with the call itself

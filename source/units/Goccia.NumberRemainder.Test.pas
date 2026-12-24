@@ -79,7 +79,7 @@ var
   Numerator, Denominator, Sign: UInt64;
   NumeratorExponent, DenominatorExponent: Integer;
 
-  procedure Unpack(ABits: UInt64; out AFraction: UInt64;
+  procedure Unpack(const ABits: UInt64; out AFraction: UInt64;
     out AExponent: Integer);
   begin
     AFraction := ABits and $000FFFFFFFFFFFFF;
@@ -145,7 +145,7 @@ var
 
   { a finite nonzero value: any at all, a small exponent (subnormals too), an
     integer, a power of two, or one near 1 }
-  function Operand(AShape: Integer): Double;
+  function Operand(const AShape: Integer): Double;
   var
     Bits: UInt64;
   begin

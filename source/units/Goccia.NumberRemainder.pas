@@ -17,6 +17,7 @@ const
   INFINITY_BITS_SHIFTED: UInt64 = UInt64($7FF) shl 53;
   FRACTION_MASK: UInt64 = $000FFFFFFFFFFFFF;
   HIDDEN_BIT: UInt64 = $0010000000000000;
+  FREE_BITS = 11; // above a 53-bit significand in 64 bits
 
 { Copyright (C) 2005-2020 Rich Felker, et al.
 
@@ -95,24 +96,31 @@ begin
   else
     DenominatorBits := (DenominatorBits and FRACTION_MASK) or HIDDEN_BIT;
 
-  // musl divides one bit of the quotient at a time. These steps divide as many
-  // as fit in 64 bits: at least 11, and more for a denominator whose fraction
-  // ends in zeros, such as an integer, which divides with fewer bits.
+  // musl divides one bit of the quotient at a time. A division here gives as
+  // many as fit in 64 bits: all of them for operands of similar size.
   QuotientBits := NumeratorExponent - DenominatorExponent;
-  StepBits := BsfQWord(DenominatorBits);
-  if StepBits > QuotientBits then
-    StepBits := QuotientBits;
-  DenominatorBits := DenominatorBits shr StepBits;
-  Dec(QuotientBits, StepBits);
-  NumeratorExponent := DenominatorExponent + StepBits;
-  NumeratorBits := NumeratorBits mod DenominatorBits;
-  StepBits := 63 - BsrQWord(DenominatorBits);
-  while QuotientBits > 0 do
+  NumeratorExponent := DenominatorExponent;
+  if QuotientBits <= FREE_BITS then
+    NumeratorBits := (NumeratorBits shl QuotientBits) mod DenominatorBits
+  else
   begin
+    // A denominator whose fraction ends in zeros, such as an integer, divides
+    // with fewer bits, which leaves more for each step.
+    StepBits := BsfQWord(DenominatorBits);
     if StepBits > QuotientBits then
       StepBits := QuotientBits;
-    NumeratorBits := (NumeratorBits shl StepBits) mod DenominatorBits;
+    DenominatorBits := DenominatorBits shr StepBits;
     Dec(QuotientBits, StepBits);
+    Inc(NumeratorExponent, StepBits);
+    NumeratorBits := NumeratorBits mod DenominatorBits;
+    StepBits := 63 - BsrQWord(DenominatorBits);
+    while QuotientBits > 0 do
+    begin
+      if StepBits > QuotientBits then
+        StepBits := QuotientBits;
+      NumeratorBits := (NumeratorBits shl StepBits) mod DenominatorBits;
+      Dec(QuotientBits, StepBits);
+    end;
   end;
   if NumeratorBits = 0 then
     Exit(BitsToDouble(NumeratorSign));

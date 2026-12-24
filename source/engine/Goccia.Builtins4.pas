@@ -886,7 +886,7 @@ end;
 
 { ---------------- Math ---------------- }
 
-{ fdlibm's functions (FdLibm), the same bits on every target (ADR 0323) }
+{ fdlibm's functions (FdLibm) and fround, the same bits on every target (ADR 0323) }
 function MathFn(Args: TArgs; Argc: Integer; var Res: TValue; Which: Integer): Boolean;
 var X: Double;
 begin

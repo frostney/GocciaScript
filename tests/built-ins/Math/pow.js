@@ -153,5 +153,6 @@ describe("Math.pow precision", () => {
 // The engine computes this itself, never with the platform's C library: every platform gives these bits. Another engine
 // may round differently.
 test.runIf(typeof Goccia !== "undefined")("Math.pow gives the same bits on every platform", () => {
+  expect(Math.pow(6.927, 4.288)).toBe(4020.2935448154512);
   expect(checksum((x, y) => Math.pow(x, y))).toBe(3389337983);
 });
