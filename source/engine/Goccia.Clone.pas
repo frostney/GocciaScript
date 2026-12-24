@@ -106,6 +106,7 @@ uses
   Goccia.Instructions,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
+  Goccia.VM,
   TimingUtils;
 
 {$IF DEFINED(UNIX) AND DEFINED(CPU64) AND NOT DEFINED(CPUWASM)}
@@ -621,6 +622,7 @@ begin
         Exit;
       end;
       CaptureThread := GetCurrentThreadId;
+      LimitTimersEnd := True;
       CaptureOverflow := 0;
       CaptureForeignFrees := 0;
       FillChar(Buckets, SizeOf(Buckets), 0);

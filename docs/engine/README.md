@@ -136,6 +136,11 @@ Now a loop or a wait there stops within a few milliseconds of the deadline, thou
 silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
 27 ms late. A timer naps a day at most, however far off its deadline is.
 
+When a run ends, its timer thread stays and waits for the next run in the process, of any engine, instead of ending:
+starting and joining a thread cost each short run more than the rest of its limits. At most 32 threads wait like
+that, and they end with the process. On macOS, where each holds a file descriptor, a timer ends with its run ([ADR
+0327](../adr/0327-a-deadlines-timer-waits-for-the-next-run.md)).
+
 On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
 child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
 the run goes on as late as that wakes. [ADR

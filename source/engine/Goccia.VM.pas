@@ -385,6 +385,16 @@ procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
 const
   SHostRunCancelled = 'Execution was cancelled by the host';
 
+{ a run's deadline is kept by a thread that sleeps until it (TLimitTimer), and one whose run has ended waits for the
+  next run instead of ending with it. Not on macOS, where each holds a file descriptor (its kqueue) }
+{$IF NOT DEFINED(GOCCIA_NO_THREADS) AND NOT DEFINED(DARWIN)}
+  {$DEFINE GOCCIA_KEEPS_LIMIT_TIMERS}
+{$ENDIF}
+threadvar
+  { thread-owned: a capture's thread, whose objects live in its image's arena, ends its timers with their runs
+    (Goccia.Clone) }
+  LimitTimersEnd: Boolean;
+
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
   of N') that no handler catches, with Aborting set. LimitsDisarm ends them (and clears an abort) but preserves a
@@ -1008,6 +1018,13 @@ type
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
+    { when this thread looks at the deadline again by itself (High(QWord): it does not), written with the lock held
+      before each nap: a deadline moved to a later time wakes nobody }
+    LooksAt: QWord;
+    {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+    { the next timer that waits for a run (IdleLimitTimers) }
+    NextIdle: TLimitTimer;
+    {$ENDIF}
     { the event the engine's thread waits on while it waits for something else (WaitForRunEvent), nil when it waits
       for nothing: set with the lock held, and set by this thread's fire, so the wait ends at the fire and not at
       the end of its slice, whose timed wait the system may delay as it delays this thread's }
@@ -1024,6 +1041,19 @@ type
     procedure WakeUp;
   end;
   {$ENDIF}
+
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+const
+  { the timers kept for the runs to come, in the process: past that many, a timer ends with its run }
+  IDLE_LIMIT_TIMERS_MAX = 32;
+
+var
+  IdleLimitTimers: TLimitTimer;
+  IdleLimitTimerCount: Integer;
+  { the process they were kept in: a child made by a plain fork has the list and none of its threads }
+  IdleLimitTimersProcess: SizeUInt;
+  IdleLimitTimersLock: TRTLCriticalSection;
+{$ENDIF}
 
 threadvar
   LimitTimer: TLimitTimer;
@@ -1476,15 +1506,18 @@ var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
   while not Terminated do
   begin
-    Now := GetTickCount64;
+    EnterCriticalSection(Lock);
     D := Deadline;
-    if D = Fired then
+    if D = Fired then Due := High(QWord) else Due := D + Lag;
+    LooksAt := Due;
+    LeaveCriticalSection(Lock);
+    if Due = High(QWord) then
     begin
-      { fired: asleep until a later deadline or the stop }
+      { fired, or between two runs: asleep until a later deadline or the stop }
       Nap(0);
       Continue;
     end;
-    Due := D + Lag;
+    Now := GetTickCount64;
     if Now >= Due then
     begin
       { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
@@ -1561,6 +1594,55 @@ end;
 procedure CountForDeadline; forward;
 {$ENDIF}
 
+{$IFNDEF GOCCIA_NO_THREADS}
+{ the engine's thread takes the timer's lock }
+procedure LockLimitTimer(T: TLimitTimer);
+begin
+  if TryEnterCriticalSection(T.Lock) = 0 then
+  begin
+    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
+    InterLockedIncrement(LimitTimerMoveWaits);
+    EnterCriticalSection(T.Lock);
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+{ a timer whose run has ended, or nil }
+function TakeIdleLimitTimer: TLimitTimer;
+begin
+  EnterCriticalSection(IdleLimitTimersLock);
+  if IdleLimitTimersProcess <> SizeUInt(GetProcessID) then
+  begin
+    IdleLimitTimersProcess := SizeUInt(GetProcessID);
+    IdleLimitTimers := nil;
+    IdleLimitTimerCount := 0;
+  end;
+  Result := IdleLimitTimers;
+  if Result <> nil then
+  begin
+    IdleLimitTimers := Result.NextIdle;
+    Result.NextIdle := nil;
+    Dec(IdleLimitTimerCount);
+  end;
+  LeaveCriticalSection(IdleLimitTimersLock);
+end;
+
+{ False when enough of them wait already }
+function KeepIdleLimitTimer(T: TLimitTimer): Boolean;
+begin
+  EnterCriticalSection(IdleLimitTimersLock);
+  Result := IdleLimitTimerCount < IDLE_LIMIT_TIMERS_MAX;
+  if Result then
+  begin
+    T.NextIdle := IdleLimitTimers;
+    IdleLimitTimers := T;
+    Inc(IdleLimitTimerCount);
+  end;
+  LeaveCriticalSection(IdleLimitTimersLock);
+end;
+{$ENDIF}
+
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
   (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
   can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
@@ -1573,7 +1655,30 @@ var
   {$IFNDEF GOCCIA_NO_THREADS}
   Made: Boolean;
   {$ENDIF}
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  Sooner: Boolean;
+  {$ENDIF}
 begin
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  { a timer whose run has ended has no deadline and makes no store until it is given one }
+  if (LimitTimerFailsStart = 0) and not LimitTimersEnd then
+  begin
+    T := TakeIdleLimitTimer;
+    if T <> nil then
+    begin
+      LockLimitTimer(T);
+      T.PInterrupt := @Interrupt;
+      T.PFrameLimit := @FrameLimit;
+      T.Lag := LimitTimerHoldBackMs;
+      T.Deadline := GetTickCount64 + QWord(Ms);
+      Sooner := T.LooksAt > T.Deadline + T.Lag;
+      LeaveCriticalSection(T.Lock);
+      LimitTimer := T;
+      if Sooner then T.WakeUp;
+      Exit;
+    end;
+  end;
+  {$ENDIF}
   T := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
   T.Deadline := GetTickCount64 + QWord(Ms);
   T.PInterrupt := @Interrupt;
@@ -1623,22 +1728,20 @@ end;
   The timer thread holds the lock for three stores }
 procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean);
 {$IFNDEF GOCCIA_NO_THREADS}
-var Since: QWord;
+var Since: QWord; Sooner: Boolean;
 {$ENDIF}
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
-  if TryEnterCriticalSection(LimitTimer.Lock) = 0 then
-  begin
-    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
-    InterLockedIncrement(LimitTimerMoveWaits);
-    EnterCriticalSection(LimitTimer.Lock);
-  end;
+  LockLimitTimer(LimitTimer);
   {$ENDIF}
   LimitTimer.Deadline := NewDeadline;
   if EndsAbort then ClearTimeoutAbort;
   {$IFNDEF GOCCIA_NO_THREADS}
+  { a timer thread that looks at the deadline before the new one is due finds it by itself. One a test holds at its
+    fire (LimitTimerHoldsFire) sleeps until it is woken }
+  Sooner := (LimitTimer.LooksAt > NewDeadline + LimitTimer.Lag) or LimitTimerHoldsFire;
   LeaveCriticalSection(LimitTimer.Lock);
-  LimitTimer.WakeUp;
+  if Sooner then LimitTimer.WakeUp;
   { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
@@ -2189,25 +2292,63 @@ begin
     SetErrorHostSuggestion(Pending, SSuggestStackMemoryLimitExceeded);
 end;
 
+{$IFNDEF GOCCIA_NO_THREADS}
 { the timer thread stopped and freed. TThread.WaitFor on the main thread polls CheckSynchronize in 100 ms steps
   until the thread has finished, and nothing wakes it sooner: waiting for Finished first makes the join immediate,
   where WaitFor alone cost every bounded run 100 ms }
-procedure StopLimitTimer;
+procedure EndLimitTimer(T: TLimitTimer);
 begin
-  {$IFNDEF GOCCIA_NO_THREADS}
-  LimitTimer.Terminate;
-  LimitTimer.WakeUp;
-  while not LimitTimer.Finished do ThreadSwitch;
-  LimitTimer.WaitFor;
-  RTLEventDestroy(LimitTimer.Wake);
-  DoneCriticalSection(LimitTimer.Lock);
+  T.Terminate;
+  T.WakeUp;
+  while not T.Finished do ThreadSwitch;
+  T.WaitFor;
+  RTLEventDestroy(T.Wake);
+  DoneCriticalSection(T.Lock);
   {$IFDEF DARWIN}
-  if LimitTimer.KQ >= 0 then FpClose(LimitTimer.KQ);
+  if T.KQ >= 0 then FpClose(T.KQ);
   {$ENDIF}
-  {$ENDIF}
-  LimitTimer.Free;
-  LimitTimer := nil;
+  T.Free;
 end;
+{$ENDIF}
+
+{ the run's deadline ends. Its timer waits for the next run where timers are kept, with no deadline, taken from it
+  with the lock held, as a move does (MoveLimitTimer): a fire for the ended run has landed, and the caller clears it,
+  or is never made, so it cannot reach the engine that takes the timer next. The thread sleeps on, wakes at most
+  once for the old deadline and finds none }
+procedure StopLimitTimer;
+var T: TLimitTimer;
+begin
+  T := LimitTimer;
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  if not LimitTimersEnd then
+  begin
+    LockLimitTimer(T);
+    { both in one step: a deadline of 0 that has not fired would be due }
+    T.Deadline := 0;
+    T.Fired := 0;
+    T.PInterrupt := nil;
+    T.PFrameLimit := nil;
+    LeaveCriticalSection(T.Lock);
+    { tests only: a timer thread held at its fire sleeps until it is woken }
+    if LimitTimerHoldsFire then T.WakeUp;
+    LimitTimer := nil;
+    if KeepIdleLimitTimer(T) then Exit;
+  end;
+  {$ENDIF}
+  LimitTimer := nil;
+  {$IFDEF GOCCIA_NO_THREADS}T.Free;{$ELSE}EndLimitTimer(T);{$ENDIF}
+end;
+
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+procedure EndIdleLimitTimers;
+var T: TLimitTimer;
+begin
+  repeat
+    T := TakeIdleLimitTimer;
+    if T <> nil then EndLimitTimer(T);
+  until T = nil;
+end;
+{$ENDIF}
 
 { the reserve this engine did not spend goes back to the job, and the engine lets go of the budget: when its limits
   disarm, and when the VM or its thread ends with them still armed }
@@ -13651,9 +13792,15 @@ initialization
   GCShapeSweepHook := @ForgetRetiredShapesVM;
   InitFastOps;
   {$IFDEF GOCCIA_NO_THREADS}DeadlinePollHook := @PollDeadline;{$ENDIF}
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}InitCriticalSection(IdleLimitTimersLock);{$ENDIF}
   {$IFDEF GOCCIA_JIT}JitOn;{$ENDIF}
-{$IFDEF GOCCIA_JITSTATS}
+
 finalization
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
+  EndIdleLimitTimers;
+  DoneCriticalSection(IdleLimitTimersLock);
+  {$ENDIF}
+{$IFDEF GOCCIA_JITSTATS}
   WriteLn(ErrOutput, 'jitentries ', JitEntries);
   WriteLn(ErrOutput, 'jitfallbacks ', JitFallbacks);
   WriteLn(ErrOutput, 'jitcompiles ', JitCompiles, ' bytes ', JitCodeBytes);
@@ -13666,7 +13813,6 @@ finalization
   end;
 {$ENDIF}
 {$IFDEF GOCCIA_BAILSTATS}
-finalization
   for FastOpI := 0 to 255 do
     if BailCounts[FastOpI] > 0 then WriteLn(ErrOutput, 'bail ', FastOpI, ' ', BailCounts[FastOpI]);
 {$ENDIF}

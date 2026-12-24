@@ -572,6 +572,12 @@ jobs:
             -obuild/limit-timer-on-time-test scripts/engine/limit-timer-on-time-test.pas
           timeout 120 build/limit-timer-on-time-test
 
+      - name: A deadline's timer that is kept for the next run never stops it, and stops it at its own deadline
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/limit-timer-kept-test scripts/engine/limit-timer-kept-test.pas
+          timeout 300 build/limit-timer-kept-test
+
       - name: A stop published while the engine's thread raises its frame bound is noticed by the next call
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
