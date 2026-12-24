@@ -2,9 +2,12 @@
 
 **Date:** 2026-12-24
 **Area:** `engine`
+**Supersedes in part:** [ADR 0235](0235-applications-build-for-webassembly-with-freepascal.md)'s `GOCCIA_NO_LIBM`
+switch and "Without a C math library, the engine uses fdlibm": every target does now. Its other decisions stand.
+**Refines:** [ADR 0248](0248-linux-release-binaries-start-on-the-website-build-image-glibc.md), which rejected
+`FdlibmHypot` on Linux only: it now computes `hypot` on every target.
 **Related:** [#3405](https://github.com/frostney/GocciaScript/issues/3405),
-[ADR 0100](0100-native-binary64-execution.md), [ADR 0235](0235-applications-build-for-webassembly-with-freepascal.md),
-[ADR 0248](0248-linux-release-binaries-start-on-the-website-build-image-glibc.md)
+[ADR 0100](0100-native-binary64-execution.md)
 
 ## Context
 
@@ -37,8 +40,8 @@ Rejected:
 
 ## Consequences
 
-- A script computes the same numbers on Linux, macOS, Windows and WebAssembly. `tests/built-ins/Math/` pins results
-  whose last bit differs between libraries, and a checksum of 1,000 results of each function.
+- A script computes the same numbers on Linux, macOS, Windows and WebAssembly. Each function's test in
+  `tests/built-ins/Math/` pins results whose last bit differs between libraries, and a checksum of 1,000 more.
 - Results on the native targets change in the last bits once: for 0 to 6% of the arguments of most functions, 13% for
   `atan2` and 50% for `cbrt`, where the port rounds correctly far more often.
 - A call takes longer than glibc's: about 5% for `sin`, 30% for `log`, 70% for `exp` and `x ** 3`, with the call itself

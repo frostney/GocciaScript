@@ -299,3 +299,14 @@ describe("exponentiation with exponent 2 and a subnormal result", () => {
     expect(5.3259942652121085e-155 ** 2).toBe(2.83662149130723e-309);
   });
 });
+
+// The engine computes this itself, never with the platform's C library: every platform gives these bits. Another engine
+// may round differently.
+test.runIf(typeof Goccia !== "undefined")("** gives the same bits on every platform", () => {
+  expect(6.927 ** 4.288).toBe(4020.2935448154512);
+  expect(0.1776 ** -1.709).toBe(19.173525654566248);
+  expect(1.0000001 ** 1e8).toBe(22026.454910182532);
+  expect(3 ** -200.5).toBe(2.1736440600627772e-96);
+  expect(0.5 ** 1000.25).toBe(7.847780312860669e-302);
+  expect((-1.5) ** 301).toBe(-1.0080195979521852e53);
+});
