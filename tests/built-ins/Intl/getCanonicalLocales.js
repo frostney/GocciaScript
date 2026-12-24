@@ -32,6 +32,11 @@ describe.runIf(isIntl)("Intl.getCanonicalLocales", () => {
     expect(Intl.getCanonicalLocales("zh-guoyu")[0]).toBe("zh");
   });
 
+  test("reads no variant out of a private-use part", () => {
+    expect(Intl.getCanonicalLocales("en-x-lvariant-foobar")[0]).toBe("en-x-lvariant-foobar");
+    expect(Intl.getCanonicalLocales("sl-rozaj-biske-1994")[0]).toBe("sl-1994-biske-rozaj");
+  });
+
   test("throws RangeError for structurally invalid locale tag", () => {
     expect(() => Intl.getCanonicalLocales("!")).toThrow(RangeError);
   });

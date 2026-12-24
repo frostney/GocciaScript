@@ -185,6 +185,24 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("type arguments before a template inside new attach to the tagged template, and trailing ones to new", () => {
+    const result = parseTypes(
+      "const instance = new A<number>`t`<string>(1);\n",
+    );
+    const construct = find(result.root, "NewExpression");
+    const tagged = find(construct, "TaggedTemplateExpression");
+
+    expect(shapeOf(result, construct)).toEqual([
+      "TaggedTemplateExpression(A<number>`t`)",
+      "TSTypeParameterInstantiation(<string>)",
+      "NumericLiteral(1)",
+    ]);
+    expect(shapeOf(result, tagged)).toEqual([
+      "Identifier(A)",
+      "TSTypeParameterInstantiation(<number>)",
+    ]);
+  });
+
   test("a mapped type with a template literal type in a call's type arguments is a type", () => {
     const result = parseTypes("const labels = load<{ [K in Kind as `crate-${K}`]-?: Crate }>(shelf);\n");
     const call = find(result.root, "CallExpression");

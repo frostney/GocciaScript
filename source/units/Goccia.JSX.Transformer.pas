@@ -137,7 +137,13 @@ type
     // innermost last (NoteCalleeWord, NoteCalleeOperator).
     FIsTypeScript: Boolean;
     FNewEnd: Integer;
+    // The FLastSignificant at which the last `function` keyword ends.
+    FFunctionEnd: Integer;
     FCalleeEnd: Integer;
+    // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
+    // arguments after a callee: a template there goes on with the callee, as
+    // one right after the callee does (`new A<B>`t`.C<D>()`).
+    FNewTypeArgumentsEnd: Integer;
     FBracketDepth: Integer;
     FCalleeBrackets: array of Integer;
     // The last character copied that is neither whitespace nor part of a
@@ -908,6 +914,7 @@ begin
   if ListEnd = 0 then
     Exit;
   FTypeEnd := ListEnd;
+  FNewTypeArgumentsEnd := ListEnd - 1;
   if ListEnd > FTypeScannedTo then
     FTypeScannedTo := ListEnd;
 end;
@@ -929,8 +936,14 @@ begin
      ((FCalleeEnd > 0) and (ABefore = FCalleeEnd) and
       CharInSet(FSource[ABefore], ['.', '#']))) then
     FCalleeEnd := FLastSignificant;
-  if (AWord = KEYWORD_NEW) and not IsMemberName(ABefore + 1) then
-    FNewEnd := FLastSignificant;
+  if ((AWord = KEYWORD_NEW) or (AWord = KEYWORD_FUNCTION)) and
+     not IsMemberName(ABefore + 1) then
+  begin
+    if AWord = KEYWORD_NEW then
+      FNewEnd := FLastSignificant
+    else
+      FFunctionEnd := FLastSignificant;
+  end;
 end;
 
 { Notes the callee of a `new` that the character just copied starts, goes on or
@@ -1021,8 +1034,10 @@ function TGocciaJSXTransformer.TokenKindAfterWord(const AWord: string;
   const AStart, ABefore: Integer): TLastTokenKind;
 begin
   // `obj.return / 2` and `this.#in / 2` divide, and `obj.for(x)` opens no for
-  // header.
-  if IsMemberName(AStart) then
+  // header. So it is with a space or a comment after the dot, which
+  // FLastTokenKind tells from a number's: `1. in x`.
+  if IsMemberName(AStart) or
+     ((FLastTokenKind = ltkOperator) and IsMemberName(ABefore + 1)) then
   begin
     FForPending := False;
     FHeaderPending := False;
@@ -1194,7 +1209,7 @@ end;
 procedure TGocciaJSXTransformer.CopyOperator;
 var
   C, Next: Char;
-  PostfixBang: Boolean;
+  PostfixBang, IsGeneratorStar: Boolean;
 begin
   C := CurrentChar;
   Next := PeekAt(1);
@@ -1255,6 +1270,10 @@ begin
   end;
 
   PostfixBang := (C = '!') and FollowsOperand;
+  // A `*` after `function` is a generator head, never multiplication: neither
+  // a JSX element (`function* <T>() {}`) nor a regex can start after it.
+  IsGeneratorStar := (C = '*') and (FFunctionEnd > 0) and
+    (FFunctionEnd = FLastSignificant);
   CopyChar;
 
   if C = '(' then
@@ -1271,7 +1290,7 @@ begin
   end
   else if CharInSet(C, [']', '}']) then
     FLastTokenKind := ltkExpressionEnd
-  else if PostfixBang then
+  else if PostfixBang or IsGeneratorStar then
     FLastTokenKind := ltkExpressionEnd
   else
     FLastTokenKind := ltkOperator;
@@ -3279,7 +3298,7 @@ procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
   Before, GuardPosition, BraceDepth, ParenDepth: Integer;
-  HasLessThan, IsCallee: Boolean;
+  HasLessThan, IsCallee, ContinuesCallee: Boolean;
   Context: TScanContext;
 begin
   if AContainer then
@@ -3334,7 +3353,13 @@ begin
 
       if C = '`' then
       begin
+        Before := FLastSignificant;
+        ContinuesCallee := FIsTypeScript and
+          (((FCalleeEnd > 0) and (Before = FCalleeEnd)) or
+           ((FNewTypeArgumentsEnd > 0) and (Before = FNewTypeArgumentsEnd)));
         CopyTemplate;
+        if ContinuesCallee then
+          FCalleeEnd := FLastSignificant;
         Continue;
       end;
 
@@ -3387,6 +3412,7 @@ begin
         // Its tokens were not copied, so FLastSignificant may not have moved.
         FNewEnd := 0;
         FCalleeEnd := 0;
+        FNewTypeArgumentsEnd := 0;
         Continue;
       end;
 

@@ -195,6 +195,7 @@ begin
           OneOf(B, 0, T^.MaxRegs, 'end of the registers to clear');
         end;
       opGetGlobal, opTypeofGlobal, opHasGlobalRef: begin Reg(A); IC(C); end;
+      opSetGlobalRef: begin Reg(A); Reg(B); IC(C); end;
       opSetGlobal: begin Reg(A); OneOf(B, 0, 1, 'global store flag'); IC(C); end;
       opGetProp, opGetLength: begin Reg(A); Reg(B); IC(C); end;
       opSetProp: begin Reg(A); Reg(B); IC(C); end;
@@ -267,7 +268,10 @@ begin
       opTry: begin Reg(A); OneOf(B, 0, 1, 'handler kind'); Jump(CS); end;
       opEndTry: ;
       opThrowConst:
-        if B <> 1 then KonstStr(C);
+        begin
+          if not (B in [0, 1, 3, 4]) then Bad(Format('unknown throw kind %d', [B]));
+          if B <> 1 then KonstStr(C);
+        end;
       opTemplateObj: begin Reg(A); OneOf(B, 0, 1, 'template object mode'); end;
       opYield, opAwait: begin Reg(A); Reg(B); end;
       opRegExp:
