@@ -320,16 +320,24 @@ describe("performance page", () => {
     expect(runs.rows[0][0]).toBe("23 December, 14:00 UTC");
   });
 
-  test("has the workloads as a table where no run has a recorded CPU", () => {
-    const unrecorded = performanceView(
-      performanceData(
-        suite([run("2026-12-23T14:00:00Z", null, 0.1, 0.6)], awfy.targets),
-        jetstream,
-      ),
+  test("claims no median where no complete run has a recorded CPU", () => {
+    const states = [
+      run("2026-12-23T14:00:00Z", null, 0.1, 0.6),
+      run("2026-12-23T14:00:00Z", EPYC, 0, 0, { complete: false }),
+    ].map((only) =>
+      performanceView(performanceData(suite([only], awfy.targets), jetstream)),
     );
-    const html = page({ view: unrecorded });
-    expect(html).toContain("CD: 0.19× with the JIT");
-    expect(html).toContain("All figures as a table");
+    for (const view of states) {
+      const html = page({ view });
+      expect(html).not.toContain("median");
+      expect(html).toContain("There is no complete result for Are We Fast Yet");
+      expect(html).toContain("CD: 0.19× with the JIT");
+      expect(html).toContain("All figures as a table");
+      const data = view.suites.awfy as PerformanceSuiteView;
+      expect(
+        performanceFigures(data, "awfy", null).map(({ title }) => title),
+      ).toEqual(["Workloads of the latest run, 23 December, 14:00 UTC"]);
+    }
   });
 
   test("never draws one text over another in a narrow plot", () => {
