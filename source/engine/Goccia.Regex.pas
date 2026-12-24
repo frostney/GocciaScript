@@ -1776,18 +1776,24 @@ begin
   FIn := Chars;
   FLen := Len;
   if Start > Len then Exit(False);
+  P := Start;
+  { ES2026 §22.2.7.2 RegExpBuiltinExec step 13.b: with u or v, matching starts at the character that lastIndex is
+    inside of, so a start inside a surrogate pair moves back to the pair, on every path below, the empty pattern's
+    included. The match then reports the pair's index, as V8 and JavaScriptCore do (step 22 reads the unmoved
+    lastIndex) }
+  if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);
   if FEmpty then
   begin
     for I := 0 to FSlotCount - 1 do FSlots[I] := -1;
-    FMatchIndex := Start;
-    FMatchEnd := Start;
+    FMatchIndex := P;
+    FMatchEnd := P;
     Exit(True);
   end;
   if FLitOn then
   begin
     { ^(?:lit|...)$: the whole subject one of the literals (^ holds only at the start) }
     Result := False;
-    if (Start <> 0) or (Len >= High(FLitFrom)) then Exit;
+    if (P <> 0) or (Len >= High(FLitFrom)) then Exit;
     for I := FLitFrom[Len] to FLitFrom[Len + 1] - 1 do
       if (Len = 0) or CompareMem(Chars, PWideChar(FLits[I]), Len * SizeOf(WideChar)) then
       begin
@@ -1804,9 +1810,6 @@ begin
   FStepLimit := Int64(Len) * STEPS_PER_INPUT_UNIT;
   if FStepLimit < MIN_STEP_LIMIT then FStepLimit := MIN_STEP_LIMIT;
   FPollLeft := REGEX_POLL_STEPS;
-  P := Start;
-  { a start inside a surrogate pair moves to the pair (Unicode mode) }
-  if FUnicode and (P > 0) and (P < Len) and IsLow(Ord(Chars[P])) and IsHigh(Ord(Chars[P - 1])) then Dec(P);
   Result := False;
   if RequireStart or (FAnchor = 1) then
   begin
