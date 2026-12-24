@@ -224,6 +224,13 @@ Where this differs from Vitest:
 - `toBeOneOf`'s `toString()` is `toBeOneOf` (`not.toBeOneOf` for `expect.not`) and its `toAsymmetricMatcher()` `toBeOneOf<Array [ … ]>`, as in Vitest; the other four return their name from both, where Vitest gives them no `toAsymmetricMatcher()`.
 - A matcher's `constructor` is the class all matchers share, which throws a `TypeError` when called, where Vitest's take a sample.
 
+A snapshot also prints these, on which Vitest throws:
+
+- An array, typed array, buffer or `DataView` whose `constructor` is `null` or `undefined` has its type's name.
+- An object that only inherits from `ArrayBuffer.prototype`, `DataView.prototype`, `Map.prototype` or `Set.prototype` has no bytes or entries, so `Object.create(Map.prototype)` prints as `Map {}` and a `DataView` one as `DataView []`.
+- An object whose `constructor` getter throws prints under a serializer's `min` setting, which leaves names out.
+- A matcher whose sample holds the matcher itself prints `[Circular]` there.
+
 ### Mock Functions
 
 `mock()` creates a mock function that tracks calls, arguments, return values, and `this` values. `spyOn()` wraps an existing object method with a spy that tracks calls while passing through to the original implementation by default.
