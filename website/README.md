@@ -165,8 +165,8 @@ default and shows **Run in browser**, ticked
   over the default for every version.
 - A default run whose module does not start (the worker cannot be created,
   the module does not compile, its download breaks or brings nothing for 20
-  seconds ([ADR 0322](../docs/adr/0322-a-browser-stops-an-engine-download-that-has-gone-silent.md)),
-  or a redeploy removed it) goes to the server instead, with a line above the
+  seconds, the worker says nothing for 30 seconds, or a redeploy removed the
+  module; [ADR 0322](../docs/adr/0322-a-browser-stops-an-engine-download-that-has-gone-silent.md)) goes to the server instead, with a line above the
   output saying so, and that version runs on the server for the rest of the
   page's life. A run the visitor sent to the browser explicitly shows the
   error and how to untick the checkbox instead, and a run that failed after

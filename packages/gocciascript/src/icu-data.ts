@@ -52,7 +52,7 @@ export function createIcuDataLoader(
 }
 
 /** The name of ICU's data file at `url`, where nothing has renamed it. */
-export const icuFileName = (url: string) =>
+const icuFileName = (url: string) =>
   decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
 
 /** The `icuData` option of a run on a module whose version has ICU's data

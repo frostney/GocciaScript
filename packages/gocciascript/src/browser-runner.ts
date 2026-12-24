@@ -46,7 +46,7 @@ export function createBrowserRunner(page: {
     return handle;
   };
 
-  const { run, runFile } = createRunner({
+  return createRunner({
     maxWorkers: Math.max(2, globalThis.navigator?.hardwareConcurrency ?? 2),
     startWorker,
     loadModule,
@@ -60,5 +60,4 @@ export function createBrowserRunner(page: {
     // the worker answers its own questions
     answer: async () => null,
   });
-  return { run, runFile, loadModule };
 }

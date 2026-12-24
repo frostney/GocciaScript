@@ -287,7 +287,8 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 [README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
 
 - **The host is shared.** `src/wasi-shim.ts`, `src/fetch-device.ts`, `src/icu-data.ts`, `src/load-module.ts` and
-  `src/wasm-capabilities.ts` serve the playground too, whose worker imports them. The website's tests cover them.
+  `src/wasm-capabilities.ts` serve the playground too, whose worker imports them. The website's tests cover them, except
+  for `load-module.ts`, which the package's tests cover.
 - **A run** is one instance of the module in a worker: `src/run-request.ts` turns the options into
   [sandbox mode](build-system.md#gocciarunner-sandbox-mode)'s command line and its JSON diff into the result, and
   `src/runner.ts` keeps the workers, which later runs use again. The compiled module is shared; an instance, its memory

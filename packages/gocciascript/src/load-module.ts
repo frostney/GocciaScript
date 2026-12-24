@@ -59,7 +59,10 @@ export async function loadModule(
   try {
     let response = await ask();
     // The browser may have kept the 404 of an earlier deployment.
-    if (response.status === 404) response = await ask("reload");
+    if (response.status === 404) {
+      await response.body?.cancel();
+      response = await ask("reload");
+    }
     if (!response.ok)
       throw new ModuleNotLoaded(
         `loading ${url} failed: HTTP ${response.status}`,

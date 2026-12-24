@@ -15,6 +15,7 @@ import {
   PanelOutput,
 } from "@/components/code-panel";
 import { TextLink } from "@/components/page-section";
+import { codeLoaded } from "@/lib/code-loaded";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import {
@@ -45,26 +46,6 @@ type Run =
 const NONE: Run = { state: "none" };
 
 const engineCode = () => import("@/lib/sandbox-engine");
-/** How long that code may take, a few kilobytes. */
-const CODE_LIMIT_MS = 20_000;
-
-/** Waits for that code. A browser that waits for a script cannot be told to
- *  ask for it again. */
-async function loadEngineCode() {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(reject, CODE_LIMIT_MS);
-  });
-  try {
-    return await Promise.race([engineCode(), late]);
-  } catch {
-    throw new Error(
-      "the code of this page did not load; reload the page to run the script",
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /** A script to run, change and run again. It starts with what the script
  *  printed for us, so the engine is downloaded only for a visitor who runs it.
@@ -112,7 +93,7 @@ export function RunPanel({
     };
     show({ state: "loading" });
     try {
-      const { runSandbox } = await loadEngineCode();
+      const { runSandbox } = await codeLoaded(engineCode());
       let startedAt = performance.now();
       const output = await runSandbox(
         engine,

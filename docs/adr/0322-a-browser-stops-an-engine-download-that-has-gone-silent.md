@@ -26,6 +26,10 @@ that stopped had no limit at all, and neither had the code of the site's Sandbox
   Firefox tells nothing of its progress. A failed read leaves that run without locale data, and the next run reads the
   file again.
 
+- **Code of a few kilobytes has a limit on the whole load.** The package gives its worker 30 seconds to start, on every
+  host; that time is no longer the script's. The Sandbox page gives the code behind its Run button 20 seconds, and asks
+  for a reload, since a browser does not request a script again.
+
 ## Consequences
 
 - A visitor learns after 20 seconds that a download stopped, and pressing Run again helps.
