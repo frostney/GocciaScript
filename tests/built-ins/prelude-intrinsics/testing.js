@@ -21,6 +21,29 @@ const valueChecked = (f) => {
   return r.hits.filter((h) => !VALUE_READS.test(h));
 };
 const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error, PromiseCtor = Promise;
+// f's result, with the named properties of target set to the values given while it runs (until its Promise settles,
+// when it returns one), then put back as they were (deleted when they were absent)
+const withProperties = (target, values, f) => {
+  const saved = Object.keys(values).map((key) => [key, Object.getOwnPropertyDescriptor(target, key)]);
+  const restore = () => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor === undefined) delete target[key];
+      else Object.defineProperty(target, key, descriptor);
+    }
+  };
+  for (const [key, value] of Object.entries(values))
+    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+  let result;
+  try {
+    result = f();
+  } catch (e) {
+    restore();
+    throw e;
+  }
+  if (result instanceof PromiseCtor) return result.finally(restore);
+  restore();
+  return result;
+};
 
 // the other tests filter RegExp.prototype reads out (a strict comparison reads constructor); toEqual reads none
 test("toEqual compares RegExps without reading a RegExp.prototype member", () => {
@@ -249,47 +272,193 @@ const nestedMatcherCases = () => {
 };
 const NESTED_MATCHER_MESSAGES = [
   "Expected { n: 'a' } to equal { n: Any<Number> }",
-  "Expected [ 'a', 5 ] to equal [ StringContaining, NumberCloseTo 1 (2 digits) ]",
+  "Expected [ 'a', 5 ] to equal [ StringContaining \"x\", NumberCloseTo 1 (2 digits) ]",
   "Expected Set(1) { 3 } to strictly equal Set(1) { toBeEvenValue<2> }",
   "Expected Map(1) { null => 4 } to equal Map(1) { Anything => not.toBeEvenValue<> }",
-  "Expected Error: e { v: 1 } to equal Error: e { v: ObjectContaining }",
+  'Expected Error: e { v: 1 } to equal Error: e { v: ObjectContaining {"k": 1} }',
   'Expected { m: 1 } to match object { m: toBeEvenValue<Object {\n  "m": [Circular],\n}> }',
 ].join("\n");
 
 test("a failure message prints a matcher inside a value looking up nothing a script can replace", () => {
   const r = wire.watch(nestedMatcherCases());
   if (r.threw) throw r.error;
-  // each failure throws an AssertionError, whose constructor assigns its name
-  expect(r.hits.filter((h) => !VALUE_READS.test(h) && h !== "Error.prototype.name set")).toEqual([]);
+  // (each failure throws an AssertionError, whose constructor defines its name: assigning it would be a lookup)
+  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual([]);
   expect(r.value).toBe(NESTED_MATCHER_MESSAGES);
 });
 
 test("a failure message prints a matcher inside a value alike with fields on the prototypes", () => {
   const r = withPrototypeAdditions(nestedMatcherCases(),
-    ["display", "text", "name", "sample", "inverse", "hasSample", "kind", "match", "precision", "printing", "spec"]);
+    ["display", "text", "name", "sample", "inverse", "hasSample", "kind", "match", "precision", "printing", "spec",
+      "describe", "asymmetric"]);
   if (r.threw) throw r.error;
   expect(r.hits).toEqual([]);
   expect(r.value).toBe(NESTED_MATCHER_MESSAGES);
 });
 
-test("a script's changes to a matcher's class leave how a matcher inside a value prints alone", () => {
-  // the class is a matcher's constructor, so a script can replace its static members
+// a matcher's class is its constructor, and an expectation's class its constructor, so a script reaches both
+test("a matcher's class has no static member the library calls", () => {
   const MatcherClass = expect.any(NumberCtor).constructor;
-  const is = MatcherClass.is, spec = MatcherClass.spec;
-  MatcherClass.is = () => false;
-  // the comparison reads the spec too, so only its text is replaced
-  const ObjectCreate = Object.create;
-  MatcherClass.spec = (m) => ObjectCreate(spec(m), { display: { value: () => "Replaced" } });
+  expect(Object.getOwnPropertyNames(MatcherClass).sort()).toEqual(["length", "name", "prototype"]);
+  expect(Reflect.ownKeys(expect.any(NumberCtor))).toEqual([]);
+});
+
+test("statics a script puts on a matcher's class change no verdict and no message", () => {
+  const MatcherClass = expect.any(NumberCtor).constructor;
+  const forged = () => ({ kind: "x", equivalent: () => true, display: () => "FORGED", ownEquality: false });
   let message = "";
-  try {
-    expect({ n: "a" }).toEqual({ n: expect.any(NumberCtor) });
-  } catch (e) {
-    message = e.message;
-  } finally {
-    MatcherClass.is = is;
-    MatcherClass.spec = spec;
+  withProperties(MatcherClass, { is: () => false, spec: forged }, () => {
+    try {
+      expect(expect.any(NumberCtor)).toEqual(expect.any(String));
+    } catch (e) {
+      message = e.message;
+    }
+  });
+  expect(message).toBe("Expected Any<Number> to equal Any<String>");
+});
+
+test("a script cannot make a matcher from a spec of its own", () => {
+  const MatcherClass = expect.any(NumberCtor).constructor;
+  const spec = { kind: "x", display: () => "FORGED", text: () => "T", match: () => true, asymmetric: () => "A" };
+  class Subclass extends MatcherClass {
+    constructor() {
+      super(spec);
+    }
   }
-  expect(message).toBe("Expected { n: 'a' } to equal { n: Any<Number> }");
+  expect(() => new MatcherClass(spec)).toThrow(TypeErrorCtor);
+  expect(() => new MatcherClass({}, spec)).toThrow(TypeErrorCtor);
+  expect(() => new Subclass()).toThrow(TypeErrorCtor);
+});
+
+test("statics a script puts on an expectation's classes change no verdict", async () => {
+  const ExpectationClass = expect(1).constructor;
+  const PromiseExpectationClass = expect(PromiseCtor.resolve(1)).resolves.constructor;
+  expect(Object.getOwnPropertyNames(ExpectationClass).sort()).toEqual(["length", "name", "prototype"]);
+  expect(Object.getOwnPropertyNames(PromiseExpectationClass).sort()).toEqual(["length", "name", "prototype"]);
+  const resolved = withProperties(ExpectationClass, { custom: () => {} }, () =>
+    withProperties(PromiseExpectationClass, { run: () => PromiseCtor.resolve(), forward: () => {} }, () => {
+      expect.extend({ toBeSeven: (v) => ({ pass: v === 7, message: () => "not seven" }) });
+      return outcome(expect(PromiseCtor.resolve(2)).resolves.toBe(1));
+    }));
+  expect(() => expect(1).toBeSeven()).toThrow("not seven");
+  expect(await outcome(expect(PromiseCtor.resolve(1)).resolves.toBeSeven())).toBe("not seven");
+  expect(await resolved).toBe("Expected 2 to be 1");
+});
+
+test("a setter on Error.prototype.name sees no failing assertion's name", () => {
+  const saved = Object.getOwnPropertyDescriptor(ErrorCtor.prototype, "name");
+  const seen = [];
+  let error;
+  Object.defineProperty(ErrorCtor.prototype, "name", {
+    configurable: true,
+    get() {
+      return "Error";
+    },
+    set(v) {
+      seen.push(v);
+    },
+  });
+  try {
+    try {
+      expect(1).toBe(2);
+    } catch (e) {
+      error = e;
+    }
+  } finally {
+    Object.defineProperty(ErrorCtor.prototype, "name", saved);
+  }
+  expect(seen).toEqual([]);
+  expect(Object.getOwnPropertyDescriptor(error, "name")).toEqual({
+    value: "AssertionError", writable: true, enumerable: true, configurable: true,
+  });
+});
+
+test("toThrow with a matcher prints it, whatever its class's prototype names", () => {
+  const prototype = expect.any(NumberCtor).constructor.prototype;
+  let message = "";
+  withProperties(prototype, { name: "Forged", message: "forged" }, () => {
+    try {
+      expect(() => {
+        throw new ErrorCtor("a");
+      }).toThrow(expect.stringContaining("x"));
+    } catch (e) {
+      message = e.message;
+    }
+  });
+  expect(message).toBe('Expected the function to throw StringContaining "x" but it threw: Error: a');
+});
+
+test("a constructor a script puts on the matchers' prototype changes no toBeInstanceOf message", () => {
+  const m = expect.arrayContaining([1]);
+  let message = "";
+  withProperties(Object.getPrototypeOf(m), { constructor: { name: "Forged" } }, () => {
+    try {
+      expect(m).toBeInstanceOf(Date);
+    } catch (e) {
+      message = e.message;
+    }
+  });
+  expect(message).toBe("Expected ArrayContaining [1] to be an instance of Date");
+});
+
+test("a message a script puts on the matchers' prototype matches no toThrow text", async () => {
+  const m = expect.any(Number);
+  const thrower = () => {
+    throw m;
+  };
+  const outcomes = [];
+  await withProperties(Object.getPrototypeOf(m), { message: "forged" }, async () => {
+    for (const run of [
+      () => expect(thrower).toThrow("forged"),
+      () => expect(thrower).toThrow(/forged/),
+      () => expect(Promise.reject(m)).rejects.toThrow("forged"),
+    ]) {
+      try {
+        await run();
+        outcomes.push("passed");
+      } catch (e) {
+        outcomes.push(e.name);
+      }
+    }
+  });
+  expect(outcomes).toEqual(["AssertionError", "AssertionError", "AssertionError"]);
+});
+
+test("a messages field a script puts on Object.prototype changes no snapshot and no toAsymmetricMatcher text", () => {
+  // the settings a snapshot and toAsymmetricMatcher print with carry messages: false of their own, so the field a
+  // failure message's settings set is not looked up on Object.prototype
+  const nested = expect.toBeOneOf([expect.toBeOneOf([1])]);
+  withProperties(Object.prototype, { messages: true }, () => {
+    expect(nested.toAsymmetricMatcher()).toBe("toBeOneOf<Array [\n  ToBeOneOf,\n]>");
+    expect({ a: nested }).toMatchInlineSnapshot(`
+{
+  "a": ToBeOneOf,
+}
+`);
+  });
+});
+
+test("a failure message prints a matcher's sample looking up nothing a script can replace", () => {
+  const v = {
+    pattern: expect.stringMatching(/x/i), contained: expect.arrayContaining([new Map([[1, new Set([2])]])]),
+    shape: expect.objectContaining({ k: [1] }), oneOf: new Set([expect.not.toBeOneOf([3])]), three: new Set([3]),
+  };
+  const r = wire.watch(() => {
+    let a = "", b = "", c = "", d = "";
+    try { expect({ s: "a" }).toEqual({ s: v.pattern }); } catch (e) { a = e.message; }
+    try { expect([0]).toEqual(v.contained); } catch (e) { b = e.message; }
+    try { expect([{}]).toEqual([v.shape]); } catch (e) { c = e.message; }
+    try { expect(v.three).toEqual(v.oneOf); } catch (e) { d = e.message; }
+    return `${a}\n${b}\n${c}\n${d}`;
+  });
+  if (r.threw) throw r.error;
+  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual([]);
+  expect(r.value).toBe([
+    "Expected { s: 'a' } to equal { s: StringMatching /x/i }",
+    "Expected [ 0 ] to equal ArrayContaining [Map {1 => Set {2}}]",
+    'Expected [ {} ] to equal [ ObjectContaining {"k": [1]} ]',
+    "Expected Set(1) { 3 } to equal Set(1) { not.toBeOneOf<[3]> }",
+  ].join("\n"));
 });
 
 // an async matcher and a sync one whose result is an object: the prelude settles the first inside a Promise of its own
@@ -300,7 +469,9 @@ test("a script's changes to a matcher's class leave how a matcher inside a value
 expect.extend({
   toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
 });
-// what a pending assertion settled with: its message when it rejected, "passed" otherwise
+
+// what a pending assertion settled with: its message when it rejected, "passed" otherwise (a copy of
+// tests/built-ins/Goccia/expect/helpers/promise-species.js's: a test run with -P reads only its own directory)
 const outcome = async (assertion) => {
   try {
     await assertion;
@@ -322,10 +493,10 @@ test("an async expect.extend matcher, awaited, looks up nothing a script can rep
   // the tripwire makes Promise.prototype.constructor a getter, which a script could have done too, so the library
   // does not await the result but settles it through the realm's then, which asks the constructor for the species of
   // the Promise it makes (ECMA-262 27.2.5.4 step 3, 7.3.22 SpeciesConstructor); that Promise is not the one the
-  // assertion returns, so what it answers changes nothing. The failure names its error as every failing assertion does
+  // assertion returns, so what it answers changes nothing. The failure's error defines its name, as every failing
+  // assertion's does, so it sets nothing on Error.prototype
   expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual([
     "Promise[Symbol.species] getter", "Promise[Symbol.species] getter", "Promise[Symbol.species] getter",
-    "Error.prototype.name set",
   ]);
 });
 
