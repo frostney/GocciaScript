@@ -1185,4 +1185,42 @@ database:
   test("rejects a control character past multiple limit polls", () => {
     expect(() => YAML.parse(" ".repeat(10000) + "\x01")).toThrow(SyntaxError);
   });
+
+  test("refuses collection keys whose text grows past the bound", () => {
+    const parseError = (source) => {
+      try {
+        YAML.parse(source);
+      } catch (error) {
+        return [error.name, error.message];
+      }
+      return undefined;
+    };
+    // a key inside a key is escaped again: its text doubles with each level
+    expect(Object.keys(YAML.parse("? ? ? 1"))).toEqual(['{"{\\"1\\": null}": null}']);
+    expect(Object.keys(YAML.parse("? ".repeat(16) + "1"))[0].length).toBe(65655);
+    expect(parseError("? ".repeat(60) + "1")).toEqual([
+      "SyntaxError",
+      expect.stringContaining("The text of the collection keys is too long"),
+    ]);
+    expect(parseError("? ".repeat(250) + "1")[0]).toBe("SyntaxError");
+    // so does an alias of a collection of aliases
+    const levels = Array.from({ length: 40 }, (_, i) => `a${i + 1}: &a${i + 1} [*a${i}, *a${i}]\n`);
+    const doubled = "a0: &a0 [x, x]\n" + levels.join("");
+    expect(parseError(doubled + "? *a40\n: 1\n")[0]).toBe("SyntaxError");
+    expect(parseError(doubled + "? {b: *a40}\n: 1\n")[0]).toBe("SyntaxError");
+    expect(parseError(doubled + "? !t {b: *a40}\n: 1\n")[0]).toBe("SyntaxError");
+    // the bound is on all keys together, wherever they stand
+    const many = Array.from({ length: 2000 }, (_, i) => `- ? [*a10, ${i}]\n`);
+    expect(parseError(doubled + "keys:\n" + many.join(""))[0]).toBe("SyntaxError");
+  });
+
+  test("keeps long and many collection keys that are written out", () => {
+    const items = Array.from({ length: 100000 }, (_, i) => (i % 2 === 0 ? "~" : "'\"\\'"));
+    const long = YAML.parse("? [" + items.join(",") + "]\n: 1\n");
+    expect(Object.keys(long)[0]).toBe(
+      "[" + items.map((item) => (item === "~" ? "null" : '"\\"\\\\"')).join(", ") + "]",
+    );
+    const many = Array.from({ length: 20000 }, (_, i) => `? {a: [${i}]}\n: ${i}\n`);
+    expect(Object.values(YAML.parse(many.join(""))).length).toBe(20000);
+  });
 });
