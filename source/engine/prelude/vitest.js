@@ -152,7 +152,7 @@
     // Vitest passes anything that is not already a Date through the Date constructor, so a date string is supported
     // API: Number(value) on one produces NaN instead of an instant. The engine refuses a non-finite result rather than
     // installing a NaN clock the way Vitest does; see docs/testing-api.md
-    const toEpochMilliseconds = (value) => (isDate(value) ? value.getTime() : DatePrototypeGetTime(new Date(value)));
+    const toEpochMilliseconds = (value) => DatePrototypeGetTime(isDate(value) ? value : new Date(value));
     // only `now` is honoured. `toFake` has nothing to select from (there is exactly one timer queue and it is always
     // the faked one), and the auto-advance options describe real elapsed time, which no GocciaScript clock measures
     const useFakeTimers = (config) => {

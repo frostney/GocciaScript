@@ -54,7 +54,7 @@ The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CL
 | DisposableStack, AsyncDisposableStack, SuppressedError | `source/engine/prelude/disposal.js` |
 | Temporal | `source/engine/prelude/temporal.js`, `Goccia.Temporal` |
 | Intl | `source/engine/prelude/intl.js`, `Goccia.Intl` |
-| Runtime globals and `goccia:` modules | the host preludes in `source/engine/prelude` (`console.js`, `web.js`, `url.js`, `events.js`, `fetch.js`, `json5.js`, `jsonl.js`, `delimited.js`, `datatree.js`, `semver.js`, `timers.js`, `asynchooks.js`, `sandbox.js`, `host.js`), installed by `Goccia.HostAPI` |
+| Runtime globals and `goccia:` modules | the host preludes in `source/engine/prelude` (`console.js`, `web.js`, `url.js`, `events.js`, `fetch.js`, `json5.js`, `jsonl.js`, `delimited.js`, `datatree.js`, `semver.js`, `timers.js`, `asynchooks.js`, `vitest.js`, `sandbox.js`, `host.js`), installed by `Goccia.HostAPI` |
 | Test and benchmark APIs | `source/engine/prelude/testing.js`, `source/engine/prelude/microbench.js` |
 | FFI | `Goccia.FFI` |
 
