@@ -602,6 +602,7 @@ jobs:
         uses: ./.github/actions/download-artifact
         with:
           name: wasm-archive
+          action-version: v7
 
       - name: Build the package
         run: |
