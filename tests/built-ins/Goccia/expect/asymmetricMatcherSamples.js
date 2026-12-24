@@ -39,17 +39,11 @@ const CASES = [
   ["not.toBeOneOf", () => expect.not.toBeOneOf([3]), 3, "not.toBeOneOf<[3]>"],
 ];
 
+// (at the top of the message and inside an array: asymmetricMatcherMessages.js, "each matcher prints as it does on
+// its own")
 describe("each matcher prints its sample after its name", () => {
-  test.each(CASES)("%s at the top of the message", (name, make, received, text) => {
-    expect(expectedText(received, make())).toBe(text);
-  });
-
   test.each(CASES)("%s inside an object", (name, make, received, text) => {
     expect(expectedText({ s: received }, { s: make() })).toBe(`{ s: ${text} }`);
-  });
-
-  test.each(CASES)("%s inside an array", (name, make, received, text) => {
-    expect(expectedText([received], [make()])).toBe(`[ ${text} ]`);
   });
 
   test.each(CASES)("%s inside a Set", (name, make, received, text) => {
@@ -86,19 +80,21 @@ describe("toString and toAsymmetricMatcher", () => {
     expect(String(expect.not.toBeOneOf([3]))).toBe("not.toBeOneOf");
     expect(expect.not.toBeOneOf([3]).toAsymmetricMatcher()).toBe("not.toBeOneOf<Array [\n  3,\n]>");
   });
+
+  test("a snapshot names toBeOneOf ToBeOneOf, as before, where Vitest's prints toAsymmetricMatcher's text", () => {
+    expect({ a: expect.toBeOneOf([1, 2]), b: expect.not.toBeOneOf([3]) }).toMatchInlineSnapshot(`
+{
+  "a": ToBeOneOf,
+  "b": NotToBeOneOf,
+}
+`);
+  });
 });
 
 describe("a sample's contents", () => {
   test("a matcher in another's sample prints with its own sample", () => {
     const m = expect.arrayContaining([expect.objectContaining({ a: expect.stringContaining("x") })]);
     expect(expectedText([{ a: "y" }], m)).toBe('ArrayContaining [ObjectContaining {"a": StringContaining "x"}]');
-  });
-
-  test("an arrayContaining whose sample holds it prints [Circular] there", () => {
-    const sample = [1];
-    const m = expect.arrayContaining(sample);
-    sample.push(m);
-    expect(expectedText([5], m)).toBe("ArrayContaining [1, [Circular]]");
   });
 
   test("an objectContaining whose sample holds it prints [Circular] there", () => {
@@ -157,20 +153,62 @@ describe("the depth a sample prints to", () => {
   });
 
   test("expect.extend matchers nested in their own samples stop growing, as nested arrays do", () => {
-    const lengths = [];
+    const texts = [];
     let m = { a: 1 };
     for (const layers of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
       m = expect.wraps([m, m]);
-      if (layers === 4 || layers === 6 || layers === 10 || layers === 14) lengths.push(messageOf(() => expect(1).toEqual(m)).length);
+      if (layers === 4 || layers === 6 || layers === 10 || layers === 14) texts.push(messageOf(() => expect(1).toEqual(m)));
     }
-    expect(lengths[1]).toBe(lengths[0]);
-    expect(lengths[2]).toBe(lengths[0]);
-    expect(lengths[3]).toBe(lengths[0]);
-    expect(lengths[0]).toBeLessThan(200);
+    expect(texts[1]).toBe(texts[0]);
+    expect(texts[2]).toBe(texts[0]);
+    expect(texts[3]).toBe(texts[0]);
+    expect(texts[0].length).toBeLessThan(200);
+  });
+
+  // a matcher nested in another's sample past the depth a plain value stops at prints its name in brackets, as
+  // pretty-format prints an ArrayContaining there
+  const nest = (layers, make, inner) => {
+    let m = inner;
+    for (const i of Array.from({ length: layers })) m = make(m);
+    return m;
+  };
+
+  test("arrayContaining matchers nested in one another stop at that depth", () => {
+    const text = (layers) => expectedText(1, nest(layers, (m) => expect.arrayContaining([m]), 1));
+    expect(text(12)).toBe("ArrayContaining [ArrayContaining [ArrayContaining [ArrayContaining [ArrayContaining [[ArrayContaining]]]]]]");
+    expect(text(20)).toBe(text(12));
+  });
+
+  test("toBeOneOf matchers nested in one another stop at that depth", () => {
+    const text = (layers) => expectedText(1, nest(layers, (m) => expect.toBeOneOf([m]), 2));
+    expect(text(12)).toBe("toBeOneOf<[toBeOneOf<[toBeOneOf<[toBeOneOf<[toBeOneOf<[[toBeOneOf]]>]>]>]>]>");
+    expect(text(20)).toBe(text(12));
+  });
+
+  test("an expect.extend matcher nested in its own arguments stops at that depth", () => {
+    const text = (layers) => expectedText(1, nest(layers, (m) => expect.wraps(m), 1));
+    expect(text(12)).toBe("wraps<wraps<wraps<wraps<wraps<[wraps]>>>>>");
+    expect(text(20)).toBe(text(12));
   });
 });
 
 describe("reading a sample", () => {
+  test("a getter that runs a failing assertion of its own leaves the message whole", () => {
+    // the getter's assertion makes an AssertionError, which starts a new message while this one is being printed
+    const inner = {
+      get g() {
+        try {
+          expect(1).toBe(2);
+        } catch {}
+        return 1;
+      },
+    };
+    const m = expect.objectContaining({ inner });
+    expect(messageOf(() => expect([m, m]).toEqual(5))).toBe(
+      'Expected [ ObjectContaining {"inner": {"g": 1}}, ObjectContaining {"inner": {"g": 1}} ] to equal 5',
+    );
+  });
+
   // an arrayContaining sample whose second item is a getter: a failing comparison stops at the first item, so only
   // a message reads the second
   const withGetter = (get) => {
@@ -267,6 +305,33 @@ describe("a stringMatching sample", () => {
       Object.defineProperty(proto, "source", saved.source);
       Object.defineProperty(proto, "flags", saved.flags);
     }
+  });
+});
+
+describe("a matcher printed as data, not in a message", () => {
+  // toContain on a string looks for the text of the value it is given, and a test.each title prints its arguments:
+  // a matcher there prints by its name, as a snapshot prints it, without reading its sample
+
+  test("toContain on a string looks for a matcher's name", () => {
+    expect("xStringContainingy").toContain(expect.stringContaining("q"));
+    expect("xToBeOneOfy").toContain(expect.toBeOneOf([1]));
+    expect(messageOf(() => expect("abc").toContain(expect.arrayContaining([1])))).toBe(
+      "Expected abc to contain ArrayContaining [1]",
+    );
+  });
+
+  test("toContain on a string reads no sample while it passes", () => {
+    let reads = 0;
+    const sample = [1];
+    Object.defineProperty(sample, 1, {
+      enumerable: true,
+      get() {
+        reads++;
+        return 7;
+      },
+    });
+    expect("abc").not.toContain(expect.arrayContaining(sample));
+    expect(reads).toBe(0);
   });
 });
 

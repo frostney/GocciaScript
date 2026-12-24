@@ -4984,7 +4984,7 @@ console.log("Assertion failure text...");
           "Promise rejected: Error { message: 7 }",
         ],
         ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
-        // an asymmetric matcher inside a value prints by name, as it does on its own
+        // an asymmetric matcher inside a value prints as it does on its own, a sample included
         ["thrown object holding a matcher", "throw { n: expect.any(Number) };", "{ n: Any<Number> }"],
         ["returned rejection holding a matcher", "return Promise.reject([expect.stringContaining('x')]);", 'Promise rejected: [ StringContaining "x" ]'],
         // a failed assertion is told by its prototype chain: a Symbol.hasInstance a script puts on its class (once,
@@ -5020,6 +5020,10 @@ console.log("Assertion failure text...");
         "  test.each([[{ n: expect.any(Number) }]])('matcher %s', () => { expect(1).toBe(2); });",
         "  test.each([[new Set([expect.closeTo(1)])]])('matcher %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: { n: expect.anything() } }])('named matcher $m', () => { expect(1).toBe(2); });",
+        // a title prints a matcher with a sample by its name, as a snapshot does, so its snapshot key stays
+        "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
+        "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
         "});",
         "",
       ].join("\n"),
@@ -5049,6 +5053,9 @@ console.log("Assertion failure text...");
       'Test "matcher { n: Any<Number> }" in suite "each": Expected 1 to be 2',
       'Test "matcher Set(1) { NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
       'Test "named matcher { n: Anything }" in suite "each": Expected 1 to be 2',
+      'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
+      'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
+      'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the

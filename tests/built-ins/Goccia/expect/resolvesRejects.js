@@ -3,25 +3,9 @@ description: .resolves and .rejects settle a Promise by its own state, whatever 
 features: [Goccia]
 ---*/
 
+import { outcome, Forged } from "./helpers/promise-species.js";
+
 const PromiseCtor = Promise;
-// what a pending assertion settled with: its message when it rejected, "passed" otherwise
-const outcome = async (assertion) => {
-  try {
-    await assertion;
-    return "passed";
-  } catch (e) {
-    return e.message;
-  }
-};
-// a species whose Promises answer "forged" to every then, and never settle
-class Forged {
-  constructor(executor) {
-    executor(() => {}, () => {});
-  }
-  then(onFulfilled) {
-    onFulfilled("forged");
-  }
-}
 // the assertions make(...) returns, made while Promise.prototype.constructor is { [Symbol.species]: Forged }
 const underForgedConstructor = (make) => {
   const saved = Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor");

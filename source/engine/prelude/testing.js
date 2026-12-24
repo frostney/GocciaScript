@@ -266,11 +266,11 @@
         if (i >= args.length) return m;
         const v = args[i++];
         switch (m) {
-          case '%s': return typeof v === 'string' ? v : show(v);
+          case '%s': return typeof v === 'string' ? v : showData(v);
           case '%d': case '%i': return String(m === '%i' ? Math.trunc(Number(v)) : Number(v));
           case '%f': return String(Number(v));
           case '%j': try { return JSON.stringify(v); } catch (e) { return '[Circular]'; }
-          default: return show(v);
+          default: return showData(v);
         }
       });
       if (args.length === 1 && arg(args, 0) !== null && typeof arg(args, 0) === 'object' && !isArray(arg(args, 0)))
@@ -278,7 +278,7 @@
           const m = match[0], path = StringPrototypeSplit(match[1], '.');
           let v = arg(args, 0);
           for (let i = 0; i < path.length; i++) { if (v == null) return m; v = v[path[i]]; }
-          return typeof v === 'string' ? v : show(v);
+          return typeof v === 'string' ? v : showData(v);
         });
       return out;
     }
@@ -368,6 +368,11 @@
     // or undefined for any other object. console.js calls it for each object it meets, so it is a single call, which
     // AsymmetricMatcher's static block makes
     let matcherName;
+    function showData(v) {
+      const outer = printingData;
+      printingData = true;
+      try { return show(v); } finally { printingData = outer; }
+    }
     function show(v) {
       if (shared && shared.display) return shared.display(v, undefined, matcherName);
       try { return String(v); } catch { return typeof v; }
@@ -483,6 +488,13 @@
     // name, and toBeOneOf's in angle brackets, as Vitest prints them in a message (its pretty-format with min set, on
     // one line where Vitest's toBeOneOf breaks its sample over lines)
     const describeSample = (spec) => ({ describe: (ctx) => spec.name + ' ' + sampleText(spec.sample, ctx) });
+    // arrayContaining's, objectContaining's, toBeOneOf's and an expect.extend matcher's text past the depth a plain
+    // value stops at in the matcher's place: its name in brackets, as pretty-format prints an ArrayContaining there
+    // and as a plain object there prints [Object]
+    const pastDepth = (ctx) => ctx.depth + 1 > ctx.s.maxDepth;
+    const describeStructured = (spec) => ({
+      describe: (ctx) => (pastDepth(ctx) ? '[' + spec.text() + ']' : spec.name + ' ' + sampleText(spec.sample, ctx)),
+    });
     // A failure message prints a matcher with a sample as pretty-format prints it inside a value, under the limits a
     // plain value has at the matcher's place in the message: ctx is where that is, the formatter's settings (s, whose
     // maxDepth is the message's depth), indentation, depth and the objects it is inside of (refs). The sample of the
@@ -512,15 +524,21 @@
     // The text of each matcher the display printed for the message being built, so a getter in a sample runs once in
     // a message: a matcher in two places prints the text of the first (unequal prints each side a second time when
     // the first texts are alike, and a matcher on both sides prints alike). A message ends where its AssertionError is
-    // made, and a test's report where the next test starts: endMessage starts the next one
+    // made, and a test's report where the next test starts: endMessage starts the next one. (A getter in the sample
+    // can make an AssertionError of its own, which starts a new memo while this one is being written.)
     let printedTexts = null;
     const endMessage = () => { printedTexts = null; };
+    // set while show prints a value as data rather than for a message (a test.each title, toContain's search text):
+    // a matcher then prints as on its own in a snapshot, reading no sample, as before samples were printed
+    let printingData = false;
     function printedText(m, depth, maxDepth) {
+      if (printingData) return specOf(m).display();
       if (printedTexts === null) printedTexts = new WeakMapCtor();
-      let text = WeakMapPrototypeGet(printedTexts, m);
+      const memo = printedTexts;
+      let text = WeakMapPrototypeGet(memo, m);
       if (text === undefined) {
         text = messageText(m, messageContext(depth, maxDepth));
-        WeakMapPrototypeSet(printedTexts, m, text);
+        WeakMapPrototypeSet(memo, m, text);
       }
       return text;
     }
@@ -567,7 +585,7 @@
           if (!found) return not(spec, false);
         }
         return not(spec, true);
-      }, describeSample);
+      }, describeStructured);
     }
     function enumerableSymbols(o) {
       return filterList(getOwnPropertySymbols(o), (s) => apply(propertyIsEnumerable, o, [s]));
@@ -585,7 +603,7 @@
         const o = ObjectCtor(v);
         for (let i = 0; i < keys.length; i++) if (!(keys[i] in o) || !eq(sample[keys[i]], o[keys[i]])) return not(spec, false);
         return not(spec, true);
-      }, describeSample);
+      }, describeStructured);
     }
     function stringContaining(sample, inverse) {
       const text = stringOf(sample);
@@ -684,7 +702,7 @@
         return {
           ownEquality: true, text,
           asymmetric: () => text() + '<' + stringify(sample) + '>',
-          describe: (ctx) => text() + '<' + sampleText(sample, ctx) + '>',
+          describe: (ctx) => (pastDepth(ctx) ? '[' + text() + ']' : text() + '<' + sampleText(sample, ctx) + '>'),
         };
       });
     }
@@ -1848,12 +1866,13 @@
     const SNAPSHOT_SETTINGS = {
       callToJSON: true, escapeRegex: true, escapeString: false, indent: '  ', maxDepth: Infinity,
       maxWidth: Infinity, min: false, printBasicPrototype: false, printFunctionName: false, spacingInner: '\n',
-      spacingOuter: '\n',
+      spacingOuter: '\n', messages: false,
     };
     // Vitest's stringify: pretty-format's defaults to a depth of 10, strings unescaped
     const STRINGIFY_SETTINGS = {
       callToJSON: true, escapeRegex: false, escapeString: false, indent: '  ', maxDepth: 10, maxWidth: Infinity,
       min: false, printBasicPrototype: true, printFunctionName: true, spacingInner: '\n', spacingOuter: '\n', plugins: [],
+      messages: false,
     };
     const stringify = (v) => toLF(format(v, STRINGIFY_SETTINGS, '', 0, [], false));
     // a failure message's (messageSettings): pretty-format with min set, as Vitest's stringify(matcher, depth,
@@ -2309,7 +2328,7 @@
         requireExactly(args, 1, 'toContain');
         const a = this.#actual, e = arg(args, 0);
         let found = false;
-        if (typeof a === 'string') found = StringPrototypeIncludes(a, typeof e === 'string' ? e : show(e));
+        if (typeof a === 'string') found = StringPrototypeIncludes(a, typeof e === 'string' ? e : showData(e));
         else if (isArray(a)) found = ArrayPrototypeIncludes(a, e);
         else if (isSet(a)) found = apply(setHas, a, [e]);
         this.#check(found, (n) => `Expected ${show(a)}${n} to contain ${show(e)}`);
@@ -2709,6 +2728,7 @@
         text: () => spec.name,
         // in a failure message each argument as Vitest's stringify prints it, with the depth of the message's place
         describe: (ctx) => {
+          if (pastDepth(ctx)) return '[' + spec.text() + ']';
           const s = ctx.s.min ? { ...STRINGIFY_SETTINGS, messages: true, maxDepth: ctx.s.maxDepth } : ctx.s;
           return spec.name + '<' + toLF(ArrayPrototypeJoin(mapList(sample, (x) => format(x, s, '', ctx.depth + 1, [], false)),
             ', ')) + '>';
