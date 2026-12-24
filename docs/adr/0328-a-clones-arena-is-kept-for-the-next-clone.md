@@ -3,7 +3,7 @@
 **Date:** 2026-12-24
 **Area:** `engine`, `embedding`
 **Refines:** [ADR 0274](0274-engine-clone-from-a-verified-image.md), "An arena goes back when its last block is freed":
-now up to eight emptied arenas are kept. ADR 0274's other decisions stand.
+on Linux, up to eight emptied arenas are now kept. ADR 0274's other decisions stand.
 **Related:** [#3427](https://github.com/frostney/GocciaScript/issues/3427),
 [Embedding: Engine Templates](../embedding.md#engine-templates)
 
@@ -26,12 +26,14 @@ An embedder's run that prints one line from a cloned engine, one after another o
 - **An emptied arena is kept with its pages.** When the last block of a clone's arena is freed, the arena waits for the
   next clone of the same image (`RetireSlot`, `TakeKeptSlot` in `Goccia.Clone`) instead of being released.
 - **A clone in a kept arena starts from the same bytes as one in a fresh arena.** `Clone` copies the image's nonzero
-  runs, as before, and zeroes what lies between them (`ZeroBetween`). A gap of 64 KB or more goes back to the system on
-  Linux, which hands out zeros again.
-- **The nursery's free room is not zeroed.** An engine writes that memory before it reads it: a collection empties the
-  nursery without clearing it too. The room keeps its first 256 KB of pages, more than a short script uses, and gives
-  back the rest when the arena is kept.
+  runs, as before, and zeroes what lies between them (`ZeroGap`). A stretch of 64 KB or more goes back to the system,
+  which hands out zeros again; one the system does not take back is filled with zeros.
+- **Of the nursery's free room, a kept arena holds 256 KB.** A short script uses no more. The rest goes back to the
+  system when the arena is kept, and the 256 KB are zeroed with the other gaps when the next clone takes it.
 - **At most eight arenas are kept in a process.** One that would be the ninth is released, as all were before.
+- **Only on Linux.** The gain was measured there, and one `madvise` call gives a range of pages back and leaves zeros.
+  On macOS that call does not promise zeros, so a kept arena would have to hold every page of the nursery its clones
+  used, or map the range anew. Arenas are released there as before.
 - **A freed image keeps nothing.** `TEngineImage.Destroy` releases its kept arenas. An arena whose clone still runs is
   released when that clone ends.
 - **Runs of the image end at 512 zero bytes, not at 32.** A shorter gap costs less to copy than to end one run and begin
@@ -39,10 +41,12 @@ An embedder's run that prints one line from a cloned engine, one after another o
 
 ## Consequences
 
-- A process holds the pages of up to eight emptied arenas, about 2 MB each for an engine with its host installed.
-- What a script left in its engine's arena stays in the process until the next clone overwrites it or the image is
-  freed. The same is true of memory freed to the ordinary heap, which a built engine uses. No script can read it: a
-  clone starts with every byte the engine reads set from the image or zeroed.
-- `scripts/engine/engine-image-test.pas` makes clones one after another on one thread. Each must take the arena the one
-  before it left, start from bytes that hash the same as the first clone's in a fresh arena, and print what the first
-  one printed. An image freed while its clone runs must keep no arena, and neither must any image at the end.
+- On Linux, a process holds the pages of up to eight emptied arenas, about 2 MB each for an engine with its host
+  installed.
+- What a script left in its engine's arena stays in the process until the next clone of the image starts there, or
+  until the image is freed. The same is true of memory freed to the ordinary heap, which a built engine uses. No script
+  can read it, because the next clone's copy and zeros cover the whole arena.
+- `scripts/engine/engine-image-test.pas` runs in CI on Linux. It makes clones one after another on one thread: each must
+  take the arena the one before it left, start from an arena that hashes the same as the first clone's fresh one, and
+  print what the first one printed. An image freed while its clone runs must keep no arena, nine clones alive at once
+  must leave eight, and a clone must not take an arena another image keeps.
