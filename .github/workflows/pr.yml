@@ -1,0 +1,2103 @@
+name: PR
+
+# No `branches:` filter on purpose. That key matches the pull request's BASE,
+# so a stacked pull request — one whose base is the layer below it rather than
+# main — was skipped entirely. During the 0.11.0 adversarial-findings stack
+# several layers (#1076, #1095, #1103, #1109) received no PR run at all, which
+# is how a Windows-only failure survived eleven layers before anyone saw it.
+# Every pull request runs this workflow whatever its base.
+on:
+  pull_request:
+
+# Widening the trigger multiplies runs across a stack, so supersede rather than
+# accumulate: a new push cancels the previous run for the same pull request.
+# This also keeps the surviving verdict attached to the current head instead of
+# leaving a green result that belongs to an already-replaced commit.
+# Jobs that must run after a failed dependency use !cancelled(), not always():
+# always() also runs them in the cancelled run, where they fail on artifacts the
+# cancellation never produced or post comments for the replaced commit.
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The seeds benchmark-layouts links each benchmark runner with, and the
+  # layouts the benchmark job runs, after the binary as built (ADR 0243).
+  BENCHMARK_LAYOUT_SEEDS: 1 2 3 4
+
+jobs:
+  # Which jobs this run needs (docs/build-system.md, "Which jobs a pull request runs"): on a
+  # pull request, the jobs that read a file it changed, from .github/job-plan.yml; on any other
+  # event, every job. Every other job needs this one and asks it in its condition, so a job the
+  # plan leaves out reports as skipped. The plan job also checks the plan against this workflow
+  # and fails the run when they disagree.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      # The whole history without file contents, for the merge base and the
+      # names of the changed files, and only .github/ (and the top-level
+      # files) on disk.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # No bun-version, so the latest Bun release runs the planner
+      # (docs/contributing/workflow.md, Bun in the workflows).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Plan which jobs run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        # The plan mode runs the planner's own tests and checks this plan against
+        # the workflows first, so neither is ever left out. On a pull request a
+        # failure fails this job and the run; on any other event it warns and
+        # every job runs.
+        run: bun .github/scripts/job-plan.ts plan --workflow pr.yml
+
+  build:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'build') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+
+      - name: Check formatting
+        run: ./format.pas --check
+
+      - name: Check build-system behavior
+        run: python3 scripts/test-build-system.py
+
+      - name: Check formatter behavior
+        run: python3 scripts/test-format.py
+
+      - name: Build all
+        run: ./build.pas --prod
+
+      - name: Check YAML compliance runner behavior
+        run: python3 scripts/test-yaml-compliance-runner.py
+
+      # ci.yml runs the same script on every target.
+      - name: Run YAML 1.2.2 compliance suite
+        run: bash .github/scripts/run-yaml-compliance.sh build "$RUNNER_TEMP" yaml-test-results.json
+
+      - name: Stage build artifacts
+        run: bash ./.github/scripts/stage-build-artifacts.sh build pr-artifacts --include-tests
+
+      - name: Upload build
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: build-pr
+          retention-days: 1
+          path: pr-artifacts/*
+
+  # Builds the benchmark runner from the PR's base commit (the `main` the PR
+  # targets) so the `benchmark` job can measure it back-to-back with the PR build
+  # on the *same* runner. This is the trustworthy half of the same-runner A/B
+  # comparison that replaces the old cross-runner cached baseline (issue #815).
+  build-main:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'build-main') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The PR's toolchain.lock and shared upload action over the base's, so
+      # build and build-main build with one compiler, the benchmark comparison
+      # measures the diff rather than a compiler change, and a base that
+      # predates or differs in .github/actions/upload-artifact still runs this
+      # commit's retry action.
+      - name: Use the PR's toolchain.lock and upload action
+        run: |
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+
+      - name: Build benchmark runner and GocciaRunner (main base)
+        # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
+        # Remove this fallback after 0.14.0.
+        run: |
+          if [ -f source/app/GocciaRunner.dpr ]; then ./build.pas --prod benchmarkrunner runner; else ./build.pas --prod benchmarkrunner loader && mv build/GocciaScriptLoader build/GocciaRunner; fi
+
+      - name: Upload main build artifacts
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: build-main
+          retention-days: 1
+          path: |
+            build/GocciaBenchmarkRunner
+            build/GocciaRunner
+
+  # Each build's benchmark runner, the `main` base's and the PR's, linked five
+  # ways: as built, and with its code at other addresses for each of four
+  # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
+  # repetitions on another layout of each build, so the comparison's ranges
+  # cover how far code placement alone moves a benchmark (#1917, ADR 0243).
+  # Both sides build here, the same way and with the PR's toolchain.lock and
+  # linker wrapper, beside `build` rather than after it.
+  benchmark-layouts:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'benchmark-layouts') }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        side: [main, pr]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ matrix.side == 'main' && github.event.pull_request.base.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The PR's toolchain.lock, linker wrapper, and shared upload action on
+      # both sides, so both builds compile with one compiler, are laid out by
+      # one rule, and run this commit's upload retry action even when the base
+      # predates it.
+      - name: Use the PR's toolchain.lock, layout linker, and upload action
+        run: |
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+          mkdir -p "$RUNNER_TEMP/layout"
+          git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
+          chmod +x "$RUNNER_TEMP/layout/ld.bfd"
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+
+      - name: Build benchmark runner
+        run: ./build.pas --prod benchmarkrunner
+
+      # Compiles only the program again (its units are built) and links it
+      # through the wrapper: build/GocciaBenchmarkRunner as before, and
+      # build/GocciaBenchmarkRunner-layout<seed> for each seed.
+      - name: Link its code layouts
+        env:
+          GOCCIA_FPC_FLAGS: -FD${{ runner.temp }}/layout
+        run: |
+          GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS" ./build.pas --prod benchmarkrunner
+          for seed in $BENCHMARK_LAYOUT_SEEDS; do
+            test -x "build/GocciaBenchmarkRunner-layout$seed"
+          done
+
+      - name: Upload the layouts
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: benchmark-layouts-${{ matrix.side }}
+          retention-days: 1
+          path: |
+            build/GocciaBenchmarkRunner
+            build/GocciaBenchmarkRunner-layout*
+
+  # The applications built with Goccia.FaultInjection's hook, for the cli job's
+  # engine-fault checks (scripts/test-engine-faults.ts). No shipped target sets
+  # GOCCIA_FAULT_INJECTION; this job builds beside `build` rather than in it so
+  # the hook's builds do not lengthen the path every other job waits on.
+  fault-build:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'fault-build') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+
+      - name: Build the fault-injection applications
+        env:
+          GOCCIA_VARIANT: FaultInjection
+          GOCCIA_FPC_FLAGS: -dGOCCIA_FAULT_INJECTION
+        run: ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
+
+      - name: Upload the fault-injection applications
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: fault-injection-pr
+          retention-days: 1
+          path: build/Goccia*FaultInjection
+
+  # ci.yml's production programs built for i386-win32, the one target whose
+  # link the SafeSEH post-link step checks: each toolchain object an executable
+  # links must be one config/win32-safeseh/fpc-3.3.1.manifest reviewed
+  # (docs/contributing/win32-safeseh.md). Pull request CI built only the test
+  # runner and the engine for that target (engine.yml), so #2551, which linked
+  # fcl-base's base64 unit into the test262 runner and its Pascal test, passed
+  # here and broke ci.yml's i386-win32 build on main. It runs ci.yml's
+  # compiler driver for the target, which applies and checks SafeSEH on each
+  # program it builds. It runs when the pull request changes a path that can
+  # change what a Win32 program links (its entry in .github/job-plan.yml), and
+  # is skipped otherwise. It builds beside `build`, and no job waits on it.
+  # Left out: ci.yml's fault-build (fault injection adds only project units)
+  # and its debug build of Win32Exceptions.Test. It uses this workflow's
+  # toolchain step and flags, so a change to ci.yml's own build settings still
+  # needs a dispatched ci.yml run (docs/contributing/workflow.md, Full CI).
+  win32-link:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'win32-link') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        with:
+          targets: i386-win32
+
+      - name: Build the production programs for i386-win32 and check their SafeSEH inputs
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          python3 .github/scripts/compile-programs.py --jobs "$JOBS" i386 win32
+
+  # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
+  docs:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'docs') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Lint Markdown
+        uses: DavidAnson/markdownlint-cli2-action@ded1f9488f68a970bc66ea5619e13e9b52e601cd # v23
+
+      - name: Check doc symbol references
+        run: npx tsx scripts/check-doc-symbols.ts
+
+      - name: Self-test doc-check file discovery
+        run: npx tsx scripts/doc-checks/markdown-files.self-test.ts
+
+      - name: Check doc duplication
+        run: npx tsx scripts/check-doc-duplication.ts
+
+      - name: Check doc file length
+        run: npx tsx scripts/check-doc-length.ts
+
+      - name: Check doc links
+        run: npx tsx scripts/check-doc-links.ts
+
+      - name: Self-test the conformance-claim heuristic
+        run: npx tsx scripts/check-conformance-claims.ts --self-test
+
+      - name: Check hand-typed conformance claims
+        run: npx tsx scripts/check-conformance-claims.ts
+
+      - name: Self-test ADR numbering
+        run: npx tsx scripts/adr.ts --self-test
+
+      - name: Check ADR numbers
+        run: npx tsx scripts/adr.ts check
+
+  test-structure:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test-structure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Check JavaScript test-suite structure
+        run: |
+          bun run scripts/check-test-structure.ts --self-test
+          bun run scripts/check-test-structure.ts
+
+      - name: Check that catch-all handlers guard against engine faults
+        run: |
+          bun run scripts/check-fault-guards.ts --self-test
+          bun run scripts/check-fault-guards.ts
+
+      - name: Check that no set test or index a non-ASCII character can answer wrongly
+        run: |
+          bun run scripts/check-char-set-tests.ts --self-test
+          bun run scripts/check-char-set-tests.ts
+
+      - name: Check that the engine throws every runtime suggestion's message
+        run: |
+          bun run scripts/check-runtime-suggestions.ts --self-test
+          bun run scripts/check-runtime-suggestions.ts
+
+      - name: Check that every threadvar an engine image restores is registered
+        # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274);
+        # --check fails on a stale or missing one, so a new threadvar is registered or marked thread-owned
+        run: |
+          bun run scripts/generate-thread-state.ts --self-test
+          bun run scripts/generate-thread-state.ts --check
+
+      - name: Check that the Windows manifest resource matches its generator
+        # every program that links FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
+        run: node scripts/generate-windows-manifest.js --check
+
+      - name: Check parallel CI compilation
+        run: python3 .github/scripts/test-compile-programs.py
+
+      - name: Check the glibc limit check
+        run: python3 .github/scripts/test-check-glibc-floor.py
+
+      - name: Check the Spotlight switch
+        run: python3 .github/scripts/test-disable-spotlight.py
+
+      - name: Check the Homebrew formula update
+        run: python3 .github/scripts/test-update-homebrew-formula.py
+
+      - name: Check CI report publishing helpers
+        run: node --test .github/scripts/test-report-publishing.js
+
+      - name: Check the shared artifact upload and download actions
+        run: node --test .github/scripts/test-artifact-actions.js
+
+  # The website's own checks. Vercel only builds the site, so without this job a
+  # lint or test failure under website/ reached main unnoticed.
+  website:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'website') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          # The merge commit and its parents, the first of which is the base.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Install website dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint and check formatting
+        run: bun run lint
+
+      - name: Type-check
+        run: bun run typecheck
+
+      - name: Test
+        run: bun run test
+
+      - name: Check that the Astryx baseline did not grow
+        run: bun scripts/check-astryx.ts --base HEAD^1
+
+  # The wasm32-wasip1 build (docs/webassembly.md): every test file through the
+  # module under Node's node:wasi, against tests/wasm-known-failures.txt, and
+  # the playground's browser runner on the modules. ci.yml runs the same steps
+  # on pushes to main, except the browser runner's tests, which run on pull
+  # requests only. Three runners each build the modules and run a third of the
+  # suite; the first also checks the modules and runs the browser runner.
+  wasm:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'wasm') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install FPC with the wasm32-wasip1 units
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
+        with:
+          targets: wasm32-wasip1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          # Native WebAssembly exceptions (exnref / try_table) are enabled by default in Node.js 24.15+ / 25+
+          node-version: '>=24.15.0 <25'
+          package-manager-cache: false
+
+      # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by
+      # scripts/build-wasm-icu.sh, and cached by what it is built from, since a build takes minutes
+      - name: Check the table of ICU functions the modules resolve
+        run: node scripts/generate-wasm-icu-symbols.js --check
+
+      - name: Restore the wasm32-wasip1 build of ICU
+        id: wasm-icu
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: wasm-icu-${{ hashFiles('scripts/build-wasm-icu.sh', 'scripts/wasm-icu/**') }}
+
+      - name: Build ICU for wasm32-wasip1
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        run: bash scripts/build-wasm-icu.sh build/wasm-icu
+
+      # every shard builds ICU on a miss; the first to finish saves it, and the others' saves find the key taken
+      - name: Save the wasm32-wasip1 build of ICU
+        if: steps.wasm-icu.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/wasm-icu
+          key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
+
+      - name: Restore Binaryen (wasm-opt)
+        id: binaryen
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: binaryen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-binaryen.sh') }}
+
+      - name: Install Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        run: bash scripts/install-binaryen.sh build/binaryen
+
+      - name: Save Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: ${{ steps.binaryen.outputs.cache-primary-key }}
+
+      - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
+        env:
+          FPC_TARGET_CPU: wasm32
+          FPC_TARGET_OS: wasip1
+          GOCCIA_WASM_ICU: build/wasm-icu
+          GOCCIA_WASM_OPT: '1'
+        run: |
+          export PATH="$GITHUB_WORKSPACE/build/binaryen/bin:$PATH"
+          ./build.pas --prod runner testrunner
+
+      - name: Check the modules' imports, timeout and Intl
+        if: matrix.shard == 1
+        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/GocciaRunner build/GocciaTestRunner
+
+      - name: Run this runner's shard of the test suite on the module
+        run: >-
+          node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      # The playground's browser runner (website/README.md#running-in-the-browser)
+      # on these modules: its WASI host, worker and response body, end to end.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: matrix.shard == 1
+
+      - name: Install website dependencies
+        if: matrix.shard == 1
+        working-directory: website
+        run: bun install --frozen-lockfile
+
+      - name: Run the playground's browser runner on the modules
+        if: matrix.shard == 1
+        working-directory: website
+        run: |
+          modules="$RUNNER_TEMP/wasm-modules"
+          mkdir -p "$modules"
+          cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
+          cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
+          GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
+            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts
+
+      # what the npm package is built from, for the npm-package job
+      - name: Package the modules as a release does
+        if: matrix.shard == 1
+        run: bash .github/scripts/package-release-archive.sh wasm32-wasip1 build pr
+
+      - name: Upload the archive
+        if: matrix.shard == 1
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: wasm-archive
+          retention-days: 1
+          path: gocciascript-pr-wasm32-wasip1.tar.gz
+          if-no-files-found: error
+
+  # The npm package (docs/webassembly.md#the-npm-package): built from the wasm
+  # job's archive, packed, installed in fresh projects and used there. The
+  # oldest Node it supports, the current one, Bun, an eve agent and the
+  # browsers on Linux; Node alone on Windows.
+  npm-package:
+    needs: [plan, wasm]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'npm-package') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/gocciascript
+    env:
+      PACKAGE: ${{ github.workspace }}/gocciascript-0.0.0-pr.tgz
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint, check formatting and type-check
+        if: runner.os == 'Linux'
+        run: bun run lint && bun run typecheck
+
+      - name: Run the unit tests
+        run: bun test ./tests/*.test.ts
+
+      - name: Download the WebAssembly archive
+        uses: ./.github/actions/download-artifact
+        with:
+          name: wasm-archive
+          action-version: v7
+
+      - name: Build the package
+        run: |
+          archive=gocciascript-pr-wasm32-wasip1
+          tar -xzf "../../$archive.tar.gz" "$archive/GocciaRunner.wasm" "$archive/icu" "$archive/ICU-LICENSE.txt"
+          bun scripts/build.ts --version 0.0.0-pr --wasm "$archive" --out "$GITHUB_WORKSPACE/package"
+          npm pack "$GITHUB_WORKSPACE/package" --pack-destination "$GITHUB_WORKSPACE"
+
+      - name: Set up the oldest Node.js the package supports
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.12.0
+          package-manager-cache: false
+
+      - name: Use the package on it
+        run: bun scripts/test.ts --package "$PACKAGE" node
+
+      - name: Set up the current Node.js
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+
+      - name: Use the package on it, on Bun, in an eve agent and in browsers
+        if: runner.os == 'Linux'
+        run: bun scripts/test.ts --package "$PACKAGE" node bun eve browser
+
+  test:
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: chmod +x build/*
+
+      - name: Build FFI fixture library
+        run: ./fixtures/ffi/build.sh
+
+      - name: Run all JavaScript tests
+        run: ./build/GocciaTestRunner -P tests --silent --no-progress --output=test-results.json
+
+      - name: Round-trip objects observed by the JavaScript suite
+        timeout-minutes: 30
+        run: |
+          # A value that does not round-trip fails the step with its own error;
+          # a failing test fails it too.
+          status=0
+          ./build/GocciaTestRunner -P tests --heap-snapshots --silent --no-progress \
+            --output=heap-snapshot-test-results.json 2> heap-snapshot-roundtrip.log || status=$?
+          grep -E '^Heap snapshots:' heap-snapshot-roundtrip.log
+          if grep -q '^Heap snapshot failure' heap-snapshot-roundtrip.log; then
+            grep '^Heap snapshot failure' heap-snapshot-roundtrip.log | head -20
+            echo "::error::A value the suite observed did not round-trip through a heap snapshot"
+            exit 1
+          fi
+          exit "$status"
+
+      - name: Upload heap snapshot round-trip counts
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: heap-snapshot-roundtrip
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            heap-snapshot-roundtrip.log
+            heap-snapshot-test-results.json
+
+      - name: Check GocciaTestRunner CLI behaviour
+        run: |
+          grep -q '"totalFiles":' test-results.json
+          grep -q '"jobCount":' test-results.json
+
+      - name: Check GocciaTestRunner coverage CLI
+        run: |
+          # --coverage prints a summary to stdout
+          cov_output="$(./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage 2>&1)"
+          [[ "$cov_output" == *'Coverage Summary:'* ]]
+          [[ "$cov_output" == *'array-creation.js'* ]]
+
+          # --coverage-format=lcov --coverage-output writes an lcov file
+          ./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage --coverage-format=lcov --coverage-output=cov.lcov
+          grep -q '^SF:' cov.lcov
+          grep -q '^DA:' cov.lcov
+          grep -q '^end_of_record' cov.lcov
+          rm cov.lcov
+
+          # --coverage-format=json --coverage-output writes a JSON file
+          ./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage --coverage-format=json --coverage-output=cov.json
+          grep -q '"path":' cov.json
+          grep -q '"statementMap":' cov.json
+          rm cov.json
+
+          # order-independent: --coverage-output before --coverage-format
+          ./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage --coverage-output=cov2.lcov --coverage-format=lcov
+          grep -q '^DA:' cov2.lcov
+          rm cov2.lcov
+
+          # single-file detail view shows line annotations
+          detail_output="$(./build/GocciaTestRunner tests/built-ins/Array/array-creation.js --coverage 2>&1)"
+          detail_re='[0-9]+x \|'
+          [[ "$detail_output" =~ $detail_re ]]
+
+          # branch coverage: lcov contains BRDA/BRF entries for branching code
+          ./build/GocciaTestRunner tests/language/statements/if/if-else-statements.js --coverage --coverage-format=lcov --coverage-output=branch-cov.lcov
+          grep -q '^BRDA:' branch-cov.lcov
+          grep -q '^BRF:' branch-cov.lcov
+          grep -q '^BRH:' branch-cov.lcov
+          rm branch-cov.lcov
+
+          # branch coverage: JSON contains branchMap and b entries
+          ./build/GocciaTestRunner tests/language/statements/if/if-else-statements.js --coverage --coverage-format=json --coverage-output=branch-cov.json
+          grep -q '"branchMap":' branch-cov.json
+          grep -q '"b":' branch-cov.json
+          rm branch-cov.json
+
+      - name: Upload test results
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: test-results
+          retention-days: 1
+          path: test-results.json
+
+      # HTTPClient.Test.pas resolves a loopback name only the hosts file lists,
+      # which the runner image does not have, to show fetch resolves through
+      # the system resolver. GOCCIA_HOSTS_FILE_FIXTURE makes that test fail,
+      # rather than skip, when the name is missing.
+      - name: Add hosts-file-only names
+        run: .github/scripts/add-hosts-file-fixtures.sh
+
+      # Each program runs with an empty temp folder of its own and fails the
+      # step when it leaves anything there (scripts/run-unit-tests.sh).
+      - name: Run Pascal unit tests
+        env:
+          GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
+        run: bash scripts/run-unit-tests.sh
+
+  benchmark:
+    # `needs` keeps build-main ordered before this job, but its failure must not
+    # skip the benchmark/benchmark-comment chain: when build-main fails (e.g. the
+    # base predates the benchmarkrunner target, or a transient FPC hiccup) the
+    # downstream comparison already degrades to PR-only numbers via the optional
+    # main downloads + null-main handling. Run whenever `build` itself succeeded.
+    # benchmark-layouts is optional the same way: without both sides' layouts
+    # the comparison runs one binary per build.
+    needs: [plan, build, build-main, benchmark-layouts]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'benchmark') }}
+    runs-on: ubuntu-latest
+    # Backstop: a normal run is ~16 min (five interleaved runs of each build,
+    # ADR 0240). The measurement step is capped at 30 min and each optional
+    # profile pass at 5, and this caps the leg so a runaway fails in minutes
+    # instead of burning the default 360-minute budget.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Download main benchmark runner
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: build-main
+          path: build-main/
+          action-version: v7
+
+      - name: Download main code layouts
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: benchmark-layouts-main
+          path: layouts-main/
+          action-version: v7
+
+      - name: Download PR code layouts
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: benchmark-layouts-pr
+          path: layouts-pr/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: |
+          chmod +x build/*
+          # build-main and the layouts are optional: a failed job leaves its directory empty.
+          chmod +x build-main/* layouts-main/* layouts-pr/* 2>/dev/null || true
+
+      # Same-runner A/B of the PR's `benchmarks/` workloads by
+      # scripts/benchmark-ab.js; docs/benchmarks.md (PR Benchmark Comparison)
+      # describes the method (issue #815, ADR 0240). 50 ms calibration and one
+      # round per run keep the leg near 16 min: the comparison reads the spread
+      # between runs, not between rounds.
+      #
+      # One cheap, discarded warm-up pass first ramps the runner CPU off its
+      # idle clock and warms the OS file cache for the benchmark sources.
+      - name: Warm up benchmark runner
+        env:
+          GOCCIA_BENCH_ROUNDS: 1
+          GOCCIA_BENCH_CALIBRATION_MS: 10
+        run: timeout 120 ./build/GocciaBenchmarkRunner benchmarks --no-progress > /dev/null 2>&1 || true
+
+      # `main` is built from the PR's base commit, so it cannot run benchmarks the
+      # PR newly adds or changes to use new language features: such a benchmark
+      # has no baseline entry and renders as 🆕 new. Only the PR build's
+      # failures, a non-zero exit included, fail the step. Repetition r runs
+      # layout r of each build (benchmark-layouts, ADR 0243); without all five
+      # of both, each build runs as one binary. Without a `main` build, the PR
+      # build runs alone and the comment shows its numbers without a
+      # comparison. A run gets 2 min and the driver starts none after 25 min,
+      # then writes both reports with what it measured; `timeout` (GNU
+      # coreutils) is the backstop for the whole step.
+      - name: Run benchmarks (PR and main base, interleaved)
+        env:
+          GOCCIA_BENCH_CALIBRATION_MS: 50
+          GOCCIA_BENCH_ROUNDS: 1
+        run: |
+          seeds=($BENCHMARK_LAYOUT_SEEDS)
+          expected=$(( ${#seeds[@]} + 1 ))
+          layouts() {
+            local dir=$1 binary seed
+            if [ -x "$dir/GocciaBenchmarkRunner" ]; then echo "$dir/GocciaBenchmarkRunner"; fi
+            for seed in "${seeds[@]}"; do
+              binary="$dir/GocciaBenchmarkRunner-layout$seed"
+              if [ -x "$binary" ]; then echo "$binary"; fi
+            done
+          }
+          mapfile -t main < <(layouts layouts-main)
+          mapfile -t pr < <(layouts layouts-pr)
+          if [ "${#main[@]}" -ne "$expected" ] || [ "${#pr[@]}" -ne "$expected" ]; then
+            echo "::warning::Code layouts missing (main ${#main[@]}, PR ${#pr[@]} of $expected): one binary per build"
+            main=(build-main/GocciaBenchmarkRunner)
+            pr=(build/GocciaBenchmarkRunner)
+          fi
+          if [ -x "${main[0]}" ]; then
+            args=()
+            for binary in "${main[@]}"; do args+=(--baseline "$binary"); done
+            for binary in "${pr[@]}"; do args+=(--candidate "$binary"); done
+            timeout -k 30 1800 node scripts/benchmark-ab.js "${args[@]}" \
+              --baseline-output benchmark-main.json --candidate-output benchmark.json \
+              --repetitions 5 --timeout-ms 120000 --budget-ms 1500000 benchmarks
+          else
+            timeout -k 30 1800 ./build/GocciaBenchmarkRunner benchmarks --jobs=1 --no-progress --format=json --output=benchmark.json
+          fi
+
+      # Uploaded before the optional profile passes, and after a failed
+      # measurement too, so its report says which run failed.
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: benchmark
+          retention-days: 1
+          path: benchmark.json
+
+      - name: Upload main results
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: benchmark-main
+          retention-days: 1
+          # Absent when build-main failed; the comparison degrades to PR-only.
+          if-no-files-found: ignore
+          path: benchmark-main.json
+
+      - name: Check benchmark CLI behaviour
+        run: |
+          grep -q '"files": \[' benchmark.json
+          grep -q '"totalBenchmarks":' benchmark.json
+          grep -q '"jobCount":' benchmark.json
+
+      # Optional, and about 5 s each: capped so a hang cannot cost the leg its results.
+      - name: Capture deterministic profiles (main base)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          mkdir -p profile-main
+          while IFS= read -r bench; do
+            rel="${bench#benchmarks/}"
+            out="profile-main/${rel%.*}.json"
+            mkdir -p "$(dirname "$out")"
+            ./build-main/GocciaBenchmarkRunner "$bench" \
+              --profile-deterministic \
+              --profile=all \
+              --profile-output="$out" \
+              --no-progress \
+              --format=compact-json \
+              > /dev/null
+          done < <(find benchmarks -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' \) ! -path '*/helpers/*' | sort)
+
+      - name: Capture deterministic profiles
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          mkdir -p profile-current
+          while IFS= read -r bench; do
+            rel="${bench#benchmarks/}"
+            out="profile-current/${rel%.*}.json"
+            mkdir -p "$(dirname "$out")"
+            ./build/GocciaBenchmarkRunner "$bench" \
+              --profile-deterministic \
+              --profile=all \
+              --profile-output="$out" \
+              --no-progress \
+              --format=compact-json \
+              > /dev/null
+          done < <(find benchmarks -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' \) ! -path '*/helpers/*' | sort)
+
+      - name: Upload deterministic profiles
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: profile-current
+          retention-days: 1
+          path: profile-current/
+
+      - name: Upload main deterministic profiles
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: profile-main
+          retention-days: 1
+          # Absent when build-main failed; the profile diff degrades gracefully.
+          if-no-files-found: ignore
+          path: profile-main/
+
+  awfy-report:
+    needs: [plan, build, build-main]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'awfy-report') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up latest Node.js reference
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: current
+          package-manager-cache: false
+
+      - name: Install QuickJS
+        run: bash ./.github/scripts/install-quickjs.sh
+
+      - name: Install JavaScriptCore
+        run: bash ./.github/scripts/install-jsc.sh
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Download main build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-main
+          path: build-main/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: |
+          chmod +x build/*
+          chmod +x build-main/*
+
+      - name: Read AWFY pin
+        id: awfy-pin
+        run: |
+          sha="$(node -e "const m = require('./perf/awfy/manifest.json'); process.stdout.write(m.awfy.commit)")"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid AWFY pin in perf/awfy/manifest.json"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout AWFY corpus
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: smarr/are-we-fast-yet
+          ref: ${{ steps.awfy-pin.outputs.sha }}
+          path: awfy-suite
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check AWFY driver helpers
+        run: node scripts/test-awfy-driver.js
+
+      # Instructions retired tell work from code placement (#1917). The
+      # driver records them only where perf can count them, and the report
+      # says why when it cannot.
+      - name: Allow user-space perf counters
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" \
+            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends "linux-tools-$(uname -r)"; }
+          sudo sysctl -w kernel.perf_event_paranoid=1
+
+      - name: Run AWFY report
+        run: |
+          node scripts/awfy-ci-report.js \
+            --awfy-dir awfy-suite/benchmarks/JavaScript \
+            --goccia-baseline build-main/GocciaRunner \
+            --goccia-candidate build/GocciaRunner \
+            --counters \
+            --output awfy-report.json
+
+      - name: Upload AWFY report
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: awfy-report
+          retention-days: 7
+          if-no-files-found: ignore
+          path: awfy-report.json
+
+  # Runs all six pinned JetStream workloads on one runner so every workload in
+  # a PR report shares the same CPU model and machine class.
+  jetstream-report:
+    needs: [plan, build, build-main]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'jetstream-report') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up latest Node.js reference
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: current
+          package-manager-cache: false
+
+      - name: Install QuickJS
+        run: bash ./.github/scripts/install-quickjs.sh
+
+      - name: Install JavaScriptCore
+        run: bash ./.github/scripts/install-jsc.sh
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Download main build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-main
+          path: build-main/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: |
+          chmod +x build/*
+          chmod +x build-main/*
+
+      - name: Read JetStream pin
+        id: jetstream-pin
+        run: |
+          sha="$(node -e "const m = require('./perf/jetstream/manifest.json'); process.stdout.write(m.jetStream.commit)")"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid JetStream pin in perf/jetstream/manifest.json"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout JetStream corpus
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: WebKit/JetStream
+          ref: ${{ steps.jetstream-pin.outputs.sha }}
+          path: jetstream-suite
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LICENSE
+            /README.md
+            /workloads/hash-map/hash-map.js
+            /workloads/SeaMonster/ai-astar.js
+            /workloads/SeaMonster/gaussian-blur.js
+            /workloads/raytrace-public-class-fields/raytrace-public-class-fields.js
+            /workloads/sync-fs/sync-file-system.js
+            /workloads/lazy-collections/lazy-collections.js
+
+      - name: Check JetStream driver helpers
+        run: node scripts/test-jetstream-driver.js
+
+      - name: Run JetStream report
+        run: |
+          node scripts/jetstream-ci-report.js \
+            --jetstream-dir jetstream-suite \
+            --goccia-baseline build-main/GocciaRunner \
+            --goccia-candidate build/GocciaRunner \
+            --goccia-baseline-commit "${{ github.event.pull_request.base.sha }}" \
+            --goccia-candidate-commit "${{ github.sha }}" \
+            --output jetstream-report.json
+
+      - name: Upload JetStream report
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: jetstream-report
+          retention-days: 7
+          if-no-files-found: ignore
+          path: jetstream-report.json
+
+  web-tooling-plan:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-plan') }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.workloads.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Check Web Tooling driver helpers
+        run: node scripts/test-web-tooling-driver.js
+
+      - name: Read Web Tooling workload matrix
+        id: workloads
+        run: |
+          matrix="$(node -e "const m = require('./perf/web-tooling/manifest.json'); const { workloadTimeoutMs } = require('./scripts/web-tooling-ci-report.js'); process.stdout.write(JSON.stringify({ include: m.ciReport.workloads.map(workload => ({ workload, timeoutMinutes: Math.ceil(workloadTimeoutMs(m.ciReport, workload) / 60000) + 15 })) }))")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  web-tooling-workload:
+    name: web-tooling-workload (${{ matrix.workload }})
+    needs: [plan, build, web-tooling-plan]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-workload') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeoutMinutes }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.web-tooling-plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up latest Node.js tooling runtime
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: current
+          package-manager-cache: false
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: chmod +x build/*
+
+      - name: Read Web Tooling pin
+        id: web-tooling-pin
+        run: |
+          sha="$(node -e "const m = require('./perf/web-tooling/manifest.json'); process.stdout.write(m.webTooling.commit)")"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid Web Tooling pin in perf/web-tooling/manifest.json"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Web Tooling corpus
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: v8/web-tooling-benchmark
+          ref: ${{ steps.web-tooling-pin.outputs.sha }}
+          path: web-tooling-suite
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install Web Tooling dependencies
+        working-directory: web-tooling-suite
+        # The pinned corpus declares raw-loader as a direct Git dependency.
+        run: npm install --allow-git=root --ignore-scripts --no-audit --no-fund
+
+      - name: Run Web Tooling report
+        env:
+          WORKLOAD: ${{ matrix.workload }}
+        run: |
+          node scripts/web-tooling-ci-report.js \
+            --web-tooling-dir web-tooling-suite \
+            --workload "$WORKLOAD" \
+            --output "web-tooling-report-$WORKLOAD.json"
+
+      - name: Upload Web Tooling workload report
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: web-tooling-report-${{ matrix.workload }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: web-tooling-report-${{ matrix.workload }}.json
+
+  web-tooling-report:
+    needs: [plan, web-tooling-workload]
+    # Runs when a shard failed, so a missing shard still fails this job, but
+    # not when a newer push cancelled the run.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-report') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Web Tooling workload reports
+        uses: ./.github/actions/download-artifact
+        with:
+          pattern: web-tooling-report-*
+          path: web-tooling-reports
+          merge-multiple: true
+          action-version: v7
+
+      - name: Merge Web Tooling report
+        # nullglob: with no workload reports, the script gets no paths and names
+        # every missing workload instead of failing on the literal pattern.
+        run: |
+          shopt -s nullglob
+          node scripts/web-tooling-merge-reports.js \
+            --output web-tooling-report.json \
+            web-tooling-reports/*.json
+
+      - name: Upload Web Tooling report
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: web-tooling-report
+          retention-days: 7
+          path: web-tooling-report.json
+
+  cli:
+    needs: [plan, build, fault-build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'cli') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No bun-version, so the latest Bun release runs this job's scripts and
+      # gates the language suites in the differential lane.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Set up Node for CLI checks
+        # Used by the pinned Vitest oracle (test-cli-differential.ts) and by
+        # test-regenerate-json5-tests.ts (Node 24 provides module.registerHooks).
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+
+      - name: Install the pinned Vitest oracle
+        # Vitest is normative for goccia's testing-API semantics, so it is
+        # pinned to an exact version (scripts/differential/package.json) behind
+        # a frozen lockfile: a drifting oracle would silently redefine what
+        # goccia is required to do.
+        working-directory: scripts/differential
+        run: bun install --frozen-lockfile
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Download the fault-injection applications
+        uses: ./.github/actions/download-artifact
+        with:
+          name: fault-injection-pr
+          path: build/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: chmod +x build/*
+
+      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # fixture library, the same one the test job builds.
+      - name: Build FFI fixture library
+        run: ./fixtures/ffi/build.sh
+
+      # test-cli-permissions.ts fetches a loopback name only the hosts file
+      # lists, which the runner image does not have, to show fetch resolves
+      # through the system resolver; GOCCIA_HOSTS_FILE_FIXTURE makes it fail,
+      # rather than skip, when the name is missing. fetch-e2e.sh fetches an
+      # IPv6-only one.
+      - name: Add hosts-file-only names
+        run: .github/scripts/add-hosts-file-fixtures.sh
+
+      # The checks are independent processes, so they run three at a time;
+      # scripts/run-cli-checks.ts lists them.
+      - name: Run CLI behaviour checks
+        env:
+          GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
+          GOCCIA_FETCH_IPV6_HOST: goccia-hosts-ipv6.test
+        run: bun run scripts/run-cli-checks.ts
+
+      - name: Check es-toolkit validation runner
+        run: bun run scripts/test-es-toolkit-validation.ts
+
+      - name: Compute pinned es-toolkit cache key
+        id: es-toolkit-cache-key
+        run: echo "key=$(bun run scripts/run_es_toolkit_validation.ts --print-cache-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned es-toolkit tarball
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .cache/es-toolkit/es-toolkit.tgz
+          key: ${{ steps.es-toolkit-cache-key.outputs.key }}
+
+      - name: Check pinned es-toolkit compatibility probes
+        run: bun run scripts/run_es_toolkit_validation.ts --tarball-cache=.cache/es-toolkit/es-toolkit.tgz --output=es-toolkit-validation.json
+
+      - name: Upload es-toolkit validation report
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: es-toolkit-validation
+          retention-days: 7
+          if-no-files-found: ignore
+          path: es-toolkit-validation.json
+
+  boot-timing:
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'boot-timing') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: chmod +x build/*
+
+      - name: Measure empty-script boot wall-clock
+        run: bun run scripts/measure-boot-timing.ts build/GocciaRunner boot-timing.json
+
+      - name: Upload boot timing
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: boot-timing
+          retention-days: 1
+          path: boot-timing.json
+
+  # Runs the release packaging on the PR build without publishing anything. The
+  # tagged release and the nightly only package on tags and schedules, so this
+  # is where a change that breaks the archives, such as binaries that lose
+  # their executable bit (#1898), shows up before a release.
+  release-packaging:
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'release-packaging') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      # No chmod after the download on purpose: the release job gets the
+      # binaries without their executable bit too, and packaging must restore it.
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: artifacts/build-pr/
+          action-version: v7
+
+      - name: Build FFI fixture library
+        run: |
+          ./fixtures/ffi/build.sh
+          mkdir -p artifacts/ffi-fixture
+          mv fixtures/ffi/libfixture.so artifacts/ffi-fixture/
+
+      # The PR build has Linux x64 binaries only. Packaging them a second time
+      # as the x86_64-darwin target exercises the macOS .zip path, and as
+      # wasm32-wasip1 the WebAssembly archive's path (its GocciaRunner and
+      # GocciaTestRunner become the .wasm entries); the archive check reads
+      # modes and paths, not the binary format.
+      - name: Package and check the Linux, macOS and WebAssembly archive formats
+        run: |
+          # stand-ins for ICU's data and license, which ci.yml's wasm job uploads beside the modules
+          mkdir -p artifacts/build-pr/wasm-icu
+          : > artifacts/build-pr/wasm-icu/icudt79l.dat
+          : > artifacts/build-pr/wasm-icu/ICU-LICENSE.txt
+          # the Linux library under the macOS name, as the macOS archive holds the Linux binaries
+          mkdir -p artifacts/ffi-fixture-darwin
+          cp artifacts/ffi-fixture/libfixture.so artifacts/ffi-fixture-darwin/libfixture.dylib
+          bash ./.github/scripts/package-release-archive.sh x86_64-linux artifacts/build-pr pr artifacts/ffi-fixture
+          bash ./.github/scripts/package-release-archive.sh x86_64-darwin artifacts/build-pr pr artifacts/ffi-fixture-darwin
+          bash ./.github/scripts/package-release-archive.sh wasm32-wasip1 artifacts/build-pr pr
+
+      - name: Run the runner from each extracted archive
+        run: |
+          mkdir extracted
+          tar -xzf gocciascript-pr-linux-x64.tar.gz -C extracted
+          unzip -q gocciascript-pr-macos-x64.zip -d extracted
+          for dir in extracted/gocciascript-pr-linux-x64 extracted/gocciascript-pr-macos-x64; do
+            output="$(printf 'console.log("packaged", 1 + 1);\n' | "$dir/GocciaRunner" -)"
+            echo "$output"
+            grep -q '^packaged 2$' <<< "$output"
+          done
+
+      # The suite an archive ships has to pass when the archive's own runner
+      # runs it from the unpacked archive, with the fixtures and the FFI
+      # library packed beside it, not from a checkout (#2874).
+      - name: Run the bundled test suite from the extracted Linux archive
+        # as ci.yml's test job: a healthy run takes minutes, a hang would hold
+        # the runner for the 360-minute default
+        timeout-minutes: 30
+        working-directory: extracted/gocciascript-pr-linux-x64
+        run: ./GocciaTestRunner -P tests --silent --no-progress --timeout=120s
+
+  test262:
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test262') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download build
+        uses: ./.github/actions/download-artifact
+        with:
+          name: build-pr
+          path: build/
+          action-version: v7
+
+      - name: Make binaries executable
+        run: chmod +x build/*
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Read test262 pin
+        id: test262-pin
+        run: |
+          sha="$(tr -d '[:space:]' < scripts/test262-suite-sha.txt)"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid test262 pin in scripts/test262-suite-sha.txt"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout test262 suite
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          repository: tc39/test262
+          # Pin to an immutable SHA so the cached `main` baseline and a PR
+          # run measure the same upstream test corpus.  `ref: main` would
+          # let new tests land mid-PR and surface as spurious deltas
+          # against the cached baseline.  The weekly cron at
+          # .github/workflows/test262-bump.yml updates the shared pin file.
+          ref: ${{ steps.test262-pin.outputs.sha }}
+          path: test262-suite
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run test262 conformance suite
+        continue-on-error: true
+        # --timeout=20s: the per-test deadline is wall-clock, and at
+        # --jobs=4 the workers fully subscribe the runner, inflating each
+        # test's wall time ~30-40% vs the old --jobs=2 baseline; borderline
+        # 7-9s tests must not trip the deadline purely from contention.
+        # --jobs=4 matches the 4 vCPUs on GH-hosted ubuntu-latest runners
+        # for public repos. The runner forks, rather than execs, one isolated
+        # engine process per run (a test file runs once per mode test262
+        # requires) and keeps at most four alive concurrently.
+        run: |
+          ./build/GocciaTest262Runner \
+            --suite-dir=test262-suite \
+            --jobs=4 \
+            --timeout=20s \
+            --shard-index=${{ strategy.job-index }} \
+            --shard-count=${{ strategy.job-total }} \
+            --output=test262-results-${{ strategy.job-index }}.json
+
+      - name: Upload test262 shard
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: test262-shard-${{ strategy.job-index }}
+          retention-days: 7
+          path: test262-results-${{ strategy.job-index }}.json
+
+  test262-merge:
+    needs: [plan, test262]
+    # Runs when a shard failed, so a missing shard still fails this job, but
+    # not when a newer push cancelled the run.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'test262-merge') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Download test262 shards
+        uses: ./.github/actions/download-artifact
+        with:
+          pattern: test262-shard-*
+          path: .
+          merge-multiple: true
+          action-version: v7
+
+      - name: Merge test262 shards
+        # nullglob: with no shard reports, the merge gets no paths and reports
+        # every shard missing instead of failing on the literal pattern.
+        run: |
+          shopt -s nullglob
+          bun scripts/run_test262_suite.ts \
+            --merge-shards \
+            --output=test262-results.json \
+            test262-results-*.json
+
+      - name: Upload test262 results
+        if: always()
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: test262-results
+          retention-days: 7
+          path: test262-results.json
+
+  benchmark-comment:
+    needs: [plan, benchmark]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'benchmark-comment') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Download benchmark results
+        uses: ./.github/actions/download-artifact
+        with:
+          name: benchmark
+          action-version: v7
+
+      - name: Download deterministic profiles
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: profile-current
+          path: profile-current/
+          action-version: v7
+
+      - name: Download main benchmark results
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: benchmark-main
+          action-version: v7
+
+      - name: Download main deterministic profiles
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: profile-main
+          path: profile-main/
+          action-version: v7
+
+      - name: Compare benchmarks and comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const { buildBenchmarkComparison } = require('./scripts/benchmark-compare.js');
+            const { buildProfileDiffSection } = require('./scripts/profile-diff.js');
+
+            const read = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+            const tryRead = (p) => {
+              try { return read(p); }
+              catch (e) { console.log(`No same-runner main result at ${p}:`, e.message); return null; }
+            };
+
+            // Deterministic profile diff (opcode/allocation counts) is runner
+            // independent, so it compares the same-runner main build's profiles.
+            const skipProfile = /\[skip-profile-check\]/.test(context.payload.pull_request?.body || '');
+            let profileDiff = '';
+            try {
+              profileDiff = buildProfileDiffSection({
+                baselineDir: 'profile-main',
+                currentDir: 'profile-current',
+                skip: skipProfile,
+              }).markdown;
+            } catch (error) {
+              console.log('Failed to build deterministic profile diff:', error.message);
+              profileDiff = '## Deterministic profile diff\n\nDeterministic profile diff: unavailable due to a comparison error.';
+            }
+
+            const { body: inner } = buildBenchmarkComparison({
+              bytecodeData: read('benchmark.json'),
+              bytecodeMain: tryRead('benchmark-main.json'),
+              profileDiff,
+              runnerLabel: 'ubuntu-latest x64',
+            });
+
+            const marker = '<!-- benchmark-comparison -->';
+            const body = marker + '\n' + inner;
+
+            await require('./.github/scripts/upsert-pr-comment.js')({
+              github, context, body, markers: [marker],
+            });
+
+  awfy-comment:
+    needs: [plan, awfy-report]
+    # Posts when a dependency failed, but not when a newer push cancelled the
+    # run: the replaced commit's comment would overwrite the last complete one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'awfy-comment') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Download AWFY report
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: awfy-report
+          action-version: v7
+
+      - name: Build AWFY comment markdown
+        run: node scripts/awfy-comment.js awfy-report.json > awfy-comment.md
+
+      - name: Post AWFY comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const markers = ['<!-- awfy-results -->', '<!-- awfy-smoke -->'];
+            const body = fs.readFileSync('awfy-comment.md', 'utf8');
+
+            await require('./.github/scripts/upsert-pr-comment.js')({
+              github, context, body, markers: markers,
+            });
+
+  jetstream-comment:
+    needs: [plan, jetstream-report]
+    # Posts when a dependency failed, but not when a newer push cancelled the
+    # run: the replaced commit's comment would overwrite the last complete one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'jetstream-comment') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Download JetStream report
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: jetstream-report
+          action-version: v7
+
+      - name: Build JetStream comment markdown
+        run: node scripts/jetstream-comment.js jetstream-report.json > jetstream-comment.md
+
+      - name: Post JetStream comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- jetstream-results -->';
+            const body = fs.readFileSync('jetstream-comment.md', 'utf8');
+
+            await require('./.github/scripts/upsert-pr-comment.js')({
+              github, context, body, markers: [marker],
+            });
+
+  web-tooling-comment:
+    needs: [plan, web-tooling-report]
+    # Posts when a dependency failed, but not when a newer push cancelled the
+    # run: the replaced commit's comment would overwrite the last complete one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-comment') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Download Web Tooling report
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: web-tooling-report
+          action-version: v7
+
+      - name: Build Web Tooling comment markdown
+        run: node scripts/web-tooling-comment.js web-tooling-report.json > web-tooling-comment.md
+
+      - name: Post Web Tooling comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- web-tooling-results -->';
+            const body = fs.readFileSync('web-tooling-comment.md', 'utf8');
+
+            await require('./.github/scripts/upsert-pr-comment.js')({
+              github, context, body, markers: [marker],
+            });
+
+  timing-comment:
+    needs: [plan, test, benchmark, boot-timing]
+    # Posts when a dependency failed, but not when a newer push cancelled the
+    # run: the replaced commit's comment would overwrite the last complete one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'timing-comment') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Only the download action, which the steps below run from the checkout;
+      # the artifacts download into the workspace root beside it.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/download-artifact/
+
+      - name: Download test results
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: test-results
+          action-version: v7
+
+      - name: Download benchmark results
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: benchmark
+          action-version: v7
+
+      - name: Download boot timing
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: boot-timing
+          action-version: v7
+
+      - name: Post timing comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const tryRead = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
+            const fmtDur = (ns) => {
+              if (typeof ns !== 'number') return '—';
+              const ms = ns / 1e6;
+              if (ms >= 60000) return (ms / 60000).toFixed(2) + 'min';
+              if (ms >= 1000) return (ms / 1000).toFixed(2) + 's';
+              return ms.toFixed(1) + 'ms';
+            };
+            const fmtBytes = (bytes) => {
+              if (typeof bytes !== 'number') return '—';
+              const abs = Math.abs(bytes);
+              if (abs >= 1024 ** 3) return `${(bytes / (1024 ** 3)).toFixed(2)} GiB`;
+              if (abs >= 1024 ** 2) return `${(bytes / (1024 ** 2)).toFixed(2)} MiB`;
+              if (abs >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+              return `${bytes} B`;
+            };
+            const fmtCount = (value) => typeof value === 'number' ? value.toLocaleString('en-US') : '—';
+            const isNonNegative = (value) => typeof value === 'number' && value >= 0;
+            const testSummary = (report) => {
+              if (!report) return '—';
+              const passed = typeof report.passed === 'number' ? `${fmtCount(report.passed)} passed` : '—';
+              return report.failed > 0 ? `${passed}, ${fmtCount(report.failed)} failed` : passed;
+            };
+            const countSummary = (count) => typeof count === 'number' ? fmtCount(count) : '—';
+            const row = (metric, value) => `| ${metric} | ${value} |\n`;
+            const tableHeader = '| Metric | Value |\n|--------|-------|\n';
+            const details = (summary, content) => `<details>\n<summary>${summary}</summary>\n\n${content}\n</details>\n\n`;
+            const memoryRows = (report) => {
+              let rows = tableHeader;
+              rows += row('GC Live', fmtBytes(report?.memory?.gc?.liveBytes));
+              rows += row('GC Peak Live', fmtBytes(report?.memory?.gc?.peakLiveBytes));
+              rows += row('GC Allocated During Run', fmtBytes(report?.memory?.gc?.allocatedDuringRunBytes));
+              rows += row('GC Limit', fmtBytes(report?.memory?.gc?.limitBytes));
+              rows += row('GC Collections', fmtCount(report?.memory?.gc?.collections));
+              rows += row('GC Collected Objects', fmtCount(report?.memory?.gc?.collectedObjects));
+              // A report from scripts/benchmark-ab.js has no FreePascal heap: each file ran in a process of its own.
+              if (report?.memory?.heap) {
+                rows += row('Heap Start Allocated', fmtBytes(report.memory.heap.startAllocatedBytes));
+                rows += row('Heap End Allocated', fmtBytes(report.memory.heap.endAllocatedBytes));
+                rows += row('Heap Delta Allocated', fmtBytes(report.memory.heap.deltaAllocatedBytes));
+              }
+              if (isNonNegative(report?.memory?.heap?.deltaFreeBytes))
+                rows += row('Heap Delta Free', fmtBytes(report.memory.heap.deltaFreeBytes));
+              return rows;
+            };
+
+            const testResults = tryRead('test-results.json');
+            const bench = tryRead('benchmark.json');
+            const boot = tryRead('boot-timing.json');
+
+            if (!testResults && !bench && !boot) {
+              console.log('No timing data available');
+              return;
+            }
+
+            const fmtMs = (ms) => typeof ms === 'number' ? ms.toFixed(1) + 'ms' : '—';
+
+            let body = '## Suite Timing\n\n';
+
+            if (testResults) {
+              const jobs = testResults.jobCount || 1;
+              const isParallel = jobs > 1;
+              const timingLabel = isParallel ? ' (cumulative)' : '';
+
+              let section = tableHeader;
+              section += row('Total', testResults.totalTests);
+              section += row('Passed', `${testResults.passed} ✅`);
+              if (testResults.failed > 0)
+                section += row('Failed', `${testResults.failed} ❌`);
+              if (testResults.skipped > 0)
+                section += row('Skipped', testResults.skipped);
+              if (isParallel)
+                section += row('Workers', jobs);
+              section += row('Test Duration', fmtDur(testResults.durationNanoseconds));
+              section += row(`Lex${timingLabel}`, fmtDur(testResults.lexTimeNanoseconds));
+              section += row(`Parse${timingLabel}`, fmtDur(testResults.parseTimeNanoseconds));
+              section += row(`Compile${timingLabel}`, fmtDur(testResults.compileTimeNanoseconds));
+              section += row(`Execute${timingLabel}`, fmtDur(testResults.executeTimeNanoseconds));
+              section += row(`Engine Total${timingLabel}`, fmtDur(testResults.totalEngineNanoseconds));
+              if (isParallel) {
+                const fmtAvg = (ns) => typeof ns === 'number' ? fmtDur(ns / jobs) : '—';
+                section += row('Lex (avg/worker)', fmtAvg(testResults.lexTimeNanoseconds));
+                section += row('Parse (avg/worker)', fmtAvg(testResults.parseTimeNanoseconds));
+                section += row('Compile (avg/worker)', fmtAvg(testResults.compileTimeNanoseconds));
+                section += row('Execute (avg/worker)', fmtAvg(testResults.executeTimeNanoseconds));
+                section += row('Engine Total (avg/worker)', fmtAvg(testResults.totalEngineNanoseconds));
+              }
+              section += '\n### Memory\n\n';
+              section += '_GC rows aggregate the main thread plus all worker thread-local GCs. Test runner worker shutdown frees thread-local heaps in bulk; that shutdown reclamation is not counted as GC collections or collected objects._\n\n';
+              section += memoryRows(testResults);
+              body += details(`Test Runner (${testSummary(testResults)})`, section);
+            }
+
+            if (bench) {
+              const benchCount = bench.files.reduce((a, f) => a + f.benchmarks.filter(b => !b.error).length, 0);
+              const benchJobs = bench.jobCount || 1;
+
+              const perFile = bench.protocol?.processPerFile === true;
+              let section = tableHeader;
+              section += row('Total', benchCount);
+              if (benchJobs > 1)
+                section += row('Workers', benchJobs);
+              section += row(perFile ? 'Duration (one median pass)' : 'Duration', fmtDur(bench.totalDurationNanoseconds));
+              if (perFile && bench.unmeasuredFiles > 0)
+                section += row('Files not measured in time', bench.unmeasuredFiles);
+              section += '\n### Memory\n\n';
+              section += perFile
+                ? '_Each file ran in a process of its own (the PR comparison, ADR 0240): GC rows sum the files\' collections, collected objects and allocated bytes, and take the largest file\'s live, peak and limit bytes, from each file\'s median run._\n\n'
+                : '_GC rows aggregate the main thread plus all worker thread-local GCs. Benchmark runner performs explicit between-file collections, so collection and collected-object counts can be much higher than the test runner._\n\n';
+              section += memoryRows(bench);
+              body += details(`Benchmarks (${countSummary(benchCount)})`, section);
+            }
+
+            if (boot) {
+              let section = tableHeader;
+              section += row('Boot (median)', fmtMs(boot.bytecode?.medianMs));
+              section += row('Boot (min)', fmtMs(boot.bytecode?.minMs));
+              section += `\n_Empty-script (\`0;\`) end-to-end process wall-clock for \`GocciaRunner\`, min and median over ${boot.runs ?? '?'} runs after ${boot.warmup ?? '?'} warmups. Includes a fixed process / dynamic-loader floor that does not shrink, so it understates the engine-boot speedup; treat as practical boot time, not pure engine work._\n`;
+              body += details('Boot', section);
+            }
+
+            body += '<sub>Measured on ubuntu-latest x64.</sub>';
+
+            const marker = '<!-- suite-timing -->';
+            body = marker + '\n' + body;
+
+            // This job checks out only the download action, so it cannot load
+            // the shared upsert helper; paginate the same way so later-page
+            // comments are found.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  test262-comment:
+    needs: [plan, test262-merge]
+    # Posts when a dependency failed, but not when a newer push cancelled the
+    # run: the replaced commit's comment would overwrite the last complete one.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'test262-comment') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Download test262 results
+        uses: ./.github/actions/download-artifact
+        continue-on-error: true
+        with:
+          name: test262-results
+          action-version: v7
+
+      - name: Restore test262 baseline
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: test262-baseline.json
+          key: test262-baseline-will-not-match
+          restore-keys: test262-baseline-
+
+      - name: Build comment markdown
+        id: build_comment
+        # `--comment` is dual-purpose: it writes the PR comment markdown
+        # to stdout AND exits non-zero on regression vs the cached main
+        # baseline (lower total pass count, or any PASS -> non-PASS
+        # transition).  The per-test deltas live in the comment itself —
+        # this step's exit code is the only signal we need.  We mark
+        # continue-on-error so a regression doesn't abort the post-comment
+        # step; the explicit gate below converts the captured outcome
+        # into a job failure.
+        #
+        # The artifact download above is `continue-on-error: true`, so
+        # test262-results.json may be absent when the conformance job
+        # crashed or timed out.  In that case emit the "results not
+        # produced" stub directly so the PR comment still updates
+        # instead of going stale, and skip the regression gate.
+        continue-on-error: true
+        run: |
+          baseline=test262-baseline.json
+          [ -f "$baseline" ] || baseline=-
+          if [ -s test262-results.json ]; then
+            bun scripts/run_test262_suite.ts --comment test262-results.json "$baseline" > test262-comment.md
+          else
+            cat > test262-comment.md <<'EOF'
+          <!-- test262-results -->
+          ## test262 Conformance
+
+          _test262 results were not produced for this run._
+
+          <sub>Non-blocking. The conformance job either timed out, crashed, or did not upload an artifact. See the workflow run for details.</sub>
+          EOF
+          fi
+
+      - name: Post test262 comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- test262-results -->';
+            const body = fs.readFileSync('test262-comment.md', 'utf8');
+
+            await require('./.github/scripts/upsert-pr-comment.js')({
+              github, context, body, markers: [marker],
+            });
+
+      - name: Fail on regression
+        if: steps.build_comment.outcome == 'failure'
+        run: |
+          echo "::error::test262 regression detected vs cached main baseline. See the PR comment for per-test deltas."
+          exit 1
