@@ -1,7 +1,7 @@
 import { test262CountText, test262SummaryCount } from "@/lib/test262-counts";
 import type { Test262TimelinePoint } from "@/lib/test262-dashboard";
 import { TEST262_MODE_LABELS, TEST262_MODES } from "@/lib/test262-modes";
-import { dayAndMonth } from "@/lib/utc-date";
+import { dayIn } from "@/lib/utc-date";
 
 // The sentences the Compatibility page and its Markdown alternate share.
 
@@ -14,7 +14,7 @@ export function compatibilityReading({
   const failed = total - passed;
   return [
     "test262 is the official test suite for JavaScript. GocciaScript runs all of it on the main branch.",
-    `Latest run: ${dayAndMonth(createdAt)}.`,
+    `Latest run: ${dayIn(createdAt)}.`,
     failed > 0 &&
       `${failed.toLocaleString("en-US")} ${failed === 1 ? unit.slice(0, -1) : unit} did not pass, and the JSON result names every run that failed.`,
   ]
@@ -27,7 +27,7 @@ export const NOT_COVERED_TITLE = "What the count does not tell you";
 export const NOT_COVERED = [
   {
     title: "What is off by default",
-    text: "The tests run with the whole language on. In your application, var, function, == and other old forms are off until you turn them on.",
+    text: "The tests run with the whole language on. In your application, var, function, == and other old forms are off until you turn them on, and there is no eval.",
     link: {
       label: "What is off, and how to turn it on",
       href: "/docs/language-tables#recommended-profile-compatibility-paths",
@@ -35,7 +35,7 @@ export const NOT_COVERED = [
   },
   {
     title: "Web APIs",
-    text: "test262 has no tests for fetch, URL, console and the like. GocciaScript has some of them, and some only in part.",
+    text: "test262 has no tests for fetch, URL, console and the like. GocciaScript has one when it belongs in an engine for embedding and a script cannot bring it itself.",
     link: {
       label: "Web APIs",
       href: "/docs/language-tables#web-platform-apis",
@@ -51,7 +51,7 @@ export const NOT_COVERED = [
   },
   {
     title: "Node.js",
-    text: "CommonJS is not supported, and only a few node: modules are there. Packages that need more do not run.",
+    text: "test262 has no tests for CommonJS or node: modules. GocciaScript has what a package cannot bring itself, and leaves the rest to packages.",
     link: { label: "Which imports work", href: "/docs/module-resolution" },
   },
 ];

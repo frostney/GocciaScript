@@ -67,11 +67,12 @@ count of the latest main-branch report and that of each top-level test262
 directory, then says what the count does not cover. Below that, two charts show
 the last report of each UTC day: the share that passes and how long the whole
 suite took. The address names the area and the days they show
-(`?area=built-ins&range=30d`, `range` being `14d` or `30d`, the last report's day
-included, and every day without it). All figures are also in tables, which add the share of runs that pass
-in each mode and the five path groups with the lowest share of passing tests
-(the first two path segments, with at least 25 tests). "Its results as JSON" is
-the exact report behind the latest figures.
+(`?area=built-ins&range=30d`). `range` is `14d` or `30d`, counted back from the
+last report's day; an address without it shows every day. All figures are also in
+tables, which add the share of runs that pass in each mode and the five path
+groups with the lowest share of passing tests (the first two path segments, with
+at least 25 tests). "Its results as JSON" is the exact report behind the latest
+figures.
 
 The website counts tests, not runs, and shows runs only as the strict and
 non-strict detail. A test passes when every run it had is a `PASS`, so a

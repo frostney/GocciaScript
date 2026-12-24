@@ -236,11 +236,16 @@ export function Compatibility({
             </VStack>
           </Grid>
           {latest && (
-            <VStack id="least-covered-groups">
-              <FiguresAsTables
-                figures={compatibilityFigures(data, latest, points, shown)}
-              />
-            </VStack>
+            <FiguresAsTables
+              id="least-covered-groups"
+              figures={compatibilityFigures(
+                data,
+                latest,
+                points,
+                wholeRuns,
+                shown,
+              )}
+            />
           )}
         </VStack>
       </PageSection>

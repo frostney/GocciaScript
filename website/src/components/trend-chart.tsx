@@ -46,6 +46,9 @@ type Kind = {
   whyALineStops: string;
 };
 
+const WHERE_COUNTS_STOP =
+  "A line stops where a run has no figure, or was counted in another way.";
+
 const KINDS = {
   speed: {
     series: ["jit", "interpreter"],
@@ -70,15 +73,16 @@ const KINDS = {
     text: (_, { count }) => (count ? countShare(count) : ""),
     read: ({ count }) =>
       count ? `${countShare(count)}, ${test262FigureText(count)} pass` : "",
-    whyALineStops: "A line stops where the tests were counted in another way.",
+    whyALineStops: WHERE_COUNTS_STOP,
   },
   duration: {
     series: ["minutes"],
     max: (largest) => Math.max(1, Math.ceil(largest)),
     axis: String,
     text: (value) => `${value.toFixed(1)} min`,
-    read: ({ minutes }) => (minutes ? `${minutes.toFixed(1)} minutes` : ""),
-    whyALineStops: "A line stops where the tests were counted in another way.",
+    read: ({ minutes }) =>
+      minutes != null ? `${minutes.toFixed(1)} minutes` : "",
+    whyALineStops: WHERE_COUNTS_STOP,
   },
 } satisfies Record<string, Kind>;
 
@@ -249,7 +253,8 @@ export function TrendChart({
               {kind.reference.name}
             </text>
           )}
-          {ends.map(({ series, y: endY }) => {
+          {kind.series.map((series) => {
+            const endY = ends.find((end) => end.series === series)?.y ?? 0;
             const final = runs[last][series] ?? null;
             return (
               <Dots key={series} series={series}>

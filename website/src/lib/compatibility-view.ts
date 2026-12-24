@@ -17,6 +17,7 @@ import {
   test262ModeRate,
 } from "@/lib/test262-modes";
 import { compatibilityPercent } from "@/lib/test262-percent";
+import { onLines } from "@/lib/trend-lines";
 import { DAY_MS, dayAndTime, dayIn, isoDay } from "@/lib/utc-date";
 
 // What the Compatibility page shows of the test262 history: one area over one
@@ -68,6 +69,7 @@ export function areasOf(point: Test262TimelinePoint): Area[] {
       what: AREAS[category.category]?.what ?? "",
       count: test262CategoryCount(category),
     }))
+    .filter(({ count }) => count.total > 0)
     .sort((left, right) => byOrder(left.key, right.key));
 }
 
@@ -101,46 +103,42 @@ export function compatibilityTimeline(
   const days = RANGES.find(({ key }) => key === range)?.days ?? Infinity;
   const last = timeline.at(-1);
   const since = last ? startOfDay(last.createdAt) - (days - 1) * DAY_MS : 0;
-  let line = 0;
-  let countedAs: string | null = null;
-  return timeline.flatMap((point) => {
-    if (startOfDay(point.createdAt) < since) return [];
-    const { summary } = point;
+  const countOf = ({ summary }: Test262TimelinePoint) => {
+    if (!area) return test262SummaryCount(summary);
     const category = summary.byCategory.find(
       ({ category }) => category === area,
     );
-    // A run from before the area joined the suite says nothing about it.
-    if (area && !category) {
-      countedAs = null;
-      return [];
-    }
-    const count = category
-      ? test262CategoryCount(category)
-      : test262SummaryCount(summary);
-    if (count.total === 0) {
-      countedAs = null;
-      return [];
-    }
-    const way = `${count.unit} ${Boolean(summary.byMode)}`;
-    if (way !== countedAs) line += 1;
-    countedAs = way;
-    return [
-      {
-        at: point.createdAt,
-        line,
-        count,
-        share: count.passed / count.total,
-        minutes: Number((summary.durationSeconds / 60).toFixed(2)),
-      },
-    ];
+    return category && test262CategoryCount(category);
+  };
+  return onLines(
+    timeline.filter(({ createdAt }) => startOfDay(createdAt) >= since),
+    (point) => {
+      // A run from before the area joined the suite says nothing about it.
+      const count = countOf(point);
+      return count?.total
+        ? `${count.unit} ${Boolean(point.summary.byMode)}`
+        : null;
+    },
+  ).flatMap(({ run, line }) => {
+    const count = countOf(run);
+    if (!count) return [];
+    return {
+      at: run.createdAt,
+      line,
+      count,
+      share: count.passed / count.total,
+      minutes: Number((run.summary.durationSeconds / 60).toFixed(2)),
+    };
   });
 }
 
-/** The figures behind the page, for its tables. */
+/** The figures behind the page, for its tables. `points` are those of the area
+ *  shown, and `wholeRuns` those of all tests over the same days. */
 export function compatibilityFigures(
   data: Test262DashboardData,
   latest: Test262TimelinePoint,
   points: CompatibilityPoint[],
+  wholeRuns: CompatibilityPoint[],
   shown: string,
 ): Figures[] {
   const modes = TEST262_MODES.map(
@@ -176,13 +174,16 @@ export function compatibilityFigures(
     {
       title: `${shown}, the last run of each day`,
       columns: ["Day", "Passing", "Share", "Duration of the suite"],
-      rows: points
-        .map(({ at, count, minutes }) => [
-          dayIn(at, latest.createdAt),
-          test262FigureText(count),
-          countShare(count),
-          `${minutes.toFixed(1)} min`,
-        ])
+      rows: wholeRuns
+        .map(({ at, minutes }) => {
+          const count = points.find((point) => point.at === at)?.count;
+          return [
+            dayIn(at, latest.createdAt),
+            count ? test262FigureText(count) : "n/a",
+            count ? countShare(count) : "n/a",
+            `${minutes.toFixed(1)} min`,
+          ];
+        })
         .reverse(),
     },
   ];

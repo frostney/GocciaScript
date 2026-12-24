@@ -27,6 +27,9 @@ import {
   workload,
   XEON,
 } from "./performance-fixture";
+import { onTheDayOfTheFixtures } from "./today-fixture";
+
+onTheDayOfTheFixtures();
 
 const awfy = suite(
   [

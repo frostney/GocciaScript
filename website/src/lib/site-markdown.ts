@@ -373,7 +373,7 @@ export function renderCompatibilityMarkdown(
 ): string {
   const latest = latestTest262Summary(data) && data.latest;
   const [areas, lowest] = latest
-    ? compatibilityFigures(data, latest, [], "")
+    ? compatibilityFigures(data, latest, [], [], "")
     : [];
   return [
     frontmatter(

@@ -26,6 +26,9 @@ import {
   suite,
   workload,
 } from "./performance-fixture";
+import { onTheDayOfTheFixtures } from "./today-fixture";
+
+onTheDayOfTheFixtures();
 
 const compatibilityData = {
   status: "ready",
@@ -79,7 +82,14 @@ const compatibilityData = {
     },
   },
   timeline: [],
-  leastCovered: [],
+  leastCovered: [
+    {
+      key: "staging/set",
+      passed: 24,
+      tests: 25,
+      passRate: 0.96,
+    },
+  ],
   mostCovered: [],
 } satisfies Test262DashboardData;
 
@@ -285,6 +295,13 @@ describe("createSiteMarkdown", () => {
       "| Area | Passing | Share | Non-strict runs | Strict runs |",
     );
     expect(markdown).toContain("| Language | 50 of 50 tests | 100.0% | n/a |");
+    expect(markdown).toContain(
+      "The five path groups with the lowest share, of those with at least 25 tests",
+    );
+    expect(markdown).toContain(
+      "| staging/set | 24 of 25 tests | 96.0% | n/a | n/a |",
+    );
+    expect(markdown).toContain("- Failed runs: 1\n- Timed-out runs: 0\n");
     expect(markdown).toContain(
       "- Share of tests passing: 99.0%\n- Runs passing: 99 of 100\n",
     );

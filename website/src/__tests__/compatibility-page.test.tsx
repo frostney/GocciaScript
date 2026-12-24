@@ -16,6 +16,9 @@ import {
   type Test262SuiteSummary,
   type Test262TimelinePoint,
 } from "@/lib/test262-dashboard";
+import { onTheDayOfTheFixtures } from "./today-fixture";
+
+onTheDayOfTheFixtures();
 
 type Category = Test262SuiteSummary["byCategory"][number];
 
@@ -219,6 +222,21 @@ describe("compatibility page", () => {
     ).toEqual(["1", "4"]);
   });
 
+  test("offers no area without a test", () => {
+    const html = page({
+      data: dataOf([
+        ...data.timeline.slice(0, -1),
+        point(
+          "2026-12-23T10:00:00Z",
+          summary({ language: [40, 40], b: [0, 0] }),
+        ),
+      ]),
+      area: "b",
+    });
+    expect(html).toContain("All tests, in the last run of each day");
+    expect(html).not.toContain("0 of 0");
+  });
+
   test("shows a report without modes or test counts, and names its year", () => {
     const html = page({
       data: dataOf([
@@ -231,6 +249,7 @@ describe("compatibility page", () => {
     });
     expect(html).toContain("39 of 40 tests of test262 pass</h1>");
     expect(html).toContain("does not say which mode each test ran in");
+    expect(html).toContain("Latest run: 2 January 2027.");
     expect(html).toContain("since 30 December 2026.");
     expect(html).not.toContain("undefined");
   });
@@ -277,8 +296,9 @@ describe("compatibility page", () => {
     const [areas, groups, days] = compatibilityFigures(
       withGroups,
       withGroups.latest,
+      compatibilityTimeline(withGroups, "annexB", "all"),
       compatibilityTimeline(withGroups, undefined, "all"),
-      "All tests",
+      "Annex B",
     );
     expect(areas.rows[0]).toEqual([
       "Language",
@@ -291,12 +311,12 @@ describe("compatibility page", () => {
       ["language/both", "20 of 25 tests", "80.0%", "100.0%", "80.0%"],
       ["language/strictonly", "25 of 25 tests", "100.0%", "n/a", "100.0%"],
     ]);
-    expect(days.rows).toHaveLength(4);
-    expect(days.rows[2]).toEqual([
-      "1 December",
-      "70 of 80 runs",
-      "87.5%",
-      "3.7 min",
+    // Each day a chart shows, the area's or the whole suite's.
+    expect(days.rows).toEqual([
+      ["23 December", "10 of 10 tests", "100.0%", "3.7 min"],
+      ["22 December", "n/a", "n/a", "3.7 min"],
+      ["1 December", "n/a", "n/a", "3.7 min"],
+      ["1 May", "n/a", "n/a", "3.7 min"],
     ]);
   });
 });

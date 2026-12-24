@@ -16,6 +16,7 @@ import {
   shortCpuName,
 } from "@/lib/performance-hardware";
 import { isFaster } from "@/lib/ratio";
+import { onLines } from "@/lib/trend-lines";
 import { DAY_MS, isoDay } from "@/lib/utc-date";
 
 // What the Performance page and its Markdown alternate show, worked out from
@@ -108,25 +109,15 @@ const bySpeed = (
   0;
 
 function trendOf(points: PerformanceTimelinePoint[]): TrendPoint[] {
-  let line = 0;
-  let key: string | null = null;
-  return points.flatMap((point) => {
-    // A run that did not finish says nothing about the runs around it.
-    if (!point.complete) {
-      key = null;
-      return [];
-    }
-    if (point.compatibilityKey !== key) line += 1;
-    key = point.compatibilityKey;
-    return [
-      {
-        at: point.createdAt,
-        jit: point.gocciaJitOverQuickjs,
-        interpreter: point.gocciaInterpreterOverQuickjs,
-        line,
-      },
-    ];
-  });
+  // A run that did not finish says nothing about the runs around it.
+  return onLines(points, (point) =>
+    point.complete ? point.compatibilityKey : null,
+  ).map(({ run, line }) => ({
+    at: run.createdAt,
+    jit: run.gocciaJitOverQuickjs,
+    interpreter: run.gocciaInterpreterOverQuickjs,
+    line,
+  }));
 }
 
 function suiteView(data: PerformanceSuiteData): PerformanceSuiteView | null {
