@@ -24519,7 +24519,7 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
 });
 
 await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, stacks, profiles and bytecode (#3133)...", async () => {
-  const tmp = realpathSync(makeTmp());   // an imported file is reported by its real path
+  const tmp = makeNativeTmp();   // an imported file is reported by its real path, without 8.3 short names on Windows
   try {
     const runRaw = (args: string[]) => {
       const proc = spawnSync(args, { stdout: "pipe", stderr: "pipe" });
