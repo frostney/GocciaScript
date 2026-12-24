@@ -130,11 +130,11 @@ describe("an array nested deeper than the native stack", () => {
   const cyclic = [];
   cyclic.push(cyclic);
 
-  // 1,200,000 levels end a 64 MiB stack.
   test("flat of an array that contains itself throws RangeError", () => {
     expect(() => cyclic.flat(Infinity)).toThrow(new RangeError("Maximum call stack size exceeded"));
   });
 
+  // 1,200,000 levels end a 64 MiB stack.
   test.runIf(is64Bit && !gcStress)("flat of an array nested 1,200,000 deep throws RangeError", () => {
     expect(() => nest(1200000, 0).flat(Infinity)).toThrow(RangeError);
   });

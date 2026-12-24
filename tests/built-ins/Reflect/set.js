@@ -376,28 +376,10 @@ describe("Reflect.set up a long prototype chain", () => {
     return object;
   };
 
-  // Each way a set reaches the walk; it returns the object the property was set on.
-  const routes = [
-    ["Reflect.set", (object) => {
-      expect(Reflect.set(object, "x", 1)).toBe(true);
-      return object;
-    }],
-    ["a super assignment", (object) => {
-      const holder = { __proto__: object, m() { super.x = 1; } };
-      holder.m();
-      return holder;
-    }],
-    ["an assignment through a Proxy without a set trap", (object) => { new Proxy(object, {}).x = 1; return object; }],
-    ["an assignment to an object that inherits from such a Proxy", (object) => {
-      const child = Object.create(new Proxy(object, {}));
-      child.x = 1;
-      return child;
-    }],
-  ];
-
-  test.each(routes)("%s defines the property on the receiver of a 2,000-long chain", (_, set) => {
-    const receiver = set(chainOn({}, gcStress ? 500 : 2000));
-    expect(Object.getOwnPropertyDescriptor(receiver, "x")).toEqual({
+  test("a 2,000-long chain gets the property on the receiver", () => {
+    const object = chainOn({}, gcStress ? 500 : 2000);
+    expect(Reflect.set(object, "x", 1)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(object, "x")).toEqual({
       value: 1, writable: true, enumerable: true, configurable: true,
     });
   });
@@ -405,8 +387,10 @@ describe("Reflect.set up a long prototype chain", () => {
   // 600,000 objects take more memory than a 32-bit process has to spare, and too long under GC stress.
   const is64Bit = typeof Goccia !== "undefined" &&
     ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
-  test.runIf(is64Bit && !gcStress).each(routes)("%s walks a 600,000-long chain", (_, set) => {
-    expect(Object.hasOwn(set(chainOn({}, 600000)), "x")).toBe(true);
+  test.runIf(is64Bit && !gcStress)("a 600,000-long chain gets the property on the receiver", () => {
+    const object = chainOn({}, 600000);
+    expect(Reflect.set(object, "x", 1)).toBe(true);
+    expect(Object.hasOwn(object, "x")).toBe(true);
   });
 
   test("an inherited setter gets the receiver and the value", () => {

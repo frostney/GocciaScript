@@ -55,6 +55,39 @@ describe("a deep prototype chain", () => {
     expect(leaf.y).toBe(3);
   });
 
+  // Each way an assignment reaches the search up the chain; it returns the object that gets the property.
+  const routes = [
+    ["a super assignment", (object) => {
+      const holder = { __proto__: object, m() { super.z = 1; } };
+      holder.m();
+      return holder;
+    }],
+    ["an assignment through a Proxy without a set trap", (object) => {
+      const target = Object.create(object);
+      new Proxy(target, {}).z = 1;
+      return target;
+    }],
+    ["an assignment to an object that inherits from such a Proxy", (object) => {
+      const child = Object.create(new Proxy(object, {}));
+      child.z = 1;
+      return child;
+    }],
+  ];
+
+  test.each(routes)("%s through 20,000 links creates an own property", (_, assign) => {
+    expect(Object.getOwnPropertyDescriptor(assign(deep), "z")).toEqual({
+      value: 1, writable: true, enumerable: true, configurable: true,
+    });
+    expect("z" in deep).toBe(false);
+  });
+
+  // 600,000 objects take more memory than a 32-bit process has to spare, and too long under GC stress.
+  const manyFit = typeof Goccia !== "undefined" && !Goccia.build.gcStress &&
+    ["x86_64", "aarch64", "powerpc64"].includes(Goccia.build.arch);
+  test.runIf(manyFit).each(routes)("%s through 600,000 links creates an own property", (_, assign) => {
+    expect(Object.hasOwn(assign(chainOf(600000)), "z")).toBe(true);
+  });
+
   test("an assignment through 300 links calls an inherited setter at the far end", () => {
     let seen;
     const shallow = chainOf(300, { set x(value) { seen = value; } });
