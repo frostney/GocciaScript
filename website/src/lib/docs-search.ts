@@ -12,6 +12,8 @@ export type DocsSection = {
    *  (`docs-groups.ts`) give it. */
   name: string;
   about: string;
+  /** What else a reader calls it, from the page's own comment. */
+  words: string;
   text: string;
   /** Who the page is for: 0 for people who use GocciaScript, 1 for people who
    *  work on it, 2 for a decision record. */
@@ -73,7 +75,7 @@ function askedFor(query: string): string {
 }
 
 const OPTIONS: Options<DocsSection> = {
-  fields: ["page", "heading", "name", "about", "text"],
+  fields: ["page", "heading", "name", "about", "words", "text"],
   storeFields: ["href", "page", "heading", "name", "about", "text", "rank"],
   tokenize,
   processTerm,
@@ -90,35 +92,40 @@ export const loadDocsIndex = (json: string): DocsIndex =>
 
 /** The sections that fit a query, the best first. A page for users comes
  *  before one for contributors, and that before a decision record, unless it
- *  fits much worse. */
+ *  fits much worse. A section need not have every word: a reader's words are
+ *  often others than the page's. */
 export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
   const asked = askedFor(query);
   const wordsOf = (text: string) =>
     ` ${tokenize(askedFor(text)).map(processTerm).join(" ")} `;
   const askedWords = wordsOf(query);
-  const startsAsAsked = (text: string) => wordsOf(text).startsWith(askedWords);
-  const search = (combineWith: "AND" | "OR") =>
-    index.search(asked, {
-      combineWith,
+  const askedCount = new Set(tokenize(asked).map(processTerm)).size;
+  const weigh = (section: SearchResult) => {
+    const { rank, name, href } = section as unknown as DocsSection;
+    const heading = wordsOf(section.heading);
+    const isTop = rank < 2 && !href.includes("#");
+    return (
+      (section.queryTerms.length / askedCount) ** 1.5 *
+      [1, 0.3, 0.1][rank] *
+      (isTop ? 1.7 : 1) *
+      (name && wordsOf(name).startsWith(askedWords) ? 3 : 1) *
+      (isTop && heading.startsWith(askedWords) ? 1.3 : 1) *
+      (askedCount > 1 && heading.includes(askedWords) ? 1.5 : 1)
+    );
+  };
+  const found = index
+    .search(asked, {
+      combineWith: "OR",
       // Only the last word can be half typed, and no operator.
       prefix: (term, position, terms) =>
         position === terms.length - 1 && /^[^=!<>?&|]./u.test(term),
       fuzzy: (term) => (term.length > 4 ? 0.2 : false),
       weights: { prefix: 0.3, fuzzy: 0.1 },
-      boost: { page: 1.5, heading: 3, name: 4, about: 4 },
-      boostDocument: (_id, _term, stored) => {
-        const { rank, name, heading, href } = stored as unknown as DocsSection;
-        const isTop = rank < 2 && !href.includes("#");
-        return (
-          [1, 0.3, 0.1][rank] *
-          (isTop ? 1.7 : 1) *
-          (name && startsAsAsked(name) ? 3 : 1) *
-          (isTop && startsAsAsked(heading) ? 1.3 : 1)
-        );
-      },
-    });
-  let found = search("AND");
-  if (found.length === 0) found = search("OR");
+      boost: { page: 1.5, heading: 3, name: 4, about: 4, words: 2 },
+    })
+    .map((section) => ({ section, score: section.score * weigh(section) }))
+    .sort((a, b) => b.score - a.score)
+    .map(({ section }) => section);
 
   const perPage = new Map<string, number>();
   return found

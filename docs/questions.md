@@ -57,6 +57,7 @@ It is pre-1.0. The host API and the command-line flags can change between releas
 
 ## Which compilers does it support?
 
+<!-- search: Free Pascal, Delphi, Lazarus, fpc -->
 Free Pascal builds every binary, and it is what a program needs to embed the engine. Delphi support is planned for a later release. See [Build System](build-system.md).
 
 ## What does it need on my machine?

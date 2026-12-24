@@ -35,6 +35,7 @@ const SECTION: DocsSection = {
   heading: "A",
   name: "",
   about: "",
+  words: "",
   text: "",
   rank: 0,
 };
@@ -66,6 +67,40 @@ describe("what the search of the docs is made of", () => {
         }),
       );
     }
+  });
+});
+
+describe("the words a page gives the search", () => {
+  // `<!-- search: expose, register -->` under a heading.
+  const COMMENT = /^<!--\s*search\b.*$/gim;
+
+  test("each comment is read, for the section it stands in", async () => {
+    const comments = await Promise.all(
+      docsSource
+        .getPages()
+        .map(async ({ data }) =>
+          [...(await data.getText("raw")).matchAll(COMMENT)].map(([line]) =>
+            line.replace(/^<!--\s*search:\s*|\s*-->$/g, ""),
+          ),
+        ),
+    );
+    const read = sections.map(({ words }) => words).filter(Boolean);
+    expect(read.length).toBeGreaterThan(0);
+    expect(read.sort()).toEqual(comments.flat().sort());
+    expect(sections).toContainEqual(
+      expect.objectContaining({
+        href: "/docs/embedding#injecting-a-native-function",
+        words: expect.stringContaining("expose"),
+      }),
+    );
+  });
+
+  test("they find the section, and no reader sees them", () => {
+    const words = "expose, register";
+    const text = "A host defines one.";
+    const index = buildDocsIndex([{ ...SECTION, words, text }]);
+    const [match] = searchDocs(index, "register");
+    expect(match.excerpt).toEqual([text]);
   });
 });
 
@@ -108,6 +143,15 @@ describe("the first three places have the answer for", () => {
     ["tempral", "built-ins-temporal"],
     ["class", "tutorial#classes"],
     ["how to install", "overview#install"],
+    // What an embedder calls it, which the page does not.
+    ["custom global function", "embedding#injecting-a-native-function"],
+    ["expose a pascal function", "embedding#injecting-a-native-function"],
+    ["register a function", "embedding#injecting-a-native-function"],
+    ["call pascal from javascript", "embedding#injecting-a-native-function"],
+    ["add a global", "embedding#injecting-custom-globals"],
+    ["native function", "embedding#injecting-a-native-function"],
+    ["npm", "webassembly#the-npm-package"],
+    ["source map", "language#source-maps"],
   ]) {
     test(query, () =>
       expect(hrefs(query).slice(0, 3)).toContain(`/docs/${answer}`),
@@ -142,8 +186,15 @@ describe("the search of the docs", () => {
     }
   });
 
-  test("finds what has any of the words when nothing has all", () => {
+  test("a section that lacks a word counts less, and is not left out", () => {
     expect(hrefs("temporal plutonium")[0]).toBe("/docs/built-ins-temporal");
+    const heading = "Custom globals";
+    const index = buildDocsIndex([
+      { ...SECTION, text: "One function, custom made, is global here." },
+      { ...SECTION, id: 1, href: "/docs/b#c", heading, text: "Injected." },
+    ]);
+    const found = searchDocs(index, "custom global function");
+    expect(found.map(({ href }) => href)).toContain("/docs/b#c");
   });
 
   test("finds nothing for what is not there, nor for nothing", () => {

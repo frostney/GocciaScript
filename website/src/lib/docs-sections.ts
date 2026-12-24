@@ -8,8 +8,15 @@ import { docsSource } from "./docs-source";
 import { plainText, titleFromMarkdown } from "./docs-title";
 import { nameDocLinks } from "./remark-doc-links";
 
+/** The words a reader may look for that a section does not say itself, in a
+ *  comment under its heading: `<!-- search: expose, register -->`. */
+const SEARCH_WORDS = /^<!--\s*search:\s*(.+?)\s*-->$/;
+
+const TYPES = ["heading", "paragraph", "blockquote", "tableCell", "code"];
 const PARTS: StructureOptions = {
-  types: ["heading", "paragraph", "blockquote", "tableCell", "code"],
+  types: (node) =>
+    TYPES.includes(node.type) ||
+    (node.type === "html" && SEARCH_WORDS.test(node.value)),
 };
 
 /** Every page of the docs, cut at its headings, for the search. */
@@ -58,18 +65,26 @@ function pageSections(
     href: string,
     heading: string,
     isHere: (id: string | undefined) => boolean,
-  ) => ({
-    href,
-    page: title,
-    heading,
-    name: here?.entry.title ?? "",
-    about: here?.entry.text ?? "",
-    text: contents
-      .filter(({ heading }) => isHere(heading))
-      .map(({ content }) => plain(content))
-      .join(" · "),
-    rank: ((here ?? place)?.part ?? 2) as DocsSection["rank"],
-  });
+  ) => {
+    const text: string[] = [];
+    const words: string[] = [];
+    for (const { heading, content } of contents) {
+      if (!isHere(heading)) continue;
+      const [, forSearch] = SEARCH_WORDS.exec(content) ?? [];
+      if (forSearch) words.push(forSearch);
+      else text.push(plain(content));
+    }
+    return {
+      href,
+      page: title,
+      heading,
+      name: here?.entry.title ?? "",
+      about: here?.entry.text ?? "",
+      words: words.join(" "),
+      text: text.join(" · "),
+      rank: ((here ?? place)?.part ?? 2) as DocsSection["rank"],
+    };
+  };
   const page = section(place, url, title, (id) => !id || id === top?.id);
   // A page for users is also known by its file, and a decision by its number,
   // with or without the zeros.

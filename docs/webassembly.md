@@ -282,6 +282,7 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 
 ## The npm package
 
+<!-- search: npm install, npx, use from JavaScript, Node.js, Bun or a browser -->
 `packages/gocciascript` is the source of the npm package `gocciascript`
 ([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). The package is not published yet. Its
 [README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
