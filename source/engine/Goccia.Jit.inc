@@ -2221,7 +2221,7 @@ begin
 end;
 
 function JH_GetGlobal(Fr: PFrame; I: QWord): Boolean;
-var R: PValue; A, CI: Integer; IC: PPropIC; O: PObj; V: TValue; Bool: Boolean;
+var R: PValue; A, CI: Integer; IC: PPropIC; O: PObj; V: TValue;
 begin
   R := @VStack[Fr^.Base];
   A := (I shr 8) and $FFFF;
@@ -2244,17 +2244,9 @@ begin
     CI := ShapeLookup(O^.Shape, IC^.Key);
     if CI < 0 then
     begin
-      if not InheritedHasV(O, IC^.Key, Bool) then Exit(False);
-      if Bool then
-      begin
-        if not GetV(GlobalObj, IC^.Key, V) then Exit(False);
-        VStack[Fr^.Base + A] := V;
-        if TOp(I and $FF) = opTypeofGlobal then VStack[Fr^.Base + A] := TypeofValue(V);
-        Exit(True);
-      end;
-      if TOp(I and $FF) = opTypeofGlobal then begin R[A] := MkPtr(AtomOf('undefined')); Exit(True); end;
-      XThrowNotDefined(IC^.Key);
-      Exit(False);
+      if not XGlobalGetInherited(IC^.Key, TOp(I and $FF) = opTypeofGlobal, Fr^.Tpl^.IsStrict, V) then Exit(False);
+      VStack[Fr^.Base + A] := V;
+      Exit(True);
     end;
     if (O^.Shape^.PFlags[CI] and pfAccessor) = 0 then
     begin
@@ -2274,7 +2266,7 @@ end;
 { opSetGlobal (the interpreter's): a global lexical binding that is not const has its index cached in the IC
   (Shape nil, Depth -2 - the index), which the code reads }
 function JH_SetGlobal(Fr: PFrame; I: QWord): Boolean;
-var A, CI: Integer; IC: PPropIC; O: PObj; Bool: Boolean;
+var A, CI: Integer; IC: PPropIC; O: PObj;
 begin
   A := (I shr 8) and $FFFF;
   IC := @Fr^.Tpl^.ICs[I shr 40];
@@ -2304,17 +2296,8 @@ begin
     SetSlot(O, CI, VStack[Fr^.Base + A]);
     Exit(True);
   end;
-  { 6.2.5.6 PutValue: an unresolvable reference in strict code throws }
-  if (CI < 0) and Fr^.Tpl^.IsStrict then
-  begin
-    if not InheritedHasV(O, IC^.Key, Bool) then Exit(False);
-    if not Bool then
-    begin
-      XThrowNotDefined(IC^.Key);
-      Exit(False);
-    end;
-  end;
-  { InheritedHasV can run script code and collect, so read the rooted register directly }
+  if CI < 0 then
+    Exit(XGlobalSetInherited(IC^.Key, VStack[Fr^.Base + A], (I shr 24) and $FFFF = 1, Fr^.Tpl^.IsStrict));
   Result := SetVS(GlobalObj, IC^.Key, VStack[Fr^.Base + A], Fr^.Tpl^.IsStrict);
 end;
 

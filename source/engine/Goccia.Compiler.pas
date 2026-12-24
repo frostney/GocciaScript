@@ -867,7 +867,7 @@ type
     procedure LoadIdentInternal(const N: UnicodeString; Dest: Integer);
     { N resolves to the global environment: no local, upvalue, import, arguments object or global lexical }
     function IsGlobalRef(const N: UnicodeString): Boolean;
-    procedure StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean);
+    procedure StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean; Resolved: Boolean = False);
     procedure LoadIdentThis(const N: UnicodeString; Dest, ThisReg: Integer; ForCall: Boolean; Node: TGocciaASTNode);
     { a module's imports are names here: the module's code, or a direct eval's at its top level }
     function ModImportsVisible: Boolean;
@@ -1025,7 +1025,8 @@ type
     function InTDZ(const N: UnicodeString): Boolean;
     function BindingIsConst(const N: UnicodeString): Boolean;
     procedure MarkInitialized(const N: UnicodeString);
-    procedure StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode);
+    procedure StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;
+      Resolved: Boolean = False);
     procedure CompileBinary(E: TGocciaBinaryExpression; Dest: Integer);
     procedure CompileUnary(E: TGocciaUnaryExpression; Dest: Integer);
     function ArgumentsBound: Boolean;
@@ -1058,7 +1059,7 @@ type
       SuperNode: TGocciaASTNode);
     procedure EvalSuperRef(const Key: UnicodeString; KeyExpr: TGocciaExpression; var Base, KeyOp: Integer;
       SuperNode: TGocciaASTNode);
-    procedure StoreIdentRef(const N: UnicodeString; Env, Src: Integer);
+    procedure StoreIdentRef(const N: UnicodeString; Env, Src: Integer; Resolved: Boolean = False);
     procedure ResolveWithEnv(const N: UnicodeString; Env: Integer; Node: TGocciaASTNode);
     function HomeRegister(SuperNode: TGocciaASTNode): Integer;
     function NewTargetRegister: Integer;
@@ -2691,7 +2692,7 @@ end;
 
 { PutValue to the reference LoadIdentThis resolved: Env the with object that held N, undefined for N's static
   binding (a compound assignment resolves its reference once, before its right-hand side runs) }
-procedure TCompiler.StoreIdentRef(const N: UnicodeString; Env, Src: Integer);
+procedure TCompiler.StoreIdentRef(const N: UnicodeString; Env, Src: Integer; Resolved: Boolean = False);
 var J, J2, T, C: Integer; Idx: array[0..63] of Integer;
 begin
   C := WithsFor(N, Idx);
@@ -2724,7 +2725,7 @@ begin
   Emit(Ins(opWithSet, Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
   J2 := EmitJ(opJmp, 0, 0);
   PatchHere(J);
-  StoreIdentStatic(N, Src, False);
+  StoreIdentStatic(N, Src, False, Resolved);
   PatchHere(J2);
 end;
 
@@ -2847,11 +2848,12 @@ begin
   Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
 end;
 
-procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode);
+procedure TCompiler.StoreIdent(const N: UnicodeString; Src: Integer; IsInit: Boolean; Node: TGocciaASTNode;
+  Resolved: Boolean = False);
 var Idx: array[0..63] of Integer; C, I, T, J: Integer; Ends: TJumpList;
 begin
   CheckIdent(N, Node);
-  if WithCount = 0 then begin StoreIdentStatic(N, Src, IsInit); Exit; end;
+  if WithCount = 0 then begin StoreIdentStatic(N, Src, IsInit, Resolved); Exit; end;
   C := WithsFor(N, Idx);
   SetLength(Ends, 0);
   for I := 0 to C - 1 do
@@ -2879,7 +2881,7 @@ begin
     PatchHere(J);
     FreeTo(T);
   end;
-  StoreIdentStatic(N, Src, IsInit);
+  StoreIdentStatic(N, Src, IsInit, Resolved);
   for I := 0 to High(Ends) do PatchHere(Ends[I]);
 end;
 
@@ -2927,7 +2929,7 @@ begin
     ((WithCount = 0) or (WithsFor(N, WithIdxScratch) = 0));
 end;
 
-procedure TCompiler.StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean);
+procedure TCompiler.StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean; Resolved: Boolean = False);
 var Reg, U, T: Integer; F: TFuncState;
 begin
   NoteWrite(N);
@@ -3005,7 +3007,7 @@ begin
   end;
   U := GLexIndex(AtomOf(N));
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
-  Emit(Ins(opSetGlobal, Src, 0, NewIC(N)));
+  Emit(Ins(opSetGlobal, Src, Ord(Resolved), NewIC(N)));
 end;
 
 { an early error; at the top level of eval code (or a ShadowRealm's evaluate) it says "What is not allowed in
@@ -4259,7 +4261,8 @@ begin
   end;
   U := ResolveUpval(FS, FD.Name);
   if U >= 0 then Emit(Ins(opSetUpv, Src, U, 0))
-  else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 0, NewIC(FD.Name)));
+  { B.3.2.2 and B.3.2.3 call SetMutableBinding on the global environment without resolving a reference }
+  else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
 
 { 19.2.1.1 PerformEval for a direct eval in function code: every binding the call site sees, innermost first, as a
@@ -9720,14 +9723,14 @@ begin
     else if FS.Tpl^.IsStrict and not PureRead(A.Value) and IsGlobalRef(A.Name) then
     begin
       { 13.15.2 step 1.a: a strict assignment's reference is resolved before the value runs: a global the value
-        creates leaves it unresolvable (6.2.5.6 PutValue step 3.a: a ReferenceError) }
+        creates leaves it unresolvable (6.2.5.6 PutValue step 2.a: a ReferenceError) }
       V := AllocReg;
       Emit(Ins(opHasGlobalRef, V, 0, NewIC(A.Name)));
       CompileFieldValue(A.Value, Dest, AName);
       K := EmitJ(opJT, V, 0);
       Emit(Ins(opThrowConst, 0, 2, AtomConst(A.Name)));
       PatchHere(K);
-      StoreIdent(A.Name, Dest, False, AssignTargetNode(A));
+      StoreIdent(A.Name, Dest, False, AssignTargetNode(A), True);
     end
     else
     begin
@@ -9822,7 +9825,7 @@ begin
       K := AllocReg;
       LoadIdentThis(CO.Name, R, K, False, AssignTargetNode(CO));
       Combine(CO.Operator, nil, CO.Value, R, R, J, AName);
-      StoreIdentRef(CO.Name, K, R);
+      StoreIdentRef(CO.Name, K, R, True);
     end
     else if not (CO.Operator in [gttLogicalAndAssign, gttLogicalOrAssign, gttNullishCoalescingAssign]) and
        ResolveLocal(FS, CO.Name, K) and not BindingIsConst(CO.Name) and not InTDZ(CO.Name) and (BindingType(CO.Name) = 0) and not ParamInTDZ(CO.Name, K) then
@@ -9839,7 +9842,7 @@ begin
     begin
       LoadIdent(CO.Name, R, AssignTargetNode(CO));
       Combine(CO.Operator, nil, CO.Value, R, R, J, AName);
-      StoreIdent(CO.Name, R, False, AssignTargetNode(CO));
+      StoreIdent(CO.Name, R, False, AssignTargetNode(CO), True);
     end;
     if J >= 0 then PatchHere(J);
     if not Discard then Emit(Ins(opMov, Dest, R, 0));
@@ -9974,14 +9977,14 @@ begin
       LoadIdentThis(Name, Cur, K, False, E.Operand);
       Emit(Ins(opToNumeric, Cur, Cur, 0));
       Emit(Ins(opIncI, Nw, Cur, Delta));
-      StoreIdentRef(Name, K, Nw);
+      StoreIdentRef(Name, K, Nw, True);
     end
     else
     begin
       LoadIdent(Name, Cur, E.Operand);
       Emit(Ins(opToNumeric, Cur, Cur, 0));
       Emit(Ins(opIncI, Nw, Cur, Delta));
-      StoreIdent(Name, Nw, False, E.Operand);
+      StoreIdent(Name, Nw, False, E.Operand, True);
     end;
   end
   else if (E.Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(E.Operand).ObjectExpr is TGocciaSuperExpression) then

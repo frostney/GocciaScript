@@ -6907,18 +6907,28 @@ begin
   PopRoots(1);
 end;
 
-{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
-function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P). Observable: the walk reached a Proxy or a
+  deferred module namespace, so it may have run script code }
+function HasPropertyTracked(Obj: TValue; Key: PStr; var Found, Observable: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
   Found := False;
+  Observable := False;
   Result := True;
   if not IsObject(Obj) then Exit;
   O := ObjOf(Obj);
   while True do
   begin
-    if O^.OKind = okProxy then Exit(ProxyHas(MkPtr(O), Key, Found));
-    if (O^.OKind = okModuleNS) and ((Key^.Hdr.Extra and kfSymbol) = 0) then Exit(NSLookup(O, Key, False, V, Found));
+    if O^.OKind = okProxy then
+    begin
+      Observable := True;
+      Exit(ProxyHas(MkPtr(O), Key, Found));
+    end;
+    if (O^.OKind = okModuleNS) and ((Key^.Hdr.Extra and kfSymbol) = 0) then
+    begin
+      if (O^.OFlags and 16) <> 0 then Observable := True;
+      Exit(NSLookup(O, Key, False, V, Found));
+    end;
     { 10.4.5.2: a typed array has an integer index exactly when it is in range, and never looks further }
     if (O^.OKind = okTypedArray) and IndexFromString(Key, Idx) then begin Found := Idx < TALength(O); Exit; end;
     if (O^.OKind = okTypedArray) and CanonicalNumericNonIndex(Key) then Exit;
@@ -6928,6 +6938,13 @@ begin
     if not IsObject(O^.Shape^.Proto) then Exit;
     O := ObjOf(O^.Shape^.Proto);
   end;
+end;
+
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
+function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
+var Obs: Boolean;
+begin
+  Result := HasPropertyTracked(Obj, Key, Found, Obs);
 end;
 
 function ProxyDelete(PV: TValue; Key: PStr; var Ok: Boolean): Boolean;
@@ -7874,10 +7891,12 @@ begin
 end;
 
 { ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
-  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen }
-function InheritedHasV(O: PObj; Key: PStr; var Found: Boolean): Boolean;
+  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen.
+  With Observable (see HasPropertyTracked) a caller asks HasProperty once more, as the standard does; without it the
+  second answer is the first one }
+function InheritedHasV(O: PObj; Key: PStr; var Found, Observable: Boolean): Boolean;
 begin
-  Result := HasPropertyV(O^.Shape^.Proto, Key, Found);
+  Result := HasPropertyTracked(O^.Shape^.Proto, Key, Found, Observable);
 end;
 
 const
@@ -9521,6 +9540,66 @@ begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
 end;
 
+{ A read of a name that is neither a global lexical binding nor the global object's own property: ES2026
+  §9.1.1.4.1 HasBinding(N) asks for it, then §9.1.1.2.6 GetBindingValue(N, S) asks again. The second question is
+  only asked when the first may have run script code (Observable), since it has the first one's answer otherwise }
+function XGlobalGetInherited(Key: PStr; IsTypeof, Strict: Boolean; var Res: TValue): Boolean; noinline;
+var CI: Integer; Found, Observable: Boolean;
+begin
+  if not InheritedHasV(ObjOf(GlobalObj), Key, Found, Observable) then Exit(False);
+  if not Found then
+  begin
+    if not IsTypeof then Exit(XThrowNotDefined(Key));
+    Res := MkPtr(AtomOf('undefined'));
+    Exit(True);
+  end;
+  if Observable then
+  begin
+    { a global lexical binding made meanwhile comes first (§9.1.1.4.6 GetBindingValue(N, S)) }
+    CI := GLexFind(Key);
+    if CI >= 0 then
+    begin
+      if not GLexGet(CI, Res) then Exit(False);
+      if IsTypeof then Res := TypeofValue(Res);
+      Exit(True);
+    end;
+    if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+    if not Found then
+    begin
+      if Strict then Exit(XThrowNotDefined(Key));
+      if IsTypeof then Res := TypeofValue(VUndefined) else Res := VUndefined;
+      Exit(True);
+    end;
+  end;
+  if not GetV(GlobalObj, Key, Res) then Exit(False);
+  if IsTypeof then Res := TypeofValue(Res);
+  Result := True;
+end;
+
+{ A store to such a name. Resolved: this store resolves no reference, because an earlier instruction asked §9.1.1.4.1
+  HasBinding(N) or because Annex B's copy of a block's function asks no such question, so the one question here is
+  §9.1.1.2.5 SetMutableBinding(N, V, S)'s; otherwise it is HasBinding's, and SetMutableBinding's follows where script
+  can tell. A name that is not found throws in strict code either way (§6.2.5.6 PutValue(V, W) step 2.a, §9.1.1.2.5
+  step 3). V is a root of its own here: a question can collect, and it can give the register V came from another value,
+  which for a block's function is the block's own binding }
+function XGlobalSetInherited(Key: PStr; V: TValue; Resolved, Strict: Boolean): Boolean; noinline;
+var CI: Integer; Found, Observable: Boolean;
+begin
+  PushRoot(V);
+  Result := InheritedHasV(ObjOf(GlobalObj), Key, Found, Observable);
+  CI := -1;
+  if Result and Found and Observable and not Resolved then
+  begin
+    CI := GLexFind(Key);
+    if CI < 0 then Result := HasPropertyV(GlobalObj, Key, Found);
+  end;
+  if Result then
+    if CI >= 0 then Result := GLexSet(CI, RootAt(TempTop - 1))
+    else if not Found and Strict then Result := XThrowNotDefined(Key)
+    else Result := SetVS(GlobalObj, Key, RootAt(TempTop - 1), Strict);
+  PopRoots(1);
+end;
+
 { a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
 function XPrivateKey(Name: PStr; Flags: Word): PStr; noinline;
 begin
@@ -10800,7 +10879,7 @@ var
   Counted: Boolean;
   {$IFDEF GOCCIA_NO_THREADS}CountedFast: Boolean;{$ENDIF}
   Key: PStr;
-  Bool: Boolean;
+  Bool, Obs: Boolean;
   H: ^THandler;
   Done: Boolean;
   Ok: Boolean;
@@ -10941,19 +11020,9 @@ LReload:
             begin
               { the global object inherits from Object.prototype: a bare hasOwnProperty resolves there }
               Fr^.PC := PC;
-              if not InheritedHasV(O, IC^.Key, Bool) then goto LThrow;
-              if Bool then
-              begin
-                Fr^.PC := PC;
-                if not GetV(GlobalObj, IC^.Key, V) then goto LThrow;
-                R[A] := V;
-                if TOp(I and $FF) = opTypeofGlobal then R[A] := TypeofValue(R[A]);
-                Continue;
-              end;
-              if TOp(I and $FF) = opTypeofGlobal then begin R[A] := MkPtr(AtomOf('undefined')); Continue; end;
-              Fr^.PC := PC;
-              XThrowNotDefined(IC^.Key);
-              goto LThrow;
+              if not XGlobalGetInherited(IC^.Key, TOp(I and $FF) = opTypeofGlobal, Tpl^.IsStrict, V) then goto LThrow;
+              R[A] := V;
+              Continue;
             end;
             if (O^.Shape^.PFlags[CI] and pfAccessor) = 0 then
             begin
@@ -10994,15 +11063,11 @@ LReload:
               SetSlot(O, CI, R[A]);
               Continue;
             end;
-            { 6.2.5.6 PutValue: an unresolvable reference in strict code throws }
-            if (CI < 0) and Tpl^.IsStrict then
+            if CI < 0 then
             begin
-              if not InheritedHasV(O, IC^.Key, Bool) then goto LThrow;
-              if not Bool then
-              begin
-                XThrowNotDefined(IC^.Key);
-                goto LThrow;
-              end;
+              { B = 1: this store resolves no reference }
+              if not XGlobalSetInherited(IC^.Key, R[A], (I shr 24) and $FFFF = 1, Tpl^.IsStrict) then goto LThrow;
+              Continue;
             end;
             if not SetVS(GlobalObj, IC^.Key, R[A], Tpl^.IsStrict) then goto LThrow;
           end;
@@ -12878,7 +12943,7 @@ LReload:
           if not Bool then
           begin
             Fr^.PC := PC;
-            if not InheritedHasV(O, IC^.Key, Bool) then goto LThrow;
+            if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
           end;
           R[A] := MkBool(Bool);
         end;
