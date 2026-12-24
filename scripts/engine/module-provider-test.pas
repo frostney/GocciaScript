@@ -3,7 +3,8 @@ program ModuleProviderTest;
 { Modules an embedder supplies on first import (TGocciaEngine.DefineModuleProvider): a source answer and a bytecode
   answer link and keep one namespace; a module never imported never asks its provider; a bytecode file compiled under
   another profile is refused; a failed answer is asked again by a later import; registration follows the native
-  modules' rules; and registrations end with the engine. Prints "Module providers: passed". }
+  modules' rules; registrations end with the engine; and an import() waits for a module whose provider answers that it
+  comes later. Prints "Module providers: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -669,6 +670,544 @@ begin
   end;
 end;
 
+var
+  { the engine and the arrived modules of the natives below }
+  PreloadingEngine: TGocciaEngine;
+  ArrivedModules: TStringList;
+
+{ arrived(specifier): whether the module is there }
+function ArrivedNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+begin
+  ARes := MkBool(ArrivedModules.IndexOf(string(StrToUnicode(StrOf(AArgs[1])))) >= 0);
+  Result := True;
+end;
+
+{ bring(specifier): the module arrives now }
+function BringNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+begin
+  ArrivedModules.Add(string(StrToUnicode(StrOf(AArgs[1]))));
+  PreloadingEngine.ResumeImports;
+  ARes := VUndefined;
+  Result := True;
+end;
+
+{ preload(specifier): TGocciaEngine.PreloadModule }
+function PreloadNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+begin
+  ARes := PreloadingEngine.PreloadModule(StrToUnicode(StrOf(AArgs[1])));
+  Result := True;
+end;
+
+type
+  { modules that arrive over time: a provider that answers "later" for the sources that are not in Arrived yet, and the
+    work source that brings them, one more key of Arrivals each time the event loop waits. With Serves it brings every
+    module it was asked for by then instead, as a server does that all requests of a round trip reach at once. }
+  TLaterWork = class(TGocciaEmbedderWork)
+  public
+    Engine: TGocciaEngine;
+    Sources, Arrivals, Arrived, Asked: TStringList;
+    { asks in all, the times modules arrived, and the keys asked for when the first one did }
+    Asks, Rounds: Integer;
+    FirstWave: string;
+    { collect garbage before the imports try again }
+    Serves, Collects: Boolean;
+    { how long a pump goes on after it resumed them }
+    LingersMs: Cardinal;
+    { a module answered as this bytecode file }
+    PackedKey: UnicodeString;
+    PackedBytes: TBytes;
+    constructor Create(AEngine: TGocciaEngine);
+    destructor Destroy; override;
+    procedure DefineNatives;
+    procedure Define(const AKey, ASource: UnicodeString);
+    procedure Bring(const AKeys: array of string);
+    function Provide(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+    function Mark: QWord; override;
+    procedure DiscardFrom(AMark: QWord); override;
+    function HasPending: Boolean; override;
+    function Pump(ATimeoutMs: Cardinal): Boolean; override;
+    procedure Discard; override;
+  end;
+
+constructor TLaterWork.Create(AEngine: TGocciaEngine);
+begin
+  inherited Create;
+  Engine := AEngine;
+  Sources := TStringList.Create;
+  Arrivals := TStringList.Create;
+  Arrived := TStringList.Create;
+  Asked := TStringList.Create;
+end;
+
+destructor TLaterWork.Destroy;
+begin
+  Sources.Free;
+  Arrivals.Free;
+  Arrived.Free;
+  Asked.Free;
+  inherited;
+end;
+
+{ preload(), arrived() and bring() as globals of this work's engine }
+procedure TLaterWork.DefineNatives;
+
+  procedure DefineGlobal(const AName: UnicodeString; AFunction: TNativeFn);
+  begin
+    PushRoot(NewNativeFunction(AFunction, AName, 1));
+    Check(DefineOwn(GlobalObj, AtomOf(AName), RootAt(TempTop - 1), pfDefault), 'define ' + AName);
+    PopRoots(1);
+  end;
+
+begin
+  PreloadingEngine := Engine;
+  ArrivedModules := Arrived;
+  DefineGlobal('preload', PreloadNative);
+  DefineGlobal('arrived', ArrivedNative);
+  DefineGlobal('bring', BringNative);
+end;
+
+{ an ASource starting with ! is a module that cannot be had, with the rest as its error; one starting with @ has its
+  provider evaluate the module the rest names before it answers }
+procedure TLaterWork.Define(const AKey, ASource: UnicodeString);
+var
+  ErrorText: UnicodeString;
+begin
+  Sources.Values[string(AKey)] := string(ASource);
+  Check(Engine.DefineModuleProvider(AKey, Provide, ErrorText), ErrorText);
+end;
+
+procedure TLaterWork.Bring(const AKeys: array of string);
+var
+  I: Integer;
+begin
+  Arrivals.Clear;
+  Asked.Clear;
+  Asks := 0;
+  Rounds := 0;
+  FirstWave := '';
+  for I := 0 to High(AKeys) do Arrivals.Add(AKeys[I]);
+end;
+
+function TLaterWork.Provide(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Text: UnicodeString;
+  Namespace: TValue;
+begin
+  Inc(Asks);
+  if Asked.IndexOf(string(ASpecifier)) < 0 then Asked.Add(string(ASpecifier));
+  if Arrived.IndexOf(string(ASpecifier)) < 0 then
+  begin
+    if Serves and (Arrivals.IndexOf(string(ASpecifier)) < 0) then Arrivals.Add(string(ASpecifier));
+    AAnswer.Kind := mpaLater;
+    Exit(True);
+  end;
+  Text := UnicodeString(Sources.Values[string(ASpecifier)]);
+  if (Text <> '') and (Text[1] = '!') then Exit(ThrowTypeError(Copy(Text, 2, MaxInt)));
+  if (Text <> '') and (Text[1] = '@') and not EvaluateModuleNamespace(Copy(Text, 2, MaxInt), Namespace) then Exit(False);
+  if ASpecifier = PackedKey then
+  begin
+    AAnswer.Kind := mpaBytecode;
+    AAnswer.Bytecode := PackedBytes;
+    Exit(True);
+  end;
+  AAnswer.Kind := mpaSource;
+  AAnswer.Source := Text;
+  Result := True;
+end;
+
+function TLaterWork.Mark: QWord;
+begin
+  Result := 0;
+end;
+
+procedure TLaterWork.DiscardFrom(AMark: QWord);
+begin
+end;
+
+function TLaterWork.HasPending: Boolean;
+begin
+  Result := Arrivals.Count > 0;
+end;
+
+function TLaterWork.Pump(ATimeoutMs: Cardinal): Boolean;
+begin
+  Result := True;
+  if (ATimeoutMs = 0) or (Arrivals.Count = 0) then Exit;
+  if FirstWave = '' then FirstWave := Asked.CommaText;
+  repeat
+    Arrived.Add(Arrivals[0]);
+    Arrivals.Delete(0);
+  until not Serves or (Arrivals.Count = 0);
+  Inc(Rounds);
+  if Collects then
+  begin
+    CollectMinor;
+    CollectMajor;
+  end;
+  Check(Engine.ImportsWaiting, 'no import waits for ' + UnicodeString(Arrived[Arrived.Count - 1]));
+  Engine.ResumeImports;
+  if LingersMs > 0 then Sleep(LingersMs);
+end;
+
+procedure TLaterWork.Discard;
+begin
+  Arrivals.Clear;
+end;
+
+{ an import() waits for the modules of its graph a provider answers "later" for: every module that can be named is asked
+  for before any arrives, each evaluates once and in the usual order, and what cannot wait fails instead }
+procedure CheckLater;
+var
+  Engine: TGocciaEngine;
+  Work: TLaterWork;
+  R: TGocciaRunResult;
+  I: Integer;
+  Started: QWord;
+  PackedModule: TBytes;
+begin
+  // (a thread runs one engine at a time)
+  PackedModule := CompileModule('host:packed', 'import { b } from "host:b"; export const packed = b + 1;', False);
+  Engine := TGocciaEngine.Create;
+  Work := TLaterWork.Create(Engine);
+  try
+    Engine.ResultForm := grfString;
+    Engine.SourceKind := gskModule;
+    Engine.SetHostWork(Work);
+    Work.DefineNatives;
+    Work.Collects := True;
+
+    // a graph with a shared module and a cycle, one module at a time
+    Work.Define('host:root', 'import { a } from "host:a"; import { b } from "host:b"; log("root"); export const answer = a + b;');
+    Work.Define('host:a', 'import { shared } from "host:shared"; log("a"); export const a = shared;');
+    Work.Define('host:b', 'import { shared } from "host:shared"; import "host:root"; log("b"); export const b = shared + 2;');
+    Work.Define('host:shared', 'log("shared"); await null; export const shared = 20;');
+    Work.Bring(['host:root', 'host:b', 'host:a', 'host:shared']);
+    R := Engine.Run('/graph.mjs', 'globalThis.order = []; globalThis.log = (name) => { order.push(name); }; ' +
+      'const both = await Promise.all([import("host:root"), import("host:root"), import("host:b")]); ' +
+      'both[0].answer + ":" + (both[0] === both[1]) + ":" + both[2].b + ":" + order;');
+    Check(R.Ok and (R.ResultText = '42:true:22:shared,a,b,root'),
+      'a graph whose modules came later did not load: ' + R.ResultText + R.ErrorMessage);
+    Check(not Engine.ImportsWaiting, 'an import still waits after its modules arrived');
+    Check(Work.FirstWave = 'host:root,host:b', 'the first modules asked for were ' + UnicodeString(Work.FirstWave));
+
+    // the modules one module names are all asked for before the first arrives
+    Work.Define('host:wide', 'import "host:w1"; import "host:w2"; export { w3 } from "host:w3";');
+    for I := 1 to 3 do
+      Work.Define('host:w' + IntToStr(I), 'export const w' + IntToStr(I) + ' = ' + IntToStr(I) + ';');
+    Work.Arrived.Add('host:wide');
+    Work.Bring(['host:w3', 'host:w1', 'host:w2']);
+    R := Engine.Run('/wide.mjs', '(await import("host:wide")).w3;');
+    Check(R.Ok and (R.ResultText = '3'), 'a module''s later requests did not load: ' + R.ResultText + R.ErrorMessage);
+    Check(Work.FirstWave = 'host:wide,host:w1,host:w2,host:w3',
+      'the requests of one module were not asked for together: ' + UnicodeString(Work.FirstWave));
+
+    // a ladder of modules that each import the two below: each attempt walks a module once
+    for I := 1 to 40 do
+    begin
+      Work.Define('host:left' + IntToStr(I), 'import "host:left' + IntToStr(I - 1) + '"; import "host:right' +
+        IntToStr(I - 1) + '"; export const top = ' + IntToStr(I) + ';');
+      Work.Define('host:right' + IntToStr(I), 'import "host:left' + IntToStr(I - 1) + '"; import "host:right' +
+        IntToStr(I - 1) + '";');
+      Work.Arrived.Add('host:left' + IntToStr(I));
+      Work.Arrived.Add('host:right' + IntToStr(I));
+    end;
+    Work.Define('host:left0', '');
+    Work.Define('host:right0', '');
+    Work.Bring(['host:left0', 'host:right0']);
+    Started := GetTickCount64;
+    R := Engine.Run('/ladder.mjs', '(await import("host:left40")).top;');
+    Check(R.Ok and (R.ResultText = '40'), 'the ladder did not load: ' + R.ResultText + R.ErrorMessage);
+    Check(Work.Asks < 200, Format('the ladder''s 82 modules were asked for %d times', [Work.Asks]));
+    Check(GetTickCount64 - Started < 5000, 'the ladder took too long');
+
+    // a graph takes as many round trips as it is deep, however many modules it has
+    for I := 1 to 3 do
+    begin
+      Work.Define('host:branch' + IntToStr(I), 'import "host:leaf' + IntToStr(I) + '"; import "host:leaf' +
+        IntToStr(I + 1) + '";');
+      Work.Define('host:leaf' + IntToStr(I), '');
+    end;
+    Work.Define('host:leaf4', '');
+    Work.Define('host:tree', 'import "host:branch1"; import "host:branch2"; import "host:branch3"; export const t = 8;');
+    Work.Bring([]);
+    Work.Serves := True;
+    R := Engine.Run('/tree.mjs', '(await import("host:tree")).t;');
+    Work.Serves := False;
+    Check(R.Ok and (R.ResultText = '8'), 'the tree did not load: ' + R.ResultText + R.ErrorMessage);
+    Check(Work.Rounds = 3, Format('a graph three modules deep took %d round trips', [Work.Rounds]));
+
+    // a module that cannot be had fails the import at once, while another is still on its way; once that one is there
+    // too, an import of a part that does not need the missing module loads
+    Work.Define('host:partial', 'import "host:gone"; import { late } from "host:late"; export const p = late;');
+    Work.Define('host:gone', '!the server has no such module');
+    Work.Define('host:late', 'export const late = "late";');
+    Work.Arrived.Add('host:partial');
+    Work.Bring(['host:gone', 'host:late']);
+    R := Engine.Run('/partial.mjs', 'const first = await import("host:partial").catch((e) => e.message + ":" + ' +
+      'arrived("host:late")); const second = await import("host:late"); first + ":" + second.late;');
+    Check(R.Ok and (R.ResultText = 'the server has no such module:false:late'),
+      'a module that cannot be had did not fail its import: ' + R.ResultText + R.ErrorMessage);
+
+    // the same when the module that waits is asked for first
+    Work.Define('host:partial-too', 'import "host:later-still"; import "host:gone";');
+    Work.Define('host:later-still', '');
+    Work.Arrived.Add('host:partial-too');
+    Work.Bring([]);
+    R := Engine.Run('/partial-too.mjs', 'await import("host:partial-too").catch((e) => e.message + ":" + ' +
+      'arrived("host:later-still"));');
+    Check(R.Ok and (R.ResultText = 'the server has no such module:false'),
+      'a wait before an error hid it: ' + R.ResultText + R.ErrorMessage);
+
+    // a bytecode answer that came later
+    Work.PackedKey := 'host:packed';
+    Work.PackedBytes := PackedModule;
+    Work.Define('host:packed', '');
+    Work.Bring(['host:packed']);
+    R := Engine.Run('/packed.mjs', '(await import("host:packed")).packed;');
+    Check(R.Ok and (R.ResultText = '23') and (Work.Rounds = 1),
+      'a bytecode module that came later: ' + R.ResultText + R.ErrorMessage);
+
+    // import.defer() and an export * of a later module
+    Work.Define('host:star', 'export * from "host:starred"; export const own = 1;');
+    Work.Define('host:starred', 'log("starred"); export const other = 2;');
+    Work.Bring(['host:star', 'host:starred']);
+    R := Engine.Run('/defer.mjs', 'order.length = 0; const ns = await import.defer("host:star"); ' +
+      'const before = order.length; before + ":" + (ns.own + ns.other) + ":" + order;');
+    Check(R.Ok and (R.ResultText = '0:3:starred'), 'import.defer() did not wait: ' + R.ResultText + R.ErrorMessage);
+
+    // PreloadModule fetches a graph and runs none of it, a module with a top-level await included; an import() runs it
+    Work.Define('host:entry', 'import "host:awaits"; log("entry"); export const e = 1;');
+    Work.Define('host:awaits', 'log("awaits"); await null;');
+    Work.Bring(['host:entry', 'host:awaits']);
+    R := Engine.Run('/preload.mjs', 'order.length = 0; const nothing = await preload("host:entry"); ' +
+      'const before = order.length; await import("host:entry"); ' +
+      'const failed = await preload("host:gone").catch((e) => e.message); ' +
+      'nothing + ":" + before + ":" + order + ":" + failed;');
+    Check(R.Ok and (R.ResultText = 'undefined:0:awaits,entry:the server has no such module'),
+      'a preloaded graph ran early or not at all: ' + R.ResultText + R.ErrorMessage);
+    Check(Work.Asked.CommaText = 'host:entry,host:awaits,host:gone', 'an import asked again for what was preloaded: ' +
+      UnicodeString(Work.Asked.CommaText));
+
+    // a module of a cycle whose other member waits is not preloaded before that member's modules are there
+    Work.Define('host:p', 'import "host:r"; import "host:q"; log("p");');
+    Work.Define('host:r', 'import "host:p"; log("r");');
+    Work.Define('host:q', 'log("q");');
+    Work.Arrived.Add('host:p');
+    Work.Arrived.Add('host:r');
+    Work.Bring(['host:q']);
+    R := Engine.Run('/preload-cycle.mjs', 'order.length = 0; await Promise.all([import("host:p"), ' +
+      'preload("host:r").then(() => { log("preloaded"); })]); String(order);');
+    Check(R.Ok and (R.ResultText = 'r,q,p,preloaded'),
+      'a cycle was preloaded without all of its modules: ' + R.ResultText + R.ErrorMessage);
+
+    // a module that came later runs in the async context its import() was called in
+    Work.Define('host:context', 'export const seen = store.getStore();');
+    Work.Bring(['host:context']);
+    R := Engine.Run('/context.mjs', 'import { AsyncLocalStorage } from "node:async_hooks"; ' +
+      'globalThis.store = new AsyncLocalStorage(); (await store.run("mine", () => import("host:context"))).seen;');
+    Check(R.Ok and (R.ResultText = 'mine'), 'a later module''s async context: ' + R.ResultText + R.ErrorMessage);
+
+    // an entry's own imports cannot wait: the run fails with an error that names the module
+    Work.Define('host:never-there', 'export const n = 1;');
+    Work.Bring([]);
+    R := Engine.Run('/static.mjs', 'import { n } from "host:never-there"; n;');
+    Check(not R.Ok and
+      (Pos('The module ''host:never-there'' is not loaded yet: only an import() can wait for it', R.ErrorText) > 0),
+      'a static import of a later module: ' + R.ErrorName + ': ' + R.ErrorText);
+    Check(R.ErrorName = 'RuntimeError', 'a static import of a later module is a ' + R.ErrorName);
+
+    // nor can a load that starts inside a host callback, even while an import() is under way
+    Work.Define('host:nests', '@host:never-there');
+    Work.Arrived.Add('host:nests');
+    R := Engine.Run('/nests.mjs', 'await import("host:nests").catch((e) => e.name + ": " + e.message);');
+    Check(R.Ok and (R.ResultText = 'TypeError: The module ''host:never-there'' is not loaded yet: only an import() ' +
+      'can wait for it') and not Engine.ImportsWaiting,
+      'a load inside a provider: ' + R.ResultText + R.ErrorMessage);
+
+    // nobody brings the module: the run ends as one that waits for nothing, and its import is dropped
+    R := Engine.Run('/unanswered.mjs', 'await import("host:never-there");');
+    Check(not R.Ok and (R.Aborted = gaNone) and (Pos('did not settle', R.ErrorText) > 0),
+      'an import nothing resumes: ' + R.ErrorName + ': ' + R.ErrorText);
+    Check(not Engine.ImportsWaiting, 'a failed run left its waiting import');
+    Work.Arrived.Add('host:never-there');
+    R := Engine.Run('/answered.mjs', '(await import("host:never-there")).n;');
+    Check(R.Ok and (R.ResultText = '1'), 'a module that came after its run did not load: ' + R.ResultText + R.ErrorMessage);
+
+    // an import nothing awaited outlives a run that succeeded: resumed between runs, it goes on in the next, as a part
+    // of that run
+    Work.Define('host:between', 'globalThis.between = "ran";');
+    Work.Define('host:between-too', '!it never came');
+    R := Engine.Run('/leaves.mjs', 'import("host:between"); import("host:between-too").catch((e) => { ' +
+      'globalThis.failed = e.message; }); 1;');
+    Check(R.Ok and Engine.ImportsWaiting, 'a run that succeeded dropped its waiting imports: ' + R.ErrorMessage);
+    Work.Arrived.Add('host:between');
+    Work.Arrived.Add('host:between-too');
+    Engine.ResumeImports;
+    R := Engine.Run('/goes-on.mjs', 'const first = typeof between; await import("host:between"); first + ":" + between + ' +
+      '":" + failed;');
+    Check(R.Ok and (R.ResultText = 'undefined:ran:it never came') and not Engine.ImportsWaiting,
+      'imports resumed between runs: ' + R.ResultText + R.ErrorMessage);
+    Work.Define('host:rejects', '!it never came either');
+    Work.Bring([]);
+    R := Engine.Run('/leaves-too.mjs', 'import("host:rejects"); 1;');
+    Check(R.Ok and Engine.ImportsWaiting, 'the import does not wait: ' + R.ErrorMessage);
+    Work.Arrived.Add('host:rejects');
+    Engine.ResumeImports;
+    Engine.FailOnUnhandledRejection := True;
+    R := Engine.Run('/is-blamed.mjs', '1;');
+    Engine.FailOnUnhandledRejection := False;
+    Check(not R.Ok and (Pos('it never came either', R.ErrorText) > 0),
+      'a resumed import''s rejection is not the run''s it goes on in: ' + R.ResultText + R.ErrorMessage);
+
+    // a collection at every allocation, from the first attempt on
+    for I := 1 to 3 do
+      Work.Define('host:stress' + IntToStr(I), 'import "host:stress' + IntToStr(I mod 3 + 1) + '"; export const at = ' +
+        IntToStr(I) + ';');
+    Work.Bring(['host:stress2', 'host:stress1', 'host:stress3']);
+    GCStress := True;
+    try
+      R := Engine.Run('/stress.mjs', 'const done = await preload("host:stress1"); (await import("host:stress1")).at;');
+    finally
+      GCStress := False;
+    end;
+    Check(R.Ok and (R.ResultText = '1') and (Work.Rounds = 3), 'under garbage collection stress: ' + R.ResultText +
+      R.ErrorMessage);
+  finally
+    Engine.SetHostWork(nil);
+    Engine.Free;
+    Work.Free;
+  end;
+end;
+
+{ while a test file's suites are collected, a queued callback that throws drops the imports that wait, as it drops the
+  jobs behind it; a test its own deadline ended drops the ones it left }
+procedure CheckTestFiles;
+var
+  Engine: TGocciaEngine;
+  Work: TLaterWork;
+  R: TGocciaRunResult;
+  ErrorText, Report: UnicodeString;
+  Aborted: TGocciaAbort;
+begin
+  Engine := TGocciaEngine.Create;
+  Work := TLaterWork.Create(Engine);
+  try
+    Engine.SourceKind := gskModule;
+    Engine.TestMode := True;
+    TestTimeoutMs := 100;
+    Work.Define('host:slow', '');
+    Work.Define('host:slower', '');
+    Check(Engine.PrepareHost(ErrorText), ErrorText);
+    Check(InstallTestingAPI(ErrorText), ErrorText);
+    Work.DefineNatives;
+    R := Engine.Run('/waits.test.mjs', 'import("host:slow"); test("a", () => {});');
+    Check(R.Ok and Engine.ImportsWaiting, 'a test file''s import does not wait: ' + R.ErrorMessage);
+    R := Engine.Run('/throws.test.mjs', 'import("host:slow"); queueMicrotask(() => { throw new Error("thrown"); });');
+    Check(R.Ok and not Engine.ImportsWaiting, 'a throwing test file left its waiting imports: ' + R.ErrorMessage);
+    // (the import made before the tests still waits after it)
+    R := Engine.Run('/times-out.test.mjs', 'const some = async () => { for (const _ of Array(20).keys()) await null; }; ' +
+      'const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }; ' +
+      'globalThis.waiting = import("host:slow").then(() => { globalThis.came = true; }); ' +
+      'test("ends", async () => { import("host:slower").then(() => { globalThis.wrong = true; }); await some(); ' +
+      'for (const _ of endless); }); ' +
+      'test("goes on", async () => { bring("host:slow"); bring("host:slower"); await waiting; await some(); ' +
+      'expect(came).toBe(true); expect(globalThis.wrong).toBe(undefined); });');
+    Check(R.Ok, 'the test file: ' + R.ErrorMessage);
+    Check(Engine.RunTests(Report, ErrorText, Aborted), 'the tests: ' + ErrorText);
+    Check((Pos('TIMEOUT after 100ms', Report) > 0) and (Pos('"passed":2', Report) > 0) and (Pos('"failed":1', Report) > 0),
+      'a timed-out test''s import: ' + Report);
+  finally
+    TestTimeoutMs := 0;
+    Engine.Free;
+    Work.Free;
+  end;
+end;
+
+{ a module that comes in the very wait in which a test's time passes: the imports made before the test get it in the next
+  one, and the test's own do not }
+procedure CheckModuleAtTheTimeout;
+var
+  Engine: TGocciaEngine;
+  Work: TLaterWork;
+  R: TGocciaRunResult;
+  ErrorText, Report: UnicodeString;
+  Aborted: TGocciaAbort;
+begin
+  Engine := TGocciaEngine.Create;
+  Work := TLaterWork.Create(Engine);
+  try
+    Engine.SourceKind := gskModule;
+    Engine.TestMode := True;
+    Engine.SetHostWork(Work);
+    TestTimeoutMs := 100;
+    Work.LingersMs := 150;
+    Work.Define('host:slow', '');
+    Check(Engine.PrepareHost(ErrorText), ErrorText);
+    Check(InstallTestingAPI(ErrorText), ErrorText);
+    R := Engine.Run('/late.test.mjs', 'globalThis.waiting = import("host:slow").then(() => { globalThis.came = true; }); ' +
+      'test("ends", async () => { import("host:slow").then(() => { globalThis.wrong = true; }); await new Promise(() => {}); }); ' +
+      'test("goes on", async () => { await waiting; for (const _ of Array(20).keys()) await null; ' +
+      'expect(came).toBe(true); expect(globalThis.wrong).toBe(undefined); });');
+    Check(R.Ok and Engine.ImportsWaiting, 'the test file: ' + R.ErrorMessage);
+    Work.Bring(['host:slow']);
+    Check(Engine.RunTests(Report, ErrorText, Aborted), 'the tests: ' + ErrorText);
+    Check((Work.Rounds = 1) and (Pos('TIMEOUT after 100ms', Report) > 0) and (Pos('"passed":1', Report) > 0) and
+      (Pos('"failed":1', Report) > 0), 'a module that came as a test timed out: ' + Report);
+  finally
+    TestTimeoutMs := 0;
+    Engine.Free;
+    Work.Free;
+  end;
+end;
+
+{ a cycle whose one member failed to load: an import of the other fails with the same cause, not with a claim that the
+  first is still loading }
+procedure CheckFailedCycle;
+var
+  Engine: TGocciaEngine;
+  Work: TLaterWork;
+  R: TGocciaRunResult;
+begin
+  Engine := TGocciaEngine.Create;
+  Work := TLaterWork.Create(Engine);
+  try
+    Engine.ResultForm := grfString;
+    Engine.SourceKind := gskModule;
+    Work.Define('host:a', 'import "host:b"; import "host:gone"; export const a = 1;');
+    Work.Define('host:b', 'import "host:a"; export const b = 2;');
+    Work.Define('host:gone', '!no such module');
+    Work.Arrived.CommaText := 'host:a,host:b,host:gone';
+    Work.DefineNatives;
+    R := Engine.Run('/cycle.mjs', 'const first = await import("host:a").catch((e) => e.message); ' +
+      'const loaded = await preload("host:b").catch((e) => e.message); ' +
+      'const second = await import("host:b").catch((e) => e.message); first + ":" + loaded + ":" + second;');
+    Check(R.Ok and (R.ResultText = 'no such module:no such module:no such module'),
+      'the second member of a failed cycle: ' + R.ResultText + R.ErrorMessage);
+    Work.Sources.Values['host:gone'] := 'export const back = true;';
+    R := Engine.Run('/cycle-again.mjs', '(await import("host:b")).b;');
+    Check(R.Ok and (R.ResultText = '2'), 'the cycle did not load once its missing module was there: ' + R.ResultText +
+      R.ErrorMessage);
+
+    // a member that is loaded already leads to the one whose module cannot be had: the import fails for it, though
+    // another module of its graph never comes
+    Work.Define('host:top', 'import "host:never"; import "host:c";');
+    Work.Define('host:c', 'import "host:d";');
+    Work.Define('host:d', 'import "host:e";');
+    Work.Define('host:e', 'import "host:c"; import "host:missing";');
+    Work.Define('host:missing', '!nor this one');
+    Work.Define('host:never', '');
+    Work.Arrived.CommaText := 'host:top,host:c,host:d,host:e,host:missing';
+    Work.Bring([]);
+    R := Engine.Run('/behind.mjs', 'const first = await import("host:e").catch((e) => e.message); ' +
+      'const second = await import("host:top").catch((e) => e.message); first + ":" + second;');
+    Check(R.Ok and (R.ResultText = 'nor this one:nor this one') and not Engine.ImportsWaiting,
+      'an error behind a loaded module of a cycle: ' + R.ResultText + R.ErrorMessage);
+  finally
+    Engine.Free;
+    Work.Free;
+  end;
+end;
+
 begin
   CheckHeapCost;
   CheckBare;
@@ -680,5 +1219,9 @@ begin
   CheckGlobalsInsideRun;
   CheckSetupModuleSources;
   CheckProviders;
+  CheckFailedCycle;
+  CheckLater;
+  CheckTestFiles;
+  CheckModuleAtTheTimeout;
   WriteLn('Module providers: passed');
 end.

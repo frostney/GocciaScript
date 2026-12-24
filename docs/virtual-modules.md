@@ -1,5 +1,6 @@
 # Virtual Module Configuration
 
+<!-- search: module from a string or JSON, module in memory -->
 Virtual modules let a host supply ECMAScript modules without writing them to
 the ambient filesystem. Use them for host-provided application dependencies;
 use global injection only when application code must consume an implicit
@@ -132,6 +133,7 @@ records, values, evaluation state, and caches.
 
 ## Embedding API
 
+<!-- search: register or define a module from Pascal -->
 `TGocciaEngine` (`Goccia.Embed`) defines virtual modules before `Run`, after
 `PrepareHost`; each call returns False with the reason in `Err`:
 

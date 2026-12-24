@@ -29,7 +29,7 @@ port.on("message", (message: RunMessage) => {
     return receiveMessageOnPort(answers)?.message ?? null;
   };
   void runInWorker(message, post, {
-    icu: () => ask({ about: "icu" }),
+    icu: { name: ICU_DATA_FILE, load: () => ask({ about: "icu" }) },
     fetch: (request) => ask({ about: "fetch", request }) ?? new Uint8Array(0),
   });
 });

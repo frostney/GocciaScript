@@ -1,5 +1,6 @@
 # Precompiled bytecode modules
 
+<!-- search: precompile, compile once and run many times, ahead of time, gbc -->
 ## Executive Summary
 
 - GocciaBundler compiles a source file to a `.gbc` file without running it; GocciaRunner runs a `.gbc` entry and, with `--prefer-bytecode`, takes a `.gbc` companion for an import.

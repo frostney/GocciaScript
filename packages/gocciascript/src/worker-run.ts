@@ -13,13 +13,21 @@ const NO_ICU =
 export async function runInWorker(
   { module, request, cells }: RunMessage,
   post: (message: WorkerMessage) => void,
-  services: { icu: () => Uint8Array | null; fetch: FetchDeviceHandler },
+  services: {
+    /** ICU's data under its file's name, when the run is offered it. */
+    icu?: { name: string; load: () => Uint8Array | null };
+    fetch: FetchDeviceHandler;
+  },
 ): Promise<void> {
   let noIcu = false;
-  const loadIcu = () => {
-    const data = services.icu();
-    noIcu = data === null;
-    return data;
+  const { icu } = services;
+  const icuData = icu && {
+    name: icu.name,
+    load: () => {
+      const data = icu.load();
+      noIcu = data === null;
+      return data;
+    },
   };
   try {
     const result = await runWasi(module, {
@@ -32,7 +40,7 @@ export async function runInWorker(
       stdoutOverflow: "drop",
       fileSizeLimit: request.hostFileLimit,
       stop: cells?.subarray(CELL.STOP, CELL.STOP + 1),
-      icuData: { name: ICU_DATA_FILE, load: loadIcu },
+      icuData,
       fetchDevice: request.allowNet.length > 0 ? services.fetch : undefined,
       onHostWait: (waiting) => post({ type: "waiting", waiting }),
       onStart: () => post({ type: "started" }),

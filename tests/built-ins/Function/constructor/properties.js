@@ -48,4 +48,10 @@ describe("Function constructor properties", () => {
     expect("prototype" in f).toBe(true);
     expect(Reflect.has(f, "prototype")).toBe(true);
   });
+
+  test("lists prototype before a property added before its first use", () => {
+    const f = new Function();
+    f.foo = 1;
+    expect(Reflect.ownKeys(f)).toEqual(["length", "name", "prototype", "foo"]);
+  });
 });
