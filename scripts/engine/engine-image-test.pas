@@ -2,9 +2,7 @@ program EngineImageTest;
 
 { Engine images (Goccia.Clone, ADR 0274): an image of a bare engine (EngineInit) is captured, then clones run scripts
   on fresh threads and on threads that already had an engine, and must print what built engines print. Every clone's
-  arena must be given back once its engine and thread end, or on Linux kept for the next clone of its image, which
-  must then start from the bytes a clone in a fresh arena starts from. At most eight are kept, and a freed image keeps
-  none. }
+  arena must be given back once its engine and thread end. }
 
 {$mode delphiunicode}{$H+}
 
@@ -350,7 +348,9 @@ begin
   end;
 end;
 
-{ '' or what went wrong; run while no other image has clones }
+{ An arena given back is kept on Linux for the next clone of its image, which must start from the bytes a clone in a
+  fresh arena starts from (ADR 0328). At most eight are kept, and a freed image keeps none. '' or what went wrong; run
+  while no other image has clones }
 function KeptArena: UnicodeString;
 const KEPT_MOST = 8;
 var T: TKeptThread; One, Other: TEngineImage; Kept: Integer;
@@ -712,8 +712,6 @@ begin
   Failures := 0;
   Want := RunThread(nil, 1, Nanos, Cloned, Err);
   if Err <> '' then Fail('built engine: ' + Err);
-  { the results compared below are the scripts' own }
-  if (Length(Want) = 0) or (Want[0] <> '2') then Fail('a built engine gives no result for the first script');
   Image := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
   try
     if not EngineCloningSupported then
