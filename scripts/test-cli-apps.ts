@@ -24665,7 +24665,7 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
       ].join("\n"),
     );
     const profFnRes = runRaw([RUNNER, "--profile=functions", profFile]);
-    if (profFnRes.exitCode !== 0 || !profFnRes.combined.includes(`${profFile}:5`)) {
+    if (profFnRes.exitCode !== 0 || !`${profFnRes.combined}\n`.includes(`${profFile}:5\n`)) {
       throw new Error(`prof.jsx --profile=functions: expected ${profFile}:5, got:\n${profFnRes.combined}`);
     }
     const profCompileRes = runRaw([RUNNER, "--profile=compile", profFile]);

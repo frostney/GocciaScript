@@ -280,6 +280,8 @@ begin
         OrigLine, OrigCol)).ToBe(True);
       Expect<string>(SourceFile).ToBe('input.jsx');
       Expect<Integer>(OrigLine).ToBe(2); // 0-based line 3
+      // the start of its segment: the `;` after the closing tag
+      Expect<Integer>(OrigCol).ToBe(4);
     finally
       Consumer.Free;
     end;

@@ -11644,15 +11644,19 @@ begin
   finally
     if C.Prof <> nil then
     begin
-      { the functions' final names (a binding names a function after its body compiled) }
-      if Done then
-      begin
-        C.Prof.EndCompile('<module>', Result^.CodeLen);
-        C.ProfNameAll(Result);
-      end
-      else
-        C.Prof.EndCompile('', -1);
-      if SourceMap <> nil then C.Prof.PopSourceMap;
+      { the functions' final names (a binding names a function after its body compiled); the names' positions are
+        read through the map }
+      try
+        if Done then
+        begin
+          C.Prof.EndCompile('<module>', Result^.CodeLen);
+          C.ProfNameAll(Result);
+        end
+        else
+          C.Prof.EndCompile('', -1);
+      finally
+        if SourceMap <> nil then C.Prof.PopSourceMap;
+      end;
       C.ProfPositions.Free;
     end;
     MI.Free;

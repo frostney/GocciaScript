@@ -988,7 +988,7 @@ outside the repository.
 
 ### JSX Source Map Integration
 
-When coverage is used with `.jsx`/`.tsx` files, the JSX transformer produces a source map that maps transformed (post-JSX) coordinates back to the original source. The report writer can translate the location of every statement, branch path and function through such a map (`TGocciaSourceMap.Translate`), but no host registers it with the coverage tracker, so lcov and JSON reports give the positions the parser saw in the transformed source (see [Architecture](#architecture)). The CLI suite checks that a `.jsx` file's branches and functions are reported on their original lines.
+When coverage is used with `.jsx`/`.tsx` files, the JSX transformer produces a source map that maps transformed (post-JSX) coordinates back to the original source. The report writer can translate the location of every statement, branch path and function through such a map (`TGocciaSourceMap.Translate`), but no host registers it with the coverage tracker, so lcov and JSON reports give the positions the parser saw in the transformed source (see [Architecture](#architecture)).
 
 ### Architecture
 
