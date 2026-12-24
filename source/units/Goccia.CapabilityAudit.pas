@@ -26,7 +26,8 @@ type
     gckFunctionConstructor,
     gckShadowRealm,
     { A call of a realm's %eval%, direct or indirect. PrepareHost removes
-      the global eval, so only an engine without a host has one. }
+      the global eval, so only an engine that skips it, such as the
+      conformance host (goccia --test262), has one. }
     gckEval,
     gckSandboxFileSystem,
     gckCapabilitiesEffective,
