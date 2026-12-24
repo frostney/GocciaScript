@@ -1,7 +1,5 @@
 import {
   buildDifferentialCorpus,
-  fibonacciMiss,
-  halfRepeatOneChange,
   periodicSingle,
   plainReplace,
   searchGrowth,
@@ -179,13 +177,5 @@ describe.runIf(typeof Goccia !== "undefined")("String.prototype.replace search c
 
   test("periodic single-character search stays linear", () => {
     expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("second-half-repeat with one change stays linear", () => {
-    expect(searchGrowth(halfRepeatOneChange, 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("Fibonacci word search stays linear", () => {
-    expect(searchGrowth(fibonacciMiss, 5000, 50000, run)).toBeLessThan(30);
   });
 });

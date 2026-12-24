@@ -1900,10 +1900,17 @@ begin
   Result := -1;
 end;
 
+{ how many characters from the start of A and B are equal, at most N; the first is known to be }
+function CommonPrefix(A, B: PWideChar; N: Integer): Integer; noinline;
+begin
+  Result := 1;
+  while (Result < N) and (A[Result] = B[Result]) do Inc(Result);
+end;
+
 { the first index at or after From (an Int64: a script's position is clamped here, never truncated first) where Sub
   starts in S, or -1. Plan keeps a prepared Two-Way factorization across repeated searches (split, replaceAll). }
 function FindInPlan(S, Sub: PStr; From: Int64; var Plan: TStringSearchPlan): Integer;
-var I, J, N, Last, Start: Integer; P, Q, PI: PWideChar; F, F2: WideChar; Work: Int64;
+var I, J, N, Last, Start: Integer; P, Q: PWideChar; F: WideChar; Work: Int64;
 begin
   if From > S^.Len then From := S^.Len;
   if From < 0 then From := 0;
@@ -1916,27 +1923,6 @@ begin
   P := StrChars(S);
   Q := StrChars(Sub);
   F := Q[0];
-  if N = 1 then
-  begin
-    I := Start;
-    while I <= Last do
-    begin
-      if P[I] = F then Exit(I);
-      Inc(I);
-    end;
-    Exit(-1);
-  end;
-  if N = 2 then
-  begin
-    F2 := Q[1];
-    I := Start;
-    while I <= Last do
-    begin
-      if (P[I] = F) and (P[I + 1] = F2) then Exit(I);
-      Inc(I);
-    end;
-    Exit(-1);
-  end;
   if Plan.Prepared then Exit(FindInTwoWay(P, S^.Len, Q, N, Start, Plan));
   Work := 0;
   I := Start;
@@ -1944,13 +1930,15 @@ begin
   begin
     if P[I] = F then
     begin
-      PI := P + I;
-      J := 1;
-      while (J < N) and (PI[J] = Q[J]) do Inc(J);
+      J := CommonPrefix(P + I, Q, N);
       if J = N then Exit(I);
-      Inc(Work, J);
-      if Work > Int64(I - Start) * 2 + STRING_SEARCH_FALLBACK_SLACK then
-        Exit(FindInTwoWay(P, S^.Len, Q, N, I + 1, Plan));
+      { a difference at the second character costs one comparison per position at most: only longer ones count }
+      if J > 1 then
+      begin
+        Inc(Work, J);
+        if Work > Int64(I - Start) * 2 + STRING_SEARCH_FALLBACK_SLACK then
+          Exit(FindInTwoWay(P, S^.Len, Q, N, I + 1, Plan));
+      end;
     end;
     Inc(I);
   end;
@@ -1966,7 +1954,7 @@ end;
 
 { the last index at or before X (an Int64: clamped here) where Sub starts in S, or -1 }
 function LastFindIn(S, Sub: PStr; X: Int64): Integer;
-var I, J, N, Start, LastIdx: Integer; P, Q, PI: PWideChar; L, L2: WideChar; Work: Int64;
+var I, J, N, Start, LastIdx: Integer; P, Q, PI: PWideChar; L: WideChar; Work: Int64;
 begin
   if X < 0 then X := 0;
   N := Sub^.Len;
@@ -1979,27 +1967,6 @@ begin
   Q := StrChars(Sub);
   LastIdx := N - 1;
   L := Q[LastIdx];
-  if N = 1 then
-  begin
-    I := Start;
-    while I >= 0 do
-    begin
-      if P[I] = L then Exit(I);
-      Dec(I);
-    end;
-    Exit(-1);
-  end;
-  if N = 2 then
-  begin
-    L2 := Q[0];
-    I := Start;
-    while I >= 0 do
-    begin
-      if (P[I + 1] = L) and (P[I] = L2) then Exit(I);
-      Dec(I);
-    end;
-    Exit(-1);
-  end;
   Work := 0;
   I := Start;
   while I >= 0 do
@@ -2010,9 +1977,13 @@ begin
       J := LastIdx - 1;
       while (J >= 0) and (PI[J] = Q[J]) do Dec(J);
       if J < 0 then Exit(I);
-      Inc(Work, LastIdx - J);
-      if Work > Int64(Start - I) * 2 + STRING_SEARCH_FALLBACK_SLACK then
-        Exit(LastFindInTwoWay(P, Q, N, I - 1));
+      { as in FindInPlan, a difference at the second character compared does not count }
+      if J < LastIdx - 1 then
+      begin
+        Inc(Work, LastIdx - J);
+        if Work > Int64(Start - I) * 2 + STRING_SEARCH_FALLBACK_SLACK then
+          Exit(LastFindInTwoWay(P, Q, N, I - 1));
+      end;
     end;
     Dec(I);
   end;

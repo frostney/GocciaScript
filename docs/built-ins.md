@@ -218,7 +218,7 @@ String prototype methods are implemented on string values:
 
 `replace`, `replaceAll`, `split`, `match`, `matchAll`, and `search` also honor custom objects implementing the corresponding `Symbol.replace`, `Symbol.split`, `Symbol.match`, `Symbol.matchAll`, or `Symbol.search` hooks.
 
-Plain string searches in `indexOf`, `lastIndexOf`, `includes`, `split`, `replace`, and `replaceAll` run in linear worst-case time in the lengths of the text and search string together with constant extra space, switching from a direct scan to Crochemore–Perrin Two-Way search on repetitive mismatches and reusing the prepared factorization across the matches of `split` and `replaceAll`.
+`indexOf`, `lastIndexOf`, `includes`, and `split`, `replace`, and `replaceAll` with a string to search for take time proportional to the lengths of the two strings, also when both repeat the same characters.
 
 `[Symbol.iterator]()` returns an iterator that yields individual characters.
 

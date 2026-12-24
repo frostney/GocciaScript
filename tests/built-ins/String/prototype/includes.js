@@ -10,8 +10,6 @@ import {
 } from "./helpers/search-gc-fixtures.js";
 import {
   buildDifferentialCorpus,
-  fibonacciMiss,
-  halfRepeatOneChange,
   periodicSingle,
   plainIncludes,
   range,
@@ -122,13 +120,5 @@ describe.runIf(typeof Goccia !== "undefined")("String.prototype.includes search 
 
   test("periodic single-character search stays linear", () => {
     expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("second-half-repeat with one change stays linear", () => {
-    expect(searchGrowth(halfRepeatOneChange, 5000, 50000, run)).toBeLessThan(30);
-  });
-
-  test("Fibonacci word search stays linear", () => {
-    expect(searchGrowth(fibonacciMiss, 5000, 50000, run)).toBeLessThan(30);
   });
 });

@@ -12874,8 +12874,8 @@ const REGEXP_DEADLINE_CASES: {
     setup: (scale) => `const re = new RegExp("b" + "(a)".repeat(${1_500 * scale}));`,
     call: "text.split(re).length",
   },
-  // a needle that nearly matches before each match, with an empty replacement so finding the positions is most of
-  // the call even with linear Two-Way search (and fits a 32-bit build's 700 MB at scale 16)
+  // a needle that nearly matches before each match; the empty replacement leaves the search for the positions as most
+  // of the call. At most 8,000,000 matches: the text and the result fit a 32-bit build's 700 MB
   {
     name: "A replaceAll of a string, its search for the positions",
     build: (scale) => `("a".repeat(11) + "b").repeat(${Math.min(500_000 * scale, 8_000_000)})`,

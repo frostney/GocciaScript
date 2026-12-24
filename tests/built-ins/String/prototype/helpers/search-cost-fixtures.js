@@ -1,5 +1,5 @@
 // Shared reference searches, generated repetitive/surrogate corpora, and paired-round
-// linear-growth helpers for String.prototype search methods (#3389).
+// linear-growth helpers for String.prototype search methods.
 
 export const range = (length) => Array.from({ length }, (_, index) => index);
 

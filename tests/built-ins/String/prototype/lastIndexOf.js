@@ -119,8 +119,11 @@ describe("String.prototype.lastIndexOf", () => {
 describe.runIf(typeof Goccia !== "undefined")("String.prototype.lastIndexOf search cost", () => {
   const run = (h, p) => h.lastIndexOf(p);
 
-  test("periodic single-character reverse search stays linear", () => {
+  test("a search text whose first character never matches stays linear", () => {
     expect(searchGrowth(reversedCase(periodicSingle), 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("a search text whose last character never matches stays linear", () => {
     expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
   });
 
