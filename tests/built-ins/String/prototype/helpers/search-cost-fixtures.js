@@ -152,6 +152,10 @@ export const buildDifferentialCorpus = () => {
     ["a".repeat(160) + "b", "a".repeat(80) + "b"],
     ["a".repeat(160), "a".repeat(80) + "b"],
     ["b" + "a".repeat(160), "b" + "a".repeat(80)],
+    // The first position's partial match hands over to Two-Way, and the only match is one position after it, forwards
+    // in the first pair and backwards in the second
+    ["a".repeat(81) + "b", "a".repeat(80) + "b"],
+    ["b" + "a".repeat(81), "b" + "a".repeat(80)],
     ["ab".repeat(90) + "a", "ab".repeat(40) + "a"],
     ["ab".repeat(90) + "c", "ab".repeat(40) + "d"],
     ["\uD800\uDC00".repeat(80) + "\uD800", "\uD800\uDC00".repeat(35) + "\uD800"],

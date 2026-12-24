@@ -1632,7 +1632,9 @@ end;
 type
   { Crochemore-Perrin Two-Way critical factorization of a non-empty search string.
     Holds only scalar values (no pointers into heap strings), so split and replaceAll
-    can keep it on the stack across allocations, collections and script callbacks. }
+    can keep it on the stack across allocations, collections and script callbacks.
+    PrepareTwoWay's plan is for FindInTwoWay; PrepareTwoWayReverse's reads the search string
+    from its end and stays inside LastFindInTwoWay. }
   TStringSearchPlan = record
     Prepared: Boolean;
     Periodic: Boolean;
@@ -1646,9 +1648,10 @@ const
   { the shortest partial match that counts towards the switch }
   STRING_SEARCH_COUNTED_MATCH = 8;
 
-{ Maximal suffix of Q[0..N-1] under standard (Invert = False) or reversed (Invert = True)
-  character order; Crochemore & Perrin, "Two-Way String-Matching", JACM 38(3), 1991. }
-procedure MaximalSuffix(Q: PWideChar; N: Integer; Invert: Boolean; out Ell, Per: Integer);
+{ Maximal suffix of the N characters Q[0], Q[Step], Q[2 * Step], ... under standard (Invert = False) or
+  reversed (Invert = True) character order: Step is 1 for a search string read forwards, and -1 with Q at its last
+  character for one read backwards; Crochemore & Perrin, "Two-Way String-Matching", JACM 38(3), 1991. }
+procedure MaximalSuffix(Q: PWideChar; Step, N: Integer; Invert: Boolean; out Ell, Per: Integer);
 var Ms, J, K, P: Integer; A, B: WideChar;
 begin
   Ms := -1;
@@ -1657,8 +1660,8 @@ begin
   P := 1;
   while J + K < N do
   begin
-    A := Q[J + K];
-    B := Q[Ms + K];
+    A := Q[(J + K) * Step];
+    B := Q[(Ms + K) * Step];
     if A = B then
     begin
       if K = P then begin Inc(J, P); K := 1; end
@@ -1685,8 +1688,8 @@ end;
 procedure PrepareTwoWay(Q: PWideChar; N: Integer; out Plan: TStringSearchPlan); noinline;
 var Ell1, P1, Ell2, P2, Ell, Per: Integer;
 begin
-  MaximalSuffix(Q, N, False, Ell1, P1);
-  MaximalSuffix(Q, N, True, Ell2, P2);
+  MaximalSuffix(Q, 1, N, False, Ell1, P1);
+  MaximalSuffix(Q, 1, N, True, Ell2, P2);
   if Ell1 >= Ell2 then begin Ell := Ell1; Per := P1; end
   else begin Ell := Ell2; Per := P2; end;
   Plan.Prepared := True;
@@ -1705,6 +1708,8 @@ begin
   end;
 end;
 
+{ the Two-Way search from From on. LastFindInTwoWay below is the same search read from the end: a change to one belongs
+  in the other. They stay apart so that neither pays for a direction at each character }
 function FindInTwoWay(P: PWideChar; SLen: Integer; Q: PWideChar; N, From: Integer;
   var Plan: TStringSearchPlan): Integer; noinline;
 var Last, Pos_, Ell, Per, Mem, I, J: Integer; Pivot: WideChar;
@@ -1775,46 +1780,11 @@ begin
   Result := -1;
 end;
 
-procedure MaximalSuffixReverse(Q: PWideChar; N: Integer; Invert: Boolean; out Ell, Per: Integer);
-var Ms, J, K, P, LastIdx: Integer; A, B: WideChar;
-begin
-  LastIdx := N - 1;
-  Ms := -1;
-  J := 0;
-  K := 1;
-  P := 1;
-  while J + K < N do
-  begin
-    A := Q[LastIdx - (J + K)];
-    B := Q[LastIdx - (Ms + K)];
-    if A = B then
-    begin
-      if K = P then begin Inc(J, P); K := 1; end
-      else Inc(K);
-    end
-    else if (not Invert and (A < B)) or (Invert and (A > B)) then
-    begin
-      Inc(J, K);
-      K := 1;
-      P := J - Ms;
-    end
-    else
-    begin
-      Ms := J;
-      J := Ms + 1;
-      K := 1;
-      P := 1;
-    end;
-  end;
-  Ell := Ms + 1;
-  Per := P;
-end;
-
 procedure PrepareTwoWayReverse(Q: PWideChar; N: Integer; out Plan: TStringSearchPlan); noinline;
 var Ell1, P1, Ell2, P2, Ell, Per: Integer;
 begin
-  MaximalSuffixReverse(Q, N, False, Ell1, P1);
-  MaximalSuffixReverse(Q, N, True, Ell2, P2);
+  MaximalSuffix(Q + (N - 1), -1, N, False, Ell1, P1);
+  MaximalSuffix(Q + (N - 1), -1, N, True, Ell2, P2);
   if Ell1 >= Ell2 then begin Ell := Ell1; Per := P1; end
   else begin Ell := Ell2; Per := P2; end;
   Plan.Prepared := True;
@@ -1833,6 +1803,7 @@ begin
   end;
 end;
 
+{ FindInTwoWay read from the end, from Start down to 0: a change to one belongs in the other }
 function LastFindInTwoWay(P, Q: PWideChar; N, Start: Integer): Integer; noinline;
 var Plan: TStringSearchPlan; Base, LastIdx, Pos_, Ell, Per, Mem, I, J: Integer; Pivot: WideChar;
 begin
@@ -1933,7 +1904,8 @@ begin
   Result := Integer(At - P);
 end;
 
-{ ScanForward from Start down to 0, comparing from the last character: Result is below 0 when none is left }
+{ ScanForward from Start down to 0, comparing from the last character: Result is below 0 when none is left. A change to
+  one belongs in the other }
 function ScanBackward(P, Q: PWideChar; N, Start: Integer; out Found: Boolean): Integer;
 var LastChar, Stop: PWideChar; J: Integer; L: WideChar; Work: Int64;
 begin
