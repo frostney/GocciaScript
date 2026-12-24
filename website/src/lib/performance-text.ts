@@ -79,7 +79,8 @@ export type Figures = {
 
 const cell = (ratio: number | null) => (ratio === null ? "–" : times(ratio));
 
-/** The figures behind the charts, for the page's tables and the Markdown. */
+/** The figures behind the charts, for the page's tables and the Markdown. A
+ *  table without rows is left out. */
 export function performanceFigures(
   data: PerformanceSuiteView,
   suite: PerformanceSuite,
@@ -118,20 +119,16 @@ export function performanceFigures(
         cell(interpreter),
       ]),
     },
-    ...(cpu
-      ? [
-          {
-            title: `Every run on ${cpu.name}`,
-            columns: ["Run", "With the JIT", "Interpreter only"],
-            rows: cpu.trend
-              .map(({ at, jit, interpreter }) => [
-                dayAndTime(at),
-                cell(jit),
-                cell(interpreter),
-              ])
-              .reverse(),
-          },
-        ]
-      : []),
-  ];
+    {
+      title: `Every run on ${cpu?.name}`,
+      columns: ["Run", "With the JIT", "Interpreter only"],
+      rows: (cpu?.trend ?? [])
+        .map(({ at, jit, interpreter }) => [
+          dayAndTime(at),
+          cell(jit),
+          cell(interpreter),
+        ])
+        .reverse(),
+    },
+  ].filter(({ rows }) => rows.length > 0);
 }
