@@ -828,7 +828,7 @@ A character outside the Basic Multilingual Plane is one character, as `☃` is, 
 
 As in GNU `sed` and macOS `sed`, each command of a script ends at a `;`, a line break or the end of the script, and blanks may come before that end. Separators may stand several in a row and at the start or end of a script, and each `-e` script ends its last command. A carriage return ends a command too, alone or before a line feed. After `p`, `d`, `q`, `=` or `y`, GNU `sed` refuses both, and macOS `sed` refuses a lone one before another command.
 
-Anything else after a command stops `sed` with exit code 2 and no output: `sed 3p5p` stops with `sed: extra characters after p command: 5`, where `sed '3p;5p'` prints lines 3 and 5 twice. As in GNU `sed` and macOS `sed`, `q` takes one address at most: `sed 1,2q` stops with `sed: q command only uses one address` and exit code 2, while the other commands, `=` included, take two. When another part of the script is refused for its own reason, such as an unsupported command, that error is the one `sed` gives.
+Anything else after a command stops `sed` with exit code 2 and no output: `sed 3p5p` stops with `sed: extra characters after p command: 5`, where `sed '3p;5p'` prints lines 3 and 5 twice. As in GNU `sed` and macOS `sed`, `q` takes one address at most: `sed 1,2q` stops with `sed: q command only uses one address` and exit code 2, while the other commands take two, and so does `=`, as in GNU `sed` (macOS `sed` refuses `1,2=`). When another part of the script is refused for its own reason, such as an unsupported command, that error is the one `sed` gives.
 
 `failureKind` says **why** a run ended, so an orchestrating script does not have to match on `error` text to tell a buggy child from one that hit a ceiling:
 
