@@ -46,6 +46,16 @@ An external image in the Markdown, such as the README's badges, is sized at buil
 
 Where the text of a link is the name of a file of the docs, such as `testing.md`, the site shows the title of the page it leads to (`src/lib/remark-doc-links.ts`). `README.md` keeps its name.
 
+## The docs search
+
+"Search the docs", ⌘K, Ctrl+K and `/` open the search on every docs page and on `/docs`. A page only has the button: the dialog, about 35 KB, is loaded when the search is opened, and an answer is about 3 KB.
+
+- **The index.** `scripts/build-docs-search.ts` cuts every page at its headings (`src/lib/docs-sections.ts`) and writes the sections and their index to `src/generated/docs-search.json`. `dev` and `build` run it first, so while the dev server runs, restart it to find what you just wrote.
+- **The answers.** `/api/docs-search?q=` reads that file once and answers from memory (`src/lib/docs-search.ts`, [MiniSearch](https://github.com/lucaong/minisearch)). The CDN keeps each answer for the life of a deployment. The index, 6 MB, never goes to the browser.
+- **The order.** A word in a heading, or in the name or line `docs-groups.ts` gives a page, counts more than one in the text. Pages for users come before those for contributors, and decision records last. `src/__tests__/docs-search.test.ts` lists queries and what has to come first for each: add one there when you change the order, and look at the others.
+
+It was compared with three others in December 2026, over 380 pages and 47 queries a reader could type. Fumadocs' own search had the right page or section first for 10 of them, with 4.6 MB to download as a static index, or none through its route handler. Pagefind had 20, with 80 to 200 KB for a first search and 11 MB of files in the deployment. MiniSearch in the browser had 34, with 0.4 to 1.5 MB to download. On the server, with the order above, it has 42; that order was set with the same queries.
+
 ## Playground engines
 
 The playground runs real engine binaries, vendored at build time by

@@ -175,6 +175,9 @@ export const gocciaTheme = defineTheme({
         "--selectable-card-ring-color": "transparent",
       },
     },
+    // The search of the docs. Near the top its field stays put while the
+    // answers under it change, and is above the keyboard of a phone.
+    dialog: { base: { marginBlock: "clamp(1rem, 12dvh, 8rem) auto" } },
     "selectable-card-group": { base: { gap: "0" } },
     "selectable-card": {
       "selected:true": {

@@ -735,13 +735,15 @@ p:where(:not([class*="astryx-"])) {
   grid-template-columns: minmax(0, 1fr);
   padding-block: 1.5rem 4rem;
 }
-.docs-side,
+.docs-side > nav,
 .docs-outline {
   display: none;
-  position: sticky;
-  top: 4.5rem;
-  max-height: calc(100vh - 5.5rem);
-  overflow-y: auto;
+}
+/* A device without a keyboard needs no shortcut. */
+@media (hover: none) {
+  button[aria-keyshortcuts] kbd {
+    display: none;
+  }
 }
 .docs-menu {
   border-block: 1px solid var(--rule);
@@ -756,8 +758,15 @@ p:where(:not([class*="astryx-"])) {
     grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
     padding-block-start: 2.5rem;
   }
-  .docs-side {
-    display: block;
+  .docs-side,
+  .docs-outline {
+    position: sticky;
+    top: 4.5rem;
+    max-height: calc(100vh - 5.5rem);
+  }
+  .docs-side > nav {
+    display: flex;
+    overflow-y: auto;
   }
   .docs-menu {
     display: none;
@@ -769,6 +778,7 @@ p:where(:not([class*="astryx-"])) {
   }
   .docs-outline {
     display: block;
+    overflow-y: auto;
   }
 }
 

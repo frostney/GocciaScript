@@ -24,7 +24,12 @@ import path from "node:path";
 export const FUNCTION_BUDGET_BYTES = 200 * 1000 * 1000;
 
 /** The project directories an API route's function may carry files from. */
-const API_TRACE_ROOTS = ["node_modules/", "vendor/", ".next/"];
+const API_TRACE_ROOTS = [
+  "node_modules/",
+  "vendor/",
+  ".next/",
+  "src/generated/docs-search.json",
+];
 
 /** A traced file, its path relative to the project root; `bytes` is null when it is missing. */
 export type TracedFile = { path: string; bytes: number | null };

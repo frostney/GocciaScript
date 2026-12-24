@@ -34,7 +34,7 @@ export function DocsNav({
   // The page on show can be further down the list than the window shows.
   useEffect(() => {
     const item = nav.current?.querySelector(`a[href="${active}"]`);
-    const frame = nav.current?.parentElement;
+    const frame = nav.current;
     if (!item || !frame) return;
     const { top, bottom } = item.getBoundingClientRect();
     const seen = frame.getBoundingClientRect();
