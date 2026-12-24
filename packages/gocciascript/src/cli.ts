@@ -7,11 +7,11 @@
 import {
   closeSync,
   mkdtempSync,
+  opendirSync,
   openSync,
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +32,16 @@ Usage: gocciascript <file|directory|-> [options]
 The options are GocciaRunner's:
 `;
 
+/** One directory the user may not open, such as `/root`, would fail them all. */
+function canOpenDirectory(path: string): boolean {
+  try {
+    opendirSync(path).closeSync();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The host's directories by the names the module sees. The first is its
  *  current one. The others are those at the top of the file system, as a
  *  module cannot use one shared as "/" itself
@@ -44,8 +54,7 @@ function hostDirectories(): Record<string, string> {
   for (const name of readdirSync("/")) {
     const path = `/${name}`;
     if (path === cwd || path === "/dev" || path === "/proc") continue;
-    if (statSync(path, { throwIfNoEntry: false })?.isDirectory())
-      directories[path] = path;
+    if (canOpenDirectory(path)) directories[path] = path;
   }
   return directories;
 }
