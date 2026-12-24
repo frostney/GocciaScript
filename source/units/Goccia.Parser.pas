@@ -18044,7 +18044,7 @@ var
   function SkipType(const ADepth: Integer;
     const AAllowConditional: Boolean): Boolean;
   var
-    IsFunctionType, ReadonlyModifier: Boolean;
+    IsFunctionType, IsMappedType, ReadonlyModifier: Boolean;
     NameLexeme: string;
     NameStart, AbstractCurrent: Integer;
     AbstractLexer: TGocciaLexerCheckpoint;
@@ -18270,6 +18270,81 @@ var
       Result := SkipReturnType(AFunctionDepth);
     end;
 
+    // The `readonly` before a mapped type's key or the `?` after it, if any.
+    // A sign may come first, `-?` or `+readonly`, and then one has to follow.
+    function SkipMappedTypeModifier(const AReadonly: Boolean): Boolean;
+    var
+      HasModifier: Boolean;
+    begin
+      Result := not (PeekType in [gttPlus, gttMinus]);
+      if not Result then
+        AdvanceType;
+      if AReadonly then
+        HasModifier := PeekIsContextualKeyword(KEYWORD_READONLY)
+      else
+        HasModifier := PeekType = gttQuestion;
+      if not HasModifier then
+        Exit;
+      AdvanceType;
+      Result := True;
+    end;
+
+    // A mapped type, `{ -readonly [K in T as U]-?: V; }`, from after its '{'
+    // up to its '}'. When no `[K in` starts there, AIsMappedType is False and
+    // the cursor is back after the '{', where an object type's members start.
+    function SkipMappedType(out AIsMappedType: Boolean): Boolean;
+    var
+      SavedCurrent: Integer;
+      SavedLexer: TGocciaLexerCheckpoint;
+    begin
+      Result := False;
+      AIsMappedType := False;
+      SavedCurrent := FCurrent;
+      if Assigned(FLexer) then
+        SavedLexer := FLexer.CreateCheckpoint;
+      if SkipMappedTypeModifier(True) and (PeekType = gttLeftBracket) then
+      begin
+        AdvanceType;
+        if IsIdentifierBindingToken(PeekType) then
+        begin
+          AdvanceType;
+          AIsMappedType := PeekType = gttIn;
+        end;
+      end;
+      if not AIsMappedType then
+      begin
+        FCurrent := SavedCurrent;
+        if Assigned(FLexer) then
+          FLexer.RestoreCheckpoint(SavedLexer);
+        Exit;
+      end;
+      AdvanceType;
+      if not SkipType(ADepth + 1, True) then
+        Exit;
+      // The `as` clause, which renames the key.
+      if PeekType = gttAs then
+      begin
+        AdvanceType;
+        if not SkipType(ADepth + 1, True) then
+          Exit;
+      end;
+      if PeekType <> gttRightBracket then
+        Exit;
+      AdvanceType;
+      if not SkipMappedTypeModifier(False) then
+        Exit;
+      // Without a value type the values are `any`.
+      if PeekType = gttColon then
+      begin
+        AdvanceType;
+        if not SkipType(ADepth + 1, True) then
+          Exit;
+      end;
+      if PeekType = gttSemicolon then
+        AdvanceType;
+      Result := PeekType = gttRightBrace;
+    end;
+
   begin
     Result := False;
     if ADepth > MAX_TEMPLATE_TYPE_NESTING then
@@ -18409,12 +18484,15 @@ var
             end;
             AdvanceType;
           end;
-        // An object type of property signatures, `{ k: "v" }`, as in
-        // `keyof { k: 1 }`. A value such as `{ k: f() }` is not one.
+        // A mapped type, or an object type of property signatures,
+        // `{ k: "v" }`, as in `keyof { k: 1 }`. A value such as `{ k: f() }`
+        // is neither.
         gttLeftBrace:
           begin
             AdvanceType;
-            while PeekType <> gttRightBrace do
+            if not SkipMappedType(IsMappedType) and IsMappedType then
+              Exit;
+            while not IsMappedType and (PeekType <> gttRightBrace) do
             begin
               if not (IsIdentifierNameToken(PeekType) or
                       (PeekType in [gttString, gttNumber])) then
