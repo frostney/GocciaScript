@@ -15,23 +15,19 @@ GocciaScript is an ECMAScript engine for embedding, implemented in FreePascal, w
 
 ## Prerequisites
 
-Building GocciaScript needs [FreePascal](https://www.freepascal.org/) 3.3.1 from [fpc-toolchain](https://github.com/frostney/fpc-toolchain). The 3.2.2 that package managers install cannot build the engine.
-
-Clone the repository, install the compiler build it pins, and build the runner. On macOS and Linux:
+Install GocciaScript. On macOS and Linux:
 
 ```bash
-git clone https://github.com/frostney/GocciaScript.git
-cd GocciaScript
-
-curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
-export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
-
-./build.pas runner
+curl -fsSL https://www.gocciascript.dev/install | sh
 ```
 
-[Build from source](../README.md#build-from-source) has the details, and the steps for Windows.
+On Windows, in PowerShell:
 
-This produces `build/GocciaRunner`, the command you'll use to run every script in this tutorial.
+```powershell
+irm https://www.gocciascript.dev/install.ps1 | iex
+```
+
+This gives you `GocciaRunner`, the command you'll use to run every script in this tutorial. [Installing GocciaScript](installation.md) has the other ways. With a build from source, the command is `./build/GocciaRunner`.
 
 ## Hello, World
 
@@ -45,7 +41,7 @@ console.log(message);
 Run it:
 
 ```bash
-./build/GocciaRunner hello.js
+GocciaRunner hello.js
 ```
 
 You should see the script's output followed by a short run summary (the timings vary):
@@ -53,7 +49,7 @@ You should see the script's output followed by a short run summary (the timings 
 ```text
 Hello from GocciaScript!
 Running script (bytecode): hello.js
-  Lex: 24.21µs | Parse: 9.74µs | Compile: 46.62µs | Execute: 30.32µs | Total: 3.43ms
+  Lex: (in Compile) | Parse: (in Compile) | Compile: 45.08µs | Execute: 51.79µs | Total: 2.96ms
 ```
 
 That's it — GocciaScript files are plain `.js` files. No special extension, no transpilation step.
@@ -229,7 +225,7 @@ console.log(multiply(4, 5));  // 20
 Run the entry point:
 
 ```bash
-./build/GocciaRunner app.js
+GocciaRunner app.js
 ```
 
 You can also rename imports with `as`:

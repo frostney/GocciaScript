@@ -9,6 +9,7 @@ import {
   OptionText,
   PageSection,
   Prose,
+  SectionHeading,
   TextLink,
 } from "@/components/page-section";
 import { LimitControls, ProgramTabs, RunPanel } from "@/components/sandbox-run";
@@ -27,14 +28,6 @@ import {
   TASK,
 } from "@/lib/sandbox";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
-
-function SectionHeading({ id, children }: { id: string; children: string }) {
-  return (
-    <Heading id={id} level={2} type="display-3" textWrap="balance">
-      {children}
-    </Heading>
-  );
-}
 
 export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
   return (

@@ -202,6 +202,7 @@ export function RunPanel({
           {choices}
           {controls}
           <PanelOutput
+            isLive
             lines={[
               { text: `$ ${commandLine(sample, option)}`, tone: "dimmed" },
               ...output(),

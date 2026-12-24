@@ -356,8 +356,9 @@ irm https://www.gocciascript.dev/install.ps1 | iex
 
 The installers put `GocciaRunner`, `GocciaTestRunner` and `GocciaREPL` on your
 `PATH`. Each [release archive](https://github.com/frostney/GocciaScript/releases)
-carries the whole toolchain; see the
-[installation guide](https://www.gocciascript.dev/installation). The binaries
+carries the whole toolchain; see
+[Installing GocciaScript](docs/installation.md) for other directories, installing
+from an archive and removing it again. The binaries
 need only libraries the operating system provides: HTTPS uses the platform's
 TLS stack (OpenSSL on Linux), and `Intl` uses the system ICU when present and
 embedded data otherwise. From 0.19.0, each release and the nightly also carry
@@ -381,7 +382,9 @@ SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
 from the checkout's root, and on Linux and macOS `build.pas` compiles with it
-([Build System — Prerequisites](docs/build-system.md#prerequisites)):
+([Build System — Prerequisites](docs/build-system.md#prerequisites)). On Linux
+it needs `xz` to unpack, and the build needs GCC and the C library's files to
+link: on Debian and Ubuntu, `apt-get install gcc libc6-dev xz-utils`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
@@ -640,6 +643,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
+| [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |
 | [Running Code You Don't Trust](docs/sandbox.md) | A guide to sandbox mode: copied files, limits, calling it from Node.js and Python, and what to add around it |
 | [Capability Audit Events](docs/capability-audit.md) | Structured host capability decisions, embedding sink, and CLI JSONL output |
 | [Testing](docs/testing.md) | Test organization, running tests, coverage, CI |

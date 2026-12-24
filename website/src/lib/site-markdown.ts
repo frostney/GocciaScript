@@ -18,9 +18,7 @@ import {
 import { EXAMPLES, type Example } from "@/lib/examples";
 import {
   fetchLatestRelease,
-  GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
-  isPreStable,
   type ReleaseInfo,
 } from "@/lib/github";
 import {
@@ -41,12 +39,17 @@ import {
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
 import {
-  FPC_TOOLCHAIN_INSTALL_URL,
-  HOMEBREW_INSTALL_COMMAND,
-  QUICK_INSTALL_COMMANDS,
-  SOURCE_BUILD_COMMANDS,
-  SOURCE_BUILD_COMMANDS_WINDOWS,
-} from "@/lib/install-commands";
+  DOWNLOADS,
+  downloads,
+  FIRST_RUN,
+  INSTALLATION_DESCRIPTION,
+  INSTALLATION_INTRO,
+  INSTALLATION_TITLE,
+  installWays,
+  PIN,
+  SOURCE,
+  WASM,
+} from "@/lib/installation";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
@@ -148,20 +151,6 @@ function fence(code: string, language = ""): string {
 
 function list(items: string[]): string {
   return items.map((item) => `- ${item}`).join("\n");
-}
-
-function releaseSummary(release: ReleaseInfo | null): string {
-  if (!release) {
-    return `Latest release: see [GitHub Releases](${GITHUB_RELEASES_URL}).`;
-  }
-
-  const published = release.publishedAt
-    ? `, published ${release.publishedAt.slice(0, 10)}`
-    : "";
-  const prestable = isPreStable(release)
-    ? " Pre-1.0: the host API and flags may change between releases; pin a version."
-    : "";
-  return `Latest release: [${release.tagName}](${release.htmlUrl})${published}.${prestable}`;
 }
 
 function docPageForId(id: string) {
@@ -330,66 +319,71 @@ export function renderHomeMarkdown(
   ].join("\n");
 }
 
-async function installationMarkdown(): Promise<string> {
-  const release = await fetchLatestRelease();
-
+export function renderInstallationMarkdown(
+  release: ReleaseInfo | null,
+): string {
+  const samples = (all: readonly CodeSample[]) =>
+    all.flatMap((sample) => [
+      `${sample.label}:`,
+      "",
+      ...sampleLines(sample),
+      "",
+    ]);
   return [
-    frontmatter(
-      "Installation - GocciaScript",
-      "Install GocciaScript with Homebrew, a one-line installer, prebuilt binaries, or a source build.",
+    frontmatter("Installation - GocciaScript", INSTALLATION_DESCRIPTION),
+    "",
+    `# ${INSTALLATION_TITLE}`,
+    "",
+    `${INSTALLATION_INTRO} ${versionText(release)}`,
+    "",
+    ...installWays(release).flatMap((way) => [
+      `**${way.label}.** ${way.text} ${link(way.link)}`,
+      "",
+      ...sampleLines(way),
+      "",
+    ]),
+    `## ${FIRST_RUN.title}`,
+    "",
+    list(FIRST_RUN.programs.map(({ name, text }) => `\`${name}\` ${text}`)),
+    "",
+    ...samples([FIRST_RUN.sample]),
+    link(FIRST_RUN.link),
+    "",
+    `## ${PIN.title}`,
+    "",
+    PIN.text,
+    "",
+    ...samples(PIN.samples(release)),
+    link(PIN.link),
+    "",
+    `## ${DOWNLOADS.title}`,
+    "",
+    DOWNLOADS.text,
+    "",
+    list(
+      downloads(release).map(
+        ({ system, text, builds }) =>
+          `**${system}:** ${builds
+            .map(({ label, url, size }) => `[${label}](${url}) (${size})`)
+            .join(", ")}. ${text}`,
+      ),
     ),
     "",
-    "# Installation",
+    list(DOWNLOADS.links.map(link)),
     "",
-    "Pick the install method that fits your platform. Each release ships native binaries with GocciaScript's own compiler, VM and garbage collector, and no Node.js or other runtime underneath.",
+    `## ${WASM.title}`,
     "",
-    releaseSummary(release),
+    WASM.text,
     "",
-    "## Quick install",
+    ...samples(WASM.samples(release)),
+    link(WASM.link),
     "",
-    "macOS / Linux:",
+    `## ${SOURCE.title}`,
     "",
-    fence(QUICK_INSTALL_COMMANDS.macos, "sh"),
+    SOURCE.text,
     "",
-    "Windows PowerShell:",
-    "",
-    fence(QUICK_INSTALL_COMMANDS.windows, "powershell"),
-    "",
-    "You can inspect the install scripts directly at `/install` and `/install.ps1`.",
-    "",
-    "## Homebrew",
-    "",
-    "On macOS or Linux, install the latest release from the maintained `frostney/homebrew-tap`:",
-    "",
-    fence(HOMEBREW_INSTALL_COMMAND, "sh"),
-    "",
-    "## Pre-built binaries",
-    "",
-    `Download release archives from [GitHub Releases](${GITHUB_RELEASES_URL}). Each archive carries the whole toolchain — \`GocciaRunner\` (with its sandbox mode; \`GocciaScriptLoader\` before 0.14), \`GocciaScriptLoaderBare\`, \`GocciaTestRunner\`, \`GocciaTest262Runner\`, \`GocciaBundler\`, \`GocciaBenchmarkRunner\`, \`GocciaREPL\`, and \`GocciaFuzzHarness\` — alongside the \`tests/\`, \`fixtures/\`, \`benchmarks/\`, and \`examples/\` directories.`,
-    "",
-    "Everything unpacks into one versioned directory named after the archive (`gocciascript-<version>-<os>-<arch>/`), with every binary at its root. The quick-install scripts, and the manual commands on the [install page](/installation#binaries), both put exactly three binaries on your `PATH`: the runner (`GocciaRunner` from 0.14, `GocciaScriptLoader` before it), `GocciaTestRunner`, and `GocciaREPL`; the remaining tools are yours to copy out of that directory.",
-    "",
-    "## Build from source",
-    "",
-    `This needs FreePascal 3.3.1 from [fpc-toolchain](${FPC_TOOLCHAIN_INSTALL_URL}). The version that package managers have cannot build the engine. The commands install it beside any other.`,
-    "",
-    "macOS and Linux:",
-    "",
-    fence(SOURCE_BUILD_COMMANDS, "sh"),
-    "",
-    "Windows PowerShell:",
-    "",
-    fence(SOURCE_BUILD_COMMANDS_WINDOWS, "powershell"),
-    "",
-    "After the build, point your `PATH` at `./build`.",
-    "",
-    "## Next",
-    "",
-    list([
-      "[Read the docs](/docs)",
-      "[Try the playground](/playground?example=coffee-typed)",
-      `[Source on GitHub](${GITHUB_REPO_URL})`,
-    ]),
+    ...samples(SOURCE.samples),
+    link(SOURCE.link),
   ].join("\n");
 }
 
@@ -693,7 +687,7 @@ export async function createSiteMarkdown(
     case "docs":
       return docsMarkdown(route.id);
     case "installation":
-      return installationMarkdown();
+      return renderInstallationMarkdown(await fetchLatestRelease());
     case "compatibility": {
       const data = await loadTest262DashboardData();
       return renderCompatibilityMarkdown(data);
