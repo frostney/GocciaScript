@@ -35,3 +35,13 @@ describe("expect.arrayContaining compares symbol keys as toEqual does", () => {
     expect([{ [s]: 1 }]).not.toEqual(expect.arrayContaining([{}]));
   });
 });
+
+describe("expect.arrayContaining skips the received array's holes, as Vitest does", () => {
+  test("a hole holds no undefined element", () => {
+    expect([, 1]).not.toEqual(expect.arrayContaining([undefined]));
+  });
+
+  test("a hole matches nothing under expect.not.arrayContaining", () => {
+    expect([,]).toEqual(expect.not.arrayContaining([expect.objectContaining({})]));
+  });
+});

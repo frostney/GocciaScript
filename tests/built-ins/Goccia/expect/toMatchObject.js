@@ -1856,3 +1856,63 @@ describe("toMatchObject hands objectContaining and arrayContaining its subset ru
     expect(self).toMatchObject(n);
   });
 });
+
+describe("toMatchObject compares arrays as Vitest's eq does", () => {
+  const tagged = () => Object.defineProperty([1], Symbol.toStringTag, { value: "X" });
+  const named = () => Object.assign([1], { x: 1 });
+
+  test("two arrays whose Object.prototype.toString classes differ never match", () => {
+    expect(tagged()).not.toMatchObject([1]);
+    expect([1]).not.toMatchObject(tagged());
+    expect({ a: tagged() }).not.toMatchObject({ a: [1] });
+    expect(tagged()).not.toEqual([1]);
+  });
+
+  test("a named key on either side makes two arrays differ", () => {
+    expect(named()).not.toMatchObject([1]);
+    expect([1]).not.toMatchObject(named());
+    expect({ a: named() }).not.toMatchObject({ a: [1] });
+    expect(named()).toMatchObject(named());
+    expect(Object.assign([1], { x: { a: 1, b: 2 } })).toMatchObject(Object.assign([1], { x: { a: 1 } }));
+  });
+});
+
+describe("toMatchObject takes any expected value, as Vitest does", () => {
+  test("an identical primitive matches", () => {
+    expect(5).toMatchObject(5);
+    expect("a").toMatchObject("a");
+    expect(null).toMatchObject(null);
+    expect(undefined).toMatchObject(undefined);
+  });
+
+  test("a different value does not", () => {
+    expect(5).not.toMatchObject(6);
+    expect({}).not.toMatchObject(5);
+    expect(new Number(5)).not.toMatchObject(5);
+    expect(() => expect(5).not.toMatchObject(5)).toThrow("Expected 5 not to match object 5");
+  });
+});
+
+describe("toMatchObject compares two iterables as Vitest's iterableEquality does", () => {
+  const iterable = (xs) => ({ *[Symbol.iterator]() { yield* xs; } });
+  class SubSet extends Set {}
+
+  test("their constructors must match", () => {
+    expect(new SubSet([1])).not.toMatchObject(new Set([1]));
+    expect(new Set([1])).not.toMatchObject(iterable([1]));
+  });
+
+  test("what they yield is compared in order, each value as a shape", () => {
+    expect(iterable([{ a: 1, b: 2 }])).toMatchObject(iterable([{ a: 1 }]));
+    expect(iterable([1])).not.toMatchObject(iterable([2]));
+    expect(new URLSearchParams("a=1")).not.toMatchObject(new URLSearchParams("a=2"));
+  });
+
+  test("a typed array without an iterator is a shape of its keys", () => {
+    const noIterator = (a) => Object.defineProperty(a, Symbol.iterator, { value: undefined });
+    expect(noIterator(Object.assign(new Uint8Array([1]), { a: { x: 1, y: 2 } }))).toMatchObject(
+      noIterator(Object.assign(new Uint8Array([1]), { a: { x: 1 } })),
+    );
+    expect(noIterator(new Uint8Array([1, 2]))).toMatchObject(noIterator(new Uint8Array([1])));
+  });
+});

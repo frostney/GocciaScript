@@ -940,3 +940,14 @@ describe("toStrictEqual lists the expected keys of an error, String object or ty
     expect([typed.a]).not.toStrictEqual([typed.b]);
   });
 });
+
+describe("toStrictEqual compares every own enumerable key of an array, as Vitest does", () => {
+  test("a non-enumerable index differs from an element", () => {
+    expect(Object.defineProperty([1, 2], "0", { enumerable: false })).not.toStrictEqual([1, 2]);
+  });
+
+  test("a named key on either side makes two arrays differ, one holding undefined too", () => {
+    expect(Object.assign([1], { x: 1 })).not.toStrictEqual([1]);
+    expect(Object.assign([1], { x: undefined })).not.toStrictEqual([1]);
+  });
+});

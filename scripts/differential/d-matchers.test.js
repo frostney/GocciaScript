@@ -3008,3 +3008,143 @@ describe("the keys deep equality lists", () => {
     expect([{ a: 1, [s]: 2 }]).not.toEqual(expect.arrayContaining([{ a: 1 }]));
   });
 });
+
+describe("deep equality rules Vitest 4.1.10 applies to typed arrays, indices, errors, plain matchers and arrayContaining", () => {
+  test("1 typed array subclass", () => {
+    class U extends Uint8Array {}
+    expect(new U([1])).not.toEqual(new Uint8Array([1]));
+  });
+  test("2 own constructor", () => {
+    expect(Object.defineProperty(new Uint8Array([1]), "constructor", { value: Int8Array })).not.toEqual(new Uint8Array([1]));
+  });
+  test("3 index answered by a Proxy on the chain", () => {
+    const proto = new Proxy(Object.create(Array.prototype), {
+      has: (t, k) => k === "0" || Reflect.has(t, k),
+      get: (t, k, r) => (k === "0" ? 1 : Reflect.get(t, k, r)),
+    });
+    expect(Object.setPrototypeOf([, 2], proto)).not.toEqual([1, 2]);
+  });
+  test("4a non-enumerable index toEqual", () => {
+    const ne = Object.defineProperty([1, 2], "0", { enumerable: false });
+    expect(ne).toEqual([, 2]);
+  });
+  test("4b non-enumerable index toStrictEqual", () => {
+    const ne = Object.defineProperty([1, 2], "0", { enumerable: false });
+    expect(ne).not.toStrictEqual([1, 2]);
+  });
+  test("5 inherited cause", () => {
+    class C extends Error { get cause() { return { a: 1 }; } }
+    expect(new Error("e", { cause: { a: 2 } })).not.toEqual(new C("e"));
+  });
+  test("6 name compared with ===", () => {
+    const named = (n) => Object.defineProperty(new Error("e"), "name", { value: n });
+    expect(named({ a: 1 })).not.toEqual(named({ a: 1 }));
+  });
+  test("7 toMatchObject typed arrays without iterator", () => {
+    const noIter = (a) => Object.defineProperty(a, Symbol.iterator, { value: undefined });
+    expect(noIter(Object.assign(new Uint8Array([1]), { a: { x: 1, y: 2 } }))).toMatchObject(noIter(Object.assign(new Uint8Array([1]), { a: { x: 1 } })));
+  });
+  const str = (x) => Object.assign(new String("a"), x);
+  test("8a toContainEqual String objects", () => {
+    expect([str({ x: 1 })]).toContainEqual(str({ x: 2 }));
+  });
+  test("8b toHaveProperty String objects", () => {
+    expect({ p: str({ x: 1 }) }).toHaveProperty("p", str({ x: 2 }));
+  });
+  test("8c toBeOneOf String objects", () => {
+    expect(str({ x: 1 })).toBeOneOf([str({ x: 2 })]);
+  });
+  test("8d toHaveReturnedWith String objects", () => {
+    const f = vi.fn(() => str({ x: 1 }));
+    f();
+    expect(f).toHaveReturnedWith(str({ x: 2 }));
+    expect(f).toHaveLastReturnedWith(str({ x: 2 }));
+    expect(f).toHaveNthReturnedWith(1, str({ x: 2 }));
+  });
+  test("9a arrayContaining ignores a hole", () => {
+    expect([, 1]).not.toEqual(expect.arrayContaining([undefined]));
+  });
+  test("9b not.arrayContaining ignores a hole", () => {
+    expect([,]).toEqual(expect.not.arrayContaining([expect.objectContaining({})]));
+  });
+});
+
+describe("two iterables compare as Vitest's iterableEquality compares them", () => {
+  const iterable = (xs) => ({ *[Symbol.iterator]() { yield* xs; } });
+  class SubSet extends Set {}
+  class SubMap extends Map {}
+  test("URLSearchParams with different contents", () => {
+    expect(new URLSearchParams("a=1")).not.toEqual(new URLSearchParams("a=2"));
+  });
+  test("Headers with different contents", () => {
+    expect(new Headers({ a: "1" })).not.toEqual(new Headers({ a: "2" }));
+  });
+  test("custom iterables yielding different values", () => {
+    expect(iterable([1])).not.toEqual(iterable([2]));
+  });
+  test("a Set subclass and a Set", () => {
+    expect(new SubSet([1])).not.toEqual(new Set([1]));
+  });
+  test("a Map subclass and a Map", () => {
+    expect(new SubMap([[1, 1]])).not.toEqual(new Map([[1, 1]]));
+  });
+  test("custom iterables yielding equal values", () => {
+    expect(iterable([1])).toEqual(iterable([1]));
+  });
+  test("String object with an extra own property", () => {
+    expect(Object.assign(new String("a"), { x: 1 })).not.toEqual(new String("a"));
+  });
+});
+
+describe("toMatchObject compares two arrays' Object.prototype.toString classes", () => {
+  const tagged = () => Object.defineProperty([1], Symbol.toStringTag, { value: "X" });
+  test("received side", () => { expect(tagged()).not.toMatchObject([1]); });
+  test("expected side", () => { expect([1]).not.toMatchObject(tagged()); });
+  test("nested under a key", () => { expect({ a: tagged() }).not.toMatchObject({ a: [1] }); });
+  test("the same under toEqual", () => { expect(tagged()).not.toEqual([1]); });
+});
+
+describe("toMatchObject takes an expected value that is not an object", () => {
+  test("an identical number", () => { expect(5).toMatchObject(5); });
+  test("an identical string", () => { expect("a").toMatchObject("a"); });
+  test("null", () => { expect(null).toMatchObject(null); });
+  test("undefined", () => { expect(undefined).toMatchObject(undefined); });
+  test("negated", () => { expect(() => expect(5).not.toMatchObject(5)).toThrow(Error); });
+  test("a different number still fails", () => { expect(5).not.toMatchObject(6); });
+  test("an object against a number still fails", () => { expect({}).not.toMatchObject(5); });
+  test("boxed number against number", () => { expect(new Number(5)).not.toMatchObject(5); });
+});
+
+describe("an array's named keys take part in deep equality", () => {
+  const tagged = () => Object.assign([1], { x: 1 });
+  test("toEqual, extra key received", () => { expect(tagged()).not.toEqual([1]); });
+  test("toEqual, extra key expected", () => { expect([1]).not.toEqual(tagged()); });
+  test("toStrictEqual", () => { expect(tagged()).not.toStrictEqual([1]); });
+  test("toMatchObject, extra key received", () => { expect(tagged()).not.toMatchObject([1]); });
+  test("toMatchObject, extra key expected", () => { expect([1]).not.toMatchObject(tagged()); });
+  test("toMatchObject under a key", () => { expect({ a: tagged() }).not.toMatchObject({ a: [1] }); });
+  test("a match array is not a plain array", () => { expect("a".match(/a/)).not.toEqual(["a"]); });
+  test("the same key on both sides still matches", () => { expect(tagged()).toMatchObject(tagged()); });
+  test("a named key holding undefined is still ignored by toEqual", () => {
+    expect(Object.assign([1], { x: undefined })).toEqual([1]);
+  });
+});
+
+describe("an iterable's reads as Vitest's iterableEquality makes them", () => {
+  const generator = (xs) => ({ *g() { yield* xs; } }).g();
+  test("a generator that yields anything never equals itself", () => {
+    const g = generator([1]);
+    expect(g).not.toEqual(g);
+    expect(generator([])).toEqual(generator([]));
+  });
+  test("a size that differs ends the comparison before any iterator runs", () => {
+    let read = false;
+    const sized = (n) => Object.create({ get size() { return n; }, *[Symbol.iterator]() { read = true; yield 1; } });
+    expect(sized(1)).not.toEqual(sized(2));
+    expect(read).toBe(false);
+  });
+  test("an Immutable.js-style ordered list compares no own entries", () => {
+    const list = (x) => Object.assign(Object.create({ *[Symbol.iterator]() { yield 1; } }), { "@@__IMMUTABLE_LIST__@@": true, x });
+    expect(list(1)).toEqual(list(2));
+  });
+});
