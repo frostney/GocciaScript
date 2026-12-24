@@ -9,7 +9,7 @@ import {
   saveEngineChoice,
   WASM_EXNREF_PROBE,
 } from "@/lib/playground-engine";
-import { ModuleLoadError } from "@/lib/wasm-worker-protocol";
+import { ModuleNotLoaded } from "../../../packages/gocciascript/src/load-module";
 
 describe("runsInBrowser", () => {
   const base = {
@@ -55,14 +55,14 @@ describe("runsInBrowser", () => {
 
 describe("fallsBackToServer", () => {
   const loadFailure = new BrowserRunError(
-    new ModuleLoadError("HTTP 404", 404),
+    new ModuleNotLoaded("HTTP 404", 404),
     false,
   );
   const midRunFailure = new BrowserRunError(new Error("worker died"), true);
 
   test("a default run whose module never started goes to the server", () => {
     expect(fallsBackToServer(loadFailure, null)).toBe(true);
-    // A worker that could not be created, or a load deadline, also rejects
+    // A worker that could not be created, or one that says nothing, also rejects
     // before the module started.
     expect(fallsBackToServer(new Error("no worker"), null)).toBe(true);
   });

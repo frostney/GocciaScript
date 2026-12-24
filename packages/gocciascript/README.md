@@ -91,7 +91,9 @@ npm install gocciascript just-bash
 import { defineSandbox } from "eve/sandbox";
 import { GocciaSandbox } from "gocciascript/eve";
 
-export const environment = GocciaSandbox.environment({ timeoutMs: 1000 });
+export const environment = GocciaSandbox.environment({
+  timeoutMs: 1000,
+});
 export default defineSandbox(() => environment.open());
 ```
 
@@ -106,7 +108,15 @@ export default defineAgent({
 });
 ```
 
-Tell the model how to write scripts: add `guidance` to its instructions ([Syntax](#syntax)).
+Tell the model how to write scripts ([Syntax](#syntax)):
+
+```ts
+// agent/instructions/goccia.ts
+import { defineInstructions } from "eve/instructions";
+import { guidance } from "gocciascript/eve";
+
+export default defineInstructions({ content: guidance });
+```
 
 A session's files are kept in the directory that the `directory` option names, or without it in eve's cache directory.
 Where that cache cannot be written, as on Vercel Functions, they are kept in the system's temporary directory. **A new
@@ -149,6 +159,10 @@ are `annex-b`, `arguments-object`, `asi`, `for-in-loop`, `function`, `label`, `l
 
 The module is 13 MB (3.4 MB compressed), and the locale data for `Intl` is 9.6 MB. A browser loads the locale data
 only when a script first uses it.
+
+The first run in a browser loads the module. It rejects when the download fails or brings nothing for 20 seconds, and the
+next run loads it again. A slow download of the module has no limit; `signal` ends the wait. The locale data has 120
+seconds, after which the script runs without it. A run also rejects when its worker does not start within 30 seconds.
 
 In a browser:
 

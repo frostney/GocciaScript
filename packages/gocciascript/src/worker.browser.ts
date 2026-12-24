@@ -14,8 +14,9 @@ const scope = globalThis as unknown as {
 const loadIcu = createIcuDataLoader();
 
 scope.onmessage = ({ data }) => {
+  const { icu } = data;
   void runInWorker(data, (message) => scope.postMessage(message), {
-    icu: () => (data.icuUrl ? loadIcu(data.icuUrl) : null),
+    icu: icu ? { name: icu.name, load: () => loadIcu(icu.url) } : undefined,
     fetch: createXhrFetchDevice({ net: [onlyTo(data.request.allowNet)] }),
   });
 };

@@ -15,6 +15,7 @@ import {
   PanelOutput,
 } from "@/components/code-panel";
 import { TextLink } from "@/components/page-section";
+import { codeLoaded } from "@/lib/code-loaded";
 import { formatBytes } from "@/lib/format-memory";
 import type { OutputLine } from "@/lib/home";
 import {
@@ -43,6 +44,8 @@ type Run =
   | { state: "failed"; reason: string };
 
 const NONE: Run = { state: "none" };
+
+const engineCode = () => import("@/lib/sandbox-engine");
 
 /** A script to run, change and run again. It starts with what the script
  *  printed for us, so the engine is downloaded only for a visitor who runs it.
@@ -75,6 +78,10 @@ export function RunPanel({
     setRun(NONE);
   };
   useEffect(() => () => latestRun.current?.abort(), []);
+  // Before Run is pressed, so that Run waits only for the engine.
+  useEffect(() => {
+    if (engine) engineCode().catch(() => {});
+  }, [engine]);
 
   const start = async () => {
     if (!engine) return;
@@ -86,7 +93,7 @@ export function RunPanel({
     };
     show({ state: "loading" });
     try {
-      const { runSandbox } = await import("@/lib/sandbox-engine");
+      const { runSandbox } = await codeLoaded(engineCode());
       let startedAt = performance.now();
       const output = await runSandbox(
         engine,

@@ -8,7 +8,8 @@ import {
   fetchDeployedBrowserEngine,
   runWithRedeployRetry,
 } from "@/lib/browser-engine";
-import { killedRunBody, ModuleLoadError } from "@/lib/wasm-worker-protocol";
+import { killedRunBody } from "@/lib/wasm-worker-protocol";
+import { ModuleNotLoaded } from "../../../packages/gocciascript/src/load-module";
 import { FakeWorker } from "./fake-worker";
 
 const REQUEST = {
@@ -18,14 +19,19 @@ const REQUEST = {
   features: undefined,
 };
 
-function engineWith(workers: FakeWorker[], wallClockMs = 50, loadMs = 1_000) {
+function engineWith(
+  workers: FakeWorker[],
+  wallClockMs = 50,
+  silenceMs = 1_000,
+  waitMs = 1_000,
+) {
   return new BrowserEngine(
     () => {
       const worker = new FakeWorker();
       workers.push(worker);
       return worker;
     },
-    { wallClockMs, loadMs },
+    { wallClockMs, silenceMs, waitMs },
   );
 }
 
@@ -133,11 +139,25 @@ describe("BrowserEngine", () => {
     expect(worker.terminated).toBe(false);
   });
 
-  test("a module that does not load in time fails the run and replaces the worker", async () => {
+  test("a module may load for as long as the worker says that it arrives", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers, 30, 60);
+    const pending = engine.run("/slow.wasm", REQUEST);
+    const worker = workers[0];
+    for (const _ of Array(6).keys()) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      worker.reply({ type: "loading", id: worker.id });
+    }
+    worker.reply({ type: "started", id: worker.id });
+    worker.reply({ type: "result", id: worker.id, body: { ok: true } });
+    expect(await pending).toEqual({ ok: true });
+  });
+
+  test("a worker that says nothing fails the run and is replaced", async () => {
     const workers: FakeWorker[] = [];
     const engine = engineWith(workers, 30, 40);
     const pending = engine.run("/slow.wasm", REQUEST);
-    await expect(pending).rejects.toThrow("did not load within");
+    await expect(pending).rejects.toThrow("the engine's code did not load");
     expect(workers[0].terminated).toBe(true);
     engine.run("/slow.wasm", REQUEST).catch(() => {});
     expect(workers).toHaveLength(2);
@@ -156,7 +176,7 @@ describe("BrowserEngine", () => {
     const error = await pending.catch((e) => e);
     expect(error).toBeInstanceOf(BrowserRunError);
     expect(error.started).toBe(false);
-    expect(error.cause).toBeInstanceOf(ModuleLoadError);
+    expect(error.cause).toBeInstanceOf(ModuleNotLoaded);
     expect(error.cause.status).toBe(404);
     expect(error.message).toContain("HTTP 404");
     expect(workers[0].terminated).toBe(false);
@@ -175,7 +195,7 @@ describe("BrowserEngine", () => {
     const error = await pending.catch((e) => e);
     expect(error).toBeInstanceOf(BrowserRunError);
     expect(error.started).toBe(true);
-    expect(error.cause).not.toBeInstanceOf(ModuleLoadError);
+    expect(error.cause).not.toBeInstanceOf(ModuleNotLoaded);
 
     const crashed = engine.run("/m.wasm", REQUEST);
     workers[0].reply({ type: "started", id: workers[0].id });
@@ -285,16 +305,16 @@ describe("ICU's data for a browser run", () => {
     expect(worker.terminated).toBe(true);
   });
 
-  test("a wait past the loading limit fails the run", async () => {
+  test("a wait past its limit fails the run", async () => {
     const workers: FakeWorker[] = [];
-    const engine = engineWith(workers, 100, 200);
+    const engine = engineWith(workers, 100, 1_000, 200);
     const pending = engine.run("/m.wasm", REQUEST);
     const worker = workers[0];
     worker.reply({ type: "started", id: worker.id });
     worker.reply({ type: "waiting", id: worker.id, waiting: true });
     const error = await pending.catch((e) => e);
     expect(error).toBeInstanceOf(BrowserRunError);
-    expect(error.message).toContain("did not load within");
+    expect(error.message).toContain("data did not load");
     expect(worker.terminated).toBe(true);
   });
 
@@ -328,7 +348,7 @@ describe("ICU's data for a browser run", () => {
         runs.push(module);
         return runs.length === 1
           ? Promise.reject(
-              new BrowserRunError(new ModuleLoadError("HTTP 404", 404), false),
+              new BrowserRunError(new ModuleNotLoaded("HTTP 404", 404), false),
             )
           : Promise.resolve({ ok: true });
       },
@@ -354,7 +374,7 @@ describe("ICU's data for a browser run", () => {
 describe("runWithRedeployRetry", () => {
   const gone = () =>
     Promise.reject(
-      new BrowserRunError(new ModuleLoadError("HTTP 404", 404), false),
+      new BrowserRunError(new ModuleNotLoaded("HTTP 404", 404), false),
     );
 
   test("runs once more on the module the deployment serves now", async () => {

@@ -51,12 +51,14 @@ export type WasmWorkerRequest = {
 /** A version's module, and ICU's data file its archive carries, if any. */
 export type BrowserModule = { url: string; icuDataUrl?: string };
 
-/** What the worker reports back: `started` once the module is loaded and
- *  about to run (the page's wall-clock limit starts here), `output` with
+/** What the worker reports back: `loading` when it takes the run and with
+ *  each piece of the module that arrives, `started` once the module is loaded
+ *  and about to run (the page's wall-clock limit starts here), `output` with
  *  each piece of stdout or stderr as the module writes it, then `result`
  *  with the response body, or `failed` when the module could not be loaded
  *  or run at all. */
 export type WasmWorkerResponse =
+  | { type: "loading"; id: number }
   | { type: "started"; id: number }
   | {
       type: "output";
@@ -68,20 +70,9 @@ export type WasmWorkerResponse =
   /** The host is loading a file for the module (ICU's data) and the run's
    *  time stands still until `waiting` is false again. */
   | { type: "waiting"; id: number; waiting: boolean }
+  /** `status` is the server's answer to the request for the module. A 404
+   *  usually means a newer deployment replaced the module the page has. */
   | { type: "failed"; id: number; message: string; status?: number };
-
-/** A module that could not be fetched; `status` is the HTTP status when the
- *  server answered. A 404 usually means a newer deployment replaced the
- *  module the page was built with. */
-export class ModuleLoadError extends Error {
-  constructor(
-    message: string,
-    readonly status?: number,
-  ) {
-    super(message);
-    this.name = "ModuleLoadError";
-  }
-}
 
 /** The preopened directory a test run's file lives in. Like the API's
  *  temporary directory, the response shows it as `<tmp>`. */
