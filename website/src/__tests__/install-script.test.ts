@@ -86,6 +86,7 @@ function runInstaller(
   const archive = buildArchive(root, version, runner);
   const fakeBin = fakeCurlDir(root, archive);
   const proc = Bun.spawnSync(["sh", INSTALL_SCRIPT], {
+    cwd: root,
     env: {
       ...process.env,
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
@@ -168,5 +169,35 @@ describe.skipIf(isWindows)("install.sh", () => {
       "0.14.1",
     );
     expect(run.output).not.toContain("Removed");
+  });
+
+  test("a missing install directory is created, a relative one where the script was started", () => {
+    const root = makeRoot();
+    const run = runInstaller(root, "0.14.0", "GocciaRunner", "new/bin");
+    const installDir = join(root, "new", "bin");
+    expect(run.output).toContain("/new/bin");
+    expect(run.exitCode).toBe(0);
+    expect(readFileSync(join(installDir, "GocciaRunner"), "utf8")).toContain(
+      "0.14.0",
+    );
+  });
+
+  test("a missing install directory that needs sudo is created with it", () => {
+    const root = makeRoot();
+    const locked = join(root, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o555);
+    mkdirSync(join(root, "fakebin"));
+    // Stands in for the rights sudo gives.
+    writeExecutable(
+      join(root, "fakebin", "sudo"),
+      `#!/bin/sh\nchmod 755 "${locked}"\nexec "$@"\n`,
+    );
+    const installDir = join(locked, "bin");
+    const run = runInstaller(root, "0.14.0", "GocciaRunner", installDir);
+    chmodSync(locked, 0o755);
+    expect(run.output).toContain(`installed to ${installDir}`);
+    expect(run.exitCode).toBe(0);
+    expect(existsSync(join(installDir, "GocciaREPL"))).toBe(true);
   });
 });

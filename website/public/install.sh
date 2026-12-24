@@ -5,7 +5,8 @@
 #   curl -fsSL https://gocciascript.dev/install.sh | sh
 #
 # Honors the following environment variables:
-#   INSTALL_DIR  — where to drop the binaries (default: /usr/local/bin)
+#   INSTALL_DIR  — where to drop the binaries (default: /usr/local/bin);
+#                  created when it does not exist
 #   GOCCIA_VERSION — tag to install (default: latest release)
 #   GOCCIA_REPO  — GitHub owner/repo (default: frostney/GocciaScript)
 #
@@ -27,6 +28,13 @@ INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 while [ "$INSTALL_DIR" != "/" ] && [ "$INSTALL_DIR" != "${INSTALL_DIR%/}" ]; do
   INSTALL_DIR="${INSTALL_DIR%/}"
 done
+
+# The script changes into a temp dir before it installs, so a relative path is
+# read from the directory it was started in.
+case "$INSTALL_DIR" in
+  /*) ;;
+  *) INSTALL_DIR="${PWD}/${INSTALL_DIR}" ;;
+esac
 
 err() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
@@ -72,6 +80,9 @@ case "$EXT" in
 esac
 
 # --- install ---------------------------------------------------------
+# The directory may not exist yet, as on a Mac where nothing has created
+# /usr/local/bin.
+mkdir -p "$INSTALL_DIR" 2>/dev/null || true
 SUDO=""
 if [ ! -w "$INSTALL_DIR" ]; then
   if command -v sudo >/dev/null 2>&1; then
@@ -79,6 +90,7 @@ if [ ! -w "$INSTALL_DIR" ]; then
   else
     err "$INSTALL_DIR is not writable and sudo is not available — set INSTALL_DIR to a writable location"
   fi
+  $SUDO mkdir -p "$INSTALL_DIR"
 fi
 
 # The archive expands into a single top-level directory named after the
