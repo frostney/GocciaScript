@@ -18,14 +18,19 @@ const REQUEST = {
   features: undefined,
 };
 
-function engineWith(workers: FakeWorker[], wallClockMs = 50, loadMs = 1_000) {
+function engineWith(
+  workers: FakeWorker[],
+  wallClockMs = 50,
+  silenceMs = 1_000,
+  waitMs = 1_000,
+) {
   return new BrowserEngine(
     () => {
       const worker = new FakeWorker();
       workers.push(worker);
       return worker;
     },
-    { wallClockMs, loadMs },
+    { wallClockMs, silenceMs, waitMs },
   );
 }
 
@@ -133,11 +138,25 @@ describe("BrowserEngine", () => {
     expect(worker.terminated).toBe(false);
   });
 
-  test("a module that does not load in time fails the run and replaces the worker", async () => {
+  test("a module may load for as long as the worker says that it arrives", async () => {
+    const workers: FakeWorker[] = [];
+    const engine = engineWith(workers, 30, 60);
+    const pending = engine.run("/slow.wasm", REQUEST);
+    const worker = workers[0];
+    for (const _ of Array(6).keys()) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      worker.reply({ type: "loading", id: worker.id });
+    }
+    worker.reply({ type: "started", id: worker.id });
+    worker.reply({ type: "result", id: worker.id, body: { ok: true } });
+    expect(await pending).toEqual({ ok: true });
+  });
+
+  test("a worker that says nothing fails the run and is replaced", async () => {
     const workers: FakeWorker[] = [];
     const engine = engineWith(workers, 30, 40);
     const pending = engine.run("/slow.wasm", REQUEST);
-    await expect(pending).rejects.toThrow("did not load within");
+    await expect(pending).rejects.toThrow("the engine's code did not load");
     expect(workers[0].terminated).toBe(true);
     engine.run("/slow.wasm", REQUEST).catch(() => {});
     expect(workers).toHaveLength(2);
@@ -285,16 +304,16 @@ describe("ICU's data for a browser run", () => {
     expect(worker.terminated).toBe(true);
   });
 
-  test("a wait past the loading limit fails the run", async () => {
+  test("a wait past its limit fails the run", async () => {
     const workers: FakeWorker[] = [];
-    const engine = engineWith(workers, 100, 200);
+    const engine = engineWith(workers, 100, 1_000, 200);
     const pending = engine.run("/m.wasm", REQUEST);
     const worker = workers[0];
     worker.reply({ type: "started", id: worker.id });
     worker.reply({ type: "waiting", id: worker.id, waiting: true });
     const error = await pending.catch((e) => e);
     expect(error).toBeInstanceOf(BrowserRunError);
-    expect(error.message).toContain("did not load within");
+    expect(error.message).toContain("data did not load");
     expect(worker.terminated).toBe(true);
   });
 
