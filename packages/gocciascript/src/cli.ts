@@ -7,9 +7,7 @@
 import {
   closeSync,
   mkdtempSync,
-  opendirSync,
   openSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -32,31 +30,14 @@ Usage: gocciascript <file|directory|-> [options]
 The options are GocciaRunner's:
 `;
 
-/** One directory the user may not open, such as `/root`, would fail them all. */
-function canOpenDirectory(path: string): boolean {
-  try {
-    opendirSync(path).closeSync();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** The host's directories by the names the module sees. The first is its
- *  current one. The others are those at the top of the file system, as a
- *  module cannot use one shared as "/" itself
- *  (https://github.com/frostney/GocciaScript/issues/3281). */
+ *  current one, which relative paths start from. */
 function hostDirectories(): Record<string, string> {
   const cwd = process.cwd();
-  // Windows has no such directory: there the module sees the current one only.
+  // Windows has no one directory above all files: the module sees the current
+  // one only.
   if (sep === "\\") return { "/work": cwd };
-  const directories: Record<string, string> = { [cwd]: cwd };
-  for (const name of readdirSync("/")) {
-    const path = `/${name}`;
-    if (path === cwd || path === "/dev" || path === "/proc") continue;
-    if (canOpenDirectory(path)) directories[path] = path;
-  }
-  return directories;
+  return { [cwd]: cwd, "/": "/" };
 }
 
 /** Node warns that its WASI is experimental, and about nothing else here. */
