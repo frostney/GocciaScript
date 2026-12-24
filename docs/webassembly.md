@@ -4,12 +4,12 @@
 
 ## Executive Summary
 
-- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`)
-- **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
+- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`); `HostPlatform.inc` names what a WASI host lacks
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
 - **Files the host offers** — a program from stdin needs no preopened directory; `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
 - **Tested in CI** — the `wasm` job's three runners run every test file on the module against `tests/wasm-known-failures.txt`
 - **Runs in the playground** — a visitor can run a vendored version's modules in their browser instead of on the server
+- **An npm package** — `packages/gocciascript` wraps the runner's module for Node, Bun and browsers, and shares its WASI host with the playground
 
 ## Building
 
@@ -279,6 +279,66 @@ whose module does not start; a visitor who ticked Run in browser sees that error
 [Running in the browser](../website/README.md#running-in-the-browser),
 [ADR 0236](adr/0236-playground-runs-webassembly-modules-in-the-browser.md) and
 [ADR 0247](adr/0247-playground-runs-in-the-browser-by-default.md).
+
+## The npm package
+
+`packages/gocciascript` is the source of the npm package `gocciascript`
+([ADR 0319](adr/0319-one-npm-package-runs-the-engine-as-webassembly.md)). The package is not published yet. Its
+[README](../packages/gocciascript/README.md) is what npm will show, and describes the interface.
+
+- **The host is shared.** `src/wasi-shim.ts`, `src/fetch-device.ts`, `src/icu-data.ts` and `src/wasm-capabilities.ts`
+  serve the playground too, whose worker imports them. The website's tests cover them.
+- **A run** is one instance of the module in a worker: `src/run-request.ts` turns the options into
+  [sandbox mode](build-system.md#gocciarunner-sandbox-mode)'s command line and its JSON diff into the result, and
+  `src/runner.ts` keeps the workers, which later runs use again. The compiled module is shared; an instance, its memory
+  and its files never are.
+- **On Node** the worker asks the thread that started it for ICU's data and for each request of a script, and blocks
+  until the answer is there. `scripts/lib/fetch-device-perform.mjs` makes the requests, as it does for
+  `scripts/run-wasi.js --fetch-device`. **In a browser** the worker does both itself.
+- **`browser.ts`, `node.ts`, `just-bash.ts`, `eve.ts` and `cli.ts`** are the entry points. The last one runs the module
+  on `node:wasi` instead, on the real files.
+
+Build the package from a directory with the archive's layout, such as an extracted `wasm32-wasip1` archive, and test
+the tarball in projects that install it:
+
+```bash
+cd packages/gocciascript
+bun install
+bun scripts/build.ts --version 0.0.0-dev --wasm <directory> --out /tmp/gocciascript
+bun scripts/test.ts --package /tmp/gocciascript node
+```
+
+`scripts/test.ts` also takes `bun`, `eve` (an agent in development and as a deployment) and `browser` (Vite and Next.js
+in Chromium, Firefox and WebKit, after `npx playwright install`). The job `npm-package` of `pr.yml` runs them on the
+modules of the `wasm` job.
+
+### Publishing the npm package
+
+`.github/workflows/npm-publish.yml` publishes the package. It downloads a GitHub release's `wasm32-wasip1` archive,
+builds the package on that `GocciaRunner.wasm` unchanged, uses the tarball on Node and Bun, and publishes the same
+tarball. It has no token: npm accepts it as a [trusted publisher](https://docs.npmjs.com/trusted-publishers), by its
+file name, this repository and the environment `npm`.
+
+- **Once, before the first release,** an owner of the package on npm publishes a prerelease version by hand, as npm trusts
+  a workflow only for a package it has. This command makes the workflow its publisher:
+
+  ```bash
+  npm trust github gocciascript --file npm-publish.yml --repo frostney/GocciaScript --env npm --allow-publish
+  ```
+
+  npm drops the entry unless the workflow publishes within two days, so run a trial next.
+
+- **The environment `npm`** may be used by `main` and by tags such as `0.22.0` only. Whoever can push such a tag can
+  publish, as with the GitHub release.
+- **A release** publishes itself: `ci.yml`'s job `npm` starts the workflow on the tag once the GitHub release exists. The
+  package has the release's version, and takes npm's tag `latest`, or `previous` when npm has a newer release. When that
+  run fails, or never starts because the `release` job failed after publishing, start it on the tag:
+  `gh workflow run npm-publish.yml --ref 0.22.0 -f release=0.22.0`.
+- **A trial** is a prerelease version, from a release or the nightly:
+  `gh workflow run npm-publish.yml -f release=nightly -f version=0.22.0-pre.1`. It gets the tag `next`, or `latest` as
+  long as npm has no release of the package. `-f dry-run=true` does everything but publish.
+- **A repeated run** for a version that npm has does nothing and succeeds.
+- **To approve each version by hand,** change `npm publish` to `npm stage publish` in the workflow.
 
 ## Testing
 

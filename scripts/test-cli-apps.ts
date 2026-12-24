@@ -12326,8 +12326,8 @@ await section("REPL: repeated tagged template execution...", async () => {
 // ============================================================================
 
 await section("Runner: eval is absent in host and sandbox mode, even with the other dynamic-code switches...", async () => {
-  // eval is an engine option only (EnableEval, #2065): no flag or config key
-  // installs it, so neither mode exposes it, nor does a ShadowRealm child,
+  // The host removes eval, and no flag, config key or engine setting brings
+  // it back, so neither mode exposes it, nor does a ShadowRealm child,
   // even after the script defines a global named eval itself.
   const probe = [
     'console.log("eval:" + typeof eval + ":" + ("eval" in globalThis));',
@@ -14617,6 +14617,54 @@ await section("Runner sandbox mode: $ sed reads the flags of s as GNU sed reads 
     const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
     if (JSON.stringify(actual) !== JSON.stringify(expected))
       throw new Error(`Expected sed to read the flags of s as GNU sed does:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ sed needs a ; or a line break between two commands (#3341)...", async () => {
+  // After a command only blanks and then a ;, a line break or the end of its
+  // script may follow. GNU sed 4.9 and macOS sed refuse or run each command
+  // below as the shell does; the shell's refusal exits 2.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"printf 'a\\\\nb\\\\n' | sed pd\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 3p5p\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 'y/a/b/ p'\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 'p ;p'\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed -e 'p ' -e d\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed separator test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: extra characters after p command: d\n"],
+      [2, "", "sed: extra characters after p command: 5\n"],
+      [2, "", "sed: extra characters after y command: p\n"],
+      [0, "a\na\na\nb\nb\nb\n", ""],
+      [0, "a\nb\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to need a separator between two commands:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
   } finally {
     clean(tmp);
   }

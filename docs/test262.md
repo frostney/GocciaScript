@@ -61,11 +61,18 @@ replacement is recorded in
 
 ## Website dashboard
 
-The public compatibility dashboard lives at `/compatibility`. It reads the
-latest available main-branch test262 report for each UTC day, renders pass-rate
-and runtime timelines, shows the top-level test262 category split, and ranks the
-five least-covered path groups from the latest report. The "JSON result" link
-on the dashboard points back to the exact report used for the latest view.
+The public compatibility dashboard is
+[`/compatibility`](https://www.gocciascript.dev/compatibility). It opens with the
+count of the latest main-branch report and that of each top-level test262
+directory, then says what the count does not cover. Below that, two charts show
+the last report of each UTC day: the share that passes and how long the whole
+suite took. The address names the area and the days they show
+(`?area=built-ins&range=30d`). `range` is `14d` or `30d`, counted back from the
+last report's day; an address without it shows every day. All figures are also in
+tables, which add the share of runs that pass in each mode and the five path
+groups with the lowest share of passing tests (the first two path segments, with
+at least 25 tests). "Its results as JSON" is the exact report behind the latest
+figures.
 
 The website counts tests, not runs, and shows runs only as the strict and
 non-strict detail. A test passes when every run it had is a `PASS`, so a
@@ -78,7 +85,8 @@ the report is published or read, and adds `tests: { passed, total }` to
 `summary` and to each `byCategory` entry. A daily point published before that,
 from a run in both modes, shows its run counts, labelled as runs. Reports
 graded before contract 4 ran each file once and show no per-mode figures, so
-the pass-rate timeline steps where the two-mode runs begin.
+a line of the timeline stops, and a new one starts, wherever the way of counting
+changed.
 
 `/api/test262/headline` returns the latest report's `passed` and `total` with
 the `unit` they count (`tests` or `runs`), `percent`, the run counts as `runs`

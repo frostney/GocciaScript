@@ -31,7 +31,7 @@ The colours, fonts and radii are an Astryx theme, `src/themes/goccia/gocciaTheme
 
 A build **fails** when a page loads over 5% more JavaScript or CSS at first than `page-weight.json` records for it, in KB as Brotli sends it (`scripts/check-page-weight.ts`, part of `build`). Vercel builds every pull request that changes the site, and `main`, so the deployment fails with it. `bunx next experimental-analyze` shows what a page is made of. Four things keep the pages light, and each is easy to undo by accident:
 
-- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. Compatibility still has a `SegmentedControl`, and Performance chooses its CPU with a `Selector`, which is 40 KB.
+- Astryx's `AppShell`, `SideNav` and `SegmentedControl` bring code for gestures and animated panels, 15 to 46 KB each. Use a `TopNav` for the header, a `TabList` for tabs and a `RadioList` for a choice between settings. `Selector`, for a choice with more options than fit side by side, is 40 KB: Performance chooses its CPU with one, and Compatibility its area.
 - What only some visitors need is loaded with `import()`: the phone menu, PostHog, and the tools for an agent in the browser. So is Zod, which only those tools need in the browser.
 - `Section`, `VStack`, `Grid`, `Card` and `Badge` cost no JavaScript when a server component renders them.
 - Astryx has one stylesheet for all of its components. `scripts/lib/used-astryx-styles.mjs`, a PostCSS step of production builds, leaves out the rules for classes that no Astryx module the site can load names. It needs each component imported from its own path (`@astryxdesign/core/Card`), and stops the build otherwise. `scripts/check-component-styles.ts`, part of `build` too, fails when a class in the built code has lost its rule.
@@ -155,7 +155,8 @@ A browser run never reaches the API:
   it for the worker's life, and runs it in a fresh instance each time
   (`src/lib/wasm-runner.ts`). It passes stdout and stderr on to the page as
   the module writes them.
-- `src/lib/wasi-shim.ts` is the WASI preview 1 host: only the imports the
+- `packages/gocciascript/src/wasi-shim.ts` is the WASI preview 1 host, which
+  the site shares with the npm package: only the imports the
   modules use (`WASI_IMPORTS`), stdin and stdout/stderr buffers with the
   server's caps (`MAX_OUTPUT_BYTES`), and one in-memory directory. Without
   cross-origin isolation, which the site does not set up, a sleep in
@@ -164,7 +165,7 @@ A browser run never reaches the API:
   has it staged beside its modules, and each run is offered it at
   `/.goccia/icu` ([WebAssembly — ICU](../docs/webassembly.md#icu)). The
   module opens it on its first use of ICU (Intl, or a Temporal calendar
-  other than ISO 8601), and only then does `src/lib/icu-data.ts` read it,
+  other than ISO 8601), and only then does `packages/gocciascript/src/icu-data.ts` read it,
   with a synchronous `XMLHttpRequest` in the worker, once for the worker's
   life. The run's time stands still while it does: the module's clock and
   the page's kill timer pause, and the loading limit applies instead. A run
@@ -174,7 +175,8 @@ A browser run never reaches the API:
   `ALLOWED_HOSTS`) is also offered the fetch device, `/.goccia/fetch`
   ([WebAssembly — Fetch through the host](../docs/webassembly.md#fetch-through-the-host),
   [ADR 0237](../docs/adr/0237-webassembly-fetch-goes-through-a-host-device-file.md)).
-  `src/lib/fetch-device.ts` performs each request the module writes there
+  `packages/gocciascript/src/fetch-device.ts`, shared with the npm package,
+  performs each request the module writes there
   with a synchronous `XMLHttpRequest` in the worker, within the request's
   timeout and the response ceiling, for the allowed hosts only, using the
   contract's codec it shares with the Node test host
@@ -287,9 +289,9 @@ Two settings live outside this repo:
   as for an expired token) is sent again without it. Both steps log the
   variable's name and the status GitHub answered the token with, so a build
   shows whether the stored token still works. The pages' own lookups at
-  request time (`src/lib/github.ts`) read `GITHUB_TOKEN` only. Without a
-  usable token the build's calls share a limit of 60/hour per IP with every
-  other caller on the build host:
+  request time (`src/lib/github.ts`: the release, and the runs that `/results`
+  shows) read `GITHUB_TOKEN` only. Without a usable token the build's calls
+  share a limit of 60/hour per IP with every other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
     refuses its release list. It vendors the plain version tags the live

@@ -40,7 +40,7 @@ if [ -n "$existing" ]; then
 else
   body="$(mktemp)"
   {
-    echo "The weekly GC-stress run (\`.github/workflows/gc-stress.yml\`) found tests that pass in an ordinary build but fail when the VM collects every 8 instructions. Each is likely a value that only a Pascal local holds while guest code runs."
+    echo "The weekly GC-stress run (\`.github/workflows/gc-stress.yml\`) found tests that pass in an ordinary build but fail when the VM collects every few kilobytes and checks the heap after each collection. Each is likely a value that only a Pascal local holds while guest code runs."
     echo
     cat "$report"
     echo

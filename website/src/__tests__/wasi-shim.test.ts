@@ -5,7 +5,7 @@ import {
   WasiExit,
   type WasiHostOptions,
   WasiKill,
-} from "@/lib/wasi-shim";
+} from "../../../packages/gocciascript/src/wasi-shim";
 
 const ERRNO = {
   SUCCESS: 0,
@@ -188,12 +188,24 @@ describe("stdout and stderr", () => {
     expect(out.stdoutTruncated).toBe(true);
   });
 
+  test("stdout past its cap drops the rest where the caller asks for that", () => {
+    const t = setup({ stdoutOverflow: "drop" });
+    const [iov, count] = t.iovs("0123456789", "abcdefghij");
+    expect(t.imports.fd_write(1, iov, count, 0)).toBe(ERRNO.SUCCESS);
+    expect(t.u32(0)).toBe(20);
+    const out = t.host.output();
+    expect(decoder.decode(out.stdout)).toBe("0123456789abcdef");
+    expect(out.stdoutTruncated).toBe(true);
+    expect(out.stderrTruncated).toBe(false);
+  });
+
   test("stderr is captured; past its cap the rest is dropped and the run goes on", () => {
     const t = setup();
     const [iov, count] = t.iovs("warn", "ing: too long");
     expect(t.imports.fd_write(2, iov, count, 0)).toBe(ERRNO.SUCCESS);
     expect(t.u32(0)).toBe(17);
     expect(decoder.decode(t.host.output().stderr)).toBe("warning:");
+    expect(t.host.output().stderrTruncated).toBe(true);
     expect(t.outputs.map((o) => o.stream)).toEqual(["stderr", "stderr"]);
   });
 
@@ -273,6 +285,29 @@ describe("clocks, sleep, randomness and exit", () => {
     expect(t.imports.poll_oneoff(sub, 3072, 0, 0)).toBe(ERRNO.INVAL);
   });
 
+  test("a stop cell sets the monotonic clock far ahead and ends a sleep", () => {
+    const stop = new Int32Array(new SharedArrayBuffer(4));
+    const t = setup({ stop });
+    const time = (clock: number) => {
+      t.imports.clock_time_get(clock, BigInt(1), 0);
+      return t.u64(0);
+    };
+    const year = BigInt(365 * 86_400) * BigInt(1_000_000_000);
+    const real = time(0);
+    const early = time(1);
+    Atomics.store(stop, 0, 1);
+    expect(time(1) - early > year).toBe(true);
+    expect(time(0) - real < year).toBe(true);
+
+    const sub = 2048;
+    t.view().setUint8(sub + 8, 0); // clock
+    t.view().setUint32(sub + 16, 0, true); // realtime
+    t.view().setBigUint64(sub + 24, year, true);
+    t.view().setUint16(sub + 40, 0, true);
+    expect(t.imports.poll_oneoff(sub, 3072, 1, 0)).toBe(ERRNO.SUCCESS);
+    expect(t.u32(0)).toBe(1);
+  });
+
   test("random_get fills the buffer", () => {
     const t = setup();
     expect(t.imports.random_get(4096, 256)).toBe(ERRNO.SUCCESS);
@@ -301,6 +336,31 @@ describe("the preopened directory", () => {
     t.imports.fd_prestat_dir_name(3, 64, 10);
     expect(t.text(64, 10)).toBe("/tmp/guest");
     expect(t.imports.fd_prestat_get(4, 0)).toBe(8); // BADF
+  });
+
+  test("starts with files in directories and gives back the ones it ends with", () => {
+    const t = setup({
+      preopen: {
+        path: "/host",
+        files: {
+          "a/b/ü.txt": encoder.encode("deep"),
+          "a/top.txt": encoder.encode("top"),
+          "empty/": new Uint8Array(0),
+        },
+      },
+    });
+    const { errno, fd } = t.open("a/b/ü.txt");
+    expect(errno).toBe(ERRNO.SUCCESS);
+    const [iov, buf] = t.readBuffer(32);
+    t.imports.fd_read(fd, iov, 1, 0);
+    expect(t.text(buf, t.u32(0))).toBe("deep");
+    expect(t.open("empty", OFLAGS.DIRECTORY).errno).toBe(ERRNO.SUCCESS);
+    expect(t.open("empty/new", OFLAGS.CREAT).errno).toBe(ERRNO.SUCCESS);
+    expect(Object.keys(t.host.output().files).sort()).toEqual([
+      "a/b/ü.txt",
+      "a/top.txt",
+      "empty/new",
+    ]);
   });
 
   test("path_open reads a given file and creates, appends and truncates others", () => {

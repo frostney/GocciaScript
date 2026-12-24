@@ -27,15 +27,26 @@ export function dayAndMonth(at: string | number): string {
   return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`;
 }
 
+/** "21 December", with its year if that is not the year of `now`. */
+export function dayIn(
+  at: string | number,
+  now: string | number = Date.now(),
+): string {
+  const year = new Date(at).getUTCFullYear();
+  return year === new Date(now).getUTCFullYear()
+    ? dayAndMonth(at)
+    : `${dayAndMonth(at)} ${year}`;
+}
+
 /** "21 Dec". */
 export function shortDay(at: string | number): string {
   const date = new Date(at);
   return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()].slice(0, 3)}`;
 }
 
-/** "21 December, 14:05 UTC". */
+/** "21 December, 14:05 UTC", with the year if it is not this one. */
 export function dayAndTime(at: string | number): string {
-  return `${dayAndMonth(at)}, ${new Date(at).toISOString().slice(11, 16)} UTC`;
+  return `${dayIn(at)}, ${new Date(at).toISOString().slice(11, 16)} UTC`;
 }
 
 /** "20 to 23 December", or "29 November to 2 December". */

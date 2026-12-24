@@ -3029,7 +3029,7 @@ var
   Scripts, Files: TStringArray;
   Commands: TSedCommandArray;
   Index, FlagIdx: Integer;
-  Arg, Content, ParseErr: string;
+  Arg, Content, ParseErr, ExtraErr: string;
   IsBinary: Boolean;
 
   procedure FreeCommands;
@@ -3155,7 +3155,13 @@ var
     ACmd.RegexHandle := nil;
   end;
 
-  function ParseScript(const AScript: string; out AErr: string): Boolean;
+  // AExtraErr names the first command followed, after any blanks, by anything
+  // but a ;, a line feed, a carriage return or the end of its script. It carries
+  // over from one -e script to the next and is reported only once every script
+  // has parsed, so a script refused for what follows such a command, as pz is
+  // for its unsupported z, keeps the error it was refused with.
+  function ParseScript(const AScript: string; var AExtraErr: string;
+    out AErr: string): Boolean;
   var
     Cursor, ScriptLen: Integer;
     Cmd: TSedCommand;
@@ -3371,6 +3377,17 @@ var
         if CmdOwned then
           FreeSedCommandHandles(Cmd);
       end;
+
+      while (Cursor <= ScriptLen) and
+        ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+        Inc(Cursor);
+      // A carriage return ends a command, alone too, as it ends the flags of s.
+      // GNU sed refuses one after any other command, and after s takes one only
+      // before a line feed.
+      if (AExtraErr = '') and (Cursor <= ScriptLen) and
+         not CharInSet(AScript[Cursor], [';', #10, #13]) then
+        AExtraErr := 'extra characters after ' + CmdChar + ' command: ' +
+          DescribeCharacterAt(AScript, Cursor);
     end;
     Result := True;
   end;
@@ -3740,12 +3757,18 @@ begin
   end;
 
   try
+    ExtraErr := '';
     for Index := 0 to High(Scripts) do
-      if not ParseScript(Scripts[Index], ParseErr) then
+      if not ParseScript(Scripts[Index], ExtraErr, ParseErr) then
       begin
         AShell.WriteUsageError(AError, AExitCode, 'sed', ParseErr);
         Exit;
       end;
+    if ExtraErr <> '' then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'sed', ExtraErr);
+      Exit;
+    end;
 
     if Length(Files) = 0 then
     begin

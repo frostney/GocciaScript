@@ -1,21 +1,23 @@
-import { Button } from "@astryxdesign/core/Button";
-import { ButtonGroup } from "@astryxdesign/core/ButtonGroup";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { Link } from "@astryxdesign/core/Link";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { ReactNode } from "react";
+import { ChoiceButtons, ChoicePicker } from "@/components/choices";
 import { FiguresAsTables } from "@/components/figures";
-import { PageSection } from "@/components/page-section";
+import {
+  PageHead,
+  PageSection,
+  Prose,
+  TextLink,
+} from "@/components/page-section";
 import {
   type BarGroup,
   BarPlot,
   DotPlot,
   SeriesKey,
 } from "@/components/performance-charts";
-import { ChoiceLink, CpuPicker } from "@/components/performance-controls";
 import { TrendChart } from "@/components/trend-chart";
 import type { PerformanceSuite } from "@/lib/performance-dashboard";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
@@ -71,18 +73,15 @@ export function Performance({
               data && cpu ? `${HOW_TO_READ} ${whatIsShown(data)}` : HOW_TO_READ
             }
           >
-            <ButtonGroup label="Benchmark suite" size="lg">
-              {SUITES.map((key) => (
-                <Button
-                  key={key}
-                  as={ChoiceLink}
-                  href={performanceHref(key, chosenCpu)}
-                  label={PERFORMANCE_SUITE_LABELS[key]}
-                  variant={key === suite ? "choice-on" : "choice"}
-                  aria-current={key === suite || undefined}
-                />
-              ))}
-            </ButtonGroup>
+            <ChoiceButtons
+              label="Benchmark suite"
+              value={suite}
+              options={SUITES.map((key) => ({
+                value: key,
+                label: PERFORMANCE_SUITE_LABELS[key],
+                href: performanceHref(key, chosenCpu),
+              }))}
+            />
           </PageHead>
           {data && cpu ? (
             <VStack as="figure" gap={3}>
@@ -142,8 +141,9 @@ export function Performance({
               }
               text="Different CPUs give different ratios, so compare on one."
             >
-              <CpuPicker
-                cpu={cpu.slug}
+              <ChoicePicker
+                label="CPU"
+                value={cpu.slug}
                 options={data.cpus.map(({ slug, name }) => ({
                   value: slug,
                   label: name,
@@ -169,6 +169,7 @@ export function Performance({
                 </ChartTitle>
                 <SeriesKey />
                 <TrendChart
+                  kind="speed"
                   key={cpu.slug + suite}
                   label={`GocciaScript's time on ${cpu.name} since ${dayAndMonth(data.trendSince)}, with QuickJS as 1.00×`}
                   points={cpu.trend}
@@ -209,61 +210,6 @@ export function Performance({
         </VStack>
       </PageSection>
     </VStack>
-  );
-}
-
-/** A heading and the sentence under it, with a control at their right. */
-function PageHead({
-  title,
-  text,
-  children,
-}: {
-  title: ReactNode;
-  text: string;
-  children?: ReactNode;
-}) {
-  return (
-    <HStack gap={6} wrap="wrap" hAlign="between" vAlign="end">
-      <VStack gap={4}>
-        {title}
-        <VStack maxWidth="38rem">
-          <Prose>{text}</Prose>
-        </VStack>
-      </VStack>
-      {children}
-    </HStack>
-  );
-}
-
-function Prose({ children }: { children: ReactNode }) {
-  return (
-    <Text
-      as="p"
-      display="block"
-      type="large"
-      weight="normal"
-      color="secondary"
-      textWrap="pretty"
-    >
-      {children}
-    </Text>
-  );
-}
-
-/** Next.js loads a page before it is asked for. A file, such as the JSON of all
- *  runs, is a plain link, so that only a visitor who wants it loads it. */
-function TextLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <Link
-      as={href.startsWith("/api/") ? "a" : undefined}
-      href={href}
-      type="large"
-      weight="normal"
-      color="primary"
-      hasUnderline
-    >
-      {children}
-    </Link>
   );
 }
 
