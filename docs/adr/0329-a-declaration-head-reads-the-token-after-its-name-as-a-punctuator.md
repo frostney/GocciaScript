@@ -12,9 +12,9 @@ open. The rest of ADR 0298 stands.
 ## Context
 
 ADR 0298 has a declaration's head read the token after a class's type parameter list, so a `/` there is an operator in
-the wrong place. After a name without type parameters, and everywhere in a function's head, a `/` still started a
-regular expression. `class C / 2 {}` and `function f<T> / 2 () {}` were `Unterminated regular expression literal` at the
-end of the line (#3136).
+the wrong place. After the name of a class, a class member, an enum or a type alias, and everywhere in a function's
+head, a `/` still started a regular expression. `class C / 2 {}` and `function f<T> / 2 () {}` were
+`Unterminated regular expression literal` at the end of the line (#3136).
 
 The lexer takes the longest operator, so a list closed right before another operator ends in `>>`, `>=` or `>>=`. A list
 in type syntax split off as many `>` as it had open and left a longer operator whole. `class C<T>>= 2 {}` was therefore
@@ -37,8 +37,12 @@ away from the mistake.
 
 ## Consequences
 
-- Only the message and its place change for a source that was refused before. No source that ran stops running.
+- A source that a head refuses is refused as before; only the message and its place change. No source that ran stops
+  running.
+- The new reading lets two valid heads through that were refused: a class method named `async` with type parameters
+  (`async<T>(a: T) {}`), and the expression `function* <T>() {}` in a `.tsx` file.
 - A type alias's list keeps its own message, `Unexpected ">>" in type syntax`, and a `/` in a field's type still starts a
   regular expression.
-- `declare function` heads are skipped by a reader of their own, which still starts a regular expression at a `/` after
-  the name. [#3438](https://github.com/frostney/GocciaScript/issues/3438) tracks what is left.
+- A reader of its own skips the head of a `declare function`, and of a function that `--warning-unsupported-features`
+  drops because `--compat-function` is off. It still starts a regular expression at a `/` after the name.
+- [#3438](https://github.com/frostney/GocciaScript/issues/3438) tracks what these last two points leave.

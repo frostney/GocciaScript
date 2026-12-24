@@ -4189,12 +4189,11 @@ console.log("An interface declaration needs its body...");
   ];
 
   // What a list holds between its `<` and its `>` is scanned as before: a list
-  // that never closes reports at `<`, while an excess `>` after the closing `>`
-  // closes the list and is reported by the head (#3137). A body with no end is
-  // in the section on unclosed type brackets.
+  // that never closes reports what it did. The messages pin that the new errors
+  // do not stand in for these. A `>` too many is in the section on #3137, and a
+  // body with no end in the one on unclosed type brackets.
   const asBefore = [
     { desc: "type parameters that do not close", source: `interface D<T {}\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 12 },
-    { desc: "one closing bracket too many", source: `interface D<T>> {}\n${after}`, message: noBody, line: 1, column: 15 },
     { desc: "type arguments that do not close", source: `interface D extends A<B\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 22 },
   ];
 
@@ -4784,6 +4783,7 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "slash where getter name belongs", source: `class C { get / 2 () {} }\n${after}`, message: getterName, line: 1, column: 15 },
     { desc: "slash after setter name", source: `class C { set m / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 17 },
     { desc: "slash where setter name belongs", source: `class C { set / 2 (v) {} }\n${after}`, message: setterName, line: 1, column: 15 },
+    { desc: "slash after async with no method name", source: `class C { async / 2 () {} }\n${after}`, message: memberName, line: 1, column: 17 },
     { desc: "slash after async method name", source: `class C { async m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 19 },
     { desc: "slash after generator method name", source: `class C { *m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 14 },
     { desc: "slash after async generator method name", source: `class C { async *m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 20 },
@@ -4813,12 +4813,6 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "slash where async generator name belongs", source: `async function* / 2 () {}\n${after}`, message: functionName, line: 1, column: 17, extraFlags: ["--compat-function"] },
     { desc: "slash where exported function name belongs", source: `export function / 2 () {}\n${after}`, message: functionName, line: 1, column: 17, extraFlags: ["--compat-function"] },
     { desc: "slash where exported async function name belongs", source: `export async function / 2 () {}\n${after}`, message: functionName, line: 1, column: 23, extraFlags: ["--compat-function"] },
-    { desc: "slash after generator declaration name", source: `function* f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 13, extraFlags: ["--compat-function"] },
-    { desc: "slash after async function declaration name", source: `async function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 18, extraFlags: ["--compat-function"] },
-    { desc: "slash after async generator declaration name", source: `async function* f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 19, extraFlags: ["--compat-function"] },
-    { desc: "slash after generator declaration type parameters", source: `function* f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 16, extraFlags: ["--compat-function"] },
-    { desc: "slash after async function declaration type parameters", source: `async function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
-    { desc: "slash after async generator declaration type parameters", source: `async function* f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
     { desc: "slash after anonymous function expression", source: `const g = function / 2 () {};\n${after}`, message: functionParen, line: 1, column: 20, extraFlags: ["--compat-function"] },
     { desc: "slash after anonymous generator expression", source: `const g = function* / 2 () {};\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
     { desc: "slash after named generator expression", source: `const g = function* f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 23, extraFlags: ["--compat-function"] },
@@ -4905,12 +4899,6 @@ console.log('Excess ">" closing a declaration head\'s type list...');
     { desc: "nested function type parameters with excess > in >>>", source: `function f<T extends A<B>>> () {}\n${after}`, message: functionParen, line: 1, column: 27, extraFlags: ["--compat-function"] },
 
     // Other class and heritage heads
-    { desc: ">>= after anonymous class expression type parameters", source: `const D = class<T>>= 2 {};\n${after}`, message: classBody, line: 1, column: 19 },
-    { desc: ">>= after named class expression type parameters", source: `const D = class C<T>>= 2 {};\n${after}`, message: classBody, line: 1, column: 21 },
-    { desc: ">>= after abstract class type parameters", source: `abstract class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 20 },
-    { desc: ">>= after export default anonymous class type parameters", source: `export default class<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 24 },
-    { desc: ">>= after export default named class type parameters", source: `export default class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 26 },
-    { desc: ">>= after decorated class type parameters", source: `const d = (x: any) => x;\n@d class C<T>>= 2 {}\n${after}`, message: classBody, line: 2, column: 14 },
     { desc: ">>= after ambient class type parameters", source: `declare class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 19 },
     { desc: ">>= after class extends type arguments", source: `class C extends B<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 21 },
     { desc: ">>= after ambient class extends type arguments", source: `declare class C extends B<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 29 },

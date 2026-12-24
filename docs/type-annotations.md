@@ -191,8 +191,9 @@ const names = new Map<string, string>();
 // the type arguments of a class's `extends` or `implements` clause. So a `/` or
 // `/=` there is the SyntaxError any other token there is, at the `/`
 // (`class Box / 2 {}` and `class Box<T> / 2 {}` are `Expected "{" before class
-// body`), not the start of a regular expression (ADR 0329). `declare function`
-// is the exception: a `/` after its name still starts one.
+// body`), not the start of a regular expression (ADR 0329). In the head of a
+// `declare function`, and of a function that `--warning-unsupported-features`
+// skips, a `/` still starts one.
 class Box<T> implements Container {
   public value: T;
   private label?: string;
