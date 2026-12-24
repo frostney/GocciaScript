@@ -38,7 +38,7 @@ type
     FHeaderDefined: Boolean;
     FItems: TGocciaTOMLNodeList;
     FKind: TGocciaTOMLNodeKind;
-    { the next node waiting to be freed, while a tree of nodes is }
+    { the next node waiting to be freed, while a tree of nodes is being freed }
     FNextToFree: TGocciaTOMLNode;
     FScalarKind: TGocciaTOMLScalarKind;
     FSealed: Boolean;
@@ -419,7 +419,7 @@ end;
 
 procedure TGocciaTOMLNode.MoveChildrenTo(var AToFree: TGocciaTOMLNode);
 var
-  Item: TGocciaTOMLNode;
+  I: Integer;
   Pair: TGocciaTOMLNodeMap.TKeyValuePair;
 begin
   if Assigned(FChildren) then
@@ -433,10 +433,10 @@ begin
   end;
   if Assigned(FItems) then
   begin
-    for Item in FItems do
+    for I := 0 to FItems.Count - 1 do
     begin
-      Item.FNextToFree := AToFree;
-      AToFree := Item;
+      FItems[I].FNextToFree := AToFree;
+      AToFree := FItems[I];
     end;
     FreeAndNil(FItems);
   end;

@@ -158,6 +158,11 @@ items.metadata = true
     ).toThrow(SyntaxError);
   });
 
+  test("throws on an error after a key of 300,000 parts", () => {
+    // Freeing one nested table inside the other would overflow the native stack and end the process.
+    expect(() => TOML.parse(`${"a.".repeat(299999)}a = 1\n!`)).toThrow(SyntaxError);
+  });
+
   test("throws on invalid literals", () => {
     expect(() => TOML.parse("flag = TRUE")).toThrow(SyntaxError);
     expect(() => TOML.parse("value = .7")).toThrow(SyntaxError);

@@ -48,8 +48,8 @@ begin
 end;
 
 const
-  { freeing one nested table inside the other overflowed the native stack at a
-    quarter of this or less on an 8 MiB stack }
+  { freeing one nested table inside the other overflowed an 8 MiB native stack
+    at a quarter of this, in a development and in a production build }
   MANY_PARTS = 100000;
 
 function KeyOfManyParts: string;
