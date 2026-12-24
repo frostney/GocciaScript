@@ -3029,7 +3029,7 @@ var
   Scripts, Files: TStringArray;
   Commands: TSedCommandArray;
   Index, FlagIdx: Integer;
-  Arg, Content, ParseErr: string;
+  Arg, Content, ParseErr, ExtraErr: string;
   IsBinary: Boolean;
 
   procedure FreeCommands;
@@ -3155,7 +3155,12 @@ var
     ACmd.RegexHandle := nil;
   end;
 
-  function ParseScript(const AScript: string; out AErr: string): Boolean;
+  // AExtraErr names the first command followed by more than blanks before a ;,
+  // a line break or the end of its script, which GNU sed and macOS sed refuse.
+  // It is reported only once every script has parsed, so a script refused for
+  // what follows such a command keeps that error.
+  function ParseScript(const AScript: string; var AExtraErr: string;
+    out AErr: string): Boolean;
   var
     Cursor, ScriptLen: Integer;
     Cmd: TSedCommand;
@@ -3371,6 +3376,15 @@ var
         if CmdOwned then
           FreeSedCommandHandles(Cmd);
       end;
+
+      // A carriage return ends a command alone too, as it ends the flags of s.
+      while (Cursor <= ScriptLen) and
+        ((AScript[Cursor] = ' ') or (AScript[Cursor] = #9)) do
+        Inc(Cursor);
+      if (AExtraErr = '') and (Cursor <= ScriptLen) and
+         not CharInSet(AScript[Cursor], [';', #10, #13]) then
+        AExtraErr := 'extra characters after ' + CmdChar + ' command: ' +
+          DescribeCharacterAt(AScript, Cursor);
     end;
     Result := True;
   end;
@@ -3740,12 +3754,18 @@ begin
   end;
 
   try
+    ExtraErr := '';
     for Index := 0 to High(Scripts) do
-      if not ParseScript(Scripts[Index], ParseErr) then
+      if not ParseScript(Scripts[Index], ExtraErr, ParseErr) then
       begin
         AShell.WriteUsageError(AError, AExitCode, 'sed', ParseErr);
         Exit;
       end;
+    if ExtraErr <> '' then
+    begin
+      AShell.WriteUsageError(AError, AExitCode, 'sed', ExtraErr);
+      Exit;
+    end;
 
     if Length(Files) = 0 then
     begin

@@ -14593,6 +14593,53 @@ await section("Runner sandbox mode: $ sed reads the flags of s as GNU sed reads 
   }
 });
 
+await section("Runner sandbox mode: $ sed needs a ; or a line break between two commands (#3341)...", async () => {
+  // GNU sed 4.9 and macOS sed refuse a command followed by more than blanks
+  // before a ;, a line break or the end of its script; a refusal exits 2.
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import { $ } from "goccia";',
+          "const commands = [",
+          "  \"printf 'a\\\\nb\\\\n' | sed pd\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 3p5p\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 'y/a/b/ p'\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed 'p ;p'\",",
+          "  \"printf 'a\\\\nb\\\\n' | sed -e 'p ' -e d\",",
+          "];",
+          "const results = [];",
+          "for (const command of commands) {",
+          "  const result = await $(command).nothrow().run();",
+          "  results.push([result.exitCode, String(result.stdout), String(result.stderr)]);",
+          "}",
+          "console.log(JSON.stringify(results));",
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`sed separator test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const expected = [
+      [2, "", "sed: extra characters after p command: d\n"],
+      [2, "", "sed: extra characters after p command: 5\n"],
+      [2, "", "sed: extra characters after y command: p\n"],
+      [0, "a\na\na\nb\nb\nb\n", ""],
+      [0, "a\nb\n", ""],
+    ];
+    const actual = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(`Expected sed to need a separator between two commands:\nexpected ${JSON.stringify(expected)}\nactual   ${JSON.stringify(actual)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: fs writes the bytes a view holds after its buffer was resized...", async () => {
   // A length-tracking Uint8Array over a grown buffer writes the bytes the
   // buffer holds now, zeros past its old end, not bytes past the end of the
