@@ -74,12 +74,13 @@ export function DocsNav({
   );
 }
 
-/** The same list where there is no room for it beside the page. Choosing a page
- *  from it closes it. It needs no JavaScript to open. */
+/** The same list where there is no room for it beside the page. Each page starts
+ *  with it closed, and choosing a part of the same page closes it too. It needs
+ *  no JavaScript to open. */
 export function DocsMenu({ parts }: Props) {
   const menu = useRef<HTMLDetailsElement>(null);
   return (
-    <details ref={menu} className="docs-menu">
+    <details key={usePathname()} ref={menu} className="docs-menu">
       <summary>All pages of the docs</summary>
       <DocsNav
         parts={parts}
