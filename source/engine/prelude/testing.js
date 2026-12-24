@@ -254,8 +254,9 @@
     // %s %d %i %f %j %o %O %% and $name / $a.b interpolation (Vitest's test.each titles)
     // the row a test.each title is made for (%#)
     let eachIndex = 0;
-    // a function under %s: its source text, as Vitest's title prints it there, and as show prints it when that text
-    // cannot be had (a revoked proxy)
+    // a function under %s: its source text, as Vitest's title prints it there. Function.prototype.toString answers
+    // for any callable, a revoked proxy included (where Vitest's String() throws); the catch keeps a title from
+    // failing should it not
     function functionSource(f) {
       try { return FunctionPrototypeToString(f); } catch { return showData(f); }
     }

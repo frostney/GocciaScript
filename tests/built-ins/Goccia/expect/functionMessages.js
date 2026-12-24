@@ -149,6 +149,7 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect(withName({ value: "a\nb" })).toBe(1))).toBe("Expected [Function a\nb] to be 1");
   });
 
+  // Vitest calls the getter, and prints [AsyncFunction]
   test("a Symbol.toStringTag getter is not called", () => {
     let calls = 0;
     const f = [() => 1][0];
@@ -166,6 +167,7 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect({ p: proxy }).toEqual(1))).toBe("Expected { p: [Function] } to equal 1");
   });
 
+  // Vitest raises the trap's error
   test("a proxy whose traps throw", () => {
     const p = new Proxy(save, {
       getOwnPropertyDescriptor() { throw new Error("trap"); },

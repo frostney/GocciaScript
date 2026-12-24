@@ -81,32 +81,60 @@
   const stringProp = (o, k) => { const v = o[k]; return typeof v === 'string' ? v : ''; };
 
   // a symbol key's label in the console form, as Node writes it: Symbol(description) with a control character, a
-  // quote or a backslash in the description escaped, so the label stays on its line
+  // single quote, a backslash or half of a surrogate pair in the description escaped, so the label stays on its line
   const ESCAPED = { __proto__: null, 8: '\\b', 9: '\\t', 10: '\\n', 12: '\\f', 13: '\\r', 39: "\\'", 92: '\\\\' };
+  const isLead = (c) => c >= 0xd800 && c <= 0xdbff, isTrail = (c) => c >= 0xdc00 && c <= 0xdfff;
   function symbolLabel(sym) {
     const text = apply(symToString, sym, []);
     let out = '';
     for (let i = 0; i < text.length; i++) {
       const c = StringPrototypeCharCodeAt(text, i);
-      if (c >= 32 && c !== 39 && c !== 92 && (c < 127 || c > 159)) { out += text[i]; continue; }
+      if (isLead(c) && i + 1 < text.length && isTrail(StringPrototypeCharCodeAt(text, i + 1))) {
+        out += text[i] + text[i + 1];
+        i++;
+        continue;
+      }
+      if (c >= 32 && c !== 39 && c !== 92 && (c < 127 || c > 159) && !isLead(c) && !isTrail(c)) {
+        out += text[i];
+        continue;
+      }
       const e = ESCAPED[c];
-      out += e !== undefined ? e : '\\x' + HEX_UPPER[c >> 4] + HEX_UPPER[c & 15];
+      out += e !== undefined ? e : c > 0xff
+        ? '\\u' + HEX[c >> 12] + HEX[(c >> 8) & 15] + HEX[(c >> 4) & 15] + HEX[c & 15]
+        : '\\x' + HEX_UPPER[c >> 4] + HEX_UPPER[c & 15];
     }
     return out;
   }
-  // which own keys an object has beyond its elements, told without listing them, so an object or a list without such
-  // keys costs no list: NAMED_KEYS when it has an enumerable string key there, SYMBOL_KEYS when it may have a symbol
-  const ownKeyKinds = n.ownKeyKinds, NAMED_KEYS = 1, SYMBOL_KEYS = 2;
-  // an object's own enumerable symbol keys after its string keys (out), in the order they were made: the console
-  // form labels them as Node does (Symbol(s): 1), the display form as Vitest does ([Symbol(s)]: 1)
-  function symbolEntries(o, out, depth, consoleForm) {
+  // which own keys an object has beyond its elements, told without listing them (n.ownKeyKinds), so an object or a
+  // list without such keys costs no list: NAMED_KEYS when it has an enumerable string key that is not an index,
+  // SYMBOL_KEYS when it may have a symbol key, and PROXY_KEYS for a proxy, whose keys only its traps know
+  const ownKeyKinds = n.ownKeyKinds, NAMED_KEYS = 1, SYMBOL_KEYS = 2, PROXY_KEYS = 4;
+  const ReflectOwnKeys = Reflect.ownKeys;
+  // an object's own enumerable symbol keys, in the order they were made (not for a proxy: see ownEnumerableKeys)
+  function enumerableSymbols(o) {
+    const all = getOwnPropertySymbols(o), syms = [];
+    for (let i = 0; i < all.length; i++) if (ObjectPrototypePropertyIsEnumerable(o, all[i])) append(syms, all[i]);
+    return syms;
+  }
+  // an object's own enumerable string keys and, when symbols is set, its own enumerable symbol keys, in the order its
+  // own keys come: a proxy's from one call of its ownKeys trap, as Object.keys makes for its string keys alone
+  function ownEnumerableKeys(o, symbols) {
+    const kinds = symbols ? ownKeyKinds(o) : 0;
+    if ((kinds & PROXY_KEYS) === 0)
+      return { strings: ObjectKeys(o), syms: (kinds & SYMBOL_KEYS) !== 0 ? enumerableSymbols(o) : [] };
+    const strings = [], syms = [], all = ReflectOwnKeys(o);
+    for (let i = 0; i < all.length; i++)
+      if (ObjectPrototypePropertyIsEnumerable(o, all[i])) append(typeof all[i] === 'string' ? strings : syms, all[i]);
+    return { strings, syms };
+  }
+  // an object's own enumerable symbol keys (syms) after its string keys (out): the console form labels them as Node
+  // does (Symbol(s): 1), the display form as Vitest does ([Symbol(s)]: 1)
+  function symbolEntries(o, syms, out, depth, consoleForm) {
     let multi = false;
-    const all = getOwnPropertySymbols(o);
-    for (let i = 0; i < all.length; i++) {
-      if (!ObjectPrototypePropertyIsEnumerable(o, all[i])) continue;
-      const r = render(o[all[i]], true, depth + 1, consoleForm);
+    for (let i = 0; i < syms.length; i++) {
+      const r = render(o[syms[i]], true, depth + 1, consoleForm);
       multi = multi || r.multi;
-      append(out, (consoleForm ? symbolLabel(all[i]) : '[' + apply(symToString, all[i], []) + ']') + ': ' + r.text);
+      append(out, (consoleForm ? symbolLabel(syms[i]) : '[' + apply(symToString, syms[i], []) + ']') + ': ' + r.text);
     }
     return multi;
   }
@@ -115,7 +143,7 @@
   function properties(o, depth, consoleForm, skip, symbols) {
     const out = [];
     let multi = false;
-    const keys = ObjectKeys(o);
+    const own = ownEnumerableKeys(o, consoleForm || symbols), keys = own.strings;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (ArrayPrototypeIncludes(skip, k)) continue;
@@ -123,8 +151,7 @@
       multi = multi || r.multi;
       append(out, k + ': ' + r.text);
     }
-    if ((consoleForm || symbols) && (ownKeyKinds(o) & SYMBOL_KEYS) !== 0)
-      multi = symbolEntries(o, out, depth, consoleForm) || multi;
+    if (own.syms.length > 0) multi = symbolEntries(o, own.syms, out, depth, consoleForm) || multi;
     return { entries: out, multi };
   }
   // the display form also prints an object's own enumerable symbols, after its string keys and labelled as Vitest
@@ -299,7 +326,7 @@
     return { text: join(kind, '{', '}', entries, p.multi), multi: p.multi };
   }
   // a list's own enumerable keys that are not indices (n.ownNamedKeys), and in the console form its symbol keys,
-  // after its items (entries), as ownKeyKinds gave them (kinds); whether one is multi-line
+  // after its items (entries), as ownKeyKinds gave them (kinds; never a proxy's); whether one is multi-line
   function namedEntries(v, entries, depth, consoleForm, kinds) {
     let multi = false;
     const keys = (kinds & NAMED_KEYS) !== 0 ? n.ownNamedKeys(v) : [];
@@ -308,7 +335,8 @@
       multi = multi || r.multi;
       append(entries, keys[i] + ': ' + r.text);
     }
-    if (consoleForm && (kinds & SYMBOL_KEYS) !== 0) multi = symbolEntries(v, entries, depth, true) || multi;
+    if (consoleForm && (kinds & SYMBOL_KEYS) !== 0)
+      multi = symbolEntries(v, enumerableSymbols(v), entries, depth, true) || multi;
     return multi;
   }
   function render(v, nested, depth, consoleForm) {
@@ -325,10 +353,11 @@
       let multi = false;
       const entries = [];
       for (let i = 0; i < v.length; i++) { const r = render(v[i], true, depth + 1, consoleForm); multi = multi || r.multi; append(entries, r.text); }
-      // the console form lists the other own enumerable keys after the elements, as Node does
+      // the console form lists the other own enumerable keys after the elements, as Node does; a proxy's, which only
+      // its ownKeys trap could list, are left out, so printing one calls no trap it did not call before
       if (consoleForm) {
         const kinds = ownKeyKinds(v);
-        if (kinds !== 0) multi = namedEntries(v, entries, depth, true, kinds) || multi;
+        if (kinds !== 0 && (kinds & PROXY_KEYS) === 0) multi = namedEntries(v, entries, depth, true, kinds) || multi;
       }
       if (entries.length === 0) return { text: '[]', multi: false };
       return { text: join('', '[', ']', entries, multi), multi };

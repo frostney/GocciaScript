@@ -5029,7 +5029,11 @@ console.log("Assertion failure text...");
         "  test.each([[save]])('fn %s', () => { expect(1).toBe(2); });",
         "  test.each([[class Foo {}]])('fn %o', () => { expect(1).toBe(2); });",
         "  test.each([[{ a: save }]])('fn %O', () => { expect(1).toBe(2); });",
-        "  test.each([[Object.assign({ wp() {} }.wp, { x: 1 })]])('fn %j', () => { expect(1).toBe(2); });",
+        "  test.each([[Object.assign({ wp() {} }.wp, { x: 1 })]])('fn %o', () => { expect(1).toBe(2); });",
+        "  test.each([[save]])('fn %j', () => { expect(1).toBe(2); });",
+        // Function.prototype.toString answers for a revoked proxy, where Vitest's String() throws
+        "  const revocable = Proxy.revocable(save, {}); revocable.revoke();",
+        "  test.each([[revocable.proxy]])('revoked %s', () => { expect(1).toBe(2); });",
         "  test.each([{ v: [() => 1][0] }])('named fn $v', () => { expect(1).toBe(2); });",
         "});",
         "",
@@ -5066,7 +5070,9 @@ console.log("Assertion failure text...");
       'Test "fn save() {}" in suite "each": Expected 1 to be 2',
       'Test "fn [Function Foo]" in suite "each": Expected 1 to be 2',
       'Test "fn { a: [Function save] }" in suite "each": Expected 1 to be 2',
+      'Test "fn [Function wp]" in suite "each": Expected 1 to be 2',
       'Test "fn undefined" in suite "each": Expected 1 to be 2',
+      'Test "revoked function () { [native code] }" in suite "each": Expected 1 to be 2',
       'Test "named fn [Function]" in suite "each": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
@@ -6304,6 +6310,15 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "const bare = Object.create(null); bare[s] = 1; bare.a = 2; console.log(bare);",
         "const hidden = {}; Object.defineProperty(hidden, s, { value: 1, enumerable: false }); console.log(hidden);",
         'console.log({ [Symbol("")]: 1, [Symbol("a\\nb")]: 2, [Symbol("it\'s")]: 3, [Symbol("\\\\")]: 4, [Symbol("\\x01\\x7f")]: 5, [Symbol.iterator]: 6 });',
+        'console.log({ [Symbol("a\\ud83db")]: 1, [Symbol("\\ude00")]: 2, [Symbol("\\ud83d\\ude00")]: 3 });',
+        // an index a frozen, sealed or redefined array keeps in its shape is printed once, as an element
+        "console.log(Object.freeze([1, 2]), Object.seal([1, 2]), Object.defineProperty([1, 2], 0, { writable: false }));",
+        // a proxy's keys come from one call of its ownKeys trap, and a proxied array's are left out, so printing it
+        // calls no trap; the elements are read through the proxy, as before
+        "let ownKeysCalls = 0;",
+        "const counted = new Proxy({ a: 1, [s]: 2 }, { ownKeys(t) { ownKeysCalls++; return Reflect.ownKeys(t); } });",
+        "console.log(counted, ownKeysCalls);",
+        'console.log(new Proxy(named, { ownKeys() { throw new Error("trap"); } }));',
         "",
       ].join("\n"),
     );
@@ -6321,6 +6336,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ a: 2, Symbol(s): 1 }",
       "{}",
       "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
+      "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
+      "[ 1, 2 ] [ 1, 2 ] [ 1, 2 ]",
+      "{ a: 1, Symbol(s): 2 } 1",
+      "[ 1, 2 ]",
       "",
     ].join("\n");
     const symbolsRun = await $`${RUNNER} ${symbols}`.nothrow().quiet();
