@@ -1,7 +1,6 @@
 /*---
 description: >
-  The default runtime has no global eval. Hosts opt in through the engine's
-  EnableEval option, which this runtime does not use.
+  The runtime has no global eval, and no setting installs one.
 features: [global-properties, eval]
 ---*/
 

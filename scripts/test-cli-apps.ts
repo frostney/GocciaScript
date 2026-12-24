@@ -12326,8 +12326,8 @@ await section("REPL: repeated tagged template execution...", async () => {
 // ============================================================================
 
 await section("Runner: eval is absent in host and sandbox mode, even with the other dynamic-code switches...", async () => {
-  // eval is an engine option only (EnableEval, #2065): no flag or config key
-  // installs it, so neither mode exposes it, nor does a ShadowRealm child,
+  // The host removes eval, and no flag, config key or engine setting brings
+  // it back, so neither mode exposes it, nor does a ShadowRealm child,
   // even after the script defines a global named eval itself.
   const probe = [
     'console.log("eval:" + typeof eval + ":" + ("eval" in globalThis));',
