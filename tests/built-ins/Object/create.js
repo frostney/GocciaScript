@@ -104,3 +104,15 @@ test("Object.create reads accessor descriptor properties from Properties", () =>
 test("Object.create throws for non-empty string Properties", () => {
   expect(() => Object.create({}, "hello")).toThrow(TypeError);
 });
+
+test("Object.create defines Properties itself, whatever Object.defineProperties has become", () => {
+  const { create, defineProperties } = Object;
+  Object.defineProperties = () => {
+    throw new Error("the script's Object.defineProperties");
+  };
+  try {
+    expect(create({}, { answer: { value: 42 } }).answer).toBe(42);
+  } finally {
+    Object.defineProperties = defineProperties;
+  }
+});

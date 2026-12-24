@@ -27,6 +27,9 @@ threadvar
   { set by an embedder (Goccia.Engine) to take this thread's console output; nil writes to stdout }
   ConsoleSink: procedure(const Line: UnicodeString);
 
+{ the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
+function AggregateErrorPrototype: TValue; noinline;
+
 implementation
 
 uses
@@ -320,24 +323,18 @@ begin
   Result := True;
 end;
 
+{ 20.1.2.2 Object.create(O, Properties) }
 function Object_Create(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var P, F, R: TValue; CallArgs: array[0..1] of TValue;
+var P: TValue;
 begin
   P := Arg(Args, Argc, 1);
   if not (IsObject(P) or (P = VNull)) then Exit(ThrowTypeError('Object prototype may only be an Object or null'));
   Res := NewObjWithProto(P);
-  if Arg(Args, Argc, 2) <> VUndefined then
-  begin
-    { the properties argument: Object.defineProperties(O, Properties) }
-    PushRoot(Res);
-    if not GetV(GlobalObj, AtomOf('Object'), F) then begin PopRoots(1); Exit(False); end;
-    if not GetV(F, AtomOf('defineProperties'), F) then begin PopRoots(1); Exit(False); end;
-    CallArgs[0] := RootAt(TempTop - 1); CallArgs[1] := Args[2];
-    if not CallValue(F, VUndefined, @CallArgs[0], 2, R) then begin PopRoots(1); Exit(False); end;
-    Res := RootAt(TempTop - 1);
-    PopRoots(1);
-  end;
-  Result := True;
+  if Arg(Args, Argc, 2) = VUndefined then Exit(True);
+  PushRoot(Res);
+  Result := ObjectDefineProperties(RootAt(TempTop - 1), Args[2]);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
 end;
 
 function Object_Keys(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -3220,6 +3217,11 @@ begin Result := MakeErrorCtor(URIErrorProto, Args, Argc, Res); end;
 
 threadvar
   AggregateErrorProto, ErrorCtorV: TValue;
+
+function AggregateErrorPrototype: TValue;
+begin
+  Result := AggregateErrorProto;
+end;
 
 { 20.5.7.1.1 AggregateError(errors, message, options): the errors property is the list the iterable yields }
 function AggregateError_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
