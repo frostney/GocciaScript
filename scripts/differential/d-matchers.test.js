@@ -2979,6 +2979,10 @@ describe("the keys deep equality lists", () => {
     expect(new Uint8Array([1])).not.toMatchObject(new Int8Array([1]));
     class Bytes extends Uint8Array {}
     expect(new Bytes([1])).not.toMatchObject(new Uint8Array([1]));
+    expect(Object.defineProperty(new Uint8Array([1]), "constructor", { value: Int8Array })).not.toMatchObject(new Uint8Array([1]));
+    const a = new Uint8Array([1]), b = new Uint8Array([1]);
+    Object.defineProperty(a, Symbol.iterator, { value: ({ *values() { a.x = 1; b.x = 1; yield 1; } }).values });
+    expect(a).toMatchObject(b);
   });
 
   test("toMatchObject hands objectContaining and arrayContaining its subset rule", () => {

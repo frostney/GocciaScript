@@ -1749,6 +1749,25 @@ describe("toMatchObject with two typed arrays matches their entries as shapes, a
     expect(new Bytes([1])).not.toMatchObject(new Uint8Array([1]));
     expect(new Uint8Array([1])).not.toMatchObject(new Bytes([1]));
   });
+
+  test("an own constructor tells two typed arrays of one kind apart", () => {
+    const relabelled = () => Object.defineProperty(new Uint8Array([1]), "constructor", { value: Int8Array });
+    expect(relabelled()).not.toMatchObject(new Uint8Array([1]));
+    expect(new Uint8Array([1])).not.toMatchObject(relabelled());
+    expect(relabelled()).toMatchObject(relabelled());
+  });
+
+  test("the received entries are listed after its iterator has run", () => {
+    const pair = () => {
+      const a = new Uint8Array([1]), b = new Uint8Array([1]);
+      Object.defineProperty(a, Symbol.iterator, { value: ({ *values() { a.x = 1; b.x = 1; yield 1; } }).values });
+      return [a, b];
+    };
+    const [a, b] = pair();
+    expect(a).toMatchObject(b);
+    const [c, d] = pair();
+    expect({ k: c }).toMatchObject({ k: d });
+  });
 });
 
 // Vitest's objectContaining and arrayContaining compare with the testers they are handed, and toMatchObject hands

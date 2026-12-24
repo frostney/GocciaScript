@@ -1493,11 +1493,13 @@
         matcherPairs = saved;
       }
     }
-    // two typed arrays in toMatchObject's walk, by Vitest's iterableEquality with subsetEquality among its testers
+    // two typed arrays in toMatchObject's walk, by Vitest's iterableEquality with subsetEquality among its testers:
+    // the constructors first, read even on an unmodified pair, as an own constructor can tell two of one kind apart
+    // there, then the elements, and the entries listed only after the iterator has run, as Object.entries lists them
     function partialTyped(a, b, iterablePairs, memberShapes) {
       if (typedKind(a) !== typedKind(b)) return false;
       const plain = isPlainTyped(a) && isPlainTyped(b);
-      if (!plain && a.constructor !== b.constructor) return false;
+      if (a.constructor !== b.constructor) return false;
       const paired = pairedIterable(iterablePairs, a, b);
       if (paired !== undefined) {
         shapeHits++;
@@ -1505,14 +1507,13 @@
       }
       const next = { a, b, next: iterablePairs };
       const entry = (x, y) => partialEqual(x, y, next, null, memberShapes, true);
-      let shared = 0;
-      const aKeys = keysOf(a);
+      let shared = -1;
       if (plain) {
         // an unmodified pair's elements, as its iterator would yield them; its index entries then hold the same ones
         const n = taLength(a);
         if (n !== taLength(b)) return false;
         for (let i = 0; i < n; i++) if (!ObjectIs(a[i], b[i])) return false;
-        if (aKeys.length === n) shared = n;
+        shared = n;
       } else {
         const bIterator = b[SymbolIterator]();
         for (const x of a) {
@@ -1521,7 +1522,8 @@
         }
         if (!bIterator.next().done) return false;
       }
-      return entriesEqual(a, b, aKeys, keysOf, shared, false, entry);
+      const aKeys = keysOf(a);
+      return entriesEqual(a, b, aKeys, keysOf, aKeys.length === shared ? shared : 0, false, entry);
     }
     // Vitest's isErrorEqual under toMatchObject's testers: the class, then the name and the message by ===, the cause
     // when the expected error's is not undefined, two AggregateErrors' errors, then { ...a } against { ...b }, which its
