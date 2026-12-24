@@ -177,6 +177,15 @@ type
     CalendarDate: TTemporalDateRecord;
   end;
 
+  { what Temporal has read of the Chinese and Dangi calendars on this thread }
+  TLunisolarCaches = record
+    Parts: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarPartsCacheEntry;
+    MonthsInYear: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarMonthsInYearCacheEntry;
+    DateToISO: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarDateToISOCacheEntry;
+    ISOToCalendar: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarISOToCalendarCacheEntry;
+  end;
+  PLunisolarCaches = ^TLunisolarCaches;
+
   TCachedTemporalCalendar = record
     Valid: Boolean;
     CalendarId: string;
@@ -315,10 +324,9 @@ var
   CalendarICULock: TGocciaCriticalSection;
 
 threadvar
-  LunisolarPartsCache: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarPartsCacheEntry;
-  LunisolarMonthsInYearCache: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarMonthsInYearCacheEntry;
-  LunisolarDateToISOCache: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarDateToISOCacheEntry;
-  LunisolarISOToCalendarCache: array[0..LUNISOLAR_CACHE_SIZE - 1] of TLunisolarISOToCalendarCacheEntry;
+  { made on the thread's first lunisolar date (LunisolarCaches), freed by the thread's cleanup. As threadvars of
+    their own, their half a megabyte would be zeroed for every thread the process starts }
+  LunisolarCachesMade: PLunisolarCaches;
   TemporalCalendarCache: array[0..TEMPORAL_CALENDAR_CACHE_SIZE - 1] of TCachedTemporalCalendar;
   ChineseLunisolarYearOffsetValid: Boolean;
   ChineseLunisolarYearOffset: Integer;
@@ -973,6 +981,14 @@ begin
     Result := 0;
 end;
 
+{ the calling thread's caches, empty ones at its first lunisolar date }
+function LunisolarCaches: PLunisolarCaches;
+begin
+  if LunisolarCachesMade = nil then
+    LunisolarCachesMade := AllocMem(SizeOf(TLunisolarCaches));
+  Result := LunisolarCachesMade;
+end;
+
 function LunisolarCacheIndex(const ACalendarCode, AYear, AMonth,
   ADay: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}
 var
@@ -1139,6 +1155,7 @@ var
   Millis: TICUDate;
   YearOffset, CacheCode, CacheIndex: Integer;
   ShouldClose: Boolean;
+  Caches: PLunisolarCaches;
 begin
   FillChar(AParts, SizeOf(AParts), 0);
   Result := False;
@@ -1149,13 +1166,14 @@ begin
   CacheCode := LunisolarCalendarCode(ACalendarId);
   CacheIndex := LunisolarCacheIndex(CacheCode, AISOYear, AISOMonth,
     AISODay);
-  if LunisolarPartsCache[CacheIndex].Valid and
-     (LunisolarPartsCache[CacheIndex].CalendarCode = CacheCode) and
-     (LunisolarPartsCache[CacheIndex].ISOYear = AISOYear) and
-     (LunisolarPartsCache[CacheIndex].ISOMonth = AISOMonth) and
-     (LunisolarPartsCache[CacheIndex].ISODay = AISODay) then
+  Caches := LunisolarCaches;
+  if Caches^.Parts[CacheIndex].Valid and
+     (Caches^.Parts[CacheIndex].CalendarCode = CacheCode) and
+     (Caches^.Parts[CacheIndex].ISOYear = AISOYear) and
+     (Caches^.Parts[CacheIndex].ISOMonth = AISOMonth) and
+     (Caches^.Parts[CacheIndex].ISODay = AISODay) then
   begin
-    AParts := LunisolarPartsCache[CacheIndex].Parts;
+    AParts := Caches^.Parts[CacheIndex].Parts;
     Exit(True);
   end;
 
@@ -1192,12 +1210,12 @@ begin
     (AParts.Day <= 30);
   if Result then
   begin
-    LunisolarPartsCache[CacheIndex].Valid := True;
-    LunisolarPartsCache[CacheIndex].CalendarCode := CacheCode;
-    LunisolarPartsCache[CacheIndex].ISOYear := AISOYear;
-    LunisolarPartsCache[CacheIndex].ISOMonth := AISOMonth;
-    LunisolarPartsCache[CacheIndex].ISODay := AISODay;
-    LunisolarPartsCache[CacheIndex].Parts := AParts;
+    Caches^.Parts[CacheIndex].Valid := True;
+    Caches^.Parts[CacheIndex].CalendarCode := CacheCode;
+    Caches^.Parts[CacheIndex].ISOYear := AISOYear;
+    Caches^.Parts[CacheIndex].ISOMonth := AISOMonth;
+    Caches^.Parts[CacheIndex].ISODay := AISODay;
+    Caches^.Parts[CacheIndex].Parts := AParts;
   end;
 end;
 
@@ -2197,6 +2215,7 @@ var
   Index, Delta, CacheCode, CacheIndex, LogicalMonthCodeMonth,
   OverrideMonthCodeMonth: Integer;
   FoundNextStart, MatchesMonth, LogicalIsLeapMonth, OverrideIsLeapMonth: Boolean;
+  Caches: PLunisolarCaches;
 begin
   Result := False;
   AISODate.Year := 0;
@@ -2213,15 +2232,16 @@ begin
   CacheCode := LunisolarCalendarCode(ACalendarId);
   CacheIndex := LunisolarDateToISOIndex(CacheCode, AYear, AMonth, ADay,
     AMatchMonthCode, AIsLeapMonth);
-  if LunisolarDateToISOCache[CacheIndex].Valid and
-     (LunisolarDateToISOCache[CacheIndex].CalendarCode = CacheCode) and
-     (LunisolarDateToISOCache[CacheIndex].Year = AYear) and
-     (LunisolarDateToISOCache[CacheIndex].Month = AMonth) and
-     (LunisolarDateToISOCache[CacheIndex].Day = ADay) and
-     (LunisolarDateToISOCache[CacheIndex].MatchMonthCode = AMatchMonthCode) and
-     (LunisolarDateToISOCache[CacheIndex].IsLeapMonth = AIsLeapMonth) then
+  Caches := LunisolarCaches;
+  if Caches^.DateToISO[CacheIndex].Valid and
+     (Caches^.DateToISO[CacheIndex].CalendarCode = CacheCode) and
+     (Caches^.DateToISO[CacheIndex].Year = AYear) and
+     (Caches^.DateToISO[CacheIndex].Month = AMonth) and
+     (Caches^.DateToISO[CacheIndex].Day = ADay) and
+     (Caches^.DateToISO[CacheIndex].MatchMonthCode = AMatchMonthCode) and
+     (Caches^.DateToISO[CacheIndex].IsLeapMonth = AIsLeapMonth) then
   begin
-    AISODate := LunisolarDateToISOCache[CacheIndex].ISODate;
+    AISODate := Caches^.DateToISO[CacheIndex].ISODate;
     Exit(True);
   end;
 
@@ -2272,14 +2292,14 @@ begin
           ((TargetParts.MonthCodeMonth = CurrentParts.MonthCodeMonth) and
            (TargetParts.IsLeapMonth = CurrentParts.IsLeapMonth))) then
       begin
-        LunisolarDateToISOCache[CacheIndex].Valid := True;
-        LunisolarDateToISOCache[CacheIndex].CalendarCode := CacheCode;
-        LunisolarDateToISOCache[CacheIndex].Year := AYear;
-        LunisolarDateToISOCache[CacheIndex].Month := AMonth;
-        LunisolarDateToISOCache[CacheIndex].Day := ADay;
-        LunisolarDateToISOCache[CacheIndex].MatchMonthCode := AMatchMonthCode;
-        LunisolarDateToISOCache[CacheIndex].IsLeapMonth := AIsLeapMonth;
-        LunisolarDateToISOCache[CacheIndex].ISODate := AISODate;
+        Caches^.DateToISO[CacheIndex].Valid := True;
+        Caches^.DateToISO[CacheIndex].CalendarCode := CacheCode;
+        Caches^.DateToISO[CacheIndex].Year := AYear;
+        Caches^.DateToISO[CacheIndex].Month := AMonth;
+        Caches^.DateToISO[CacheIndex].Day := ADay;
+        Caches^.DateToISO[CacheIndex].MatchMonthCode := AMatchMonthCode;
+        Caches^.DateToISO[CacheIndex].IsLeapMonth := AIsLeapMonth;
+        Caches^.DateToISO[CacheIndex].ISODate := AISODate;
         Exit(True);
       end;
       Break;
@@ -2315,6 +2335,7 @@ var
   TargetDays: Int64;
   Parts: TLunisolarDateParts;
   MonthIndex, CacheCode, CacheIndex: Integer;
+  Caches: PLunisolarCaches;
 begin
   Result := False;
   ACalendarDate.Year := 0;
@@ -2330,13 +2351,14 @@ begin
 
   CacheCode := LunisolarCalendarCode(ACalendarId);
   CacheIndex := LunisolarCacheIndex(CacheCode, AISOYear, AISOMonth, AISODay);
-  if LunisolarISOToCalendarCache[CacheIndex].Valid and
-     (LunisolarISOToCalendarCache[CacheIndex].CalendarCode = CacheCode) and
-     (LunisolarISOToCalendarCache[CacheIndex].ISOYear = AISOYear) and
-     (LunisolarISOToCalendarCache[CacheIndex].ISOMonth = AISOMonth) and
-     (LunisolarISOToCalendarCache[CacheIndex].ISODay = AISODay) then
+  Caches := LunisolarCaches;
+  if Caches^.ISOToCalendar[CacheIndex].Valid and
+     (Caches^.ISOToCalendar[CacheIndex].CalendarCode = CacheCode) and
+     (Caches^.ISOToCalendar[CacheIndex].ISOYear = AISOYear) and
+     (Caches^.ISOToCalendar[CacheIndex].ISOMonth = AISOMonth) and
+     (Caches^.ISOToCalendar[CacheIndex].ISODay = AISODay) then
   begin
-    ACalendarDate := LunisolarISOToCalendarCache[CacheIndex].CalendarDate;
+    ACalendarDate := Caches^.ISOToCalendar[CacheIndex].CalendarDate;
     Exit(True);
   end;
 
@@ -2350,12 +2372,12 @@ begin
   ACalendarDate.Year := Parts.Year;
   ACalendarDate.Month := MonthIndex;
   ACalendarDate.Day := Parts.Day;
-  LunisolarISOToCalendarCache[CacheIndex].Valid := True;
-  LunisolarISOToCalendarCache[CacheIndex].CalendarCode := CacheCode;
-  LunisolarISOToCalendarCache[CacheIndex].ISOYear := AISOYear;
-  LunisolarISOToCalendarCache[CacheIndex].ISOMonth := AISOMonth;
-  LunisolarISOToCalendarCache[CacheIndex].ISODay := AISODay;
-  LunisolarISOToCalendarCache[CacheIndex].CalendarDate := ACalendarDate;
+  Caches^.ISOToCalendar[CacheIndex].Valid := True;
+  Caches^.ISOToCalendar[CacheIndex].CalendarCode := CacheCode;
+  Caches^.ISOToCalendar[CacheIndex].ISOYear := AISOYear;
+  Caches^.ISOToCalendar[CacheIndex].ISOMonth := AISOMonth;
+  Caches^.ISOToCalendar[CacheIndex].ISODay := AISODay;
+  Caches^.ISOToCalendar[CacheIndex].CalendarDate := ACalendarDate;
   Result := True;
 end;
 
@@ -3168,6 +3190,7 @@ var
   Parts, CandidateParts: TLunisolarDateParts;
   FoundNextStart: Boolean;
   ModelFirstMonth, ModelAnchor: Int64;
+  Caches: PLunisolarCaches;
 begin
   AMonthsInYear := 0;
   if ACalendarId = 'iso8601' then
@@ -3196,13 +3219,14 @@ begin
 
   if IsLunisolarCalendar(ACalendarId) then
   begin
+    Caches := LunisolarCaches;
     CacheCode := LunisolarCalendarCode(ACalendarId);
     CacheIndex := LunisolarCacheIndex(CacheCode, AYear, 0, 0);
-    if LunisolarMonthsInYearCache[CacheIndex].Valid and
-       (LunisolarMonthsInYearCache[CacheIndex].CalendarCode = CacheCode) and
-       (LunisolarMonthsInYearCache[CacheIndex].Year = AYear) then
+    if Caches^.MonthsInYear[CacheIndex].Valid and
+       (Caches^.MonthsInYear[CacheIndex].CalendarCode = CacheCode) and
+       (Caches^.MonthsInYear[CacheIndex].Year = AYear) then
     begin
-      AMonthsInYear := LunisolarMonthsInYearCache[CacheIndex].MonthsInYear;
+      AMonthsInYear := Caches^.MonthsInYear[CacheIndex].MonthsInYear;
       Exit(True);
     end;
 
@@ -3245,10 +3269,10 @@ begin
     Result := AMonthsInYear > 0;
     if Result then
     begin
-      LunisolarMonthsInYearCache[CacheIndex].Valid := True;
-      LunisolarMonthsInYearCache[CacheIndex].CalendarCode := CacheCode;
-      LunisolarMonthsInYearCache[CacheIndex].Year := AYear;
-      LunisolarMonthsInYearCache[CacheIndex].MonthsInYear := AMonthsInYear;
+      Caches^.MonthsInYear[CacheIndex].Valid := True;
+      Caches^.MonthsInYear[CacheIndex].CalendarCode := CacheCode;
+      Caches^.MonthsInYear[CacheIndex].Year := AYear;
+      Caches^.MonthsInYear[CacheIndex].MonthsInYear := AMonthsInYear;
     end;
     Exit;
   end;
@@ -3664,6 +3688,11 @@ procedure CloseCachedTemporalCalendars;
 var
   Index: Integer;
 begin
+  if LunisolarCachesMade <> nil then
+  begin
+    FreeMem(LunisolarCachesMade);
+    LunisolarCachesMade := nil;
+  end;
   if not CalendarICUAvailable then
     Exit;
 

@@ -2,7 +2,8 @@ program EngineImageTest;
 
 { Engine images (Goccia.Clone, ADR 0274): an image of a bare engine (EngineInit) is captured, then clones run scripts
   on fresh threads and on threads that already had an engine, and must print what built engines print. Every clone's
-  arena must be given back once its engine and thread end. }
+  arena must be given back once its engine and thread end. The threadvars together stay small: every thread the process
+  starts gets a zeroed copy of them. }
 
 {$mode delphiunicode}{$H+}
 
@@ -527,6 +528,10 @@ begin
   end;
 end;
 
+const
+  { the engine's threadvars together: counters, pointers and small tables }
+  THREADVARS_MOST_BYTES = 128 * 1024;
+
 var
   Image: TEngineImage;
   Template: TGocciaEngineTemplate;
@@ -537,7 +542,7 @@ var
   Nanos, BuildNs, CloneNs: Int64;
   Err, Stale: UnicodeString;
   ClockThread: TClockThread;
-  Broken: Integer;
+  Broken, Largest: Integer;
   Calls: LongInt;
   S: TEngineImageStats;
   Hot, HotClone: UnicodeString;
@@ -570,6 +575,16 @@ begin
       WriteLn(Format('image: arena %d bytes, kept %d in %d runs, %d arena and %d threadvar pointers, threadvars %d of %d '
         + 'bytes, captured in %.1f ms', [S.ArenaBytes, S.ImageBytes, S.Runs, S.ArenaPointers, S.ThreadPointers,
         S.ThreadBytes, S.ThreadSpan, S.CaptureNs / 1e6]));
+      { every thread the process starts gets its own zeroed copy of the threadvars: a large table there costs each of
+        them, engine or not }
+      if S.ThreadSpan > THREADVARS_MOST_BYTES then
+      begin
+        Largest := 0;
+        for K := 1 to ThreadStateCount - 1 do
+          if ThreadStateAt(K).Size > ThreadStateAt(Largest).Size then Largest := K;
+        Fail(Format('the threadvars span %d bytes, more than %d; the largest is %s with %d: make it on first use',
+          [S.ThreadSpan, THREADVARS_MOST_BYTES, ThreadStateAt(Largest).Name, ThreadStateAt(Largest).Size]));
+      end;
       { fresh threads, one engine each }
       BuildNs := 0;
       CloneNs := 0;

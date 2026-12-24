@@ -168,6 +168,10 @@ that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `in
   thread (a stack's address) is set when a clone attaches, in the unit's `...AttachClone` procedure, and listed in
   its `...AttachedVars` (`Goccia.Engine` `EngineAttachClone`). Otherwise the image's capture refuses the image and
   names the threadvar, and engines are built.
+- A table of more than a few kilobytes is not a threadvar but a pointer to memory made on first use and freed by the
+  thread's cleanup, as the Chinese and Dangi calendars' caches are (`Goccia.Temporal.Calendar` `LunisolarCaches`): the
+  system zeroes every threadvar for each thread a process starts, with an engine or without one.
+  `scripts/engine/engine-image-test.pas` fails when the threadvars together pass its limit, and names the largest.
 - A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
   values per thread, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
 - A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
