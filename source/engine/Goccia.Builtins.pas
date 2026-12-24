@@ -3218,7 +3218,7 @@ begin Result := MakeErrorCtor(URIErrorProto, Args, Argc, Res); end;
 threadvar
   AggregateErrorProto, ErrorCtorV: TValue;
 
-function AggregateErrorPrototype: TValue; noinline;
+function AggregateErrorPrototype: TValue;
 begin
   Result := AggregateErrorProto;
 end;

@@ -1583,7 +1583,7 @@ var E: TValue; O: PObj;
 begin
   if IntOf(VA(St)^.Data[3]) = ckAny then
   begin
-    { 27.2.4.3.1 step 8.c: a new AggregateError whose errors property holds the reasons }
+    { 27.2.4.3.1 steps 5.b.ii.1 and 5.e.vii.1: a new AggregateError whose errors property holds the reasons }
     PushRoot(St);
     E := AggregateErrorPrototype;
     O := NewObject(RootShapeFor(E), 4, okError);
@@ -1879,7 +1879,7 @@ begin
   DefineOwn(GlobalObj, AtomOf('queueMicrotask'), F, pfDefault);
 end;
 
-function AsyncGeneratorNext: TValue; noinline;
+function AsyncGeneratorNext: TValue;
 begin
   Result := AsyncGenNextFn;
 end;
