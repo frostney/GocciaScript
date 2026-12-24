@@ -420,7 +420,8 @@
       const named = nameAndMessage(v);
       if (named !== undefined) return named;
       const rendered = show(v);
-      if (!isObject(v) || isError(v)) return rendered;
+      // (a matcher's constructor would be looked up on its class's prototype, which a script reaches)
+      if (!isObject(v) || isError(v) || isAsym(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
@@ -506,7 +507,7 @@
     function messageText(m, ctx) {
       const spec = specOf(m);
       if (spec.describe === undefined) return spec.display();
-      if (spec.printing) return '[Circular]';
+      // (a sample that holds the matcher meets printing set: memoText prints [Circular] there)
       spec.printing = true;
       try {
         return spec.describe(ctx);
@@ -521,27 +522,32 @@
     // place the display (console.js) prints a matcher at
     const messageSettings = (maxDepth) => ({ ...MESSAGE_SETTINGS, maxDepth });
     const messageContext = (depth, maxDepth) => ({ s: messageSettings(maxDepth), indentation: '', depth, refs: [] });
-    // The text of each matcher the display printed for the message being built, so a getter in a sample runs once in
-    // a message: a matcher in two places prints the text of the first (unequal prints each side a second time when
-    // the first texts are alike, and a matcher on both sides prints alike). A message ends where its AssertionError is
-    // made, and a test's report where the next test starts: endMessage starts the next one. (A getter in the sample
-    // can make an AssertionError of its own, which starts a new memo while this one is being written.)
+    // The text of each matcher printed for the message being built, at the top of a value or in another matcher's
+    // sample, so a getter in a sample runs once in a message: a matcher in two places prints the text of the first
+    // (unequal prints each side a second time when the first texts are alike, and a matcher on both sides prints
+    // alike). A message ends where its AssertionError is made, where the runner reports a test's failure and where a
+    // test starts: endMessage starts the next one. A getter in a sample can make an AssertionError of its own, which
+    // starts a memo for its own message; the one being written is put back after it. A matcher printed inside its own
+    // sample prints [Circular] there (messageText), which is not kept
     let printedTexts = null;
     const endMessage = () => { printedTexts = null; };
     // set while show prints a value as data rather than for a message (a test.each title, toContain's search text):
     // a matcher then prints as on its own in a snapshot, reading no sample, as before samples were printed
     let printingData = false;
-    function printedText(m, depth, maxDepth) {
-      if (printingData) return specOf(m).display();
+    function memoText(m, context) {
+      if (specOf(m).printing) return '[Circular]';
       if (printedTexts === null) printedTexts = new WeakMapCtor();
       const memo = printedTexts;
       let text = WeakMapPrototypeGet(memo, m);
       if (text === undefined) {
-        text = messageText(m, messageContext(depth, maxDepth));
+        text = messageText(m, context());
         WeakMapPrototypeSet(memo, m, text);
+        printedTexts = memo;
       }
       return text;
     }
+    const printedText = (m, depth, maxDepth) =>
+      (printingData ? specOf(m).display() : memoText(m, () => messageContext(depth, maxDepth)));
 
     const not = (spec, v) => v !== spec.inverse;
 
@@ -2009,7 +2015,8 @@
     function format(v, s, indentation, depth, refs, calledToJSON) {
       const fromPlugin = formatWithSerializer(v, s, indentation, depth, refs);
       if (fromPlugin) return fromPlugin.printed;
-      if (isAsym(v)) return s.messages ? messageText(v, { s, indentation, depth, refs }) : formatAsymmetric(v, s, indentation, depth, refs);
+      if (isAsym(v))
+        return s.messages ? memoText(v, () => ({ s, indentation, depth, refs })) : formatAsymmetric(v, s, indentation, depth, refs);
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
       switch (typeof v) {
@@ -2835,7 +2842,7 @@
     }
     // a thrown value as a failure shows it (Goccia's FormatThrowValueDetail): its stack, else its message
     function throwValueDetail(v) {
-      if (isObject(v)) {
+      if (isObject(v) && !isAsym(v)) {
         let stack, message;
         try { stack = v.stack; message = v.message; } catch { return show(v); }
         if (typeof stack === 'string' && stack !== '') return stack;
@@ -2847,7 +2854,7 @@
     // named by its class, which takes the place of the "Error" its text starts with
     function describeRejection(v) {
       const text = describeThrown(v);
-      if (!isObject(v)) return text;
+      if (!isObject(v) || isAsym(v)) return text;
       let name, message, ctor;
       try { name = v.name; message = v.message; ctor = v.constructor; } catch { return text; }
       if (typeof name !== 'string' || typeof message !== 'string' || name !== 'Error') return text;
@@ -3005,6 +3012,7 @@
             if (!counted) assertionCount++;
             reportLine(`    \u274C ${item.name}${suiteName !== '' ? ' in ' + suiteName : ''}: ${consoleText}`);
             if (detail === null) detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
+            endMessage();
           };
           // what a test or hook threw: an assertion keeps its message, anything else its stack
           const thrownFailure = (e) => {

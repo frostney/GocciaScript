@@ -92,6 +92,15 @@ describe("toString and toAsymmetricMatcher", () => {
 });
 
 describe("a sample's contents", () => {
+  test("an expect.not matcher in another's sample prints with its own sample", () => {
+    expect(expectedText([], expect.arrayContaining([expect.not.stringContaining("x"), expect.not.toBeOneOf([1])]))).toBe(
+      'ArrayContaining [StringNotContaining "x", not.toBeOneOf<[1]>]',
+    );
+    expect(expectedText({ a: [1] }, expect.not.objectContaining({ a: expect.not.arrayContaining([2]) }))).toBe(
+      'ObjectNotContaining {"a": ArrayNotContaining [2]}',
+    );
+  });
+
   test("a matcher in another's sample prints with its own sample", () => {
     const m = expect.arrayContaining([expect.objectContaining({ a: expect.stringContaining("x") })]);
     expect(expectedText([{ a: "y" }], m)).toBe('ArrayContaining [ObjectContaining {"a": StringContaining "x"}]');
@@ -238,10 +247,13 @@ describe("reading a sample", () => {
   });
 
   test("a getter that throws while the message is built leaves the failure reported, the matcher by its name", () => {
+    let reads = 0;
     const m = expect.arrayContaining(withGetter(() => {
+      reads++;
       throw new RangeError("unreadable");
     }));
     expect(messageOf(() => expect({ s: [2] }).toEqual({ s: m }))).toBe("Expected { s: [ 2 ] } to equal { s: ArrayContaining }");
+    expect(reads).toBe(1);
   });
 
   test("a getter in a sample runs once when the message prints both sides a second time", () => {
@@ -261,20 +273,66 @@ describe("reading a sample", () => {
     expect(reads).toBe(1);
   });
 
-  test("a getter in a sample runs once when the matcher is in two places of the message", () => {
-    let reads = 0;
-    const m = expect.arrayContaining(withGetter(() => {
-      reads++;
+  // a matcher whose sample's getter counts its runs in reads.n
+  const counted = (reads) =>
+    expect.arrayContaining(withGetter(() => {
+      reads.n++;
       return 7;
     }));
+
+  test("a getter in a sample runs once when the matcher is in two places, at two depths, of one side", () => {
+    const reads = { n: 0 };
+    const m = counted(reads);
     expect(messageOf(() => expect({ a: 1 }).toEqual({ a: m, b: { c: m } }))).toBe(
       "Expected { a: 1 } to equal { a: ArrayContaining [1, 7], b: { c: ArrayContaining [1, 7] } }",
     );
+    expect(reads.n).toBe(1);
+  });
+
+  test("a getter in a sample runs once when the matcher is on both sides of the message", () => {
+    const reads = { n: 0 };
+    const m = counted(reads);
     expect(messageOf(() => expect([m]).toEqual(m))).toBe("Expected [ ArrayContaining [1, 7] ] to equal ArrayContaining [1, 7]");
+    expect(reads.n).toBe(1);
+  });
+
+  test("a getter in a sample runs once in a toMatchObject message that holds the matcher twice", () => {
+    const reads = { n: 0 };
+    const m = counted(reads);
     expect(messageOf(() => expect({ a: [2], b: [3] }).toMatchObject({ a: m, b: m }))).toBe(
       "Expected { a: [ 2 ], b: [ 3 ] } to match object { a: ArrayContaining [1, 7], b: ArrayContaining [1, 7] }",
     );
-    expect(reads).toBe(3);
+    expect(reads.n).toBe(1);
+  });
+
+  test("a getter runs once when its matcher is in another matcher's sample twice", () => {
+    let reads = 0;
+    const inner = expect.objectContaining({
+      get k() {
+        reads++;
+        return 1;
+      },
+    });
+    expect(expectedText(0, expect.arrayContaining([inner, inner]))).toBe('ArrayContaining [ObjectContaining {"k": 1}, ObjectContaining {"k": 1}]');
+    expect(reads).toBe(1);
+  });
+
+  test("a getter that runs a failing assertion of its own runs once when its matcher is in two places", () => {
+    // the getter's assertion starts a message of its own; the one being printed goes on with what it printed
+    let reads = 0;
+    const m = expect.objectContaining({
+      get k() {
+        reads++;
+        try {
+          expect(1).toBe(2);
+        } catch {}
+        return 1;
+      },
+    });
+    expect(messageOf(() => expect([m, 5]).toEqual([m, 6]))).toBe(
+      'Expected [ ObjectContaining {"k": 1}, 5 ] to equal [ ObjectContaining {"k": 1}, 6 ]',
+    );
+    expect(reads).toBe(1);
   });
 
   test("a sample's getter runs again in the next message", () => {

@@ -6,61 +6,53 @@ features: [Goccia]
 import { outcome, Forged } from "./helpers/promise-species.js";
 
 const PromiseCtor = Promise;
-// the assertions make(...) returns, made while Promise.prototype.constructor is { [Symbol.species]: Forged }
-const underForgedConstructor = (make) => {
-  const saved = Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor");
-  Object.defineProperty(PromiseCtor.prototype, "constructor", {
-    value: { [Symbol.species]: Forged }, writable: true, configurable: true,
-  });
+// what the assertion make() returns settled with, made and settled while the named property of target is value
+const settledWith = async (target, key, descriptor, make) => {
+  const saved = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, descriptor);
   try {
-    return make();
+    return await outcome(make());
   } finally {
-    Object.defineProperty(PromiseCtor.prototype, "constructor", saved);
+    Object.defineProperty(target, key, saved);
   }
 };
+// ... while Promise.prototype.constructor is { [Symbol.species]: Forged }
+const underForgedConstructor = (make) =>
+  settledWith(PromiseCtor.prototype, "constructor", { value: { [Symbol.species]: Forged }, writable: true, configurable: true }, make);
 const rejected = (message) => {
   const p = PromiseCtor.reject(new Error(message));
   p.catch(() => {});
   return p;
 };
 
+// the forged constructor stays until the assertion has settled, so a species read at any turn would decide it
 describe("a species on Promise.prototype.constructor", () => {
   test("leaves a failing .resolves failing", async () => {
-    const assertion = underForgedConstructor(() => expect(PromiseCtor.resolve(2)).resolves.toBe(1));
-    expect(await outcome(assertion)).toBe("Expected 2 to be 1");
+    expect(await underForgedConstructor(() => expect(PromiseCtor.resolve(2)).resolves.toBe(1))).toBe("Expected 2 to be 1");
   });
 
   test("leaves a passing .resolves passing", async () => {
-    const assertion = underForgedConstructor(() => expect(PromiseCtor.resolve(2)).resolves.toBe(2));
-    expect(await outcome(assertion)).toBe("passed");
+    expect(await underForgedConstructor(() => expect(PromiseCtor.resolve(2)).resolves.toBe(2))).toBe("passed");
   });
 
   test("leaves a failing .rejects failing", async () => {
-    const assertion = underForgedConstructor(() => expect(rejected("no")).rejects.toThrow("yes"));
-    expect(await outcome(assertion)).toBe("Expected the rejected promise to throw yes but it threw: Error: no");
+    expect(await underForgedConstructor(() => expect(rejected("no")).rejects.toThrow("yes"))).toBe("Expected the rejected promise to throw yes but it threw: Error: no");
   });
 
   test("leaves .rejects on a resolved Promise failing", async () => {
-    const assertion = underForgedConstructor(() => expect(PromiseCtor.resolve(2)).rejects.toBe(2));
-    expect(await outcome(assertion)).toBe("Expected Promise to reject but it resolved with: 2");
+    expect(await underForgedConstructor(() => expect(PromiseCtor.resolve(2)).rejects.toBe(2))).toBe("Expected Promise to reject but it resolved with: 2");
   });
 
   test("leaves .resolves on a rejected Promise failing", async () => {
-    const assertion = underForgedConstructor(() => expect(rejected("no")).resolves.toBe(2));
-    expect(await outcome(assertion)).toBe("Expected Promise to resolve but it rejected with: Error: no");
+    expect(await underForgedConstructor(() => expect(rejected("no")).resolves.toBe(2))).toBe("Expected Promise to resolve but it rejected with: Error: no");
   });
 });
 
 test("a Promise[Symbol.species] a script replaced leaves a failing .resolves failing", async () => {
-  const saved = Object.getOwnPropertyDescriptor(PromiseCtor, Symbol.species);
-  Object.defineProperty(PromiseCtor, Symbol.species, { get: () => Forged, configurable: true });
-  let assertion;
-  try {
-    assertion = expect(PromiseCtor.resolve(2)).resolves.toBe(1);
-  } finally {
-    Object.defineProperty(PromiseCtor, Symbol.species, saved);
-  }
-  expect(await outcome(assertion)).toBe("Expected 2 to be 1");
+  const assertion = () => expect(PromiseCtor.resolve(2)).resolves.toBe(1);
+  expect(await settledWith(PromiseCtor, Symbol.species, { get: () => Forged, configurable: true }, assertion)).toBe(
+    "Expected 2 to be 1",
+  );
 });
 
 // the assertion is a Promise of the realm's, not of the subclass, so awaiting it builds no second one

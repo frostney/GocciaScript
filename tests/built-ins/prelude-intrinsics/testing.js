@@ -21,20 +21,28 @@ const valueChecked = (f) => {
   return r.hits.filter((h) => !VALUE_READS.test(h));
 };
 const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error, PromiseCtor = Promise;
-// f's result, with the named properties of target set to the values given while it runs, then put back as they were
-// (deleted when they were absent)
+// f's result, with the named properties of target set to the values given while it runs (until its Promise settles,
+// when it returns one), then put back as they were (deleted when they were absent)
 const withProperties = (target, values, f) => {
   const saved = Object.keys(values).map((key) => [key, Object.getOwnPropertyDescriptor(target, key)]);
-  for (const [key, value] of Object.entries(values))
-    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
-  try {
-    return f();
-  } finally {
+  const restore = () => {
     for (const [key, descriptor] of saved) {
       if (descriptor === undefined) delete target[key];
       else Object.defineProperty(target, key, descriptor);
     }
+  };
+  for (const [key, value] of Object.entries(values))
+    Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+  let result;
+  try {
+    result = f();
+  } catch (e) {
+    restore();
+    throw e;
   }
+  if (result instanceof PromiseCtor) return result.finally(restore);
+  restore();
+  return result;
 };
 
 // the other tests filter RegExp.prototype reads out (a strict comparison reads constructor); toEqual reads none
@@ -380,6 +388,19 @@ test("toThrow with a matcher prints it, whatever its class's prototype names", (
   expect(message).toBe('Expected the function to throw StringContaining "x" but it threw: Error: a');
 });
 
+test("a constructor a script puts on the matchers' prototype changes no toBeInstanceOf message", () => {
+  const m = expect.arrayContaining([1]);
+  let message = "";
+  withProperties(Object.getPrototypeOf(m), { constructor: { name: "Forged" } }, () => {
+    try {
+      expect(m).toBeInstanceOf(Date);
+    } catch (e) {
+      message = e.message;
+    }
+  });
+  expect(message).toBe("Expected ArrayContaining [1] to be an instance of Date");
+});
+
 test("a messages field a script puts on Object.prototype changes no snapshot and no toAsymmetricMatcher text", () => {
   // the settings a snapshot and toAsymmetricMatcher print with carry messages: false of their own, so the field a
   // failure message's settings set is not looked up on Object.prototype
@@ -425,7 +446,9 @@ test("a failure message prints a matcher's sample looking up nothing a script ca
 expect.extend({
   toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
 });
-// what a pending assertion settled with: its message when it rejected, "passed" otherwise
+
+// what a pending assertion settled with: its message when it rejected, "passed" otherwise (a copy of
+// tests/built-ins/Goccia/expect/helpers/promise-species.js's: a test run with -P reads only its own directory)
 const outcome = async (assertion) => {
   try {
     await assertion;

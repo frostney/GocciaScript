@@ -1,5 +1,7 @@
 # Test Framework API
 
+<!-- doc-length-limit: 850 -->
+
 *Assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility.*
 
 ## Executive Summary
@@ -210,9 +212,16 @@ Printing an error never turns a failed assertion into a raised error. A property
 
 A report that names a thrown value prints an error the same way: `.toThrow()`'s `but it threw: …` and its expected instance, `.toBeInstanceOf()`'s subject, a hook's `Callback threw an exception: …`, the rejection and uncaught-exception lines, and the `%s`, `%o`, `%O` and `$name` placeholders of a `test.each` title, under which an external snapshot is stored ([Snapshot Testing](testing.md#snapshot-testing)). So `expect(fn).toThrow(failed(2))` against a thrown `failed(1)` reads `Expected the function to throw Error: boom { code: 2 } but it threw: Error: boom { code: 1 }`. A thrown object that is not an error reads as `Name: message` when it carries both as strings, and as the object itself when reading them throws. Only a test that throws an error itself reports more: it fails with that error's `stack`. An asymmetric matcher prints in each of these, and in every failure message, as it does on its own, inside a value too: `expect({ id: "a" }).toEqual({ id: expect.any(Number) })` reads `Expected { id: 'a' } to equal { id: Any<Number> }`, and a title or snapshot key names it the same way.
 
-Five matchers print what they were given after their name, as Vitest does: `StringContaining "x"`, `StringMatching /x/`, `ArrayContaining [1]`, `ObjectContaining {"k": 1}` and `toBeOneOf<[1, 2]>`, so `expect({ s: "a" }).toEqual({ s: expect.stringContaining("x") })` reads `Expected { s: 'a' } to equal { s: StringContaining "x" }`. A sample stops at the depth a plain value stops at in the matcher's place, and a matcher nested past it prints as `[ArrayContaining]`. A sample that holds its own matcher prints `[Circular]` there, and a sample whose getter throws leaves the matcher printed by its name. A getter in a sample runs once in a message, so a matcher in two places of one message prints the same text in both.
+Five matchers print what they were given after their name, as Vitest does: `StringContaining "x"`, `StringMatching /x/`, `ArrayContaining [1]`, `ObjectContaining {"k": 1}` and `toBeOneOf<[1, 2]>`, so `expect({ s: "a" }).toEqual({ s: expect.stringContaining("x") })` reads `Expected { s: 'a' } to equal { s: StringContaining "x" }`. A sample stops at the depth a plain value stops at in the matcher's place, and a matcher nested in a sample past that depth prints as `[ArrayContaining]`; a matcher that is itself past the depth of a plain value prints as `[Object]`, as any object there does. A sample that holds its own matcher prints `[Circular]` there, and a sample whose getter throws leaves the matcher printed by its name. A getter in a sample runs once in a message, so a matcher in two places of one message prints the same text in both.
 
-Where this differs from Vitest: `toBeOneOf`'s sample stays on one line, and a long matcher prints whole, where Vitest cuts it to `ArrayContaining{…}`. Only a failure message prints a sample: a `test.each` title, `toContain`'s search in a string and a snapshot name the matcher, and a snapshot names `expect.toBeOneOf()` `ToBeOneOf` where Vitest prints its sample. `toBeOneOf`'s `toString()` is Vitest's `toBeOneOf` (`not.toBeOneOf` for `expect.not`) and its `toAsymmetricMatcher()` Vitest's `toBeOneOf<Array [ … ]>`; both were `ToBeOneOf`. The other four return their name from both, where Vitest gives them no `toAsymmetricMatcher()`. A matcher's `constructor` is the class all matchers share, which throws a `TypeError` when called, where Vitest's take a sample.
+Where this differs from Vitest:
+
+- Vitest cuts a matcher's text in a message to its name, as `StringContaining{…}`, once the text is longer than chai's `truncateThreshold` (40 characters); here it prints whole.
+- Vitest stops a sample sooner (`ArrayContaining [[[Array]]]` where this prints `ArrayContaining [[[[[Array]]]]]`), and past the depth it cuts only `ArrayContaining` and `ObjectContaining` to their name; here `toBeOneOf` and an `expect.extend` matcher are cut too, as `[toBeOneOf]`.
+- `toBeOneOf`'s sample stays on one line.
+- Only a failure message prints a sample: a `test.each` title, `toContain`'s search in a string and a snapshot name the matcher, and a snapshot names `expect.toBeOneOf()` `ToBeOneOf` where Vitest prints its sample.
+- `toBeOneOf`'s `toString()` is `toBeOneOf` (`not.toBeOneOf` for `expect.not`) and its `toAsymmetricMatcher()` `toBeOneOf<Array [ … ]>`, as in Vitest; the other four return their name from both, where Vitest gives them no `toAsymmetricMatcher()`.
+- A matcher's `constructor` is the class all matchers share, which throws a `TypeError` when called, where Vitest's take a sample.
 
 ### Mock Functions
 
