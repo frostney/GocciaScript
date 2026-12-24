@@ -1119,17 +1119,20 @@ begin
     Count := 0;
     Sp := 0;
     MaxDepth := 0;
-    for I := 0 to N - 1 do
-      if not Dead[I] then
-        if OpAt(I) = RX_REPEAT_ENTER then
-        begin
-          Inc(Count);
-          Inc(Sp);
-          if Sp > MaxDepth then MaxDepth := Sp;
-        end
-        else if (OpAt(I) = RX_REPEAT_CHECK) and (Sp > 0) then
-          Dec(Sp);
-    if (Count > 0) and (Int64(Count) * N <= SCAN_WORK) then
+    if Int64(N) * N <= SCAN_WORK then
+      Count := -1   { no count of candidates can pass SCAN_WORK: the scan, without counting them }
+    else
+      for I := 0 to N - 1 do
+        if not Dead[I] then
+          if OpAt(I) = RX_REPEAT_ENTER then
+          begin
+            Inc(Count);
+            Inc(Sp);
+            if Sp > MaxDepth then MaxDepth := Sp;
+          end
+          else if (OpAt(I) = RX_REPEAT_CHECK) and (Sp > 0) then
+            Dec(Sp);
+    if (Count < 0) or ((Count > 0) and (Int64(Count) * N <= SCAN_WORK)) then
     begin
       K := ScanRepeats;
       if K > 0 then
@@ -1201,7 +1204,9 @@ begin
         if not Dead[I] and (OpAt(I) in [RX_BACKREF, RX_CAPTURE_UNDEFINED_JUMP]) then Escapes := True;
       Count := 0;
       MaxGroup := -1;
-      if not Escapes then
+      if not Escapes and (Int64(N) * N <= SCAN_WORK) then
+        Count := -1   { as in R2: the scan, without counting }
+      else if not Escapes then
         for P := 0 to N - 2 do
         begin
           X := ClearStart(P);
@@ -1209,7 +1214,7 @@ begin
           Inc(Count);
           if BxAt(X) shr 1 > MaxGroup then MaxGroup := BxAt(X) shr 1;
         end;
-      if (Count > 0) and (Int64(Count) * N <= SCAN_WORK) then
+      if (Count < 0) or ((Count > 0) and (Int64(Count) * N <= SCAN_WORK)) then
       begin
         K := ScanClears;
         if K > 0 then
