@@ -15,7 +15,7 @@ import {
   test262ModeRate,
 } from "@/lib/test262-modes";
 import { compatibilityPercent } from "@/lib/test262-percent";
-import { dayAndMonth, dayAndTime } from "@/lib/utc-date";
+import { DAY_MS, dayAndMonth, dayAndTime, isoDay } from "@/lib/utc-date";
 
 // What the Compatibility page shows of the test262 history: one area over one
 // range of days, as the address names them.
@@ -88,8 +88,7 @@ export type CompatibilityPoint = {
   minutes: number;
 };
 
-const DAY_MS = 86_400_000;
-const startOfDay = (at: string) => Date.parse(`${at.slice(0, 10)}T00:00:00Z`);
+const startOfDay = (at: string) => Date.parse(isoDay(at));
 
 /** The latest run of each day in the range, for one area or for all tests. */
 export function compatibilityTimeline(

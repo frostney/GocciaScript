@@ -2,14 +2,13 @@ import type { PerformanceSuite } from "@/lib/performance-dashboard";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   fasterOnEveryCpu,
-  isFaster,
   type PerformanceCpu,
   type PerformanceSuiteView,
   type PerformanceView,
 } from "@/lib/performance-view";
-import { times } from "@/lib/ratio";
+import { isFaster, times } from "@/lib/ratio";
 import type { Figures } from "@/lib/tables";
-import { dayAndMonth, dayAndTime } from "@/lib/utc-date";
+import { dayAndMonth, dayAndTime, daysFromTo } from "@/lib/utc-date";
 
 // The sentences the Performance page and its Markdown alternate share. Each
 // says what the results say at the moment, so none has to be edited when they
@@ -22,10 +21,11 @@ export function performanceClaim(view: PerformanceView): string {
 }
 
 export const HOW_TO_READ =
-  "Each figure is the time GocciaScript takes for the same work, with QuickJS as 1.00×. Lower is faster.";
+  "Each figure is the time taken for the same work, with QuickJS as 1.00×. Lower is faster.";
 
-export const whatIsShown = ({ since }: PerformanceSuiteView) =>
-  `Linux x64, median of the runs since ${dayAndMonth(since)}.`;
+/** The days it names say how old the figures are. */
+export const whatIsShown = ({ since, until, latest }: PerformanceSuiteView) =>
+  `Linux x64, median of the runs from ${daysFromTo(since, until)}.${latest.complete ? "" : " The newest run is not complete."}`;
 
 const list = new Intl.ListFormat("en", { type: "conjunction" });
 
@@ -67,8 +67,8 @@ export function workloadsReading({
 }
 
 export const HOW_MEASURED = [
-  "Both suites run on the main branch several times a day, on hosted CI machines. JetStream 3 is six fixed workloads from the full suite. Every engine runs the same programs on the same machine, in alternating order. Are We Fast Yet is timed after warm-up.",
-  "Results from different CPUs are never mixed into one figure or one trend.",
+  "Both suites run on hosted CI machines after every push to the main branch. JetStream 3 is six fixed workloads from the full suite. Every engine runs the same programs on the same machine, in alternating order. Are We Fast Yet is timed after warm-up.",
+  "Results from different CPUs are never mixed into one figure or one trend. A figure of Node.js or JavaScriptCore covers only the runs with its newest version.",
 ];
 
 const cell = (ratio: number | null) => (ratio === null ? "–" : times(ratio));
@@ -77,7 +77,7 @@ const cell = (ratio: number | null) => (ratio === null ? "–" : times(ratio));
 export function performanceFigures(
   data: PerformanceSuiteView,
   suite: PerformanceSuite,
-  cpu: PerformanceCpu,
+  cpu: PerformanceCpu | null,
 ): Figures[] {
   return [
     {
@@ -90,7 +90,7 @@ export function performanceFigures(
         "Node.js, no JIT",
         "JavaScriptCore, JIT",
         "JavaScriptCore, no JIT",
-        "Runs",
+        "GocciaScript runs",
       ],
       rows: data.cpus.map(({ name, runs, ratios }) => [
         name,
@@ -112,16 +112,20 @@ export function performanceFigures(
         cell(interpreter),
       ]),
     },
-    {
-      title: `Every run on ${cpu.name}`,
-      columns: ["Run", "With the JIT", "Interpreter only"],
-      rows: cpu.trend
-        .map(({ at, jit, interpreter }) => [
-          dayAndTime(at),
-          cell(jit),
-          cell(interpreter),
-        ])
-        .reverse(),
-    },
+    ...(cpu
+      ? [
+          {
+            title: `Every run on ${cpu.name}`,
+            columns: ["Run", "With the JIT", "Interpreter only"],
+            rows: cpu.trend
+              .map(({ at, jit, interpreter }) => [
+                dayAndTime(at),
+                cell(jit),
+                cell(interpreter),
+              ])
+              .reverse(),
+          },
+        ]
+      : []),
   ];
 }

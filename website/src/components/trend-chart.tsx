@@ -15,12 +15,11 @@ import {
 import { times } from "@/lib/ratio";
 import { type Test262Count, test262FigureText } from "@/lib/test262-counts";
 import { compatibilityPercent } from "@/lib/test262-percent";
-import { dayAndTime, shortDay } from "@/lib/utc-date";
+import { DAY_MS, dayAndTime, shortDay } from "@/lib/utc-date";
 
 const HEIGHT = 300;
 const TOP = 14;
 const BOTTOM = HEIGHT - 28;
-const DAY_MS = 86_400_000;
 
 type Series = keyof typeof SERIES;
 

@@ -18,7 +18,7 @@ export function Plot({
 export const SERIES = {
   jit: { color: "var(--series-1)", name: "With the JIT" },
   interpreter: { color: "var(--series-2)", name: "Interpreter only" },
-  share: { color: "var(--pass)", name: "Passing" },
+  share: { color: "var(--forest)", name: "Passing" },
   minutes: { color: "var(--series-1)", name: "Duration" },
 } as const;
 

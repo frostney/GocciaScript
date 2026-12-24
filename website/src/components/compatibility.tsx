@@ -84,7 +84,12 @@ export function Compatibility({
             }
           />
           {areas.length > 0 && (
-            <Grid columns={{ minWidth: 250, max: 3 }} columnGap={8} rowGap={8}>
+            <Grid
+              id="test262-categories"
+              columns={{ minWidth: 250, max: 3 }}
+              columnGap={8}
+              rowGap={8}
+            >
               {areas.map((area) => (
                 <AreaCount key={area.key} area={area} />
               ))}
@@ -115,7 +120,12 @@ export function Compatibility({
           <VStack gap={8}>
             <PageHead
               title={
-                <Heading level={2} type="display-3" textWrap="balance">
+                <Heading
+                  id="test262-timeline"
+                  level={2}
+                  type="display-3"
+                  textWrap="balance"
+                >
                   Over time
                 </Heading>
               }
@@ -170,7 +180,9 @@ export function Compatibility({
                 />
               </VStack>
               <VStack as="figure" gap={3}>
-                <Heading level={3}>Minutes the whole suite takes</Heading>
+                <Heading id="test262-duration" level={3}>
+                  Minutes the whole suite takes
+                </Heading>
                 <TrendChart
                   key={shown + range}
                   kind="duration"
@@ -191,7 +203,12 @@ export function Compatibility({
       <PageSection>
         <VStack gap={6}>
           <Grid columns={{ minWidth: 340, max: 2 }} columnGap={10} rowGap={6}>
-            <Heading level={2} type="display-3" textWrap="balance">
+            <Heading
+              id="test262-modes"
+              level={2}
+              type="display-3"
+              textWrap="balance"
+            >
               How it is counted
             </Heading>
             <VStack gap={5}>

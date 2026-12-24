@@ -202,7 +202,7 @@ export function Performance({
               </HStack>
             </VStack>
           </Grid>
-          {data && cpu && (
+          {data && (
             <FiguresAsTables figures={performanceFigures(data, suite, cpu)} />
           )}
         </VStack>
