@@ -6823,7 +6823,7 @@ begin
 end;
 
 { ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P). Observable: the walk reached a Proxy or a
-  deferred module namespace that is not evaluated yet, so it may have run script code }
+  deferred module namespace, so it may have run script code }
 function HasPropertyTracked(Obj: TValue; Key: PStr; var Found, Observable: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
@@ -9449,38 +9449,56 @@ begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
 end;
 
-{ ES2026 §9.1.1.4.6 GetBindingValue, for a name whose HasBinding found it and may have run script code: a global
-  lexical binding if there is one by now, else §9.1.1.2.6 with its HasProperty of its own }
-function XGlobalGetObservable(Key: PStr; IsTypeof, Strict: Boolean; var Res: TValue): Boolean; noinline;
-var CI: Integer; Found: Boolean;
+{ A read of a name that is neither a global lexical binding nor the global object's own property: ES2026
+  §9.1.1.4.1 HasBinding(N) asks for it, then §9.1.1.2.6 GetBindingValue(N, S) asks again. The second question is
+  only asked when the first may have run script code (Observable), since it has the first one's answer otherwise }
+function XGlobalGetInherited(Key: PStr; IsTypeof, Strict: Boolean; var Res: TValue): Boolean; noinline;
+var CI: Integer; Found, Observable: Boolean;
 begin
-  CI := GLexFind(Key);
-  if CI >= 0 then
-  begin
-    if not GLexGet(CI, Res) then Exit(False);
-    if IsTypeof then Res := TypeofValue(Res);
-    Exit(True);
-  end;
-  if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+  if not InheritedHasV(ObjOf(GlobalObj), Key, Found, Observable) then Exit(False);
   if not Found then
   begin
-    if Strict then Exit(XThrowNotDefined(Key));
-    if IsTypeof then Res := TypeofValue(VUndefined) else Res := VUndefined;
+    if not IsTypeof then Exit(XThrowNotDefined(Key));
+    Res := MkPtr(AtomOf('undefined'));
     Exit(True);
+  end;
+  if Observable then
+  begin
+    { a global lexical binding made meanwhile comes first (§9.1.1.4.6 GetBindingValue(N, S)) }
+    CI := GLexFind(Key);
+    if CI >= 0 then
+    begin
+      if not GLexGet(CI, Res) then Exit(False);
+      if IsTypeof then Res := TypeofValue(Res);
+      Exit(True);
+    end;
+    if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+    if not Found then
+    begin
+      if Strict then Exit(XThrowNotDefined(Key));
+      if IsTypeof then Res := TypeofValue(VUndefined) else Res := VUndefined;
+      Exit(True);
+    end;
   end;
   if not GetV(GlobalObj, Key, Res) then Exit(False);
   if IsTypeof then Res := TypeofValue(Res);
   Result := True;
 end;
 
-{ ES2026 §9.1.1.4.5 SetMutableBinding, the same way, else §9.1.1.2.5. The value stays in its register, VStack[ValSlot],
-  because the question can collect }
-function XGlobalSetObservable(Key: PStr; ValSlot: Integer; Strict: Boolean): Boolean; noinline;
-var CI: Integer; Found: Boolean;
+{ A store to such a name. Resolved: an earlier instruction asked §9.1.1.4.1 HasBinding(N), so the one question here is
+  §9.1.1.2.5 SetMutableBinding(N, V, S)'s; otherwise it is HasBinding's, and SetMutableBinding's follows where script
+  can tell. A name that is not found throws in strict code either way (§6.2.5.6 PutValue(V, W) step 2.a, §9.1.1.2.5
+  step 3). The value stays in its register, VStack[ValSlot], because a question can collect }
+function XGlobalSetInherited(Key: PStr; ValSlot: Integer; Resolved, Strict: Boolean): Boolean; noinline;
+var CI: Integer; Found, Observable: Boolean;
 begin
-  CI := GLexFind(Key);
-  if CI >= 0 then Exit(GLexSet(CI, VStack[ValSlot]));
-  if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+  if not InheritedHasV(ObjOf(GlobalObj), Key, Found, Observable) then Exit(False);
+  if Found and Observable and not Resolved then
+  begin
+    CI := GLexFind(Key);
+    if CI >= 0 then Exit(GLexSet(CI, VStack[ValSlot]));
+    if not HasPropertyV(GlobalObj, Key, Found) then Exit(False);
+  end;
   if not Found and Strict then Exit(XThrowNotDefined(Key));
   Result := SetVS(GlobalObj, Key, VStack[ValSlot], Strict);
 end;
@@ -10905,25 +10923,9 @@ LReload:
             begin
               { the global object inherits from Object.prototype: a bare hasOwnProperty resolves there }
               Fr^.PC := PC;
-              if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
-              if Bool then
-              begin
-                Fr^.PC := PC;
-                if Obs then
-                begin
-                  if not XGlobalGetObservable(IC^.Key, TOp(I and $FF) = opTypeofGlobal, Tpl^.IsStrict, V) then goto LThrow;
-                  R[A] := V;
-                  Continue;
-                end;
-                if not GetV(GlobalObj, IC^.Key, V) then goto LThrow;
-                R[A] := V;
-                if TOp(I and $FF) = opTypeofGlobal then R[A] := TypeofValue(R[A]);
-                Continue;
-              end;
-              if TOp(I and $FF) = opTypeofGlobal then begin R[A] := MkPtr(AtomOf('undefined')); Continue; end;
-              Fr^.PC := PC;
-              XThrowNotDefined(IC^.Key);
-              goto LThrow;
+              if not XGlobalGetInherited(IC^.Key, TOp(I and $FF) = opTypeofGlobal, Tpl^.IsStrict, V) then goto LThrow;
+              R[A] := V;
+              Continue;
             end;
             if (O^.Shape^.PFlags[CI] and pfAccessor) = 0 then
             begin
@@ -10966,20 +10968,9 @@ LReload:
             end;
             if CI < 0 then
             begin
-              { B = 1: the reference is resolved already, so this is the question of §9.1.1.2.5 SetMutableBinding.
-                B = 0: it is the one of §9.1.1.4.1 HasBinding, and SetMutableBinding's follows where script can tell }
-              if not InheritedHasV(O, IC^.Key, Bool, Obs) then goto LThrow;
-              { §6.2.5.6 PutValue step 3.a, §9.1.1.2.5 step 2: a missing binding throws in strict code }
-              if not Bool and Tpl^.IsStrict then
-              begin
-                XThrowNotDefined(IC^.Key);
-                goto LThrow;
-              end;
-              if Bool and Obs and ((I shr 24) and $FFFF = 0) then
-              begin
-                if not XGlobalSetObservable(IC^.Key, Fr^.Base + A, Tpl^.IsStrict) then goto LThrow;
-                Continue;
-              end;
+              { B = 1: an earlier instruction resolved the reference }
+              if not XGlobalSetInherited(IC^.Key, Fr^.Base + A, (I shr 24) and $FFFF = 1, Tpl^.IsStrict) then goto LThrow;
+              Continue;
             end;
             if not SetVS(GlobalObj, IC^.Key, R[A], Tpl^.IsStrict) then goto LThrow;
           end;

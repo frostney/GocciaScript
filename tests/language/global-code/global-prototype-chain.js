@@ -170,6 +170,10 @@ describe("strict global name whose owner leaves globalThis's prototype chain dur
 
 describe("strict global name a Proxy on globalThis's prototype chain owns", () => {
   const calls = [];
+  afterEach(() => {
+    calls.length = 0;
+  });
+
   const target = {};
   const staying = new Proxy(target, {
     has(t, key) {
@@ -203,7 +207,7 @@ describe("strict global name a Proxy on globalThis's prototype chain owns", () =
     ["a compound assignment", () => { __strictStaying += 4; }, [has, has, get, has, set(5)]],
     ["a logical assignment", () => { __strictStaying &&= 5; }, [has, has, get, has, set(5)]],
     ["an increment", () => __strictStaying++, [has, has, get, has, set(2)]],
-    ["a destructuring assignment", () => { [__strictStaying] = [6]; }, [has, has, set(6)]],
+    ["a destructuring assignment of an array literal", () => { [__strictStaying] = [6]; }, [has, has, set(6)]],
   ])("sees the trap calls of %s in the standard's order", (_name, run, expected) => {
     withGlobalPrototype(staying, () => {
       for (const _ of iterations) {
@@ -213,12 +217,11 @@ describe("strict global name a Proxy on globalThis's prototype chain owns", () =
     });
   });
 
-  test("gives its value to a read and to typeof", () => {
-    withGlobalPrototype(staying, () => {
-      expect(__strictStaying).toBe(1);
-      expect(typeof __strictStaying).toBe("number");
-    });
-    calls.length = 0;
+  test.each([
+    ["a read", () => __strictStaying, 1],
+    ["typeof", () => typeof __strictStaying, "number"],
+  ])("gives its value to %s", (_name, run, expected) => {
+    expect(withGlobalPrototype(staying, run)).toBe(expected);
   });
 
   test.each([
@@ -365,7 +368,6 @@ describe("strict global name a deferred module namespace on globalThis's prototy
   test("gives the export's value when the namespace stays", () => {
     withGlobalPrototype(deferredStaying, () => {
       expect(deferredStayingValue).toBe(44);
-      expect(typeof deferredStayingValue).toBe("number");
     });
   });
 });

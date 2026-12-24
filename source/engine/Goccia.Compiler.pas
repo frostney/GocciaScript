@@ -4261,7 +4261,8 @@ begin
   end;
   U := ResolveUpval(FS, FD.Name);
   if U >= 0 then Emit(Ins(opSetUpv, Src, U, 0))
-  else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 0, NewIC(FD.Name)));
+  { B.3.2.2 and B.3.2.6 call SetMutableBinding on the global environment without resolving a reference }
+  else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
 
 { 19.2.1.1 PerformEval for a direct eval in function code: every binding the call site sees, innermost first, as a
@@ -9722,7 +9723,7 @@ begin
     else if FS.Tpl^.IsStrict and not PureRead(A.Value) and IsGlobalRef(A.Name) then
     begin
       { 13.15.2 step 1.a: a strict assignment's reference is resolved before the value runs: a global the value
-        creates leaves it unresolvable (6.2.5.6 PutValue step 3.a: a ReferenceError) }
+        creates leaves it unresolvable (6.2.5.6 PutValue step 2.a: a ReferenceError) }
       V := AllocReg;
       Emit(Ins(opHasGlobalRef, V, 0, NewIC(A.Name)));
       CompileFieldValue(A.Value, Dest, AName);

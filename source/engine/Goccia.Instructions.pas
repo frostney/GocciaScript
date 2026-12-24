@@ -62,7 +62,7 @@ type
   TOp = (
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
     opGetUpv, opSetUpv, opClose,
-    opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 1 when an earlier instruction resolved the reference }
+    opGetGlobal, opSetGlobal, opTypeofGlobal, { opSetGlobal: B = 1 when the reference is resolved already }
     opGetProp, opSetProp, opGetElem, opSetElem, opDelProp, opDelElem, opIn, opInstanceof,
     opGetSuper, opSetSuper, opLoadHome, opLoadNewTarget,
     opAdd, opSub, opMul, opDiv, opMod, opPow,
