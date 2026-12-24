@@ -576,6 +576,12 @@ jobs:
             -obuild/limit-timer-on-time-test scripts/engine/limit-timer-on-time-test.pas
           timeout 120 build/limit-timer-on-time-test
 
+      - name: A deadline's timer that is kept for the next run never stops it, and stops it at its own deadline
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/limit-timer-kept-test scripts/engine/limit-timer-kept-test.pas
+          timeout 300 build/limit-timer-kept-test
+
       - name: A stop published while the engine's thread raises its frame bound is noticed by the next call
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -947,6 +953,22 @@ jobs:
           perl -e 'alarm 180; exec @ARGV or die' build/limit-timer-on-time-test
           perl -e 'alarm 120; exec @ARGV or die' build/test-deadline-end-test
 
+      # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
+      # runs it
+      - name: Build the test of a deadline's timer that is kept for the next run (Linux, Windows)
+        if: matrix.os != 'darwin'
+        run: |
+          set -euo pipefail
+          units=build/compiled/targets/testrunner-${{ matrix.cpu }}-${{ matrix.os }}
+          output=build/limit-timer-kept-test.exe
+          flags=()
+          if [ "${{ matrix.os }}" = linux ]; then
+            output=build/limit-timer-kept-test
+            flags=(-Xd "-Fl$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)")
+          fi
+          scripts/engine/unit-fpc.sh "$units" -P${{ matrix.cpu }} -T${{ matrix.os }} -vw-n-h-i-l-d-u-t-p-c-x- \
+            "${flags[@]}" "-Fu$units" "-o$output" scripts/engine/limit-timer-kept-test.pas
+
       # For the heap-verification step of the JavaScript suite job below:
       # it runs with --gc-verify, which only the goccia host takes.
       - name: Build the engine (i386-win32)
@@ -974,6 +996,7 @@ jobs:
           retention-days: 7
           path: |
             build/GocciaTestRunner*
+            build/limit-timer-kept-test*
             build/engine/goccia.exe
 
   platform-test:
@@ -1066,6 +1089,12 @@ jobs:
         env:
           GOCCIA_NURSERY_KB: "4"
         run: build/engine/goccia.exe scripts/engine/regress/realm-setup-moves.js
+
+      - name: A deadline's timer that is kept for the next run never stops it, and stops it at its own deadline
+        if: runner.os != 'macOS'
+        run: |
+          chmod +x build/limit-timer-kept-test*
+          timeout 300 build/limit-timer-kept-test
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through
