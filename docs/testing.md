@@ -815,7 +815,7 @@ docs, test-structure (no build)
 
 **`live-fetch`** (`.github/workflows/live-fetch.yml`) — Runs daily and on demand on macOS. It downloads the nightly macOS arm64 build and runs `scripts/check-live-fetch.js`, which fetches the first 40 pages of the project's sitemap one after another, each with a 15-second deadline; any GET that does not complete fails the job. It is the only check of fetch over SecureTransport against a real HTTPS server, because a macOS runner cannot be made to trust a local fixture's certificate without a person approving it. It is not a pull-request gate, because it depends on the network and on the live site.
 
-**`release`** (same gates, tags only) — Packages and publishes release archives. `homebrew` then proposes the release to the Homebrew tap ([CI Integration](build-system.md#ci-integration)).
+**`release`** (same gates, tags only) — Packages and publishes release archives. `homebrew` then moves the Homebrew tap's formula to the release ([CI Integration](build-system.md#ci-integration)).
 
 The `test`, `awfy`, `jetstream`, `web-tooling`, `benchmark`, `cli`, and `test262` lanes run in parallel after `build`. Every lane reuses the already-built binaries from the matrix build artifacts instead of installing FPC again, so platform-specific issues are caught on the same Linux, macOS, and Windows targets as the main test lanes (test262 runs on Linux only because its outcomes are platform-independent for this engine; AWFY, JetStream and Web Tooling run on Linux x64 only for now, and measuring them on the other shipped platforms is tracked in [#2102](https://github.com/frostney/GocciaScript/issues/2102)).
 
