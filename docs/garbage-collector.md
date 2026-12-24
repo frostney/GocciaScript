@@ -196,7 +196,8 @@ The nursery never holds more than the ceiling leaves free: `NurseryFitCeiling` s
 between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's
 size. So the minor collection, and the major collection that tests the limit after it, run before the heap can pass
 the ceiling. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
-allocation runs those collections; once charges take the heap past it again by a sixteenth of the ceiling more than
+allocation runs those collections. A cell that only the cut bound makes look large is measured again after them, so a
+small cell never starts in old space. Once charges take the heap past the ceiling again by a sixteenth of it more than
 the last major collection left, they ask again. Atoms and symbols are never freed, so once they alone pass the
 ceiling the charge marks the refusal at once, without a collection.
 
@@ -319,9 +320,9 @@ test counts every thread's external bytes.
 
 The functions come from `Goccia.HostAPI`'s natives and the getters from the host prelude (`source/engine/prelude/host.js`).
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
-`Goccia.build.gcStress` is `true` while the run-time flags below, `--gc-stress` or `--gc-verify`, are on
-([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md)); the engine has no stress build, and
-`./build.pas --gc-stress` stops with a pointer to those flags.
+`Goccia.build.gcStress` is `true` while one of the run-time switches below, `--gc-stress`, `--gc-verify` or
+`GOCCIA_GC_VERIFY`, is on ([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md));
+the engine has no stress build, and `./build.pas --gc-stress` stops with a pointer to the two flags.
 
 ## GC Stress and Verification
 
@@ -329,36 +330,39 @@ A rooting bug shows only when a collection lands between the allocation and the 
 makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
 a normal run still has young when the window opens, which `GCStressAt` covers (below). The command-line flags belong to the
 `goccia` host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the
-other applications do not take them. `GOCCIA_NURSERY_KB` reaches every host (below).
+other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` reach every host (below).
 
 | Setting | Effect |
 |---|---|
 | `--gc-stress` | Every nursery allocation runs a minor collection, and every eighth minor collection a major one too (`GCStress`) |
 | `GCStressAt` (`Goccia.Core`, set with `GCStress`) | N > 0: a single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off; no major collection is forced meanwhile. `--gc-stress` collects at every allocation and so tenures each object at the allocation after its own: an object a normal run still has young when code copies it into a local, with an allocation between its making and that copy, is already old under `--gc-stress`, and the collection inside the window does not move it. A sweep over N puts the one collection at each point of a run while everything made before it is still young (`scripts/engine/new-field-init-collection-test.pas`). For one engine thread at a time; N counts only the nursery allocations through `AllocCell` that did not collect anyway, so code the JIT or the optimizing tier compiled before `GCStress` was set, which allocates inline, is not counted |
 | `--gc-verify` | Checks every root for a valid pointer as each collection scans it, that every old cell pointing into the nursery is remembered before each minor collection, and after each collection that no live cell points into the nursery or at a freed cell; after a minor collection it also fills the emptied nursery with `$DB`, so a pointer that was not updated meets a header no cell has (`GCVerify`). A failure prints the cell and field to stderr, then the `Engine fault:` diagnostic, and exits with status 70 |
-| `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes; `GOCCIA_NURSERY_MB` sets it in MiB. `Goccia.Engine` reads it once at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` and `goccia --test`, GocciaRunner, GocciaTestRunner and the other applications, and the test262 host (`Goccia.Test262`), which also reads `GOCCIA_GC_VERIFY` for `--gc-verify`. It wins over `GOCCIA_NURSERY_MB`. A value that is not a positive whole number, or is more than the build's `SizeInt` holds, leaves the default without a warning, so a stress run with a mistyped value runs unstressed: its JSON report's `memory.gc.collections` shows it |
+| `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes; `GOCCIA_NURSERY_MB` sets it in MiB. `Goccia.Engine` reads it once at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` and `goccia --test`, GocciaRunner, GocciaTestRunner and the other applications, and the test262 host (`Goccia.Test262`). It wins over `GOCCIA_NURSERY_MB`. A value that is not a positive whole number, or is more than the build's `SizeInt` holds, leaves the default without a warning, so a stress run with a mistyped value runs unstressed: its JSON report's `memory.gc.collections` shows it |
+| `GOCCIA_GC_VERIFY=<any value>` | `--gc-verify` for every host. `Goccia.Engine` reads it once at start-up into `GCVerify`, so GocciaTestRunner and the other applications, which take no `--gc-verify`, verify the heap as `goccia --gc-verify` does, and so does the test262 host. The empty string leaves verification off |
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD` or `TIMEOUT` line:
+`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `./build.pas engine testrunner`):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
    would take hours. A Web Tooling bundle passes when its `DIGEST` line matches `scripts/engine/digests.txt`.
 2. Each script in `scripts/engine/regress` with `--gc-verify` under 16, 64 and 128 KiB nurseries, with `GOCCIA_HOST=1`; a first
    line `// goccia-flags: ...` adds flags (`--gc-stress` among them). Each prints `ok` last.
-3. `scripts/engine/gcstress-tests.py`, which runs every test file under `tests/` through `goccia --test` twice: as is, and
-   with a 16 KiB nursery and `--gc-verify`. A file whose totals differ, or whose stressed run crashes, is `BAD`; the
-   passed and skipped tests are compared together, since `--gc-verify` makes `Goccia.build.gcStress` true and a file
-   may skip a large case under it. A stressed run past 600 seconds is `TIMEOUT`, not a failure (verifying the heap at
-   every collection is slow).
+3. `scripts/engine/gcstress-tests.py`, which runs every test file under `tests/` through GocciaTestRunner twice, under
+   its `goccia.json` as the suite's CI runs it: as is, and with a 16 KiB nursery and `GOCCIA_GC_VERIFY=1`. A file whose
+   plain run passed and whose stressed run differs or crashes is `BAD`; the passed and skipped tests are compared
+   together, since `GOCCIA_GC_VERIFY` makes `Goccia.build.gcStress` true and a file may skip a large case under it. A
+   file whose plain run did not pass is `FAIL`: two runs that fail alike agree, so it was not checked
+   ([ADR 0300](adr/0300-the-test-file-sweeps-run-gocciatestrunner-and-fail-a-file-that-fails-plainly.md)). A stressed run
+   past 600 seconds is `TIMEOUT`, not a failure (verifying the heap at every collection is slow).
 
 To reproduce one finding:
 
 ```bash
-./build.pas engine
+./build.pas engine testrunner
 GOCCIA_HOST=1 GOCCIA_NURSERY_KB=16 ./build/engine/goccia --gc-verify scripts/engine/regress/closure-alloc.js
-GOCCIA_NURSERY_KB=16 ./build/engine/goccia --gc-verify --test tests/built-ins/Goccia/gc/deep-object-chains.js
+GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 ./build/GocciaTestRunner -P tests/built-ins/Goccia/gc/deep-object-chains.js
 ```
 
 The gate that runs this, and when to run it, is described in [Engine README — Gate](engine/README.md#gate).

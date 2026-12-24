@@ -4,7 +4,7 @@
 # Spins up a local HTTP server, makes real requests, validates responses.
 #
 # Usage: bash scripts/fetch-e2e.sh
-# Requires: ./build/GocciaRunner, python3
+# Requires: ./build/GocciaRunner, python3; on Linux also node and openssl
 
 set -euo pipefail
 
@@ -16,32 +16,39 @@ PORT_FILE="/tmp/goccia-fetch-port-$$.txt"
 IPV6_PORT_FILE="/tmp/goccia-fetch-ipv6-port-$$.txt"
 # CI sets this to a hosts-file fixture whose only address is ::1.
 IPV6_FIXTURE_HOST="${GOCCIA_FETCH_IPV6_HOST:-}"
+HTTP2_DIR=""
 SERVER_PID=""
+HTTP2_SERVER_PID=""
 
 cleanup() {
   [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+  [ -n "$HTTP2_SERVER_PID" ] && kill "$HTTP2_SERVER_PID" 2>/dev/null || true
   rm -f "$TMPFILE" "$PORT_FILE" "$IPV6_PORT_FILE"
+  [ -n "$HTTP2_DIR" ] && rm -rf "$HTTP2_DIR" || true
 }
 trap cleanup EXIT
 
 # --- Start test server ---
 
+# Waits until the server with process $1 has written its ports to the file $2; $3 names the server. Loaded CI hosts can
+# take more than five seconds to start it, so the wait is bounded generously, and a server that ended is told from a slow
+# one.
+wait_for_ports() {
+  for _ in $(seq 1 300); do
+    [ -s "$2" ] && return 0
+    if ! kill -0 "$1" 2>/dev/null; then
+      echo "FAIL: the $3 test server exited before writing its port" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+  echo "FAIL: the $3 test server did not write its port within 30 seconds" >&2
+  return 1
+}
+
 python3 scripts/fetch_test_server.py "$PORT_FILE" "$IPV6_PORT_FILE" &
 SERVER_PID=$!
-# Loaded CI hosts can take more than five seconds to start Python. Keep the
-# readiness check bounded, and distinguish startup failure from slow startup.
-for _ in $(seq 1 300); do
-  [ -s "$PORT_FILE" ] && break
-  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "FAIL: fetch test server exited before writing its port" >&2
-    exit 1
-  fi
-  sleep 0.1
-done
-if [ ! -s "$PORT_FILE" ]; then
-  echo "FAIL: fetch test server did not write its port within 30 seconds" >&2
-  exit 1
-fi
+wait_for_ports "$SERVER_PID" "$PORT_FILE" fetch || exit 1
 PORT="$(cat "$PORT_FILE")"
 BASE="http://127.0.0.1:${PORT}"
 
@@ -258,6 +265,27 @@ const r = await fetch('${BASE}/text')
 console.log(r.headers.get('content-type'))
 " "text/plain"
 
+# --- Compressed responses (ADR 0311) ---
+check "a compressed body is read decoded, its headers unchanged" 0 "
+const read = async (coding) => {
+  const r = await fetch('${BASE}/coded/' + coding)
+  return r.headers.get('content-encoding') + ' ' + await r.text()
+}
+console.log(await read('gzip'), await read('deflate'))
+" "gzip decoded text deflate decoded text"
+
+check "a compressed body cut short rejects with TypeError" 0 "
+try { await fetch('${BASE}/coded/gzip/bad') } catch (e) { console.log(e.name, e.message) }
+" "TypeError HTTP response body could not be decoded: the data ends too early"
+
+check "the client's Accept-Encoding, a script's own, and identity for a Range" 0 "
+const sent = async (headers) => {
+  const seen = (await (await fetch('${BASE}/echo-headers', { headers })).json()).headers
+  return Object.entries(seen).filter(([name]) => name.toLowerCase() === 'accept-encoding').map(([, value]) => value).join('|')
+}
+console.log(await sent({}), await sent({ 'Accept-Encoding': 'br' }), await sent({ Range: 'bytes=0-1' }), 'end')
+" "gzip, deflate br identity end"
+
 # --- arrayBuffer ---
 check "arrayBuffer() has correct byteLength" 0 "
 const r = await fetch('${BASE}/text')
@@ -356,10 +384,41 @@ const r = await fetch('${BASE}/status/500')
 console.log(r.status, r.ok)
 " "500 false"
 
-# --- POST requests and method restriction ---
-check "PUT is rejected" 1 \
-  "fetch('${BASE}/', { method: 'PUT' })" \
+# --- POST, PUT, PATCH and DELETE requests and method restriction ---
+check "OPTIONS is rejected" 1 \
+  "fetch('${BASE}/', { method: 'OPTIONS' })" \
   "TypeError"
+
+check "PUT, PATCH and DELETE send their method, headers and body" 0 "
+const out = []
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  const d = await (await fetch('${BASE}/echo', { method, headers: { 'X-Test': method }, body: '{\"a\":1}' })).json()
+  out.push([d.method, d.body, d.headers['content-length'], d.headers['x-test']].join(':'))
+}
+console.log(out.join('|'))
+" 'PUT:{"a":1}:7:PUT|PATCH:{"a":1}:7:PATCH|DELETE:{"a":1}:7:DELETE'
+
+check "PUT and PATCH without a body state Content-Length 0, DELETE none" 0 "
+const out = []
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  const d = await (await fetch('${BASE}/echo', { method })).json()
+  out.push(d.method + ':' + (d.headers['content-length'] ?? 'none') + ':' + (d.headers['content-type'] ?? 'none'))
+}
+console.log(out.join('|'))
+" "PUT:0:none|PATCH:0:none|DELETE:none:none"
+
+check "PUT, PATCH and DELETE redirects: 301, 302, 307 and 308 keep the method and body; 303 becomes GET" 0 "
+const out = []
+for (const method of ['PUT', 'PATCH', 'DELETE']) {
+  const line = []
+  for (const status of [301, 302, 303, 307, 308]) {
+    const d = await (await fetch('${BASE}/redirect-' + status, { method, body: 'b' })).json()
+    line.push(d.method + ':' + d.body + ':' + (d.headers['content-type'] ? 'typed' : 'none'))
+  }
+  out.push(line.join(' '))
+}
+console.log(out.join('|'))
+" "PUT:b:typed PUT:b:typed GET::none PUT:b:typed PUT:b:typed|PATCH:b:typed PATCH:b:typed GET::none PATCH:b:typed PATCH:b:typed|DELETE:b:typed DELETE:b:typed GET::none DELETE:b:typed DELETE:b:typed"
 
 check "POST sends string body with default text/plain Content-Type" 0 "
 const r = await fetch('${BASE}/echo', { method: 'POST', body: 'hello post' })
@@ -474,9 +533,18 @@ try {
 " "PermissionDenied|net: POST 127.0.0.1:${PORT}" \
   "--allow-net=GET+HEAD 127.0.0.1"
 
-check_args "method-scoped allow GET+HEAD still rejects unsupported PUT with TypeError" 0 "
+check_args "method-scoped allow GET+PATCH permits PATCH and refuses PUT and DELETE" 0 "
+const p = await (await fetch('${BASE}/echo', { method: 'PATCH', body: 'x' })).json()
+const refused = []
+for (const method of ['PUT', 'DELETE'])
+  await fetch('${BASE}/echo', { method }).catch((e) => { refused.push(e.name + '|' + e.message) })
+console.log(p.method, refused.join(' '))
+" "PATCH PermissionDenied|net: PUT 127.0.0.1:${PORT} PermissionDenied|net: DELETE 127.0.0.1:${PORT}" \
+  "--allow-net=GET+PATCH 127.0.0.1"
+
+check_args "method-scoped allow GET+HEAD still rejects unsupported OPTIONS with TypeError" 0 "
 try {
-  await fetch('${BASE}/echo', { method: 'PUT' })
+  await fetch('${BASE}/echo', { method: 'OPTIONS' })
   console.log('allowed')
 } catch (e) {
   console.log(e.name)
@@ -815,11 +883,71 @@ console.log(all.map((r) => r.status === 'fulfilled' ? r.value.status : r.reason.
 " "true"
 
 # fetchCheck keeps the URL it normalized for fetchStart (#2466). Script that runs between them, here an init getter,
-# can check another URL that never starts (a PUT is refused after its check); the outer fetch still goes to its own.
+# can check another URL that never starts (OPTIONS is refused after its check); the outer fetch still goes to its own.
 check "a fetch started from an init getter between the check and the start does not change the outer URL" 0 "
-const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'PUT' }).catch(() => {}); return 'GET' } })
+const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'OPTIONS' }).catch(() => {}); return 'GET' } })
 console.log('outer', new URL(outer.url).pathname)
 " "outer /text"
+
+# A GET or HEAD request takes a connection an earlier request left open (ADR 0315); the server answers with the
+# client's port.
+check "requests to one origin share their connections" 0 "
+const port = async (path = '/connection') => (await fetch('${BASE}' + path)).text()
+await fetch('${BASE}/arrivals-reset')
+const first = await port()
+const second = await port()
+const together = new Set(await Promise.all(Array.from({ length: 4 }, () => port('/connection/4'))))
+const later = new Set([await port(), await port(), await port()])
+console.log(first === second, together.has(first), together.size, [...later].every((p) => together.has(p)))
+" "true true 4 true"
+
+# Two files are two engines, and each has its own connections. The second starts once the first one's is idle.
+echo "console.log('port', await (await fetch('${BASE}/connection')).text())" > "$TMPFILE"
+PORTS="$("$RUNNER" "$ALLOW_HOST" --jobs=1 "$TMPFILE" "$TMPFILE" --compat-asi 2>&1 | sed -n 's/^port //p' | sort -u | wc -l || true)"
+if [ "$PORTS" -eq 2 ]; then
+  echo "  PASS: engines do not share connections"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: engines do not share connections ($PORTS client ports for two engines)"
+  FAIL=$((FAIL + 1))
+fi
+
+# HTTP/2 (ADR 0316), against Node.js's server. Only the OpenSSL backend offers it, which also trusts the certificate
+# made here through SSL_CERT_FILE.
+if [ "$(uname -s)" = "Linux" ]; then
+  HTTP2_DIR="$(mktemp -d)"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -keyout "$HTTP2_DIR/key.pem" -out "$HTTP2_DIR/certificate.pem" 2>/dev/null
+  node scripts/fetch-http2-test-server.mjs "$HTTP2_DIR/ports" "$HTTP2_DIR/certificate.pem" "$HTTP2_DIR/key.pem" &
+  HTTP2_SERVER_PID=$!
+  if wait_for_ports "$HTTP2_SERVER_PID" "$HTTP2_DIR/ports" HTTP/2; then
+    read -r HTTP2_PORT HTTP2_LIMITED_PORT < "$HTTP2_DIR/ports"
+    HTTP2_BASE="https://localhost:$HTTP2_PORT"
+    export SSL_CERT_FILE="$HTTP2_DIR/certificate.pem"
+
+    HTTP2_FLAGS="--allow-net=localhost --allow-net=private"
+    check_with "requests at once share one HTTP/2 connection" "$HTTP2_FLAGS" 0 "
+const together = await Promise.all(Array.from({ length: 12 }, () => fetch('${HTTP2_BASE}/together?count=12').then((r) => r.text())))
+const about = await fetch('${HTTP2_BASE}/about', { method: 'POST', headers: { 'X-Name': 'value' }, body: 'x'.repeat(200000) })
+const { method, name, bytes, port } = await about.json()
+console.log(new Set(together).size, port === together[0], about.headers.get('x-version'), method, name, bytes, about.status + '[' + about.statusText + ']')
+" "1 true 2.0 POST value 200000 200[]"
+
+    check_with "HTTP/2 responses are followed, decoded and read whole" "$HTTP2_FLAGS" 0 "
+const responses = await Promise.all(['/moved', '/gzip', '/large'].map((path) => fetch('${HTTP2_BASE}' + path)))
+const [moved, gzip, large] = responses
+console.log(responses.map((r) => r.headers.get('x-version')).join(), moved.redirected, (await moved.json()).method, await gzip.text(), (await large.text()).length)
+" "2.0,2.0,2.0 true GET unpacked 3145728"
+
+    check_with "a server that allows one HTTP/2 request at a time answers many" "$HTTP2_FLAGS" 0 "
+const answers = await Promise.all(Array.from({ length: 16 }, () => fetch('https://localhost:${HTTP2_LIMITED_PORT}/slow').then(async (r) => r.headers.get('x-version') + ' ' + await r.text())))
+console.log(answers.length, [...new Set(answers)].join())
+" "16 2.0 slow"
+    unset SSL_CERT_FILE
+  else
+    FAIL=$((FAIL + 1))
+  fi
+fi
 
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="

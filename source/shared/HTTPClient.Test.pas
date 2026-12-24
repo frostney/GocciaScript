@@ -9,7 +9,12 @@ uses
   Classes,
   SysUtils,
 
+  CriticalSections,
+  HPACK,
+  HTTP2Connection,
   HTTPClient,
+  HTTPConnection,
+  HTTPConnections,
   HTTPTypes,
   NetworkAddress,
   NetworkCancellation,
@@ -55,6 +60,25 @@ type
     procedure TestResetReusedTLSConnectionIsReplaced;
     procedure TestSendOnResetTLSConnectionIsRetried;
     procedure TestChangedTrustStoreIsUsed;
+    procedure TestIdleTLSConnectionAfterAFailedHandshake;
+    procedure TestBrotliIsAcceptedOverTLS;
+    procedure TestRequestsShareATLSConnection;
+    procedure TestRequestsShareAnHTTP2Connection;
+    procedure TestRequestsAtOnceShareAnHTTP2Connection;
+    procedure TestRequestsAtOnceWithoutHTTP2;
+    procedure TestHTTP2RequestTheServerRefused;
+    procedure TestLostHTTP2Connection;
+    procedure TestHTTP2ServerThatGoesAway;
+    procedure TestHTTP2RequestThatEndsEarly;
+    procedure TestHTTP2ReaderEndsEarly;
+    procedure TestSharedHTTP2ConnectionIsChecked;
+    procedure TestHTTP2StreamLimit;
+    procedure TestHTTP2RequestRefusedAfterItsAnswerBegan;
+    procedure TestHTTP2RequestLostAndRefused;
+    procedure TestHTTP2IsForSharedConnections;
+    procedure TestIdleHTTP2ConnectionsAreLimited;
+    procedure TestHTTP2StreamLimitIsRemembered;
+    procedure TestWaitingForAnotherConnection;
     {$IFEND}
     procedure TestRejectsAmbiguousAuthority;
     procedure TestAcceptsValidIPv6Literals;
@@ -80,11 +104,21 @@ type
     procedure TestOnlyRedirectStatusesAreFollowed;
     procedure TestRedirectStatusesAreFollowed;
     procedure TestSeeOtherKeepsHead;
+    procedure TestResponseBodyIsDecoded;
+    procedure TestUndecodableBodyIsAnError;
+    procedure TestDecodedBodyKeepsTheResponseLimit;
+    procedure TestDeadlineEndsTheDecoding;
+    procedure TestCancelEndsTheDecoding;
+    procedure TestAcceptEncoding;
     procedure TestPostSendsBodyAndContentLength;
     procedure TestPostRedirectDropsBodyOn301_302_303;
     procedure TestPostRedirectPreservesBodyOn307_308;
+    procedure TestPutPatchDeleteFraming;
+    procedure TestPutPatchDeleteRedirects;
+    procedure TestRequestRefusesOtherMethods;
     procedure TestEmptyLocationIsFollowed;
     procedure TestSameOriginRedirectsShareAConnection;
+    procedure TestOtherMethodsNeverReuseAConnection;
     procedure TestSilentlyClosedConnectionIsReplaced;
     procedure TestAmbiguousFramingIsNotReused;
     procedure TestLeftoverBytesAreNotAResponse;
@@ -99,9 +133,30 @@ type
     procedure TestMethodHostCheckRechecksGetAfter303OnReusedConnection;
     procedure TestMethodHostCheckRefusesPostAfter307Redirect;
     procedure TestHostCheckFallbackWhenMethodHostCheckUnset;
+    procedure TestRequestsShareAConnection;
+    procedure TestRequestsThatFollowNothingShareAConnection;
+    procedure TestConnectionsOfARedirectAreShared;
+    procedure TestPostNeverTakesAnIdleConnection;
+    procedure TestClosedIdleConnectionIsNotUsed;
+    procedure TestLostRequestOnAnIdleConnectionIsSentAgain;
+    procedure TestIdleConnectionWithStrayBytesIsNotUsed;
+    procedure TestIdleConnectionServesItsOriginOnly;
+    procedure TestIdleConnectionIsCheckedAgain;
+    procedure TestIdleConnectionDropsItsOldTimeout;
+    procedure TestIdleConnectionsAreLimited;
+    procedure TestClosedConnectionsKeepNothing;
     {$IFDEF LINUX}
     procedure TestReusedHopChecksTheApprovedIPv6Winner;
     {$ENDIF}
+    procedure TestReportsEachHop;
+    procedure TestReportsAReplacedConnectionOnce;
+    procedure TestReportsAHopRefusedAsItIsMadeAgain;
+    procedure TestReportsACancelBetweenHops;
+    procedure TestReportsNoHopForAURLThatDoesNotParse;
+    procedure TestReportsAFailedHop;
+    procedure TestReportsARefusedHop;
+    procedure TestReportsWhyARequestEndedAtAHop;
+    procedure TestReportsTheHeadersOfEachOrigin;
     {$ENDIF}
     procedure TestComparesOrigins;
     procedure TestClassifiesPrivateAddressRanges;
@@ -364,19 +419,28 @@ end;
 { Accepts one connection within 10 s, or returns -1, so a server thread
   whose client never connected still ends and the test can join it. The
   connection's receives and sends are bounded by 10 s each too. }
-function AcceptWithin(const AListener: cint): cint;
+function AcceptWithin(const AListener: cint;
+  const AGivenUp: PBoolean = nil): cint;
 const
   FIXTURE_TIMEOUT_MILLISECONDS = 10000;
+  POLL_MILLISECONDS = 10;
 var
   Descriptor: TPollFd;
   Timeout: TTimeVal;
+  Waited: Integer;
 begin
   Result := -1;
   Descriptor.fd := AListener;
   Descriptor.events := POLLIN;
   Descriptor.revents := 0;
-  if fpPoll(@Descriptor, 1, FIXTURE_TIMEOUT_MILLISECONDS) <= 0 then
-    Exit;
+  Waited := 0;
+  while fpPoll(@Descriptor, 1, POLL_MILLISECONDS) <= 0 do
+  begin
+    Inc(Waited, POLL_MILLISECONDS);
+    if (Waited >= FIXTURE_TIMEOUT_MILLISECONDS) or
+       (Assigned(AGivenUp) and AGivenUp^) then
+      Exit;
+  end;
   Result := fpAccept(AListener, nil, nil);
   if Result < 0 then
     Exit;
@@ -400,6 +464,16 @@ begin
     SetLength(Result, Length(Result) + Count);
     Move(Buffer[0], Result[Length(Result) - Count + 1], Count);
   until Pos(#13#10#13#10, Result) > 0;
+end;
+
+function FindHeader(const AHeaders: THTTPHeaders; const AName: string): string;
+var
+  I: Integer;
+begin
+  for I := 0 to High(AHeaders) do
+    if SameText(AHeaders[I].Name, AName) then
+      Exit(AHeaders[I].Value);
+  Result := '';
 end;
 
 { Closes AConnection with a reset (RST) rather than a FIN. }
@@ -551,6 +625,67 @@ begin
       AReason := 'denied by the test';
       Result := False;
     end;
+  end;
+end;
+
+type
+  { Keeps every exchange a request reports. }
+  TExchangeLog = class
+  public
+    Exchanges: array of THTTPExchange;
+    MarkedTime: Int64;
+    { Cancelled as the first exchange is reported, when given. }
+    Cancellation: TNetworkCancellation;
+    procedure MarkTime;
+    procedure Add(const AExchange: THTTPExchange);
+    { A line for each: the method, the status, whether the connection was new
+      or reused, and a letter for each step made, "-" for one not made. Checks
+      that the steps fit in the exchange's whole time. }
+    function Summary: string;
+  end;
+
+procedure TExchangeLog.MarkTime;
+begin
+  MarkedTime := GetNanoseconds;
+end;
+
+procedure TExchangeLog.Add(const AExchange: THTTPExchange);
+begin
+  SetLength(Exchanges, Length(Exchanges) + 1);
+  Exchanges[High(Exchanges)] := AExchange;
+  if Assigned(Cancellation) then
+    Cancellation.Cancel;
+end;
+
+function TExchangeLog.Summary: string;
+const
+  STEP_LETTERS: array[THTTPExchangeStep] of Char = (
+    'L', 'C', 'T', 'S', 'W', 'R');
+  CONNECTION: array[Boolean] of string = (' new ', ' reused ');
+var
+  Exchange: THTTPExchange;
+  Step: THTTPExchangeStep;
+  Total: Int64;
+begin
+  Result := '';
+  for Exchange in Exchanges do
+  begin
+    if Result <> '' then
+      Result := Result + '|';
+    Result := Result + Exchange.Method + ' ' + IntToStr(Exchange.StatusCode) +
+      CONNECTION[Exchange.ReusedConnection];
+    Total := 0;
+    for Step := Low(THTTPExchangeStep) to High(THTTPExchangeStep) do
+      if Exchange.StepNanoseconds[Step] = HTTP_STEP_NOT_MADE then
+        Result := Result + '-'
+      else
+      begin
+        Result := Result + STEP_LETTERS[Step];
+        Inc(Total, Exchange.StepNanoseconds[Step]);
+      end;
+    if (Exchange.StartedNanoseconds = 0) or
+       (Total > Exchange.FinishedNanoseconds - Exchange.StartedNanoseconds) then
+      Result := Result + ' (its steps do not fit in its time)';
   end;
 end;
 
@@ -1130,6 +1265,43 @@ begin
     TestSendOnResetTLSConnectionIsRetried);
   Test('A changed SSL_CERT_FILE is the trust store of the next connection',
     TestChangedTrustStoreIsUsed);
+  Test('A failed TLS handshake does not end an idle connection''s request',
+    TestIdleTLSConnectionAfterAFailedHandshake);
+  Test('A request over TLS accepts br too', TestBrotliIsAcceptedOverTLS);
+  Test('Requests share an idle TLS connection',
+    TestRequestsShareATLSConnection);
+  Test('Requests share an HTTP/2 connection',
+    TestRequestsShareAnHTTP2Connection);
+  Test('Requests made at once share the first one''s HTTP/2 connection',
+    TestRequestsAtOnceShareAnHTTP2Connection);
+  Test('Requests made at once to a server without HTTP/2 use a connection each',
+    TestRequestsAtOnceWithoutHTTP2);
+  Test('A request an HTTP/2 server refused is sent again',
+    TestHTTP2RequestTheServerRefused);
+  Test('Only GET and HEAD are sent again when an HTTP/2 connection is lost',
+    TestLostHTTP2Connection);
+  Test('An HTTP/2 connection the server ends takes no more requests',
+    TestHTTP2ServerThatGoesAway);
+  Test('A request that ends early leaves its HTTP/2 connection to others',
+    TestHTTP2RequestThatEndsEarly);
+  Test('A request that reads for another one may end first',
+    TestHTTP2ReaderEndsEarly);
+  Test('A request on a shared HTTP/2 connection has its address checked',
+    TestSharedHTTP2ConnectionIsChecked);
+  Test('An HTTP/2 connection takes as many requests as the server allows',
+    TestHTTP2StreamLimit);
+  Test('An HTTP/2 request refused after its answer began is not sent again',
+    TestHTTP2RequestRefusedAfterItsAnswerBegan);
+  Test('An HTTP/2 request can be lost once and refused as well',
+    TestHTTP2RequestLostAndRefused);
+  Test('Only requests that share connections offer HTTP/2',
+    TestHTTP2IsForSharedConnections);
+  Test('A pool keeps a limited number of idle HTTP/2 connections',
+    TestIdleHTTP2ConnectionsAreLimited);
+  Test('A pool remembers how many HTTP/2 requests a server allows',
+    TestHTTP2StreamLimitIsRemembered);
+  Test('Requests wait only while the first one opens its connection',
+    TestWaitingForAnotherConnection);
   {$IFEND}
   Test('Rejects ambiguous authority', TestRejectsAmbiguousAuthority);
   Test('Accepts valid IPv6 literals', TestAcceptsValidIPv6Literals);
@@ -1171,16 +1343,34 @@ begin
   Test('301, 302, 303, 307 and 308 are followed',
     TestRedirectStatusesAreFollowed);
   Test('A 303 keeps a HEAD request HEAD', TestSeeOtherKeepsHead);
+  Test('A gzip, deflate or br body is decoded, its headers unchanged',
+    TestResponseBodyIsDecoded);
+  Test('A body that does not decode is an error',
+    TestUndecodableBodyIsAnError);
+  Test('A decoded body keeps the response limit',
+    TestDecodedBodyKeepsTheResponseLimit);
+  Test('A deadline ends the decoding of a body', TestDeadlineEndsTheDecoding);
+  Test('A cancel ends the decoding of a body', TestCancelEndsTheDecoding);
+  Test('Accept-Encoding is the client''s, the caller''s, or identity for a Range',
+    TestAcceptEncoding);
   Test('HTTPPost sends body bytes and owns Content-Length',
     TestPostSendsBodyAndContentLength);
   Test('POST redirects 301, 302 and 303 become GET without body or content headers',
     TestPostRedirectDropsBodyOn301_302_303);
   Test('POST redirects 307 and 308 preserve POST, body and content headers',
     TestPostRedirectPreservesBodyOn307_308);
+  Test('PUT, PATCH and DELETE send their body, and state a length without one but for DELETE',
+    TestPutPatchDeleteFraming);
+  Test('PUT, PATCH and DELETE keep method and body across a redirect but a 303',
+    TestPutPatchDeleteRedirects);
+  Test('HTTPRequest refuses a method it does not send',
+    TestRequestRefusesOtherMethods);
   Test('An empty Location resolves to the response URL and is followed',
     TestEmptyLocationIsFollowed);
   Test('Redirects within the origin share one connection',
     TestSameOriginRedirectsShareAConnection);
+  Test('A method other than GET and HEAD never rides a used connection',
+    TestOtherMethodsNeverReuseAConnection);
   Test('A reused connection the server closed is replaced once',
     TestSilentlyClosedConnectionIsReplaced);
   Test('A response with ambiguous framing ends its connection',
@@ -1209,10 +1399,48 @@ begin
     TestMethodHostCheckRefusesPostAfter307Redirect);
   Test('HostCheck remains active when MethodHostCheck is unset',
     TestHostCheckFallbackWhenMethodHostCheckUnset);
+  Test('Requests share an idle connection',
+    TestRequestsShareAConnection);
+  Test('Requests that can follow no redirect share a connection too',
+    TestRequestsThatFollowNothingShareAConnection);
+  Test('A redirect leaves its connections to later requests',
+    TestConnectionsOfARedirectAreShared);
+  Test('A POST request never takes an idle connection',
+    TestPostNeverTakesAnIdleConnection);
+  Test('An idle connection the server closed is not used',
+    TestClosedIdleConnectionIsNotUsed);
+  Test('A request lost on an idle connection is sent once more',
+    TestLostRequestOnAnIdleConnectionIsSentAgain);
+  Test('An idle connection with bytes no request asked for is not used',
+    TestIdleConnectionWithStrayBytesIsNotUsed);
+  Test('An idle connection serves its own origin only',
+    TestIdleConnectionServesItsOriginOnly);
+  Test('A request on an idle connection has its name and address checked',
+    TestIdleConnectionIsCheckedAgain);
+  Test('A request on an idle connection has its own timeout',
+    TestIdleConnectionDropsItsOldTimeout);
+  Test('Idle connections are limited in number and time',
+    TestIdleConnectionsAreLimited);
+  Test('Closed connections keep nothing',
+    TestClosedConnectionsKeepNothing);
   {$IFDEF LINUX}
   Test('A refused IPv4 candidate is skipped and the reused hop checks IPv6',
     TestReusedHopChecksTheApprovedIPv6Winner);
   {$ENDIF}
+  Test('Reports each hop it makes', TestReportsEachHop);
+  Test('Reports a hop made again on a new connection once',
+    TestReportsAReplacedConnectionOnce);
+  Test('Reports a hop refused as it is made again without its first attempt',
+    TestReportsAHopRefusedAsItIsMadeAgain);
+  Test('Reports a cancel between two hops', TestReportsACancelBetweenHops);
+  Test('Reports no hop for a URL that does not parse',
+    TestReportsNoHopForAURLThatDoesNotParse);
+  Test('Reports a failed hop', TestReportsAFailedHop);
+  Test('Reports a refused hop', TestReportsARefusedHop);
+  Test('Reports why a request ended at a hop',
+    TestReportsWhyARequestEndedAtAHop);
+  Test('Reports the headers each origin was sent',
+    TestReportsTheHeadersOfEachOrigin);
   {$ENDIF}
   Test('Compares origins by scheme, host and port', TestComparesOrigins);
   Test('Classifies private address ranges',
@@ -1993,7 +2221,8 @@ begin
 end;
 
 type
-  { A TLS server that answers each of its connections 200 and closes it.
+  { A TLS server that answers ARequests requests 200 on each of its
+    connections and closes it.
     Counts the handshakes that failed, as one the client refuses does. }
   TAnsweringTLSServer = class(TThread)
   private
@@ -2001,24 +2230,29 @@ type
     FCertificateFile: string;
     FKeyFile: string;
     FConnections: Integer;
+    FRequests: Integer;
   protected
     procedure Execute; override;
   public
     Port: Word;
+    { How long it waits before each answer. }
+    AnswerMilliseconds: Integer;
     FailedHandshakes: Integer;
     Failure: string;
+    LastRequest: RawByteString;
     constructor Create(const ACertificateFile, AKeyFile: string;
-      const AConnections: Integer);
+      const AConnections: Integer; const ARequests: Integer = 1);
     destructor Destroy; override;
   end;
 
 constructor TAnsweringTLSServer.Create(const ACertificateFile,
-  AKeyFile: string; const AConnections: Integer);
+  AKeyFile: string; const AConnections: Integer; const ARequests: Integer);
 begin
   FListener := -1;
   FCertificateFile := ACertificateFile;
   FKeyFile := AKeyFile;
   FConnections := AConnections;
+  FRequests := ARequests;
   FListener := CreateLoopbackListener(Port);
   inherited Create(False);
 end;
@@ -2035,7 +2269,7 @@ var
   Context: PSSL_CTX;
   Request: array[0..4095] of Byte;
   Session: PSSL;
-  I: Integer;
+  Count, I, J: Integer;
 begin
   Context := nil;
   try
@@ -2057,8 +2291,16 @@ begin
         SslSetFd(Session, Connection);
         if SslAccept(Session) <> 1 then
           Inc(FailedHandshakes)
-        else if SslRead(Session, @Request[0], SizeOf(Request)) > 0 then
-          SslWrite(Session, @KEEP_ALIVE_DONE[1], Length(KEEP_ALIVE_DONE));
+        else
+          for J := 1 to FRequests do
+          begin
+            Count := SslRead(Session, @Request[0], SizeOf(Request));
+            if Count <= 0 then
+              Break;
+            SetString(LastRequest, PAnsiChar(@Request[0]), Count);
+            Sleep(AnswerMilliseconds);
+            SslWrite(Session, @KEEP_ALIVE_DONE[1], Length(KEEP_ALIVE_DONE));
+          end;
       finally
         if Assigned(Session) then
           SslFree(Session);
@@ -2123,6 +2365,1079 @@ begin
     DeleteFile(CertificateFile);
     DeleteFile(KeyFile);
     DeleteFile(EmptyFile);
+  end;
+end;
+
+{ A failed handshake leaves its error in the thread's OpenSSL queue, where the
+  next request on an open connection must not take it for its own when it has
+  to wait. The first server takes one connection, so a request sent again
+  would fail. }
+procedure THTTPClientTests.TestIdleTLSConnectionAfterAFailedHandshake;
+var
+  CertificateFile, KeyFile, EmptyFile, Untrusted, URL: string;
+  Other, Server: TAnsweringTLSServer;
+  Policy: THTTPRequestPolicy;
+begin
+  TrustTestCertificate(CertificateFile, KeyFile);
+  EmptyFile := UniqueTempFileName('goccia-tls-none-');
+  WriteTestFile(EmptyFile, '');
+  Policy := DefaultHTTPPolicy;
+  Policy.Connections := CreateHTTPConnections;
+  Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1, 2);
+  Other := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1);
+  try
+    Server.AnswerMilliseconds := 50;
+    URL := 'https://localhost:%d/';
+    Expect<Integer>(HTTPGet(Format(URL, [Server.Port]), nil, nil, 10000,
+      Policy).StatusCode).ToBe(200);
+    Setenv('SSL_CERT_FILE', PAnsiChar(AnsiString(EmptyFile)), 1);
+    Untrusted := '';
+    try
+      HTTPGet(Format(URL, [Other.Port]), nil, nil, 10000, Policy);
+    except
+      on E: Exception do
+        Untrusted := E.Message;
+    end;
+    Expect<Boolean>(Untrusted <> '').ToBe(True);
+    Expect<Integer>(HTTPGet(Format(URL, [Server.Port]), nil, nil, 10000,
+      Policy).StatusCode).ToBe(200);
+  finally
+    Policy.Connections.Free;
+    Other.Free;
+    Server.Free;
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+    DeleteFile(EmptyFile);
+  end;
+end;
+
+procedure THTTPClientTests.TestBrotliIsAcceptedOverTLS;
+var
+  CertificateFile, KeyFile: string;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TAnsweringTLSServer;
+begin
+  Log := TExchangeLog.Create;
+  TrustTestCertificate(CertificateFile, KeyFile);
+  try
+    Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1);
+    try
+      Policy := DefaultHTTPPolicy;
+      Policy.OnExchange := Log.Add;
+      HTTPGet(Format('https://localhost:%d/', [Server.Port]), nil, nil, 10000,
+        Policy);
+      Server.WaitFor;
+      Expect<string>(Log.Summary).ToBe('GET 200 new LCTSWR');
+      Expect<Boolean>(Pos('Accept-Encoding: gzip, deflate, br'#13#10,
+        Server.LastRequest) > 0).ToBe(True);
+    finally
+      Server.Free;
+    end;
+  finally
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestRequestsShareATLSConnection;
+var
+  CertificateFile, KeyFile: string;
+  I: Integer;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TAnsweringTLSServer;
+begin
+  Log := TExchangeLog.Create;
+  TrustTestCertificate(CertificateFile, KeyFile);
+  Policy := DefaultHTTPPolicy;
+  Policy.OnExchange := Log.Add;
+  Policy.Connections := CreateHTTPConnections;
+  try
+    Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, 1, 3);
+    try
+      for I := 1 to 3 do
+        HTTPGet(Format('https://localhost:%d/', [Server.Port]), nil, nil,
+          10000, Policy);
+      Server.WaitFor;
+      Expect<string>(Log.Summary).ToBe('GET 200 new LCTSWR|' +
+        'GET 200 reused ---SWR|GET 200 reused ---SWR');
+    finally
+      Server.Free;
+    end;
+  finally
+    Policy.Connections.Free;
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+    Log.Free;
+  end;
+end;
+
+const
+  HTTP2_FRAME_HEADER_BYTES = 9;
+  HTTP2_PREFACE_BYTES = 24;
+  HTTP2_DATA = 0;
+  HTTP2_HEADERS = 1;
+  HTTP2_RESET = 3;
+  HTTP2_SETTINGS = 4;
+  HTTP2_GOAWAY = 7;
+  HTTP2_ENDS_STREAM = $01;
+  HTTP2_ACKNOWLEDGED = $01;
+  HTTP2_ENDS_HEADERS = $04;
+  HTTP2_REFUSED_STREAM = 7;
+  HTTP2_CANCEL = 8;
+  { How many requests at once a server of a few allows later. }
+  MORE_STREAMS = 7;
+  { a field block of one ":status: 200" }
+  HPACK_STATUS_200 = $88;
+  TEST_TIMEOUT_MILLISECONDS = 10000;
+
+type
+  { An HTTP/2 server over TLS that serves one connection after another until
+    Stop. What it does with a request depends on the path: "/together" is
+    answered once TogetherCount of them are open, the last one first; "/echo"
+    with its body; "/moved" with a redirect to "/ok"; "/refused" is refused,
+    "/excluded" is left out by a server that goes away and "/lost" loses the
+    connection, the first time each; "/refusing" and "/losing" do so every
+    time; "/steps" does what the next letter of Steps says, "r" for the one and
+    "l" for the other; "/half" is refused after its status; "/more" is
+    answered by a server that allows more requests from now on, and "/away" by
+    one that goes away; "/late" is answered when the client resets
+    another request; "/silent" is not answered; anything else is answered with
+    "ok". }
+  THTTP2TestServer = class(TThread)
+  private
+    FListener: cint;
+    FCertificateFile, FKeyFile: string;
+    FStreamsMaximum: Integer;
+    FIsStopping: Boolean;
+    FSession: PSSL;
+    FTogether: array of Integer;
+    FHasRefused, FHasExcluded, FHasLost: Boolean;
+    { The client of the connection offered HTTP/2. }
+    FIsOffered: Boolean;
+    FLateStream: Integer;
+    FEchoStream: Integer;
+    FEchoBody: TBytes;
+    function ReadBytes(const ALength: Integer; out ABytes: TBytes): Boolean;
+    procedure WriteFrame(const AKind, AFlags: Byte;
+      const AIdentifier: Integer; const APayload: TBytes);
+    procedure Answer(const AIdentifier: Integer; const ABody: TBytes;
+      const AStatus: string = '200'; const ALocation: string = '');
+    { False when the connection is to be closed. }
+    function ServeRequest(const AIdentifier: Integer;
+      const AHeaders: THTTPHeaders): Boolean;
+    procedure AllowStreams(const ACount: Integer);
+    procedure ServeFrames;
+  protected
+    procedure Execute; override;
+  public
+    Port: Word;
+    TogetherCount: Integer;
+    Steps: string;
+    StepCount: Integer;
+    { The requests that arrived so far. }
+    RequestCount: Integer;
+    { What happened, once the server has stopped: the connections made, those
+      that offered HTTP/2, the requests as "<method> <path>;" and the error codes of the client's
+      resets. }
+    Connections: Integer;
+    OfferCount: Integer;
+    Requests: string;
+    Resets: string;
+    Failure: string;
+    { AStreamsMaximum: the requests at once it allows, 0 for no limit. }
+    constructor Create(const ACertificateFile, AKeyFile: string;
+      const AStreamsMaximum: Integer = 0);
+    destructor Destroy; override;
+    procedure Stop;
+  end;
+
+const
+  CHOSEN_PROTOCOL: array[0..1] of AnsiChar = 'h2';
+
+{ RFC 7301: the server chooses from the client's offer. }
+function ChooseHTTP2(ASession: PSSL; AChosen: PPByte; AChosenLength: PByte;
+  AOffer: PByte; AOfferLength: cuint; AData: Pointer): cint; cdecl;
+const
+  EXPECTED_OFFER: RawByteString = #2'h2'#8'http/1.1';
+  PROTOCOL_CHOSEN = 0;
+  NO_PROTOCOL = 3;
+var
+  Offer: RawByteString;
+begin
+  SetString(Offer, PAnsiChar(AOffer), AOfferLength);
+  if Offer <> EXPECTED_OFFER then
+    Exit(NO_PROTOCOL);
+  THTTP2TestServer(AData).FIsOffered := True;
+  Inc(THTTP2TestServer(AData).OfferCount);
+  AChosen^ := @CHOSEN_PROTOCOL[0];
+  AChosenLength^ := Length(CHOSEN_PROTOCOL);
+  Result := PROTOCOL_CHOSEN;
+end;
+
+function BigEndianBytes(const AValue: Cardinal): TBytes;
+begin
+  Result := TBytes.Create(Byte(AValue shr 24), Byte(AValue shr 16),
+    Byte(AValue shr 8), Byte(AValue));
+end;
+
+function BigEndianValue(const ABytes: TBytes; const AOffset: Integer): Cardinal;
+begin
+  Result := Cardinal(ABytes[AOffset]) shl 24 or
+    Cardinal(ABytes[AOffset + 1]) shl 16 or
+    Cardinal(ABytes[AOffset + 2]) shl 8 or ABytes[AOffset + 3];
+end;
+
+constructor THTTP2TestServer.Create(const ACertificateFile, AKeyFile: string;
+  const AStreamsMaximum: Integer);
+begin
+  FListener := -1;
+  FCertificateFile := ACertificateFile;
+  FKeyFile := AKeyFile;
+  FStreamsMaximum := AStreamsMaximum;
+  FListener := CreateLoopbackListener(Port);
+  inherited Create(False);
+end;
+
+destructor THTTP2TestServer.Destroy;
+begin
+  CloseListener(FListener);
+  inherited Destroy;
+end;
+
+{ The client has closed its connections. }
+procedure THTTP2TestServer.Stop;
+begin
+  FIsStopping := True;
+  WaitFor;
+end;
+
+function THTTP2TestServer.ReadBytes(const ALength: Integer;
+  out ABytes: TBytes): Boolean;
+var
+  Count, Offset: Integer;
+begin
+  ABytes := nil;
+  SetLength(ABytes, ALength);
+  Offset := 0;
+  while Offset < ALength do
+  begin
+    Count := SslRead(FSession, @ABytes[Offset], ALength - Offset);
+    if Count <= 0 then
+      Exit(False);
+    Inc(Offset, Count);
+  end;
+  Result := True;
+end;
+
+procedure THTTP2TestServer.WriteFrame(const AKind, AFlags: Byte;
+  const AIdentifier: Integer; const APayload: TBytes);
+var
+  Bytes: TBytes;
+begin
+  Bytes := Concat(TBytes.Create(Byte(Length(APayload) shr 16),
+    Byte(Length(APayload) shr 8), Byte(Length(APayload)), AKind, AFlags),
+    BigEndianBytes(AIdentifier), APayload);
+  SslWrite(FSession, @Bytes[0], Length(Bytes));
+end;
+
+procedure THTTP2TestServer.Answer(const AIdentifier: Integer;
+  const ABody: TBytes; const AStatus, ALocation: string);
+var
+  Headers: THTTPHeaders;
+begin
+  Headers := nil;
+  SetLength(Headers, 1);
+  Headers[0].Name := ':status';
+  Headers[0].Value := AStatus;
+  if ALocation <> '' then
+  begin
+    SetLength(Headers, 2);
+    Headers[1].Name := 'location';
+    Headers[1].Value := ALocation;
+  end;
+  WriteFrame(HTTP2_HEADERS, HTTP2_ENDS_HEADERS, AIdentifier,
+    EncodeHPACK(Headers));
+  WriteFrame(HTTP2_DATA, HTTP2_ENDS_STREAM, AIdentifier, ABody);
+end;
+
+function THTTP2TestServer.ServeRequest(const AIdentifier: Integer;
+  const AHeaders: THTTPHeaders): Boolean;
+var
+  Index: Integer;
+  OK: TBytes;
+  Path: string;
+  Step: Char;
+begin
+  Result := True;
+  Step := #0;
+  OK := TEncoding.UTF8.GetBytes('ok');
+  Path := FindHeader(AHeaders, ':path');
+  Requests := Requests + FindHeader(AHeaders, ':method') + ' ' + Path +
+    ';';
+  AtomicIncrementInt32(RequestCount);
+  if (Path = '/steps') and (StepCount < Length(Steps)) then
+  begin
+    Inc(StepCount);
+    Step := Steps[StepCount];
+  end;
+  if Path = '/more' then
+    AllowStreams(MORE_STREAMS);
+  { Before the answer: the client's next request could overtake it. }
+  if Path = '/away' then
+    WriteFrame(HTTP2_GOAWAY, 0, 0, Concat(BigEndianBytes(AIdentifier),
+      BigEndianBytes(0)));
+  if Path = '/together' then
+  begin
+    SetLength(FTogether, Length(FTogether) + 1);
+    FTogether[High(FTogether)] := AIdentifier;
+    if Length(FTogether) = TogetherCount then
+      for Index := High(FTogether) downto 0 do
+        Answer(FTogether[Index], OK);
+  end
+  else if Path = '/echo' then
+  begin
+    FEchoStream := AIdentifier;
+    FEchoBody := nil;
+  end
+  else if Path = '/moved' then
+    Answer(AIdentifier, nil, '302', '/ok')
+  else if Path = '/half' then
+  begin
+    WriteFrame(HTTP2_HEADERS, HTTP2_ENDS_HEADERS, AIdentifier,
+      TBytes.Create(HPACK_STATUS_200));
+    WriteFrame(HTTP2_RESET, 0, AIdentifier,
+      BigEndianBytes(HTTP2_REFUSED_STREAM));
+  end
+  else if (Path = '/refusing') or (Step = 'r') or
+    ((Path = '/refused') and not FHasRefused) then
+  begin
+    FHasRefused := True;
+    WriteFrame(HTTP2_RESET, 0, AIdentifier,
+      BigEndianBytes(HTTP2_REFUSED_STREAM));
+  end
+  else if (Path = '/excluded') and not FHasExcluded then
+  begin
+    FHasExcluded := True;
+    WriteFrame(HTTP2_GOAWAY, 0, 0, Concat(BigEndianBytes(AIdentifier - 2),
+      BigEndianBytes(0)));
+  end
+  else if (Path = '/losing') or (Step = 'l') or
+    ((Path = '/lost') and not FHasLost) then
+  begin
+    FHasLost := True;
+    Result := False;
+  end
+  else if Path = '/late' then
+    FLateStream := AIdentifier
+  else if Path <> '/silent' then
+    Answer(AIdentifier, OK);
+end;
+
+procedure THTTP2TestServer.AllowStreams(const ACount: Integer);
+const
+  MAX_CONCURRENT_STREAMS = 3;
+begin
+  WriteFrame(HTTP2_SETTINGS, 0, 0, Concat(
+    TBytes.Create(0, MAX_CONCURRENT_STREAMS), BigEndianBytes(ACount)));
+end;
+
+procedure THTTP2TestServer.ServeFrames;
+const
+  HEADERS_MAXIMUM = 65536;
+var
+  Decoder: THPACKDecoder;
+  Head, Payload: TBytes;
+  Headers: THTTPHeaders;
+  Identifier: Integer;
+begin
+  Decoder := THPACKDecoder.Create;
+  try
+    if not ReadBytes(HTTP2_PREFACE_BYTES, Payload) then
+      Exit;
+    if FStreamsMaximum = 0 then
+      WriteFrame(HTTP2_SETTINGS, 0, 0, nil)
+    else
+      AllowStreams(FStreamsMaximum);
+    while ReadBytes(HTTP2_FRAME_HEADER_BYTES, Head) and
+      ReadBytes(BigEndianValue(Head, 0) shr 8, Payload) do
+    begin
+      Identifier := Integer(BigEndianValue(Head, 5));
+      case Head[3] of
+        HTTP2_SETTINGS:
+          if Head[4] and HTTP2_ACKNOWLEDGED = 0 then
+            WriteFrame(HTTP2_SETTINGS, HTTP2_ACKNOWLEDGED, 0, nil);
+        HTTP2_HEADERS:
+          if not Decoder.Decode(Payload, HEADERS_MAXIMUM, Headers) or
+            not ServeRequest(Identifier, Headers) then
+            Exit;
+        HTTP2_DATA:
+          if Identifier = FEchoStream then
+          begin
+            FEchoBody := Concat(FEchoBody, Payload);
+            if Head[4] and HTTP2_ENDS_STREAM <> 0 then
+              Answer(Identifier, FEchoBody);
+          end;
+        HTTP2_RESET:
+          begin
+            Resets := Resets + IntToStr(BigEndianValue(Payload, 0)) + ';';
+            if FLateStream <> 0 then
+              Answer(FLateStream, TEncoding.UTF8.GetBytes('ok'));
+            FLateStream := 0;
+          end;
+      end;
+    end;
+  finally
+    Decoder.Free;
+  end;
+end;
+
+procedure THTTP2TestServer.Execute;
+var
+  Connection: cint;
+  Context: PSSL_CTX;
+begin
+  Context := nil;
+  try
+    while not FIsStopping do
+    begin
+      Connection := AcceptWithin(FListener, @FIsStopping);
+      if Connection < 0 then
+        Continue;
+      FSession := nil;
+      try
+        if not Assigned(Context) then
+        begin
+          Context := CreateTestServerContext(FCertificateFile, FKeyFile,
+            Failure);
+          if not Assigned(Context) then
+            Exit;
+          SslCtxSetAlpnSelectCb(Context, @ChooseHTTP2, Self);
+        end;
+        FSession := SslNew(Context);
+        SslSetFd(FSession, Connection);
+        FIsOffered := False;
+        if SslAccept(FSession) = 1 then
+        begin
+          Inc(Connections);
+          if FIsOffered then
+            ServeFrames;
+        end
+        else
+          Failure := 'the TLS handshake failed';
+      finally
+        if Assigned(FSession) then
+          SslFree(FSession);
+        CloseSocket(Connection);
+      end;
+    end;
+  finally
+    if Assigned(Context) then
+      SslCtxFree(Context);
+  end;
+end;
+
+type
+  { Runs one request, or asks a pool for a connection, on a thread. }
+  TConcurrentRequest = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    URL: string;
+    Policy: THTTPRequestPolicy;
+    TimeoutMilliseconds: Integer;
+    Outcome: string;
+    constructor Create(const AURL: string; const APolicy: THTTPRequestPolicy;
+      const ATimeoutMilliseconds: Integer = TEST_TIMEOUT_MILLISECONDS);
+  end;
+
+{ The status and the body of a response, or the error. }
+function RequestOutcome(const AMethod, AURL: string; const ABody: TBytes;
+  const APolicy: THTTPRequestPolicy;
+  const ATimeoutMilliseconds: Integer = TEST_TIMEOUT_MILLISECONDS): string;
+var
+  Response: THTTPResponse;
+begin
+  try
+    Response := HTTPRequest(AMethod, AURL, nil, ABody, nil,
+      ATimeoutMilliseconds, APolicy);
+    Result := IntToStr(Response.StatusCode) + ' ' +
+      TEncoding.UTF8.GetString(Response.Body);
+  except
+    on E: Exception do
+      Result := 'error: ' + E.Message;
+  end;
+end;
+
+constructor TConcurrentRequest.Create(const AURL: string;
+  const APolicy: THTTPRequestPolicy; const ATimeoutMilliseconds: Integer);
+begin
+  URL := AURL;
+  Policy := APolicy;
+  TimeoutMilliseconds := ATimeoutMilliseconds;
+  inherited Create(False);
+end;
+
+procedure TConcurrentRequest.Execute;
+begin
+  Outcome := RequestOutcome('GET', URL, nil, Policy, TimeoutMilliseconds);
+end;
+
+{ The outcomes of ACount requests to AURL made at the same time. }
+function OutcomesAtOnce(const ACount: Integer; const AURL: string;
+  const APolicy: THTTPRequestPolicy): string;
+var
+  Index: Integer;
+  Threads: array of TConcurrentRequest;
+begin
+  Result := '';
+  Threads := nil;
+  SetLength(Threads, ACount);
+  for Index := 0 to High(Threads) do
+    Threads[Index] := TConcurrentRequest.Create(AURL, APolicy);
+  for Index := 0 to High(Threads) do
+  begin
+    Threads[Index].WaitFor;
+    Result := Result + Threads[Index].Outcome + ';';
+    Threads[Index].Free;
+  end;
+end;
+
+type
+  { What each HTTP/2 test needs: a server, and a policy whose requests share
+    their connections and are logged. }
+  THTTP2Fixture = class
+  private
+    FCertificateFile, FKeyFile: string;
+  public
+    Log: TExchangeLog;
+    Policy: THTTPRequestPolicy;
+    Server: THTTP2TestServer;
+    constructor Create(const AStreamsMaximum: Integer = 0);
+    destructor Destroy; override;
+    function URL(const APath: string): string;
+    function Fetch(const APath: string; const AMethod: string = 'GET';
+      const ABody: TBytes = nil): string;
+    { Closes the connections and the server; what the server saw:
+      "<connections> <requests>". }
+    function Finish: string;
+  end;
+
+constructor THTTP2Fixture.Create(const AStreamsMaximum: Integer);
+begin
+  inherited Create;
+  Log := TExchangeLog.Create;
+  TrustTestCertificate(FCertificateFile, FKeyFile);
+  Policy := DefaultHTTPPolicy;
+  Policy.OnExchange := Log.Add;
+  Policy.Connections := CreateHTTPConnections;
+  Server := THTTP2TestServer.Create(FCertificateFile, FKeyFile,
+    AStreamsMaximum);
+end;
+
+destructor THTTP2Fixture.Destroy;
+begin
+  if Assigned(Server) then
+    Finish;
+  Server.Free;
+  Policy.Connections.Free;
+  DeleteFile(FCertificateFile);
+  DeleteFile(FKeyFile);
+  Log.Free;
+  inherited;
+end;
+
+function THTTP2Fixture.URL(const APath: string): string;
+begin
+  Result := Format('https://localhost:%d%s', [Server.Port, APath]);
+end;
+
+function THTTP2Fixture.Fetch(const APath, AMethod: string;
+  const ABody: TBytes): string;
+begin
+  Result := RequestOutcome(AMethod, URL(APath), ABody, Policy);
+end;
+
+function THTTP2Fixture.Finish: string;
+begin
+  Policy.Connections.Close;
+  Server.Stop;
+  Result := IntToStr(Server.Connections) + ' ' + Server.Requests +
+    Server.Failure;
+end;
+
+procedure THTTPClientTests.TestRequestsShareAnHTTP2Connection;
+var
+  Body: TBytes;
+  Exchange: THTTPExchange;
+  Fixture: THTTP2Fixture;
+begin
+  Body := TEncoding.UTF8.GetBytes('sent');
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/moved')).ToBe('200 ok');
+    { A method that changes something is sent on it too. }
+    Expect<string>(Fixture.Fetch('/echo', 'POST', Body)).ToBe('200 sent');
+    Expect<string>(Fixture.Finish)
+      .ToBe('1 GET /moved;GET /ok;POST /echo;');
+    Expect<string>(Fixture.Log.Summary).ToBe('GET 302 new LCTSWR|' +
+      'GET 200 reused ---SWR|POST 200 reused ---SWR');
+
+    Exchange := Fixture.Log.Exchanges[2];
+    Expect<string>(Exchange.ResponseProtocol).ToBe('HTTP/2');
+    Expect<string>(Exchange.StatusText).ToBe('');
+    Expect<Integer>(Exchange.RequestBodyBytes).ToBe(Length(Body));
+    Expect<Integer>(Exchange.ResponseBodyBytes).ToBe(Length(Body));
+    Expect<string>(FindHeader(Exchange.RequestHeaders, ':authority'))
+      .ToBe(Format('localhost:%d', [Fixture.Server.Port]));
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'content-length'))
+      .ToBe('4');
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'host')).ToBe('');
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'connection')).ToBe('');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestRequestsAtOnceShareAnHTTP2Connection;
+const
+  COUNT = 8;
+var
+  Expected: string;
+  Fixture: THTTP2Fixture;
+  Index: Integer;
+begin
+  Expected := '';
+  for Index := 1 to COUNT do
+    Expected := Expected + '200 ok;';
+  Fixture := THTTP2Fixture.Create;
+  try
+    Fixture.Policy.OnExchange := nil;
+    { The server answers none of them before it has them all. }
+    Fixture.Server.TogetherCount := COUNT;
+    Expect<string>(OutcomesAtOnce(COUNT, Fixture.URL('/together'),
+      Fixture.Policy)).ToBe(Expected);
+    Fixture.Finish;
+    Expect<Integer>(Fixture.Server.Connections).ToBe(1);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+{ Each connection serves one request only, one after another, so requests that
+  shared one, or kept waiting for one, would fail. }
+procedure THTTPClientTests.TestRequestsAtOnceWithoutHTTP2;
+const
+  COUNT = 3;
+var
+  CertificateFile, KeyFile: string;
+  Policy: THTTPRequestPolicy;
+  Server: TAnsweringTLSServer;
+begin
+  TrustTestCertificate(CertificateFile, KeyFile);
+  Policy := DefaultHTTPPolicy;
+  Policy.Connections := CreateHTTPConnections;
+  try
+    Server := TAnsweringTLSServer.Create(CertificateFile, KeyFile, COUNT);
+    try
+      Expect<string>(OutcomesAtOnce(COUNT,
+        Format('https://localhost:%d/', [Server.Port]), Policy))
+        .ToBe('200 ok;200 ok;200 ok;');
+      Server.WaitFor;
+      Expect<string>(Server.Failure).ToBe('');
+      Expect<Integer>(Server.FailedHandshakes).ToBe(0);
+    finally
+      Server.Free;
+    end;
+  finally
+    Policy.Connections.Free;
+    DeleteFile(CertificateFile);
+    DeleteFile(KeyFile);
+  end;
+end;
+
+procedure THTTPClientTests.TestHTTP2RequestTheServerRefused;
+var
+  Fixture: THTTP2Fixture;
+begin
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/refused', 'POST',
+      TEncoding.UTF8.GetBytes('sent'))).ToBe('200 ok');
+    Expect<string>(Fixture.Finish).ToBe('1 POST /refused;POST /refused;');
+    { One hop, on the connection its first attempt opened. }
+    Expect<string>(Fixture.Log.Summary).ToBe('POST 200 reused ---SWR');
+  finally
+    Fixture.Free;
+  end;
+
+  { It asks a server that refuses every time six times in all. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/refusing'))
+      .ToBe('error: HTTP/2 stream reset by the server: REFUSED_STREAM');
+    Expect<string>(Fixture.Finish).ToBe('1 GET /refusing;GET /refusing;' +
+      'GET /refusing;GET /refusing;GET /refusing;GET /refusing;');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestLostHTTP2Connection;
+var
+  Fixture: THTTP2Fixture;
+begin
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/lost')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish).ToBe('2 GET /ok;GET /lost;GET /lost;');
+  finally
+    Fixture.Free;
+  end;
+
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Copy(Fixture.Fetch('/lost', 'POST'), 1, 6))
+      .ToBe('error:');
+    Expect<string>(Fixture.Finish).ToBe('1 GET /ok;POST /lost;');
+  finally
+    Fixture.Free;
+  end;
+
+  { Not on a connection that never answered, and only once. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Copy(Fixture.Fetch('/lost'), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Copy(Fixture.Fetch('/losing'), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Finish)
+      .ToBe('3 GET /lost;GET /ok;GET /losing;GET /losing;');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestHTTP2ServerThatGoesAway;
+var
+  Fixture: THTTP2Fixture;
+begin
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/away')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/ok', 'POST')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish).ToBe('2 GET /away;POST /ok;');
+  finally
+    Fixture.Free;
+  end;
+
+  { A request it did nothing with, as it went away. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/excluded', 'POST')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish)
+      .ToBe('2 GET /ok;POST /excluded;POST /excluded;');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+{ The request that times out reads for both until then, and the server answers
+  the other one only once it has told it so. }
+procedure THTTPClientTests.TestHTTP2ReaderEndsEarly;
+const
+  SHORT_TIMEOUT_MILLISECONDS = 300;
+var
+  Fixture: THTTP2Fixture;
+  Reader: TConcurrentRequest;
+begin
+  Fixture := THTTP2Fixture.Create;
+  Reader := nil;
+  try
+    Fixture.Policy.OnExchange := nil;
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Reader := TConcurrentRequest.Create(Fixture.URL('/silent'),
+      Fixture.Policy, SHORT_TIMEOUT_MILLISECONDS);
+    while not Reader.Finished and
+      (AtomicLoadInt32(Fixture.Server.RequestCount) < 2) do
+      Sleep(1);
+    Expect<string>(Fixture.Fetch('/late')).ToBe('200 ok');
+    Reader.WaitFor;
+    Expect<string>(Reader.Outcome).ToBe('error: HTTP request timed out');
+    Expect<string>(Fixture.Finish).ToBe('1 GET /ok;GET /silent;GET /late;');
+  finally
+    Reader.Free;
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestHTTP2RequestThatEndsEarly;
+const
+  SHORT_TIMEOUT_MILLISECONDS = 200;
+var
+  Fixture: THTTP2Fixture;
+  Refusing: THTTPRequestPolicy;
+begin
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(RequestOutcome('GET', Fixture.URL('/silent'), nil,
+      Fixture.Policy, SHORT_TIMEOUT_MILLISECONDS))
+      .ToBe('error: HTTP request timed out');
+    Fixture.Log.Cancellation := TNetworkCancellation.Create;
+    try
+      Refusing := Fixture.Policy;
+      Refusing.Cancellation := Fixture.Log.Cancellation;
+      { The log cancels it as it reports the first hop. }
+      Expect<string>(RequestOutcome('GET', Fixture.URL('/moved'), nil,
+        Refusing)).ToBe('error: HTTP request cancelled');
+    finally
+      Fixture.Log.Cancellation.Release;
+      Fixture.Log.Cancellation := nil;
+    end;
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish)
+      .ToBe('1 GET /ok;GET /silent;GET /moved;GET /ok;');
+    Expect<string>(Fixture.Server.Resets).ToBe(IntToStr(HTTP2_CANCEL) + ';');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestSharedHTTP2ConnectionIsChecked;
+var
+  Fixture: THTTP2Fixture;
+  Gate: THopGate;
+begin
+  Fixture := THTTP2Fixture.Create;
+  Gate := THopGate.Create;
+  try
+    Fixture.Policy.HostCheck := Gate.Check;
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    { Every address is refused. }
+    Fixture.Policy.DenyPrivateRanges := True;
+    Expect<string>(Copy(Fixture.Fetch('/ok'), 1, 6)).ToBe('error:');
+    Fixture.Policy.DenyPrivateRanges := False;
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    { Only the address of the open connection is refused, so the request opens
+      its own, which the server is too busy with the first one to take. }
+    Gate.DenyAddressCheck := Gate.AddressChecks + 1;
+    Expect<string>(Copy(RequestOutcome('GET', Fixture.URL('/ok'), nil,
+      Fixture.Policy, 200), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Log.Summary).ToBe('GET 200 new LCTSWR|' +
+      'GET 0 new L-----|GET 200 reused ---SWR|GET 0 new LCT---');
+    Fixture.Finish;
+    Expect<string>(Fixture.Server.Requests).ToBe('GET /ok;GET /ok;');
+  finally
+    Gate.Free;
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestHTTP2StreamLimit;
+var
+  First, Second: THTTP2Connection;
+  Fixture: THTTP2Fixture;
+  IsOpener: Boolean;
+  Origin: string;
+  Pool: THTTPConnectionPool;
+begin
+  Fixture := THTTP2Fixture.Create(1);
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Pool := Fixture.Policy.Connections as THTTPConnectionPool;
+    Origin := Fixture.URL('');
+    First := Pool.Share(Origin, 0, nil, IsOpener);
+    Expect<Boolean>(Assigned(First)).ToBe(True);
+    Second := Pool.Share(Origin, 0, nil, IsOpener);
+    Expect<Boolean>(Assigned(Second)).ToBe(False);
+    Expect<Boolean>(IsOpener).ToBe(True);
+    Pool.Opened(Origin, False);
+    Pool.EndUse(First);
+    Second := Pool.Share(Origin, 0, nil, IsOpener);
+    Expect<Boolean>(Second = First).ToBe(True);
+    Pool.EndUse(Second);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestHTTP2RequestRefusedAfterItsAnswerBegan;
+var
+  Fixture: THTTP2Fixture;
+begin
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Fixture.Fetch('/half', 'POST'))
+      .ToBe('error: HTTP/2 stream reset by the server: REFUSED_STREAM');
+    Expect<string>(Fixture.Finish).ToBe('1 POST /half;');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+type
+  { Sends another request on the fixture's connection once the server has done
+    AStepCount steps, as the address of that connection is checked for the
+    next one. }
+  TRequestBetweenSteps = class
+  public
+    Fixture: THTTP2Fixture;
+    StepCount: Integer;
+    Outcome: string;
+    function Check(const AHost: string; const APort: Integer;
+      const AResolvedAddress: string; out AReason: string): Boolean;
+  end;
+
+function TRequestBetweenSteps.Check(const AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string): Boolean;
+var
+  Policy: THTTPRequestPolicy;
+begin
+  AReason := '';
+  Result := True;
+  if (AResolvedAddress = '') or (Outcome <> '') or
+     (Fixture.Server.StepCount <> StepCount) then
+    Exit;
+  Policy := Fixture.Policy;
+  Policy.HostCheck := nil;
+  Outcome := RequestOutcome('GET', Fixture.URL('/ok'), nil, Policy);
+end;
+
+procedure THTTPClientTests.TestHTTP2RequestLostAndRefused;
+var
+  Between: TRequestBetweenSteps;
+  Fixture: THTTP2Fixture;
+begin
+  { A refusal does not use up the one time a lost request is sent again. }
+  Fixture := THTTP2Fixture.Create;
+  try
+    Fixture.Server.Steps := 'rl';
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Fetch('/steps')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish)
+      .ToBe('2 GET /ok;GET /steps;GET /steps;GET /steps;');
+  finally
+    Fixture.Free;
+  end;
+
+  { It is one time, also when the second connection had answered as well. }
+  Fixture := THTTP2Fixture.Create;
+  Between := TRequestBetweenSteps.Create;
+  try
+    Fixture.Server.Steps := 'lrl';
+    Between.Fixture := Fixture;
+    Between.StepCount := 2;
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Fixture.Policy.HostCheck := Between.Check;
+    Expect<string>(Copy(Fixture.Fetch('/steps'), 1, 6)).ToBe('error:');
+    Expect<string>(Between.Outcome).ToBe('200 ok');
+    Expect<string>(Fixture.Finish).ToBe(
+      '2 GET /ok;GET /steps;GET /steps;GET /ok;GET /steps;');
+  finally
+    Between.Free;
+    Fixture.Free;
+  end;
+end;
+
+{ The server closes a connection that did not offer HTTP/2. }
+procedure THTTPClientTests.TestHTTP2IsForSharedConnections;
+var
+  Fixture: THTTP2Fixture;
+begin
+  Fixture := THTTP2Fixture.Create;
+  try
+    Expect<string>(Copy(RequestOutcome('GET', Fixture.URL('/ok'), nil,
+      DefaultHTTPPolicy), 1, 6)).ToBe('error:');
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<string>(Fixture.Finish).ToBe('2 GET /ok;');
+    Expect<Integer>(Fixture.Server.OfferCount).ToBe(1);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+type
+  { Asks a pool for a connection to share. }
+  TConcurrentShare = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Pool: THTTPConnectionPool;
+    Deadline: Int64;
+    HasReturned, IsOpener: Boolean;
+  end;
+
+procedure TConcurrentShare.Execute;
+begin
+  Pool.Share('https://localhost', Deadline, nil, IsOpener);
+  HasReturned := True;
+end;
+
+procedure THTTPClientTests.TestWaitingForAnotherConnection;
+const
+  WAIT_MILLISECONDS = 100;
+  NANOSECONDS_PER_MILLISECOND = 1000000;
+var
+  IsOpener: Boolean;
+  Pool: THTTPConnectionPool;
+
+  { How a second request fares while the first one opens a connection. It
+    waits when it has not returned within AMilliseconds. }
+  function Outcome(const ADeadline: Int64; const AHasOwnConnections: Boolean;
+    const AMilliseconds: Integer = WAIT_MILLISECONDS): string;
+  var
+    Limit: Int64;
+    Waiting: TConcurrentShare;
+  begin
+    Pool.Share('https://localhost', 0, nil, IsOpener);
+    Result := BoolToStr(IsOpener, 'opens', 'opens its own');
+    Waiting := TConcurrentShare.Create(True);
+    try
+      Waiting.Pool := Pool;
+      Waiting.Deadline := ADeadline;
+      Waiting.Start;
+      if ADeadline = 0 then
+      begin
+        Limit := GetNanoseconds +
+          Int64(AMilliseconds) * NANOSECONDS_PER_MILLISECOND;
+        while not Waiting.HasReturned and (GetNanoseconds < Limit) do
+          Sleep(1);
+        Result := Result + BoolToStr(Waiting.HasReturned, ', does not wait',
+          ', waits');
+        Pool.Opened('https://localhost', AHasOwnConnections);
+        Waiting.WaitFor;
+      end
+      else
+      begin
+        Waiting.WaitFor;
+        Pool.Opened('https://localhost', AHasOwnConnections);
+      end;
+      Result := Result + BoolToStr(Waiting.IsOpener, ', opens for others',
+        ', opens its own');
+    finally
+      Waiting.Free;
+    end;
+  end;
+
+begin
+  Pool := THTTPConnectionPool.Create;
+  try
+    { the first one fails }
+    Expect<string>(Outcome(0, False)).ToBe('opens, waits, opens its own');
+    Expect<string>(Outcome(GetNanoseconds +
+      WAIT_MILLISECONDS * NANOSECONDS_PER_MILLISECOND, False))
+      .ToBe('opens, opens its own');
+    { the first one's connection is its own, and so is each later one's }
+    Expect<string>(Outcome(0, True)).ToBe('opens, waits, opens its own');
+    Expect<string>(Outcome(0, True, TEST_TIMEOUT_MILLISECONDS))
+      .ToBe('opens its own, does not wait, opens its own');
+  finally
+    Pool.Free;
   end;
 end;
 
@@ -2566,16 +3881,6 @@ const
   FINAL_OK = 'HTTP/1.1 200 OK'#13#10'Content-Length: 4'#13#10 +
     'Connection: close'#13#10#13#10'done';
 
-function FindHeader(const AHeaders: THTTPHeaders; const AName: string): string;
-var
-  I: Integer;
-begin
-  for I := 0 to High(AHeaders) do
-    if SameText(AHeaders[I].Name, AName) then
-      Exit(AHeaders[I].Value);
-  Result := '';
-end;
-
 function RedirectPolicy(const AMode: THTTPRedirectMode): THTTPRequestPolicy;
 begin
   Result := DefaultHTTPPolicy;
@@ -2877,6 +4182,257 @@ begin
   end;
 end;
 
+const
+  CODED_TEXT = 'decoded';
+  CODED_TEXT_GZIP = '1f8b08000000000000034b494dce4f494d0100f69af01a07000000';
+  CODED_TEXT_ZLIB = '789c4b494dce4f494d01000b2602c9';
+  CODED_TEXT_BROTLI = '0b03806465636f64656403';
+  { CODED_TEXT_GZIP, coded again as Brotli }
+  CODED_TEXT_GZIP_BROTLI =
+    '0b0d801f8b08000000000000034b494dce4f494d0100f69af01a0700000003';
+
+function BytesFromHex(const AHex: string): RawByteString;
+var
+  I: Integer;
+begin
+  Result := '';
+  SetLength(Result, Length(AHex) div 2);
+  for I := 1 to Length(Result) do
+    Result[I] := AnsiChar(StrToInt('$' + Copy(AHex, I * 2 - 1, 2)));
+end;
+
+{ AHead is converted as it runs: a literal cast to RawByteString has a code
+  page of its own, for which the concatenation would convert ABody. }
+function RawResponse(const AHead: string;
+  const ABody: RawByteString): RawByteString;
+begin
+  Result := RawByteString(AHead) + ABody;
+end;
+
+{ A 200 with ACoding's Content-Encoding and the bytes ABodyHex writes. }
+function CodedResponse(const ACoding, ABodyHex: string): RawByteString;
+var
+  Body: RawByteString;
+begin
+  Body := BytesFromHex(ABodyHex);
+  Result := RawResponse(Format('HTTP/1.1 200 OK'#13#10 +
+    'Content-Encoding: %s'#13#10'Content-Length: %d'#13#10 +
+    'Connection: close'#13#10#13#10, [ACoding, Length(Body)]), Body);
+end;
+
+procedure THTTPClientTests.TestResponseBodyIsDecoded;
+var
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Expect<string>(FetchCanned(CodedResponse('gzip', CODED_TEXT_GZIP)))
+    .ToBe(CODED_TEXT);
+  Expect<string>(FetchCanned(CodedResponse('deflate', CODED_TEXT_ZLIB)))
+    .ToBe(CODED_TEXT);
+  Expect<string>(FetchCanned(CodedResponse('br', CODED_TEXT_BROTLI)))
+    .ToBe(CODED_TEXT);
+  Expect<string>(FetchCanned(CodedResponse('zstd', '6b657074')))
+    .ToBe('kept');
+  { a list in two fields }
+  Expect<string>(FetchCanned(CodedResponse(
+    'gzip'#13#10'content-encoding: br', CODED_TEXT_GZIP_BROTLI)))
+    .ToBe(CODED_TEXT);
+  { in chunks of 10, 10 and 7 bytes }
+  Expect<string>(FetchCanned(RawResponse(
+    'HTTP/1.1 200 OK'#13#10'Content-Encoding: gzip'#13#10 +
+    'Transfer-Encoding: chunked'#13#10#13#10, BytesFromHex(
+    '610d0a' + Copy(CODED_TEXT_GZIP, 1, 20) + '0d0a' +
+    '610d0a' + Copy(CODED_TEXT_GZIP, 21, 20) + '0d0a' +
+    '370d0a' + Copy(CODED_TEXT_GZIP, 41, 14) + '0d0a' + '300d0a0d0a'))))
+    .ToBe(CODED_TEXT);
+  { a 205 has no body to decode }
+  Expect<string>(FetchCanned(RawByteString(
+    'HTTP/1.1 205 Reset Content'#13#10'Content-Encoding: gzip'#13#10 +
+    'Content-Length: 4'#13#10#13#10'kept'))).ToBe('kept');
+
+  Server := TCannedResponseServer.Create([
+    CodedResponse('gzip', CODED_TEXT_GZIP), CodedResponse('gzip', '')]);
+  try
+    Response := HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil,
+      nil, 5000);
+    Expect<string>(FindHeader(Response.Headers, 'content-encoding'))
+      .ToBe('gzip');
+    Expect<string>(FindHeader(Response.Headers, 'content-length'))
+      .ToBe(IntToStr(Length(CODED_TEXT_GZIP) div 2));
+    // a HEAD's answer names the coding of a body it does not carry
+    Response := HTTPHead(Format('http://127.0.0.1:%d/', [Server.Port]), nil,
+      nil, 5000);
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    Expect<Integer>(Length(Response.Body)).ToBe(0);
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestUndecodableBodyIsAnError;
+begin
+  Expect<string>(FetchCanned(CodedResponse('gzip', '706c61696e20746578742c206e6f7420677a6970')))
+    .ToBe('error: HTTP response body could not be decoded: ' +
+      'the gzip header is malformed');
+  Expect<string>(FetchCanned(CodedResponse('br',
+    Copy(CODED_TEXT_BROTLI, 1, Length(CODED_TEXT_BROTLI) - 2))))
+    .ToBe('error: HTTP response body could not be decoded: ' +
+      'the data ends too early');
+end;
+
+procedure THTTPClientTests.TestDecodedBodyKeepsTheResponseLimit;
+const
+  LIMIT = 1000;
+  { 100,000 zero bytes }
+  ZEROS_BROTLI = '5b9f86817f02201e0b04b2fc0200';
+var
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Policy := DefaultHTTPPolicy;
+  Policy.MaxResponseBytes := LIMIT;
+  Server := TCannedResponseServer.Create([CodedResponse('br', ZEROS_BROTLI)]);
+  try
+    Expect<string>(FetchStart(Server, Policy, Response)).ToBe(
+      Format('error: HTTP response body exceeds %d byte limit', [LIMIT]));
+    Server.WaitFor;
+  finally
+    Server.Free;
+  end;
+end;
+
+const
+  { A few bytes that decode to nothing and take far longer than either test
+    below lets them: 680,000 empty deflate blocks, each with Huffman tables of
+    its own, compressed with Brotli. }
+  EMPTY_BLOCKS_DEFLATE_BROTLI =
+    '9bdd117af89f05e5961b2b823c61aa93bf8f206ff7d84c335994822cd4248845fe43' +
+    'c2f54a6b2dbfbefafaab56929c183eecb304bd72a34107d14ef07cccc1afa12ed8ab0c';
+
+procedure THTTPClientTests.TestDeadlineEndsTheDecoding;
+var
+  Outcome: string;
+  Server: TCannedResponseServer;
+begin
+  Server := TCannedResponseServer.Create(
+    [CodedResponse('deflate, br', EMPTY_BLOCKS_DEFLATE_BROTLI)]);
+  try
+    Outcome := 'decoded';
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 50);
+    except
+      on E: EHTTPError do
+        Outcome := E.Message;
+    end;
+    Server.WaitFor;
+    Expect<string>(Outcome).ToBe('HTTP request timed out');
+  finally
+    Server.Free;
+  end;
+end;
+
+type
+  { Cancels a request a moment after Server has answered it. }
+  TCancelThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Cancellation: TNetworkCancellation;
+    Server: TCannedResponseServer;
+  end;
+
+procedure TCancelThread.Execute;
+const
+  DELAY_MILLISECONDS = 50;
+begin
+  while not Server.Finished do
+    Sleep(1);
+  Sleep(DELAY_MILLISECONDS);
+  Cancellation.Cancel;
+end;
+
+{ A cancel ends a body that is still being decoded, and the hop, whose
+  response had arrived, is reported with it. }
+procedure THTTPClientTests.TestCancelEndsTheDecoding;
+var
+  Canceller: TCancelThread;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Log := TExchangeLog.Create;
+  Canceller := TCancelThread.Create(True);
+  Canceller.Cancellation := TNetworkCancellation.Create;
+  Policy := DefaultHTTPPolicy;
+  Policy.Cancellation := Canceller.Cancellation;
+  Policy.OnExchange := Log.Add;
+  Server := TCannedResponseServer.Create(
+    [CodedResponse('deflate, br', EMPTY_BLOCKS_DEFLATE_BROTLI)]);
+  Canceller.Server := Server;
+  try
+    Canceller.Start;
+    Expect<string>(FetchStart(Server, Policy, Response))
+      .ToBe('error: HTTP request cancelled');
+    Server.WaitFor;
+    Canceller.WaitFor;
+    Expect<string>(Log.Summary).ToBe('GET 200 new LC-SWR');
+    { the body had been read whole }
+    Expect<Integer>(Log.Exchanges[0].ResponseBodyBytes)
+      .ToBe(Length(EMPTY_BLOCKS_DEFLATE_BROTLI) div 2);
+    Expect<string>(Log.Exchanges[0].Error).ToBe('HTTP request cancelled');
+  finally
+    Server.Free;
+    Canceller.Cancellation.Release;
+    Canceller.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestAcceptEncoding;
+var
+  Server: TCannedResponseServer;
+  URL: string;
+
+  procedure Fetch(const AName, AValue: string);
+  var
+    Headers: THTTPHeaders;
+  begin
+    SetLength(Headers, 1);
+    Headers[0].Name := AName;
+    Headers[0].Value := AValue;
+    HTTPGet(URL, Headers, nil, 5000);
+  end;
+
+begin
+  Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK, FINAL_OK,
+    RawByteString('HTTP/1.1 302 Found'#13#10'Location: /moved'#13#10 +
+      'Content-Length: 0'#13#10'Connection: close'#13#10#13#10), FINAL_OK]);
+  try
+    URL := Format('http://127.0.0.1:%d/', [Server.Port]);
+    Fetch('Accept', '*/*');
+    Fetch('accept-encoding', 'br');
+    Fetch('Range', 'bytes=0-3');
+    { again after a redirect }
+    Fetch('Range', 'bytes=0-3');
+    Server.WaitFor;
+    Expect<Boolean>(Pos('Accept-Encoding: gzip, deflate'#13#10,
+      Server.RequestHead(1)) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Accept-Encoding:', Server.RequestHead(2)) = 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('accept-encoding: br'#13#10, Server.RequestHead(2)) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('Accept-Encoding: identity'#13#10,
+      Server.RequestHead(3)) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Accept-Encoding: identity'#13#10,
+      Server.RequestHead(5)) > 0).ToBe(True);
+  finally
+    Server.Free;
+  end;
+end;
+
 procedure THTTPClientTests.TestPostSendsBodyAndContentLength;
 var
   Headers: THTTPHeaders;
@@ -3015,6 +4571,105 @@ begin
     end;
   end;
 end;
+
+procedure THTTPClientTests.TestPutPatchDeleteFraming;
+const
+  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+var
+  Method: string;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  for Method in METHODS do
+  begin
+    Server := TCannedResponseServer.Create([FINAL_OK, FINAL_OK]);
+    try
+      Response := HTTPRequest(Method,
+        Format('http://127.0.0.1:%d/item', [Server.Port]), nil,
+        TBytes.Create($00, $FF), nil, 5000, DefaultHTTPPolicy);
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      HTTPRequest(Method, Format('http://127.0.0.1:%d/empty', [Server.Port]),
+        nil, nil, nil, 5000, DefaultHTTPPolicy);
+      Server.WaitFor;
+      Expect<Boolean>(Pos(RawByteString(Method + ' /item HTTP/1.1'),
+        Server.RequestHead(1)) = 1).ToBe(True);
+      Expect<Boolean>(Pos('Content-Length: 2'#13#10,
+        Server.RequestHead(1)) > 0).ToBe(True);
+      Expect<RawByteString>(Server.RequestBody(1)).ToBe(#0#$FF);
+      { RFC 9110 section 8.6 }
+      Expect<Boolean>(Pos('Content-Length: 0'#13#10,
+        Server.RequestHead(2)) > 0).ToBe(Method <> 'DELETE');
+      Expect<Boolean>(Pos('Content-Length:', Server.RequestHead(2)) > 0)
+        .ToBe(Method <> 'DELETE');
+    finally
+      Server.Free;
+    end;
+  end;
+end;
+
+{ WHATWG Fetch, HTTP-redirect fetch: 301 and 302 change only a POST. }
+procedure THTTPClientTests.TestPutPatchDeleteRedirects;
+const
+  METHODS: array[0..2] of string = ('PUT', 'PATCH', 'DELETE');
+  CODES: array[0..4] of Integer = (301, 302, 303, 307, 308);
+var
+  Code: Integer;
+  Headers: THTTPHeaders;
+  Method, Sent: string;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  SetLength(Headers, 1);
+  Headers[0].Name := 'Content-Type';
+  Headers[0].Value := 'application/json';
+  for Method in METHODS do
+    for Code in CODES do
+    begin
+      Server := TCannedResponseServer.Create([
+        RawByteString(Format('HTTP/1.1 %d Redirect'#13#10'Location: /next' +
+          #13#10'Content-Length: 0'#13#10#13#10, [Code])), FINAL_OK]);
+      try
+        Response := HTTPRequest(Method,
+          Format('http://127.0.0.1:%d/start', [Server.Port]), Headers,
+          TEncoding.UTF8.GetBytes('{"a":1}'), nil, 5000, DefaultHTTPPolicy);
+        Server.WaitFor;
+        Expect<Integer>(Response.StatusCode).ToBe(200);
+        if Code = 303 then
+          Sent := 'GET'
+        else
+          Sent := Method;
+        Expect<Boolean>(Pos(RawByteString(Sent + ' /next HTTP/1.1'),
+          Server.RequestHead(2)) = 1).ToBe(True);
+        Expect<Boolean>(Pos('Content-Type:', Server.RequestHead(2)) > 0)
+          .ToBe(Code <> 303);
+        if Code = 303 then
+          Expect<RawByteString>(Server.RequestBody(2)).ToBe('')
+        else
+          Expect<RawByteString>(Server.RequestBody(2)).ToBe('{"a":1}');
+      finally
+        Server.Free;
+      end;
+    end;
+end;
+
+procedure THTTPClientTests.TestRequestRefusesOtherMethods;
+var
+  Method: string;
+  Refused: Boolean;
+begin
+  for Method in ['', 'OPTIONS', 'put', 'GET / HTTP/1.1'#13#10'X: y'] do
+  begin
+    Refused := False;
+    try
+      HTTPRequest(Method, 'http://127.0.0.1:1/', nil, nil, nil, 1000,
+        DefaultHTTPPolicy);
+    except
+      on E: EHTTPError do
+        Refused := E.Message = 'Unsupported HTTP method';
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+  end;
+end;
 {$ENDIF}
 
 {$IFDEF UNIX}
@@ -3024,13 +4679,15 @@ type
     accepts another. A marker at the start of an answer ends its connection
     once the answer is sent: the close marker closes it without saying so,
     and the reset marker resets it when the client asks (RequestReset). The
-    part of an answer after the late marker is sent 20 ms after the rest.
+    part of an answer after the late marker is sent LateMilliseconds after
+    the rest. An empty answer sends nothing.
     Counts the connections it accepted and the answers it sent.
     TCannedResponseServer instead takes one request per connection and
     records each request. }
   TKeepAliveServer = class(TResettableServer)
   private
     FListener: cint;
+    FGivenUp: Boolean;
     FResponses: array of RawByteString;
   protected
     procedure Execute; override;
@@ -3038,6 +4695,11 @@ type
     Port: Word;
     Connections: Integer;
     Served: Integer;
+    { The parts after a late marker it sent, and the connections it closed. }
+    LateParts: Integer;
+    Closes: Integer;
+    { 20 unless set. }
+    LateMilliseconds: Integer;
     { Serves on an ephemeral 127.0.0.1 port. }
     constructor Create(const AResponses: array of RawByteString); overload;
     { Serves on AListener, a listening socket on APort, which it takes over:
@@ -3066,6 +4728,7 @@ begin
   FListener := AListener;
   AListener := -1;
   Port := APort;
+  LateMilliseconds := 20;
   SetLength(FResponses, Length(AResponses));
   for I := 0 to High(AResponses) do
     FResponses[I] := AResponses[I];
@@ -3074,8 +4737,10 @@ end;
 
 destructor TKeepAliveServer.Destroy;
 begin
-  CloseListener(FListener);
+  { it may still wait for a connection no test makes }
+  FGivenUp := True;
   inherited Destroy;
+  CloseListener(FListener);
 end;
 
 procedure TKeepAliveServer.Execute;
@@ -3096,7 +4761,7 @@ begin
   try
     while Served <= High(FResponses) do
     begin
-      Connection := AcceptWithin(FListener);
+      Connection := AcceptWithin(FListener, @FGivenUp);
       if Connection < 0 then
         Exit;
       Inc(Connections);
@@ -3113,21 +4778,23 @@ begin
           if Pos('{port}', Reply) > 0 then
             Reply := RawByteString(StringReplace(string(Reply),
               '{port}', IntToStr(Port), [rfReplaceAll]));
-          { The part after a late marker follows 20 ms later, in a segment
-            of its own. }
+          { The part after a late marker follows later, in a segment of its
+            own. }
           Late := '';
           if Pos('{late}', Reply) > 0 then
           begin
             Late := Copy(Reply, Pos('{late}', Reply) + 6, MaxInt);
             Reply := Copy(Reply, 1, Pos('{late}', Reply) - 1);
           end;
-          fpSend(Connection, @Reply[1], Length(Reply),
-            {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+          if Reply <> '' then
+            fpSend(Connection, @Reply[1], Length(Reply),
+              {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
           if Late <> '' then
           begin
-            Sleep(20);
+            Sleep(LateMilliseconds);
             fpSend(Connection, @Late[1], Length(Late),
               {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+            Inc(LateParts);
           end;
           if ResetAfter then
           begin
@@ -3142,6 +4809,7 @@ begin
       finally
         if Connection >= 0 then
           CloseSocket(Connection);
+        Inc(Closes);
       end;
     end;
   finally
@@ -3220,6 +4888,41 @@ begin
   ExpectAnswerOver(['HTTP/1.1 302 Found'#13#10'Location: /next'#13#10 +
     'Content-Length: 7'#13#10#13#10,
     'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10], True, '200|', 1);
+end;
+
+{ A reused connection may have closed, and a request lost on one is sent once
+  more, so only GET and HEAD may ride one. The last case shows that the server
+  would have taken the second request on the first connection. }
+procedure THTTPClientTests.TestOtherMethodsNeverReuseAConnection;
+const
+  REDIRECT: RawByteString = 'HTTP/1.1 307 Temporary Redirect'#13#10 +
+    'Location: /next'#13#10'Content-Length: 0'#13#10#13#10;
+var
+  Connections: Integer;
+  Method: string;
+  Response: THTTPResponse;
+  Server: TKeepAliveServer;
+begin
+  for Method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET'] do
+  begin
+    Server := TKeepAliveServer.Create([REDIRECT, KEEP_ALIVE_DONE]);
+    try
+      Response := HTTPRequest(Method,
+        Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, nil, 5000,
+        DefaultHTTPPolicy);
+      Server.WaitFor;
+      Expect<Integer>(Response.StatusCode).ToBe(200);
+      Expect<Integer>(Server.Served).ToBe(2);
+      if Method = 'GET' then
+        Connections := 1
+      else
+        Connections := 2;
+      Expect<string>(Format('%s over %d', [Method, Server.Connections]))
+        .ToBe(Format('%s over %d', [Method, Connections]));
+    finally
+      Server.Free;
+    end;
+  end;
 end;
 
 procedure THTTPClientTests.TestSilentlyClosedConnectionIsReplaced;
@@ -3724,6 +5427,497 @@ begin
   end;
 end;
 
+{ Requests that share their connections (THTTPRequestPolicy.Connections). }
+
+type
+  { A server, and requests to it that share their connections and are logged. }
+  TSharedConnections = class
+  public
+    Log: TExchangeLog;
+    Policy: THTTPRequestPolicy;
+    Server: TKeepAliveServer;
+    constructor Create(const AResponses: array of RawByteString);
+    destructor Destroy; override;
+    { The outcomes of ARequests GET requests, one after another. }
+    function Get(const ARequests: Integer): string;
+  end;
+
+constructor TSharedConnections.Create(
+  const AResponses: array of RawByteString);
+begin
+  inherited Create;
+  Log := TExchangeLog.Create;
+  Policy := DefaultHTTPPolicy;
+  Policy.OnExchange := Log.Add;
+  Policy.Connections := CreateHTTPConnections;
+  Server := TKeepAliveServer.Create(AResponses);
+end;
+
+destructor TSharedConnections.Destroy;
+begin
+  { closes what is idle, so the server's thread ends }
+  Policy.Connections.Free;
+  Server.Free;
+  Log.Free;
+  inherited;
+end;
+
+function TSharedConnections.Get(const ARequests: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to ARequests do
+    Result := Result + FetchKeepAlive(Server, Policy) + ';';
+end;
+
+{ Waits, at most 10 s, until the server's thread counted ACounter to AValue. }
+function Reaches(const ACounter: PInteger; const AValue: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to 1000 do
+  begin
+    if ACounter^ >= AValue then
+      Exit(True);
+    Sleep(10);
+  end;
+  Result := False;
+end;
+
+procedure THTTPClientTests.TestRequestsShareAConnection;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE,
+    'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<string>(FetchKeepAlive(Shared.Server, Shared.Policy, True))
+      .ToBe('200|');
+    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+      'GET 200 reused ---SWR|HEAD 200 reused ---SWR');
+    { The server keeps the connection open only when it is not told to close
+      it. }
+    Expect<string>(FindHeader(Shared.Log.Exchanges[0].RequestHeaders,
+      'connection')).ToBe('');
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestConnectionsOfARedirectAreShared;
+const
+  SEE_OTHER: RawByteString = 'HTTP/1.1 303 See Other'#13#10 +
+    'Location: /next'#13#10'Content-Length: 0'#13#10#13#10;
+var
+  Shared: TSharedConnections;
+begin
+  { The connection of a POST is used again too, by a GET. }
+  Shared := TSharedConnections.Create([SEE_OTHER, KEEP_ALIVE_HOP,
+    KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    HTTPPost(Format('http://127.0.0.1:%d/', [Shared.Server.Port]), nil, nil,
+      nil, 5000, Shared.Policy);
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<string>(Shared.Log.Summary).ToBe('POST 303 new LC-SWR|' +
+      'GET 302 reused ---SWR|GET 200 reused ---SWR|GET 200 reused ---SWR');
+  finally
+    Shared.Free;
+  end;
+end;
+
+{ A request that can follow no redirect keeps its connection too. }
+procedure THTTPClientTests.TestRequestsThatFollowNothingShareAConnection;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_HOP, KEEP_ALIVE_HOP]);
+  try
+    Shared.Policy.RedirectMode := hrmManual;
+    Expect<string>(Shared.Get(2)).ToBe('302|;302|;');
+    Expect<string>(FindHeader(Shared.Log.Exchanges[0].RequestHeaders,
+      'connection')).ToBe('');
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+{ A request that changes something is sent once, so it never risks a
+  connection that may turn out dead. The server is busy with its first
+  connection, so the POST request's own waits unanswered. }
+procedure THTTPClientTests.TestPostNeverTakesAnIdleConnection;
+var
+  Outcome: string;
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Outcome := 'answered';
+    try
+      HTTPPost(Format('http://127.0.0.1:%d/', [Shared.Server.Port]), nil, nil,
+        nil, 200, Shared.Policy);
+    except
+      on E: EHTTPError do
+        Outcome := 'unanswered';
+    end;
+    Expect<string>(Outcome).ToBe('unanswered');
+    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+      'POST 0 new LC-SW-');
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestClosedIdleConnectionIsNotUsed;
+var
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create(['{close}' + KEEP_ALIVE_DONE,
+    KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Expect<Boolean>(Reaches(@Shared.Server.Closes, 1)).ToBe(True);
+    Expect<Boolean>((Shared.Policy.Connections as THTTPConnectionPool).Take(
+      Format('http://127.0.0.1:%d', [Shared.Server.Port])) = nil).ToBe(True);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestLostRequestOnAnIdleConnectionIsSentAgain;
+var
+  Shared: TSharedConnections;
+begin
+  { The server reads the second request and closes without an answer. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, '{close}',
+    KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Integer>(Shared.Server.Served).ToBe(3);
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+    Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+      'GET 200 new LC-SWR');
+  finally
+    Shared.Free;
+  end;
+  { The same for one a 408 answers: the server had ended the connection. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE,
+    '{close}HTTP/1.1 408 Request Timeout'#13#10'Connection: close'#13#10 +
+    'Content-Length: 0'#13#10#13#10, KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+  finally
+    Shared.Free;
+  end;
+  { Once: the second loss is the request's error. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, '{close}', '{close}',
+    KEEP_ALIVE_DONE]);
+  try
+    Expect<Boolean>(Pos('200|ok;error: ', Shared.Get(2)) = 1).ToBe(True);
+    Expect<Integer>(Shared.Server.Served).ToBe(3);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestIdleConnectionWithStrayBytesIsNotUsed;
+var
+  Shared: TSharedConnections;
+begin
+  { A second response no request asked for, which would answer the next
+    request: with the first one, and after it. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE +
+    'HTTP/1.1 200 OK'#13#10'Content-Length: 5'#13#10#13#10'stray',
+    KEEP_ALIVE_DONE + '{late}HTTP/1.1 200 OK'#13#10'Content-Length: 5' +
+    #13#10#13#10'stray', KEEP_ALIVE_DONE]);
+  try
+    Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
+    Expect<Boolean>(Reaches(@Shared.Server.LateParts, 1)).ToBe(True);
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<Integer>(Shared.Server.Connections).ToBe(3);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestIdleConnectionServesItsOriginOnly;
+var
+  Other: TKeepAliveServer;
+  Shared: TSharedConnections;
+begin
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Other := TKeepAliveServer.Create(
+      ['HTTP/1.1 200 OK'#13#10'Content-Length: 5'#13#10#13#10'other']);
+    try
+      Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+      Expect<string>(FetchKeepAlive(Other, Shared.Policy)).ToBe('200|other');
+      Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+      Expect<string>(Shared.Log.Summary).ToBe('GET 200 new LC-SWR|' +
+        'GET 200 new LC-SWR|GET 200 reused ---SWR');
+    finally
+      { its thread ends with its last answer }
+      Other.Free;
+    end;
+  finally
+    Shared.Free;
+  end;
+end;
+
+{ The request that takes a connection runs its own checks. }
+procedure THTTPClientTests.TestIdleConnectionIsCheckedAgain;
+var
+  Gate: THopGate;
+  Shared: TSharedConnections;
+begin
+  { The name is refused before anything is looked up. }
+  Gate := THopGate.Create;
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Gate.DenyNameCheck := 1;
+    Shared.Policy.HostCheck := Gate.Check;
+    Expect<string>(Shared.Get(1)).ToBe(Format('error: fetch destination not ' +
+      'allowed: 127.0.0.1:%d (denied by the test);', [Shared.Server.Port]));
+    Expect<Integer>(Gate.AddressChecks).ToBe(0);
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+    Gate.Free;
+  end;
+  { The address of the connection is refused, the one the lookup finds is
+    not. }
+  Gate := THopGate.Create;
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Gate.DenyAddressCheck := 1;
+    Shared.Policy.HostCheck := Gate.Check;
+    Expect<string>(Shared.Get(1)).ToBe('200|ok;');
+    Expect<Integer>(Gate.NameChecks).ToBe(1);
+    Expect<Integer>(Gate.AddressChecks).ToBe(2);
+    Expect<Integer>(Shared.Server.Connections).ToBe(2);
+  finally
+    Shared.Free;
+    Gate.Free;
+  end;
+  { Every address is refused. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Get(1);
+    Shared.Policy.DenyPrivateRanges := True;
+    Expect<string>(Shared.Get(1)).ToBe('error: fetch destination not allowed: '
+      + '127.0.0.1 resolves to private address 127.0.0.1;');
+    Expect<Integer>(Shared.Server.Served).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestIdleConnectionDropsItsOldTimeout;
+var
+  Response: THTTPResponse;
+  Shared: TSharedConnections;
+  URL: string;
+begin
+  { The second request has no timeout, and its answer comes later than the
+    first one's timeout allowed. The third answer is for a request sent
+    again, which would show as a second connection. }
+  Shared := TSharedConnections.Create([KEEP_ALIVE_DONE,
+    '{late}' + KEEP_ALIVE_DONE, KEEP_ALIVE_DONE]);
+  try
+    Shared.Server.LateMilliseconds := 1500;
+    URL := Format('http://127.0.0.1:%d/', [Shared.Server.Port]);
+    HTTPGet(URL, nil, nil, 1000, Shared.Policy);
+    Response := HTTPGet(URL, nil, nil, 0, Shared.Policy);
+    Expect<Integer>(Response.StatusCode).ToBe(200);
+    Expect<Integer>(Shared.Server.Connections).ToBe(1);
+  finally
+    Shared.Free;
+  end;
+end;
+
+type
+  { A connection to a socket of the test's own. }
+  TPairedConnection = record
+    Connection: THTTPConnection;
+    Peer: cint;
+    { The connection was closed. }
+    function IsClosed: Boolean;
+  end;
+
+function TPairedConnection.IsClosed: Boolean;
+var
+  Received: Byte;
+begin
+  Result := HasPendingInput(Peer) and
+    (fpRecv(Peer, @Received, SizeOf(Received), 0) = 0);
+end;
+
+function PairConnection(const AOrigin: string): TPairedConnection;
+var
+  Pair: array[0..1] of cint;
+begin
+  if fpSocketPair(AF_UNIX, SOCK_STREAM, 0, @Pair[0]) <> 0 then
+    raise Exception.Create('socketpair failed');
+  Result.Connection := THTTPConnection.Create(AOrigin, '127.0.0.1', Pair[0]);
+  Result.Peer := Pair[1];
+end;
+
+procedure THTTPClientTests.TestIdleConnectionsAreLimited;
+const
+  A_SECOND = Int64(1000000000);
+var
+  I: Integer;
+  Pairs: array[0..IDLE_CONNECTIONS_MAXIMUM] of TPairedConnection;
+  Pool: THTTPConnectionPool;
+begin
+  Pool := THTTPConnectionPool.Create;
+  try
+    for I := 0 to High(Pairs) do
+    begin
+      Pairs[I] := PairConnection('http://' + IntToStr(I));
+      Pool.Give(Pairs[I].Connection);
+    end;
+    { One too many: the one idle the longest is closed. }
+    Expect<Boolean>(Pairs[0].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[1].IsClosed).ToBe(False);
+    Expect<Boolean>(Pool.Take('http://0') = nil).ToBe(True);
+
+    { Two that were idle too long are closed by the next request, whatever
+      its origin. }
+    for I := 1 to 2 do
+      Pairs[I].Connection.IdleSinceNanoseconds := GetNanoseconds -
+        (IDLE_CONNECTION_LIMIT_SECONDS + 1) * A_SECOND;
+    Expect<Boolean>(Pool.Take('http://1') = nil).ToBe(True);
+    Expect<Boolean>(Pairs[1].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[2].IsClosed).ToBe(True);
+
+    { One idle for almost as long as it may be is used. }
+    Pairs[3].Connection.IdleSinceNanoseconds := GetNanoseconds -
+      (IDLE_CONNECTION_LIMIT_SECONDS - 5) * A_SECOND;
+    Expect<Boolean>(Pool.Take('http://3') = Pairs[3].Connection).ToBe(True);
+    Expect<Boolean>(Pool.Take('http://3') = nil).ToBe(True);
+
+    { A request that leaves its connection closes them too. }
+    Pairs[4].Connection.IdleSinceNanoseconds := GetNanoseconds -
+      (IDLE_CONNECTION_LIMIT_SECONDS + 1) * A_SECOND;
+    Pool.Give(Pairs[3].Connection);
+    Expect<Boolean>(Pairs[4].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[3].IsClosed).ToBe(False);
+  finally
+    Pool.Free;
+    for I := 0 to High(Pairs) do
+      CloseSocket(Pairs[I].Peer);
+  end;
+end;
+
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
+procedure THTTPClientTests.TestIdleHTTP2ConnectionsAreLimited;
+var
+  Index: Integer;
+  Pairs: array[0..IDLE_CONNECTIONS_MAXIMUM] of TPairedConnection;
+  Pool: THTTPConnectionPool;
+  Shared: array[0..IDLE_CONNECTIONS_MAXIMUM] of THTTP2Connection;
+begin
+  Pool := THTTPConnectionPool.Create;
+  try
+    for Index := 0 to High(Pairs) do
+    begin
+      Pairs[Index] := PairConnection('https://' + IntToStr(Index));
+      Shared[Index] := THTTP2Connection.Create(Pairs[Index].Connection);
+      Pool.Offer(Shared[Index]);
+    end;
+    { As many as are in use at once stay open; the one that is idle first is
+      closed when the last one becomes idle too. }
+    for Index := 0 to High(Pairs) - 1 do
+      Pool.EndUse(Shared[Index]);
+    Expect<Boolean>(Pairs[0].IsClosed).ToBe(False);
+    Pool.EndUse(Shared[High(Pairs)]);
+    Expect<Boolean>(Pairs[0].IsClosed).ToBe(True);
+    Expect<Boolean>(Pairs[1].IsClosed).ToBe(False);
+    Expect<Boolean>(Pairs[High(Pairs)].IsClosed).ToBe(False);
+  finally
+    Pool.Free;
+    for Index := 0 to High(Pairs) do
+      CloseSocket(Pairs[Index].Peer);
+  end;
+end;
+
+{ A connection starts with what the last one to its server learnt. }
+procedure THTTPClientTests.TestHTTP2StreamLimitIsRemembered;
+var
+  Fixture: THTTP2Fixture;
+
+  { The limit another connection starts with, once a request on the open one
+    was answered. }
+  function StartLimit(const APath: string): Int64;
+  var
+    IsOpener, IsSettled: Boolean;
+    Other: THTTP2Connection;
+    Pair: TPairedConnection;
+    Pool: THTTPConnectionPool;
+  begin
+    Expect<string>(Fixture.Fetch(APath)).ToBe('200 ok');
+    Pool := Fixture.Policy.Connections as THTTPConnectionPool;
+    Pool.EndUse(Pool.Share(Fixture.URL(''), 0, nil, IsOpener));
+    Pair := PairConnection(Fixture.URL(''));
+    Other := THTTP2Connection.Create(Pair.Connection);
+    Pool.Offer(Other);
+    Result := Other.StreamsMaximum(IsSettled);
+    Expect<Boolean>(IsSettled).ToBe(False);
+    Pool.EndUse(Other);
+    CloseSocket(Pair.Peer);
+  end;
+
+begin
+  Fixture := THTTP2Fixture.Create(1);
+  try
+    Expect<Int64>(StartLimit('/ok')).ToBe(1);
+  finally
+    Fixture.Free;
+  end;
+  { The server allowed one, and then more. }
+  Fixture := THTTP2Fixture.Create(1);
+  try
+    Expect<string>(Fixture.Fetch('/ok')).ToBe('200 ok');
+    Expect<Int64>(StartLimit('/more')).ToBe(MORE_STREAMS);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+{$IFEND}
+
+procedure THTTPClientTests.TestClosedConnectionsKeepNothing;
+var
+  Idle, Used: TPairedConnection;
+  Pool: THTTPConnectionPool;
+begin
+  Pool := THTTPConnectionPool.Create;
+  try
+    Idle := PairConnection('http://idle');
+    Used := PairConnection('http://used');
+    Pool.Give(Idle.Connection);
+    Pool.Close;
+    Expect<Boolean>(Idle.IsClosed).ToBe(True);
+    { The request that still used one gives it back to a closed pool. }
+    Expect<Boolean>(Used.IsClosed).ToBe(False);
+    Pool.Give(Used.Connection);
+    Expect<Boolean>(Used.IsClosed).ToBe(True);
+    CloseSocket(Idle.Peer);
+    CloseSocket(Used.Peer);
+  finally
+    Pool.Free;
+  end;
+end;
+
 {$IFDEF LINUX}
 procedure THTTPClientTests.TestReusedHopChecksTheApprovedIPv6Winner;
 var
@@ -3772,6 +5966,364 @@ begin
   end;
 end;
 {$ENDIF}
+
+procedure THTTPClientTests.TestReportsEachHop;
+const
+  URL = 'http://127.0.0.1:%d/%s';
+var
+  Answer: RawByteString;
+  Exchange: THTTPExchange;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  Answer := CodedResponse('gzip', CODED_TEXT_GZIP);
+  Log := TExchangeLog.Create;
+  Server := TKeepAliveServer.Create(['HTTP/1.1 303 See Other'#13#10 +
+    'Location: /next'#13#10'Content-Length: 0'#13#10#13#10,
+    KEEP_ALIVE_HOP, Answer]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    HTTPPost(Format(URL + '#part', [Server.Port, 'start']), nil,
+      TBytes.Create(1, 2, 3), nil, 5000, Policy);
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe(
+      'POST 303 new LC-SWR|GET 302 reused ---SWR|GET 200 reused ---SWR');
+
+    Exchange := Log.Exchanges[0];
+    Expect<string>(Exchange.URL).ToBe(Format(URL, [Server.Port, 'start']));
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'host'))
+      .ToBe(Format('127.0.0.1:%d', [Server.Port]));
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'accept-encoding'))
+      .ToBe('gzip, deflate');
+    Expect<string>(FindHeader(Exchange.RequestHeaders, 'content-length'))
+      .ToBe('3');
+    Expect<Integer>(Exchange.RequestBodyBytes).ToBe(3);
+    Expect<string>(FindHeader(Exchange.ResponseHeaders, 'location'))
+      .ToBe('/next');
+
+    Exchange := Log.Exchanges[2];
+    Expect<string>(Exchange.RemoteAddress).ToBe('127.0.0.1');
+    Expect<string>(Exchange.ResponseProtocol).ToBe('HTTP/1.1');
+    Expect<string>(Exchange.StatusText).ToBe('OK');
+    // the body as it was received: the script's is longer
+    Expect<Integer>(Exchange.ResponseBodyBytes)
+      .ToBe(Length(CODED_TEXT_GZIP) div 2);
+    Expect<Integer>(Exchange.ResponseHeaderBytes)
+      .ToBe(Length(Answer) - Exchange.ResponseBodyBytes);
+    Expect<string>(Exchange.Error).ToBe('');
+  finally
+    Server.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsAReplacedConnectionOnce;
+var
+  Gate: THopGate;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+  StartedAt: Int64;
+begin
+  Log := TExchangeLog.Create;
+  Gate := THopGate.Create;
+  { called as the second hop is first tried, on the connection it lost }
+  Gate.OnRedirectHop := Log.MarkTime;
+  Server := TKeepAliveServer.Create(['{close}' + KEEP_ALIVE_HOP,
+    KEEP_ALIVE_DONE]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.HostCheck := Gate.Check;
+    Policy.OnExchange := Log.Add;
+    StartedAt := GetEpochNanoseconds;
+    HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 5000,
+      Policy);
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe(
+      'GET 302 new LC-SWR|GET 200 new LC-SWR');
+    Expect<Boolean>(Log.Exchanges[1].StartedNanoseconds <= Log.MarkedTime)
+      .ToBe(True);
+    Expect<Boolean>((Log.Exchanges[0].StartedEpochNanoseconds >= StartedAt) and
+      (Log.Exchanges[1].StartedEpochNanoseconds <= GetEpochNanoseconds))
+      .ToBe(True);
+  finally
+    Server.Free;
+    Gate.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsAHopRefusedAsItIsMadeAgain;
+var
+  Gate: THopGate;
+  Log: TExchangeLog;
+  Outcome: string;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  Log := TExchangeLog.Create;
+  Gate := THopGate.Create;
+  { the first hop, the second on the connection it lost, and that one again }
+  Gate.DenyAddressCheck := 3;
+  Server := TKeepAliveServer.Create(['{close}' + KEEP_ALIVE_HOP]);
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.HostCheck := Gate.Check;
+    Policy.OnExchange := Log.Add;
+    Outcome := 'answered';
+    try
+      HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), nil, nil, 5000,
+        Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        Outcome := E.Scope;
+    end;
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 0 new L-----');
+    Expect<string>(Log.Exchanges[1].DeniedScope).ToBe(Outcome);
+    { its name was not asked for again }
+    Expect<Integer>(Gate.NameChecks).ToBe(2);
+    Expect<Integer>(Length(Log.Exchanges[1].RequestHeaders)).ToBe(0);
+    Expect<Integer>(Log.Exchanges[1].RequestHeaderBytes).ToBe(0);
+    Expect<string>(Log.Exchanges[1].RemoteAddress).ToBe('');
+  finally
+    Server.Free;
+    Gate.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsACancelBetweenHops;
+var
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Log := TExchangeLog.Create;
+  Log.Cancellation := TNetworkCancellation.Create;
+  Policy := DefaultHTTPPolicy;
+  Policy.Cancellation := Log.Cancellation;
+  Policy.OnExchange := Log.Add;
+  Server := TCannedResponseServer.Create([
+    'HTTP/1.1 302 Found'#13#10'Location: /next'#13#10 +
+    'Content-Length: 0'#13#10'Connection: close'#13#10#13#10]);
+  try
+    Expect<string>(FetchStart(Server, Policy, Response))
+      .ToBe('error: HTTP request cancelled');
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 0 new ------');
+    Expect<string>(Log.Exchanges[0].Error).ToBe('');
+    Expect<string>(Log.Exchanges[1].Error).ToBe('HTTP request cancelled');
+  finally
+    Server.Free;
+    Log.Cancellation.Release;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsNoHopForAURLThatDoesNotParse;
+const
+  URLS: array[0..1] of string = ('not a url', 'ftp://127.0.0.1/file');
+var
+  Log: TExchangeLog;
+  Outcome: string;
+  Policy: THTTPRequestPolicy;
+  URLIndex: Integer;
+begin
+  Log := TExchangeLog.Create;
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    for URLIndex := Low(URLS) to High(URLS) do
+    begin
+      Outcome := 'answered';
+      try
+        HTTPGet(URLS[URLIndex], nil, nil, 5000, Policy);
+      except
+        on E: EHTTPError do
+          Outcome := 'refused';
+      end;
+      Expect<string>(Outcome).ToBe('refused');
+    end;
+    Expect<string>(Log.Summary).ToBe('');
+  finally
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsAFailedHop;
+var
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Response: THTTPResponse;
+  Server: TCannedResponseServer;
+begin
+  Log := TExchangeLog.Create;
+  try
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    Server := TCannedResponseServer.Create([
+      'HTTP/1.1 200 OK'#13#10'Content-Length: 10'#13#10#13#10'abc', '']);
+    try
+      Expect<string>(FetchStart(Server, Policy, Response))
+        .ToBe('error: HTTP response body ended before its declared length');
+      Expect<string>(Log.Summary).ToBe('GET 200 new LC-SWR');
+      Expect<string>(Log.Exchanges[0].Error)
+        .ToBe('HTTP response body ended before its declared length');
+      Expect<Integer>(Log.Exchanges[0].ResponseBodyBytes).ToBe(0);
+
+      FetchStart(Server, Policy, Response);
+      Server.WaitFor;
+      Expect<string>(Log.Summary).ToBe(
+        'GET 200 new LC-SWR|GET 0 new LC-SW-');
+    finally
+      Server.Free;
+    end;
+  finally
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsARefusedHop;
+var
+  Gate: TMethodHopGate;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+begin
+  Log := TExchangeLog.Create;
+  Gate := TMethodHopGate.Create;
+  try
+    Gate.AllowNamePost := False;
+    Gate.ReportMethodDenied := True;
+    Policy := DefaultHTTPPolicy;
+    Policy.MethodHostCheck := Gate.Check;
+    Policy.OnExchange := Log.Add;
+    try
+      HTTPPost('http://127.0.0.1:18080/submit', nil, nil, nil, 5000, Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        Expect<string>(Log.Exchanges[0].Error).ToBe(E.Message);
+    end;
+    Expect<string>(Log.Summary).ToBe('POST 0 new ------');
+    Expect<string>(Log.Exchanges[0].DeniedScope)
+      .ToBe('POST 127.0.0.1:18080');
+    Expect<string>(Log.Exchanges[0].RemoteAddress).ToBe('');
+    Expect<Integer>(Length(Log.Exchanges[0].RequestHeaders)).ToBe(0);
+
+    // refused by its address: the lookup was made and is timed
+    Log.Exchanges := nil;
+    Gate.AllowNamePost := True;
+    Gate.AllowAddressPost := False;
+    try
+      HTTPPost('http://127.0.0.1:18080/submit', nil, nil, nil, 5000, Policy);
+    except
+      on E: EHTTPDestinationDenied do
+        Expect<string>(Log.Exchanges[0].Error).ToBe(E.Message);
+    end;
+    Expect<string>(Log.Summary).ToBe('POST 0 new L-----');
+    Expect<string>(Log.Exchanges[0].DeniedScope)
+      .ToBe('POST 127.0.0.1:18080');
+    Expect<string>(Log.Exchanges[0].RemoteAddress).ToBe('');
+  finally
+    Gate.Free;
+    Log.Free;
+  end;
+end;
+
+procedure THTTPClientTests.TestReportsWhyARequestEndedAtAHop;
+const
+  UNPARSABLE_LOCATION = 'HTTP/1.1 302 Found'#13#10'Location: http://['#13#10 +
+    'Content-Length: 0'#13#10'Connection: close'#13#10#13#10;
+  REDIRECTS = 21;
+var
+  Response: THTTPResponse;
+
+  { Fetches from AServer, which it frees, under AMode, expecting the last hop
+    alone to carry the request's error. }
+  procedure ExpectLastHop(const AServer: TCannedResponseServer;
+    const AMode: THTTPRedirectMode; const AHops: Integer;
+    const ALast, AError: string);
+  var
+    I: Integer;
+    Last: THTTPExchange;
+    Log: TExchangeLog;
+    Policy: THTTPRequestPolicy;
+  begin
+    Log := TExchangeLog.Create;
+    try
+      Policy := RedirectPolicy(AMode);
+      Policy.OnExchange := Log.Add;
+      Expect<string>(FetchStart(AServer, Policy, Response))
+        .ToBe('error: ' + AError);
+      AServer.WaitFor;
+      Expect<Integer>(Length(Log.Exchanges)).ToBe(AHops);
+      for I := 0 to AHops - 2 do
+        Expect<string>(Log.Exchanges[I].Error).ToBe('');
+      Last := Log.Exchanges[AHops - 1];
+      Expect<string>(Last.Error).ToBe(AError);
+      Expect<Integer>(Last.RequestHeaderBytes)
+        .ToBe(Length(AServer.RequestHead(AHops)));
+      Log.Exchanges := [Last];
+      Expect<string>(Log.Summary).ToBe(ALast);
+    finally
+      Log.Free;
+      AServer.Free;
+    end;
+  end;
+
+begin
+  ExpectLastHop(TCannedResponseServer.Create([REDIRECT_TO_NEXT]), hrmError, 1,
+    'GET 302 new LC-SWR',
+    'redirect refused: the request''s redirect mode is "error"');
+  ExpectLastHop(CannedServer(RedirectChain(REDIRECTS, False)), hrmFollow,
+    REDIRECTS, 'GET 307 new LC-SWR',
+    'redirect limit exceeded: more than 20 redirects');
+  ExpectLastHop(TCannedResponseServer.Create([UNPARSABLE_LOCATION]),
+    hrmFollow, 1, 'GET 302 new LC-SWR', 'Invalid URL: malformed redirect location');
+  ExpectLastHop(TCannedResponseServer.Create([CodedResponse('gzip', '00')]),
+    hrmFollow, 1, 'GET 200 new LC-SWR',
+    'HTTP response body could not be decoded: the data ends too early');
+end;
+
+{ The credentials a redirect to another origin leaves behind are in the
+  record of the hop that carried them and in no other. }
+procedure THTTPClientTests.TestReportsTheHeadersOfEachOrigin;
+var
+  Headers: THTTPHeaders;
+  Log: TExchangeLog;
+  Policy: THTTPRequestPolicy;
+  Server: TKeepAliveServer;
+begin
+  Log := TExchangeLog.Create;
+  Server := TKeepAliveServer.Create(['HTTP/1.1 302 Found'#13#10 +
+    'Location: http://localhost:{port}/other'#13#10 +
+    'X-Mixed-Case:  kept  '#13#10'Content-Length: 0'#13#10#13#10,
+    KEEP_ALIVE_DONE]);
+  try
+    SetLength(Headers, 1);
+    Headers[0].Name := 'Authorization';
+    Headers[0].Value := 'Bearer secret';
+    Policy := DefaultHTTPPolicy;
+    Policy.OnExchange := Log.Add;
+    HTTPGet(Format('http://127.0.0.1:%d/', [Server.Port]), Headers, nil, 5000,
+      Policy);
+    Server.WaitFor;
+    Expect<string>(Log.Summary).ToBe('GET 302 new LC-SWR|GET 200 new LC-SWR');
+    Expect<string>(FindHeader(Log.Exchanges[0].RequestHeaders,
+      'authorization')).ToBe('Bearer secret');
+    Expect<string>(FindHeader(Log.Exchanges[1].RequestHeaders,
+      'authorization')).ToBe('');
+    Expect<string>(Log.Exchanges[0].ResponseHeaders[1].Name)
+      .ToBe('x-mixed-case');
+    Expect<string>(Log.Exchanges[0].ResponseHeaders[1].Value).ToBe('kept');
+  finally
+    Server.Free;
+    Log.Free;
+  end;
+end;
 {$ENDIF}
 
 { HTML Standard, same origin: scheme, host and port. An HTTPS-to-HTTP

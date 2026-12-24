@@ -41,7 +41,13 @@
     function syntaxError(message, text, pos) {
       let line = 1, column = 1;
       for (let i = 0; i < pos && i < text.length; i++) {
-        if (text[i] === '\n') { line++; column = 1; } else column++;
+        const c = text[i];
+        if (c === '\n' || c === '\u2028' || c === '\u2029' || (c === '\r' && (i + 1 >= text.length || text[i + 1] !== '\n'))) {
+          line++;
+          column = 1;
+        } else {
+          column++;
+        }
       }
       const e = new SyntaxError(`JSON5: ${message} at ${line}:${column}`);
       // defined, as an assignment would reach a setter a script put on Error.prototype or Object.prototype
@@ -49,11 +55,14 @@
       defineProperty(e, 'columnNumber', { __proto__: null, value: column, writable: true, enumerable: true, configurable: true });
       return e;
     }
-    function describe(c) {
-      if (c === undefined) return 'end of input';
-      const code = StringPrototypeCodePointAt(c, 0);
+    // the character at i, named whole: a character outside the BMP is two code units, and an unpaired surrogate is
+    // named U+XXXX, as the engine's own syntax errors name it (a printed message would show U+FFFD in its place)
+    function describe(text, i) {
+      if (i >= text.length) return 'end of input';
+      const code = StringPrototypeCodePointAt(text, i);
       if (code < 0x20 || code === 0x7F) return `character '\\x${StringPrototypePadStart(NumberPrototypeToString(code, 16), 2, '0')}'`;
-      return `character '${c}'`;
+      if (code >= 0xD800 && code <= 0xDFFF) return `character 'U+${StringPrototypeToUpperCase(NumberPrototypeToString(code, 16))}'`;
+      return `character '${fromCodePoint(code)}'`;
     }
 
     function parseText(text, wantSources) {
@@ -63,7 +72,7 @@
       // Object.prototype, where a script may have put one)
       const at = (i) => (i < text.length ? text[i] : undefined);
       const peek = () => at(pos);
-      const fail = (what) => { throw syntaxError(what !== undefined ? what : `invalid ${describe(at(pos))}`, text, pos); };
+      const fail = (what) => { throw syntaxError(what !== undefined ? what : `invalid ${describe(text, pos)}`, text, pos); };
 
       function skipSpace() {
         for (;;) {
@@ -141,16 +150,17 @@
           let ch;
           const c = at(pos);
           if (c === '\\') {
+            const start = pos;
             if (at(pos + 1) !== 'u') { pos++; fail(); }
             pos += 2;
             ch = fromCharCode(hexDigits(4));
+            if (!RegExpTest(first ? ID_START : ID_CONTINUE, ch)) { pos = start; fail('invalid identifier character'); }
           } else {
             if (c === undefined) break;
             ch = fromCodePoint(StringPrototypeCodePointAt(text, pos));
             if (!RegExpTest(first ? ID_START : ID_CONTINUE, ch)) break;
             pos += ch.length;
           }
-          if (!RegExpTest(first ? ID_START : ID_CONTINUE, ch)) fail(`invalid identifier character`);
           name += ch;
           first = false;
         }

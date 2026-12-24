@@ -1,0 +1,13 @@
+{
+  "regenerable": [
+    "source/units/Goccia.Version.Generated.inc",
+    "fixtures/ffi/libfixture.dylib",
+    "fixtures/ffi/libfixture.so",
+    "fixtures/ffi/libfixture.dll",
+    "fixtures/ffi/.link/",
+    "website/.source/",
+    "website/src/generated/",
+    "website/vendor/",
+    "website/public/engines/"
+  ]
+}

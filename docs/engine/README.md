@@ -8,7 +8,8 @@ QuickJS while passing test262; it replaced the old engine, whose units are gone,
 
 ## Status
 
-test262 runs on every pull request through `.github/workflows/engine.yml` against the pinned suite, and every
+test262 runs through `.github/workflows/engine.yml` against the pinned suite on every pull request that changes a file
+it reads, the engine's sources among them ([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and every
 test passes (with the corrections in `scripts/test262-patches`, [test262](../test262.md)). The JavaScript suite
 under `tests/` passes in full on every platform. A failure in either fails the job.
 
@@ -60,8 +61,9 @@ skipped when python3 or binutils is missing. It also fails on a call whose targe
 assembler output (`-Aas`, the AFL fuzz build) writes a call of a procedural threadvar as a direct call of the variable
 (`call U_$...` for `call *%fs:...@tpoff`), which jumps into the thread's data, and ld refuses it from another unit as
 a TLS mismatch. The engine calls each of its hook threadvars through a local copy (`CallLazyCompileHook` and the
-others), which FPC calls through a register; a new hook called directly fails the AFL build's check. The full build
-(`./build.pas` without targets) includes `goccia` and every application, each built the same way.
+others), which FPC calls through a register. A new hook called directly fails the check in every native Linux x86-64
+build, though only the AFL build miscompiles it. The full build (`./build.pas` without targets) includes `goccia` and
+every application, each built the same way.
 
 The engine builds for every target GocciaScript ships: Linux and macOS on x86-64 and aarch64, Windows on x86-64 and
 i386. Only Linux x86-64 has the JIT (`GOCCIA_JIT` in `Goccia.Checks.inc`): it emits code for the System V calling convention
@@ -97,8 +99,10 @@ instruction budget aborts the run: every taken backward jump and every call chec
 runs and no further job runs, and the host prints `Fatal error: file timed out after Nms` or `Fatal error:
 Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting
 its `Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay
-nothing extra (a host without threads polls the deadline from the instruction counter instead: [WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips `FastLoop`; the
-count is exact and the same on every run. Compiled code keeps every one of these limits: it charges its
+nothing extra (a host without threads polls the deadline from the instruction counter instead:
+[WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips
+`FastLoop` (on a host without threads it enters a copy of `FastLoop` that counts); the count is exact and the same on
+every run. Compiled code keeps every one of these limits: it charges its
 instructions per block as the interpreter would, so the count is the same with the JIT on and off, polls the
 interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
@@ -116,6 +120,36 @@ frame bound dropped when it is set. `scripts/engine/frame-bound-stop-test.pas` p
 inside each of the four windows (`FrameBoundWindowHook` in `Goccia.VM`, a hook for tests that only a host's own code
 sets) and checks that the next call ends the run.
 
+**The deadline's timer.** The timer thread fires at the deadline. Its fire also ends a wait the run is in: a fetch,
+`Atomics.wait`, an `Atomics.waitAsync` timeout or a host's work. So a waiting run stops at the deadline too, not at
+the end of its wait. While the engine's thread waits (`WaitForRunEvent` in `Goccia.VM`), it gives its event to the
+timer (`RunWait`), and the timer thread sets it as it fires. Both happen under the timer's lock, so a fire is never
+missed.
+
+A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
+fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
+code makes on its own, such as a plain `RTLEventWaitFor`, is not ended at the deadline.
+
+On macOS the thread sleeps on a kqueue timer marked critical (`NOTE_CRITICAL`), which the system barely delays. The
+plain timed wait it used before woke up to 150 ms late on hosted CI runners, and up to 200 ms at background priority.
+Now a loop or a wait there stops within a few milliseconds of the deadline, though at background priority on Apple
+silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
+27 ms late. A timer naps a day at most, however far off its deadline is.
+
+On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
+child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
+the run goes on as late as that wakes. [ADR
+0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements, and
+[ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
+
+`scripts/engine/limit-timer-on-time-test.pas` checks this. A native wait of 20 s under a deadline of 200 ms must end
+within 2 s, and a run of 300 ms under a deadline of 2e13 ms must leave the timer thread asleep. On macOS the run's
+kqueue must close on exec and be closed when the run ends, and a loop, calls, native work and the waits must each end
+as a timeout, with the timer firing within 20 ms of the deadline in three of five attempts. `LimitTimerPlainWait` and
+`LimitTimerFiredLateMs` (`Goccia.VM`, settings for tests that only a host's own code uses) make the timer use the
+plain timed wait and say how late it fired, so the test can show what the critical timer changes. On a desktop Mac the
+plain wait is late enough for that only at background priority (`taskpolicy -b`).
+
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
 runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
@@ -127,10 +161,9 @@ on an idle machine with sources that each repeat one construct, a run ended with
 100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which
 `VMInit` installs and `VMDone` clears. Under a deadline each look reads the clock and fires a deadline that has
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
-thread, whose timed wait a system may delay: on macOS a wake-up 150 ms late was measured on a hosted CI runner,
-and [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) has the
-kernel's rule. Running code still stops when that thread wakes, except at a compile it starts (the `Function`
-constructor, a dynamic `import()`), which stops by the clock too.
+thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
+code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
+`import()`), which stops by the clock too.
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
@@ -211,6 +244,9 @@ keeps its setting for the lazy compiles, which run under a default profile. The 
 turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
+An embedder's unrestricted profile reads HTML-like comments only under `AnnexB` too, on every entry path
+([Embedding](../embedding.md#preprocessors-and-compatibility), [ADR 0306](../adr/0306-unrestricted-profile-reads-an-entry-as-the-whole-language.md));
+`scripts/engine/unrestricted-profile-test.pas` checks each switch's form on those paths under both profiles.
 
 ### Script entries with imports
 
@@ -519,8 +555,9 @@ other than an explicit `--source-type`, is refused before anything in it runs, n
 A source phase import takes no companion.
 
 `GOCCIA_ARTIFACT_ROUNDTRIP=1` writes, reads and verifies every compiled Script and module before it runs;
-`scripts/engine/artifact-roundtrip-tests.py` runs `tests/` with and without it and reports any file whose totals
-differ or whose round trip is refused. A test that a dropped value is reclaimed while its frame is suspended
+`scripts/engine/artifact-roundtrip-tests.py` runs `tests/` through GocciaTestRunner with and without it and reports
+any file whose plain run passed and whose round trip differs or is refused as `BAD`, and any file whose plain run did
+not pass as `FAIL`. A test that a dropped value is reclaimed while its frame is suspended
 (`*-released.js`, `releases-dead-registers`) may pass fewer of its tests after the round trip: compiled source
 keeps only the registers live across a `yield` or `await`, and a file's suspensions keep them all.
 
@@ -607,22 +644,27 @@ GOCCIA_WT_DIR=... GOCCIA_JS_DIR=/path/to/jetstream scripts/engine/gcstress.sh
 GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallclock.sh build/engine/goccia [other-goccia]
 ```
 
-`gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`; `gcstress.sh` runs every bundle
-with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
-`// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`. That script runs every file under `tests/`
-through `goccia --test` twice: plain, and with a 16 KB nursery (`GOCCIA_NURSERY_KB`) and `--gc-verify`. It reports
-a file whose totals differ, or whose stressed run crashes, as `BAD`. A stressed run past 600 s is reported as
-`TIMEOUT`, not a failure: the deep-chain tests under `tests/built-ins/Goccia/gc` verify a large heap at
-every collection. `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
+`gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`, failing on a runner error, a 0-test
+run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling digest mismatch (and noting
+on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
+where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
+`gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
+`// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`, which runs every file under `tests/` plainly and under stress;
+[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its `BAD`, `FAIL` and `TIMEOUT` lines mean.
+`scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.
 
-`.github/workflows/engine.yml` runs part of this in CI on every pull request and on pushes to `main` and `feat/g2-**`,
+`.github/workflows/engine.yml` runs part of this in CI on pull requests, each job when the pull request changes a file it reads
+([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**`,
 with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
-compiled tiers), GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, both
-bytecode-file tests and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
-macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
+compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the `run262.py` gate test, the
+tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
+macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner;
+on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
+On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
+`scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's

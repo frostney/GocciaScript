@@ -17,7 +17,7 @@ import unittest
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,13 +49,20 @@ def sleep_until(moment):
     """Answer only once MOMENT, an ISO time such as the end of a grace, has passed."""
     time.sleep(max(0.0, datetime.fromisoformat(moment).timestamp() - time.time()))
 
+
+def replace_text(path, text):
+    """Write TEXT to PATH whole: a wait that ends at its deadline kills this process, maybe mid-write."""
+    partial = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    partial.write_text(text)
+    os.replace(partial, path)
+
 scenario = json.loads(pathlib.Path(os.environ["FAKE_GH_SCENARIO"]).read_text())
 counter_path = pathlib.Path(os.environ["FAKE_GH_COUNTER"])
 counter = int(counter_path.read_text()) if counter_path.exists() else 0
 args = sys.argv[1:]
 stdin = sys.stdin.read() if "--input" in args else ""
 if "checkSuites(" not in stdin:
-    counter_path.write_text(str(counter + 1))
+    replace_text(counter_path, str(counter + 1))
 # A REST GET asks for headers and may repeat an ETag, as GitHub's API answers them.
 include = "--include" in args
 sent_etag = None
@@ -128,7 +135,7 @@ if args[:2] == ["api", "graphql"]:
         sys.exit(1)
     if "resolveReviewThread" in query:
         scenario["thread"]["isResolved"] = True
-        pathlib.Path(os.environ["FAKE_GH_SCENARIO"]).write_text(json.dumps(scenario))
+        replace_text(pathlib.Path(os.environ["FAKE_GH_SCENARIO"]), json.dumps(scenario))
         output({"data":{"resolveReviewThread":{"thread":{"id":request["variables"]["thread"],"isResolved":True}}}})
     if "node(id:" in query:
         output({"data":{"node":scenario["thread"]}})
@@ -144,7 +151,7 @@ if args[:2] == ["api", "graphql"]:
     if "reviewThreads" in query and scenario.get("reviewQueriesAllowed") is not None:
         allowed = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".review-queries")
         used = int(allowed.read_text()) if allowed.exists() else 0
-        allowed.write_text(str(used + 1))
+        replace_text(allowed, str(used + 1))
         if used >= scenario["reviewQueriesAllowed"]:
             print("gh: Resource limits for this query exceeded (RESOURCE_LIMITS_EXCEEDED)", file=sys.stderr)
             sys.exit(1)
@@ -195,7 +202,7 @@ if args[:2] == ["api", "graphql"]:
         if scenario.get("commitsByRequest"):
             lookups = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".commits")
             seen = int(lookups.read_text()) if lookups.exists() else 0
-            lookups.write_text(str(seen + 1))
+            replace_text(lookups, str(seen + 1))
             commit = scenario["commitsByRequest"][min(seen, len(scenario["commitsByRequest"]) - 1)]
         if commit is not None and "statusCheckRollup" not in query:
             commit = {key: value for key, value in commit.items() if key != "statusCheckRollup"}
@@ -275,31 +282,53 @@ if endpoint.endswith("/replies"):
 if "/actions/workflows?" in endpoint:
     workflows = scenario.get("workflows", [])
     output(pages=[{"total_count": len(workflows), "workflows": workflows}])
-if "/contents/" in endpoint:
-    import base64
-    from urllib.parse import unquote
-    path = unquote(endpoint.split("/contents/", 1)[1].split("?", 1)[0])
-    flaky = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".contents-flaky")
-    if scenario.get("contentsTransientOnce") and not flaky.exists():
-        flaky.write_text("1")
-        print("connection reset by peer", file=sys.stderr)
+if re.fullmatch(r"repos/[^/]+/[^/]+/branches/[^?]+", endpoint):
+    # Classic branch protection, none unless the scenario gives it.
+    output({"name": endpoint.split("/branches/", 1)[1], "protection": scenario.get(
+        "protection", {"enabled": False, "required_status_checks": {"enforcement_level": "off", "contexts": [], "checks": []}})})
+if "/rules/branches/" in endpoint:
+    if scenario.get("rulesForbidden"):
+        print("HTTP/2.0 403 Forbidden\r\n\r\n" + json.dumps({"message": "Resource not accessible by integration"}))
+        print("gh: Resource not accessible by integration (HTTP 403)", file=sys.stderr)
         sys.exit(1)
+    output(pages=[scenario.get("rules", [])])
+if "/contents/" in endpoint:
+    import base64, hashlib
+    from urllib.parse import parse_qs, unquote, urlsplit
+    path = unquote(endpoint.split("/contents/", 1)[1].split("?", 1)[0])
+    ref = parse_qs(urlsplit(endpoint).query).get("ref", [None])[0]
+    # The workflow files at each ref: "workflowDirs" by ref, None for no
+    # directory, else "workflowFiles" at every ref, else one CI workflow, as
+    # most repositories have.
+    files = scenario.get("workflowFiles", {".github/workflows/ci.yml": "on: [push, pull_request]\n"})
+    files = scenario.get("workflowDirs", {}).get(ref, files)
     if path in scenario.get("forbiddenFiles", []):
         print("HTTP/2.0 403 Forbidden\r\n\r\n" + json.dumps({"message": "Resource not accessible"}))
         print("gh: Resource not accessible (HTTP 403)", file=sys.stderr)
         sys.exit(1)
+    if path == ".github/workflows" and scenario.get("workflowsPathIsFile"):
+        output({"type": "file", "name": "workflows", "path": path, "content": ""})
+    if path == ".github/workflows" and files is not None:
+        output([{"type": "file", "name": name.rsplit("/", 1)[1], "path": name,
+                 "sha": hashlib.sha1(text.encode()).hexdigest()} for name, text in files.items()])
+    flaky = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".contents-flaky")
+    # The first read of this one path fails.
+    if scenario.get("contentsTransientOnce") == path and not flaky.exists():
+        flaky.write_text("1")
+        print("connection reset by peer", file=sys.stderr)
+        sys.exit(1)
     if path in scenario.get("largeFiles", []):
         output({"content": "", "encoding": "none", "size": 2000000})
-    if path not in scenario.get("workflowFiles", {}):
+    if path not in (files or {}):
         print("HTTP/2.0 404 Not Found\r\n\r\n" + json.dumps({"message": "Not Found"}))
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
-    output({"content": base64.b64encode(scenario["workflowFiles"][path].encode()).decode()})
+    output({"content": base64.b64encode(files[path].encode()).decode()})
 if "/actions/runs?" in endpoint:
     census_path = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".census")
     index = int(census_path.read_text()) if census_path.exists() else 0
     if "&page=" not in endpoint:
-        census_path.write_text(str(index + 1))
+        replace_text(census_path, str(index + 1))
     else:
         index -= 1
     page_delays = scenario.get("restRunsPageDelays")
@@ -317,7 +346,7 @@ if scenario.get("notServedFirst") and "/actions/runs/" in endpoint and (
     unserved = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".unserved")
     refused = int(unserved.read_text()) if unserved.exists() else 0
     if refused < scenario["notServedFirst"]:
-        unserved.write_text(str(refused + 1))
+        replace_text(unserved, str(refused + 1))
         print("HTTP/2.0 404 Not Found\r\n\r\n" + json.dumps({"message": "Not Found"}))
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
@@ -369,6 +398,7 @@ def check(
 def pull(head: str, checks: list[dict], merged: bool = False, state: str | None = None) -> dict:
     return {
         "headRefOid": head,
+        "baseRefName": "main",
         "state": state or ("MERGED" if merged else "OPEN"),
         "merged": merged,
         "mergedAt": "2026-08-12T08:00:00Z" if merged else None,
@@ -405,11 +435,13 @@ def workflow_run(
     pull_requests: list[int] | None = None,
     created_at: str = "2026-08-12T08:00:00Z",
     updated_at: str = "2026-08-12T08:05:00Z",
+    path: str | None = None,
 ) -> dict:
     return {
         "run": {
             "id": run_id,
             "name": name,
+            **({"path": path} if path is not None else {}),
             **({"workflow_id": workflow_id} if workflow_id is not None else {}),
             **({"check_suite_id": check_suite_id} if check_suite_id is not None else {}),
             "event": event,
@@ -434,7 +466,11 @@ import json, os, sys
 path = os.environ["QUEUED_GH"]
 queue = json.loads(open(path).read())
 response = queue.pop(0)
-open(path, "w").write(json.dumps(queue))
+# Written whole: a wait that ends at its deadline kills this process, maybe mid-write.
+partial = f"{path}.{os.getpid()}.partial"
+with open(partial, "w") as written:
+    written.write(json.dumps(queue))
+os.replace(partial, path)
 reason = {
     200: "OK",
     304: "Not Modified",
@@ -733,17 +769,20 @@ class WaitCommandsTest(unittest.TestCase):
         self.write_scenario(pull=pull("a000000000000000000000000000000000000000", []))
         state = self.directory / "wait.json"
         output = self.lagging_head_wait(state=state, seconds=-1)
-        self.assertEqual(output["state"], "timed-out")
+        self.assertEqual(output["state"], "timed-out", output["reason"])
+        self.assertIn("headLag", output["observation"], output["reason"])
         self.assertEqual(output["observation"]["headLag"]["relation"], "missing")
 
     def test_a_resumed_wait_keeps_the_grace_its_first_lagging_observation_started(self) -> None:
         self.write_scenario(pull=pull("a000000000000000000000000000000000000000", []), compare={"a000000000000000000000000000000000000000...b111111111111111111111111111111111111111": {"status": "ahead"}})
         state = self.directory / "wait.json"
         first = self.lagging_head_wait(state=state, seconds=-1)
-        self.assertEqual(first["state"], "timed-out")
+        self.assertEqual(first["state"], "timed-out", first["reason"])
+        self.assertIn("headLag", first["observation"], first["reason"])
         since = first["observation"]["headLag"]["since"]
         second = self.lagging_head_wait(state=state, seconds=-1)
-        self.assertEqual(second["state"], "timed-out")
+        self.assertEqual(second["state"], "timed-out", second["reason"])
+        self.assertIn("headLag", second["observation"], second["reason"])
         self.assertEqual(second["observation"]["headLag"]["since"], since)
         # Once the grace has passed, a head that never moved invalidates the wait.
         checkpoint = json.loads(state.read_text())
@@ -839,17 +878,8 @@ class WaitCommandsTest(unittest.TestCase):
 
     def grace_nearly_over(self, state: Path, seconds_left: float) -> datetime:
         """A checkpoint of a lagging wait whose grace ends SECONDS_LEFT from now, which it returns."""
-        self.write_scenario(pull=pull("a000000000000000000000000000000000000000", []), compare={"a000000000000000000000000000000000000000...b111111111111111111111111111111111111111": {"status": "ahead"}})
-        self.lagging_head_wait(state=state, seconds=-1)
-        checkpoint = json.loads(state.read_text())
         since = datetime.now(timezone.utc) - timedelta(seconds=HEAD_GRACE - seconds_left)
-        checkpoint["expectedHead"]["since"] = since.isoformat().replace("+00:00", "Z")
-        checkpoint["observation"]["headLag"].update(
-            since=checkpoint["expectedHead"]["since"],
-            until=(since + timedelta(seconds=HEAD_GRACE)).isoformat().replace("+00:00", "Z"),
-        )
-        state.write_text(json.dumps(checkpoint))
-        self.counter.unlink()
+        state.write_text(json.dumps(self.saved_checkpoint(since=since, lag=True)))
         return since + timedelta(seconds=HEAD_GRACE)
 
     def slow_wait(self, state: Path) -> dict:
@@ -919,17 +949,68 @@ class WaitCommandsTest(unittest.TestCase):
         state.write_text(json.dumps(checkpoint))
         self.assertEqual(self.lagging_head_wait(state=state, seconds=-1)["state"], "timed-out")
 
+    def saved_checkpoint(self, selector: tuple[str, ...] = ("--check", "CI"), since: datetime | None = None, lag: bool = False) -> dict:
+        """The checkpoint of a wait for the expected head, saved while GitHub still reported another, SINCE its first read of it.
+
+        With LAG, as the helper saves it now, the observation has the `headLag`
+        of that read and the digest is none; without, as an earlier helper
+        saved it, the observation has no `headLag` and the digest is that of
+        the other head. It is written here rather than by a wait with a
+        deadline already past: that wait takes one observation and, when the
+        observation fails or outlasts its one transport timeout, saves none
+        (see test_a_wait_whose_one_observation_fails_saves_no_observation), so
+        a test that needs the observation to exist cannot get it from a wait.
+        A test of what the wait itself observes still runs one.
+        """
+        expected_head = "b111111111111111111111111111111111111111"
+        since = since or datetime.now(timezone.utc)
+        read = since.isoformat().replace("+00:00", "Z")
+        observation: dict[str, Any] = {"head": "a000000000000000000000000000000000000000", "state": "OPEN", "checks": []}
+        if lag:
+            observation["headLag"] = {
+                "relation": "ancestor", "since": read, "readAt": read,
+                "until": (since + timedelta(seconds=HEAD_GRACE)).isoformat().replace("+00:00", "Z"),
+            }
+        return {
+            "schemaVersion": 1,
+            "kind": "checks-terminal",
+            "identity": {
+                "repo": "owner/repo", "pr": 7, "head": expected_head, "runId": None, "tag": None,
+                "checks": [] if selector == ("--all-workflows",) else ["CI"], "assets": [],
+                **({"allWorkflows": True} if selector == ("--all-workflows",) else {}),
+            },
+            "observation": observation,
+            "digest": None if lag else "0" * 64,
+            "reason": "GitHub still reports another head",
+            "updatedAt": kgr_github.utc_now(),
+            "expectedHead": {"seen": False, "since": read, "relation": "ancestor"},
+        }
+
+    def test_a_wait_whose_one_observation_fails_saves_no_observation(self) -> None:
+        # A deadline already past allows one observation within one transport
+        # timeout, and a wait that cannot take it ends with the reason and no
+        # observation, in its output and in its checkpoint.
+        for selector in (("--check", "CI"), ("--all-workflows",)):
+            with self.subTest(selector=selector):
+                self.counter.unlink(missing_ok=True)
+                state = self.directory / f"{selector[0]}.json"
+                self.write_scenario(
+                    pull=pull("a000000000000000000000000000000000000000", []),
+                    compare={"a000000000000000000000000000000000000000...b111111111111111111111111111111111111111": {"status": "ahead"}},
+                    transientFailures=1,
+                )
+                output = self.lagging_head_wait(*selector, state=state, seconds=-1)
+                self.assertEqual(output["state"], "timed-out")
+                self.assertIn("the last read failed", output["reason"])
+                self.assertEqual(output["observation"], {})
+                self.assertEqual(json.loads(state.read_text())["observation"], {})
+
     def test_a_checkpoint_digest_of_another_head_is_no_baseline(self) -> None:
         # An earlier helper saved the stale head's digest when it invalidated the wait.
-        self.write_scenario(pull=pull("a000000000000000000000000000000000000000", []), compare={"a000000000000000000000000000000000000000...b111111111111111111111111111111111111111": {"status": "ahead"}})
         for selector in (("--check", "CI"), ("--all-workflows",)):
             with self.subTest(selector=selector):
                 state = self.directory / f"{selector[0]}.json"
-                self.write_scenario(pull=pull("a000000000000000000000000000000000000000", []), compare={"a000000000000000000000000000000000000000...b111111111111111111111111111111111111111": {"status": "ahead"}})
-                self.lagging_head_wait(*selector, state=state, seconds=-1)
-                checkpoint = json.loads(state.read_text())
-                checkpoint["observation"].pop("headLag")
-                checkpoint["digest"] = "0" * 64
+                checkpoint = self.saved_checkpoint(selector)
                 for lagging in (True, False):
                     state.write_text(json.dumps(checkpoint))
                     arrived = [pull("b111111111111111111111111111111111111111", [check("CI", "IN_PROGRESS", None)])]
@@ -945,11 +1026,8 @@ class WaitCommandsTest(unittest.TestCase):
     def test_a_lagging_head_is_looked_at_again_when_its_grace_ends(self) -> None:
         self.write_scenario(pull=pull("a000000000000000000000000000000000000000", []), compare={"a000000000000000000000000000000000000000...b111111111111111111111111111111111111111": {"status": "ahead"}})
         state = self.directory / "wait.json"
-        self.lagging_head_wait(state=state, seconds=-1)
-        checkpoint = json.loads(state.read_text())
         almost = datetime.now(timezone.utc) - timedelta(seconds=HEAD_GRACE - STARTUP_ROOM)
-        checkpoint["expectedHead"]["since"] = almost.isoformat().replace("+00:00", "Z")
-        state.write_text(json.dumps(checkpoint))
+        state.write_text(json.dumps(self.saved_checkpoint(since=almost, lag=True)))
         deadline = (datetime.now(timezone.utc) + timedelta(seconds=WAIT_GUARD)).isoformat()
         _, output = self.run_json(
             DELIVERY, "wait", "checks-terminal", "--repo", "owner/repo", "--pr", "7", "--head", "b111111111111111111111111111111111111111",
@@ -1235,7 +1313,8 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertEqual(inspected["reason"], "pull request merged")
 
     def test_pr_merged_keeps_waiting_on_an_open_pull_request(self) -> None:
-        self.write_scenario(pull=pull("b111111111111111111111111111111111111111", []))
+        # GitHub's current test merge changes the tip: the change is not there.
+        self.write_scenario(pull=self.landed_pull(merge_tree="tree-merged"))
         output = self.merge_wait(seconds=-1)
         self.assertEqual(output["state"], "timed-out")
         # A wait that ends unmet says what it was still waiting for.
@@ -1266,6 +1345,10 @@ class WaitCommandsTest(unittest.TestCase):
 
     def test_pr_merged_reports_a_change_that_landed_without_a_recorded_merge(self) -> None:
         self.write_scenario(pull=self.landed_pull())
+        # landed is a result, not an error: it exits 0.
+        result, _ = self.run_json(DELIVERY, "inspect", "pr-merged", "--repo", "owner/repo", "--pr", "7",
+                                  "--head", "b111111111111111111111111111111111111111")
+        self.assertEqual(result.returncode, 0, result.stderr)
         for command in ("wait", "inspect"):
             with self.subTest(command=command):
                 shutil.rmtree(self.directory / ".agent", ignore_errors=True)
@@ -1283,17 +1366,42 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertNotIn("Close the pull request", output["reason"])
 
     def test_pr_merged_waits_while_the_change_is_not_on_the_base(self) -> None:
-        # A test merge that changes the tip, or one GitHub computed against an older tip, says nothing landed.
-        for label, scenario in (("changes the tip", self.landed_pull(merge_tree="tree-merged")),
-                                ("against an older tip", self.landed_pull(merge_parent="older-sha")),
+        # A current test merge that changes the tip says the change is not there.
+        self.write_scenario(pull=self.landed_pull(merge_tree="tree-merged"))
+        output = self.merge_wait(seconds=-1)
+        self.assertEqual(output["state"], "timed-out", output["reason"])
+        self.assertEqual(output["reason"], "deadline reached; pull request remains open")
+        self.assertNotIn("landed", output["observation"])
+        self.assertNotIn("testMergeStale", output["observation"])
+        # One GitHub computed against an older tip or head, or not at all, says nothing either
+        # way, so the result must not read as safe to merge again.
+        unknown = self.landed_pull()
+        unknown["potentialMergeCommit"] = None
+        for label, scenario in (("against an older tip", self.landed_pull(merge_parent="older-sha")),
                                 # The landed head was H1; H2 was pushed since, and its test merge is not computed yet.
-                                ("of an older head", self.landed_pull(merge_head="a000000000000000000000000000000000000000"))):
-            with self.subTest(label):
-                shutil.rmtree(self.directory / ".agent", ignore_errors=True)
-                self.write_scenario(pull=scenario)
-                output = self.merge_wait(seconds=-1)
-                self.assertEqual(output["state"], "timed-out", output["reason"])
-                self.assertNotIn("landed", output["observation"])
+                                ("of an older head", self.landed_pull(merge_head="a000000000000000000000000000000000000000")),
+                                ("not computed", unknown)):
+            for command in ("wait", "inspect"):
+                with self.subTest(label, command=command):
+                    shutil.rmtree(self.directory / ".agent", ignore_errors=True)
+                    self.write_scenario(pull=scenario)
+                    output = self.merge_wait(command, seconds=-1)
+                    self.assertEqual(output["state"], "timed-out" if command == "wait" else "waiting", output["reason"])
+                    self.assertIn("GitHub has not computed its test merge of this head into main's current tip yet",
+                                  output["reason"])
+                    self.assertIn("its commit squash-sha (fix: the change (#7)) names it", output["reason"])
+                    self.assertIn("do not merge it while this says so", output["reason"])
+                    self.assertNotIn("landed", output["observation"])
+                    self.assertEqual(output["observation"]["testMergeStale"]["commit"], "squash-sha")
+        # A conflicting pull request gets no test merge at all: the reason says to resolve the conflict.
+        conflicting = {**unknown, "mergeable": "CONFLICTING"}
+        shutil.rmtree(self.directory / ".agent", ignore_errors=True)
+        self.write_scenario(pull=conflicting)
+        output = self.merge_wait("inspect")
+        self.assertEqual(output["state"], "waiting", output["reason"])
+        self.assertIn("conflicts with its base", output["reason"])
+        self.assertIn("resolve the conflict by merging the base into its branch", output["reason"])
+        self.assertIn("do not merge it", output["reason"])
 
     def test_pr_merged_rest_fallback_tells_closed_from_merged(self) -> None:
         # REST gives an unmerged pull request its test merge commit.
@@ -1310,6 +1418,25 @@ class WaitCommandsTest(unittest.TestCase):
                 self.assertEqual(output["observation"]["state"], state)
                 self.assertEqual(output["observation"]["mergeCommit"], merge_commit)
                 self.assertEqual(output["metrics"]["rateLimitFallbacks"], 1)
+                self.assertNotIn("landedUnknown", output["observation"])
+
+    def test_pr_merged_rest_fallback_says_it_cannot_tell_whether_an_open_change_landed(self) -> None:
+        # REST does not answer whether the change is on the base, so an open
+        # pull request read through it must not look safe to merge again.
+        for command in ("wait", "inspect"):
+            with self.subTest(command=command):
+                self.counter.unlink(missing_ok=True)
+                shutil.rmtree(self.directory / ".agent", ignore_errors=True)
+                self.write_scenario(graphqlRateLimited=True, graphqlRateLimitedAttempts=10**6, restPull={
+                    "head": {"sha": "b111111111111111111111111111111111111111"}, "state": "open", "merged": False,
+                    "merged_at": None, "merge_commit_sha": "test-merge-sha"})
+                output = self.merge_wait(command, seconds=-1)
+                self.assertEqual(output["state"], "timed-out" if command == "wait" else "waiting", output["reason"])
+                self.assertIn("GraphQL is rate limited, so whether its change is already on its base is unknown",
+                              output["reason"])
+                self.assertIn("do not merge it while this says so", output["reason"])
+                self.assertTrue(output["observation"]["landedUnknown"])
+                self.assertNotIn("landed", output["observation"])
 
     def write_digestless_checkpoint(self, *arguments: str) -> None:
         """Leave the checkpoint a run writes when GitHub never answered."""
@@ -1340,6 +1467,83 @@ class WaitCommandsTest(unittest.TestCase):
         self.write_scenario(pull=pull("b111111111111111111111111111111111111111", []))
         _, output = self.run_json(*arguments, "--deadline", self.short_deadline())
         self.assertEqual(output["state"], "timed-out")
+
+    def test_the_default_state_file_sits_at_the_top_of_the_checkout_from_any_directory(self) -> None:
+        self.write_scenario()
+        checkout = self.directory / "checkout "
+        other = self.directory / "other"
+        clean = {k: v for k, v in self.environment.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        for repository in (checkout, other):
+            subprocess.run(["git", "init", "-q", str(repository)], check=True, capture_output=True, env=clean)
+        nested = checkout / ".agents" / "skills" / "delivery-wait" / "scripts"
+        nested.mkdir(parents=True)
+        environment = {**self.environment, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+        for directory in (checkout, nested, nested.parent):
+            with self.subTest(directory=directory.relative_to(self.directory)):
+                result = subprocess.run(
+                    [sys.executable, str(DELIVERY), "wait", "checks-terminal", "--repo", "owner/repo", "--pr", "7",
+                     "--head", "b111111111111111111111111111111111111111", "--check", "CI",
+                     "--deadline", self.deadline(), "--interval", "0.01", "--json"],
+                    text=True, capture_output=True, cwd=directory, env=environment, timeout=PROCESS_GUARD,
+                )
+                self.assertEqual(json.loads(result.stdout)["state"], "satisfied", result.stderr)
+                states = list((checkout / ".agent" / "waits").glob("checks-terminal-*.json"))
+                self.assertEqual(len(states), 1, states)
+                self.assertEqual(json.loads(states[0].read_text())["terminalResult"]["state"], "satisfied")
+                self.assertEqual(sorted(p.relative_to(checkout).as_posix() for p in checkout.rglob(".agent")), [".agent"])
+                self.assertFalse((other / ".agent").exists())
+
+    def test_a_state_file_an_earlier_version_left_below_the_directory_is_still_used(self) -> None:
+        checkout = self.directory.resolve() / "checkout"
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True,
+                       env={k: v for k, v in self.environment.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")})
+        nested = checkout / ".agents" / "skills" / "delivery-wait"
+        nested.mkdir(parents=True)
+        identity = {"repo": "owner/repo", "pr": 7, "operationId": "reply-1"}
+        here = os.getcwd()
+        os.chdir(nested)
+        try:
+            current = kgr_github.default_state_path("review-reply", identity)
+            earlier = nested / ".agent" / "waits" / current.name
+            earlier.parent.mkdir(parents=True)
+            earlier.write_text('{"phase": "posting"}')
+            with_earlier = kgr_github.default_state_path("review-reply", identity)
+            earlier.unlink()
+            Path(f"{earlier}.lock").write_text("")
+            with_earlier_lock = kgr_github.default_state_path("review-reply", identity)
+            current.parent.mkdir(parents=True)
+            current.write_text("{}")
+            with_both = kgr_github.default_state_path("review-reply", identity)
+        finally:
+            os.chdir(here)
+        self.assertEqual(current.parent, checkout / ".agent" / "waits")
+        self.assertEqual(with_earlier, earlier)
+        self.assertEqual(with_earlier_lock, earlier)
+        self.assertEqual(with_both, current)
+
+    def test_a_wait_stops_when_git_cannot_find_the_checkout(self) -> None:
+        self.write_scenario()
+        checkout = self.directory / "checkout"
+        nested = checkout / "scripts"
+        nested.mkdir(parents=True)
+        clean = {k: v for k, v in self.environment.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True, env=clean)
+        for name, broken in (
+            ("unreadable configuration", {**clean, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.bare",
+                                          "GIT_CONFIG_VALUE_0": "not-a-boolean"}),
+            ("missing object directory", {**clean, "GIT_OBJECT_DIRECTORY": str(self.directory / "missing")}),
+        ):
+            with self.subTest(name):
+                result = subprocess.run(
+                    [sys.executable, str(DELIVERY), "wait", "checks-terminal", "--repo", "owner/repo", "--pr", "7",
+                     "--head", "b111111111111111111111111111111111111111", "--check", "CI",
+                     "--deadline", self.deadline(), "--interval", "0.01", "--json"],
+                    text=True, capture_output=True, cwd=nested, env=broken, timeout=PROCESS_GUARD,
+                )
+                output = json.loads(result.stdout)
+                self.assertEqual(output["state"], "operational-error", output)
+                self.assertIn("checkout's top", output["reason"])
+                self.assertEqual(list(checkout.rglob(".agent")), [])
 
     def test_wake_at_waits_for_each_deadline_despite_an_earlier_wake(self) -> None:
         state = self.directory / "wake.json"
@@ -2909,7 +3113,10 @@ class WaitCommandsTest(unittest.TestCase):
 
     def test_graphql_wait_recovers_while_rest_is_held_and_honours_hold_for_rest_fallback(self) -> None:
         head = "b111111111111111111111111111111111111111"
-        reset = time.time() + 3600
+        # The retry-after hold names the time it ends; this one ends at .404000 seconds,
+        # which a status-less error once read as GitHub answering 404 (#281).
+        reset = int(time.time()) + 3600 + 0.404
+        self.assertIn("404", kgr_github.timestamp(reset))
         fallback_cases = (
             (
                 "pr-merged",
@@ -2952,7 +3159,9 @@ class WaitCommandsTest(unittest.TestCase):
                         DELIVERY, "wait", *flags, "--deadline", deadline, "--interval", "0.05", "--state", str(state),
                     )
                     self.assertEqual(output["state"], "satisfied", output["reason"])
-                    self.assertGreaterEqual(output["metrics"]["retries"], 2)
+                    # Each held REST fallback is retried; none stands for a missing tag or release.
+                    self.assertEqual(output["metrics"]["retries"], 2)
+                    self.assertEqual(output["metrics"]["observations"], 1)
                     self.assertEqual(len(self.rest_requests()), 0)
 
     def test_lagging_head_recovers_via_graphql_while_rest_is_held(self) -> None:
@@ -3283,10 +3492,12 @@ class WaitCommandsTest(unittest.TestCase):
                 script = fake_dir / "gh"
                 script.write_text(
                     "#!/usr/bin/env python3\n"
-                    "import pathlib, sys\n"
+                    "import os, pathlib, sys\n"
                     f"c = pathlib.Path({str(counter_file)!r})\n"
                     "n = int(c.read_text()) if c.exists() else 0\n"
-                    "c.write_text(str(n + 1))\n"
+                    "partial = c.with_name(f'{c.name}.{os.getpid()}.partial')\n"
+                    "partial.write_text(str(n + 1))\n"
+                    "os.replace(partial, c)\n"
                     "if n == 0:\n"
                     f"    if {stdout_text!r}: print({stdout_text!r})\n"
                     f"    print({stderr_text!r}, file=sys.stderr)\n"
@@ -3629,7 +3840,9 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertEqual(output["state"], "stalled", output["reason"])
         self.assertEqual(output["observation"]["noRuns"]["dispatch"], {
             "branch": "layer-4", "candidates": ["ci.yml", "runtime.yml"], "notDispatchable": ["bench.yml", "docs.yml"], "unread": [], "fork": False,
+            "onClose": [], "onCloseUnknown": [],
         })
+        self.assertIn("no workflow runs when it closes", output["reason"])
         self.assertIn("has not computed the pull request's mergeability", output["reason"])
         self.assertIn("take workflow_dispatch are ci.yml, runtime.yml", output["reason"])
         self.assertIn("`gh workflow run FILE --repo owner/repo --ref layer-4`", output["reason"])
@@ -3650,6 +3863,197 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertNotIn(" since ", inspected["reason"])
         self.assertNotIn("since", inspected["observation"]["noRuns"])
 
+    def test_a_stall_names_the_workflows_closing_the_pull_request_would_start(self) -> None:
+        workflow = lambda id, name: {"id": id, "name": name, "path": f".github/workflows/{name}", "state": "active"}
+        self.silent_pull(
+            workflows=[workflow(1, "ci.yml"), workflow(2, "preview-cleanup.yml"), workflow(3, "label.yml")],
+            workflowFiles={
+                ".github/workflows/ci.yml": "on:\n  pull_request:\n  workflow_dispatch:\n",
+                ".github/workflows/preview-cleanup.yml": "on:\n  pull_request:\n    types: [closed]\n  workflow_dispatch:\n",
+                # pull_request_target runs on a close too, from the base branch's file.
+                ".github/workflows/label.yml": "on:\n  pull_request_target:\n    types:\n      - opened\n      - closed\n",
+            },
+        )
+        state = self.directory / "silent.json"
+        self.census_wait("--state", str(state), deadline=self.short_deadline())
+        self.silent_since(state, 11)
+        _, output = self.census_wait("--state", str(state))
+        self.assertEqual(output["state"], "stalled", output["reason"])
+        dispatch = output["observation"]["noRuns"]["dispatch"]
+        self.assertEqual(dispatch["onClose"], ["preview-cleanup.yml", "label.yml"])
+        # A workflow that runs on pull_request only when one closes is no pull request workflow to start by hand.
+        self.assertEqual((dispatch["candidates"], dispatch["notDispatchable"]), (["ci.yml"], []))
+        self.assertIn("closing the pull request would also start preview-cleanup.yml, label.yml", output["reason"])
+        self.assertIn("push a new commit through the publication path instead", output["reason"])
+        self.assertIn("which sends synchronize", output["reason"])
+        self.assertNotIn("no workflow runs when it closes", output["reason"])
+
+    def test_a_close_only_workflow_run_the_reopen_cancelled_is_not_counted(self) -> None:
+        ci = workflow_run(101, matrix_jobs(2), path=".github/workflows/ci.yml")
+        cleanup = workflow_run(102, [workflow_job(1021, "delete previews", conclusion="cancelled", run_id=102)],
+                               conclusion="cancelled", name="Preview cleanup", workflow_id=12, check_suite_id=1202,
+                               path=".github/workflows/preview-cleanup.yml")
+        files = {".github/workflows/ci.yml": "on: [push, pull_request]\n",
+                 ".github/workflows/preview-cleanup.yml": "on:\n  pull_request:\n    types: [closed]\n"}
+        self.write_scenario(workflowFiles=files, census=[census(ci, cleanup)])
+        _, output = self.census_wait()
+        self.assertEqual(output["state"], "satisfied", output["reason"])
+        self.assertEqual([run["id"] for run in output["observation"]["runs"]], [101])
+        self.assertEqual([(run["id"], run.get("closeEvent")) for run in output["observation"]["unboundRuns"]], [(102, True)])
+        self.assertIn("runs of workflows that run only when a pull request closes, Preview cleanup, were not counted",
+                      output["reason"])
+        # A workflow that also runs for other pull request activity says something about the change: its cancel counts.
+        self.reset_census()
+        files[".github/workflows/preview-cleanup.yml"] = "on:\n  pull_request:\n    types: [opened, closed]\n"
+        self.write_scenario(workflowFiles=files, census=[census(ci, cleanup)])
+        _, output = self.census_wait()
+        self.assertEqual(output["state"], "changed", output["reason"])
+        self.assertIn("Preview cleanup", output["reason"])
+
+    def test_a_close_only_workflow_run_counts_for_nothing_whatever_its_state(self) -> None:
+        ci = workflow_run(101, matrix_jobs(2), path=".github/workflows/ci.yml")
+        files = {".github/workflows/ci.yml": "on: [push, pull_request]\n",
+                 ".github/workflows/preview-cleanup.yml": "on:\n  pull_request:\n    types: [closed]\n"}
+        for status, conclusion in (("completed", "success"), ("in_progress", None)):
+            self.reset_census()
+            cleanup = workflow_run(102, [workflow_job(1021, "delete previews", status=status, conclusion=conclusion,
+                                                      run_id=102)],
+                                   status=status, conclusion=conclusion, name="Preview cleanup", workflow_id=12,
+                                   check_suite_id=1202, path=".github/workflows/preview-cleanup.yml")
+            self.write_scenario(workflowFiles=files, census=[census(ci, cleanup)])
+            _, output = self.census_wait()
+            self.assertEqual(output["state"], "satisfied", (status, output["reason"]))
+            self.assertEqual([run["id"] for run in output["observation"]["unboundRuns"]], [102])
+
+    def test_a_pull_request_target_run_counts_since_the_base_branch_file_ran(self) -> None:
+        # GitHub runs pull_request_target from the base branch's file, which the head cannot narrow to closed.
+        ci = workflow_run(101, matrix_jobs(2), path=".github/workflows/ci.yml")
+        label = workflow_run(103, [workflow_job(1031, "label", conclusion="cancelled", run_id=103)],
+                             conclusion="cancelled", name="Label", workflow_id=13, check_suite_id=1303,
+                             event="pull_request_target", path=".github/workflows/label.yml")
+        files = {".github/workflows/ci.yml": "on: [push, pull_request]\n",
+                 ".github/workflows/label.yml": "on:\n  pull_request_target:\n    types: [closed]\n"}
+        self.write_scenario(workflowFiles=files, census=[census(ci, label)])
+        _, output = self.census_wait()
+        self.assertEqual(output["state"], "changed", output["reason"])
+        self.assertIn("Label", output["reason"])
+
+    def test_event_types_reads_only_the_forms_it_can_tell_apart(self) -> None:
+        sys.path.insert(0, str(DELIVERY.parent))
+        from delivery_wait import DEFAULT_PULL_REQUEST_TYPES, event_types
+        default = set(DEFAULT_PULL_REQUEST_TYPES)
+        cases = {
+            "on: pull_request\n": default,
+            "on: [push, pull_request]\n": default,
+            "on:\n  - push\n  - pull_request\n": default,
+            "on:\n  push:\n": set(),
+            "on:\n  pull_request:\n": default,
+            "on:\n  pull_request:\n    branches: [main]\n": default,
+            "on:\n  pull_request:\n    types: [closed]\n": {"closed"},
+            "on:\n  pull_request:\n    types: ['closed']  # cleanup\n": {"closed"},
+            "on:\n  pull_request:\n    types:\n      - closed\n": {"closed"},
+            "on:\n  pull_request:\n    types:\n      - opened\n      - closed\n": {"opened", "closed"},
+            "on:\n  pull_request: {types: [closed]}\n": {"closed"},
+            "on:\n  pull_request_target:\n    types: [closed]\n": set(),
+            # A flow collection continued on the next line is not read: it could hold any type.
+            "on:\n  pull_request: {types: [closed,\n    opened]}\n": None,
+            "on:\n  pull_request: {branches: [main],\n    types: [closed]}\n": None,
+            "on:\n  pull_request:\n    types: [closed,\n      opened]\n": None,
+            "on: {pull_request: {types: [closed]}}\n": None,
+            # A list item whose value is on the next line, or a comment, could be any type.
+            "on:\n  pull_request:\n    types:\n      - closed\n      -\n        opened\n": None,
+            "on:\n  pull_request:\n    types:\n      - closed\n      - # opened\n": None,
+            # A quoted value that holds more than a type, an anchor, an alias or a merge key could be anything.
+            "on:\n  pull_request: {paths: ['docs/types: closed']}\n": None,
+            "on:\n  pull_request:\n    types: &t [closed]\n": None,
+            "on:\n  pull_request: &p\n    types: [closed]\n": None,
+            "on:\n  pull_request:\n    <<: *base\n    types: [closed]\n": None,
+            "on:\n  pull_request:\n    types: >-\n      closed\n": None,
+            # A flow list or scalar on the next line is not read either.
+            "on:\n  pull_request:\n    types:\n      [closed, opened]\n": None,
+            "on:\n  pull_request:\n    types: closed\n": {"closed"},
+            "on:\n  pull_request:\n    types:\n    - closed\n    - opened\n": {"closed", "opened"},
+        }
+        for text, expected in cases.items():
+            self.assertEqual(event_types(text, "pull_request"), expected, text)
+        self.assertEqual(event_types("on:\n  pull_request_target:\n    types: [closed]\n", "pull_request_target"),
+                         {"closed"})
+
+    def test_a_stall_names_the_workflows_whose_close_types_it_cannot_read(self) -> None:
+        workflow = lambda id, name: {"id": id, "name": name, "path": f".github/workflows/{name}", "state": "active"}
+        self.silent_pull(
+            workflows=[workflow(1, "ci.yml"), workflow(2, "flow.yml")],
+            workflowFiles={".github/workflows/ci.yml": "on:\n  pull_request:\n  workflow_dispatch:\n",
+                           ".github/workflows/flow.yml": "on: {pull_request: {types: [closed]}}\n"},
+        )
+        state = self.directory / "silent.json"
+        self.census_wait("--state", str(state), deadline=self.short_deadline())
+        self.silent_since(state, 11)
+        _, output = self.census_wait("--state", str(state))
+        self.assertEqual(output["state"], "stalled", output["reason"])
+        dispatch = output["observation"]["noRuns"]["dispatch"]
+        self.assertEqual((dispatch["onClose"], dispatch["onCloseUnknown"], dispatch["unread"]), ([], ["flow.yml"], []))
+        self.assertIn("whether flow.yml run when it closes could not be read from their files", output["reason"])
+        self.assertNotIn("no workflow runs when it closes", output["reason"])
+        # With a file it could not read as well, the reason still names the ones whose close types it could not tell.
+        self.reset_census()
+        self.silent_pull(
+            workflows=[workflow(1, "ci.yml"), workflow(2, "flow.yml"), workflow(3, "locked.yml")],
+            workflowFiles={".github/workflows/ci.yml": "on:\n  pull_request:\n  workflow_dispatch:\n",
+                           ".github/workflows/flow.yml": "on: {pull_request: {types: [closed]}}\n"},
+            forbiddenFiles=[".github/workflows/locked.yml"],
+        )
+        state = self.directory / "silent-locked.json"
+        self.census_wait("--state", str(state), deadline=self.short_deadline())
+        self.silent_since(state, 11)
+        _, output = self.census_wait("--state", str(state))
+        self.assertEqual(output["state"], "stalled", output["reason"])
+        self.assertIn("whether flow.yml run when it closes could not be read from their files", output["reason"])
+        self.assertIn("may also run when it closes", output["reason"])
+
+    def test_a_run_counts_when_the_merge_refs_workflow_runs_for_more_than_closing(self) -> None:
+        # GitHub runs pull_request from the merge ref's file: a base that widened the types decides, not the head.
+        ci = workflow_run(101, matrix_jobs(2), path=".github/workflows/ci.yml")
+        cleanup = workflow_run(102, [workflow_job(1021, "delete previews", conclusion="failure", run_id=102)],
+                               conclusion="failure", name="Preview cleanup", workflow_id=12, check_suite_id=1202,
+                               path=".github/workflows/preview-cleanup.yml")
+        head = {".github/workflows/ci.yml": "on: [push, pull_request]\n",
+                ".github/workflows/preview-cleanup.yml": "on:\n  pull_request:\n    types: [closed]\n"}
+        merged = {**head, ".github/workflows/preview-cleanup.yml": "on:\n  pull_request:\n    types: [closed, synchronize]\n"}
+        self.write_scenario(workflowFiles=head, workflowDirs={"refs/pull/7/merge": merged}, census=[census(ci, cleanup)])
+        _, output = self.census_wait()
+        self.assertEqual(output["state"], "changed", output["reason"])
+        self.assertIn("Preview cleanup", output["reason"])
+
+    def test_a_run_whose_workflow_file_cannot_be_read_counts(self) -> None:
+        ci = workflow_run(101, matrix_jobs(2), path=".github/workflows/ci.yml")
+        cleanup = workflow_run(102, [workflow_job(1021, "delete previews", conclusion="cancelled", run_id=102)],
+                               conclusion="cancelled", name="Preview cleanup", workflow_id=12, check_suite_id=1202,
+                               path=".github/workflows/preview-cleanup.yml")
+        self.write_scenario(workflowFiles={".github/workflows/ci.yml": "on: [push, pull_request]\n"},
+                            forbiddenFiles=[".github/workflows/preview-cleanup.yml"], census=[census(ci, cleanup)])
+        _, output = self.census_wait()
+        self.assertEqual(output["state"], "changed", output["reason"])
+        self.assertIn("Preview cleanup", output["reason"])
+
+    def test_a_close_only_run_leaves_the_head_silent(self) -> None:
+        # After a close and reopen that again started no CI, the cleanup run alone does not end the silence.
+        cleanup = workflow_run(102, [workflow_job(1021, "delete previews", run_id=102)], name="Preview cleanup",
+                               workflow_id=12, check_suite_id=1202, path=".github/workflows/preview-cleanup.yml")
+        workflow = lambda id, name: {"id": id, "name": name, "path": f".github/workflows/{name}", "state": "active"}
+        self.silent_pull(
+            census=[census(cleanup)],
+            workflows=[workflow(1, "ci.yml"), workflow(2, "preview-cleanup.yml")],
+            workflowFiles={".github/workflows/ci.yml": "on:\n  pull_request:\n  workflow_dispatch:\n",
+                           ".github/workflows/preview-cleanup.yml": "on:\n  pull_request:\n    types: [closed]\n"},
+        )
+        state = self.directory / "silent.json"
+        self.census_wait("--state", str(state), deadline=self.short_deadline())
+        self.silent_since(state, 11)
+        _, output = self.census_wait("--state", str(state))
+        self.assertEqual(output["state"], "stalled", output["reason"])
+        self.assertEqual(output["observation"]["noRuns"]["dispatch"]["onClose"], ["preview-cleanup.yml"])
+
     def test_a_wait_resumed_right_after_a_stall_gives_the_dispatched_runs_time(self) -> None:
         self.silent_pull()
         state = self.directory / "silent.json"
@@ -3669,8 +4073,8 @@ class WaitCommandsTest(unittest.TestCase):
 
     def test_the_grace_periods_are_the_ten_and_two_minutes_the_docs_name(self) -> None:
         sys.path.insert(0, str(DELIVERY.parent))
-        from delivery_wait import NO_RUNS_GRACE, RESUMED_GRACE
-        self.assertEqual((NO_RUNS_GRACE, RESUMED_GRACE), (600, 120))
+        from delivery_wait import NO_CHECKS_GRACE, NO_RUNS_GRACE, RESUMED_GRACE
+        self.assertEqual((NO_RUNS_GRACE, RESUMED_GRACE, NO_CHECKS_GRACE), (600, 120, 120))
 
     def test_a_resumed_stall_needs_two_minutes_of_silence_from_the_resume(self) -> None:
         sys.path.insert(0, str(DELIVERY.parent))
@@ -3695,9 +4099,12 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertEqual(output["state"], "stalled", output["reason"])
         self.assertEqual(output["observation"]["noRuns"]["dispatch"]["unread"], ["runtime.yml", "bench.yml"])
         self.assertIn("could not be read, so whether they run for pull requests is unknown: runtime.yml, bench.yml", output["reason"])
+        self.assertIn("a workflow file that could not be read, named below, may also run when it closes", output["reason"])
+        self.assertNotIn("no workflow runs when it closes", output["reason"])
 
     def test_a_failed_read_of_a_workflow_file_retries_instead_of_shortening_the_list(self) -> None:
-        self.silent_pull(contentsTransientOnce=True)
+        # runtime.yml is read only for the stall's dispatch candidates.
+        self.silent_pull(contentsTransientOnce=".github/workflows/runtime.yml")
         state = self.directory / "silent.json"
         self.census_wait("--state", str(state), deadline=self.short_deadline())
         self.silent_since(state, 11)
@@ -3755,6 +4162,9 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertEqual(output["state"], "stalled", output["reason"])
         self.assertIn("in a fork", output["reason"])
         self.assertIn("close and reopen the pull request", output["reason"])
+        # A fork's workflow files are not read, so nothing is claimed about what its closing starts.
+        self.assertIn("which workflows run when it closes was not read", output["reason"])
+        self.assertNotIn("no workflow runs when it closes", output["reason"])
         self.assertNotIn("gh workflow run", output["reason"])
         self.assertEqual(output["observation"]["noRuns"]["dispatch"]["fork"], True)
 
@@ -4581,6 +4991,276 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertEqual(output["reason"], "deadline reached; no workflow runs have appeared for the head")
         self.assertEqual(output["observation"]["runs"], [])
         self.assertNotIn("listingLag", output["observation"])
+        # A workflow at the head runs for it, so its run is still coming and
+        # the base's protection is not read.
+        self.assertEqual(output["observation"]["configured"], {"workflows": ["ci.yml"], "unread": [], "idle": [], "base": "main"})
+        self.assertFalse([entry for entry in self.rest_requests() if "branches/" in entry["args"][1]])
+
+    HEAD = "b111111111111111111111111111111111111111"
+
+    def unconfigured_pull(self, checks: list[dict] | None = None, **scenario: object) -> None:
+        """A pull request head with no workflow run, in a repository that has no workflow files."""
+        head = pull(self.HEAD, checks or [])
+        head.update(mergeable="MERGEABLE", mergeStateStatus="CLEAN", headRefName="feature", isCrossRepository=False)
+        values = dict(pull=head, census=[census()], workflowDirs={self.HEAD: None, "main": None})
+        self.write_scenario(**{**values, **scenario})
+
+    def quiet_wait(self, wait: Callable[..., tuple[subprocess.CompletedProcess[str], dict]]) -> tuple[subprocess.CompletedProcess[str], dict]:
+        """Run WAIT on a head nothing reports on until NO_CHECKS_GRACE has passed, then once more with its checkpoint.
+
+        The first run sees the head quiet but waits out the grace; moving the
+        checkpoint's start of the quiet back lets the second run end. The
+        request log then holds only the second run's reads.
+        """
+        from delivery_wait import NO_CHECKS_GRACE
+        state = self.directory / "quiet.json"
+        state.unlink(missing_ok=True)
+        _, first = wait("--state", str(state), deadline=self.short_deadline())
+        self.assertEqual(first["state"], "timed-out", first["reason"])
+        self.assertIn("for one an app may still post", first["reason"])
+        checkpoint = json.loads(state.read_text())
+        since = datetime.now(timezone.utc) - timedelta(seconds=NO_CHECKS_GRACE + 60)
+        checkpoint["noChecks"]["since"] = since.isoformat().replace("+00:00", "Z")
+        state.write_text(json.dumps(checkpoint))
+        self.counter.with_name("counter.log").unlink(missing_ok=True)
+        return wait("--state", str(state))
+
+    def test_a_head_no_workflow_runs_for_ends_no_checks(self) -> None:
+        # Seen on 18 Dec 2026: a repository with no workflows, no branch
+        # protection and no check on its pull requests' heads, where every
+        # wait ran to its whole deadline of about 110 minutes.
+        idle = {".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 3 * * *'\n",
+                ".github/workflows/publish.yml": "on:\n  release:\n    types: [published]\n",
+                ".github/workflows/release.yml": "on: [workflow_dispatch, workflow_call]\n"}
+        for label, dirs, configured in (
+            ("no workflow directory", {self.HEAD: None, "main": None},
+             {"workflows": [], "unread": [], "idle": [], "base": "main", "requiredChecks": [], "requiredWorkflows": []}),
+            ("workflows that never run for the head", {self.HEAD: idle, "main": idle},
+             {"workflows": [], "unread": [], "idle": ["nightly.yml", "publish.yml", "release.yml"], "base": "main",
+              "requiredChecks": [], "requiredWorkflows": []}),
+        ):
+            with self.subTest(label):
+                self.reset_census()
+                self.counter.with_name("counter.log").unlink(missing_ok=True)
+                self.unconfigured_pull(workflowDirs=dirs)
+                result, output = self.quiet_wait(self.census_wait)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output["state"], "no-checks", output["reason"])
+                recorded = dict(output["observation"]["configured"])
+                self.assertTrue(recorded.pop("since"))
+                self.assertEqual(recorded, configured)
+                self.assertIn("no checks are configured for the head", output["reason"])
+                self.assertIn("no workflow file in .github/workflows at the head or on main starts on an event that runs for it", output["reason"])
+                self.assertIn("main requires no status check", output["reason"])
+                self.assertIn("no check or status is on it", output["reason"])
+                self.assertNotIn("GitHub-managed", output["reason"])
+                # Two identical observations after the grace, as satisfied needs.
+                self.assertEqual(output["metrics"]["observations"], 2)
+                if configured["idle"]:
+                    self.assertIn("(nightly.yml, publish.yml, release.yml start only by hand, from another workflow, when a "
+                                  "release or package is published or on the default branch's latest commit)", output["reason"])
+                # A commit's workflow files never change: its listing and each file are read once per wait.
+                contents = [entry["args"][1] for entry in self.rest_requests() if "/contents/" in entry["args"][1]]
+                self.assertEqual(len([path for path in contents if path.endswith(f"workflows?ref={self.HEAD}")]), 1)
+                self.assertEqual(len([path for path in contents if "nightly.yml" in path]), 1 if configured["idle"] else 0)
+        _, inspected = self.run_json(
+            DELIVERY, "inspect", "checks-terminal", "--repo", "owner/repo", "--pr", "7", "--head", self.HEAD, "--all-workflows",
+        )
+        self.assertEqual(inspected["state"], "waiting")
+        self.assertIn("no checks are configured for the head", inspected["reason"])
+        self.assertIn("only wait can confirm that none appears", inspected["reason"])
+
+    def test_a_check_on_a_head_no_workflow_runs_for_decides_the_wait(self) -> None:
+        for label, checks, state, text in (
+            ("pending", [check("Vercel", "IN_PROGRESS", None)], "timed-out", "checks are not terminal: Vercel"),
+            ("passed", [check("Vercel", "COMPLETED", "SUCCESS")], "satisfied",
+             "all the checks Vercel on the head succeeded across two identical observations; no workflow file"),
+            ("failed", [check("Vercel", "COMPLETED", "FAILURE")], "changed", "check Vercel: failure"),
+        ):
+            with self.subTest(label):
+                self.reset_census()
+                self.unconfigured_pull(checks)
+                _, output = self.census_wait(deadline=self.short_deadline() if state == "timed-out" else None)
+                self.assertEqual(output["state"], state, output["reason"])
+                self.assertIn(text, output["reason"])
+        # A check the caller names is awaited until it appears.
+        self.reset_census()
+        self.unconfigured_pull()
+        _, output = self.census_wait("--check", "Deploy", deadline=self.short_deadline())
+        self.assertEqual(output["state"], "timed-out", output["reason"])
+        self.assertIn("expected checks have not appeared: Deploy", output["reason"])
+
+    def test_a_check_the_base_requires_is_awaited_on_a_head_no_workflow_runs_for(self) -> None:
+        for label, protection in (
+            ("branch protection", {"protection": {"enabled": True, "required_status_checks": {
+                "enforcement_level": "everyone", "contexts": ["build"], "checks": [{"context": "build", "app_id": None}]}}}),
+            ("ruleset", {"rules": [{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": "build", "integration_id": 1}]}}]}),
+        ):
+            with self.subTest(label):
+                self.reset_census()
+                self.unconfigured_pull(**protection)
+                _, output = self.census_wait(deadline=self.short_deadline())
+                self.assertEqual(output["state"], "timed-out", output["reason"])
+                self.assertEqual(output["observation"]["configured"]["requiredChecks"], ["build"])
+                self.assertIn("expected checks have not appeared: build", output["reason"])
+                self.assertIn("no workflow runs for the head, and main requires build, so another app or service has to report them",
+                              output["reason"])
+                self.reset_census()
+                self.unconfigured_pull([check("build", "COMPLETED", "SUCCESS")], **protection)
+                _, output = self.census_wait()
+                self.assertEqual(output["state"], "satisfied", output["reason"])
+                self.assertIn("main requires build", output["reason"])
+        # Protection that is switched off requires nothing.
+        self.reset_census()
+        self.unconfigured_pull(protection={"enabled": False, "required_status_checks": {
+            "enforcement_level": "off", "contexts": ["build"], "checks": []}})
+        _, output = self.quiet_wait(self.census_wait)
+        self.assertEqual(output["state"], "no-checks", output["reason"])
+
+    def test_a_check_posted_during_the_grace_decides_the_wait(self) -> None:
+        # An app outside Actions, such as an external CI, posts its first
+        # status some time after the push: two quiet observations are not
+        # enough, the wait goes on looking until the grace ends, and judges
+        # the check it then finds.
+        fields = dict(mergeable="MERGEABLE", mergeStateStatus="CLEAN", headRefName="feature", isCrossRepository=False)
+        quiet = {**pull(self.HEAD, []), **fields}
+        posted = {**pull(self.HEAD, [check("ci/external", "COMPLETED", "SUCCESS")]), **fields}
+        # The fake answers by request number; a quiet observation takes fewer than ten.
+        self.write_scenario(pullsByRequest=[quiet] * 40 + [posted], census=[census()], workflowDirs={self.HEAD: None, "main": None})
+        _, output = self.census_wait()
+        self.assertGreater(output["metrics"]["observations"], 3)
+        self.assertEqual(output["state"], "satisfied", output["reason"])
+        self.assertIn("the checks ci/external", output["reason"])
+
+    def test_a_workflow_that_could_run_keeps_the_wait_for_its_run(self) -> None:
+        for label, scenario, configured in (
+            # A pull request's runs take their workflow files from its test merge, so the base's count.
+            ("a workflow on the base", {"workflowDirs": {self.HEAD: None, "main": {".github/workflows/ci.yml": "on: pull_request\n"}}},
+             {"workflows": ["ci.yml"], "unread": [], "idle": [], "base": "main"}),
+            ("a workflow file that names no event", {"workflowDirs": {self.HEAD: {".github/workflows/odd.yml": "name: odd\n"}}},
+             {"workflows": ["odd.yml"], "unread": [], "idle": [], "base": "main"}),
+            ("an unreadable workflow file", {"workflowDirs": {self.HEAD: {".github/workflows/ci.yml": "on: pull_request\n"}},
+                                             "forbiddenFiles": [".github/workflows/ci.yml"]},
+             {"workflows": [], "unread": ["ci.yml"], "idle": [], "base": "main"}),
+            ("a workflow a ruleset requires", {"rules": [{"type": "workflows", "parameters": {
+                "workflows": [{"path": ".github/workflows/policy.yml", "repository_id": 2, "ref": "main"}]}}]},
+             {"workflows": [], "unread": [], "idle": [], "base": "main", "requiredChecks": [],
+              "requiredWorkflows": [".github/workflows/policy.yml"]}),
+            # Code scanning results come from a run GitHub starts itself.
+            ("a ruleset rule that runs", {"rules": [{"type": "code_scanning", "parameters": {"code_scanning_tools": []}},
+                                                    {"type": "pull_request", "parameters": {}}]},
+             {"workflows": [], "unread": [], "idle": [], "base": "main", "requiredChecks": [],
+              "requiredWorkflows": ["the code_scanning rule"]}),
+            # A rule type this helper does not know may need a run or a result too.
+            ("a ruleset rule of another type", {"rules": [{"type": "code_quality", "parameters": {}}]},
+             {"workflows": [], "unread": [], "idle": [], "base": "main", "requiredChecks": [],
+              "requiredWorkflows": ["the code_quality rule"]}),
+            # A flow list that goes on past its line is a form the parser reads no further.
+            ("an on: list that goes on past its line",
+             {"workflowDirs": {self.HEAD: {".github/workflows/ci.yml": "on: [workflow_dispatch,\n  pull_request]\n"}}},
+             {"workflows": [], "unread": ["ci.yml"], "idle": [], "base": "main"}),
+            ("an on: mapping that goes on past its line",
+             {"workflowDirs": {self.HEAD: {".github/workflows/ci.yml": "on: {workflow_dispatch: {},\n  pull_request: {}}\n"}}},
+             {"workflows": [], "unread": ["ci.yml"], "idle": [], "base": "main"}),
+            ("a workflows path that is not a directory", {"workflowsPathIsFile": True},
+             {"workflows": [], "unread": [".github/workflows"], "idle": [], "base": "main"}),
+            # A token that may not read contents cannot tell what runs.
+            ("a workflows directory the token may not list", {"forbiddenFiles": [".github/workflows"]},
+             {"workflows": [], "unread": [".github/workflows"], "idle": [], "base": "main"}),
+            # A key with no value in a flow mapping is an event like any other, wherever it stands.
+            *((f"an on: mapping {mapping}",
+               {"workflowDirs": {self.HEAD: {".github/workflows/ci.yml": f"on: {mapping}\n"}, "main": None}},
+               {"workflows": ["ci.yml"], "unread": [], "idle": [], "base": "main"})
+              for mapping in ("{push, workflow_dispatch: {}}", "{pull_request, workflow_dispatch:}", "{workflow_dispatch, push}")),
+            ("an on: mapping with a quoted bracket",
+             {"workflowDirs": {self.HEAD: {".github/workflows/ci.yml":
+                                           'on: {workflow_dispatch: {inputs: {x: {default: "}"}}}, pull_request: {}}\n'}}},
+             {"workflows": [], "unread": ["ci.yml"], "idle": [], "base": "main"}),
+            # A token that may not read the rulesets cannot tell what the base requires.
+            ("rulesets that cannot be read", {"rulesForbidden": True},
+             {"workflows": [], "unread": [], "idle": [], "base": "main", "requiredUnread": True}),
+        ):
+            with self.subTest(label):
+                self.reset_census()
+                self.unconfigured_pull(**scenario)
+                _, output = self.census_wait(deadline=self.short_deadline())
+                self.assertEqual(output["state"], "timed-out", output["reason"])
+                expected = "deadline reached; no workflow runs have appeared for the head"
+                if configured.get("requiredWorkflows"):
+                    expected += (f"; main requires {', '.join(configured['requiredWorkflows'])}, "
+                                 "which a run or another service still has to report")
+                self.assertEqual(output["reason"], expected)
+                self.assertEqual(output["observation"]["configured"], configured)
+
+    def test_no_checks_waits_for_github_to_compute_mergeability(self) -> None:
+        self.unconfigured_pull()
+        scenario = json.loads(self.scenario.read_text())
+        scenario["pull"]["mergeable"] = scenario["pull"]["mergeStateStatus"] = "UNKNOWN"
+        self.scenario.write_text(json.dumps(scenario))
+        state = self.directory / "silent.json"
+        _, output = self.census_wait("--state", str(state), deadline=self.short_deadline())
+        self.assertEqual(output["state"], "timed-out", output["reason"])
+        self.assertIn("has not computed the pull request's mergeability", output["reason"])
+        self.assertIn("no workflow runs for the head, so reopening the pull request would start none", output["reason"])
+        self.assertNotIn("starts pull_request workflows", output["reason"])
+        # No workflow would start on the pull_request event, so ten silent
+        # minutes are no stall whose fix is reopening the pull request.
+        self.silent_since(state, 11)
+        _, output = self.census_wait("--state", str(state), deadline=self.short_deadline())
+        self.assertEqual(output["state"], "timed-out", output["reason"])
+        self.assertNotIn("dispatch", output["observation"]["noRuns"])
+        # No read of the workflow list for dispatch candidates.
+        self.assertFalse([entry for entry in self.rest_requests() if "/actions/workflows" in entry["args"][1]])
+
+    def test_no_checks_reads_the_base_while_graphql_is_rate_limited(self) -> None:
+        self.unconfigured_pull(
+            mergeabilityRateLimited=True,
+            restPull={"head": {"sha": self.HEAD, "ref": "feature", "repo": {"id": 1}}, "base": {"ref": "main", "repo": {"id": 1}},
+                      "mergeable": True, "merged": False, "merged_at": None, "merge_commit_sha": None},
+        )
+        _, output = self.quiet_wait(self.census_wait)
+        self.assertEqual(output["state"], "no-checks", output["reason"])
+        self.assertGreaterEqual(output["metrics"]["rateLimitFallbacks"], 1)
+
+    def test_github_managed_workflows_do_not_count(self) -> None:
+        # Seen on 19 Dec 2026: a repository lists two active Copilot reviewer
+        # workflows, which ran 19 times in all, on its default branch, while
+        # its many pull requests carry no check. Such a workflow runs when
+        # someone asks for it, or when a ruleset rule requires it, which counts.
+        self.unconfigured_pull(workflows=[
+            {"id": 1, "name": "Copilot code review", "state": "active",
+             "path": "dynamic/copilot-pull-request-reviewer/copilot-pull-request-reviewer"},
+            {"id": 2, "name": "Copilot cloud agent", "state": "active", "path": "dynamic/copilot-swe-agent/copilot"},
+            {"id": 3, "name": "Dependabot Updates", "state": "active", "path": "dynamic/dependabot/dependabot-updates"}])
+        _, output = self.quiet_wait(self.census_wait)
+        self.assertEqual(output["state"], "no-checks", output["reason"])
+        self.assertEqual(output["observation"]["configured"]["workflows"], [])
+        self.assertFalse([entry for entry in self.rest_requests() if "/actions/workflows" in entry["args"][1]])
+
+    def test_a_commit_whose_only_runs_are_unbound_ends_no_checks(self) -> None:
+        # A default-branch commit keeps getting scheduled and dispatched runs,
+        # which say nothing about it.
+        nightly = {".github/workflows/nightly.yml": "on:\n  schedule:\n    - cron: '0 3 * * *'\n"}
+        self.write_scenario(commit=self.merge_commit(), census=[census(self.merge_run(101, "schedule", name="Nightly"))],
+                            workflowDirs={self.MERGE: nightly})
+        _, output = self.quiet_wait(lambda *extra, **options: self.commit_wait("--all-workflows", *extra, **options))
+        self.assertEqual(output["state"], "no-checks", output["reason"])
+        self.assertEqual(output["observation"]["configured"]["idle"], ["nightly.yml"])
+        self.assertEqual([run["id"] for run in output["observation"]["unboundRuns"]], [101])
+
+    def test_a_commit_no_workflow_runs_for_ends_no_checks(self) -> None:
+        self.write_scenario(commit=self.merge_commit(), census=[census()], workflowDirs={self.MERGE: None})
+        result, output = self.quiet_wait(lambda *extra, **options: self.commit_wait("--all-workflows", *extra, **options))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["state"], "no-checks", output["reason"])
+        recorded = dict(output["observation"]["configured"])
+        self.assertTrue(recorded.pop("since"))
+        self.assertEqual(recorded, {"workflows": [], "unread": [], "idle": [], "requiredChecks": [], "requiredWorkflows": []})
+        self.assertIn("no workflow file in .github/workflows at the head starts on an event that runs for it", output["reason"])
+        self.assertNotIn("requires", output["reason"])
+        # A commit has no base whose protection could require a check.
+        self.assertFalse([entry for entry in self.rest_requests() if "branches/" in entry["args"][1]])
 
     def lagging(self, listed: list[dict], hidden: list[dict], unread: list[int] = (), **scenario: object) -> dict:
         """A scenario whose run listing filtered by head_sha leaves out HIDDEN, and the runs of the UNREAD suites.
@@ -4650,6 +5330,12 @@ class WaitCommandsTest(unittest.TestCase):
         with self.assertRaises(kgr_github.WaitError) as caught:
             kgr_github.Gh.fail(failed, status=500, request="GET repos/owner/repo/compare/a404...b404")
         self.assertFalse(kgr_github.not_found(caught.exception))
+        # Without a status, only the words count, never the digits, such as in a REST hold's end.
+        self.assertFalse(kgr_github.not_found(kgr_github.WaitError("gh: took 404123 microseconds")))
+        self.assertTrue(kgr_github.not_found(kgr_github.WaitError("gh: Not Found")))
+        # A rate limit or a transient failure never says what exists.
+        self.assertFalse(kgr_github.not_found(kgr_github.RateLimited("GitHub REST retry-after holds requests until 2026-12-19T14:52:31.404000Z")))
+        self.assertFalse(kgr_github.not_found(kgr_github.TransientError("GitHub does not serve run 101 yet: Not Found", status=404)))
 
     def test_all_workflows_waits_for_a_run_the_listing_leaves_out_and_github_does_not_name(self) -> None:
         # Without the check suites, the one listed run that passed would make the census complete.
@@ -4698,7 +5384,7 @@ class WaitCommandsTest(unittest.TestCase):
                 self.assertGreater(output["metrics"]["retries"], 0)
 
     def test_a_failed_last_read_keeps_what_the_wait_still_waited_for(self) -> None:
-        self.write_scenario(pull=pull("b111111111111111111111111111111111111111", []), failFrom=1)
+        self.write_scenario(pull=self.landed_pull(merge_tree="tree-merged"), failFrom=1)
         state = self.directory / "merge.json"
         arguments = (DELIVERY, "wait", "pr-merged", "--repo", "owner/repo", "--pr", "7",
                      "--head", "b111111111111111111111111111111111111111", "--interval", "0.05", "--state", str(state))
@@ -4712,7 +5398,7 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertTrue(output["reason"].startswith("deadline reached; pull request remains open; the last read failed: "), output["reason"])
 
     def test_an_interrupted_wait_keeps_what_it_still_waited_for(self) -> None:
-        self.write_scenario(pull=pull("b111111111111111111111111111111111111111", []))
+        self.write_scenario(pull=self.landed_pull(merge_tree="tree-merged"))
         state = self.directory / "merge.json"
         arguments = [sys.executable, str(DELIVERY), "wait", "pr-merged", "--repo", "owner/repo", "--pr", "7",
                      "--head", "b111111111111111111111111111111111111111", "--interval", "0.05", "--state", str(state), "--json"]
@@ -4725,7 +5411,7 @@ class WaitCommandsTest(unittest.TestCase):
         stdout, _ = process.communicate(timeout=PROCESS_GUARD)
         self.assertEqual(json.loads(stdout)["state"], "cancelled")
         # Resumed with GitHub unreachable, it still says what it waited for.
-        self.write_scenario(pull=pull("b111111111111111111111111111111111111111", []), failFrom=0)
+        self.write_scenario(pull=self.landed_pull(merge_tree="tree-merged"), failFrom=0)
         _, output = self.run_json(*arguments[1:-1], "--deadline", self.short_deadline())
         self.assertTrue(output["reason"].startswith("deadline reached; pull request remains open; the last read failed: "), output["reason"])
 

@@ -107,6 +107,8 @@ type
     procedure Describe(const ANode: TGocciaASTNode; const AIndex: Integer);
     procedure VisitNode(const ANode: TGocciaASTNode);
     function IsWrittenByPreprocessor(const ANode: TGocciaASTNode): Boolean;
+    function HasWrittenParentheses(
+      const AExpression: TGocciaExpression): Boolean;
   public
     constructor Create(const AOriginMap: TGocciaOriginMap;
       const AExpressions: Boolean);
@@ -186,9 +188,10 @@ function MappedOffset(const AOriginMap: TGocciaOriginMap;
   const AOffset: Integer; const ABias: TGocciaOriginBias): Integer;
 
 { `goccia:ast`'s parse(source, options) as JSON text: source (newlines
-  normalized to LF), comments, root and, with tokens, tokens. AOptions is the
-  host's language profile; jsx, module, tokens, expressions and fileName are
-  the call's options. A syntax error raises EGocciaASTSyntaxError with the
+  normalized to LF), comments, root and, with tokens, tokens. AOptions carries
+  the language compatibility modes for this parse (the host's, or the call's
+  `compat` override); jsx, module, tokens, expressions and fileName are the
+  call's other options. A syntax error raises EGocciaASTSyntaxError with the
   message parse reports. }
 type
   EGocciaASTSyntaxError = class(Exception);
@@ -866,6 +869,19 @@ begin
   Result := not (StartExact and EndExact);
 end;
 
+{ True when AExpression is in parentheses that a preprocessor wrote, as the JSX
+  transformer does around an element after `new` and around a container's
+  comparison: their `(` is no copy of the file's text. }
+function TASTFlattener.HasWrittenParentheses(
+  const AExpression: TGocciaExpression): Boolean;
+var
+  Offset: Integer;
+begin
+  Result := Assigned(FOriginMap) and
+    not FOriginMap.MapVerbatim(AExpression.ParenStartOffset,
+      AExpression.ParenStartOffset + 1, Offset);
+end;
+
 procedure TASTFlattener.VisitNode(const ANode: TGocciaASTNode);
 var
   Kind: string;
@@ -911,7 +927,8 @@ begin
   if FExpressions and (ANode is TGocciaExpression) then
   begin
     Expression := TGocciaExpression(ANode);
-    Parenthesized := Expression.HasParenRange;
+    Parenthesized := Expression.HasParenRange and
+      not HasWrittenParentheses(Expression);
     for I := Expression.TypeAssertionCount - 1 downto 0 do
     begin
       Assertion := Expression.TypeAssertions[I];

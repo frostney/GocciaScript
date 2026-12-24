@@ -87,4 +87,10 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
     expect(nf.formatRange(-0, 10n)).toBe(nf.formatRange(-0, 10));
     expect(nf.formatRange("-1e-400", 10n)).toBe(nf.formatRange(-0, 10));
   });
+
+  test.runIf(hasFullICU)("formatRange strips the trailing zeros of each whole end with trailingZeroDisplay stripIfInteger", () => {
+    const nf = new Intl.NumberFormat("en", { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" });
+    expect(nf.formatRange(1, 2)).toBe("1–2");
+    expect(nf.formatRange(1, 2.5)).toBe("1–2.50");
+  });
 });

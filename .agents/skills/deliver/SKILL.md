@@ -40,7 +40,9 @@ starts by itself, a deploy or promotion step its instructions or workflows
 define, a nightly build, or nothing. Read project instructions, delivery
 documentation and actual workflows to learn which; do not assume production or
 choose among ambiguous destinations. Where the repository configures no
-deployment, `merged` ends at the confirmed merge.
+deployment, `merged` ends at the confirmed merge, once any live verifier
+that [applies after the merge](#live-verifier-after-the-merge) has passed on
+the merged revision.
 
 A delivery request authorizes the in-scope development, validation, publication,
 feedback handling and Git operations needed for its endpoint. For `merged`
@@ -53,6 +55,23 @@ specific unresolved destination, provider, new infrastructure, spending or other
 choice. Repair an existing integration workflow when an established
 in-scope defect blocks delivery; do not replace its provider or invent a new
 service as an incidental fix.
+
+### Live verifier after the merge
+
+A Definition of Done can name a live verifier: a command or check that
+exercises a change as its user would. After the merge, run each verifier that
+the `DEFINITION_OF_DONE.md` nearest each area the change touches names for
+the part of the change in that area, unless it limits that verifier to
+before the merge, to another environment than the one the merged revision
+reaches (the deployment, or the merged revision itself where nothing
+deploys), or to other kinds of change. A verifier it names with no such limit
+runs after the merge. One it limits that way does not run after the merge,
+and its run before the merge does not stand in for the check after it: where a
+deployment carries the merged revision, still verify the required behavior
+there, as the deployment path below says, through `/test-against-spec` and by
+a means that environment allows. Where nothing deploys, the confirmed merge
+delivers the change. When a verifier that applies cannot run where the merged
+revision reaches, report that as the blocker.
 
 ## Delivery settings
 
@@ -76,10 +95,12 @@ remote default branch, reads the frontmatter of `ORCHESTRATION.md` beside
 - `fallback`: why the tip could not be fetched, when it could not.
 
 Read every other repository rule delivery applies at that commit too, with
-`git show <commit>:<prefix><file>`: the rest of `ORCHESTRATION.md` and what
-`AGENTS.md`, delivery documentation and workflows say about merging, deploying
-or delivery. Set aside the checkout's copies; `differs` only says which of the
-two loaded files were already out of date. A branch that changes these files,
+`git show <commit>:<prefix><file>`: the rest of `ORCHESTRATION.md`, the live
+verifier named by the `DEFINITION_OF_DONE.md` nearest each area the change
+touches, with what it says of [when it runs](#live-verifier-after-the-merge),
+and what `AGENTS.md`, delivery documentation and workflows say about merging,
+deploying or delivery. Set aside the checkout's copies; `differs` only says
+which of the two loaded files were already out of date. A branch that changes these files,
 the work item's own included, governs nothing until it is merged: a change does
 not set the terms of its own delivery. When the remote cannot be reached or
 fetched, the script reads the tip the clone last fetched. With no git
@@ -148,10 +169,24 @@ workflow invoked returns to its caller.
   fix layer. Ready for review alone does not satisfy this endpoint.
 - For `merged`, recheck readiness and use `git-workflow` to merge the
   authorized ordinary PR or complete native stack as soon as it is ready.
-  Confirm the merge: the PR or stack reports merged and the remote default
-  branch contains the integrated revision. A partial prefix below a required
-  fix layer is not done. A PR that is a layer of a native stack merges with
-  its stack: while layers above it are not ready, merging it alone is the
+  Confirm the merge: the PR or stack reports merged, or is `landed` as
+  below, and the remote default branch contains the integrated revision.
+  Then remove merged worktrees as `git-workflow`'s
+  [Merge](../git-workflow/SKILL.md#merge) says.
+  After a merge call that answers an error or does not report a merge, check
+  whether the change landed, as `git-workflow`'s
+  [Merge](../git-workflow/SKILL.md#merge) says, before retrying. When
+  `pr-merged` reports `landed` naming a commit, close the pull request and
+  each issue it closes as that result says; it then counts as merged at that
+  commit, which is the integrated revision to verify and deliver. When the
+  base's push workflows did not run for that commit, report it; a dispatched
+  run counts only under `delivery-wait`'s
+  [dispatch rules](../delivery-wait/SKILL.md#results) and when its commit
+  contains the named one. A `landed` result naming no commit is not a merge:
+  find where the change went and report it. A partial prefix below a
+  required fix layer is not done. A PR that is a layer of a native stack
+  merges with its stack: while layers above it are not ready, merging it
+  alone is the
   person's decision under the stack reference's
   [merge rules](../git-workflow/references/github-stacks.md#submit-validate-and-merge),
   so finish its readiness and ask.
@@ -165,14 +200,17 @@ workflow invoked returns to its caller.
   records on the default branch's tip, such as a repository dispatch, so
   passing push CI alone does not show a deployment that started that way. Only after that wait reports the merged revision deployed,
   verify its destination, delivered revision or artifact provenance, and the
-  required behavior in that environment. A deployment that a later merge
+  required behavior in that environment, with the Definition of Done's live
+  verifier where [it applies after the merge](#live-verifier-after-the-merge).
+  A deployment that a later merge
   superseded or held is still pending: await the one that carries the merged
   revision. When later commits are included, verify that the delivered
   revision contains the integrated change and that its acceptance evidence
   still applies. A green deployment job or merge alone is insufficient.
-- Where the repository configures no deployment, say so in the report and
-  finish at the confirmed merge. Do not ask for a destination nobody
-  configured, and do not create one.
+- Where the repository configures no deployment, say so in the report, run
+  the Definition of Done's live verifier on the merged revision where
+  [it applies after the merge](#live-verifier-after-the-merge), and finish.
+  Do not ask for a destination nobody configured, and do not create one.
 
 Delegated work runs through the same skills. A worker packet routes each step
 it hands over through the skill that owns it, such as `/implement`,
@@ -214,8 +252,8 @@ invoke `/create-release` from this single-item loop or use a milestone release
 as a substitute for integration delivery. A configured nightly integration is
 the repository's delivery when its revision and behavior are verified. A
 project with only a release path and no integration destination configures no
-deployment: `merged` ends at the confirmed merge, and the release stays with
-its milestone. Ask for a delivery decision only when the repository's
+deployment, so `merged` ends as it does wherever nothing deploys, and the
+release stays with its milestone. Ask for a delivery decision only when the repository's
 configuration names a destination and leaves it ambiguous or unusable.
 
 ## Decisions and defects
@@ -293,7 +331,10 @@ whole report, including tables and parenthetical remarks, following
 [Left open block](../agent-writing/SKILL.md#end-with-a-left-open-block).
 
 Call remote CI green, or a PR ready, only after `delivery-wait` reports it
-satisfied for the current head commit, and then say so in plain words. Call a
+satisfied for the current head commit, and then say so in plain words. A
+`no-checks` result means the head has no remote CI: say that instead, and
+rest readiness on the local gate result, as
+[pr-readiness](../address-feedback/references/pr-readiness.md) says. Call a
 local check passing from its actual result on the tested content. Treat a
 failure as flaky or transient only after its failing log shows it is
 intermittent. Blaming something other than the change, or leaving the failure

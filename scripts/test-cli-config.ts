@@ -648,7 +648,8 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
     };
 
     // Every key ConfineConfigOutputPaths confines and every caller of PinInsideConfigDirectory
-    // must refuse a lone surrogate rather than dropping it into '..' or replacing it with U+FFFD/'?'.
+    // must refuse a lone surrogate rather than dropping it into '..' or replacing it with U+FFFD/'?',
+    // and an embedded NUL rather than writing or copying the file named before it.
     const surrogateCases: { label: string; config: string; bin: string; args: string[] }[] = [
       {
         label: "config log with lone surrogate parent escape",
@@ -746,6 +747,24 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
         bin: RUNNER,
         args: ["-P", "sb-write.js"],
       },
+      {
+        label: "config log with an embedded NUL in its filename",
+        config: '{"log": "./pwn.log\\u0000zzz"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config sandbox.copy file with an embedded NUL",
+        config: '{"sandbox": {"copy": ["./app.js\\u0000zzz=/s.txt"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-read.js"],
+      },
+      {
+        label: "config sandbox.copy-rw file with an embedded NUL",
+        config: '{"sandbox": {"copy-rw": ["./app.js\\u0000zzz=/s.txt"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-read.js"],
+      },
     ];
 
     for (const c of surrogateCases) {
@@ -778,6 +797,157 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
         assertOutsideUntouched("config bundler output to hard-linked file", hardlinkRes.combined);
       } finally {
         rmSync(hardlinkGbc, { force: true });
+      }
+
+      // Guard: when a config sets output and source-map derives its default path beside it, the
+      // derived .map goes through the same pinned, no-follow route as the .gbc beside it.
+      const derivedGbc = join(proj, "derived.gbc");
+      const derivedMap = join(proj, "derived.map");
+      linkSync(outsideSecretPath, derivedMap);
+      try {
+        writeFileSync(join(proj, "goccia.json"), '{"output": "./derived.gbc", "source-map": ""}\n');
+        const derivedHardlinkRes = runCwd(BUNDLER, ["app.jsx"], proj, { env: ASCII_LOCALE, expectFail: true });
+        if (derivedHardlinkRes.exitCode !== 1 || !derivedHardlinkRes.combined.includes("not a plain file with a single link"))
+          throw new Error(
+            `config bundler derived source map to hard-linked file should exit 1 and be refused by CreateHostOutputStream, got exit ${derivedHardlinkRes.exitCode}: ${derivedHardlinkRes.combined}`,
+          );
+        assertOutsideUntouched("config bundler derived source map to hard-linked file", derivedHardlinkRes.combined);
+
+        // Bare CLI --source-map deriving beside a config-set output stays confined too.
+        writeFileSync(join(proj, "goccia.json"), '{"output": "./derived.gbc"}\n');
+        const bareCliMapRes = runCwd(BUNDLER, ["--source-map", "app.jsx"], proj, {
+          env: ASCII_LOCALE,
+          expectFail: true,
+        });
+        if (bareCliMapRes.exitCode !== 1 || !bareCliMapRes.combined.includes("not a plain file with a single link"))
+          throw new Error(
+            `config bundler output with bare --source-map to hard-linked map should exit 1 and be refused by CreateHostOutputStream, got exit ${bareCliMapRes.exitCode}: ${bareCliMapRes.combined}`,
+          );
+        assertOutsideUntouched(
+          "config bundler output with bare --source-map to hard-linked map",
+          bareCliMapRes.combined,
+        );
+      } finally {
+        rmSync(derivedGbc, { force: true });
+        rmSync(derivedMap, { force: true });
+      }
+
+      // Guard: a symlink at the derived .map path is refused at config confinement time before compiling,
+      // both with config "source-map": "" (naming "source-map") and bare CLI --source-map (naming "output").
+      symlinkSync(outsideSecretPath, derivedMap);
+      try {
+        for (const row of [
+          {
+            label: "config bundler derived source map to symlink",
+            config: '{"output": "./derived.gbc", "source-map": ""}\n',
+            args: ["app.jsx"],
+            expectedKey: '"source-map"',
+          },
+          {
+            label: "config bundler output with bare --source-map to symlink",
+            config: '{"output": "./derived.gbc"}\n',
+            args: ["--source-map", "app.jsx"],
+            expectedKey: '"output"',
+          },
+        ]) {
+          writeFileSync(join(proj, "goccia.json"), row.config);
+          const derivedSymlinkRes = runCwd(BUNDLER, row.args, proj, { env: ASCII_LOCALE, expectFail: true });
+          if (
+            derivedSymlinkRes.exitCode !== 1 ||
+            !derivedSymlinkRes.combined.includes(row.expectedKey) ||
+            !derivedSymlinkRes.combined.includes("is a symbolic link") ||
+            !derivedSymlinkRes.combined.includes("--source-map=<path>")
+          )
+            throw new Error(
+              `${row.label} should exit 1 naming ${row.expectedKey} with 'is a symbolic link' and '--source-map=<path>', got exit ${derivedSymlinkRes.exitCode}: ${derivedSymlinkRes.combined}`,
+            );
+          if (existsSync(derivedGbc))
+            throw new Error(`${row.label} should refuse before writing derived.gbc`);
+          assertOutsideUntouched(row.label, derivedSymlinkRes.combined);
+        }
+      } finally {
+        rmSync(derivedGbc, { force: true });
+        rmSync(derivedMap, { force: true });
+      }
+
+      // Guard: directory output in config already confines derived .map descendants.
+      const dirOut = join(proj, "dir-out");
+      mkdirSync(dirOut);
+      const dirOutMap = join(dirOut, "app.map");
+      linkSync(outsideSecretPath, dirOutMap);
+      try {
+        writeFileSync(join(proj, "goccia.json"), '{"output": "./dir-out", "source-map": ""}\n');
+        const dirDerivedRes = runCwd(BUNDLER, ["app.jsx"], proj, { env: ASCII_LOCALE, expectFail: true });
+        if (dirDerivedRes.exitCode !== 1 || !dirDerivedRes.combined.includes("not a plain file with a single link"))
+          throw new Error(
+            `config bundler directory output derived source map to hard-linked file should exit 1 and be refused, got exit ${dirDerivedRes.exitCode}: ${dirDerivedRes.combined}`,
+          );
+        assertOutsideUntouched(
+          "config bundler directory output derived source map to hard-linked file",
+          dirDerivedRes.combined,
+        );
+      } finally {
+        rmSync(dirOut, { recursive: true, force: true });
+      }
+
+      // Guard: under extends, a derived map is confined to the config directory that declared output.
+      const extChild = join(proj, "ext-child");
+      mkdirSync(extChild);
+      const extGbc = join(proj, "ext-out.gbc");
+      const extMap = join(proj, "ext-out.map");
+      try {
+        writeFileSync(join(proj, "ext-base.json"), '{"output": "./ext-out.gbc"}\n');
+        writeFileSync(join(extChild, "goccia.json"), '{"extends": "../ext-base.json", "source-map": ""}\n');
+        writeFileSync(join(extChild, "sub.jsx"), "const h = () => null;\nconst v = <div />;\n");
+        runCwd(BUNDLER, ["sub.jsx"], extChild, { env: ASCII_LOCALE });
+        if (!existsSync(extGbc) || !existsSync(extMap))
+          throw new Error("config extends derived source map should write ext-out.gbc and ext-out.map in base dir");
+        rmSync(extGbc, { force: true });
+        rmSync(extMap, { force: true });
+
+        linkSync(outsideSecretPath, extMap);
+        const extHardlinkRes = runCwd(BUNDLER, ["sub.jsx"], extChild, { env: ASCII_LOCALE, expectFail: true });
+        if (extHardlinkRes.exitCode !== 1 || !extHardlinkRes.combined.includes("not a plain file with a single link"))
+          throw new Error(
+            `config extends derived source map to hard-linked file should exit 1 and be refused, got exit ${extHardlinkRes.exitCode}: ${extHardlinkRes.combined}`,
+          );
+        assertOutsideUntouched("config extends derived source map to hard-linked file", extHardlinkRes.combined);
+        rmSync(extGbc, { force: true });
+        rmSync(extMap, { force: true });
+
+        symlinkSync(outsideSecretPath, extMap);
+        for (const row of [
+          {
+            label: "config extends derived source map to symlink",
+            childConfig: '{"extends": "../ext-base.json", "source-map": ""}\n',
+            args: ["sub.jsx"],
+          },
+          {
+            label: "config extends bare --source-map to symlink",
+            childConfig: '{"extends": "../ext-base.json"}\n',
+            args: ["--source-map", "sub.jsx"],
+          },
+        ]) {
+          writeFileSync(join(extChild, "goccia.json"), row.childConfig);
+          const extSymlinkRes = runCwd(BUNDLER, row.args, extChild, { env: ASCII_LOCALE, expectFail: true });
+          if (
+            extSymlinkRes.exitCode !== 1 ||
+            !extSymlinkRes.combined.includes('"output"') ||
+            !extSymlinkRes.combined.includes("is a symbolic link") ||
+            !extSymlinkRes.combined.includes("--source-map=<path>")
+          )
+            throw new Error(
+              `${row.label} should exit 1 naming "output" with 'is a symbolic link' and '--source-map=<path>', got exit ${extSymlinkRes.exitCode}: ${extSymlinkRes.combined}`,
+            );
+          if (existsSync(extGbc))
+            throw new Error(`${row.label} should refuse before writing ext-out.gbc`);
+          assertOutsideUntouched(row.label, extSymlinkRes.combined);
+        }
+      } finally {
+        rmSync(extGbc, { force: true });
+        rmSync(extMap, { force: true });
+        rmSync(join(proj, "ext-base.json"), { force: true });
+        rmSync(extChild, { recursive: true, force: true });
       }
 
       const qDir = join(proj, "?");
@@ -925,6 +1095,37 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
     runCwd(BUNDLER, ["app.js"], proj, { env: utf8Env });
     if (!existsSync(join(proj, "café.gbc")))
       throw new Error("Config bundler output with accented path should write café.gbc under UTF-8");
+
+    // Guard: config-set bundler output with derived and explicit source-map writes cleanly,
+    // including "." as a directory output, while a command-line --output stays unconfined.
+    writeFileSync(join(proj, "goccia.json"), '{"output": "./ok-derived.gbc", "source-map": ""}\n');
+    runCwd(BUNDLER, ["app.jsx"], proj, { env: utf8Env });
+    if (!existsSync(join(proj, "ok-derived.gbc")) || !existsSync(join(proj, "ok-derived.map")))
+      throw new Error("Config bundler output with derived source-map should write ok-derived.gbc and ok-derived.map");
+    const derivedMapJson = JSON.parse(readFileSync(join(proj, "ok-derived.map"), "utf8"));
+    if (derivedMapJson.version !== 3)
+      throw new Error(`Derived source map should be valid v3 JSON, got: ${JSON.stringify(derivedMapJson)}`);
+
+    writeFileSync(join(proj, "goccia.json"), '{"output": "./ok-explicit.gbc", "source-map": "./custom.map"}\n');
+    runCwd(BUNDLER, ["app.jsx"], proj, { env: utf8Env });
+    if (!existsSync(join(proj, "ok-explicit.gbc")) || !existsSync(join(proj, "custom.map")))
+      throw new Error("Config bundler explicit source-map should write ok-explicit.gbc and custom.map");
+
+    writeFileSync(join(proj, "goccia.json"), '{"output": ".", "source-map": ""}\n');
+    runCwd(BUNDLER, ["app.jsx"], proj, { env: utf8Env });
+    if (!existsSync(join(proj, "app.gbc")) || !existsSync(join(proj, "app.map")))
+      throw new Error("Config bundler output '.' with derived source-map should write app.gbc and app.map");
+
+    const cliOutDir = join(tmp, "cli-out");
+    mkdirSync(cliOutDir, { recursive: true });
+    const cliOutGbc = join(cliOutDir, "cli.gbc");
+    const cliOutMap = join(cliOutDir, "cli.map");
+    writeFileSync(join(proj, "goccia.json"), '{"output": "./ignored.gbc", "source-map": ""}\n');
+    runCwd(BUNDLER, [`--output=${cliOutGbc}`, "app.jsx"], proj, { env: utf8Env });
+    if (!existsSync(cliOutGbc) || !existsSync(cliOutMap))
+      throw new Error("CLI --output with config derived source-map should stay unconfined and write cli.gbc and cli.map");
+    if (existsSync(join(proj, "ignored.gbc")) || existsSync(join(proj, "ignored.map")))
+      throw new Error("CLI --output should override config output and not write ignored.gbc or ignored.map");
 
     writeFileSync(join(proj, "café.txt"), "ACCENT_OK\n");
     writeFileSync(

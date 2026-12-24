@@ -3,7 +3,7 @@ description: The testing prelude's expect, its matchers and asymmetric matchers,
 features: [Goccia]
 ---*/
 
-import { expectClean, installTripwire } from "./helpers/tripwire.js";
+import { expectClean, installTripwire, withPrototypeAdditions } from "./helpers/tripwire.js";
 
 const wire = installTripwire();
 afterAll(() => wire.uninstall());
@@ -20,21 +20,55 @@ const valueChecked = (f) => {
   if (r.threw) throw r.error;
   return r.hits.filter((h) => !VALUE_READS.test(h));
 };
-const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error;
+const TypeErrorCtor = TypeError, NumberCtor = Number, RangeErrorCtor = RangeError, ErrorCtor = Error, PromiseCtor = Promise;
+
+// the other tests filter RegExp.prototype reads out (a strict comparison reads constructor); toEqual reads none
+test("toEqual compares RegExps without reading a RegExp.prototype member", () => {
+  const left = /a/g, right = /a/g, other = /a/i;
+  watched(() => {
+    expect(left).toEqual(right);
+    expect(left).not.toEqual(other);
+  });
+});
 
 test("the equality and value matchers", () => {
   const values = {
     map: new Map([[1, { a: [1, 2] }]]), set: new Set([1, "x"]), date: new Date(0), re: /a/g, err: new TypeError("t"),
     nested: { a: [1, { b: 2 }], s: Symbol.for("k") }, typed: new Uint8Array([1, 2]), str: "hello world",
+    numObj: new Number(1), boolObj: new Boolean(true), strObj: new String("a"),
+    buf: new Uint8Array([1, 2]).buffer, view: new DataView(new Uint8Array([1, 2]).buffer),
+    url: new URL("https://a.example/"),
   };
   const twin = {
     map: new Map([[1, { a: [1, 2] }]]), set: new Set(["x", 1]), date: new Date(0), re: /a/g, err: new TypeError("t"),
     nested: { a: [1, { b: 2 }], s: Symbol.for("k") }, typed: new Uint8Array([1, 2]), str: "hello world",
+    numObj: new Number(1), boolObj: new Boolean(true), strObj: new String("a"),
+    buf: new Uint8Array([1, 2]).buffer, view: new DataView(new Uint8Array([1, 2]).buffer),
+    url: new URL("https://a.example/"),
   };
+  const partialShape = {
+    nested: { a: [1, { b: 2 }] },
+    map: new Map([[1, { a: [1, 2] }]]),
+    set: new Set(["x", 1]),
+  };
+  const setActual = new Set([{ a: 1, b: 2 }]);
+  const setShape = new Set([{ a: 1 }]);
+  const mapActual = new Map([[{ k: 1, extra: 2 }, { a: 1, b: 2 }]]);
+  const mapShape = new Map([[{ k: 1 }, { a: 1 }]]);
+  const cyclicA = { v: 1, extra: 2 };
+  cyclicA.self = cyclicA;
+  const cyclicB = { v: 1 };
+  cyclicB.self = cyclicB;
+  // an expected Date and String object compare in full under toMatchObject
+  const fullShape = { date: new Date(0), strObj: new String("a") };
   expect(valueChecked(() => {
     expect(values).toEqual(twin);
     expect(values).toStrictEqual(twin);
-    expect(values).toMatchObject({ nested: { a: [1, { b: 2 }] } });
+    expect(values).toMatchObject(partialShape);
+    expect(setActual).toMatchObject(setShape);
+    expect(mapActual).toMatchObject(mapShape);
+    expect(cyclicA).not.toMatchObject(cyclicB);
+    expect(values).toMatchObject(fullShape);
     expect(values.str).toMatch("world");
     expect(values.str).toContain("lo w");
     expect([1, 2, 3]).toContain(2);
@@ -96,6 +130,157 @@ test("toThrow, snapshots, mocks and expect.extend", () => {
     expect.extend({ toBeTwo(actual) { return { pass: actual === 2, message: () => "not two" }; } });
     expect(2).toBeTwo();
   })).toEqual([]);
+});
+
+// a matcher added with expect.extend, its asymmetric form, and the equals and testers it is given
+let extendContext;
+expect.extend({
+  toBeEvenValue(actual) { return { pass: actual % 2 === 0, message: () => "odd" }; },
+  toKeepExtendContext() { extendContext = this; return { pass: true, message: () => "kept" }; },
+});
+expect(1).toKeepExtendContext();
+// the values first, then every case in one function, so that running them looks up nothing (building the values
+// asks the constructors, and a loop over a list would ask Array.prototype)
+const extendCases = () => {
+  const even = expect.toBeEvenValue(), odd = expect.not.toBeEvenValue();
+  const evenOne = expect.toBeEvenValue(1), evenOneAgain = expect.toBeEvenValue(1), evenList = expect.arrayContaining([even]);
+  const { equals } = extendContext;
+  const { iterableEquality, subsetEquality } = extendContext.utils;
+  const mod10 = (a, b) => (typeof a === "number" && typeof b === "number" ? a % 10 === b % 10 : undefined);
+  const v = {
+    setEven: new Set([4]), setMatcher: new Set([even]), mapOdd: new Map([["k", 3]]), mapMatcher: new Map([["k", odd]]),
+    setA: new Set([1, { a: [1] }]), setB: new Set([{ a: [1] }, 1]), mapA: new Map([[1, { a: 1 }]]), mapB: new Map([[1, { a: 1 }]]),
+    strA: new String("ab"), strB: new String("ab"), taA: new Uint8Array([1, 2]), taB: new Uint8Array([1, 2]),
+    shapeSetA: new Set([{ a: 1, b: 2 }]), shapeSetB: new Set([{ a: 1 }]), errA: new TypeError("t"), errB: new TypeError("t"),
+    dated: { d: new Date(0), r: /a/g }, datedTwin: { d: new Date(0), r: /a/g },
+  };
+  const testers = { iter: [iterableEquality], subset: [subsetEquality], both: [iterableEquality, subsetEquality], mod: [mod10], none: [] };
+  return () => {
+    expect({ n: 4, m: 3 }).toEqual({ n: even, m: odd });
+    expect({ n: 4 }).toStrictEqual({ n: even });
+    expect({ n: 4, m: 3 }).toMatchObject({ n: even });
+    expect(v.setEven).toEqual(v.setMatcher);
+    expect(v.mapOdd).toEqual(v.mapMatcher);
+    expect([2]).toEqual(evenList);
+    expect({ n: evenOne }).toEqual({ n: evenOneAgain });
+    expect(`${odd} ${even.toAsymmetricMatcher()}`).toBe("not.toBeEvenValue toBeEvenValue<>");
+    expect(equals({ k: undefined }, {}, testers.none, true)).toBe(false);
+    expect(equals([, 1], [undefined, 1], testers.none, true)).toBe(false);
+    expect(equals(v.setA, v.setB, testers.iter)).toBe(true);
+    expect(equals(v.mapA, v.mapB, testers.iter)).toBe(true);
+    expect(equals(v.strA, v.strB, testers.iter)).toBe(true);
+    expect(equals(v.taA, v.taB, testers.iter)).toBe(true);
+    expect(equals({ a: { x: 1, y: 2 } }, { a: { x: 1 } }, testers.subset)).toBe(true);
+    expect(equals(v.shapeSetA, v.shapeSetB, testers.both)).toBe(true);
+    expect(equals({ a: 1, b: [12] }, { a: 11, b: [2] }, testers.mod)).toBe(true);
+    expect(equals(v.errA, v.errB)).toBe(true);
+    expect(equals(v.dated, v.datedTwin)).toBe(true);
+  };
+};
+
+test("expect.extend's asymmetric form, and the equals and testers it is given", () => {
+  expect(valueChecked(extendCases())).toEqual([]);
+});
+
+test("expect.extend's asymmetric form, and the equals and testers it is given, with fields on the prototypes", () => {
+  const r = withPrototypeAdditions(extendCases(),
+    ["equals", "utils", "isNot", "next", "family", "text", "inverse", "sample", "done"]);
+  if (r.threw) throw r.error;
+  expect(r.hits).toEqual([]);
+});
+
+test("a script's changes to the prototypes and to a matcher leave expect.extend's verdicts alone", () => {
+  const even = expect.toBeEvenValue();
+  const { equals } = extendContext;
+  const { iterableEquality } = extendContext.utils;
+  const one = new Set([1]), two = new Set([2]), oneAgain = new Set([1]), map = new Map([[1, 1]]), mapAgain = new Map([[1, 1]]);
+  const testers = [iterableEquality];
+  even.asymmetricMatch = () => false;
+  even.toString = () => "replaced";
+  const saved = [Set.prototype.has, Map.prototype.get, Array.prototype[Symbol.iterator], Set.prototype[Symbol.iterator]];
+  const nothing = ({ *nothing() {} }).nothing;
+  Set.prototype.has = () => false;
+  Map.prototype.get = () => 0;
+  Array.prototype[Symbol.iterator] = nothing;
+  Set.prototype[Symbol.iterator] = nothing;
+  Object.prototype.pass = false;
+  try {
+    expect({ n: 4 }).toEqual({ n: even });
+    expect(even.toAsymmetricMatcher()).toBe("toBeEvenValue<>");
+    expect(equals(one, two, testers)).toBe(false);
+    expect(equals(one, oneAgain, testers)).toBe(true);
+    expect(equals(map, mapAgain, testers)).toBe(true);
+    expect(equals([1, 2], [1, 2], testers)).toBe(true);
+  } finally {
+    Set.prototype.has = saved[0];
+    Map.prototype.get = saved[1];
+    Array.prototype[Symbol.iterator] = saved[2];
+    Set.prototype[Symbol.iterator] = saved[3];
+    delete Object.prototype.pass;
+  }
+});
+
+// an async matcher and a sync one whose result is an object: the prelude settles the first inside a Promise of its own
+// and looks for a then on the second only where the result or a prototype below Object.prototype has one. The tripwire
+// leaves every Promise built-in an accessor, as a script could, so here the first is settled through the then the
+// realm started with; the cases that replace a Promise built-in a script can reach are in
+// tests/built-ins/Goccia/expect/extend.js, where they meet the built-ins as the realm made them
+expect.extend({
+  toBeEvenLater: async (actual) => ({ pass: actual % 2 === 0, message: () => "odd later" }),
+});
+// what a pending assertion settled with: its message when it rejected, "passed" otherwise
+const outcome = async (assertion) => {
+  try {
+    await assertion;
+    return "passed";
+  } catch (e) {
+    return e.message;
+  }
+};
+
+test("an async expect.extend matcher, awaited, looks up nothing a script can replace but the species then asks for", async () => {
+  const r = await wire.watchAsync(async () => {
+    await expect(4).toBeEvenLater();
+    await expect(3).not.toBeEvenLater();
+    const message = await outcome(expect(3).toBeEvenLater());
+    return message;
+  });
+  if (r.threw) throw r.error;
+  expect(r.value).toBe("odd later");
+  // the tripwire makes Promise.prototype.constructor a getter, which a script could have done too, so the library
+  // does not await the result but settles it through the realm's then, which asks the constructor for the species of
+  // the Promise it makes (ECMA-262 27.2.5.4 step 3, 7.3.22 SpeciesConstructor); that Promise is not the one the
+  // assertion returns, so what it answers changes nothing. The failure names its error as every failing assertion does
+  expect(r.hits.filter((h) => !VALUE_READS.test(h))).toEqual([
+    "Promise[Symbol.species] getter", "Promise[Symbol.species] getter", "Promise[Symbol.species] getter",
+    "Error.prototype.name set",
+  ]);
+});
+
+test("a then on Object.prototype makes no sync expect.extend result a thenable", () => {
+  Object.prototype.then = () => "replaced";
+  let returned, thrown;
+  try {
+    returned = expect(4).toBeEvenValue();
+    try {
+      expect(3).toBeEvenValue();
+    } catch (e) {
+      thrown = e.message;
+    }
+  } finally {
+    delete Object.prototype.then;
+  }
+  expect(returned).toBe(undefined);
+  expect(thrown).toBe("odd");
+});
+
+test("a sync expect.extend matcher reads no then from Object.prototype", () => {
+  const r = withPrototypeAdditions(() => {
+    expect(4).toBeEvenValue();
+    expect(3).not.toBeEvenValue();
+  }, ["then", "pass", "message"]);
+  if (r.threw) throw r.error;
+  expect(r.hits).toEqual([]);
 });
 
 test("expect.stringMatching with a string runs its own pattern", () => {

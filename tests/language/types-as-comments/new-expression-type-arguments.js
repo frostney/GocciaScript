@@ -350,3 +350,39 @@ test("long nested constructor comparisons with trailing unary minus evaluate the
 
   expect(result).toEqual([true, false, false, false, false]);
 });
+
+test("a number on the next line after a new expression's comparisons continues them in JavaScript", () => {
+  class One {
+    valueOf() {
+      return 1;
+    }
+  }
+  const two = 2;
+  // prettier-ignore
+  const result = new One < two >
+    0;
+
+  expect(result).toBe(true);
+});
+
+test("a regular expression after a new expression's comparisons is their operand in JavaScript", () => {
+  class One {
+    valueOf() {
+      return 1;
+    }
+  }
+  const two = 2;
+
+  expect(new One < two > /x/.test("x")).toBe(false);
+});
+
+test("a division in parentheses after a new expression's < is an operand in JavaScript", () => {
+  class One {
+    valueOf() {
+      return 1;
+    }
+  }
+  const four = 4;
+
+  expect(new One < (four / 2) > (0)).toBe(true);
+});

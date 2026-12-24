@@ -63,6 +63,17 @@ describe("ast.parse with expressions", () => {
     expect(kinds(result.root.children[0])).toEqual(["CallExpression"]);
   });
 
+  test("an enum member without an initializer reports no initializer, beside the initializers that are written", () => {
+    const source = "enum E { A, B = f(1), C }\n";
+    const result = parseExpressions(source);
+    const statement = result.root.children[0];
+
+    expect(statement.kind).toBe("EnumDeclaration");
+    expect(text(result, statement)).toBe("enum E { A, B = f(1), C }");
+    expect(shapeOf(result, statement)).toEqual(["CallExpression(f(1))"]);
+    expect(parse(source).root.children.map((node) => node.kind)).toEqual(["EnumDeclaration"]);
+  });
+
   test("a call reports its callee and arguments in source order", () => {
     const result = parseExpressions("f(a, 'b', ...c);\n");
     const call = firstExpression(result);
@@ -684,6 +695,67 @@ describe("ast.parse with expressions", () => {
 
     expect(findAll(result.root, "StringLiteral")).toEqual([]);
     expect(findAll(result.root, "ObjectExpression")).toEqual([]);
+  });
+
+  test("with jsx on, an element after new is the callee, without parentheses the file does not have", () => {
+    const source = "const a = new <Tag b={f(1)} />(2);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+    const created = find(result.root, "NewExpression");
+
+    expect(text(result, created)).toBe("new <Tag b={f(1)} />(2)");
+    expect(kinds(created)).toEqual(["JSXElement", "NumericLiteral"]);
+    expect(text(result, created.children[0])).toBe("<Tag b={f(1)} />");
+  });
+
+  test("with jsx on, an element after new, a comment and a line break is measured in the file", () => {
+    const source = "const a = new /*c*/\n  <Tag />(2);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+    const created = find(result.root, "NewExpression");
+
+    expect(text(result, created)).toBe("new /*c*/\n  <Tag />(2)");
+    expect(kinds(created)).toEqual(["JSXElement", "NumericLiteral"]);
+    expect(text(result, created.children[0])).toBe("<Tag />");
+  });
+
+  test("with jsx on, new with an element and no arguments ends where the element does", () => {
+    const source = "const a = new <Tag />;\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+    const created = find(result.root, "NewExpression");
+
+    expect(text(result, created)).toBe("new <Tag />");
+    expect(kinds(created)).toEqual(["JSXElement"]);
+  });
+
+  test("with jsx on, parentheses the file has around an element after new are reported", () => {
+    const source = "const a = new (<Tag />)(2);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.jsx" });
+
+    expect(text(result, find(result.root, "ParenthesizedExpression"))).toBe("(<Tag />)");
+  });
+
+  test("with jsx on, a comparison in a container has no parentheses the file does not have", () => {
+    const source =
+      "const view = <a b={i < n} c={(i < n)} {...i < n} d={(i)}>{i < n}{(i < n)}{(i)}</a>;\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.tsx" });
+
+    expect(
+      findAll(result.root, "BinaryExpression").map((node) => text(result, node)),
+    ).toEqual(["i < n", "i < n", "i < n", "i < n", "i < n"]);
+    expect(
+      findAll(result.root, "ParenthesizedExpression").map((node) => text(result, node)),
+    ).toEqual(["(i < n)", "(i)", "(i < n)", "(i)"]);
+  });
+
+  test("with jsx on, an expression after a decoded character reference is measured in the file", () => {
+    const source =
+      "const view = <a t=\"&amp;&amp;&#x1F600;\" u={f(1)}>\n  &copy;&lt; {g(2)}\n</a>; h(3);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.tsx" });
+
+    expect(findAll(result.root, "CallExpression").map((call) => text(result, call))).toEqual([
+      "f(1)",
+      "g(2)",
+      "h(3)",
+    ]);
   });
 
   test("a deeply nested expression does not exhaust the stack", () => {

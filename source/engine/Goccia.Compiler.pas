@@ -34,7 +34,8 @@ procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode); overl
   (16.1.7 GlobalDeclarationInstantiation), 2 eval code run in the global environment (19.2.1.3; strict eval
   code is goal 0) }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean = False;
-  Goal: Integer = 0; const DeclarationLocations: TModuleDeclarationLocations = nil): PFuncTemplate;
+  Goal: Integer = 0; const DeclarationLocations: TModuleDeclarationLocations = nil;
+  const ProfileSourceName: UnicodeString = ''): PFuncTemplate;
 
 threadvar
   { the eval code starts with a "use strict" directive the caller inserted to make it strict: not its value }
@@ -165,7 +166,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding;
+  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -356,7 +357,10 @@ begin
   CountStep;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
-     (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) then
+     (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) or
+     (ANode is TGocciaClassDeclaration) or
+     { a direct eval's code gets the bindings around it }
+     ((ANode is TGocciaIdentifierExpression) and (TGocciaIdentifierExpression(ANode).Name = 'eval')) then
   begin
     Found := True;
     Exit;
@@ -377,6 +381,7 @@ end;
 function IsReservedWord(const N: UnicodeString): Boolean; forward;
 { strict-types: opCheckType's code for a declaration (defined with the strict-types section) }
 function StrictTypeCode(const Annotation: string; Init: TGocciaExpression): Integer; forward;
+function StrictCodeOf(T: TGocciaLocalType): Integer; forward;
 
 procedure TPrivScan.VisitChild(const ANode: TGocciaASTNode);
 begin
@@ -601,11 +606,16 @@ type
 
   TJumpList = array of Integer;
 
+  TLoopClosures = (lcUnknown, lcNone, lcSome);
+
   TLoopInfo = record
     Labels: TStringList;     { labels that name this statement }
     BreakJumps: TJumpList;
     ContJumps: TJumpList;
     IsLoop: Boolean;
+    IsSwitch: Boolean;       { with neither set: a labelled statement, which only a break naming its label leaves }
+    Node: TGocciaASTNode;    { the loop statement, nil when it is no loop }
+    Closures: TLoopClosures; { whether Node makes a closure, scanned at the first jump that asks (EmitCloseLeft) }
     ScopeDepth: Integer;     { scope count when the loop/switch began }
     TryDepth: Integer;
     { the base register of the loop's per-iteration scope when its body makes a closure, else -1: a break or
@@ -617,6 +627,7 @@ type
   TFinallyInfo = record
     Block: TGocciaBlockStatement;   { finally body, nil for a catch-only try }
     ScopeDepth: Integer;
+    LoopDepth: Integer;             { with a Block: loop and switch count when the try statement began }
     IterReg: Integer;               { >= 0: a for-of loop's iterator, closed when a jump leaves the loop }
     UsingCap: Integer;              { >= 0: a using block's dispose capability, disposed when a jump leaves it }
     UsingAsync: Boolean;            { the block has an await using: its disposal awaits }
@@ -651,6 +662,8 @@ type
     { 10.4.4 whether a mapped arguments object's aliasing could show: a parameter (registers 1 .. NParamRegs)
       written, or the arguments object used other than by reading its properties }
     NParamRegs: Integer;
+    { strict-types: opCheckType's code for the values this function returns, 0 for none (EmitReturnCheck) }
+    RetType: Integer;
     ParamWritten, ArgsEscaped: Boolean;
     NoNewTarget: Boolean;   { goal 4: the caller has no non-arrow function around it (new.target a SyntaxError) }
     { goal 4: the eval's caller is a derived class constructor (or an arrow in one), so its this is checked as the
@@ -701,6 +714,7 @@ type
       compile does, and its time, at the line and column the parser recorded it at (ProfLine, ProfCol: the next
       CompileFunction's node, -1 none) }
     Prof: TGocciaCompileProfiler;
+    ProfName: UnicodeString;
     ProfLine, ProfCol: Integer;
     ProfPositions: TDictionary<PFuncTemplate, Int64>;
     { the statements and expressions left to compile before the next look at the run's deadline
@@ -710,6 +724,7 @@ type
       LimitCountdown down and looks at the run's limits when it runs out }
     procedure CountStep; inline;
     function ProfAt(N: TGocciaASTNode): TCompiler;
+    function Returning(const Annotation: string): TCompiler;
     procedure ProfNameAll(T: PFuncTemplate);
     procedure ProfExpr(E: TGocciaExpression);
   public
@@ -722,6 +737,7 @@ type
     NoIdentCheck: Boolean;
     PendingNoArguments: Boolean;
     PendingStaticBlock: Boolean;   { the next CompileFunction is a field initializer or static block (15.7.1: no arguments) }   { a function expression's own name: checked in its own context instead }
+    PendingRetType: Integer;       { opCheckType's code for the next CompileFunction's returned values (Returning) }
     ReturnLast: Boolean;            { the script returns the value of its last expression statement }
     Goal: Integer;                  { see CompileProgram; the top level of goals 1 and 2 declares globals }
     { the next CompileFunction's upvalues, in order (a lazy compile: the stub's) }
@@ -796,7 +812,9 @@ type
     function Here: Integer;
     function AddConst(V: TValue): Integer;
     function AtomConst(const S: UnicodeString): Integer;
+    function CheckedAtomConst(const S: UnicodeString; Limit: Integer): Integer;
     function NewIC(const Key: UnicodeString): Integer;
+    function SuperIC(const Key: UnicodeString): Integer;
     { registers }
     function AllocReg: Integer;
     function AllocRegs(N: Integer): Integer;
@@ -816,6 +834,7 @@ type
     function ResolveLocal(F: TFuncState; const N: UnicodeString; out Reg: Integer): Boolean;
     function ResolveUpval(F: TFuncState; const N: UnicodeString): Integer;
     procedure EmitCloseFrom(Depth: Integer);
+    procedure EmitCloseLeft(ScopeDepth, LoopDepth: Integer);
     { functions }
     procedure MakeLazyStub(T: PFuncTemplate; const Name: UnicodeString; Id: Integer; IsArrow, IsGenerator,
       IsAsync, IsMethod, IsClassCtor, IsDerived, ObjMeth, NoArgs, StaticBlk: Boolean);
@@ -877,7 +896,7 @@ type
     procedure FinishMappedArgTypes(PC: Integer);
     procedure RecordCallSite(Callee: TGocciaExpression);
     function ParamInTDZ(const N: UnicodeString; Reg: Integer): Boolean;
-    procedure FinallyAtDepth(B: TGocciaASTNode; Depth: Integer);
+    procedure FinallyOnExit(TryIndex: Integer);
     procedure MarkIterationScope(Body: TGocciaASTNode);
     procedure EmitIntrinsic(Idx, Base, Argc: Integer);
     procedure CompileKeyedValue(Init: TGocciaExpression; V, K: Integer);
@@ -951,6 +970,8 @@ type
     procedure CompileTry(S: TGocciaTryStatement);
     procedure ClearDeadAtSuspension(Dest, Operand: Integer);
     function TailEligible: Boolean;
+    procedure EmitReturnCheck(Reg, Line, Col: Integer);
+    procedure EmitReturnUndefined(Line, Col: Integer);
     procedure CollectTailCalls(E: TGocciaExpression);
     function IsTailCall(N: TObject): Boolean;
     procedure CompileReturn(S: TGocciaReturnStatement);
@@ -966,7 +987,7 @@ type
     procedure CompilePrivateGet(E: TGocciaPrivateMemberExpression; Dest: Integer; ThisDest: Integer = -1);
     function InDerivedCtor: Boolean;
     procedure LoadThis(Dest: Integer);
-    procedure BeginLoop(IsLoop: Boolean);
+    procedure BeginLoop(Loop: TGocciaASTNode; IsSwitch: Boolean = False);
     procedure EndLoop(ContTarget, BreakTarget: Integer);
     procedure EmitFinallyUnwind(ToTryDepth: Integer);
     { expressions }
@@ -999,12 +1020,14 @@ type
     procedure NoteWrite(const N: UnicodeString);
     function ImplicitArgumentsFirst: Boolean;
     function NoteWriteB(const N: UnicodeString): Boolean;
+    function CompileMethodRef(E: TGocciaExpression; Base: Integer): Boolean;
     procedure CompileCall(E: TGocciaCallExpression; Dest: Integer);
     procedure CompileNew(E: TGocciaNewExpression; Dest: Integer);
     function CompileArgs(Args: TObjectList<TGocciaExpression>; Base: Integer; out Spread: Boolean;
       CallNode: TGocciaASTNode): Integer;
     procedure CompileMember(E: TGocciaMemberExpression; Dest: Integer);
     function ChainBegin(var Saved: TJumpList): Boolean;
+    function ChainLand: Integer;
     procedure ChainEnd(IsLink: Boolean; var Saved: TJumpList; Dest: Integer);
     procedure ChainObject(E: TGocciaExpression);
     procedure ChainAdd(J: Integer);
@@ -1942,6 +1965,8 @@ begin
       H := (H + 1) and Mask;
     end;
   end;
+  if FS.NConsts > MAX_C_INDEX then
+    raise ECompileError.Create('Too many constants in one function: more than 16777216');
   if FS.NConsts >= Length(T^.Consts) then SetLength(T^.Consts, FS.NConsts * 2 + 8);
   Result := FS.NConsts;
   T^.Consts[Result] := V;
@@ -1973,6 +1998,8 @@ function TCompiler.NewICSlot: Integer;
 var T: PFuncTemplate;
 begin
   T := FS.Tpl;
+  if FS.NICs > MAX_C_INDEX then
+    raise ECompileError.Create('Too many inline caches in one function: more than 16777216');
   if FS.NICs >= Length(T^.ICs) then SetLength(T^.ICs, FS.NICs * 2 + 8);
   Result := FS.NICs;
   Inc(FS.NICs);
@@ -1985,10 +2012,24 @@ begin
   Result := AddConst(MkPtr(AtomOf(S)));
 end;
 
+function TCompiler.CheckedAtomConst(const S: UnicodeString; Limit: Integer): Integer;
+begin
+  Result := AtomConst(S);
+  if Result > Limit then
+    raise ECompileError.CreateFmt('Too many constants in one function: more than %d', [Limit + 1]);
+end;
+
 function TCompiler.NewIC(const Key: UnicodeString): Integer;
 begin
   Result := NewICSlot;
   FS.Tpl^.ICs[Result].Key := AtomOf(Key);
+end;
+
+function TCompiler.SuperIC(const Key: UnicodeString): Integer;
+begin
+  Result := NewIC(Key);
+  if Result > MAX_C_SIGNED_INDEX then
+    raise ECompileError.Create('Too many inline caches in one function: more than 8388608');
 end;
 
 { ---------------- registers and scopes ---------------- }
@@ -2037,13 +2078,21 @@ begin
   ProfCol := N.Column;
 end;
 
+{ strict-types: the function compiled next declares Annotation as its return type }
+function TCompiler.Returning(const Annotation: string): TCompiler;
+begin
+  Result := Self;
+  if ProfileStrictTypes and (Annotation <> '') then
+    PendingRetType := StrictCodeOf(ReturnAnnotationToLocalType(Annotation));
+end;
+
 { each function's final name and instruction count, from T down }
 procedure TCompiler.ProfNameAll(T: PFuncTemplate);
 var I: Integer; Pos: Int64; Name: UnicodeString;
 begin
   if (T = nil) or not ProfPositions.TryGetValue(T, Pos) then Exit;
   if T^.TopLevel then Name := '<module>' else Name := ProfTplName(T);
-  Prof.NameFunction(SourceName, Integer(Pos shr 32), Integer(Pos and $FFFFFFFF), Name, T^.CodeLen);
+  Prof.NameFunction(ProfName, Integer(Pos shr 32), Integer(Pos and $FFFFFFFF), Name, T^.CodeLen);
   for I := 0 to High(T^.Children) do ProfNameAll(T^.Children[I]);
 end;
 
@@ -2408,6 +2457,8 @@ begin
   T := F.Tpl;
   if ResolveLocal(F.Parent, N, Reg) then
   begin
+    if Length(T^.Upvals) >= MAX_UPVALS then
+      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
     MarkCaptured(F.Parent, Reg);
     F.AddUpvalName(N);
     SetLength(T^.Upvals, Length(T^.Upvals) + 1);
@@ -2417,6 +2468,8 @@ begin
   end;
   PIdx := ResolveUpval(F.Parent, N);
   if PIdx < 0 then Exit(-1);
+  if Length(T^.Upvals) >= MAX_UPVALS then
+    raise ECompileError.Create('Too many upvalues in one function: more than 65536');
   F.AddUpvalName(N);
   SetLength(T^.Upvals, Length(T^.Upvals) + 1);
   T^.Upvals[High(T^.Upvals)].FromParentLocal := False;
@@ -2431,6 +2484,25 @@ begin
   for I := FS.ScopeCount - 1 downto Depth do
     if FS.Scopes[I].Captured then begin Any := True; Base := FS.Scopes[I].BaseReg; end;
   if Any then Emit(Ins(opClose, Base, 0, 0));
+end;
+
+{ a jump out of the scopes from ScopeDepth on and the loops from LoopDepth on. An iteration before may have run code
+  that stands after the jump, so when one of these loops makes a closure, a scope around it can be captured although
+  its Captured flag does not say so yet: then all these scopes are closed }
+procedure TCompiler.EmitCloseLeft(ScopeDepth, LoopDepth: Integer);
+var I: Integer;
+begin
+  for I := LoopDepth to FS.LoopCount - 1 do
+  begin
+    if (FS.Loops[I].Node <> nil) and (FS.Loops[I].Closures = lcUnknown) then
+      if MakesClosure(FS.Loops[I].Node) then FS.Loops[I].Closures := lcSome else FS.Loops[I].Closures := lcNone;
+    if FS.Loops[I].Closures = lcSome then
+    begin
+      if ScopeDepth < FS.ScopeCount then Emit(Ins(opClose, FS.Scopes[ScopeDepth].BaseReg, 0, 0));
+      Exit;
+    end;
+  end;
+  EmitCloseFrom(ScopeDepth);
 end;
 
 { ---------------- identifiers ---------------- }
@@ -2559,7 +2631,7 @@ begin
     LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
-    Emit(Ins(opWithGet, Dest, T, AtomConst(N)) or (QWord(Ord(FS.Tpl^.IsStrict)) shl 63));
+    Emit(Ins(opWithGet, Dest, T, CheckedAtomConst(N, MAX_C_SIGNED_INDEX)) or (QWord(Ord(FS.Tpl^.IsStrict)) shl 63));
     { ThisReg: the reference's environment; a call's this, where an eval's variable environment (declarative)
       gives undefined }
     if ThisReg >= 0 then
@@ -2591,7 +2663,7 @@ var J, J2, T: Integer;
 begin
   J := EmitJ(opJUndef, Env, 0);
   { 9.1.1.2.5 SetMutableBinding of an object environment }
-  Emit(Ins(opWithSet, Env, Src, AtomConst(N)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
+  Emit(Ins(opWithSet, Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
   J2 := EmitJ(opJmp, 0, 0);
   PatchHere(J);
   StoreIdentStatic(N, Src, False);
@@ -2705,7 +2777,7 @@ begin
   if N = 'NaN' then begin LoadNumber(NaN, Dest); Exit; end;
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndex(AtomOf(N));
-  if U >= 0 then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
+  if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
   Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
 end;
 
@@ -2722,7 +2794,7 @@ begin
     LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
-    Emit(Ins(opWithSet, T, Src, AtomConst(N)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
+    Emit(Ins(opWithSet, T, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
     SetLength(Ends, Length(Ends) + 1);
     Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
     PatchHere(J);
@@ -2851,7 +2923,7 @@ begin
     end;
   end;
   U := GLexIndex(AtomOf(N));
-  if U >= 0 then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
+  if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
   Emit(Ins(opSetGlobal, Src, 0, NewIC(N)));
 end;
 
@@ -2963,6 +3035,8 @@ function TCompiler.ChildIndex(T: PFuncTemplate): Integer;
 var P: PFuncTemplate;
 begin
   P := FS.Tpl;
+  if Length(P^.Children) > MAX_C_INDEX then
+    raise ECompileError.Create('Too many nested functions in one function: more than 16777216');
   SetLength(P^.Children, Length(P^.Children) + 1);
   P^.Children[High(P^.Children)] := T;
   Result := High(P^.Children);
@@ -3059,7 +3133,7 @@ var Outer, F: TFuncState; T: PFuncTemplate; I, R, J, NP, HomeNop, NTNop, CtorNop
   ParamsClose: Boolean; ArgKeep: array of Integer; B: Integer; PLine, PCol: Integer; PPos: Int64;
   SavedTail, SavedLine, SavedCol, MapTypesNop: Integer;
   CovFnIdx: Integer; CovLocBody, CovDecl: TGocciaCoverageLoc; CovHas: Boolean;
-  VarTypes: TVarTypes; VarType: Byte;
+  VarTypes: TVarTypes; VarType: Byte; RetType: Integer;
 
   { strict-types: a parameter with a default has its annotation's type from its turn on. The value in Reg, the
     argument or the default, is checked there, and a failed check is located at the parameter }
@@ -3134,6 +3208,8 @@ begin
   PendingNoArguments := False;
   StaticBlk := PendingStaticBlock;
   PendingStaticBlock := False;
+  RetType := PendingRetType;
+  PendingRetType := 0;
   T^.IsArrow := IsArrow; T^.IsMethod := IsMethod; T^.IsClassCtor := IsClassCtor; T^.IsDerived := IsDerived;
   T^.IsGenerator := IsGenerator; T^.IsAsync := IsAsync;
   T^.RestReg := -1; T^.ArgsReg := -1; T^.HomeReg := -1; T^.NewTargetReg := -1; T^.AsyncReg := -1;
@@ -3158,6 +3234,9 @@ begin
   F.NoArguments := NoArgs;
   F.UsingCapReg := -1;
   F.IsStaticBlock := StaticBlk;
+  { a generator's or async function's annotation is the type of what the call gives, a generator object or a promise,
+    not of the value its body returns; a constructor has none }
+  if not IsGenerator and not IsAsync and not IsClassCtor then F.RetType := RetType;
   F.PrivState := -1;
   F.PrivBody := Body;
   F.PrivNodes := BodyNodes;
@@ -3174,12 +3253,14 @@ begin
     else if ProfLine >= 0 then begin PLine := ProfLine; PCol := ProfCol; end
     else begin PLine := T^.DeclLine; PCol := T^.DeclCol; end;
     ProfPositions.AddOrSetValue(T, (Int64(PLine) shl 32) or Int64(Cardinal(PCol)));
-    if Outer <> nil then Prof.EnterTemplate(ProfTplName(Outer.Tpl), Outer.Tpl^.CodeLen, Name, SourceName, PLine, PCol)
-    else Prof.EnterTemplate('', -1, '<module>', SourceName, 0, 0);
+    if Outer <> nil then Prof.EnterTemplate(ProfTplName(Outer.Tpl), Outer.Tpl^.CodeLen, Name, ProfName, PLine, PCol)
+    else Prof.EnterTemplate('', -1, '<module>', ProfName, 0, 0);
   end;
   ProfLine := -1;
   if Length(PresetUpvals) > 0 then
   begin
+    if Length(PresetUpvals) > MAX_UPVALS then
+      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
     SetLength(T^.Upvals, Length(PresetUpvals));
     for I := 0 to High(PresetUpvals) do
     begin
@@ -3667,7 +3748,11 @@ begin
       end
       else
         StmtNodes(Nodes);
-      Emit(Ins(opRetUndef, 0, 0, 0));
+      { strict-types: running off the end returns undefined, a failed check located at the body's closing brace }
+      Tmp := 0; K := 0;
+      if (F.RetType <> 0) and (Body.Span.Coordinates <> nil) then
+        Body.Span.Coordinates.PositionAtOffset(Body.Span.EndOffset - 1, Tmp, K);
+      EmitReturnUndefined(Tmp, K);
     end
     else if Body is TGocciaExpression then
     begin
@@ -3683,6 +3768,7 @@ begin
       end;
       ExprTo(TGocciaExpression(Body), Ret);
       TailCallCount := SavedTail;
+      EmitReturnCheck(Ret, Body.Line, Body.Column);
       Emit(Ins(opRet, Ret, 0, 0));
     end
     else
@@ -3722,7 +3808,7 @@ begin
   finally
     { back to the function around it }
     if (Prof <> nil) and (Outer <> nil) and ProfPositions.TryGetValue(Outer.Tpl, PPos) then
-      Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', SourceName, Integer(PPos shr 32),
+      Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', ProfName, Integer(PPos shr 32),
         Integer(PPos and $FFFFFFFF));
     FS := Outer;
     { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
@@ -3765,7 +3851,7 @@ begin
     { an arrow's own "use strict" directive makes its code strict (11.2.2) }
     if HasUseStrictDirective(AE.Body) then PendingStrict := 1;
     if CompileCoverage then CovFunctionNote(AE.Span, -1, '');
-    T := ProfAt(AE).CompileFunction(NameHint, AE.Parameters, AE.Body, True, False, False, False, False, AE.IsAsync);
+    T := ProfAt(AE).Returning(AE.ReturnType).CompileFunction(NameHint, AE.Parameters, AE.Body, True, False, False, False, False, AE.IsAsync);
     T^.SourceRange := AE.SourceRange;
     EmitClosure(Dest, T);
   end
@@ -3798,9 +3884,9 @@ begin
       if ObjLiteralMethod then CovFunctionNote(FE.Span, -1, '') else CovFunctionNote(FE.Span, -1, FE.Name);
     end;
     if FE.Name <> '' then
-      T := ProfAt(FE).CompileFunction(FE.Name, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync)
+      T := ProfAt(FE).Returning(FE.ReturnType).CompileFunction(FE.Name, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync)
     else
-      T := ProfAt(FE).CompileFunction(NameHint, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync);
+      T := ProfAt(FE).Returning(FE.ReturnType).CompileFunction(NameHint, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync);
     T^.SourceRange := FE.SourceRange;
     if NameScope then
     begin
@@ -4049,7 +4135,7 @@ begin
   begin
     U := AllocReg;
     LoadIdentInternal(EvalVarEnv, U);
-    Emit(Ins(opWithSet, U, Src, AtomConst(FD.Name)));
+    Emit(Ins(opWithSet, U, Src, CheckedAtomConst(FD.Name, MAX_WITH_SET_CONST)));
     FreeTo(U);
     Exit;
   end;
@@ -4302,7 +4388,7 @@ begin
   if EvalVarEnv = '' then Exit(False);
   U := AllocReg;
   LoadIdentInternal(EvalVarEnv, U);
-  Emit(Ins(opWithSet, U, R, AtomConst(N)));
+  Emit(Ins(opWithSet, U, R, CheckedAtomConst(N, MAX_WITH_SET_CONST)));
   FreeTo(U);
 end;
 
@@ -4620,7 +4706,7 @@ begin
       PendingStrict := Ord(FD.FunctionExpression.ParsedInStrictMode);
       NextSloppyEval := deuSloppyDirectEval in FD.FunctionExpression.DirectEvalUsage;
       if CompileCoverage then CovFunctionNote(FD.Span, -1, FD.Name);
-      T := ProfAt(FD.FunctionExpression).CompileFunction(FD.Name, FD.FunctionExpression.Parameters, FD.FunctionExpression.Body, False, False, False,
+      T := ProfAt(FD.FunctionExpression).Returning(FD.FunctionExpression.ReturnType).CompileFunction(FD.Name, FD.FunctionExpression.Parameters, FD.FunctionExpression.Body, False, False, False,
         False, FD.FunctionExpression.IsGenerator, FD.FunctionExpression.IsAsync);
       T^.SourceRange := FD.FunctionExpression.SourceRange;
       if GlobalTop then
@@ -5008,7 +5094,11 @@ end;
   ("%this", "#a", "a b", "") binds nothing: the compiler's own locals (%this, %home, %newtarget, a class's #name
   keys) have such names, and a member must not shadow them }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, Names, I: Integer;
+var Save, Obj, Reg, PrevReg, Names, I, T, S, J: Integer;
+  { the previous member's value is a Number the compiler knows (a numeric literal, or an auto-initialized member
+    counted from one), and which }
+  PrevKnown: Boolean; PrevValue: Double;
+  Lit: TGocciaLiteralExpression;
 begin
   Save := FS.FreeReg;
   Obj := AllocReg;
@@ -5021,13 +5111,60 @@ begin
   Reg := DeclareLocal(D.Name, True, D);
   Emit(Ins(opMov, Reg, Obj, 0));
   MarkInitialized(D.Name);
+  PrevReg := -1;
+  PrevKnown := False;
+  PrevValue := 0;
   for I := 0 to High(D.Members) do
   begin
     if D.Members[I].IsBinding then Reg := DeclareLocalInternal(D.Members[I].Name, True)
     else Reg := AllocReg;
-    ExprTo(D.Members[I].Initializer, Reg);
+    if Assigned(D.Members[I].Initializer) then
+    begin
+      ExprTo(D.Members[I].Initializer, Reg);
+      PrevKnown := False;
+      if D.Members[I].Initializer is TGocciaLiteralExpression then
+      begin
+        Lit := TGocciaLiteralExpression(D.Members[I].Initializer);
+        if Lit.Kind = lkNumber then
+        begin
+          PrevKnown := True;
+          PrevValue := Lit.NumberValue;
+        end;
+      end;
+    end
+    else if I = 0 then
+    begin
+      { an auto-initialized first member is 0 }
+      LoadNumber(0, Reg);
+      PrevKnown := True;
+      PrevValue := 0;
+    end
+    else if PrevKnown then
+    begin
+      { the previous value plus one, counted here: the previous member's value is a Number the compiler knows }
+      PrevValue := PrevValue + 1;
+      LoadNumber(PrevValue, Reg);
+    end
+    else
+    begin
+      { the previous value plus one, once it is seen to be a Number when the declaration runs: any other value
+        (a String, Symbol or BigInt, or a value no member may have) leaves nothing to count from, a TypeError
+        (the parser refuses one it can see is a literal of another type) }
+      NoteOffset(D.Span, D.Members[I].NameOffset);   { the TypeError is at the member's name }
+      T := AllocReg;
+      S := AllocReg;
+      Emit(Ins(opTypeof, T, PrevReg, 0));
+      LoadString('number', S);
+      J := EmitJ(opJSEq, T, S);
+      Emit(Ins(opThrowConst, 0, 4, AtomConst(UnicodeString(Format(SErrorEnumMemberAutoNotNumber,
+        [D.Members[I].Name, D.Members[I - 1].Name])))));
+      PatchHere(J);
+      FreeTo(T);
+      Emit(Ins(opAddI, Reg, PrevReg, 1));
+    end;
     if D.Members[I].IsBinding then MarkInitialized(D.Members[I].Name);
     Emit(Ins(opDefEnumMember, Obj, Reg, NewIC(D.Members[I].Name)));
+    PrevReg := Reg;
   end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
@@ -5053,6 +5190,18 @@ end;
   a function or a construction), keeps that type; every value stored into it is checked first (opCheckType), so
   a store that fails leaves the old value }
 
+{ opCheckType's code for a strict type, 0 for none }
+function StrictCodeOf(T: TGocciaLocalType): Integer;
+begin
+  case T of
+    sltInteger, sltFloat: Result := TYPE_NUMBER;
+    sltBoolean: Result := TYPE_BOOLEAN;
+    sltString: Result := TYPE_STRING;
+    sltReference: Result := TYPE_OBJECT;
+  else Result := 0;
+  end;
+end;
+
 { opCheckType's code for an annotation ('' none) or, without one, the initializer's evident type; 0 for none }
 function StrictTypeCode(const Annotation: string; Init: TGocciaExpression): Integer;
 var T: TGocciaLocalType;
@@ -5062,12 +5211,39 @@ begin
   if Annotation <> '' then T := TypeAnnotationToLocalType(Annotation)
   else if Init <> nil then T := InferLocalType(Init)
   else Exit;
-  case T of
-    sltInteger, sltFloat: Result := TYPE_NUMBER;
-    sltBoolean: Result := TYPE_BOOLEAN;
-    sltString: Result := TYPE_STRING;
-    sltReference: Result := TYPE_OBJECT;
+  Result := StrictCodeOf(T);
+end;
+
+{ strict-types: the value in Reg is what a function with a checked return type returns; a failed check is located at
+  Line and Col (0: where the compiler stands) }
+procedure TCompiler.EmitReturnCheck(Reg, Line, Col: Integer);
+var SavedLine, SavedCol: Integer;
+begin
+  if FS.RetType = 0 then Exit;
+  SavedLine := FS.CurLine;
+  SavedCol := FS.CurCol;
+  if Line > 0 then
+  begin
+    FS.CurLine := Line;
+    FS.CurCol := Col;
   end;
+  Emit(Ins(opCheckType, Reg, 0, FS.RetType));
+  FS.CurLine := SavedLine;
+  FS.CurCol := SavedCol;
+end;
+
+{ a return without a value: undefined, checked as any returned value is }
+procedure TCompiler.EmitReturnUndefined(Line, Col: Integer);
+var R: Integer;
+begin
+  if FS.RetType <> 0 then
+  begin
+    R := AllocReg;
+    Emit(Ins(opLoadUndef, R, 0, 0));
+    EmitReturnCheck(R, Line, Col);
+    FreeTo(R);
+  end;
+  Emit(Ins(opRetUndef, 0, 0, 0));
 end;
 
 function TCompiler.BindingType(const N: UnicodeString): Integer;
@@ -5607,7 +5783,7 @@ end;
 procedure TCompiler.CompileForOfUsingBody(S: TGocciaForOfStatement; V: Integer);
 var Cap, ExcReg, OuterTry, SavedCap, R: Integer;
 begin
-  BeginLoop(True);
+  BeginLoop(S);
   MarkIterationScope(S.Body);
   BeginUsingRegion(S.IsAwaitUsing, Cap, ExcReg, OuterTry, SavedCap);
   R := DeclareLocal(S.BindingName, True, S);
@@ -5664,7 +5840,8 @@ begin
   PatchHere(J);
 end;
 
-procedure TCompiler.BeginLoop(IsLoop: Boolean);
+{ Loop: the loop statement, nil for a switch or a labelled statement }
+procedure TCompiler.BeginLoop(Loop: TGocciaASTNode; IsSwitch: Boolean);
 begin
   if FS.LoopCount >= Length(FS.Loops) then SetLength(FS.Loops, FS.LoopCount * 2 + 8);
   with FS.Loops[FS.LoopCount] do
@@ -5675,7 +5852,10 @@ begin
     ScopeDepth := FS.ScopeCount;
     TryDepth := FS.TryCount;
   end;
-  FS.Loops[FS.LoopCount].IsLoop := IsLoop;
+  FS.Loops[FS.LoopCount].IsLoop := Loop <> nil;
+  FS.Loops[FS.LoopCount].Node := Loop;
+  FS.Loops[FS.LoopCount].Closures := lcUnknown;
+  FS.Loops[FS.LoopCount].IsSwitch := IsSwitch;
   FS.Loops[FS.LoopCount].IterBase := -1;
   FS.PendingLabels := nil;
   Inc(FS.LoopCount);
@@ -5699,28 +5879,70 @@ begin
   end;
 end;
 
-{ a finally block an abrupt exit runs where it leaves: its names resolve in the scope enclosing the try statement
-  (Depth scopes), so the scopes the exit leaves are hidden while it compiles; their registers stay allocated, so the
-  value on its way out and their locals are kept }
-procedure TCompiler.FinallyAtDepth(B: TGocciaASTNode; Depth: Integer);
-var Hidden: array of TScope; J, N, SavedCount, SavedWith: Integer;
+{ the finally block of FS.Tries[TryIndex], compiled where an abrupt exit leaves the try statement. The block stands
+  outside the statement: its names resolve in the scope enclosing it, and its jumps go to the loops and try
+  statements enclosing it. So the scopes, loops and try statements the exit leaves are hidden while it compiles, and
+  their records, which the block's own overwrite, are put back for the rest of the try block. The registers of the
+  hidden scopes stay allocated, so the value on its way out and their locals are kept }
+procedure TCompiler.FinallyOnExit(TryIndex: Integer);
+var Info: TFinallyInfo; Scopes: array of TScope; Loops: array of TLoopInfo; Tries: array of TFinallyInfo;
+  Names: array of UnicodeString; Funcs: array of TFuncState; ScopeNos, Kinds, Depths: array of Integer;
+  J, SavedScopes, SavedLoops, SavedTries, SavedWith, LeftWith: Integer;
 begin
-  SavedCount := FS.ScopeCount;
-  N := SavedCount - Depth;
-  if N <= 0 then begin FinallyStmt(B); Exit; end;
-  SetLength(Hidden, N);
-  for J := 0 to N - 1 do Hidden[J] := FS.Scopes[Depth + J];
+  Info := FS.Tries[TryIndex];
+  { a break or continue of the block leaves the try statement for good, and its own closing sees no hidden scope }
+  EmitCloseLeft(Info.ScopeDepth, Info.LoopDepth);
+  SavedScopes := FS.ScopeCount;
+  SavedLoops := FS.LoopCount;
+  SavedTries := FS.TryCount;
+  SavedWith := WithCount;
+  SetLength(Scopes, SavedScopes - Info.ScopeDepth);
+  for J := 0 to High(Scopes) do Scopes[J] := FS.Scopes[Info.ScopeDepth + J];
+  SetLength(Loops, SavedLoops - Info.LoopDepth);
+  for J := 0 to High(Loops) do Loops[J] := FS.Loops[Info.LoopDepth + J];
+  SetLength(Tries, SavedTries - TryIndex);
+  for J := 0 to High(Tries) do Tries[J] := FS.Tries[TryIndex + J];
   { the with statements inside the try statement are left too: their object environments are hidden with their
     scopes }
-  SavedWith := WithCount;
   while (WithCount > 0) and (WithFuncs[WithCount - 1] = FS) and (WithKinds[WithCount - 1] = 0) and
-        (WithScopes[WithCount - 1] > Depth) do Dec(WithCount);
-  FS.ScopeCount := Depth;
+        (WithScopes[WithCount - 1] > Info.ScopeDepth) do Dec(WithCount);
+  LeftWith := WithCount;
+  Names := Copy(WithNames, LeftWith, SavedWith - LeftWith);
+  Funcs := Copy(WithFuncs, LeftWith, SavedWith - LeftWith);
+  ScopeNos := Copy(WithScopes, LeftWith, SavedWith - LeftWith);
+  Kinds := Copy(WithKinds, LeftWith, SavedWith - LeftWith);
+  Depths := Copy(WithDepths, LeftWith, SavedWith - LeftWith);
+  FS.ScopeCount := Info.ScopeDepth;
+  FS.LoopCount := Info.LoopDepth;
+  FS.TryCount := TryIndex;
   try
-    FinallyStmt(B);
+    FinallyStmt(Info.Block);
   finally
-    for J := 0 to N - 1 do FS.Scopes[Depth + J] := Hidden[J];
-    FS.ScopeCount := SavedCount;
+    { a compile error in the block leaves its scopes and loops open }
+    while FS.ScopeCount > Info.ScopeDepth do
+    begin
+      Dec(FS.ScopeCount);
+      FreeAndNil(FS.Scopes[FS.ScopeCount]);
+    end;
+    while FS.LoopCount > Info.LoopDepth do
+    begin
+      Dec(FS.LoopCount);
+      FreeAndNil(FS.Loops[FS.LoopCount].Labels);
+    end;
+    for J := 0 to High(Scopes) do FS.Scopes[Info.ScopeDepth + J] := Scopes[J];
+    for J := 0 to High(Loops) do FS.Loops[Info.LoopDepth + J] := Loops[J];
+    for J := 0 to High(Tries) do FS.Tries[TryIndex + J] := Tries[J];
+    FS.ScopeCount := SavedScopes;
+    FS.LoopCount := SavedLoops;
+    FS.TryCount := SavedTries;
+    for J := 0 to High(Names) do
+    begin
+      WithNames[LeftWith + J] := Names[J];
+      WithFuncs[LeftWith + J] := Funcs[J];
+      WithScopes[LeftWith + J] := ScopeNos[J];
+      WithKinds[LeftWith + J] := Kinds[J];
+      WithDepths[LeftWith + J] := Depths[J];
+    end;
     WithCount := SavedWith;
   end;
 end;
@@ -5739,13 +5961,7 @@ begin
       EmitAsyncIterClose(-2 - FS.Tries[I].IterReg, T);
       FreeTo(T);
     end;
-    if Assigned(FS.Tries[I].Block) then
-    begin
-      Saved := FS.TryCount;
-      FS.TryCount := I;   { a jump inside the finally body must not re-run it }
-      FinallyAtDepth(FS.Tries[I].Block, FS.Tries[I].ScopeDepth);
-      FS.TryCount := Saved;
-    end;
+    if Assigned(FS.Tries[I].Block) then FinallyOnExit(I);
     if FS.Tries[I].UsingCap >= 0 then
     begin
       Saved := FS.TryCount;
@@ -5764,7 +5980,7 @@ begin
   begin
     if Lbl = '' then
     begin
-      if IsBreak or FS.Loops[I].IsLoop then begin Found := I; Break; end;
+      if FS.Loops[I].IsLoop or (IsBreak and FS.Loops[I].IsSwitch) then begin Found := I; Break; end;
     end
     else if Assigned(FS.Loops[I].Labels) and (FS.Loops[I].Labels.IndexOf(Lbl) >= 0) then
     begin
@@ -5776,7 +5992,7 @@ begin
   if Found < 0 then RaiseEarlyError('Illegal break or continue statement: no such target', Node);
   EmitFinallyUnwind(FS.Loops[Found].TryDepth);
   if FS.Loops[Found].IterBase >= 0 then Emit(Ins(opClose, FS.Loops[Found].IterBase, 0, 0))
-  else EmitCloseFrom(FS.Loops[Found].ScopeDepth);
+  else EmitCloseLeft(FS.Loops[Found].ScopeDepth, Found + 1);
   J := EmitJ(opJmp, 0, 0);
   if IsBreak then AddJump(FS.Loops[Found].BreakJumps, J) else AddJump(FS.Loops[Found].ContJumps, J);
 end;
@@ -5843,7 +6059,7 @@ begin
     StmtCore(St)
   else
   begin
-    BeginLoop(False);
+    BeginLoop(nil);
     StmtCore(St);
     EndLoop(Here, Here);
   end;
@@ -6177,7 +6393,7 @@ begin
   SetLength(FalseL, 0);
   HasCond := Assigned(S.Condition);
   if HasCond then BranchFalse(S.Condition, FalseL);
-  BeginLoop(True);
+  BeginLoop(S);
   Stmt(S.Body);
   ContTarget := Here;
   { per-iteration bindings: close the head scope's captures before the update (CreatePerIterationEnvironment);
@@ -6213,7 +6429,7 @@ begin
   Top := Here;
   SetLength(FalseL, 0);
   BranchFalse(S.Condition, FalseL);
-  BeginLoop(True);
+  BeginLoop(S);
   Stmt(S.Body);
   PatchTo(EmitJ(opJmp, 0, 0), Top);
   PatchListHere(FalseL);
@@ -6225,7 +6441,7 @@ var Top, Cont: Integer; TrueL: TJumpList; I: Integer;
 begin
   CheckStatementBody(S.Body, False, FS.Tpl^.IsStrict);
   Top := Here;
-  BeginLoop(True);
+  BeginLoop(S);
   Stmt(S.Body);
   Cont := Here;
   SetLength(TrueL, 0);
@@ -6311,7 +6527,7 @@ begin
       DeclareMatchBindings(S.MatchPattern);
       MatchTest(V, S.MatchPattern, MissL);
     end;
-    BeginLoop(True);
+    BeginLoop(S);
     MarkIterationScope(S.Body);
     Stmt(S.Body);
     PatchListHere(MissL);
@@ -6406,7 +6622,7 @@ begin
     { the binding has the value and the pattern took what it needs: nothing reads V before the next step writes
       it, so a value the body drops is not kept by the loop while the body awaits }
     Emit(Ins(opLoadUndef, V, 0, 0));
-    BeginLoop(True);
+    BeginLoop(S);
     MarkIterationScope(S.Body);
     Stmt(S.Body);
     PatchListHere(MissL);
@@ -6478,7 +6694,7 @@ begin
     BindPattern(S.BindingPattern, V, not S.IsVar, S.IsConst)
   else if Assigned(S.AssignmentTarget) then
     BindPattern(S.AssignmentTarget, V, False, False);
-  BeginLoop(True);
+  BeginLoop(S);
   MarkIterationScope(S.Body);
   Stmt(S.Body);
   PopScope;
@@ -6540,7 +6756,7 @@ begin
     FreeTo(T);
   end;
   JDefault := EmitJ(opJmp, 0, 0);
-  BeginLoop(False);
+  BeginLoop(nil, True);
   SetLength(Bodies, S.Cases.Count);
   for I := 0 to S.Cases.Count - 1 do
   begin
@@ -6592,6 +6808,7 @@ begin
     FS.Tries[FS.TryCount].IterReg := -1;
     FS.Tries[FS.TryCount].UsingCap := -1;
     FS.Tries[FS.TryCount].ScopeDepth := FS.ScopeCount;
+    FS.Tries[FS.TryCount].LoopDepth := FS.LoopCount;
     Inc(FS.TryCount);
     Outer := Emit(Ins(opTry, ExcReg, 1, 0));   { kind 1: finally }
   end
@@ -6708,11 +6925,12 @@ end;
 
 { 15.10.1 IsInTailPosition, for a return here: strict code of a function that is not a generator or async, with no
   try block, using declaration or for-of iterator that must act after the call (only a catch block without a
-  finally, or a finally block, is a tail position inside a try statement: those have left TryCount) }
+  finally, or a finally block, is a tail position inside a try statement: those have left TryCount), and no
+  strict-types check of what the call returns }
 function TCompiler.TailEligible: Boolean;
 begin
   Result := FS.Tpl^.IsStrict and not FS.Tpl^.IsGenerator and not FS.Tpl^.IsAsync and (FS.TryCount = 0) and
-    not FS.IsEvalOuter and not FS.IsLazyOuter and (FS.Parent <> nil);
+    not FS.IsEvalOuter and not FS.IsLazyOuter and (FS.Parent <> nil) and (FS.RetType = 0);
 end;
 
 { 15.10.2 HasCallInTailPosition: E's calls in tail position, through a conditional's branches, the right operand of
@@ -6759,8 +6977,10 @@ begin
   Result := False;
 end;
 
+{ strict-types checks the value the function gives its caller, so after the finally blocks and iterator closes that
+  can still replace it }
 procedure TCompiler.CompileReturn(S: TGocciaReturnStatement);
-var R, SavedTail: Integer;
+var R, V, SavedTail: Integer;
 begin
   if S.HasExpression and Assigned(S.Value) and FS.Tpl^.IsAsync and FS.Tpl^.IsGenerator then
   begin
@@ -6781,7 +7001,9 @@ begin
       R := FS.FreeReg;
       SavedTail := TailCallCount;
       if TailEligible then CollectTailCalls(S.Value);
-      Emit(Ins(opRet, ExprAny(S.Value), 0, 0));
+      V := ExprAny(S.Value);
+      EmitReturnCheck(V, S.Value.Line, S.Value.Column);
+      Emit(Ins(opRet, V, 0, 0));
       TailCallCount := SavedTail;
       FreeTo(R);
       Exit;
@@ -6789,13 +7011,14 @@ begin
     R := FS.FreeReg; AllocReg;
     ExprTo(S.Value, R);
     if FS.TryCount > 0 then EmitFinallyUnwind(0);
+    EmitReturnCheck(R, S.Value.Line, S.Value.Column);
     Emit(Ins(opRet, R, 0, 0));
     FreeTo(R);
   end
   else
   begin
     if FS.TryCount > 0 then EmitFinallyUnwind(0);
-    Emit(Ins(opRetUndef, 0, 0, 0));
+    EmitReturnUndefined(S.Line, S.Column);
   end;
 end;
 
@@ -7193,7 +7416,7 @@ begin
           if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
           else LoadIdentInternal('%m' + IntToStr(J), R + 1);
         end;
-      Emit(Ins(opAddPriv, Obj, R or $8000, K));
+      Emit(Ins(opAddPriv, Obj, R, K or ADDPRIV_ACCESSOR));
     end;
     FreeTo(K);
   end;
@@ -7575,13 +7798,13 @@ begin
             case E.Kind of
               cekMethod:
                 begin
-                  T := ProfAt(E.MethodNode).CompileFunction(PrivKeyName(E.Name), E.MethodNode.Parameters, E.MethodNode.Body, False,
+                  T := ProfAt(E.MethodNode).Returning(E.MethodNode.ReturnType).CompileFunction(PrivKeyName(E.Name), E.MethodNode.Parameters, E.MethodNode.Body, False,
                     True, False, False, E.MethodNode.IsGenerator, E.MethodNode.IsAsync);
                   T^.SourceRange := E.MethodNode.SourceRange;
                 end;
               cekGetter:
                 begin
-                  T := CompileFunction('get ' + PrivKeyName(E.Name), NoParams, E.GetterNode.Body, False, True,
+                  T := Returning(E.GetterNode.ReturnType).CompileFunction('get ' + PrivKeyName(E.Name), NoParams, E.GetterNode.Body, False, True,
                     False, False, False, False);
                   T^.SourceRange := E.GetterNode.SourceRange;
                 end;
@@ -7611,7 +7834,7 @@ begin
           if E.Kind = cekMethod then
           begin
             if CompileCoverage then CovFunctionNote(E.MethodNode.Span, ElementStartOf(E), '');
-            T := ProfAt(E.MethodNode).CompileFunction(Name, E.MethodNode.Parameters, E.MethodNode.Body, False, True, False, False,
+            T := ProfAt(E.MethodNode).Returning(E.MethodNode.ReturnType).CompileFunction(Name, E.MethodNode.Parameters, E.MethodNode.Body, False, True, False, False,
               E.MethodNode.IsGenerator, E.MethodNode.IsAsync);
             T^.SourceRange := E.MethodNode.SourceRange;
             EmitClosure(Tmp, T);
@@ -7623,16 +7846,23 @@ begin
           if E.Kind in [cekGetter, cekAccessor] then
           begin
             if CompileCoverage and (E.Kind = cekGetter) then CovFunctionNote(E.GetterNode.Span, ElementStartOf(E), '');
-            if KeyReg < 0 then T := CompileFunction('get ' + Name, NoParams, E.GetterNode.Body, False, True, False,
+            if KeyReg < 0 then T := Returning(E.GetterNode.ReturnType).CompileFunction('get ' + Name, NoParams, E.GetterNode.Body, False, True, False,
               False, False, False)
-            else T := CompileFunction('', NoParams, E.GetterNode.Body, False, True, False, False, False, False);
+            else T := Returning(E.GetterNode.ReturnType).CompileFunction('', NoParams, E.GetterNode.Body, False, True, False, False, False, False);
             T^.SourceRange := E.GetterNode.SourceRange;
             EmitClosure(Tmp, T);
             if KeyReg >= 0 then Emit(Ins(opSetFnName, Tmp, KeyReg, 1));
             { GocciaScript's auto-accessor is an enumerable property }
-            if E.Kind = cekAccessor then R := Tmp or $8000 else R := Tmp;
-            if KeyReg >= 0 then Emit(Ins(opDefGetterC, Target, R, KeyReg))
-            else Emit(Ins(opDefGetter, Target, R, AtomConst(Name)));
+            if KeyReg >= 0 then
+            begin
+              if E.Kind = cekAccessor then Emit(Ins(opDefGetterC, Target, Tmp, KeyReg or DEF_ACCESSORC_ENUM))
+              else Emit(Ins(opDefGetterC, Target, Tmp, KeyReg));
+            end
+            else
+            begin
+              if E.Kind = cekAccessor then Emit(Ins(opDefGetter, Target, Tmp, CheckedAtomConst(Name, MAX_C_SIGNED_INDEX) or DEF_ACCESSOR_ENUM))
+              else Emit(Ins(opDefGetter, Target, Tmp, CheckedAtomConst(Name, MAX_C_SIGNED_INDEX)));
+            end;
           end;
           if E.Kind in [cekSetter, cekAccessor] then
           begin
@@ -7645,7 +7875,7 @@ begin
             EmitClosure(Tmp, T);
             if KeyReg >= 0 then Emit(Ins(opSetFnName, Tmp, KeyReg, 2));
             if KeyReg >= 0 then Emit(Ins(opDefSetterC, Target, Tmp, KeyReg))
-            else Emit(Ins(opDefSetter, Target, Tmp, AtomConst(Name)));
+            else Emit(Ins(opDefSetter, Target, Tmp, CheckedAtomConst(Name, MAX_C_SIGNED_INDEX)));
           end;
           CovMute := False;
           if (KeyReg >= 0) and (Length(E.Decorators) = 0) and (E.Kind <> cekAccessor) then FreeTo(KeyReg)
@@ -7927,8 +8157,19 @@ begin
   FreeTo(Save);
 end;
 
+{ the parser closes a parenthesized optional chain, (a?.b), in a one-element sequence, so that what follows the
+  parentheses is no part of the chain. The parentheses keep the reference (13.2.9.2): this is the chain in them,
+  and E itself when it is no such sequence }
+function ChainInParentheses(E: TGocciaExpression): TGocciaExpression;
+begin
+  Result := E;
+  if (E is TGocciaSequenceExpression) and (TGocciaSequenceExpression(E).Expressions.Count = 1) then
+    Result := TGocciaSequenceExpression(E).Expressions[0];
+end;
+
 procedure TCompiler.CompileUnary(E: TGocciaUnaryExpression; Dest: Integer);
-var Save, ObjSave, R, K, J, CI: Integer; M: TGocciaMemberExpression; WEnds, SavedJ: TJumpList;
+var Save, ObjSave, R, K, J: Integer; Operand: TGocciaExpression; M: TGocciaMemberExpression;
+  WEnds, SavedJ: TJumpList;
 begin
   NoBareYield(E.Operand);
   Save := FS.FreeReg;
@@ -7980,21 +8221,22 @@ begin
       end;
     gttVoid: begin ExprAny(E.Operand); Emit(Ins(opLoadUndef, Dest, 0, 0)); end;
     gttDelete:
-      if E.Operand is TGocciaPrivateMemberExpression then
-        RaiseEarlyError('Private fields can not be deleted', E.Operand)
-      else
       begin
-        if (E.Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(E.Operand).ObjectExpr is TGocciaSuperExpression) then
+        { parentheses around the operand keep its reference, those around an optional chain too }
+        Operand := ChainInParentheses(E.Operand);
+        if Operand is TGocciaPrivateMemberExpression then
+          RaiseEarlyError('Private fields can not be deleted', Operand)
+        else if (Operand is TGocciaMemberExpression) and (TGocciaMemberExpression(Operand).ObjectExpr is TGocciaSuperExpression) then
         begin
           { 13.5.1.2 step 5.a: the reference is evaluated, then a super reference is a ReferenceError }
-          M := TGocciaMemberExpression(E.Operand);
+          M := TGocciaMemberExpression(Operand);
           if M.Computed then EvalSuperRef('', M.PropertyExpression, R, K, M.ObjectExpr) else EvalSuperRef(M.PropertyName, nil, R, K, M.ObjectExpr);
           Emit(Ins(opThrowConst, 0, 1, 0));
         end
-        else if E.Operand is TGocciaMemberExpression then
+        else if Operand is TGocciaMemberExpression then
         begin
           { the operand ends an optional chain: a short-circuit makes the delete true (13.5.1.2 step 2) }
-          M := TGocciaMemberExpression(E.Operand);
+          M := TGocciaMemberExpression(Operand);
           ChainLink := False;
           ChainBegin(SavedJ);
           ChainObject(M.ObjectExpr);
@@ -8017,21 +8259,20 @@ begin
           end
           else
             Emit(Ins(opDelProp, Dest, R, AtomConst(M.PropertyName)));
-          if Length(ChainJumps) > 0 then
+          J := ChainLand;
+          if J >= 0 then
           begin
-            J := EmitJ(opJmp, 0, 0);
-            for CI := 0 to High(ChainJumps) do PatchHere(ChainJumps[CI]);
             Emit(Ins(opLoadTrue, Dest, 0, 0));
             PatchHere(J);
           end;
           ChainJumps := SavedJ;
         end
-        else if E.Operand is TGocciaIdentifierExpression then
-          CompileDeleteIdent(TGocciaIdentifierExpression(E.Operand).Name, Dest)
+        else if Operand is TGocciaIdentifierExpression then
+          CompileDeleteIdent(TGocciaIdentifierExpression(Operand).Name, Dest)
         else
         begin
           { not a reference: evaluated for its effects, then true }
-          ExprTo(E.Operand, Dest);
+          ExprTo(Operand, Dest);
           Emit(Ins(opLoadTrue, Dest, 0, 0));
         end;
       end;
@@ -8080,9 +8321,88 @@ begin
   Result := -1;
 end;
 
+{ a call's callee or a template's tag E that is a property reference: its value goes to Base and its this value to
+  Base + 1 (13.3.6.2 EvaluateCall). False, with nothing emitted, when E is none. A chain in parentheses
+  ends at them: a short-circuit makes both undefined, and the call goes on to reject the value }
+function TCompiler.CompileMethodRef(E: TGocciaExpression; Base: Integer): Boolean;
+var Target: TGocciaExpression; M: TGocciaMemberExpression; P: TGocciaPrivateMemberExpression; K: Integer;
+  SavedJ: TJumpList;
+begin
+  Target := ChainInParentheses(E);
+  Result := (Target is TGocciaMemberExpression) or (Target is TGocciaPrivateMemberExpression);
+  if not Result then Exit;
+  if Target <> E then
+  begin
+    ChainLink := False;   { the parentheses start a chain of their own }
+    ChainBegin(SavedJ);
+  end;
+  if Target is TGocciaPrivateMemberExpression then
+  begin
+    P := TGocciaPrivateMemberExpression(Target);
+    ChainObject(P.ObjectExpr);
+    ExprTo(P.ObjectExpr, Base + 1);
+    ChainLink := False;
+    if P.Optional then ChainAdd(EmitJ(opJNullish, Base + 1, 0));
+    K := AllocReg;
+    LoadIdent(PrivKeyName(P.PrivateName), K, P);
+    Emit(Ins(opGetPriv, Base, Base + 1, K));
+    FreeTo(K);
+  end
+  else
+  begin
+    M := TGocciaMemberExpression(Target);
+    if M.ObjectExpr is TGocciaSuperExpression then
+    begin
+      LoadThis(Base + 1);
+      if M.Computed then CompileSuperMember('', M.PropertyExpression, Base, M.ObjectExpr)
+      else CompileSuperMember(M.PropertyName, nil, Base, M.ObjectExpr);
+    end
+    else if not M.Computed and not M.Optional and
+       (((M.ObjectExpr is TGocciaIdentifierExpression) and PureRead(M.ObjectExpr)) or
+        ((M.ObjectExpr is TGocciaThisExpression) and not FS.IsArrow)) then
+    begin
+      { a receiver in a register of its own: one instruction copies it to this and reads the method }
+      K := ExprAny(M.ObjectExpr);
+      NoteMemberPosition(M);
+      Emit(Ins(opGetMethod, Base, K, NewIC(M.PropertyName)));
+    end
+    else
+    begin
+      ChainObject(M.ObjectExpr);
+      ExprTo(M.ObjectExpr, Base + 1);
+      ChainLink := False;
+      if M.Optional then ChainAdd(EmitJ(opJNullish, Base + 1, 0));
+      if M.Computed then
+      begin
+        K := AllocReg;
+        ExprTo(M.PropertyExpression, K);
+        NoteMemberPosition(M);
+        Emit(Ins(opGetElem, Base, Base + 1, K));
+        FreeTo(K);
+      end
+      else
+      begin
+        NoteMemberPosition(M);
+        Emit(Ins(opGetProp, Base, Base + 1, NewIC(M.PropertyName)));
+      end;
+    end;
+  end;
+  if Target <> E then
+  begin
+    K := ChainLand;
+    if K >= 0 then
+    begin
+      Emit(Ins(opLoadUndef, Base, 0, 0));
+      Emit(Ins(opLoadUndef, Base + 1, 0, 0));
+      PatchHere(K);
+    end;
+    ChainJumps := SavedJ;
+  end;
+end;
+
 procedure TCompiler.CompileCall(E: TGocciaCallExpression; Dest: Integer);
-var Base, Argc, K: Integer; M: TGocciaMemberExpression; Spread: Boolean; J: Integer; NullJ: Integer; UndefThis: Boolean;
-  Reuse: Boolean; EvalHint, EvalDescConst: Integer; F: TFuncState; Callee: TGocciaExpression; ParenChain: Boolean;
+var Base, Argc: Integer; Spread: Boolean; J: Integer; UndefThis: Boolean;
+  Reuse: Boolean; EvalHint, EvalDescConst: Integer; F: TFuncState;
   IsLink: Boolean; SavedJ: TJumpList; Tail: Boolean;
 begin
   if IsPreludeDefine(E) then
@@ -8094,18 +8414,6 @@ begin
   UndefThis := False;
   EvalHint := 0;
   EvalDescConst := 0;
-  { (a?.b)(...): the parser closes the parenthesized chain in a one-element sequence; the call keeps its
-    reference (13.2.10.1 returns the reference) and so its this, but the parentheses end the chain: a nullish
-    base gives an undefined callee, which the call rejects }
-  Callee := E.Callee;
-  ParenChain := False;
-  if (Callee is TGocciaSequenceExpression) and (TGocciaSequenceExpression(Callee).Expressions.Count = 1) and
-     ((TGocciaSequenceExpression(Callee).Expressions[0] is TGocciaMemberExpression) or
-      (TGocciaSequenceExpression(Callee).Expressions[0] is TGocciaPrivateMemberExpression)) then
-  begin
-    Callee := TGocciaSequenceExpression(Callee).Expressions[0];
-    ParenChain := True;
-  end;
   { a destination that is the newest temporary can be the call's base: the result lands in place, without a
     move (no part of the call expression can read a temporary it did not allocate) }
   Reuse := (Dest >= 1) and (Dest = FS.FreeReg - 1) and not IsVarReg(Dest);
@@ -8119,60 +8427,8 @@ begin
     Base := FS.FreeReg;
     AllocRegs(2);  { callee, this }
   end;
-  NullJ := -1;
-  if Callee is TGocciaMemberExpression then
-  begin
-    M := TGocciaMemberExpression(Callee);
-    if M.ObjectExpr is TGocciaSuperExpression then
-    begin
-      LoadThis(Base + 1);
-      if M.Computed then CompileSuperMember('', M.PropertyExpression, Base, M.ObjectExpr)
-      else CompileSuperMember(M.PropertyName, nil, Base, M.ObjectExpr);
-    end
-    else if not M.Computed and not M.Optional and
-       (((M.ObjectExpr is TGocciaIdentifierExpression) and PureRead(M.ObjectExpr)) or
-        ((M.ObjectExpr is TGocciaThisExpression) and not FS.IsArrow)) then
-    begin
-      { a receiver in a register of its own: one instruction copies it to this and reads the method }
-      if not ParenChain then ChainObject(M.ObjectExpr);
-      K := ExprAny(M.ObjectExpr);
-      ChainLink := False;
-      NoteMemberPosition(M);
-      Emit(Ins(opGetMethod, Base, K, NewIC(M.PropertyName)));
-    end
-    else
-    begin
-      if not ParenChain then ChainObject(M.ObjectExpr);
-      ExprTo(M.ObjectExpr, Base + 1);
-      ChainLink := False;
-      if M.Optional then NullJ := EmitJ(opJNullish, Base + 1, 0);
-      if M.Computed then
-      begin
-        K := AllocReg;
-        ExprTo(M.PropertyExpression, K);
-        NoteMemberPosition(M);
-        Emit(Ins(opGetElem, Base, Base + 1, K));
-        FreeTo(Base + 2);
-      end
-      else
-      begin
-        NoteMemberPosition(M);
-        Emit(Ins(opGetProp, Base, Base + 1, NewIC(M.PropertyName)));
-      end;
-    end;
-  end
-  else if Callee is TGocciaPrivateMemberExpression then
-  begin
-    { obj.#m(...): this is obj }
-    if not ParenChain then ChainObject(TGocciaPrivateMemberExpression(Callee).ObjectExpr);
-    ExprTo(TGocciaPrivateMemberExpression(Callee).ObjectExpr, Base + 1);
-    ChainLink := False;
-    if TGocciaPrivateMemberExpression(Callee).Optional then NullJ := EmitJ(opJNullish, Base + 1, 0);
-    K := AllocReg;
-    LoadIdent(PrivKeyName(TGocciaPrivateMemberExpression(Callee).PrivateName), K, Callee);
-    Emit(Ins(opGetPriv, Base, Base + 1, K));
-    FreeTo(Base + 2);
-  end
+  if CompileMethodRef(E.Callee, Base) then
+    { obj.m(...), obj.#m(...), super.m(...): the value and its this are loaded }
   else if (E.Callee is TGocciaSuperExpression) and FS.IsArrow then
   begin
     { super(...) in an arrow: the enclosing derived constructor, its new.target and its this binding }
@@ -8225,20 +8481,6 @@ begin
     ChainLink := False;
     UndefThis := True;   { the call sets this to undefined (bit 40) }
   end;
-  if ParenChain and (NullJ >= 0) then
-  begin
-    J := EmitJ(opJmp, 0, 0);
-    PatchHere(NullJ);
-    Emit(Ins(opLoadUndef, Base, 0, 0));
-    Emit(Ins(opLoadUndef, Base + 1, 0, 0));
-    PatchHere(J);
-    NullJ := -1;
-  end
-  else if NullJ >= 0 then
-  begin
-    ChainAdd(NullJ);
-    NullJ := -1;
-  end;
   { a direct eval: a call of the identifier eval, whatever binding holds it (a parameter, a var, a with object or
     an eval environment): the call is direct when the value is %eval% (13.3.6.1 step 6) }
   if (E.Callee is TGocciaIdentifierExpression) and (TGocciaIdentifierExpression(E.Callee).Name = 'eval') and
@@ -8249,10 +8491,10 @@ begin
     if FS.Tpl^.IsStrict then EvalHint := 2
     else EvalHint := Ord((FS.Parent = nil) and (Goal in [1, 2])) * 2 + 1;
     { in function code the eval code gets the call site's bindings }
-    if FS.Parent <> nil then EvalDescConst := AtomConst(BuildEvalDesc) + 1
+    if FS.Parent <> nil then EvalDescConst := CheckedAtomConst(BuildEvalDesc, MAX_C_INDEX - 1) + 1
     else if ((Goal in [0, 1, 2]) and TopLevelBlockBindings) or (Goal = 3) then
       { (a module's top level always: its this is undefined, and its imports are its names) }
-      EvalDescConst := AtomConst(BuildEvalDescTop) + 1;
+      EvalDescConst := CheckedAtomConst(BuildEvalDescTop, MAX_C_INDEX - 1) + 1;
   end;
   if E.Optional then ChainAdd(EmitJ(opJNullish, Base, 0));
   Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
@@ -8320,7 +8562,7 @@ begin
     Emit(Ins(opGetSuper, Dest, H, -1 - K));
   end
   else
-    Emit(Ins(opGetSuper, Dest, H, NewIC(Key)));
+    Emit(Ins(opGetSuper, Dest, H, SuperIC(Key)));
   FreeTo(Save);
 end;
 
@@ -8340,7 +8582,7 @@ begin
     ExprTo(KeyExpr, K);
     KeyOp := -1 - K;
   end
-  else KeyOp := NewIC(Key);
+  else KeyOp := SuperIC(Key);
   H := HomeRegister(SuperNode);
   if H < 0 then
   begin
@@ -8452,7 +8694,7 @@ begin
     ExprTo(KeyExpr, K);
     KeyOp := -1 - K;
   end
-  else KeyOp := NewIC(Key);
+  else KeyOp := SuperIC(Key);
   H := HomeRegister(SuperNode);
   if H < 0 then
   begin
@@ -8480,15 +8722,24 @@ begin
   end;
 end;
 
+{ the end of a chain that short-circuits: they land here, where the caller loads what they give, and the whole
+  chain's value jumps over that. The result is that jump, for the caller to patch; -1 when nothing short-circuits }
+function TCompiler.ChainLand: Integer;
+var I: Integer;
+begin
+  if Length(ChainJumps) = 0 then Exit(-1);
+  Result := EmitJ(opJmp, 0, 0);
+  for I := 0 to High(ChainJumps) do PatchHere(ChainJumps[I]);
+end;
+
 { the outermost node of a chain: its short-circuits land here and give Dest undefined }
 procedure TCompiler.ChainEnd(IsLink: Boolean; var Saved: TJumpList; Dest: Integer);
-var J, I: Integer;
+var J: Integer;
 begin
   if IsLink then Exit;
-  if Length(ChainJumps) > 0 then
+  J := ChainLand;
+  if J >= 0 then
   begin
-    J := EmitJ(opJmp, 0, 0);
-    for I := 0 to High(ChainJumps) do PatchHere(ChainJumps[I]);
     Emit(Ins(opLoadUndef, Dest, 0, 0));
     PatchHere(J);
   end;
@@ -8496,7 +8747,7 @@ begin
 end;
 
 { the object or callee E of a chain node is a link of its chain when it is a member, call or private member
-  expression (a parenthesized one is a sequence: it ends its own chain) }
+  expression (a parenthesized chain is a sequence: it ends its own chain) }
 procedure TCompiler.ChainObject(E: TGocciaExpression);
 begin
   ChainLink := (E is TGocciaMemberExpression) or (E is TGocciaCallExpression) or (E is TGocciaPrivateMemberExpression);
@@ -8663,11 +8914,11 @@ begin
           if HasUseStrictDirective(TGocciaGetterExpression(P.Accessor).Body) then PendingStrict := 1;
           NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(P.Accessor).DirectEvalUsage;
           if CompileCoverage then CovFunctionNote(P.Accessor.Span, CoverageAccessorStart(P.Accessor.Span, P.Accessor.Span.StartOffset, 'get'), '');
-          T := CompileFunction('get ' + P.StaticKey, NoParams, TGocciaGetterExpression(P.Accessor).Body,
+          T := Returning(TGocciaGetterExpression(P.Accessor).ReturnType).CompileFunction('get ' + P.StaticKey, NoParams, TGocciaGetterExpression(P.Accessor).Body,
             False, True, False, False, False, False);
           T^.SourceRange := TGocciaGetterExpression(P.Accessor).SourceRange;
           EmitClosure(V, T);
-          Emit(Ins(opDefGetter, Obj, V or $8000, AtomConst(P.StaticKey)));
+          Emit(Ins(opDefGetter, Obj, V, CheckedAtomConst(P.StaticKey, MAX_C_SIGNED_INDEX) or DEF_ACCESSOR_ENUM));
         end;
       pstSetter:
         begin
@@ -8679,7 +8930,7 @@ begin
             TGocciaSetterExpression(P.Accessor).Body, False, True, False, False, False, False);
           T^.SourceRange := TGocciaSetterExpression(P.Accessor).SourceRange;
           EmitClosure(V, T);
-          Emit(Ins(opDefSetter, Obj, V or $8000, AtomConst(P.StaticKey)));
+          Emit(Ins(opDefSetter, Obj, V, CheckedAtomConst(P.StaticKey, MAX_C_SIGNED_INDEX) or DEF_ACCESSOR_ENUM));
         end;
       pstComputedGetter, pstComputedSetter:
         begin
@@ -8691,12 +8942,12 @@ begin
             if HasUseStrictDirective(TGocciaGetterExpression(Pair.Value).Body) then PendingStrict := 1;
             NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(Pair.Value).DirectEvalUsage;
             if CompileCoverage then CovFunctionNote(Pair.Value.Span, CoverageAccessorStart(Pair.Value.Span, Pair.Value.Span.StartOffset, 'get'), '');
-            T := CompileFunction('get', NoParams, TGocciaGetterExpression(Pair.Value).Body,
+            T := Returning(TGocciaGetterExpression(Pair.Value).ReturnType).CompileFunction('get', NoParams, TGocciaGetterExpression(Pair.Value).Body,
               False, True, False, False, False, False);
             T^.SourceRange := TGocciaGetterExpression(Pair.Value).SourceRange;
             EmitClosure(V, T);
             Emit(Ins(opSetFnName, V, K, 1));
-            Emit(Ins(opDefGetterC, Obj, V or $8000, K));
+            Emit(Ins(opDefGetterC, Obj, V, K or DEF_ACCESSORC_ENUM));
           end
           else
           begin
@@ -8709,7 +8960,7 @@ begin
             T^.SourceRange := TGocciaSetterExpression(Pair.Value).SourceRange;
             EmitClosure(V, T);
             Emit(Ins(opSetFnName, V, K, 2));
-            Emit(Ins(opDefSetterC, Obj, V or $8000, K));
+            Emit(Ins(opDefSetterC, Obj, V, K or DEF_ACCESSORC_ENUM));
           end;
         end;
     else
@@ -8770,10 +9021,9 @@ begin
 end;
 
 procedure TCompiler.CompileTemplate(E: TGocciaTemplateWithInterpolationExpression; Dest: Integer);
-var Save, T, I: Integer;
+var Save, T, R, I: Integer; Part: TGocciaExpression; IsText: Boolean;
 begin
   Save := FS.FreeReg;
-  if E.Parts.Count = 0 then begin LoadString('', Dest); Exit; end;
   if IsVarReg(Dest) then
   begin
     T := AllocReg;
@@ -8783,39 +9033,36 @@ begin
     Exit;
   end;
   T := AllocReg;
-  LoadString('', Dest);
+  R := Dest;
   for I := 0 to E.Parts.Count - 1 do
   begin
-    ExprTo(E.Parts[I], T);
-    Emit(Ins(opToStr, T, T, 0));
-    Emit(Ins(opAdd, Dest, Dest, T));
+    { text needs no ToString, and none at all adds nothing }
+    Part := E.Parts[I];
+    IsText := (Part is TGocciaLiteralExpression) and (TGocciaLiteralExpression(Part).Kind = lkString);
+    if IsText and (TGocciaLiteralExpression(Part).StringValue = '') then Continue;
+    { the first part starts the result, each other is appended to it }
+    ExprTo(Part, R);
+    if not IsText then Emit(Ins(opToStr, R, R, 0));
+    if R = T then Emit(Ins(opAdd, Dest, Dest, T));
+    R := T;
   end;
+  if R = Dest then LoadString('', Dest);
   FreeTo(Save);
 end;
 
 // a tagged template calls the tag with (strings, ...values); strings has a raw property
 procedure TCompiler.CompileTagged(E: TGocciaTaggedTemplateExpression; Dest: Integer);
-var Base, I, Strs, Raw, V: Integer; M: TGocciaMemberExpression; K, Site, JMade: Integer;
+var Base, I, Strs, Raw, V: Integer; K, Site, JMade: Integer;
 begin
   { the tag's call passes the strings and one argument per substitution }
   if E.Expressions.Count > 65534 then
     RaiseEarlyError('Too many substitutions in one tagged template: more than 65534', E);
   Base := FS.FreeReg;
   AllocRegs(2);
-  if E.Tag is TGocciaMemberExpression then
-  begin
-    M := TGocciaMemberExpression(E.Tag);
-    ExprTo(M.ObjectExpr, Base + 1);
-    if M.Computed then
-    begin
-      K := AllocReg;
-      ExprTo(M.PropertyExpression, K);
-      Emit(Ins(opGetElem, Base, Base + 1, K));
-      FreeTo(Base + 2);
-    end
-    else
-      Emit(Ins(opGetProp, Base, Base + 1, NewIC(M.PropertyName)));
-  end
+  { no chain scope of its own: a tag holds no optional link outside parentheses (13.3.1.1, the parser refuses it), so
+    it adds no jump to a chain around the template }
+  if CompileMethodRef(E.Tag, Base) then
+    { obj.tag`...`, obj.#tag`...`, super.tag`...`: the value and its this are loaded }
   else if (E.Tag is TGocciaIdentifierExpression) and (WithCount > 0) then
     { a name a with object holds: that object is this (as for a call, 13.3.6.1 EvaluateCall's reference) }
     LoadIdentThis(TGocciaIdentifierExpression(E.Tag).Name, Base, Base + 1, True, E.Tag)
@@ -8826,8 +9073,11 @@ begin
   end;
   Strs := AllocReg;
   { 13.2.8.4 GetTemplateObject: one frozen template object per site and realm }
-  Site := TemplateSiteNext;
-  Inc(TemplateSiteNext);
+  { the site numbers are the thread's (a bytecode file reserves its own the same way), so the limit counts every tagged
+    template this thread compiled }
+  Site := ReserveTemplateSites(1);
+  if Site < 0 then
+    raise ECompileError.Create('Too many tagged templates compiled on one thread: more than 8388607');
   Emit(Ins(opTemplateObj, Strs, 0, Site));
   JMade := EmitJ(opJNotUndef, Strs, 0);
   Emit(Ins(opNewArr, Strs, 0, 0));
@@ -9394,8 +9644,8 @@ begin
       Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags);
       if Msg <> '' then RaiseEarlyError(Msg, E);
     end;
-    Emit(Ins(opRegExp, Dest, AtomConst(TGocciaRegexLiteralExpression(E).Pattern),
-      AtomConst(TGocciaRegexLiteralExpression(E).Flags)));
+    Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
+      AtomConst(TGocciaRegexLiteralExpression(E).Pattern)));
   end
   else if E is TGocciaYieldExpression then
   begin
@@ -9436,10 +9686,6 @@ begin
   end
   else if E is TGocciaAwaitExpression then
   begin
-    { 15.7.1: a class static block's body is not async code, whatever encloses the class }
-    F := FS;
-    while (F <> nil) and F.IsArrow do F := F.Parent;
-    if (F <> nil) and F.IsStaticBlock then RaiseEarlyError('await is not allowed in a class static block', E);
     Save := FS.FreeReg;
     R := AllocReg;
     ExprTo(TGocciaAwaitExpression(E).Operand, R);
@@ -10118,7 +10364,12 @@ begin
   begin
     if (Slot < MODCACHE_LIMIT) and ResolveLocal(FS, ModCacheName(Slot), C) and (C < MODCACHE_LIMIT) then
       Emit(Ins(opModGetC, Dest, T, Slot or (C shl 12)))
-    else Emit(Ins(opModGet, Dest, T, Slot));
+    else
+    begin
+      if Slot > MAX_C_INDEX then
+        raise ECompileError.Create('Too many module bindings: more than 16777216');
+      Emit(Ins(opModGet, Dest, T, Slot));
+    end;
     Exit;
   end;
   if Slot < MODCACHE_LIMIT then
@@ -10134,6 +10385,8 @@ begin
       end;
     end;
   end;
+  if Slot > MAX_C_INDEX then
+    raise ECompileError.Create('Too many module bindings: more than 16777216');
   T := AllocReg;
   LoadIdentInternal('%modcells', T);
   Emit(Ins(opModGet, Dest, T, Slot));
@@ -10174,8 +10427,8 @@ begin
           else CovFunctionNote(Span, -1, D.LocalName);
         end;
         if D.LocalName = GOCCIA_DEFAULT_EXPORT_BINDING then
-          T := CompileFunction('default', Parameters, Body, False, False, False, False, IsGenerator, IsAsync)
-        else T := CompileFunction(D.LocalName, Parameters, Body, False, False, False, False, IsGenerator, IsAsync);
+          T := Returning(ReturnType).CompileFunction('default', Parameters, Body, False, False, False, False, IsGenerator, IsAsync)
+        else T := Returning(ReturnType).CompileFunction(D.LocalName, Parameters, Body, False, False, False, False, IsGenerator, IsAsync);
         T^.SourceRange := SourceRange;
       end;
       EmitClosure(R, T);
@@ -10189,6 +10442,8 @@ begin
     { the cell reaches other modules and namespaces before the declaration runs: its entry stores the hole. An
       export const's cell is marked immutable, for its importers' caches }
     InTDZ(ModPublish[I]);
+    if ModImportNames.Count + I >= MODCELL_CONST then
+      raise ECompileError.Create('Too many module bindings: more than 8388608');
     if BindingIsConst(ModPublish[I]) then Emit(Ins(opMakeModCell, R, TR, (ModImportNames.Count + I) or MODCELL_CONST))
     else Emit(Ins(opMakeModCell, R, TR, ModImportNames.Count + I));
   end;
@@ -10622,7 +10877,8 @@ const
     TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration);
 
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
-  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations): PFuncTemplate;
+  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
+  const ProfileSourceName: UnicodeString): PFuncTemplate;
 var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocciaASTNode>; Strict: Boolean;
   MI: TModuleInfo; Outer: TFuncState; OT: PFuncTemplate; Desc, Entry: UnicodeString; Fields: TUnicodeStringArray;
   K, P1, D, Ser: Integer; Done: Boolean;
@@ -10630,12 +10886,13 @@ begin
   C := TCompiler.Create;
   C.CurProg := Prog;
   C.SourceName := SourceName;
+  if ProfileSourceName <> '' then C.ProfName := ProfileSourceName else C.ProfName := SourceName;
   C.DeclarationLocations := DeclarationLocations;
   C.FS := nil;
   C.ProfLine := -1;
   { the compile profile (--profile=compile), unless the source is the host's }
   C.Prof := TGocciaCompileProfiler.Instance;
-  if (C.Prof <> nil) and C.Prof.IsExcluded(SourceName) then C.Prof := nil;
+  if (C.Prof <> nil) and C.Prof.IsExcluded(C.ProfName) then C.Prof := nil;
   if C.Prof <> nil then
   begin
     C.ProfPositions := TDictionary<PFuncTemplate, Int64>.Create;
@@ -10677,7 +10934,7 @@ begin
       MI := TModuleInfo.Create;
       { collecting the declarations is the module's own compile work: the profile charges its time and its name
         lookups to the module's record, the one CompileFunction enters for the module's code }
-      if C.Prof <> nil then C.Prof.EnterTemplate('', -1, '<module>', C.SourceName, 0, 0);
+      if C.Prof <> nil then C.Prof.EnterTemplate('', -1, '<module>', C.ProfName, 0, 0);
       CollectModule(Prog, MI, Nodes, C);
       SetLength(Params, 1);
       FillChar(Params[0], SizeOf(Params[0]), 0);

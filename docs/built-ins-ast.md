@@ -31,11 +31,55 @@ const { source, root, comments } = parse(text, { jsx: true, fileName: "App.tsx" 
 | `fileName` | File name the parser sees; its extension decides JSX handling, so a `.ts` name skips the JSX preprocessor (default `<source>`). A syntax error reports only `(line:column)`, not the file name ([#1277](https://github.com/frostney/GocciaScript/issues/1277)) |
 | `tokens` | Also return `tokens`, every token and comment of the file (default `false`). Without it no token work is done; see [Tokens](#tokens) |
 | `expressions` | Report expressions, object properties, parameters, class members, module specifiers, static keys and type syntax as well as statements (default `false`); see [The expression view](#the-expression-view) |
+| `compat` | Array of compatibility mode names for this parse alone; when omitted or `undefined`, the host's active compatibility modes apply. See [Language modes](#language-modes) |
 
-The *language* is the host's, not a second one configured here: the
-compatibility flags in force for the run are the ones `parse` accepts, exactly
-as `eval` and the `Function` constructor inherit them. A file that needs
-`--compat-asi` to parse needs the host to have been given `--compat-asi`.
+### Language modes
+
+When `compat` is omitted or `undefined`, `parse` accepts the compatibility
+modes in force for the run, as `eval` and the `Function` constructor do. Under
+an embedder's unrestricted profile (`Profile.Restricted` False) that is every
+mode except `"annex-b"`, which still follows the host's `AnnexB` switch
+([ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)),
+with the standard's identifiers (ES2026 §12.7); a `compat` list keeps
+GocciaScript's identifiers, which accept any non-ASCII character
+([ADR 0306](adr/0306-unrestricted-profile-reads-an-entry-as-the-whole-language.md)).
+
+When `compat` is passed, it sets the exact compatibility modes for that single
+parse, replacing the host's modes for that call only. A tool running in the
+recommended profile can widen a parse to read ordinary JavaScript or TypeScript
+without loosening its own code, and a host running with compatibility flags can
+narrow a parse to the recommended profile with `compat: []`:
+
+```javascript
+import { parse } from "goccia:ast";
+
+const { root } = parse("function greet(name: string) { var x = 1; return x; }\n", {
+  fileName: "greet.ts",
+  compat: ["function", "var"],
+});
+```
+
+Each mode name is the corresponding `--compat-*` CLI flag and `goccia.json` key
+without its `compat-` prefix, as defined in
+[Language — Compatibility Flags](language.md#compatibility-flags): `"asi"`,
+`"var"`, `"function"`, `"traditional-for-loop"`, `"while-loops"`,
+`"loose-equality"`, `"non-strict-mode"`, `"arguments-object"`, `"label"`,
+`"for-in-loop"`, and `"annex-b"`.
+
+Three parse-specific notes apply:
+
+- `"non-strict-mode"` and `"annex-b"` take effect only when `module: false`
+  (script source; modules are always strict and never read B.1.1 HTML-like
+  comments, [ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
+- `"arguments-object"` is accepted for 1:1 parity with `--compat-arguments-object`;
+  it has no separate syntax gate because `parse` does not bind or execute code.
+- There is no `"all"` shorthand ([ADR 0046](adr/0046-remove-compat-all-flag.md)).
+
+Duplicate names are ignored. A non-array `compat` value (other than
+`undefined`) or a non-string element throws a `TypeError`; an unknown mode name
+throws a `RangeError`. Passing `compat` never changes what the calling script,
+`eval`, the `Function` constructor, or later `parse` calls without `compat`
+accept ([ADR 0302](adr/0302-goccia-ast-parse-accepts-per-call-language-modes.md)).
 
 ## The result
 
@@ -66,7 +110,7 @@ arrow function assigned to a `const` is a child of that declaration. Three
 kinds own a statement *list*, whose children are siblings of one another:
 `Program`, `BlockStatement`, and `SwitchCase`.
 
-Type-level declarations do nothing at run time ([Type Annotations](type-annotations.md)), but each keeps a kind of its own and its whole text, wherever it appears: `type T = ...` is a `TypeAliasDeclaration`, `interface I {}` an `InterfaceDeclaration`, an ambient declaration (`declare const x: T;`, `declare module "m" {}`, `declare global {}`) an `AmbientDeclaration`, an overload signature (`function f(a: string): string;`) an `OverloadDeclaration`, and their exported forms `ExportTypeAliasDeclaration`, `ExportInterfaceDeclaration`, `ExportAmbientDeclaration` and `ExportOverloadDeclaration`. `import type ... from`, `export type { A }`, and `export type { A } from` or `export type * from` are the `ImportDeclaration`, `ExportDeclaration` and `ReExportDeclaration` they look like, with `typeOnly: true`. `import type from "m"`, `import type, { y } from "m"` and `import type, * as ns from "m"` are value imports that bind `type`, so they report `typeOnly: false`. Those three kinds carry `typeOnly: false` when the statement runs, including `import { type C, D } from "..."`, where `type` marks one specifier rather than the statement. The eight type declaration kinds always carry `typeOnly: true`, and `EmptyStatement` is only ever a lone `;`. Only those eleven statement kinds and the four specifier kinds (below) carry `typeOnly`. In the statement view a type declaration has no children and no names, and neither has a type-only `import`, `export { }` or re-export. In the expression view a type-only module statement reports its specifiers and module path like a value one ([ADR 0168](adr/0168-goccia-ast-reports-the-children-of-type-only-module-statements.md)), and a type declaration its [type syntax](#type-syntax). In the statement view an ambient declaration or an overload signature has no children. In the expression view an overload signature reports its type parameters, parameters and return type, as a function declaration does without its body; `declare module "m"` reports its name as a `StringLiteral`, and any other ambient declaration has no children. A class method's overload signature is not a member, and neither is an abstract member without a body or initializer; an abstract class's declaration covers its `abstract`. See [ADR 0161](adr/0161-goccia-ast-reports-type-level-declarations-by-kind.md).
+Type-level declarations do nothing at run time ([Type Annotations](type-annotations.md)), but each keeps a kind of its own and its whole text, wherever it appears: `type T = ...` is a `TypeAliasDeclaration`, `interface I {}` an `InterfaceDeclaration`, an ambient declaration (`declare const x: T;`, `declare module "m" {}`, `declare global {}`) an `AmbientDeclaration`, an overload signature (`function f(a: string): string;`) an `OverloadDeclaration`, and their exported forms `ExportTypeAliasDeclaration`, `ExportInterfaceDeclaration`, `ExportAmbientDeclaration` and `ExportOverloadDeclaration`. `export default interface I {}` is an `ExportInterfaceDeclaration` too, over its whole text. `import type ... from`, `export type { A }`, and `export type { A } from` or `export type * from` are the `ImportDeclaration`, `ExportDeclaration` and `ReExportDeclaration` they look like, with `typeOnly: true`. `import type from "m"`, `import type, { y } from "m"` and `import type, * as ns from "m"` are value imports that bind `type`, so they report `typeOnly: false`. Those three kinds carry `typeOnly: false` when the statement runs, including `import { type C, D } from "..."`, where `type` marks one specifier rather than the statement. The eight type declaration kinds always carry `typeOnly: true`, and `EmptyStatement` is only ever a lone `;`. Only those eleven statement kinds and the four specifier kinds (below) carry `typeOnly`. In the statement view a type declaration has no children and no names, and neither has a type-only `import`, `export { }` or re-export. In the expression view a type-only module statement reports its specifiers and module path like a value one ([ADR 0168](adr/0168-goccia-ast-reports-the-children-of-type-only-module-statements.md)), and a type declaration its [type syntax](#type-syntax). In the statement view an ambient declaration or an overload signature has no children. In the expression view an overload signature reports its type parameters, parameters and return type, as a function declaration does without its body; `declare module "m"` reports its name as a `StringLiteral`, and any other ambient declaration has no children. A class method's overload signature is not a member, and neither is an abstract member without a body or initializer; an abstract class's declaration covers its `abstract`. See [ADR 0161](adr/0161-goccia-ast-reports-type-level-declarations-by-kind.md).
 
 ## The expression view
 
@@ -283,8 +327,10 @@ for the expression view,
 [ADR 0163](adr/0163-goccia-ast-reports-the-committed-token-stream.md) for the
 token stream,
 [ADR 0168](adr/0168-goccia-ast-reports-the-children-of-type-only-module-statements.md)
-for the children of type-only module statements, and
+for the children of type-only module statements,
 [ADR 0172](adr/0172-goccia-ast-reports-erased-type-syntax-recorded-on-request.md)
-for type syntax. `examples/_experimental/` has a blank-line lint
+for type syntax, and
+[ADR 0302](adr/0302-goccia-ast-parse-accepts-per-call-language-modes.md)
+for per-call language modes. `examples/_experimental/` has a blank-line lint
 rule, a range checker, and a formatter-style program
 (`expression-style.mjs`) written against it.

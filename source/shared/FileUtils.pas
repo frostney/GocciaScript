@@ -82,6 +82,13 @@ function IsHostRootPath(const APath: string): Boolean;
   which name the working directory and that drive's working directory. }
 function ExcludeTrailingHostPathDelimiter(const APath: string): string;
 
+{ The current directory, for every caller that would use SysUtils.GetCurrentDir. Where the RTL has none to give,
+  GetCurrentDir returns whatever its result held and leaves an I/O error pending, which silently drops each later
+  text write until a checked one raises it. A WASI module whose host preopens no directory has none
+  (docs/webassembly.md#files-the-host-preopens): this then answers the root, which ExpandFileName starts a relative
+  name from as well. An I/O error already pending stays as it was. }
+function HostCurrentDirectory: string;
+
 function HostDirectoryExists(const APath: string): Boolean;
 function HostFileExists(const APath: string): Boolean;
 
@@ -89,7 +96,9 @@ function HostFileExists(const APath: string): Boolean;
   creating at the same time. SysUtils.ForceDirectories stops at the first
   level whose CreateDir fails, so a caller that loses the race for a parent
   gets False and its own leaf is never created. True when ADirectory exists
-  as a directory on return. }
+  as a directory on return. An empty ADirectory, the ExtractFileDir of a
+  bare file name, is the working directory, which SysUtils.ForceDirectories
+  refuses with "Cannot create empty directory". }
 function ForceHostDirectories(const ADirectory: string): Boolean;
 
 { True when APath itself is a symbolic link (UNIX) or a reparse
@@ -155,7 +164,9 @@ type
     hrpUnrepresentable,
     { The host could not answer, so the path may exist: `realpath` failed
       with an error not named here (EACCES, ELOOP, EIO, ...) or returned
-      more than its buffer holds. }
+      more than its buffer holds. Also the answer for a path with an
+      embedded NUL, which a host call reads only up to the NUL: the file
+      before it may exist (HostPathHasNul). }
     hrpUnresolved,
     { The host resolves no path this long, so the path may exist: `realpath`
       failed with ENAMETOOLONG, for a name longer than the file system
@@ -250,6 +261,13 @@ function PathLengthProblem(const APath: string; const ALimit: Integer): string;
   link or `..` before anything reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
+{ True when APath has an embedded NUL. No host name can hold one, and a host
+  call reads a name only up to it, so a call handed such a path would reach
+  the file named by the text before the NUL: every host file call refuses
+  it, answering as for a file that is not there or failing with
+  HOST_PATH_MALFORMED_REASON. }
+function HostPathHasNul(const APath: string): Boolean;
+
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
   the RTL's conversion to the locale's code page yields exactly APath's UTF-8
   bytes. A path is judged by its UTF-8 bytes whatever the locale
@@ -294,6 +312,14 @@ function HostPathRefusal(const APath, AResolvedPath: string): string;
   write-back rule and guards any RTL path helper or fallback that converts
   through DefaultFileSystemCodePage (ADR 0265, ADR 0292). }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
+
+{ The error a read of a path with an embedded NUL raises: the class and the
+  wording of a file that cannot be opened, with HOST_PATH_MALFORMED_REASON.
+  AShown is the path as the error names it. }
+function HostPathNulOpenError(const AShown: string): EFOpenError;
+
+{ The same for a file that cannot be created. }
+function HostPathNulCreateError(const AShown: string): EFCreateError;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed
   UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
@@ -503,6 +529,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}InitC,{$ENDIF}
+  {$IFDEF WASI}WASIPreopens,{$ENDIF}
   OSErrors,
   ProcessEncoding,
   TextEncoding;
@@ -658,20 +685,78 @@ begin
     Result := ExcludeTrailingPathDelimiter(APath);
 end;
 
+function HostPathHasNul(const APath: string): Boolean;
+begin
+  Result := Pos(#0, APath) > 0;
+end;
+
+function HostPathNulOpenError(const AShown: string): EFOpenError;
+begin
+  Result := EFOpenError.CreateFmt('Unable to open file "%s": %s',
+    [AShown, HOST_PATH_MALFORMED_REASON]);
+end;
+
+function HostPathNulCreateError(const AShown: string): EFCreateError;
+begin
+  Result := EFCreateError.CreateFmt('Unable to create file "%s": %s',
+    [AShown, HOST_PATH_MALFORMED_REASON]);
+end;
+
+function HostCurrentDirectory: string;
+var
+  PendingError: Word;
+begin
+  PendingError := InOutRes;
+  InOutRes := 0;
+  Result := GetCurrentDir;
+  if InOutRes <> 0 then
+    Result := PathDelim;
+  InOutRes := PendingError;
+end;
+
 function HostDirectoryExists(const APath: string): Boolean;
 begin
+  if HostPathHasNul(APath) then
+    Exit(False);
+  {$IFDEF WASI}
+  { FreePascal's runtime finds nothing at the very name a directory is preopened under, with or without a delimiter
+    after it, but does at that name's `/.` }
+  Result := (APath <> '') and DirectoryExists(IncludeTrailingPathDelimiter(APath) + '.');
+  {$ELSE}
   Result := DirectoryExists(APath);
+  {$ENDIF}
 end;
 
 function HostFileExists(const APath: string): Boolean;
 begin
+  if HostPathHasNul(APath) then
+    Exit(False);
   Result := FileExists(APath);
 end;
 
 function ForceHostDirectories(const ADirectory: string): Boolean;
+{$IFDEF WASI}
+{ SysUtils.ForceDirectories does not find a preopened directory at its own name (HostDirectoryExists), and tries to
+  create it }
+var
+  Parent: string;
+begin
+  if ADirectory = '' then
+    Exit(HostDirectoryExists(HostCurrentDirectory));
+  if HostDirectoryExists(ADirectory) then
+    Exit(True);
+  Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(ADirectory));
+  Result := not HostPathHasNul(ADirectory) and (Parent <> ADirectory) and ForceHostDirectories(Parent) and
+    (CreateDir(ADirectory) or HostDirectoryExists(ADirectory));
+end;
+{$ELSE}
 var
   Attempt, I, Levels: Integer;
 begin
+  if HostPathHasNul(ADirectory) then
+    Exit(False);
+  if ADirectory = '' then
+    Exit(DirectoryExists(HostCurrentDirectory));
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
     attempt per level is therefore enough, and a real failure such as a
@@ -685,6 +770,7 @@ begin
       Exit(True);
   Result := False;
 end;
+{$ENDIF}
 
 function HostPathIsSymlink(const APath: string): Boolean;
 {$IFDEF UNIX}
@@ -702,6 +788,8 @@ end;
 var
   Attr: LongInt;
 begin
+  if HostPathHasNul(APath) then
+    Exit(False);
   Attr := FileGetAttr(APath);
   Result := (Attr <> -1) and ((Attr and faSymLink) <> 0);
 end;
@@ -722,6 +810,8 @@ end;
 var
   Attributes: LongInt;
 begin
+  if HostPathHasNul(APath) then
+    Exit(False);
   Attributes := FileGetAttr(APath);
   Result := (Attributes <> -1) and
     ((Attributes and (faDirectory or faSymLink)) = 0);
@@ -733,11 +823,15 @@ function HostPathNamesRegularFile(const APath: string): Boolean;
 var
   Info: Stat;
 begin
+  if HostPathHasNul(APath) then
+    Exit(False);
   Result := (fpStat(APath, Info) = 0) and fpS_ISREG(Info.st_mode);
 end;
 {$ELSE}
 begin
-  Result := FileExists(APath) and not DirectoryExists(APath);
+  if HostPathHasNul(APath) then
+    Exit(False);
+  Result := FileExists(APath) and not HostDirectoryExists(APath);
 end;
 {$ENDIF}
 
@@ -839,6 +933,11 @@ var
   WidePath: UnicodeString;
 begin
   AFinalPath := '';
+  if HostPathHasNul(APath) then
+  begin
+    AHandle := INVALID_HANDLE_VALUE;
+    Exit(False);
+  end;
   WidePath := UnicodeString(APath);
   { FILE_SHARE_READ only: the platform loader may read the file while it is
     pinned, but nobody may write, rename, or delete it, which also keeps
@@ -880,6 +979,11 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
+  if HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   { By its UTF-8 bytes, so the name opened is the one ListHostDirectory
     listed and the one write-back writes, whatever the locale. }
   if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
@@ -947,6 +1051,11 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
+  if HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   {$IFDEF MSWINDOWS}
   Attributes := FileGetAttr(APath);
   if Attributes = -1 then
@@ -961,7 +1070,7 @@ begin
   end;
   {$ELSE}
   { The Lakon/WASI filesystem has directories and regular files only. }
-  if DirectoryExists(APath) then
+  if HostDirectoryExists(APath) then
   begin
     AError := 'not a regular file';
     Exit(rhfNotRegularFile);
@@ -1031,10 +1140,14 @@ var
 begin
   ARealPath := '';
   { No host file has an empty name, or one with an unpaired surrogate in
-    it, which has no UTF-8 bytes. A NUL is not refused here: `realpath`
-    reads the name up to it. }
+    it, which has no UTF-8 bytes. A name with an embedded NUL names nothing
+    either, but `realpath` and every other host call read it only up to the
+    NUL, so the file before it is what a call would reach: such a path is
+    never judged by its spelling. }
   if APath = '' then
     Exit(hrpMissing);
+  if HostPathHasNul(APath) then
+    Exit(hrpUnresolved);
   if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
     Exit(hrpMissing);
   FillChar(Buffer[0], SizeOf(Buffer), 0);
@@ -1060,6 +1173,9 @@ begin
   ARealPath := '';
   if APath = '' then
     Exit(hrpMissing);
+  { As on POSIX: a host call reads a name only up to an embedded NUL. }
+  if HostPathHasNul(APath) then
+    Exit(hrpUnresolved);
   { FILE_FLAG_BACKUP_SEMANTICS is what lets a *directory* be opened at all, and
     zero desired access asks only for the metadata this needs — no read rights,
     so an unreadable file still canonicalizes. Every share mode is granted so
@@ -1329,6 +1445,8 @@ var
   Count: Integer;
 begin
   AEntries := nil;
+  if HostPathHasNul(ADirectory) then
+    Exit(False);
   if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile,
      SearchRec) <> 0 then
     Exit(False);
@@ -1492,6 +1610,11 @@ begin
   Result := False;
   AError := '';
   Created := False;
+  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TryEncodeUTF8NullTerminated(ATemporaryPath, TemporaryBytes,
        ErrorOffset) or
      not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
@@ -1566,6 +1689,11 @@ var
 begin
   Result := False;
   AError := '';
+  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if HostPathIsSymlink(ATemporaryPath) then
   begin
     AError := ATemporaryPath + ' is a symlink';
@@ -1659,6 +1787,11 @@ var
 begin
   Result := False;
   AError := '';
+  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   try
     Stream := TFileStream.Create(ATemporaryPath, fmCreate);
     try
@@ -1706,6 +1839,8 @@ function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
 begin
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead);
   try
     SetLength(Result, Stream.Size);
@@ -1744,6 +1879,8 @@ function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
 begin
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     SetLength(Result, Stream.Size);
@@ -1762,6 +1899,8 @@ var
   ErrorOffset: Integer;
   Stream: TFileStream;
 begin
+  if HostPathHasNul(APath) then
+    raise HostPathNulCreateError(APath);
   if not TryEncodeUTF8(AText, Bytes, ErrorOffset) then
     raise EConvertError.CreateFmt(
       'Cannot encode lone UTF-16 surrogate at code-unit %d in file "%s"',
@@ -1842,7 +1981,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if not DirectoryExists(APath) then
+  if HostPathHasNul(APath) or not DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is; backup
     semantics lets a directory be opened. }
@@ -1876,7 +2015,7 @@ end;
 {$ELSE}
 begin
   AIdentity := Default(THostDirectoryIdentity);
-  Result := DirectoryExists(APath);
+  Result := HostDirectoryExists(APath);
 end;
 {$ENDIF}
 
@@ -1920,7 +2059,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if not FileExists(APath) or DirectoryExists(APath) then
+  if HostPathHasNul(APath) or not FileExists(APath) or DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is. }
   Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0,
@@ -2054,6 +2193,12 @@ begin
   Result := False;
   AError := '';
   Created := False;
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) or HostPathHasNul(ATemporarySuffix) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
   Directory := -1;
@@ -2203,6 +2348,12 @@ var
 begin
   Result := False;
   AError := '';
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) or HostPathHasNul(ATemporarySuffix) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
   try
@@ -2215,7 +2366,7 @@ begin
     if AError <> '' then
       Exit;
     Path := ExcludeTrailingHostPathDelimiter(ARoot);
-    if HostPathIsSymlink(Path) or not DirectoryExists(Path) then
+    if HostPathIsSymlink(Path) or not HostDirectoryExists(Path) then
     begin
       AError := ARoot + ' is no longer the copied directory';
       Exit;
@@ -2248,13 +2399,13 @@ begin
       end;
       if I < Parts.Count - 1 then
       begin
-        if not DirectoryExists(Path) and not CreateDir(Path) then
+        if not HostDirectoryExists(Path) and not CreateDir(Path) then
         begin
           { the reason the system gave, read before any other call }
           AError := 'cannot create ' + Path + ' (' + LastOSErrorMessage + ')';
           Exit;
         end;
-        if HostPathIsSymlink(Path) or not DirectoryExists(Path) then
+        if HostPathIsSymlink(Path) or not HostDirectoryExists(Path) then
         begin
           AError := Parts[I] + ' is a symbolic link or not a directory';
           Exit;
@@ -2283,6 +2434,12 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
+  { The route is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARoute, Parts, AError) then
     Exit;
   Directory := -1;
@@ -2347,6 +2504,12 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
+  { The route is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARoute, Parts, AError) then
     Exit;
   try
@@ -2372,7 +2535,7 @@ begin
     begin
       Path := IncludeTrailingPathDelimiter(Path) + Parts[I];
       if (Parts[I] = '.') or (Parts[I] = '..') or HostPathIsSymlink(Path) or
-         not DirectoryExists(Path) then
+         not HostDirectoryExists(Path) then
       begin
         AError := Parts[I] + ' is a symbolic link or not a directory';
         Exit;
@@ -2393,6 +2556,8 @@ var
   Attempt: Integer;
   ReadError: string;
 begin
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Attempt := 0;
   repeat
     Handle := CreateFileW(PWideChar(UnicodeString(APath)), GENERIC_READ,
@@ -2526,6 +2691,12 @@ var
 begin
   Result := False;
   AError := '';
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
   Directory := -1;
@@ -2709,6 +2880,12 @@ begin
   Result := False;
   AError := '';
   Held := nil;
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
   try

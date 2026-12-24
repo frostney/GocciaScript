@@ -11,10 +11,14 @@ Endpoints:
   GET  /redirect-external — 302 → http://10.255.255.1:1/json (private, off-allowlist)
   GET  /redirect-chain/<n> — 307 → /redirect-chain/<n-1>; /redirect-chain/0 → /json
   GET  /bytes/<n>     — 200 with a body of <n> "a" bytes (application/octet-stream)
+  GET  /coded/<coding>[/bad] — 200 "decoded text" with that Content-Encoding (gzip or deflate); /bad: cut short
   GET  /status/<code> — responds with <code> and empty body
   GET  /wave/<tag>    — 200 "ok" once the 16-request wave it arrived in is complete
                         (request i waits until 16 * (i // 16 + 1) have arrived, at most 10 s)
   GET  /sleep/<ms>/<tag> — 200 "ok" after <ms> milliseconds
+  GET  /connection    — 200, the client's port, over HTTP/1.1 and a connection
+                         that stays open: requests that share it see one port
+  GET  /connection/<n> — the same, once <n> such requests are held at once (at most 10 s)
   GET  /arrivals      — 200 {"peak":n,"arrivals":[tag,...]}: the most /wave and /sleep
                         requests held at once, and their tags in arrival order
   GET  /arrivals-reset — 200 "ok", clearing both
@@ -30,6 +34,7 @@ When an IPv6 port file is supplied, also serves on ::1 if available.
 
 import errno
 import faulthandler
+import gzip
 import os
 import http.server
 import json
@@ -38,6 +43,7 @@ import socketserver
 import sys
 import threading
 import time
+import zlib
 
 
 class Arrivals:
@@ -90,6 +96,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(int(ms) / 1000)
             Arrivals.leave()
             self.send_ok()
+        elif self.path == "/connection" or self.path.startswith("/connection/"):
+            together = int(self.path.partition("/connection/")[2] or 0)
+            if together:
+                Arrivals.arrive(self.path)
+                with Arrivals.lock:
+                    Arrivals.lock.wait_for(lambda: Arrivals.peak >= together, 10)
+                Arrivals.leave()
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = False
+            body = str(self.client_address[1]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/arrivals":
             with Arrivals.lock:
                 body = json.dumps({"peak": Arrivals.peak, "arrivals": Arrivals.tags}).encode()
@@ -181,6 +201,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(size))
             self.end_headers()
             self.wfile.write(b"a" * size)
+        elif self.path.startswith("/coded/"):
+            coding = self.path.split("/")[2]
+            text = b"decoded text"
+            body = gzip.compress(text) if coding == "gzip" else zlib.compress(text)
+            if self.path.endswith("/bad"):
+                body = body[:-1]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Encoding", coding)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path.startswith("/status/"):
             raw_code = self.path.rsplit("/", 1)[-1]
             try:
@@ -264,7 +296,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         headers_dict = {k.lower(): v for k, v in self.headers.items()}
         body = json.dumps({
-            "method": "POST",
+            "method": self.command,
             "path": self.path,
             "headers": headers_dict,
             "body": raw.decode("utf-8", errors="replace"),
@@ -275,6 +307,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    do_PUT = do_POST
+    do_PATCH = do_POST
+    do_DELETE = do_POST
 
 
 class LoopbackHTTPServer(http.server.ThreadingHTTPServer):

@@ -17,6 +17,7 @@ import {
   UNRECORDED_HARDWARE_KEY,
   UNRECORDED_HARDWARE_LABEL,
 } from "@/lib/performance-hardware";
+import { performanceHeadline } from "@/lib/performance-headline";
 
 function point(
   runId: number,
@@ -101,19 +102,67 @@ const data: PerformanceDashboardData = {
   jetstream: { ...suite, timeline: [], latest: null, latestComplete: null },
 };
 const html = renderToStaticMarkup(<PerformanceDashboard data={data} />);
-const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const text = html
+  .replace(/<[^>]+>/g, " ")
+  .replace(/\s+/g, " ")
+  .replaceAll("&#x27;", "'");
 
 describe("Performance Barometer page", () => {
-  test("draws a line per engine against the QuickJS bar, the interpreter first", () => {
+  test("opens with the last complete results, not a goal", () => {
+    expect(text).toContain(
+      "Performance Barometer Goccia relative to QuickJS (below 1.00× is faster): interpreter 0.52× and JIT 0.21× on Are We Fast Yet. Measured on Linux x64 CI runners; the figures differ by CPU model. How it is measured",
+    );
+    expect(text).not.toMatch(/\btarget\b/i);
+  });
+
+  test("dates an opening result that a newer incomplete run follows", () => {
+    const stale = { ...latest, stale: true };
+    const incomplete = point(3, "2026-12-02T00:00:00.000Z", {
+      complete: false,
+      gocciaInterpreterOverQuickjs: 0.99,
+    });
+    const opening = renderToStaticMarkup(
+      <PerformanceDashboard
+        data={{
+          ...data,
+          awfy: { ...suite, latest: incomplete, latestComplete: stale },
+          jetstream: suite,
+        }}
+      />,
+    );
+    expect(opening).toContain(
+      "interpreter 0.52× and JIT 0.21× on Are We Fast Yet (last complete run, Dec 1, 2026); interpreter 0.52× and JIT 0.21× on JetStream 3.",
+    );
+  });
+
+  test("leaves a missing engine out of the opening, and says when there is no result", () => {
+    const format = {
+      ratio: (value: number) => `${value.toFixed(2)}×`,
+      date: (value: string) => value,
+    };
+    const none = { ...suite, latestComplete: null };
+    const interpreterOnly = {
+      ...suite,
+      latestComplete: { ...latest, gocciaJitOverQuickjs: null },
+    };
+    expect(
+      performanceHeadline({ awfy: none, jetstream: interpreterOnly }, format),
+    ).toContain("is faster): interpreter 0.52× on JetStream 3. Measured");
+    expect(
+      performanceHeadline({ awfy: none, jetstream: none }, format),
+    ).toContain("no complete result is available yet");
+  });
+
+  test("draws a line per engine against QuickJS, the interpreter first", () => {
     const legend = text.slice(text.indexOf("QuickJS = 1.00×"));
     const order = [
-      "QuickJS = 1.00× (the target bar)",
-      "Goccia interpreter (the target)",
+      "QuickJS = 1.00×",
+      "Goccia interpreter",
       "Goccia with JIT",
-      "Node.js --jitless, interpreter-class context",
-      "JSC (no JIT), interpreter-class context",
-      "Node.js with JIT (for scale)",
-      "JSC with JIT (for scale)",
+      "Node.js --jitless (no JIT)",
+      "JSC (no JIT)",
+      "Node.js with JIT",
+      "JSC with JIT",
     ].map((label) => legend.indexOf(label));
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -128,15 +177,15 @@ describe("Performance Barometer page", () => {
     const chart = html.slice(0, html.indexOf('aria-label="Chart legend"'));
     expect(chart).toContain('stroke="var(--perf-jsc-jit)"');
     expect(chart).toContain('fill="var(--perf-jsc-jit)"');
-    expect(text).toContain("0.04× JSC with JIT (for scale)");
+    expect(text).toContain("0.04× JSC with JIT");
   });
 
   test("leads the latest card with the interpreter's ratio to QuickJS", () => {
     const card = text.slice(
-      text.indexOf("Are We Fast Yet, relative to QuickJS"),
+      text.indexOf("Are We Fast Yet, relative to QuickJS 0.52×"),
     );
     expect(card).toMatch(
-      /^Are We Fast Yet, relative to QuickJS 0\.52× Goccia interpreter \(the target\) 0\.21× Goccia with JIT/,
+      /^Are We Fast Yet, relative to QuickJS 0\.52× Goccia interpreter 0\.21× Goccia with JIT/,
     );
   });
 

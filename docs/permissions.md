@@ -65,6 +65,8 @@ path whose real path is unknown is refused whatever the grants, on Linux, macOS 
 names that do not exist yet included: its real path has no text form here (on Linux, a link to a name that is not
 UTF-8), or `realpath` fails for a reason other than a missing name (a link loop, a directory the process may not search, a name or a path longer than the host's limit, whether or not anything is there). The denial is audited with the reason `the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it`, and for `FFI.open` with `the library's real path has no text form in this process, or the host could not resolve it, so no ffi scope describes it`. A scope of that kind is an invalid value and ends the run at start, a `--deny-read` below a directory the process may not search included; Windows is unchanged ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
 
+A path with an embedded NUL that reaches a capability check, as from `FFI.open` or a config `globals` data file, is judged by the text before the NUL, the file a host call reading the name would reach, so a deny scope on that file covers it; a call allowed to go on then refuses the path itself. An import with a NUL is `Module not found` before any check, so it is never `PermissionDenied` and no read is audited. A scope with an embedded NUL is an invalid value and ends the run at start ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the
 load is pinned to what was judged as far as the platform allows. On Linux the
@@ -97,14 +99,14 @@ path is not UTF-8, which a link swapped between the check and the open can lead 
 |---|---|
 | `api.example.com` | that host on any port and any supported HTTP method |
 | `api.example.com:8443` | that host on that port only |
-| `GET+HEAD api.example.com` | `GET` or `HEAD` to that host (method list: `GET`, `HEAD`, `POST`, joined with `+`) |
+| `GET+HEAD api.example.com` | `GET` or `HEAD` to that host (method list: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, joined with `+`) |
 | `POST api.example.com:8443` | `POST` to that host on port 8443 only |
 | `*.example.com` | any subdomain of `example.com`, not `example.com` itself |
 | `203.0.113.7`, `[2001:db8::1]:8080` | that address literal |
 | `10.0.0.0/8`, `2001:db8::/32` | any address literal in the range |
 | `private` | every private, loopback, and link-local destination |
 
-Any `net` allow or deny scope may begin with an optional uppercase or case-insensitive method prefix (`GET`, `HEAD`, `POST`, or a `+`-joined combination such as `GET+HEAD`, followed by a space) to restrict that scope to those HTTP methods; an unprefixed scope covers all supported methods. Using `+` avoids colliding with the comma delimiter used in `--allow-net` and `--deny-net` lists. Duplicate or unknown methods in a prefix are invalid scopes. On redirects, each hop is judged with the method actually sent on that hop: `307` and `308` keep `POST`, while `301`, `302`, and `303` downgrade `POST` to `GET`. When a host is allowed for another method but not the requested one, `PermissionDenied` names the method and destination (for example `net: POST api.example.com`).
+Any `net` allow or deny scope may begin with an optional uppercase or case-insensitive method prefix (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, or a `+`-joined combination such as `GET+HEAD`, followed by a space) to restrict that scope to those HTTP methods; an unprefixed scope covers all supported methods, the ones that change data on the server included, so a read-only grant is written `GET+HEAD`. A deny covers a whole host only without a prefix or with all six methods: `GET+HEAD+POST` lets the other three through ([ADR 0310](adr/0310-fetch-supports-put-patch-and-delete-requests.md)). Using `+` avoids colliding with the comma delimiter used in `--allow-net` and `--deny-net` lists. Duplicate or unknown methods in a prefix are invalid scopes. On redirects, each hop is judged with the method actually sent on that hop: `307` and `308` keep it, `303` changes every method but `HEAD` to `GET`, and `301` and `302` change only `POST` to `GET`. When a host is allowed for another method but not the requested one, `PermissionDenied` names the method and destination (for example `net: POST api.example.com`).
 
 Host scopes are matched against the URL's host before any name lookup, so a
 refused request never becomes an observable side effect. One trailing dot is
@@ -486,7 +488,8 @@ allow-ffi = ["../fixtures/ffi"]
   to the identity it had when the config was read, one directory at a time
   without following links, so a directory swapped for a link while the script
   runs refuses the write instead of redirecting it (for the sandbox's inputs
-  and diff file, see [Write-back](#write-back)).
+  and diff file, see [Write-back](#write-back)). A `GocciaBundler` default
+  `.map` derived from a config-set `output` follows the same rule.
 - Every config governing a run's inputs is loaded and checked before any file
   runs, so a config error never leaves some files run and others not.
 
@@ -625,7 +628,7 @@ resolution, as canonical JSON.
   no trailing separator, except that a filesystem root keeps its own (`/`, or
   a Windows drive root such as `C:\`). This is lexical: symbolic links are not resolved, so a
   trust stays valid when a path it names (a built library, say) appears later.
-- Net destinations are lowercased while any leading method prefix stays uppercase in canonical `GET`, `HEAD`, `POST` order (for example `GET+HEAD example.com`); `node_modules` and provider names are lowercased too.
+- Net destinations are lowercased while any leading method prefix stays uppercase in canonical `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` order (for example `GET+HEAD example.com`); `node_modules` and provider names are lowercased too.
 - Denies are part of the block even though they need no trust, so a trusted
   block is exactly the one reviewed.
 

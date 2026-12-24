@@ -920,7 +920,7 @@
     }
 
     // ---------------- fetch ----------------
-    // docs/built-ins-fetch.md: GET, HEAD, and POST, the net capability judging every network destination (Goccia.Fetch),
+    // docs/built-ins-fetch.md: GET, HEAD, POST, PUT, PATCH, and DELETE, the net capability judging every network destination (Goccia.Fetch),
     // a signal rejecting with its reason inside abort(), before the abort event. A data: URL is answered here; the
     // other requests run on host workers, and the event loop settles them through settle below.
     const pendingFetches = new MapCtor();   // id -> { resolve, reject, signal }
@@ -962,7 +962,14 @@
         let bodyInit = null;
         if (isObject(init)) {
           const m = init.method;
-          if (m !== undefined) method = StringPrototypeToUpperCase(String(m));
+          // WHATWG Fetch, normalize a method: PATCH is not among the methods whose case is changed, so 'patch' stays
+          // as written, a method no server knows, and is refused below. The case changes for ASCII letters only: a
+          // letter such as U+017F, whose upper case is S, does not come back from its upper case
+          if (m !== undefined) {
+            method = String(m);
+            const upper = StringPrototypeToUpperCase(method);
+            if (upper !== 'PATCH' && StringPrototypeToLowerCase(upper) === StringPrototypeToLowerCase(method)) method = upper;
+          }
           const h = init.headers;
           // HeadersInit (WHATWG Fetch, a Request's headers), filled as new Headers(init) fills it: a Headers object's
           // list, a sequence of name/value pairs, or a record of its own enumerable keys (null is a TypeError). The new
@@ -983,8 +990,9 @@
           const b = init.body;
           if (b !== undefined && b !== null) bodyInit = b;
         }
-        if (method !== 'GET' && method !== 'HEAD' && method !== 'POST')
-          throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, and POST are allowed`);
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'POST' && method !== 'PUT' && method !== 'PATCH'
+            && method !== 'DELETE')
+          throw new TypeError(`fetch does not support method '${method}'; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed`);
         if (dataURL === null) n.fetchCheck(url, method);
         if (bodyInit !== null) {
           if (method === 'GET' || method === 'HEAD')
@@ -1062,7 +1070,8 @@
   lazy.property(blobGroup, G, 'File', 5);
   lazy.property(fetchGroup, G, 'Headers', 5);
   lazy.property(fetchGroup, G, 'Response', 5);
-  lazy.property(fetchGroup, G, 'fetch', 5);
+  // 7 = pfWritable | pfEnumerable | pfConfigurable: Web IDL §3.7.7 operation of WindowOrWorkerGlobalScope
+  lazy.property(fetchGroup, G, 'fetch', 7);
   // structuredClone's serialization of a Blob or File: a value without the stamp is none (the group need not be
   // built for it), and one with it goes through the group, which its constructor built
   shared.cloneBlob = (v) => (hasBlobBrand(v) ? force(blobGroup).cloneBlob(v) : undefined);

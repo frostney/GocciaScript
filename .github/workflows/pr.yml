@@ -29,7 +29,46 @@ env:
   BENCHMARK_LAYOUT_SEEDS: 1 2 3 4
 
 jobs:
+  # Which jobs this run needs (docs/build-system.md, "Which jobs a pull request runs"): on a
+  # pull request, the jobs that read a file it changed, from .github/job-plan.yml; on any other
+  # event, every job. Every other job needs this one and asks it in its condition, so a job the
+  # plan leaves out reports as skipped. The plan job also checks the plan against this workflow
+  # and fails the run when they disagree.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      # The whole history without file contents, for the merge base and the
+      # names of the changed files, and only .github/ (and the top-level
+      # files) on disk.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # No bun-version, so the latest Bun release runs the planner
+      # (docs/contributing/workflow.md, Bun in the workflows).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Plan which jobs run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        # The plan mode runs the planner's own tests and checks this plan against
+        # the workflows first, so neither is ever left out. On a pull request a
+        # failure fails this job and the run; on any other event it warns and
+        # every job runs.
+        run: bun .github/scripts/job-plan.ts plan --workflow pr.yml
+
   build:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'build') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -66,7 +105,7 @@ jobs:
         run: bash ./.github/scripts/stage-build-artifacts.sh build pr-artifacts --include-tests
 
       - name: Upload build
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: build-pr
           retention-days: 1
@@ -77,6 +116,8 @@ jobs:
   # on the *same* runner. This is the trustworthy half of the same-runner A/B
   # comparison that replaces the old cross-runner cached baseline (issue #815).
   build-main:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'build-main') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -88,13 +129,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The PR's toolchain.lock over the base's, so build and build-main build
-      # with one compiler and the benchmark comparison measures the diff, not
-      # a compiler change.
-      - name: Use the PR's toolchain.lock
+      # The PR's toolchain.lock and shared upload action over the base's, so
+      # build and build-main build with one compiler, the benchmark comparison
+      # measures the diff rather than a compiler change, and a base that
+      # predates or differs in .github/actions/upload-artifact still runs this
+      # commit's retry action.
+      - name: Use the PR's toolchain.lock and upload action
         run: |
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -106,7 +150,7 @@ jobs:
           if [ -f source/app/GocciaRunner.dpr ]; then ./build.pas --prod benchmarkrunner runner; else ./build.pas --prod benchmarkrunner loader && mv build/GocciaScriptLoader build/GocciaRunner; fi
 
       - name: Upload main build artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: build-main
           retention-days: 1
@@ -122,6 +166,8 @@ jobs:
   # Both sides build here, the same way and with the PR's toolchain.lock and
   # linker wrapper, beside `build` rather than after it.
   benchmark-layouts:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'benchmark-layouts') }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -136,16 +182,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The PR's toolchain.lock and linker wrapper on both sides, so both
-      # builds compile with one compiler and are laid out by one rule, and a
-      # base that predates the wrapper still gets its layouts.
-      - name: Use the PR's toolchain.lock and layout linker
+      # The PR's toolchain.lock, linker wrapper, and shared upload action on
+      # both sides, so both builds compile with one compiler, are laid out by
+      # one rule, and run this commit's upload retry action even when the base
+      # predates it.
+      - name: Use the PR's toolchain.lock, layout linker, and upload action
         run: |
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           mkdir -p "$RUNNER_TEMP/layout"
           git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
           chmod +x "$RUNNER_TEMP/layout/ld.bfd"
+          git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
@@ -166,7 +214,7 @@ jobs:
           done
 
       - name: Upload the layouts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark-layouts-${{ matrix.side }}
           retention-days: 1
@@ -179,6 +227,8 @@ jobs:
   # GOCCIA_FAULT_INJECTION; this job builds beside `build` rather than in it so
   # the hook's builds do not lengthen the path every other job waits on.
   fault-build:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'fault-build') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -199,7 +249,7 @@ jobs:
         run: ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
 
       - name: Upload the fault-injection applications
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: fault-injection-pr
           retention-days: 1
@@ -213,14 +263,16 @@ jobs:
   # fcl-base's base64 unit into the test262 runner and its Pascal test, passed
   # here and broke ci.yml's i386-win32 build on main. It runs ci.yml's
   # compiler driver for the target, which applies and checks SafeSEH on each
-  # program it builds, and only when the pull request changes a path that can
-  # change what a Win32 program links; otherwise it skips its build steps. It
-  # builds beside `build`, and no job waits on it. Left out: ci.yml's
-  # fault-build (fault injection adds only project units) and its debug build
-  # of Win32Exceptions.Test. It uses this workflow's toolchain step and flags,
-  # so a change to ci.yml's own build settings still needs a dispatched ci.yml
-  # run (docs/contributing/workflow.md, Full CI).
+  # program it builds. It runs when the pull request changes a path that can
+  # change what a Win32 program links (its entry in .github/job-plan.yml), and
+  # is skipped otherwise. It builds beside `build`, and no job waits on it.
+  # Left out: ci.yml's fault-build (fault injection adds only project units)
+  # and its debug build of Win32Exceptions.Test. It uses this workflow's
+  # toolchain step and flags, so a change to ci.yml's own build settings still
+  # needs a dispatched ci.yml run (docs/contributing/workflow.md, Full CI).
   win32-link:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'win32-link') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -231,35 +283,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check whether the change can change a Win32 link
-        id: scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        # The paths go to git as pathspecs, so a file moved out of them counts
-        # as a change there (a name list shows only where a rename went).
-        run: |
-          set -euo pipefail
-          status=0
-          git diff --quiet "$BASE...HEAD" -- source build.pas safeseh.pas \
-            toolchain.lock config/win32-safeseh .github/scripts/compile-programs.py \
-            .github/workflows/pr.yml || status=$?
-          case "$status" in
-            0)
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "No changed path can change what a Win32 program links; nothing to build."
-              ;;
-            1) echo "run=true" >> "$GITHUB_OUTPUT" ;;
-            *) exit "$status" ;;
-          esac
-
       - name: Install FPC
-        if: steps.scope.outputs.run == 'true'
         uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           targets: i386-win32
 
       - name: Build the production programs for i386-win32 and check their SafeSEH inputs
-        if: steps.scope.outputs.run == 'true'
         run: |
           set -euo pipefail
           JOBS="$(nproc)"
@@ -268,6 +297,8 @@ jobs:
 
   # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
   docs:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'docs') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -305,6 +336,8 @@ jobs:
         run: npx tsx scripts/adr.ts check
 
   test-structure:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test-structure') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -350,12 +383,23 @@ jobs:
       - name: Check the glibc limit check
         run: python3 .github/scripts/test-check-glibc-floor.py
 
+      - name: Check the Spotlight switch
+        run: python3 .github/scripts/test-disable-spotlight.py
+
+      - name: Check the Homebrew formula update
+        run: python3 .github/scripts/test-update-homebrew-formula.py
+
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
+
+      - name: Check the shared artifact upload and download actions
+        run: node --test .github/scripts/test-artifact-actions.js
 
   # The website's own checks. Vercel only builds the site, so without this job a
   # lint or test failure under website/ reached main unnoticed.
   website:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'website') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -363,6 +407,8 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
+          # The merge commit and its parents, the first of which is the base.
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -379,6 +425,9 @@ jobs:
       - name: Test
         run: bun run test
 
+      - name: Check that the Astryx baseline did not grow
+        run: bun scripts/check-astryx.ts --base HEAD^1
+
   # The wasm32-wasip1 build (docs/webassembly.md): every test file through the
   # module under Node's node:wasi, against tests/wasm-known-failures.txt, and
   # the playground's browser runner on the modules. ci.yml runs the same steps
@@ -386,6 +435,8 @@ jobs:
   # requests only. Three runners each build the modules and run a third of the
   # suite; the first also checks the modules and runs the browser runner.
   wasm:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'wasm') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -498,7 +549,8 @@ jobs:
             bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts
 
   test:
-    needs: build
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -510,10 +562,11 @@ jobs:
           persist-credentials: false
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Make binaries executable
         run: chmod +x build/*
@@ -542,7 +595,7 @@ jobs:
 
       - name: Upload heap snapshot round-trip counts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: heap-snapshot-roundtrip
           if-no-files-found: ignore
@@ -601,7 +654,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test-results
           retention-days: 1
@@ -629,8 +682,8 @@ jobs:
     # main downloads + null-main handling. Run whenever `build` itself succeeded.
     # benchmark-layouts is optional the same way: without both sides' layouts
     # the comparison runs one binary per build.
-    needs: [build, build-main, benchmark-layouts]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [plan, build, build-main, benchmark-layouts]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'benchmark') }}
     runs-on: ubuntu-latest
     # Backstop: a normal run is ~16 min (five interleaved runs of each build,
     # ADR 0240). The measurement step is capped at 30 min and each optional
@@ -647,31 +700,35 @@ jobs:
           persist-credentials: false
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Download main benchmark runner
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: build-main
           path: build-main/
+          action-version: v7
 
       - name: Download main code layouts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: benchmark-layouts-main
           path: layouts-main/
+          action-version: v7
 
       - name: Download PR code layouts
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: benchmark-layouts-pr
           path: layouts-pr/
+          action-version: v7
 
       - name: Make binaries executable
         run: |
@@ -740,7 +797,7 @@ jobs:
       # measurement too, so its report says which run failed.
       - name: Upload results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark
           retention-days: 1
@@ -748,7 +805,7 @@ jobs:
 
       - name: Upload main results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark-main
           retention-days: 1
@@ -802,14 +859,14 @@ jobs:
           done < <(find benchmarks -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' \) ! -path '*/helpers/*' | sort)
 
       - name: Upload deterministic profiles
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: profile-current
           retention-days: 1
           path: profile-current/
 
       - name: Upload main deterministic profiles
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: profile-main
           retention-days: 1
@@ -818,7 +875,8 @@ jobs:
           path: profile-main/
 
   awfy-report:
-    needs: [build, build-main]
+    needs: [plan, build, build-main]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'awfy-report') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -843,16 +901,18 @@ jobs:
         run: bash ./.github/scripts/install-jsc.sh
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Download main build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-main
           path: build-main/
+          action-version: v7
 
       - name: Make binaries executable
         run: |
@@ -902,7 +962,7 @@ jobs:
 
       - name: Upload AWFY report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: awfy-report
           retention-days: 7
@@ -912,7 +972,8 @@ jobs:
   # Runs all six pinned JetStream workloads on one runner so every workload in
   # a PR report shares the same CPU model and machine class.
   jetstream-report:
-    needs: [build, build-main]
+    needs: [plan, build, build-main]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'jetstream-report') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -937,16 +998,18 @@ jobs:
         run: bash ./.github/scripts/install-jsc.sh
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Download main build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-main
           path: build-main/
+          action-version: v7
 
       - name: Make binaries executable
         run: |
@@ -997,7 +1060,7 @@ jobs:
 
       - name: Upload JetStream report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: jetstream-report
           retention-days: 7
@@ -1005,6 +1068,8 @@ jobs:
           path: jetstream-report.json
 
   web-tooling-plan:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-plan') }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.workloads.outputs.matrix }}
@@ -1024,7 +1089,8 @@ jobs:
 
   web-tooling-workload:
     name: web-tooling-workload (${{ matrix.workload }})
-    needs: [build, web-tooling-plan]
+    needs: [plan, build, web-tooling-plan]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-workload') }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeoutMinutes }}
     strategy:
@@ -1046,10 +1112,11 @@ jobs:
           package-manager-cache: false
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Make binaries executable
         run: chmod +x build/*
@@ -1089,7 +1156,7 @@ jobs:
 
       - name: Upload Web Tooling workload report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: web-tooling-report-${{ matrix.workload }}
           retention-days: 7
@@ -1097,10 +1164,10 @@ jobs:
           path: web-tooling-report-${{ matrix.workload }}.json
 
   web-tooling-report:
-    needs: web-tooling-workload
+    needs: [plan, web-tooling-workload]
     # Runs when a shard failed, so a missing shard still fails this job, but
     # not when a newer push cancelled the run.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-report') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -1113,11 +1180,12 @@ jobs:
           persist-credentials: false
 
       - name: Download Web Tooling workload reports
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           pattern: web-tooling-report-*
           path: web-tooling-reports
           merge-multiple: true
+          action-version: v7
 
       - name: Merge Web Tooling report
         # nullglob: with no workload reports, the script gets no paths and names
@@ -1129,14 +1197,15 @@ jobs:
             web-tooling-reports/*.json
 
       - name: Upload Web Tooling report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: web-tooling-report
           retention-days: 7
           path: web-tooling-report.json
 
   cli:
-    needs: [build, fault-build]
+    needs: [plan, build, fault-build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'cli') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1147,13 +1216,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # No bun-version, so the latest Bun release runs this job's scripts and
+      # gates the language suites in the differential lane.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          # Bun gates the language suites in the differential lane (and runs
-          # every script in this job), so it must not drift with 'latest'.
-          # 1.3.14 is the version those suites were validated against. It is
-          # no longer the testing-API oracle — see the vitest pin below.
-          bun-version: 1.3.14
 
       - name: Set up Node for CLI checks
         # Used by the pinned Vitest oracle (test-cli-differential.ts) and by
@@ -1171,16 +1236,18 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Download the fault-injection applications
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: fault-injection-pr
           path: build/
+          action-version: v7
 
       - name: Make binaries executable
         run: chmod +x build/*
@@ -1224,7 +1291,7 @@ jobs:
 
       - name: Upload es-toolkit validation report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: es-toolkit-validation
           retention-days: 7
@@ -1232,7 +1299,8 @@ jobs:
           path: es-toolkit-validation.json
 
   boot-timing:
-    needs: build
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'boot-timing') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1245,10 +1313,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Make binaries executable
         run: chmod +x build/*
@@ -1257,7 +1326,7 @@ jobs:
         run: bun run scripts/measure-boot-timing.ts build/GocciaRunner boot-timing.json
 
       - name: Upload boot timing
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: boot-timing
           retention-days: 1
@@ -1268,7 +1337,8 @@ jobs:
   # is where a change that breaks the archives, such as binaries that lose
   # their executable bit (#1898), shows up before a release.
   release-packaging:
-    needs: build
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'release-packaging') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1281,10 +1351,11 @@ jobs:
       # No chmod after the download on purpose: the release job gets the
       # binaries without their executable bit too, and packaging must restore it.
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: artifacts/build-pr/
+          action-version: v7
 
       - name: Build FFI fixture library
         run: |
@@ -1332,7 +1403,8 @@ jobs:
         run: ./GocciaTestRunner -P tests --silent --no-progress --timeout=120s
 
   test262:
-    needs: build
+    needs: [plan, build]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'test262') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -1349,10 +1421,11 @@ jobs:
           persist-credentials: false
 
       - name: Download build
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: build-pr
           path: build/
+          action-version: v7
 
       - name: Make binaries executable
         run: chmod +x build/*
@@ -1404,17 +1477,17 @@ jobs:
 
       - name: Upload test262 shard
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-shard-${{ strategy.job-index }}
           retention-days: 7
           path: test262-results-${{ strategy.job-index }}.json
 
   test262-merge:
-    needs: test262
+    needs: [plan, test262]
     # Runs when a shard failed, so a missing shard still fails this job, but
     # not when a newer push cancelled the run.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'test262-merge') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -1427,11 +1500,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Download test262 shards
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           pattern: test262-shard-*
           path: .
           merge-multiple: true
+          action-version: v7
 
       - name: Merge test262 shards
         # nullglob: with no shard reports, the merge gets no paths and reports
@@ -1445,14 +1519,15 @@ jobs:
 
       - name: Upload test262 results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-results
           retention-days: 7
           path: test262-results.json
 
   benchmark-comment:
-    needs: benchmark
+    needs: [plan, benchmark]
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'benchmark-comment') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1466,33 +1541,38 @@ jobs:
           persist-credentials: false
 
       - name: Download benchmark results
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         with:
           name: benchmark
+          action-version: v7
 
       - name: Download deterministic profiles
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: profile-current
           path: profile-current/
+          action-version: v7
 
       - name: Download main benchmark results
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: benchmark-main
+          action-version: v7
 
       - name: Download main deterministic profiles
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: profile-main
           path: profile-main/
+          action-version: v7
 
       - name: Compare benchmarks and comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const { buildBenchmarkComparison } = require('./scripts/benchmark-compare.js');
@@ -1534,10 +1614,10 @@ jobs:
             });
 
   awfy-comment:
-    needs: awfy-report
+    needs: [plan, awfy-report]
     # Posts when a dependency failed, but not when a newer push cancelled the
     # run: the replaced commit's comment would overwrite the last complete one.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'awfy-comment') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1551,10 +1631,11 @@ jobs:
           persist-credentials: false
 
       - name: Download AWFY report
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: awfy-report
+          action-version: v7
 
       - name: Build AWFY comment markdown
         run: node scripts/awfy-comment.js awfy-report.json > awfy-comment.md
@@ -1562,6 +1643,7 @@ jobs:
       - name: Post AWFY comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const markers = ['<!-- awfy-results -->', '<!-- awfy-smoke -->'];
@@ -1572,10 +1654,10 @@ jobs:
             });
 
   jetstream-comment:
-    needs: jetstream-report
+    needs: [plan, jetstream-report]
     # Posts when a dependency failed, but not when a newer push cancelled the
     # run: the replaced commit's comment would overwrite the last complete one.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'jetstream-comment') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1589,10 +1671,11 @@ jobs:
           persist-credentials: false
 
       - name: Download JetStream report
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: jetstream-report
+          action-version: v7
 
       - name: Build JetStream comment markdown
         run: node scripts/jetstream-comment.js jetstream-report.json > jetstream-comment.md
@@ -1600,6 +1683,7 @@ jobs:
       - name: Post JetStream comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const marker = '<!-- jetstream-results -->';
@@ -1610,10 +1694,10 @@ jobs:
             });
 
   web-tooling-comment:
-    needs: web-tooling-report
+    needs: [plan, web-tooling-report]
     # Posts when a dependency failed, but not when a newer push cancelled the
     # run: the replaced commit's comment would overwrite the last complete one.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'web-tooling-comment') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1627,10 +1711,11 @@ jobs:
           persist-credentials: false
 
       - name: Download Web Tooling report
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: web-tooling-report
+          action-version: v7
 
       - name: Build Web Tooling comment markdown
         run: node scripts/web-tooling-comment.js web-tooling-report.json > web-tooling-comment.md
@@ -1638,6 +1723,7 @@ jobs:
       - name: Post Web Tooling comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const marker = '<!-- web-tooling-results -->';
@@ -1648,38 +1734,52 @@ jobs:
             });
 
   timing-comment:
-    needs: [test, benchmark, boot-timing]
+    needs: [plan, test, benchmark, boot-timing]
     # Posts when a dependency failed, but not when a newer push cancelled the
     # run: the replaced commit's comment would overwrite the last complete one.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'timing-comment') }}
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: write
     defaults:
       run:
         shell: bash
     steps:
+      # Only the download action, which the steps below run from the checkout;
+      # the artifacts download into the workspace root beside it.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/download-artifact/
+
       - name: Download test results
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: test-results
+          action-version: v7
 
       - name: Download benchmark results
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: benchmark
+          action-version: v7
 
       - name: Download boot timing
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: boot-timing
+          action-version: v7
 
       - name: Post timing comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const tryRead = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
@@ -1808,8 +1908,9 @@ jobs:
             const marker = '<!-- suite-timing -->';
             body = marker + '\n' + body;
 
-            // No checkout in this job, so it cannot load the shared upsert
-            // helper; paginate the same way so later-page comments are found.
+            // This job checks out only the download action, so it cannot load
+            // the shared upsert helper; paginate the same way so later-page
+            // comments are found.
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -1834,10 +1935,10 @@ jobs:
             }
 
   test262-comment:
-    needs: test262-merge
+    needs: [plan, test262-merge]
     # Posts when a dependency failed, but not when a newer push cancelled the
     # run: the replaced commit's comment would overwrite the last complete one.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(fromJSON(needs.plan.outputs.skip), 'test262-comment') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1853,10 +1954,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
 
       - name: Download test262 results
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: ./.github/actions/download-artifact
         continue-on-error: true
         with:
           name: test262-results
+          action-version: v7
 
       - name: Restore test262 baseline
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
@@ -1901,6 +2003,7 @@ jobs:
       - name: Post test262 comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          retries: 3
           script: |
             const fs = require('fs');
             const marker = '<!-- test262-results -->';

@@ -33,6 +33,12 @@ describe('String to Number Conversion', () => {
     expect(Number.isNaN(+"abc")).toBe(true);
   });
 
+  test('a decimal string whose exponent past 1,000,000 is cancelled by its digits keeps its value', () => {
+    const zeros = "0".repeat(1000001);
+    expect(+("0." + zeros + "1e1000001")).toBe(0.1);
+    expect(+("1" + zeros + "e-1000001")).toBe(1);
+  });
+
   test('empty array converts to 0', () => {
     const arr = [];
     expect(+arr).toBe(0);

@@ -253,4 +253,42 @@ describe("dynamic import()", () => {
     const dep = await loadDep();
     expect(dep.SECRET).toBe(42);
   });
+
+  test("rejects specifiers with an embedded NUL instead of loading the prefix", async () => {
+    const cases = [
+      ["./helpers/math-utils.js\0zzz", undefined],
+      ["./helpers/math-utils.js\0", undefined],
+      ["./helpers/note.txt\0zzz", { with: { type: "text" } }],
+      ["./helpers/note.txt\0", { with: { type: "text" } }],
+      ["./helpers/config.json\0zzz", { with: { type: "json" } }],
+      ["./helpers/asset.bin\0zzz", { with: { type: "bytes" } }],
+    ];
+    for (const [specifier, options] of cases) {
+      let caught = null;
+      try {
+        if (options) {
+          await import(specifier, options);
+        } else {
+          await import(specifier);
+        }
+      } catch (e) {
+        caught = e;
+      }
+      // The specifier leads each line, so a failure names the case.
+      expect(`${JSON.stringify(specifier)}: ${caught instanceof Error ? caught.message : String(caught)}`).toBe(
+        `${JSON.stringify(specifier)}: Module not found: "${specifier}"`,
+      );
+    }
+  });
+
+  test("import.defer rejects a specifier with an embedded NUL", async () => {
+    let caught = null;
+    try {
+      await import.defer("./helpers/math-utils.js\0zzz");
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught instanceof Error).toBe(true);
+    expect(caught.message).toBe('Module not found: "./helpers/math-utils.js\0zzz"');
+  });
 });

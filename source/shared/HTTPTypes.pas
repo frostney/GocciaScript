@@ -56,10 +56,10 @@ type
     const AResolvedAddress: string; out AReason: string): Boolean of object;
 
   { Method-aware destination policy consulted on every hop, including after a
-    redirect changes POST to GET (301/302/303) or keeps POST (307/308). When
-    returning False, setting AMethodDenied to True marks the denial scope with
-    AMethod (e.g. `POST api.example.com`) because the host itself is permitted
-    only for other methods. }
+    redirect changes the method to GET (a POST's 301/302, a 303 of any method
+    but GET and HEAD) or keeps it. When returning False, setting AMethodDenied
+    to True marks the denial scope with AMethod (e.g. `POST api.example.com`)
+    because the host itself is permitted only for other methods. }
   THTTPMethodHostCheck = function(const AMethod, AHost: string;
     const APort: Integer; const AResolvedAddress: string;
     out AReason: string; out AMethodDenied: Boolean): Boolean of object;
@@ -68,6 +68,84 @@ type
     redirect mode, the RequestRedirect enum): follow it (the default), fail
     with a network error, or answer with the redirect response itself. }
   THTTPRedirectMode = (hrmFollow, hrmError, hrmManual);
+
+  { The steps of one hop, in the order it makes them. hesLookup includes the
+    checks of the addresses it finds; hesConnect covers every address tried;
+    hesSecure is the TLS handshake; hesWait ends at the response's first
+    byte. A hop on an open connection makes no lookup, connection or
+    handshake, and one to a name the policy refuses, or that was cancelled
+    before it began, makes no step. }
+  THTTPExchangeStep = (hesLookup, hesConnect, hesSecure, hesSend, hesWait,
+    hesReceive);
+
+  { One hop of a request: what was sent, what came back and how long each
+    step took. StartedNanoseconds and FinishedNanoseconds are GetNanoseconds
+    readings (TimingUtils). }
+  THTTPExchange = record
+    Method: string;
+    { The hop's URL, without its fragment. }
+    URL: string;
+    { Every header field as it was sent, the client's own included; empty for
+      a hop that ended before it could send. }
+    RequestHeaders: THTTPHeaders;
+    { The request line and the header fields; the body alone. }
+    RequestHeaderBytes: Integer;
+    RequestBodyBytes: Integer;
+    { The address connected to; empty for a hop that connected to none. }
+    RemoteAddress: string;
+    { The hop used a connection an earlier one had opened. }
+    ReusedConnection: Boolean;
+    { The version the status line names, such as 'HTTP/1.1', or 'HTTP/2', which
+      has no status text. This and the fields down to ResponseBodyBytes are
+      empty for a hop no response's headers arrived for. }
+    ResponseProtocol: string;
+    StatusCode: Integer;
+    StatusText: string;
+    { In the order they arrived, their names in lower case and their values
+      without the white space around them, as THTTPResponse.Headers. }
+    ResponseHeaders: THTTPHeaders;
+    { The status line and the header fields as received; the body without its
+      chunked framing and before its content codings are undone (0 for one
+      that was not read whole). }
+    ResponseHeaderBytes: Integer;
+    ResponseBodyBytes: Integer;
+    { The start on the wall clock, since the Unix epoch. }
+    StartedEpochNanoseconds: Int64;
+    StartedNanoseconds: Int64;
+    FinishedNanoseconds: Int64;
+    { Each step's time, up to the failure for the one that failed, and
+      HTTP_STEP_NOT_MADE for a step the hop did not make. What they leave of
+      the hop's whole time was spent on none of them, such as an attempt on
+      an open connection the server had closed, or the wait for another
+      request to open one that both use. }
+    StepNanoseconds: array[THTTPExchangeStep] of Int64;
+    { Why the request ended here without a response: the hop failed, or its
+      redirect could not be followed or its body not decoded. Empty
+      otherwise. And the destination, when its check refused it
+      (EHTTPDestinationDenied.Scope). }
+    Error: string;
+    DeniedScope: string;
+  end;
+
+  { Called once for each hop, in order, on the thread that performs the
+    request: for a redirect before the next hop begins, for the last hop once
+    the request has succeeded or failed. An event that raises fails the
+    request. }
+  THTTPExchangeEvent = procedure(const AExchange: THTTPExchange) of object;
+
+  { Connections that stay open between requests. A request whose policy names
+    one leaves its connection there when its response ended cleanly, and a
+    GET or HEAD request to the same origin takes it, after the checks of the
+    policy it carries. Requests on any thread may share one. The caller keeps
+    it until every request that uses it has ended; freeing it closes what is
+    idle. Only HTTPClient.CreateHTTPConnections makes one the client can
+    use. }
+  THTTPConnections = class
+  public
+    { Closes every idle connection, and from then on each one a request still
+      uses as soon as its response has been read. }
+    procedure Close; virtual; abstract;
+  end;
 
   { Per-request network policy.
 
@@ -101,6 +179,11 @@ type
       network, and raises EHTTPError (HTTP_REQUEST_CANCELLED_MESSAGE). The
       caller keeps its reference for the length of the call. }
     Cancellation: TNetworkCancellation;
+    { Optional: told of every hop the request made; see THTTPExchangeEvent. }
+    OnExchange: THTTPExchangeEvent;
+    { Optional: the connections this request shares with others. Without them
+      it closes its own when it ends. }
+    Connections: THTTPConnections;
   end;
 
   THTTPParsedURL = record
@@ -117,6 +200,30 @@ const
   DEFAULT_MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
   { The error of a request its policy's Cancellation ended. }
   HTTP_REQUEST_CANCELLED_MESSAGE = 'HTTP request cancelled';
+  { The error of a request that took longer than it may. }
+  HTTP_REQUEST_TIMED_OUT_MESSAGE = 'HTTP request timed out';
+  HTTP_RESPONSE_LIMIT_MESSAGE = 'HTTP response exceeds %d byte limit';
+  HTTP_BODY_LIMIT_MESSAGE = 'HTTP response body exceeds %d byte limit';
+  HTTP_BODY_CUT_SHORT_MESSAGE =
+    'HTTP response body ended before its declared length';
+  HTTP_MALFORMED_RESPONSE_MESSAGE = 'Invalid HTTP response: %s';
+  HTTP_MALFORMED_LENGTH_REASON = 'malformed Content-Length';
+  { What a length larger than any body limit parses to. }
+  HTTP_LENGTH_OVERSIZED = Int64(High(Integer)) + 1;
+  { The most a response's header fields may take. }
+  MAX_HTTP_RESPONSE_HEADER_BYTES = 64 * 1024;
+  HTTP_STATUS_NO_CONTENT = 204;
+  HTTP_STATUS_RESET_CONTENT = 205;
+  HTTP_STATUS_NOT_MODIFIED = 304;
+  { WHATWG Fetch's redirect statuses. }
+  HTTP_STATUS_MOVED_PERMANENTLY = 301;
+  HTTP_STATUS_FOUND = 302;
+  HTTP_STATUS_SEE_OTHER = 303;
+  HTTP_STATUS_TEMPORARY_REDIRECT = 307;
+  HTTP_STATUS_PERMANENT_REDIRECT = 308;
+  HTTP_STATUS_REQUEST_TIMEOUT = 408;
+  { THTTPExchange.StepNanoseconds of a step the hop did not make. }
+  HTTP_STEP_NOT_MADE = -1;
 
 function DefaultHTTPPolicy: THTTPRequestPolicy;
 
@@ -130,6 +237,26 @@ function ParseHTTPURL(const AURL: string;
   const AAllowUserInfo: Boolean = False): THTTPParsedURL;
 function HTTPURLHost(const AURL: string): string;
 function HTTPURLAuditHost(const AURL: string): string;
+{ True for GET and HEAD, in upper case: the methods a request may be sent
+  again for, as they change nothing on the server, and the ones fetch() sends
+  without a body. }
+function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
+function IsRedirectStatus(const AStatus: Integer): Boolean;
+{ Whether a response with AStatus has no body whatever its fields say (RFC 9112
+  section 6.3): an interim one, 204 and 304. }
+function HTTPStatusHasNoBody(const AStatus: Integer): Boolean;
+{ A field, its name in lower case, that signs a request in. }
+function IsCredentialHTTPHeader(const AName: string): Boolean;
+{ A Content-Length value: decimal digits and nothing else. A value larger
+  than any Integer parses to HTTP_LENGTH_OVERSIZED, which every body limit
+  refuses. }
+function TryParseHTTPContentLength(const AText: string;
+  out ALength: Int64): Boolean;
+{ The length AHeaders, their names in lower case, declare, or -1 for none.
+  False when a Content-Length is none, or two of them differ (RFC 9112 section
+  6.3; Fetch's "extract a length"). }
+function TryReadHTTPContentLength(const AHeaders: THTTPHeaders;
+  out ALength: Int64): Boolean;
 { A destination as a request names it, for a net refusal's scope and the Host
   header: the host (an IPv6 literal in brackets), plus the port when it is
   not the scheme's default. Never a resolved address. }
@@ -160,6 +287,32 @@ begin
   Result.MethodHostCheck := nil;
   Result.RedirectMode := hrmFollow;
   Result.Cancellation := nil;
+  Result.OnExchange := nil;
+  Result.Connections := nil;
+end;
+
+function HTTPStatusHasNoBody(const AStatus: Integer): Boolean;
+begin
+  Result := (AStatus div 100 = 1) or (AStatus = HTTP_STATUS_NO_CONTENT) or
+    (AStatus = HTTP_STATUS_NOT_MODIFIED);
+end;
+
+function TryReadHTTPContentLength(const AHeaders: THTTPHeaders;
+  out ALength: Int64): Boolean;
+var
+  FieldLength: Int64;
+  Header: THTTPHeader;
+begin
+  ALength := -1;
+  for Header in AHeaders do
+    if Header.Name = 'content-length' then
+    begin
+      if not TryParseHTTPContentLength(Header.Value, FieldLength) or
+         ((ALength >= 0) and (FieldLength <> ALength)) then
+        Exit(False);
+      ALength := FieldLength;
+    end;
+  Result := True;
 end;
 
 constructor EHTTPDestinationDenied.CreateDenied(const AScope, AReason: string);
@@ -384,6 +537,43 @@ begin
   // This parser is only for capability-audit subjects. It canonicalizes the
   // destination after userinfo without relaxing request validation.
   Result := ParseHTTPURL(AURL, False, True).Host;
+end;
+
+function IsReadOnlyHTTPMethod(const AMethod: string): Boolean;
+begin
+  Result := (AMethod = 'GET') or (AMethod = 'HEAD');
+end;
+
+function IsRedirectStatus(const AStatus: Integer): Boolean;
+begin
+  Result := (AStatus = HTTP_STATUS_MOVED_PERMANENTLY) or
+    (AStatus = HTTP_STATUS_FOUND) or (AStatus = HTTP_STATUS_SEE_OTHER) or
+    (AStatus = HTTP_STATUS_TEMPORARY_REDIRECT) or
+    (AStatus = HTTP_STATUS_PERMANENT_REDIRECT);
+end;
+
+function IsCredentialHTTPHeader(const AName: string): Boolean;
+begin
+  Result := (AName = 'authorization') or (AName = 'cookie') or
+    (AName = 'proxy-authorization');
+end;
+
+function TryParseHTTPContentLength(const AText: string;
+  out ALength: Int64): Boolean;
+var
+  I: Integer;
+begin
+  ALength := 0;
+  Result := AText <> '';
+  for I := 1 to Length(AText) do
+  begin
+    if not CharInSet(AText[I], ['0'..'9']) then
+      Exit(False);
+    if ALength < HTTP_LENGTH_OVERSIZED then
+      ALength := ALength * 10 + Ord(AText[I]) - Ord('0');
+    if ALength > HTTP_LENGTH_OVERSIZED then
+      ALength := HTTP_LENGTH_OVERSIZED;
+  end;
 end;
 
 procedure ValidateHTTPRequestText(const AValue, AKind: string;

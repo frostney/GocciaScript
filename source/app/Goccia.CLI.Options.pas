@@ -281,6 +281,7 @@ uses
   SysUtils,
 
   CLI.Parser,
+  FileUtils,
 
   Goccia.DiagnosticPaths;
 
@@ -629,7 +630,7 @@ begin
         [AProgramName, CapabilityName(Capability),
          DescribeCapabilities(AHonored),
          PermissionKeyName(True, Capability)]);
-    Options.ValidateScopes(GetCurrentDir);
+    Options.ValidateScopes(HostCurrentDirectory);
   finally
     Options.Free;
   end;
@@ -677,27 +678,27 @@ end;
 const
   SOURCE_COMPATIBILITY_FLAGS: array[TGocciaCompatibility]
     of TGocciaCompatibilityFlagDescriptor = (
-    (OptionName: 'compat-asi';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ASI;
      HelpText: 'Enable automatic semicolon insertion (compatibility)'),
-    (OptionName: 'compat-var';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_VAR;
      HelpText: 'Enable var declarations (compatibility)'),
-    (OptionName: 'compat-function';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FUNCTION;
      HelpText: 'Enable function declarations and expressions (compatibility)'),
-    (OptionName: 'compat-traditional-for-loop';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_TRADITIONAL_FOR_LOOP;
      HelpText: 'Enable traditional C-style for(init; test; update) loops (compatibility)'),
-    (OptionName: 'compat-while-loops';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_WHILE_LOOPS;
      HelpText: 'Enable while and do...while loops (compatibility)'),
-    (OptionName: 'compat-loose-equality';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LOOSE_EQUALITY;
      HelpText: 'Enable loose equality and inequality (== and !=) (compatibility)'),
-    (OptionName: 'compat-non-strict-mode';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_NON_STRICT_MODE;
      HelpText: 'Enable non-strict-mode compatibility semantics'),
-    (OptionName: 'compat-arguments-object';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ARGUMENTS_OBJECT;
      HelpText: 'Enable implicit arguments objects (compatibility)'),
-    (OptionName: 'compat-label';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LABEL;
      HelpText: 'Enable labeled break and continue targets (compatibility)'),
-    (OptionName: 'compat-for-in-loop';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FOR_IN_LOOP;
      HelpText: 'Enable for...in property enumeration loops (compatibility)'),
-    (OptionName: 'compat-annex-b';
+    (OptionName: COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ANNEX_B;
      HelpText: 'Enable the Annex B globals escape and unescape and HTML-like comments in Script code (compatibility)'),
     (OptionName: 'experimental-js-module-source';
      HelpText: 'Enable experimental JavaScript ModuleSource objects')

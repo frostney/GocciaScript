@@ -106,7 +106,8 @@ var
   SetReceiverHook: function(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;
   { Goccia.ObjModel's 10.5 invariant checks after a trap returned: Kind 0 get (Res the value), 1 has (reported
     absent), 2 deleteProperty (reported deleted), 3 ownKeys (Res the trap result, replaced by the key list),
-    4 ownKeys without a trap (Res the target's own keys) }
+    4 ownKeys without a trap (Res the target's own keys). Then what the VM asks a proxy for: 5 its own string keys,
+    6 the enumerable ones, 7 whether its own property Key is enumerable (undefined when it has none) }
   ProxyCheckHook: function(Kind: Integer; PV: TValue; Key: PStr; var Res: TValue): Boolean = nil;
   { Goccia.Modules: 13.3.10 import(specifier, options) from code of source Referrer (a promise in Res), and
     13.3.12 import.meta of module ModuleId }
@@ -165,7 +166,8 @@ threadvar
   { the frame bound every call checks (FramesFull): FrameLimitBase (FRAME_MAX, or SetMaxFrames'), 0 once a limit
     is spent so that the next call aborts }
   FrameLimit, FrameLimitBase: Integer;
-  { an instruction limit is armed: Execute counts every instruction (InstrLeft) and runs no FastLoop }
+  { the run's instructions are counted, each charged to InstrLeft before it runs: by Execute, which then runs no
+    FastLoop, and on a host without threads, where a deadline counts them too, also by FastLoopCounted }
   InstrCounted: Boolean;
   { coverage is on (Goccia.Embed Coverage): Execute runs every instruction through the coverage hook (CovStep, which
     counts the statements, branches and functions the compiler put counters for (opCovStmt, opCovBranch, opCovFn) in
@@ -212,7 +214,7 @@ threadvar
   ExtraRootCount: Integer;
   ThrowTrace: Boolean;
   GenYielded: Boolean;
-  RegExpCreateHook: function(Pattern, Flags: PStr; var Res: TValue): Boolean;
+  RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
   { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid) }
   RegExpValidateHook: function(const Pattern, Flags: UnicodeString): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
@@ -425,6 +427,14 @@ var
     which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
     made. Set as LimitTimerMoveAwaitsFireMs is }
   LimitTimerFailsStart: LongInt = 0;
+  { tests only: every timer thread sleeps in the plain timed wait it uses where the system has no critical timer, as
+    on macOS when no kqueue can be made, so a test can show that the critical timer is what stops a run on time
+    there (scripts/engine/limit-timer-on-time-test.pas). Set as LimitTimerHoldBackMs is }
+  LimitTimerPlainWait: Boolean = False;
+  { tests only: how many milliseconds past its deadline the last timer thread to fire woke for it, written as it
+    fires; a host's own code sets it to -1 before a run and reads it after, so a test can tell how late the timer
+    woke from how late the run ended (scripts/engine/limit-timer-on-time-test.pas) }
+  LimitTimerFiredLateMs: Int64 = -1;
 type
   { the writes that raise the frame bound after a look at the interrupt: SetMaxFrames', the two of CallRebased
     (before the call and after it) and the one that delivers a memory refusal }
@@ -908,11 +918,11 @@ begin
   Result := H(Pattern, Flags);
 end;
 
-function CallRegExpCreateHook(Pattern, Flags: PStr; var Res: TValue): Boolean;
-var H: function(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
+var H: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 begin
   H := RegExpCreateHook;
-  Result := H(Pattern, Flags, Res);
+  Result := H(Pattern, FlagsMask, Res);
 end;
 
 function CallAsyncStartHook(G: TValue): TValue;
@@ -943,6 +953,14 @@ begin
   H;
 end;
 
+{ False, nothing done, when no hook is set }
+function CallMapSetIterHook(V: TValue; var It, NextM: TValue): Boolean;
+var H: function(V: TValue; var It, NextM: TValue): Boolean;
+begin
+  H := MapSetIterHook;
+  Result := Assigned(H) and H(V, It, NextM);
+end;
+
 
 { ---------------- execution limits ---------------- }
 
@@ -959,10 +977,12 @@ type
     PFrameLimit: PInteger;
   end;
   {$ELSE}
-  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit. A system may
-    delay this thread's timed wait (on hosted macOS CI runners it woke up to 150 ms past the deadline, and a plain
-    timed wait up to 160 ms: ADR 0281 has the measurements and the kernel's rule), so the engine thread fires a
-    passed deadline itself where it looks at the clock (FireLimitTimerIfDue) }
+  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit, and wakes the
+    wait it is in (RunWait). macOS delays a plain timed wait on purpose (on hosted macOS CI runners up to 150 ms past
+    its time, and more in a process at background priority: ADR 0281 has the kernel's rule), so there this thread
+    sleeps on a kqueue timer marked critical, which the system barely delays (KQ, ADR 0314). Where the system has
+    none, or no kqueue can be made, it sleeps on Wake. The engine thread also fires a passed deadline itself where
+    it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
     Deadline: QWord;
     { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
@@ -978,7 +998,20 @@ type
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
+    { the event the engine's thread waits on while it waits for something else (WaitForRunEvent), nil when it waits
+      for nothing: set with the lock held, and set by this thread's fire, so the wait ends at the fire and not at
+      the end of its slice, whose timed wait the system may delay as it delays this thread's }
+    RunWait: PRTLEvent;
+    {$IFDEF DARWIN}
+    { the kqueue this thread sleeps on, with its critical timer and the user event that wakes it; -1 when none could
+      be made, and then this thread sleeps on Wake }
+    KQ: LongInt;
+    {$ENDIF}
     procedure Execute; override;
+    { asleep until woken (WakeUp), or at most Ms milliseconds when Ms is above 0 }
+    procedure Nap(Ms: QWord);
+    { wakes this thread from its nap, or makes its next nap return at once }
+    procedure WakeUp;
   end;
   {$ENDIF}
 
@@ -1128,15 +1161,56 @@ begin
   end;
 end;
 
+{ the wait of the engine's thread for another thread's event, which the timer's fire ends (RunWait): a wait sliced to
+  the next look at the interrupt then ends at the fire, not at the end of its slice. Registered with the timer's
+  lock held, where the timer thread fires: a fire made before the registration has fired the deadline in force and
+  set the interrupt, so there is nothing to wait for, and one made after it sets the event }
+{$IFNDEF GOCCIA_NO_THREADS}
+function WaitWithTimer(T: TLimitTimer; AEvent: PRTLEvent): Boolean;
+begin
+  EnterCriticalSection(T.Lock);
+  Result := not ((T.Fired = T.Deadline) and (Interrupt <> 0));
+  if Result then T.RunWait := AEvent;
+  LeaveCriticalSection(T.Lock);
+end;
+{$ENDIF}
+
 procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
 begin
   {$IFDEF GOCCIA_NO_THREADS}
   { no other thread can set the event on a host without threads, and its events do not wait: the time passes asleep
     (the callers' slices end at the run's deadline) }
   Sleep(ATimeoutMs);
   {$ELSE}
-  if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
-  else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+  T := LimitTimer;
+  if T = nil then
+  begin
+    { no deadline: the wait as it was before the timer took part }
+    if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
+    else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+    Exit;
+  end;
+  if not WaitWithTimer(T, AEvent) then
+  begin
+    { the deadline in force has fired, and the caller sees the interrupt at its next look. A caller that waits on
+      without looking at it (a provider's download, which only its own deadline or the host's abort ends) waits in
+      pieces of a millisecond, so it does not spin }
+    if ATimeoutMs > 1 then ATimeoutMs := 1;
+    if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
+    else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+    Exit;
+  end;
+  try
+    if ActiveRunAbort = nil then RTLEventWaitFor(AEvent, ATimeoutMs)
+    else ActiveRunAbort.Wait(AEvent, ATimeoutMs);
+  finally
+    EnterCriticalSection(T.Lock);
+    T.RunWait := nil;
+    LeaveCriticalSection(T.Lock);
+  end;
   {$ENDIF}
 end;
 
@@ -1279,6 +1353,114 @@ begin
 end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
+{$IFDEF DARWIN}
+type
+  { struct kevent of <sys/event.h>, the same on 64-bit arm and x86 }
+  TKEvent = record
+    Ident: PtrUInt;
+    Filter: SmallInt;
+    Flags: Word;
+    FFlags: LongWord;
+    Data: PtrInt;
+    UData: Pointer;
+  end;
+  PKEvent = ^TKEvent;
+
+const
+  EVFILT_TIMER = -7;
+  EVFILT_USER = -10;
+  EV_ADD = $0001;
+  EV_ONESHOT = $0010;
+  EV_CLEAR = $0020;
+  EV_ERROR = $4000;
+  NOTE_TRIGGER = $01000000;
+  { the timer is coalesced as little as the system can (<sys/event.h>: "minimal timer coalescing"), whatever the
+    thread's latency tier, the process's priority or the user idle level: on hosted CI runners it woke a median of
+    0.3 ms late where a plain timed wait woke up to 150 ms late, 200 ms at background priority (ADR 0314) }
+  NOTE_CRITICAL = $00000020;
+  { the identifiers of the timer's two events in its kqueue }
+  KQ_WAKE = 1;
+  KQ_TIMER = 2;
+
+function kqueue: LongInt; cdecl; external 'c' name 'kqueue';
+function kevent(AKQ: LongInt; AChanges: PKEvent; ANChanges: LongInt; AEvents: PKEvent; ANEvents: LongInt;
+  ATimeout: Pointer): LongInt; cdecl; external 'c' name 'kevent';
+
+procedure SetKEvent(out E: TKEvent; AIdent: PtrUInt; AFilter: SmallInt; AFlags: Word; AFFlags: LongWord;
+  AData: PtrInt);
+begin
+  E.Ident := AIdent;
+  E.Filter := AFilter;
+  E.Flags := AFlags;
+  E.FFlags := AFFlags;
+  E.Data := AData;
+  E.UData := nil;
+end;
+
+{ the timer's kqueue, with the user event that wakes it registered, closed when the child of an exec starts; -1
+  when the system makes none (no file descriptor left), and the timer then naps on its event }
+function MakeTimerQueue: LongInt;
+var Change: TKEvent;
+begin
+  if LimitTimerPlainWait then Exit(-1);
+  Result := kqueue;
+  if Result < 0 then Exit(-1);
+  SetKEvent(Change, KQ_WAKE, EVFILT_USER, EV_ADD or EV_CLEAR, 0, 0);
+  if (FpFcntl(Result, F_SETFD, FD_CLOEXEC) < 0) or (kevent(Result, @Change, 1, nil, 0, nil) < 0) then
+  begin
+    FpClose(Result);
+    Result := -1;
+  end;
+end;
+{$ENDIF}
+
+const
+  { the longest nap: a deadline further off is looked at again a day later. The system refuses a kqueue timer of
+    about 2e13 ms (ERANGE), and the plain wait takes a 32-bit timeout }
+  NAP_MAX_MS = 86400000;
+
+procedure TLimitTimer.Nap(Ms: QWord);
+{$IFDEF DARWIN}
+var Change, Got: TKEvent; Got1: LongInt;
+{$ENDIF}
+begin
+  if Ms > NAP_MAX_MS then Ms := NAP_MAX_MS;
+  {$IFDEF DARWIN}
+  if KQ >= 0 then
+  begin
+    { until the wake, or the critical timer: one shot, in milliseconds, set again by each nap that has one. A
+      timer left from a nap the wake ended can end a later nap early, which the caller's loop takes as a look
+      at the clock, and so does a signal (EINTR). A kqueue that refuses the nap leaves it to the plain wait on
+      the event, which the wake sets too, so the thread neither spins nor misses a wake }
+    if Ms = 0 then Got1 := kevent(KQ, nil, 0, @Got, 1, nil)
+    else
+    begin
+      SetKEvent(Change, KQ_TIMER, EVFILT_TIMER, EV_ADD or EV_ONESHOT, NOTE_CRITICAL, PtrInt(Ms));
+      Got1 := kevent(KQ, @Change, 1, @Got, 1, nil);
+    end;
+    if ((Got1 >= 0) or (fpgeterrno = ESysEINTR)) and ((Got1 <> 1) or (Got.Flags and EV_ERROR = 0)) then Exit;
+  end;
+  {$ENDIF}
+  if Ms = 0 then RTLEventWaitFor(Wake) else RTLEventWaitFor(Wake, Ms);
+end;
+
+procedure TLimitTimer.WakeUp;
+{$IFDEF DARWIN}
+var Change: TKEvent;
+{$ENDIF}
+begin
+  {$IFDEF DARWIN}
+  if KQ >= 0 then
+  begin
+    SetKEvent(Change, KQ_WAKE, EVFILT_USER, 0, NOTE_TRIGGER, 0);
+    kevent(KQ, @Change, 1, nil, 0, nil);
+  end;
+  {$ENDIF}
+  { also with a kqueue: a nap the kqueue refused waits on the event (Nap). A set left over ends a later plain nap
+    early, which the caller's loop takes as a look at the clock }
+  RTLEventSetEvent(Wake);
+end;
+
 procedure TLimitTimer.Execute;
 var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
@@ -1289,7 +1471,7 @@ begin
     if D = Fired then
     begin
       { fired: asleep until a later deadline or the stop }
-      RTLEventWaitFor(Wake);
+      Nap(0);
       Continue;
     end;
     Due := D + Lag;
@@ -1299,7 +1481,7 @@ begin
       if LimitTimerHoldsFire then
       begin
         InterLockedExchange(LimitTimerHolding, 1);
-        while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
+        while not Terminated and (Deadline = D) do Nap(0);
       end;
       { one of the two threads at a time: the engine's holds the lock while it moves the deadline }
       Waits := LimitTimerMoveWaits;
@@ -1323,13 +1505,16 @@ begin
         System.WriteBarrier;
         PFrameLimit^ := 0;
         Fired := D;
+        LimitTimerFiredLateMs := Int64(Now - D);
+        { the engine's thread waits for something else: the wait ends now, and its caller sees the interrupt }
+        if RunWait <> nil then RTLEventSetEvent(RunWait);
       end;
       LeaveCriticalSection(Lock);
       { tests only: this thread is past its stores for that deadline, made or not }
       if LimitTimerHoldsFire or (LimitTimerKeepsLockMs <> 0) then InterLockedExchange(LimitTimerHolding, 0);
       Continue;
     end;
-    RTLEventWaitFor(Wake, Due - Now);
+    Nap(Due - Now);
   end;
 end;
 {$ENDIF}
@@ -1370,7 +1555,8 @@ procedure CountForDeadline; forward;
   (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
   can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
   An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
-  nil does not sleep }
+  nil does not sleep. On macOS the timer also gets its kqueue; one the system cannot make (no file descriptor left)
+  fails nothing: the timer then naps on its event, as late as the system wakes that }
 procedure StartLimitTimer(Ms: Int64);
 var
   T: TLimitTimer;
@@ -1387,6 +1573,9 @@ begin
   CountForDeadline;
   {$ELSE}
   T.Lag := LimitTimerHoldBackMs;
+  {$IFDEF DARWIN}
+  T.KQ := -1;
+  {$ENDIF}
   Made := False;
   try
     T.Wake := RTLEventCreate;
@@ -1399,6 +1588,10 @@ begin
     if (T.Wake = nil) or (LimitTimerFailsStart = 2) then
       raise EThread.Create('The deadline''s timer could not be started');
     InitCriticalSection(T.Lock);
+    {$IFDEF DARWIN}
+    { a timer with no kqueue still keeps its deadline, as late as the system's plain timed wait wakes }
+    T.KQ := MakeTimerQueue;
+    {$ENDIF}
     Made := True;
   finally
     if not Made then
@@ -1435,7 +1628,7 @@ begin
   if EndsAbort then ClearTimeoutAbort;
   {$IFNDEF GOCCIA_NO_THREADS}
   LeaveCriticalSection(LimitTimer.Lock);
-  RTLEventSetEvent(LimitTimer.Wake);
+  LimitTimer.WakeUp;
   { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
@@ -1981,11 +2174,14 @@ procedure StopLimitTimer;
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
   LimitTimer.Terminate;
-  RTLEventSetEvent(LimitTimer.Wake);
+  LimitTimer.WakeUp;
   while not LimitTimer.Finished do ThreadSwitch;
   LimitTimer.WaitFor;
   RTLEventDestroy(LimitTimer.Wake);
   DoneCriticalSection(LimitTimer.Lock);
+  {$IFDEF DARWIN}
+  if LimitTimer.KQ >= 0 then FpClose(LimitTimer.KQ);
+  {$ENDIF}
   {$ENDIF}
   LimitTimer.Free;
   LimitTimer := nil;
@@ -3589,7 +3785,7 @@ begin
 end;
 
 function GetIteratorRec(V: TValue; var It, NextM: TValue; const NotIterable: UnicodeString): Boolean;
-var F: TValue; H: function(V: TValue; var It, NextM: TValue): Boolean;
+var F: TValue;
 begin
   if IsNullish(V) then Exit(ThrowNotIterable(V, NotIterable));
   { a generator with the intrinsics in place: itself, its next the intrinsic (stepped without a call) }
@@ -3624,11 +3820,7 @@ begin
     NextM := ArrayIterNextFn;
     Exit(True);
   end;
-  if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) then
-  begin
-    H := MapSetIterHook;
-    if Assigned(H) and H(V, It, NextM) then Exit(True);
-  end;
+  if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and CallMapSetIterHook(V, It, NextM) then Exit(True);
   PushRoot(V);
   if not GetElemV(V, SymIterator, F) then begin PopRoots(1); Exit(False); end;
   if not IsCallable(F) then
@@ -4471,6 +4663,18 @@ begin
   DefineOwn(O, AtomOf(Name), F, pfHidden);
 end;
 
+{ ES2026 §10.2.5 MakeConstructor(F [, writablePrototype [, prototype]]), §15.4.5, §15.5.3-15.5.4, §15.6.3-15.6.4,
+  §20.2.1.1.1 CreateDynamicFunction: whether an okFunction object owns a 'prototype' property (ordinary functions,
+  generator functions/methods, and async generator functions/methods; not arrows, non-generator methods, or plain
+  async functions) }
+function FunctionHasPrototype(O: PObj): Boolean; inline;
+var T: PFuncTemplate;
+begin
+  if (O^.OFlags and 4) <> 0 then Exit(False);
+  T := PFuncTemplate(O^.Native);
+  Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
+end;
+
 { a function's 'prototype' object, created on first use }
 { FunctionPrototypeOf's first use of a function's prototype property: made in the function's realm (MakeConstructor
   ran when it was created) }
@@ -4478,6 +4682,7 @@ function MakeFunctionPrototype(F: TValue): TValue; noinline;
 var O, P: PObj; T: PFuncTemplate;
 begin
   O := ObjOf(F);
+  if not FunctionHasPrototype(O) then Exit(VUndefined);
   T := PFuncTemplate(O^.Native);
   if T^.IsGenerator then
   begin
@@ -4493,7 +4698,6 @@ begin
     PopRoots(2);
     Exit;
   end;
-  if T^.IsArrow or T^.IsMethod or T^.IsAsync then Exit(VUndefined);
   PushRoot(F);
   P := NewPlainObject(MapIntrinsic(ObjectProto, CurRealm, FnRealm(O)), 4);
   PushRoot(MkPtr(P));
@@ -4739,9 +4943,7 @@ begin
     end;
   end;
   { a function's 'prototype' not created yet is non-configurable too }
-  if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) and
-     (PFuncTemplate(O^.Native)^.IsGenerator or
-      not (PFuncTemplate(O^.Native)^.IsArrow or PFuncTemplate(O^.Native)^.IsMethod or PFuncTemplate(O^.Native)^.IsAsync)) then
+  if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
     Exit(False);
   DeleteProperty(O, Key);
   Result := True;
@@ -4763,6 +4965,7 @@ begin
   else Result := VNull;
 end;
 
+{ Keep in sync with HasVirtualProp below whenever a new computed own property is added. }
 function VirtualProp(O: PObj; Key: PStr; var Res: TValue): Boolean;
 var T: PFuncTemplate; Idx: Int64;
 begin
@@ -4783,6 +4986,22 @@ begin
           Exit(True);
         end;
       end;
+  end;
+end;
+
+{ whether O has a computed own property for Key without allocating or materializing it (VirtualProp plus a
+  function's lazily created 'prototype') }
+function HasVirtualProp(O: PObj; Key: PStr): Boolean; inline;
+var Idx: Int64;
+begin
+  Result := False;
+  case O^.OKind of
+    okArray, okArguments:
+      Result := Key = AtomLength;
+    okStringObj:
+      Result := (Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len));
+    okFunction:
+      Result := (Key = AtomPrototype) and FunctionHasPrototype(O);
   end;
 end;
 
@@ -5192,9 +5411,7 @@ begin
     Exit(True);
   end;
   { a function's own 'prototype' not created yet (FunctionPrototypeOf): writable, so the value just becomes it }
-  if (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) and
-     (PFuncTemplate(O^.Native)^.IsGenerator or
-      not (PFuncTemplate(O^.Native)^.IsArrow or PFuncTemplate(O^.Native)^.IsMethod or PFuncTemplate(O^.Native)^.IsAsync)) then
+  if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
     AddProperty(O, AtomPrototype, V, pfWritable);
     Exit(True);
@@ -5245,6 +5462,19 @@ begin
       W := ObjOf(P);
       { a proxy on the chain: its [[Set]] with this object as the receiver }
       if W^.OKind = okProxy then Exit(ProxySetHook(P, Key, V, Obj, Ok));
+      { 10.4.6.9 a module namespace on the chain: its [[Set]] returns false for every key }
+      if W^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+      { an own property the object model computes instead of storing (HasVirtualProp) decides like any data property
+        (10.1.9.2 step 2): a String object's length and characters (10.4.3) and a read-only array length (10.4.2) are
+        non-writable and refuse; an array's or arguments object's writable length and a function's 'prototype' not
+        created yet end the walk, whatever lies farther up. A property the shape stores keeps its own attributes
+        there and decides below: a function's 'prototype' once created may have been made read-only }
+      if HasVirtualProp(W, Key) and (ShapeLookup(W^.Shape, Key) < 0) then
+      begin
+        if (W^.OKind = okStringObj) or ((W^.OKind = okArray) and ((W^.OFlags and 128) <> 0)) then
+        begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+        Break;
+      end;
       { 10.4.5.5 a typed array on the chain answers a canonical numeric key: an invalid index sets nothing (true), a
         valid one is a writable data property, so the receiver gets its own }
       if W^.OKind = okTypedArray then
@@ -5260,6 +5490,9 @@ begin
           if TAOutOfBounds(W) or (Idx >= TALength(W)) then Exit(True);
           Break;
         end;
+      { an own element on the chain is a default data property: writable, so the walk ends here too }
+      if (W^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < W^.Elements^.Len) and
+         (W^.Elements^.Data[Idx] <> VHole) then Break;
       S := ShapeLookup(W^.Shape, Key);
       if S >= 0 then
       begin
@@ -5713,12 +5946,20 @@ begin
   if HintString then Result := ToPrimitiveHint(V, phString, Res) else Result := ToPrimitiveHint(V, phNumber, Res);
 end;
 
+{ out of ToStringV, as its RTL string would give every conversion an exception frame. The conversion stops at a
+  spent limit (TBigInteger's abort check) }
+function BigIntToStringV(V: TValue; var Res: TValue): Boolean; noinline;
+begin
+  Res := StrFromUnicode(BigToString(V));
+  Result := PollInterrupt;
+end;
+
 { 7.1.17 ToString }
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 var P: TValue;
 begin
   if IsString(V) then begin Res := V; Exit(True); end;
-  if IsInt(V) then begin Res := StrFromUnicode(IntToStr(IntOf(V))); Exit(True); end;
+  if IsInt(V) then begin Res := IntToStrValue(IntOf(V)); Exit(True); end;
   if IsDouble(V) then begin Res := NumberToStr(DoubleOf(V)); Exit(True); end;
   case V of
     VUndefined, VHole: begin Res := MkPtr(AtomOf('undefined')); Exit(True); end;
@@ -5728,8 +5969,7 @@ begin
   end;
   if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
     Exit(ThrowTypeError('Cannot convert a Symbol value to a string'));
-  { the conversion stops at a spent limit (TBigInteger's abort check) }
-  if IsBigInt(V) then begin Res := StrFromUnicode(BigToString(V)); Exit(PollInterrupt); end;
+  if IsBigInt(V) then Exit(BigIntToStringV(V, Res));
   { a value that is no script value (an internal cell or marker, which only a malformed heap could hold) is not
     an object: ToPrimitive would return it unchanged and converting it again would not end }
   if not IsObject(V) then Exit(ThrowTypeError('Cannot convert value to a string'));
@@ -6016,12 +6256,13 @@ begin
   Result := ProtoChainHas(V, Proto, Res);
 end;
 
-{ 20.1.3.3 / 7.3.21 steps 4-6: whether Proto is on V's prototype chain, through [[GetPrototypeOf]] (a proxy's trap) }
-function ProtoChainHas(V, Proto: TValue; var Res: Boolean): Boolean;
 const
   { an ordinary chain cannot loop (10.1.2.1 OrdinarySetPrototypeOf), but one closed through a Proxy can, and the
     walk would never end: past this many Proxy steps it ends in a RangeError, as a native recursion would }
   MAX_PROXY_STEPS = 100000;
+
+{ 20.1.3.3 / 7.3.21 steps 4-6: whether Proto is on V's prototype chain, through [[GetPrototypeOf]] (a proxy's trap) }
+function ProtoChainHas(V, Proto: TValue; var Res: Boolean): Boolean;
 var P: TValue; Steps: Integer;
 begin
   Res := False;
@@ -6581,6 +6822,7 @@ begin
   PopRoots(1);
 end;
 
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
 function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
@@ -6597,7 +6839,7 @@ begin
     if (O^.OKind = okTypedArray) and CanonicalNumericNonIndex(Key) then Exit;
     if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     begin Found := True; Exit; end;
-    if (ShapeLookup(O^.Shape, Key) >= 0) or VirtualProp(O, Key, V) then begin Found := True; Exit; end;
+    if (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key) then begin Found := True; Exit; end;
     if not IsObject(O^.Shape^.Proto) then Exit;
     O := ObjOf(O^.Shape^.Proto);
   end;
@@ -6789,6 +7031,7 @@ begin
 end;
 
 function ReentryTooDeep: Boolean; forward;
+function RunPushedFrame(Tpl: PFuncTemplate; var Res: TValue): Boolean; forward;
 
 threadvar
   { set by Execute's `new` of a built-in, taken by the CallValue it reaches: that call skips the native stack guard,
@@ -6812,8 +7055,7 @@ function CallValueNested(F, This: TValue; Args: PValue; Argc: Integer; var Res: 
 {$ELSE}
 function CallValue(F, This: TValue; Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 {$ENDIF}
-var O: PObj; Base, I, ArgBase: Integer; BArgs: PValueArray; N: Integer; Tmp: array[0..15] of TValue;
-  P: PValue; SavedTop: Integer;
+var O: PObj; Base, I, ArgBase, N, SavedTop: Integer; P: PValue; T: PFuncTemplate;
 begin
   if not IsCallable(F) then Exit(ThrowTypeError('value is not a function'));
   O := ObjOf(F);
@@ -6892,15 +7134,19 @@ begin
       SavedTop := StackTop;
       ArgBase := StackTop;
       if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
-      VStack[ArgBase] := This;
-      if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
+      P := @VStack[ArgBase];
+      P[0] := This;
+      { a loop: a callback has an argument or a few, which Move's call costs more than copying }
+      if Args <> nil then
+        for I := 0 to Argc - 1 do P[I + 1] := Args[I];
       StackTop := ArgBase + Argc + 1;
-      if not PushBytecodeFrame(O, VStack[ArgBase], @VStack[ArgBase + 1], Argc, ArgBase, 0, VUndefined) then
+      T := PFuncTemplate(O^.Native);   { no cell, so a collection in the call leaves it }
+      if not PushBytecodeFrame(O, This, @P[1], Argc, ArgBase, 0, VUndefined) then
       begin
         StackTop := SavedTop;
         Exit(False);
       end;
-      if FrameAt(FrameTop - 1)^.Tpl^.IsAsync and not FrameAt(FrameTop - 1)^.Tpl^.IsGenerator then
+      if T^.IsAsync and not T^.IsGenerator then
       begin
         Res := SuspendNewGenerator;
         StackTop := SavedTop;
@@ -6912,7 +7158,7 @@ begin
       { the callee's compiled code, run natively when it has some (a callback from a native) }
       if not JitRunPushed(Res, Result) then
       {$ENDIF}
-        Result := Execute(FrameTop - 1, Res);
+        Result := RunPushedFrame(T, Res);
       StackTop := SavedTop;
     end;
   end;
@@ -7542,31 +7788,11 @@ begin
   Result := (IC^.PolyCount > 1) and ICGetOther(IC, O, Res);
 end;
 
-{ HasProperty on O's prototypes for a global name: a proxy on the chain answers through its has trap }
+{ ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
+  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen }
 function InheritedHasV(O: PObj; Key: PStr; var Found: Boolean): Boolean;
-var Pv: TValue;
 begin
-  Found := False;
-  Result := True;
-  Pv := O^.Shape^.Proto;
-  while IsObject(Pv) do
-  begin
-    if ObjOf(Pv)^.OKind = okProxy then Exit(HasPropertyV(Pv, Key, Found));
-    if ShapeLookup(ObjOf(Pv)^.Shape, Key) >= 0 then begin Found := True; Exit; end;
-    Pv := ObjOf(Pv)^.Shape^.Proto;
-  end;
-end;
-
-function InheritedHas(O: PObj; Key: PStr): Boolean;
-var Pv: TValue;
-begin
-  Pv := O^.Shape^.Proto;
-  while IsObject(Pv) do
-  begin
-    if ShapeLookup(ObjOf(Pv)^.Shape, Key) >= 0 then Exit(True);
-    Pv := ObjOf(Pv)^.Shape^.Proto;
-  end;
-  Result := False;
+  Result := HasPropertyV(O^.Shape^.Proto, Key, Found);
 end;
 
 const
@@ -7586,7 +7812,7 @@ begin
     else Flags := 0;
     Exit(True);
   end;
-  if (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) then
+  if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
     V := FunctionPrototypeOf(MkPtr(O));
     Flags := pfWritable;
@@ -7869,9 +8095,28 @@ begin
   end;
 end;
 
+{ out of AddNumbersSlow, as its managed temporaries would give every "a" + i an exception frame }
+function AddBigIntsV(A, B: TValue; var Res: TValue): Boolean; noinline;
+begin
+  if not (IsBigInt(A) and IsBigInt(B)) then
+    Exit(ThrowTypeError('Cannot mix BigInt and other types, use explicit conversions'));
+  Res := BigToValue(ValueToBig(A).Add(ValueToBig(B)));
+  Result := True;
+end;
+
 function AddNumbersSlow(A, B: TValue; var Res: TValue): Boolean;
 var PA, PB, SA, SB: TValue; DA, DB: Double;
 begin
+  { a string and an integer: neither has a conversion a script can see }
+  if IsString(A) and IsInt(B) then
+  begin
+    PushRoot(A);
+    SB := IntToStrValue(IntOf(B));
+    A := RootAt(TempTop - 1);
+    PopRoots(1);
+    Res := ConcatStrings(StrOf(A), StrOf(SB));
+    Exit(True);
+  end;
   PushRoot(B);
   if not ToPrimitiveHint(A, phDefault, PA) then begin PopRoots(1); Exit(False); end;
   PushRoot(PA);
@@ -7879,11 +8124,7 @@ begin
   PA := RootAt(TempTop - 1);
   PopRoots(2);
   if (IsBigInt(PA) or IsBigInt(PB)) and not (IsString(PA) or IsString(PB)) then
-  begin
-    if not (IsBigInt(PA) and IsBigInt(PB)) then Exit(ThrowTypeError('Cannot mix BigInt and other types, use explicit conversions'));
-    Res := BigToValue(ValueToBig(PA).Add(ValueToBig(PB)));
-    Exit(True);
-  end;
+    Exit(AddBigIntsV(PA, PB, Res));
   if IsString(PA) or IsString(PB) then
   begin
     PushRoot(PB);
@@ -8243,15 +8484,78 @@ begin
   Result := True;
 end;
 
-{ an own property of an ordinary object (a proxy's are not checked: it shadows nothing here) }
+{ an own property of an ordinary object }
 function ForInOwnHas(O: PObj; Key: PStr): Boolean;
-var Idx: Int64; V: TValue;
+var Idx: Int64;
 begin
-  if O^.OKind = okProxy then Exit(False);
   if (O^.OKind = okTypedArray) and IndexFromString(Key, Idx) then Exit(Idx < TALength(O));
   if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     Exit(True);
-  Result := (ShapeLookup(O^.Shape, Key) >= 0) or VirtualProp(O, Key, V);
+  Result := (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key);
+end;
+
+{ ForInKeys for a chain with a proxy on it: the chain is walked once, a proxy asked for its keys and then for its
+  prototype. All of a proxy's own string keys are listed, enumerable or not: ForInVisit asks for each when its turn
+  comes. Seen has the own keys of the objects walked so far, as they were then: a trap can change those objects, and
+  a chain closed through a proxy comes back to them }
+function ForInKeysProxy(V: TValue; var It, Obj: TValue): Boolean;
+var P: TValue; Steps: Integer; IsProxy: Boolean;
+
+  { the own string keys of the object on top of the roots, below it Seen and the result: those not in Seen go to the
+    result (AList) or into Seen (AMark) }
+  function TakeKeys(AEnumerable, AList, AMark: Boolean): Boolean;
+  var K: TValue; I: Integer; Key: PStr;
+  begin
+    Result := False;
+    if not OwnKeys(ObjOf(RootAt(TempTop - 1)), AEnumerable, K) then Exit;
+    PushRoot(K);
+    for I := 0 to ArrayLen(ObjOf(K)) - 1 do
+    begin
+      if not PollInterrupt then begin PopRoots(1); Exit; end;
+      Key := Atomize(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
+      if ForInOwnHas(ObjOf(RootAt(TempTop - 3)), Key) then Continue;
+      if AList then ArrayPush(ObjOf(RootAt(TempTop - 4)), ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
+      if AMark and not DefineOwn(RootAt(TempTop - 3), Key, VUndefined, pfDefault) then begin PopRoots(1); Exit; end;
+    end;
+    PopRoots(1);
+    Result := True;
+  end;
+
+begin
+  PushRoot(V);
+  PushRoot(MkPtr(NewArray(0, 8)));
+  PushRoot(MkPtr(NewObject(RootShapeFor(VNull), 0, okPlain)));
+  P := RootAt(TempTop - 3);
+  Steps := 0;
+  { roots, from the top: P, Seen, the result, V }
+  while IsObject(P) do
+  begin
+    PushRoot(P);
+    if not PollInterrupt then begin PopRoots(4); Exit(False); end;
+    IsProxy := ObjOf(RootAt(TempTop - 1))^.OKind = okProxy;
+    if IsProxy then
+    begin
+      Inc(Steps);
+      if Steps > MAX_PROXY_STEPS then
+      begin
+        PopRoots(4);
+        Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      end;
+      if not TakeKeys(False, True, True) or not GetProtoHook(RootAt(TempTop - 1), P) then
+      begin PopRoots(4); Exit(False); end;
+    end
+    else
+    begin
+      { an ordinary object's keys that are not enumerable are only marked: they hide a later object's }
+      if not TakeKeys(True, True, False) or not TakeKeys(False, False, True) then begin PopRoots(4); Exit(False); end;
+      P := ObjOf(RootAt(TempTop - 1))^.Shape^.Proto;
+    end;
+    PopRoots(1);
+  end;
+  It := NewArrayIterator(RootAt(TempTop - 2), 0);
+  Obj := RootAt(TempTop - 3);
+  PopRoots(3);
+  Result := True;
 end;
 
 { 14.7.5.9 EnumerateObjectProperties: the enumerable string keys of V and its prototypes, each once, a prototype's
@@ -8269,6 +8573,7 @@ begin
     It := NewArrayIterator(A, 0);
     Exit(True);
   end;
+  if ObjOf(V)^.OKind = okProxy then Exit(ForInKeysProxy(V, It, Obj));
   PushRoot(V);
   if not OwnKeys(ObjOf(V), True, A) then begin PopRoots(1); Exit(False); end;
   PushRoot(A);
@@ -8281,6 +8586,13 @@ begin
   D := 1;
   while IsObject(P) do
   begin
+    if ObjOf(P)^.OKind = okProxy then
+    begin
+      { from the start again: no trap has run, and the walk so far has no effect a script can see }
+      V := RootAt(TempTop - 2);
+      PopRoots(2);
+      Exit(ForInKeysProxy(V, It, Obj));
+    end;
     PushRoot(P);
     if not OwnKeys(ObjOf(P), True, K) then begin PopRoots(3); Exit(False); end;
     N := ArrayLen(ObjOf(K));
@@ -10173,1181 +10485,15 @@ begin
   Result := True;
 end;
 
-function FastLoop(Code: PQWord; PC: Integer; R, K: PValue; ICs: PPropIC; Fr: PFrame; StopFrame: Integer): Integer;
-label LBail, LGetProp, LSetPropSlow;
-var
-  T: PFuncTemplate;
-  Base, Argc, J: Integer;
-  Changed: Boolean;
-  VS: PValue;
-  NS, NL: PByte;   { the nursery, which no collection moves while FastLoop runs }
-  A: NativeInt;   { pointer-sized: R[A] needs no sign extension }
-  CI, NP: Integer;
-  VA, VB, V: TValue;
-  Sum: Int64;
-  O, O2: PObj;
-  Ent: PICEntry;
-  TA: PTypeofAtoms;
-  E: PValueArray;
-  IC: PPropIC;
-  U: PUpval;
-  P: PByte;
-  Bool: Boolean;
-  EnterJit: Boolean;
-  IP: PQWord;   { the next instruction: a pointer, not Code[PC], saves FastLoop's spilled Code load per step }
-begin
-  {$IFDEF GOCCIA_JIT}
-  { a compiled template's code first (it stops at an instruction it does not take). A template not tried yet counts
-    each entry (XJitRun's JitCount), but one call's at most a quarter of JitHot: a few calls never make it hot, so a
-    long body run once or twice (a large literal, a set-up function), entered again further on after each
-    instruction FastLoop leaves to Execute, is not compiled for the rest of its calls. A later call of the template
-    in the frame's slot, or a loop, enters at or before the last entry's PC: a count of its own }
-  if (JitEnabled = 1) and not JitBlocked and (Fr^.Tpl^.JitState <> 2) then
-  begin
-    if Fr^.Tpl^.JitState = 0 then
-    begin
-      if (PC <= Fr^.JitEntryPC) or (Fr^.JitEntryTpl <> Fr^.Tpl) then Fr^.JitEntries := 0;
-      { (a call's first entry always counts: JitHot 1 compiles at the first) }
-      EnterJit := (Fr^.JitEntries = 0) or (Fr^.JitEntries < JitHot div 4);
-      if EnterJit and (Fr^.JitEntries < High(Word)) then Inc(Fr^.JitEntries);
-      Fr^.JitEntryPC := PC;
-      Fr^.JitEntryTpl := Fr^.Tpl;
-    end
-    else EnterJit := True;
-  end
-  else EnterJit := False;
-  if EnterJit then
-  begin
-    PC := XJitRun(Fr, PC);
-    if PC < 0 then begin InjectThrow := True; Exit(-1); end;   { a throw out of a call the code made }
-  end;
-  {$ENDIF}
-  IP := @Code[PC];
-  VS := VStack;
-  NS := NurseryStart;
-  NL := NurseryLimit;
-  Changed := False;
-  while True do
-  begin
-    { the operands are read from the instruction in memory (A its bytes 1-2, B 3-4, C the 24 bits above): no
-      register holds the instruction word }
-    A := PWord(PByte(IP) + 1)^;
-    Inc(IP);
-    case TOp(PByte(IP)[-8]) of
-      opNop: ;
-      opMov: R[A] := R[PWord(PByte(IP) - 5)^];
-      opLoadK: R[A] := K[(PCardinal(PByte(IP) - 4)^ shr 8)];
-      opLoadI: R[A] := MkInt(SarLongint(PLongInt(PByte(IP) - 4)^, 8));
-      opLoadUndef: R[A] := VUndefined;
-      opLoadNull: R[A] := VNull;
-      opLoadTrue: R[A] := VTrue;
-      opLoadFalse: R[A] := VFalse;
-      opLoadHole: R[A] := VHole;
-      opGetUpv:
-        begin
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
-          if U^.StackIndex >= 0 then R[A] := VS[U^.StackIndex] else R[A] := U^.Value;
-        end;
-      { an import binding: its exporter's cell in this module's cell table R[B], entry C (Execute's opModGet);
-        an entry with no cell yet or a cell holding the hole (its TDZ) is Execute's ReferenceError, and a bytecode
-        file's code is Execute's, which checks the table operand }
-      opModGet:
-        begin
-          if Fr^.Tpl^.Loaded then goto LBail;
-          V := ModCellsOf(ObjOf(R[PWord(PByte(IP) - 5)^]))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
-          if (V shr 48) <> TAG_PTR_HI then goto LBail;
-          U := PUpval(PtrUInt(V and PTR_MASK));
-          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
-          if V = VHole then goto LBail;
-          R[A] := V;
-        end;
-      { an import read through its cache register (Execute's opModGetC, opModGetUC): a cache that holds a value
-        is the read; one that holds the hole, which Execute fills or keeps, and a bytecode file's code are Execute's }
-      opModGetC:
-        begin
-          if Fr^.Tpl^.Loaded then goto LBail;
-          V := R[PCardinal(PByte(IP) - 4)^ shr 20];
-          if V = VHole then goto LBail;
-          R[A] := V;
-        end;
-      opModGetUC:
-        begin
-          if Fr^.Tpl^.Loaded then goto LBail;
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
-          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
-          if V = VHole then goto LBail;
-          R[A] := V;
-        end;
-      { opModGet of the table upvalue B (Execute's opModGetU) }
-      opModGetU:
-        begin
-          if Fr^.Tpl^.Loaded then goto LBail;
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
-          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
-          V := ModCellsOf(ObjOf(V))^.Data[PCardinal(PByte(IP) - 4)^ shr 8];
-          if (V shr 48) <> TAG_PTR_HI then goto LBail;
-          U := PUpval(PtrUInt(V and PTR_MASK));
-          if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
-          if V = VHole then goto LBail;
-          R[A] := V;
-        end;
-      opSetUpv:
-        begin
-          U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
-          if U^.StackIndex >= 0 then VS[U^.StackIndex] := R[A]
-          else
-          begin
-            V := R[A];
-            { a store the write barrier has to remember: an old container gets a nursery pointer }
-            if ((U^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@U^.Hdr);
-            U^.Value := V;
-          end;
-        end;
-      opGetMethod:
-        begin
-          { this := the receiver, then the method as opGetProp reads it (from the receiver's register) }
-          R[A + 1] := R[PWord(PByte(IP) - 5)^];
-          goto LGetProp;
-        end;
-      opGetProp, opGetLength:
-        begin
-LGetProp:
-          VB := R[PWord(PByte(IP) - 5)^];
-          if (VB shr 48) <> TAG_PTR_HI then begin {$IFDEF GOCCIA_BAILSTATS}Inc(BailCounts[250]);{$ENDIF} goto LBail; end;
-          O := PObj(PtrUInt(VB and PTR_MASK));
-          if O^.Hdr.Kind = ckObject then
-          begin
-            if ICGetHit(O, @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)], @R[A]) then Continue;
-            IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-            { ICGet: the entry for the receiver's shape, then its holder through the prototypes }
-            Ent := nil;
-            if (IC^.Poly0.Shape = O^.Shape) and (IC^.Poly0.Kind = O^.OKind) then Ent := @IC^.Poly0
-            else
-              for J := 1 to IC^.PolyCount - 1 do
-                if (IC^.More^[J].Shape = O^.Shape) and (IC^.More^[J].Kind = O^.OKind) then
-                begin
-                  Ent := @IC^.More^[J];
-                  Break;
-                end;
-            if Ent <> nil then
-            begin
-              O2 := O;
-              for J := 0 to Ent^.Depth - 1 do
-              begin
-                if ((Ent^.VerMask shr J) and 1 <> 0) and (O2^.Shape^.Version <> Ent^.Vers[J]) then
-                begin
-                  {$IFDEF GOCCIA_BAILSTATS}Inc(BailCounts[251]);{$ENDIF}
-                  goto LBail;
-                end;
-                O2 := ObjOf(O2^.Shape^.Proto);
-                if O2^.Shape <> Ent^.Holder[J] then
-                begin
-                  {$IFDEF GOCCIA_BAILSTATS}Inc(BailCounts[252]);{$ENDIF}
-                  goto LBail;
-                end;
-              end;
-              if Ent^.Acc = 0 then
-              begin
-                R[A] := GetSlot(O2, Ent^.Slot);
-                Continue;
-              end;
-              { an accessor: a bytecode getter runs in a frame of its own whose result lands in R[A] (opRet's RetIdx),
-                this the receiver; anything else is Execute's }
-              V := PAccessor(PtrOf(GetSlot(O2, Ent^.Slot)))^.Getter;
-              if V = VUndefined then begin R[A] := VUndefined; Continue; end;
-              if not IsObject(V) or MultiRealmAny then goto LBail;
-              O2 := ObjOf(V);
-              if (O2^.OKind = okNative) and not StackOver(StackTop + 2) then
-              begin
-                { a built-in getter (byteLength, size): called here, its throw Execute's with the PC past this }
-                Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-                if not XFastNativeGetter(O2, VB, @R[A], IC^.Key) then
-                begin
-                  InjectThrow := True;
-                  Exit(-1);
-                end;
-                Continue;
-              end;
-              if (O2^.OKind <> okFunction) or ((O2^.OFlags and 1) <> 0) then goto LBail;
-              T := PFuncTemplate(O2^.Native);
-              if T^.IsAsync or T^.IsGenerator or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (T^.Lazy <> nil) then
-                goto LBail;
-              Base := StackTop;
-              if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
-              Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-              VS[Base] := VB;
-              if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
-              J := Fr^.Base + A;
-              EnsureFrameSlot;
-              Fr := FrameAt(FrameTop);
-              Fr^.Closure := V;
-              Fr^.NewTarget := VUndefined;
-              Fr^.Tpl := T;
-              Fr^.Base := Base;
-              Fr^.PC := T^.EntryPC;
-              Fr^.RetIdx := J;
-              Fr^.Argc := 0;
-              Fr^.Kind := 0;
-              Inc(FrameTop);
-              if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-              R := @VS[Base];
-              Code := @T^.Code[0];
-              IP := @Code[T^.EntryPC];
-              K := T^.KBase;
-              ICs := T^.ICBase;
-              Changed := True;
-              Continue;
-            end;
-            if (TOp(PByte(IP)[-8]) = opGetLength) and (O^.OKind = okArray) and ((O^.OFlags and ofBigLen) = 0) then
-            begin
-              R[A] := MkInt(O^.Elements^.Len);
-              Continue;
-            end;
-            { the intrinsic length getter of a typed array without own properties over an ordinary buffer }
-            if (TOp(PByte(IP)[-8]) = opGetLength) and (O^.OKind = okTypedArray) and (O^.Shape^.Count = 0) and
-               ((ObjOf(O^.Aux1)^.OFlags and (bfShared or bfResizable or bfDetached)) = 0) and TAProtoPristine(O) then
-            begin
-              R[A] := MkInt(Int32(UInt32(O^.Aux2)));
-              Continue;
-            end;
-            {$IFDEF GOCCIA_BAILSTATS}if IC^.PolyCount = 0 then Inc(BailCounts[248]) else if IC^.PolyCount < 4 then Inc(BailCounts[249]) else Inc(BailCounts[253]);{$ENDIF}
-            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-            if not XFastGetPropMiss(IC, O, VB, @R[A]) then
-            begin
-              InjectThrow := True;
-              Exit(-1);
-            end;
-            Continue;
-          end;
-          if O^.Hdr.Kind = ckString then
-          begin
-            if TOp(PByte(IP)[-8]) = opGetLength then
-            begin
-              R[A] := MkInt(PStr(O)^.Len);
-              Continue;
-            end;
-            { ICFillString's cache of String.prototype's property }
-            O2 := ObjOf(StringProto);
-            IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-            if O2^.Shape = IC^.Shape then
-            begin
-              R[A] := GetSlot(O2, IC^.Slot);
-              Continue;
-            end;
-          end;
-          goto LBail;
-        end;
-      opClosure: XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
-      opDefProp:
-        begin
-          { a bytecode file's code: Execute checks the receiver }
-          if Fr^.Tpl^.Loaded then goto LBail;
-          XFastDefProp(R[A], PStr(PtrOf(K[PCardinal(PByte(IP) - 4)^ shr 8])), R[PWord(PByte(IP) - 5)^]);
-        end;
-      opNewObj:
-        begin
-          { an object literal's object, as Execute (a collection here is safe: no local holds a cell across
-            instructions, the registers are roots up to StackTop) }
-          XFastNewObj(R, A, PCardinal(PByte(IP) - 4)^ shr 8);
-        end;
-      opSetProp:
-        begin
-          { a cached own data store or add transition into an inline slot; anything else XSetPropSlow's }
-          VA := R[A];
-          IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if not IsObject(VA) then goto LSetPropSlow;
-          O := ObjOf(VA);
-          if O^.Shape <> IC^.Shape then goto LSetPropSlow;
-          V := R[PWord(PByte(IP) - 5)^];
-          if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
-          if IC^.Slot >= O^.InlineCap then
-          begin
-            { a property in the overflow slots: an existing one, or an add into their spare capacity (growing them
-              allocates: XSetPropSlow's) }
-            E := O^.Overflow;
-            if IC^.NewShape <> nil then
-            begin
-              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) or
-                 (O^.OKind <> okPlain) then goto LSetPropSlow;
-              if Integer(E^.Len) <= IC^.Slot - O^.InlineCap then E^.Len := IC^.Slot - O^.InlineCap + 1;
-              O^.Shape := IC^.NewShape;
-            end;
-            if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
-            E^.Data[IC^.Slot - O^.InlineCap] := V;
-            Continue;
-          end;
-          if IC^.NewShape <> nil then
-          begin
-            { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
-              cached shape (XSetPropSlow's) }
-            if ((O^.OFlags and 8) <> 0) or (O^.OKind <> okPlain) then goto LSetPropSlow;
-            O^.Shape := IC^.NewShape;
-          end;
-          if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-             (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
-          O^.Slots[IC^.Slot] := V;
-          Continue;
-LSetPropSlow:
-          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-          if not XSetPropSlow(IC, @R[A], R[PWord(PByte(IP) - 5)^], Fr^.Tpl^.IsStrict) then
-          begin
-            InjectThrow := True;
-            Exit(-1);
-          end;
-        end;
-      opDefField, opDefEnumMember:
-        begin
-          { a class field's or an enum member's cached add transition (an extensible okPlain object with the cached
-            shape: Execute's case says why only that kind); a bytecode file's receiver may be no object (Execute's
-            TypeError), and its enum member's define is Execute's too, which leaves the cache alone }
-          if Fr^.Tpl^.Loaded and (not IsObject(R[A]) or (TOp(PByte(IP)[-8]) = opDefEnumMember)) then goto LBail;
-          O := ObjOf(R[A]);
-          IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (O^.Shape <> IC^.Shape) or (O^.OKind <> okPlain) or (IC^.NewShape = nil) or
-             (IC^.Slot >= O^.InlineCap) or ((O^.OFlags and 8) <> 0) then goto LBail;
-          { an enum that is already some object's prototype (Hdr.Extra) gains a read-only property: Execute's, whose
-            define tells the caches that hold an add transition below it (Goccia.Core AddProperty's ProtoChanged) }
-          if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
-          V := R[PWord(PByte(IP) - 5)^];
-          if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-             (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
-          O^.Shape := IC^.NewShape;
-          O^.Slots[IC^.Slot] := V;
-        end;
-      opDefFieldC:
-        begin
-          { CreateDataPropertyOrThrow(R[A], R[C], R[B]): an index stored into the elements in place (DefineElemFast's
-            cases), anything else through XDefFieldC; a receiver that is no object is Execute's (a bytecode file's
-            TypeError) }
-          VA := R[A];
-          if not IsObject(VA) then goto LBail;
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if IsInt(VB) then
-          begin
-            O := ObjOf(VA);
-            E := O^.Elements;
-            CI := IntOf(VB);
-            if (E <> nil) and (CI >= 0) and ((O^.OFlags and 64) = 0) and (O^.OKind in [okPlain, okArray]) and
-               (((CI < Integer(E^.Len)) and
-                 ((E^.Data[CI] <> VHole) or (((O^.OFlags and 8) = 0) and not O^.Shape^.HasIndexKeys))) or
-                ((CI = Integer(E^.Len)) and (CI < Integer(E^.Cap)) and (O^.OKind = okArray) and
-                 ((O^.OFlags and (8 or ofBigLen)) = 0) and not O^.Shape^.HasIndexKeys)) then
-            begin
-              V := R[PWord(PByte(IP) - 5)^];
-              if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-                 (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
-              E^.Data[CI] := V;
-              if CI = Integer(E^.Len) then E^.Len := CI + 1;
-              Continue;
-            end;
-          end;
-          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-          if not XDefFieldC(Fr^.Base, A, PWord(PByte(IP) - 5)^, PCardinal(PByte(IP) - 4)^ shr 8) then
-          begin
-            InjectThrow := True;
-            Exit(-1);
-          end;
-        end;
-      opGetElem:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if not (IsInt(VB) and IsObject(VA)) then
-          begin
-            { a string key, a primitive base: GetElemV, as Execute (a nullish base's error is Execute's) }
-            if (VA = VUndefined) or (VA = VNull) then goto LBail;
-            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-            if not XFastGetElem(VA, VB, @R[A]) then
-            begin
-              InjectThrow := True;
-              Exit(-1);
-            end;
-            Continue;
-          end;
-          O := ObjOf(VA);
-          E := O^.Elements;
-          CI := IntOf(VB);
-          if (E <> nil) and (CI >= 0) and (CI < Integer(E^.Len)) and (E^.Data[CI] <> VHole) then
-          begin
-            R[A] := E^.Data[CI];
-            Continue;
-          end;
-          { a hole or an index past the end of a plain object or array: undefined when no prototype has indexed
-            properties }
-          if (CI >= 0) and (O^.OKind in [okPlain, okArray]) and not O^.Shape^.HasIndexKeys and ElemMissUndefined(O, CI) then
-          begin
-            R[A] := VUndefined;
-            Continue;
-          end;
-          { a typed array over an ordinary buffer (the length is the view's), of a kind read without a call }
-          if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and bfNoCellRead) <> 0) or
-             (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
-          P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
-          case O^.OFlags shr 4 of
-            taInt8: R[A] := MkInt(PShortInt(P)[CI]);
-            taUint8, taUint8C: R[A] := MkInt(P[CI]);
-            taInt16: R[A] := MkInt(PSmallInt(P)[CI]);
-            taUint16: R[A] := MkInt(PWord(P)[CI]);
-            taInt32: R[A] := MkInt(PLongInt(P)[CI]);
-            taUint32: R[A] := MkNumber(PLongWord(P)[CI]);
-            taFloat32: R[A] := MkNumber(PSingle(P)[CI]);
-            taFloat64: R[A] := MkNumber(PDouble(P)[CI]);
-          else goto LBail;
-          end;
-        end;
-      opSetElem:
-        begin
-          VA := R[A];
-          VB := R[PWord(PByte(IP) - 5)^];
-          V := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if not (IsInt(VB) and IsObject(VA)) then goto LBail;
-          O := ObjOf(VA);
-          E := O^.Elements;
-          CI := IntOf(VB);
-          if (E <> nil) and (CI >= 0) and ((O^.OFlags and 64) = 0) and
-             (((CI < Integer(E^.Len)) and (E^.Data[CI] <> VHole)) or
-              ((CI = Integer(E^.Len)) and (CI < Integer(E^.Cap)) and (O^.OKind = okArray) and AppendProtosPlain(O))) then
-          begin
-            { a store the write barrier has to remember: an old container gets a nursery pointer }
-            if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
-            E^.Data[CI] := V;
-            if CI = Integer(E^.Len) then E^.Len := CI + 1;
-            Continue;
-          end;
-          { a store into a hole of an extensible plain object or array: an add, unless a prototype has something
-            at the index (a setter, a read-only element) }
-          if (E <> nil) and (CI >= 0) and (CI < Integer(E^.Len)) and (E^.Data[CI] = VHole) and
-             (O^.OKind in [okPlain, okArray]) and ((O^.OFlags and (8 or 64)) = 0) and not O^.Shape^.HasIndexKeys and
-             ElemMissUndefined(O, CI) then
-          begin
-            if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
-            E^.Data[CI] := V;
-            Continue;
-          end;
-          if (O^.OKind <> okTypedArray) or (CI < 0) or
-             ((ObjOf(O^.Aux1)^.OFlags and bfNoCellWrite) <> 0) or
-             (CI >= Int32(UInt32(O^.Aux2))) then goto LBail;
-          P := @PBytes(PtrOf(ObjOf(O^.Aux1)^.Aux1))^.Data[0] + O^.Pad;
-          if IsInt(V) then
-            case O^.OFlags shr 4 of
-              taInt8, taUint8: P[CI] := Byte(IntOf(V));
-              taInt16, taUint16: PWord(P)[CI] := Word(IntOf(V));
-              taInt32, taUint32: PLongWord(P)[CI] := LongWord(IntOf(V));
-              taFloat32: PSingle(P)[CI] := IntOf(V);
-              taFloat64: PDouble(P)[CI] := IntOf(V);
-            else goto LBail;
-            end
-          else if IsDouble(V) then
-            case O^.OFlags shr 4 of
-              taFloat32: PSingle(P)[CI] := DoubleOf(V);
-              taFloat64: PDouble(P)[CI] := DoubleOf(V);
-            else goto LBail;
-            end
-          else goto LBail;
-        end;
-      opAdd:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) + Int64(Int32(UInt32(VB)));
-            if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Sum);
-          end
-          else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ + PDouble(@VB)^)
-          else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) + NumOf(VB))
-          else goto LBail;
-        end;
-      opAddI, opSubI, opIncI:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8);
-          if (VA shr 48) = TAG_INT_HI then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) + CI;
-            if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Sum);
-          end
-          else if VA < DOUBLE_LIMIT then R[A] := MkArith(PDouble(@VA)^ + CI)
-          else goto LBail;
-        end;
-      { int32 operands, then two doubles (the numeric kernels' common case), then mixed numbers }
-      opSub:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) - Int64(Int32(UInt32(VB)));
-            if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Sum);
-          end
-          else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ - PDouble(@VB)^)
-          else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) - NumOf(VB))
-          else goto LBail;
-        end;
-      opMul:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            Sum := Int64(Int32(UInt32(VA))) * Int64(Int32(UInt32(VB)));
-            { a zero product of a negative operand is -0, a double }
-            if (Sum >= -2147483648) and (Sum <= 2147483647) and
-               not ((Sum = 0) and ((Int32(UInt32(VA)) < 0) or (Int32(UInt32(VB)) < 0))) then
-              R[A] := TAG_INT or QWord(UInt32(Sum))
-            else R[A] := MkDouble(Double(Int32(UInt32(VA))) * Double(Int32(UInt32(VB))));
-          end
-          else if (VA < DOUBLE_LIMIT) and (VB < DOUBLE_LIMIT) then R[A] := MkArith(PDouble(@VA)^ * PDouble(@VB)^)
-          else if IsNumber(VA) and IsNumber(VB) then R[A] := MkArith(NumOf(VA) * NumOf(VB))
-          else goto LBail;
-        end;
-      opDiv:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if IsNumber(VA) and IsNumber(VB) then R[A] := MkNumber(NumOf(VA) / NumOf(VB))
-          else goto LBail;
-        end;
-      opMod:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) and (Int32(UInt32(VB)) > 0) and
-             (Int32(UInt32(VA)) >= 0) then
-            R[A] := MkInt(Int32(UInt32(VA)) mod Int32(UInt32(VB)))
-          else goto LBail;
-        end;
-      opShr, opUShr:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if QuickInt32(VA, CI) and QuickInt32(VB, NP) then
-          begin
-            if TOp(PByte(IP)[-8]) = opShr then R[A] := MkInt(SarLongint(CI, NP and 31))
-            else R[A] := MkNumber(UInt32(CI) shr (NP and 31));
-          end
-          else goto LBail;
-        end;
-      { a TDZ check that passes stays here; the ReferenceError is Execute's }
-      opCheckHole: if R[A] = VHole then goto LBail;
-      { x instanceof F for a bytecode function F whose shape Execute verified (no own @@hasInstance under an intact
-        Function.prototype, its prototype property's slot cached): the prototype chain walk, without proxies }
-      opInstanceof:
-        begin
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (VB shr 48) <> TAG_PTR_HI then goto LBail;
-          O := PObj(PtrUInt(VB and PTR_MASK));
-          if (O^.Hdr.Kind <> ckObject) or (O^.OKind <> okFunction) or MultiRealmAny then goto LBail;
-          T := PFuncTemplate(O^.Native);
-          if (Pointer(O^.Shape) <> T^.NoHIShape) or (Pointer(O^.Shape) <> T^.CtorFnShape) or
-             (ObjOf(FunctionProto)^.Shape <> HIFPShape) then goto LBail;
-          V := GetSlot(O, T^.CtorProtoSlot);
-          if not IsObject(V) then goto LBail;
-          VA := R[PWord(PByte(IP) - 5)^];
-          if not IsObject(VA) then begin R[A] := VFalse; Continue; end;
-          CI := FastProtoChainHas(ObjOf(VA), V);
-          if CI = 2 then goto LBail;
-          R[A] := MkBool(CI = 1);
-        end;
-      { a global: the global object's cached slot, or a global lexical binding's cell (Execute's IC fill) }
-      opGetGlobal:
-        begin
-          IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          O := ObjOf(GlobalObj);
-          if O^.Shape = IC^.Shape then R[A] := GetSlot(O, IC^.Slot)
-          else if IC^.Depth <= -2 then
-          begin
-            V := GLexCells[-2 - IC^.Depth];
-            if V = VUndefined then goto LBail;
-            U := PUpval(PtrOf(V));
-            if U^.StackIndex >= 0 then V := VS[U^.StackIndex] else V := U^.Value;
-            if V = VHole then goto LBail;
-            R[A] := V;
-          end
-          else goto LBail;
-        end;
-      opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          NP := Int32(SarLongint(PLongInt(PByte(IP) - 4)^, 8));
-          if (VA shr 48) = TAG_INT_HI then CI := Int32(UInt32(VA))
-          else if not QuickInt32(VA, CI) then
-          begin
-            if VA >= DOUBLE_LIMIT then goto LBail;
-            CI := BigDoubleToInt32(VA);
-          end;
-          case TOp(PByte(IP)[-8]) of
-            opBitAndI: R[A] := MkInt(CI and NP);
-            opBitOrI: R[A] := MkInt(CI or NP);
-            opBitXorI: R[A] := MkInt(CI xor NP);
-            opShlI: R[A] := MkInt(Int32(UInt32(CI) shl (NP and 31)));
-            opShrI: R[A] := MkInt(SarLongint(CI, NP and 31));
-          else R[A] := MkNumber(UInt32(CI) shr (NP and 31));
-          end;
-        end;
-      opBitAnd, opBitOr, opBitXor, opShl:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if not (QuickInt32(VA, CI) and QuickInt32(VB, NP)) then
-            if not (NumToInt32(VA, CI) and NumToInt32(VB, NP)) then goto LBail;
-          case TOp(PByte(IP)[-8]) of
-            opBitAnd: R[A] := MkInt(CI and NP);
-            opBitOr: R[A] := MkInt(CI or NP);
-            opBitXor: R[A] := MkInt(CI xor NP);
-          else R[A] := MkInt(Int32(UInt32(CI) shl (NP and 31)));
-          end;
-        end;
-      opNeg:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          if IsInt(VA) and (IntOf(VA) <> 0) and (IntOf(VA) <> Low(Int32)) then R[A] := MkInt(-IntOf(VA))
-          else if VA < DOUBLE_LIMIT then R[A] := MkDouble(-PDouble(@VA)^)
-          else goto LBail;
-        end;
-      opBitNot:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          if IsInt(VA) then R[A] := MkInt(not IntOf(VA)) else goto LBail;
-        end;
-      opNot:
-        begin
-          R[A] := MkBool(not ToBool(R[PWord(PByte(IP) - 5)^]));
-        end;
-      opSEq, opSNe:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          { StrictEquals }
-          if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
-          else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
-          begin
-            if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
-            else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
-            else Bool := False;   { objects and symbols: the same one only }
-          end
-          { a double against a Number: equal by value (1 and 1.0, 0 and -0); any other pair of different bits (ints,
-            the specials, a pointer and a non-pointer) differs }
-          else if (VA < DOUBLE_LIMIT) or (VB < DOUBLE_LIMIT) then Bool := IsNumber(VA) and IsNumber(VB) and (NumOf(VA) = NumOf(VB))
-          else Bool := False;
-          if TOp(PByte(IP)[-8]) = opSNe then Bool := not Bool;
-          R[A] := MkBool(Bool);
-        end;
-      opTypeof:
-        begin
-          { TypeofValue, once its atoms exist }
-          TA := TypeofAtoms;
-          if TA = nil then goto LBail;
-          VA := R[PWord(PByte(IP) - 5)^];
-          if IsNumber(VA) then R[A] := MkPtr(TA^.Num)
-          else if (VA = VUndefined) or (VA = VHole) then R[A] := MkPtr(TA^.Undef)
-          else if VA = VNull then R[A] := MkPtr(TA^.Obj)
-          else if (VA = VTrue) or (VA = VFalse) then R[A] := MkPtr(TA^.Bool)
-          else
-            case PCell(PtrOf(VA))^.Kind of
-              ckString: R[A] := MkPtr(TA^.Str);
-              ckSymbol: R[A] := MkPtr(TA^.Sym);
-              9: R[A] := MkPtr(TA^.Big);
-              ckObject:
-                if (PCell(PtrOf(VA))^.Flags and cfEmulatesUndefined) <> 0 then R[A] := MkPtr(TA^.Undef)   { [[IsHTMLDDA]] }
-                else if IsCallable(VA) then R[A] := MkPtr(TA^.Fn) else R[A] := MkPtr(TA^.Obj);
-            else R[A] := MkPtr(TA^.Undef);
-            end;
-        end;
-      opToNum, opToNumeric:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          if not IsNumber(VA) then goto LBail;
-          R[A] := VA;
-        end;
-      opEq, opNe:
-        begin
-          { LooseEquals' first cases: nullish, two numbers, two strings, the same value }
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (VA = VUndefined) or (VA = VNull) or (VB = VUndefined) or (VB = VNull) then
-          begin
-            Bool := ((VA = VUndefined) or (VA = VNull)) and ((VB = VUndefined) or (VB = VNull));
-            { B.3.6.2: an [[IsHTMLDDA]] object against undefined or null }
-            if not Bool and (((VA shr 48) = TAG_PTR_HI) and ((PCell(PtrUInt(VA and PTR_MASK))^.Flags and cfEmulatesUndefined) <> 0) or
-               ((VB shr 48) = TAG_PTR_HI) and ((PCell(PtrUInt(VB and PTR_MASK))^.Flags and cfEmulatesUndefined) <> 0)) then
-              Bool := True;
-          end
-          else if IsNumber(VA) and IsNumber(VB) then Bool := NumOf(VA) = NumOf(VB)
-          else if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
-          else if (VA = VB) and not IsBigInt(VA) then Bool := True
-          else goto LBail;
-          if TOp(PByte(IP)[-8]) = opNe then Bool := not Bool;
-          R[A] := MkBool(Bool);
-        end;
-      opLt, opLe, opGt, opGe:
-        begin
-          VA := R[PWord(PByte(IP) - 5)^];
-          VB := R[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if IsInt(VA) and IsInt(VB) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opLt: Bool := IntOf(VA) < IntOf(VB);
-              opLe: Bool := IntOf(VA) <= IntOf(VB);
-              opGt: Bool := IntOf(VA) > IntOf(VB);
-            else Bool := IntOf(VA) >= IntOf(VB);
-            end;
-          end
-          else if IsNumber(VA) and IsNumber(VB) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opLt: Bool := NumOf(VA) < NumOf(VB);
-              opLe: Bool := NumOf(VA) <= NumOf(VB);
-              opGt: Bool := NumOf(VA) > NumOf(VB);
-            else Bool := NumOf(VA) >= NumOf(VB);
-            end;
-          end
-          else goto LBail;
-          R[A] := MkBool(Bool);
-        end;
-      opJmp:
-        begin
-          CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8);
-          if CI < 0 then if Interrupt <> 0 then goto LBail;
-          Inc(IP, CI);
-          {$IFDEF GOCCIA_JIT}
-          { a loop's back edge: into the compiled loop }
-          if (JitEnabled = 1) and not JitBlocked and (CI < 0) and (Fr^.Tpl^.JitState <> 2) then
-          begin
-            CI := XJitRun(Fr, Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3));
-            if CI < 0 then begin InjectThrow := True; Exit(-1); end;
-            IP := @Code[CI];
-          end;
-          {$ENDIF}
-        end;
-      { a boolean first: most conditions are comparison results }
-      opJT:
-        begin
-          V := R[A];
-          if (V = VTrue) or ((V <> VFalse) and ToBool(V)) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-        end;
-      opJF:
-        begin
-          V := R[A];
-          if (V = VFalse) or ((V <> VTrue) and not ToBool(V)) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-        end;
-      opJNullish: if (R[A] = VUndefined) or (R[A] = VNull) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-      opJNotNullish: if (R[A] <> VUndefined) and (R[A] <> VNull) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-      opJUndef: if R[A] = VUndefined then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-      opJNotUndef: if R[A] <> VUndefined then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-      opJNLt, opJNLe, opJNGt, opJNGe:
-        begin
-          VA := R[A];
-          VB := R[PWord(PByte(IP) - 5)^];
-          if ((VA shr 48) = TAG_INT_HI) and ((VB shr 48) = TAG_INT_HI) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opJNLt: Bool := Int32(UInt32(VA)) < Int32(UInt32(VB));
-              opJNLe: Bool := Int32(UInt32(VA)) <= Int32(UInt32(VB));
-              opJNGt: Bool := Int32(UInt32(VA)) > Int32(UInt32(VB));
-            else Bool := Int32(UInt32(VA)) >= Int32(UInt32(VB));
-            end;
-          end
-          else if IsNumber(VA) and IsNumber(VB) then
-          begin
-            case TOp(PByte(IP)[-8]) of
-              opJNLt: Bool := NumOf(VA) < NumOf(VB);
-              opJNLe: Bool := NumOf(VA) <= NumOf(VB);
-              opJNGt: Bool := NumOf(VA) > NumOf(VB);
-            else Bool := NumOf(VA) >= NumOf(VB);
-            end;
-          end
-          else goto LBail;
-          if not Bool then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-        end;
-      opJNSEq, opJSEq:
-        begin
-          VA := R[A];
-          VB := R[PWord(PByte(IP) - 5)^];
-          { StrictEquals }
-          if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
-          else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
-          begin
-            if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
-            else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
-            else Bool := False;   { objects and symbols: the same one only }
-          end
-          { a double against a Number: equal by value (1 and 1.0, 0 and -0); any other pair of different bits (ints,
-            the specials, a pointer and a non-pointer) differs }
-          else if (VA < DOUBLE_LIMIT) or (VB < DOUBLE_LIMIT) then Bool := IsNumber(VA) and IsNumber(VB) and (NumOf(VA) = NumOf(VB))
-          else Bool := False;
-          if Bool = (TOp(PByte(IP)[-8]) = opJSEq) then begin CI := SarLongint(PLongInt(PByte(IP) - 4)^, 8); if CI < 0 then if Interrupt <> 0 then goto LBail; Inc(IP, CI); end;
-        end;
-      opCall:
-        begin
-          { PushBytecodeFrame's work for a function with no rest parameter or arguments object, not async and
-            not a class constructor; the callee then runs here }
-          VA := R[A];
-          if not IsObject(VA) or MultiRealmAny then goto LBail;
-          { a call in tail position once the frames are deep: Execute's, which reuses the frame }
-          if ((PByte(IP)[-3] and 2) <> 0) and XTailDeep then goto LBail;
-          O := ObjOf(VA);
-          Argc := PWord(PByte(IP) - 5)^;
-          if (PByte(IP)[-3] and 1) <> 0 then R[A + 1] := VUndefined;
-          if (O^.OKind = okNative) and (O^.Native = FuncCallNative) then
-          begin
-            { f.call(t, ...args) with the intrinsic call (as Execute's opCall): the registers shift down a place, f
-              the callee and t its this, f called here; checked before the shift (a bail after it would run the
-              call again on the shifted registers) }
-            if XFastCallCheck(R, A, Argc) = 0 then goto LBail;
-            VA := R[A + 1];
-            R[A] := VA;
-            if Argc = 0 then R[A + 1] := VUndefined
-            else
-            begin
-              for J := 0 to Argc - 1 do R[A + 1 + J] := R[A + 2 + J];
-              Dec(Argc);
-            end;
-            O := ObjOf(VA);
-            if O^.OKind = okNative then
-            begin
-              Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-              { XFastNative's operands: Argc, this already in R[A + 1] }
-              if not XFastNative(O, R, A, (PQWord(IP)[-1] and not ((QWord($FFFF) shl 24) or (QWord(1) shl 40))) or
-                (QWord(Argc) shl 24), Fr) then
-              begin
-                InjectThrow := True;
-                Exit(-1);
-              end;
-              { as for a direct native call below }
-              if (Interrupt <> 0) and RunAbortRequested then
-              begin
-                XAbort(1);
-                InjectThrow := True;
-                Exit(-1);
-              end;
-              Continue;
-            end;
-          end
-          else if O^.OKind = okNative then
-          begin
-            { a native function, called here as Execute's opCall does; its throw goes to Execute with the frame's
-              PC past this call }
-            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-            if not XFastNative(O, R, A, PQWord(IP)[-1], Fr) then
-            begin
-              InjectThrow := True;
-              Exit(-1);
-            end;
-            { a cancellation the native requested or that arrived while it ran ends the run before the next call }
-            if (Interrupt <> 0) and RunAbortRequested then
-            begin
-              XAbort(1);
-              InjectThrow := True;
-              Exit(-1);
-            end;
-            Continue;
-          end;
-          if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then goto LBail;
-          T := PFuncTemplate(O^.Native);
-          if not T^.FastCall then goto LBail;
-          Base := Fr^.Base + A + 1;
-          if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
-          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-          R := @VS[Base];
-          if not T^.IsStrict and not T^.IsArrow then
-          begin
-            { a primitive this: Execute's PushBytecodeFrame boxes it (no frame is pushed yet; the stack covers the
-              arguments when Execute takes over) }
-            V := R[0];
-            if ((V shr 48) = TAG_PTR_HI) and (PCell(PtrUInt(V and PTR_MASK))^.Kind = ckObject) then
-            else if (V = VUndefined) or (V = VNull) then R[0] := GlobalObj
-            else
-            begin
-              if StackTop < Base + 1 + Argc then StackTop := Base + 1 + Argc;
-              goto LBail;
-            end;
-          end;
-          if Argc < T^.NumParams then J := Argc + 1 else J := T^.NumParams + 1;
-          { the registers past the arguments start undefined (FillQWord: FastLoop's register pressure made an
-            inline loop cost about seven instructions a register) }
-          NP := T^.MaxRegs;
-          if J < NP then FillUndef(@R[J], NP - J);
-          EnsureFrameSlot;
-          {$IFDEF CPUWASM}
-          Fr := FrameAt(FrameTop);
-          {$ELSE}
-          Inc(Fr);   { the callee's frame, after the caller's at FrameTop - 1 (Frames never moves) }
-          {$ENDIF}
-          Fr^.Closure := VA;
-          Fr^.NewTarget := VUndefined;
-          Fr^.Tpl := T;
-          Fr^.Base := Base;
-          Fr^.PC := 0;   { EntryPC: CompactNops leaves every function starting at its first instruction }
-          Fr^.RetIdx := Base - 1;
-          Fr^.Argc := Argc;
-          Fr^.Kind := 0;
-          Inc(FrameTop);
-          if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-          Code := @T^.Code[0];
-          IP := Code;
-          K := T^.KBase;
-          ICs := T^.ICBase;
-          Changed := True;
-          {$IFDEF GOCCIA_JIT}
-          if (JitEnabled = 1) and not JitBlocked and (T^.JitState <> 2) then
-          begin
-            CI := XJitRun(Fr, 0);
-            if CI < 0 then begin InjectThrow := True; Exit(-1); end;
-            IP := @Code[CI];
-          end;
-          {$ENDIF}
-        end;
-      opSuperCall, opSuperCallV:
-        begin
-          { 13.3.7.1 SuperCall with a bytecode parent (XFastSuper): its frame pushed as Kind 5, or Execute's }
-          if (TOp(PByte(IP)[-8]) = opSuperCallV) and Fr^.Tpl^.Loaded then goto LBail;
-          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-          J := XFastSuper(A, PWord(PByte(IP) - 5)^, PCardinal(PByte(IP) - 4)^ shr 8, TOp(PByte(IP)[-8]) = opSuperCallV);
-          if J = 0 then goto LBail;
-          if J < 0 then
-          begin
-            InjectThrow := True;
-            Exit(-1);
-          end;
-          Fr := FrameAt(FrameTop - 1);
-          T := Fr^.Tpl;
-          R := @VS[Fr^.Base];
-          Code := @T^.Code[0];
-          IP := @Code[Fr^.PC];
-          K := T^.KBase;
-          ICs := T^.ICBase;
-          Changed := True;
-        end;
-      opNew:
-        begin
-          { 10.2.2 [[Construct]] (XFastNew): a frame pushed, the result of a built-in constructor in R[A], or Execute's }
-          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-          J := XFastNew(R, A, PWord(PByte(IP) - 5)^);
-          if J = 0 then goto LBail;
-          if J < 0 then
-          begin
-            InjectThrow := True;
-            Exit(-1);
-          end;
-          if J = 2 then
-          begin
-            Fr := FrameAt(FrameTop - 1);
-            T := Fr^.Tpl;
-            R := @VS[Fr^.Base];
-            Code := @T^.Code[0];
-            IP := @Code[Fr^.PC];
-            K := T^.KBase;
-            ICs := T^.ICBase;
-            Changed := True;
-          end;
-        end;
-      opIterNext:
-        begin
-          { an array iterator's step; a suspended generator with the intrinsic next resumed in a Kind 4 frame
-            (as Execute's opIterNext); anything else is Execute's }
-          CI := PWord(PByte(IP) - 5)^;
-          VB := R[CI];
-          if (VB shr 48) <> TAG_PTR_HI then goto LBail;
-          O := PObj(PtrUInt(VB and PTR_MASK));
-          if O^.Hdr.Kind <> ckObject then goto LBail;
-          if (O^.OKind = okIterator) and (O^.OFlags = 0) and (R[CI + 1] = ArrayIterNextFn) then
-          begin
-            VA := O^.Aux1;
-            if not IsObject(VA) then goto LBail;
-            O2 := ObjOf(VA);
-            if (O2^.Elements = nil) or ((O2^.OFlags and 64) <> 0) or not (O2^.OKind in [okArray, okArguments]) then
-              goto LBail;
-            NP := IntOf(O^.Aux2);
-            if NP >= Integer(O2^.Elements^.Len) then goto LBail;
-            V := O2^.Elements^.Data[NP];
-            if V = VHole then goto LBail;
-            R[A] := V;
-            O^.Aux2 := MkInt(NP + 1);
-            Continue;
-          end;
-          if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealmAny then
-          begin
-            T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
-            if StackOver(StackTop + T^.MaxRegs + 4) or FramesFull then goto LBail;
-            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-            if not XGenInline(VB, Fr^.Base + A) then goto LBail;
-            Fr := FrameAt(FrameTop - 1);
-            T := Fr^.Tpl;
-            R := @VS[Fr^.Base];
-            Code := @T^.Code[0];
-            IP := @Code[Fr^.PC];
-            K := T^.KBase;
-            ICs := T^.ICBase;
-            Changed := True;
-            { the generator's compiled code from its resumption }
-            {$IFDEF GOCCIA_JIT}
-            if (JitEnabled = 1) and not JitBlocked and (T^.JitState <> 2) then
-            begin
-              CI := XJitRun(Fr, Fr^.PC);
-              if CI < 0 then begin InjectThrow := True; Exit(-1); end;
-              IP := @Code[CI];
-            end;
-            {$ENDIF}
-            Continue;
-          end;
-          goto LBail;
-        end;
-      opYield:
-        begin
-          { a for-of's Kind 4 generator yields: suspended, its value in the consumer's register (as Execute) }
-          if (Fr^.Kind <> 4) or MultiRealmAny then goto LBail;
-          PushRoot(R[PWord(PByte(IP) - 5)^]);
-          J := Fr^.RetIdx;
-          SaveSuspension(Fr, Fr^.Tpl, R, A, Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3), Integer((PCardinal(PByte(IP) - 4)^ shr 8)));
-          GenYielded := False;
-          VS[J] := RootAt(TempTop - 1);
-          PopRoots(1);
-          Fr := FrameAt(FrameTop - 1);
-          T := Fr^.Tpl;
-          StackTop := Fr^.Base + T^.MaxRegs;
-          R := @VS[Fr^.Base];
-          Code := @T^.Code[0];
-          IP := @Code[Fr^.PC];
-          K := T^.KBase;
-          ICs := T^.ICBase;
-          Changed := True;
-          { the consumer's compiled code past its opIterNext }
-          {$IFDEF GOCCIA_JIT}
-          if (JitEnabled = 1) and not JitBlocked and (T^.JitState = 1) then
-          begin
-            CI := XJitRun(Fr, Fr^.PC);
-            if CI < 0 then begin InjectThrow := True; Exit(-1); end;
-            IP := @Code[CI];
-          end;
-          {$ENDIF}
-          Continue;
-        end;
-      opRet, opRetUndef:
-        begin
-          { a call's or a construction's return to a bytecode caller inside this Execute }
-          if (FrameTop - 1 = StopFrame) or MultiRealmAny then goto LBail;
-          if TOp(PByte(IP)[-8]) = opRet then V := R[A] else V := VUndefined;
-          if Fr^.Kind <> 0 then
-          begin
-            if Fr^.Kind = 4 then
-            begin
-              { a for-of's generator completes (as Execute): done, its consumer's loop ends }
-              XGenInlineReturn(Fr);
-              Fr := FrameAt(FrameTop - 1);
-              T := Fr^.Tpl;
-              StackTop := Fr^.Base + T^.MaxRegs;
-              R := @VS[Fr^.Base];
-              Code := @T^.Code[0];
-              IP := @Code[Fr^.PC];
-              K := T^.KBase;
-              ICs := T^.ICBase;
-              Changed := True;
-              {$IFDEF GOCCIA_JIT}
-              if (JitEnabled = 1) and not JitBlocked and (T^.JitState = 1) then
-              begin
-                CI := XJitRun(Fr, Fr^.PC);
-                if CI < 0 then begin InjectThrow := True; Exit(-1); end;
-                IP := @Code[CI];
-              end;
-              {$ENDIF}
-              Continue;
-            end;
-            if (Fr^.Kind <> 1) and (Fr^.Kind <> 5) then goto LBail;
-            if not IsObject(V) then
-            begin
-              { 10.2.2 [[Construct]] steps 10-12 (Kind 1, and Kind 5's super() construction); a derived
-                constructor's checks are Execute's }
-              T := Fr^.Tpl;
-              { a derived constructor: undefined with this bound returns this; its throws are Execute's }
-              if T^.IsDerived and T^.IsClassCtor and ((V <> VUndefined) or (R[0] = VHole)) then goto LBail;
-              V := R[0];
-              if IsObject(V) and (T^.ExpectedProps < ObjOf(V)^.Shape^.Count) then
-                if ObjOf(V)^.Shape^.Count < 64 then T^.ExpectedProps := ObjOf(V)^.Shape^.Count else T^.ExpectedProps := 64;
-            end;
-          end;
-          { CloseUpvals, once none of the frame's upvalues needs the write barrier to remember it }
-          J := OpenCount;
-          { a template that cannot capture its registers has nothing open here: no scan, nothing to close }
-          if not Fr^.Tpl^.NoCaptures then
-          while (J > 0) and (PUpval(PtrOf(OpenUpvals[J - 1]))^.StackIndex >= Fr^.Base) do
-          begin
-            U := PUpval(PtrOf(OpenUpvals[J - 1]));
-            VB := VS[U^.StackIndex];
-            if ((U^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((VB shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(VB and PTR_MASK)) >= NS) and (PByte(PtrUInt(VB and PTR_MASK)) < NL) then goto LBail;
-            Dec(J);
-          end;
-          while OpenCount > J do
-          begin
-            U := PUpval(PtrOf(OpenUpvals[OpenCount - 1]));
-            U^.Value := VS[U^.StackIndex];
-            U^.StackIndex := -1;
-            Dec(OpenCount);
-          end;
-          if not Fr^.Tpl^.NoHandlers then
-            while (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= FrameTop - 1) do Dec(HandlerTop);
-          Dec(FrameTop);
-          if Fr^.Kind = 5 then
-          begin
-            { super()'s construction: this bound in the frame that called it, its field initializers' frame
-              above it (XSuperReturn); a second super() throws from that frame }
-            Fr := XSuperReturn(Fr, V);
-            if Fr = nil then
-            begin
-              InjectThrow := True;
-              Exit(-1);
-            end;
-          end
-          else
-          begin
-            VS[Fr^.RetIdx] := V;
-            {$IFDEF CPUWASM}
-            Fr := FrameAt(FrameTop - 1);
-            {$ELSE}
-            Dec(Fr);   { the caller's frame: Frames never moves (allocated once, FRAME_MAX long) }
-            {$ENDIF}
-          end;
-          T := Fr^.Tpl;
-          StackTop := Fr^.Base + T^.MaxRegs;
-          Code := @T^.Code[0];
-          IP := @Code[Fr^.PC];
-          R := @VS[Fr^.Base];
-          K := T^.KBase;
-          ICs := T^.ICBase;
-          Changed := True;
-          {$IFDEF GOCCIA_JIT}
-          if (JitEnabled = 1) and not JitBlocked and (T^.JitState = 1) then
-          begin
-            CI := XJitRun(Fr, Fr^.PC);
-            if CI < 0 then begin InjectThrow := True; Exit(-1); end;
-            IP := @Code[CI];
-          end;
-          {$ENDIF}
-        end;
-    else
-      goto LBail;
-    end;
-  end;
-LBail:
-  { the instruction at PC - 1 is Execute's }
-  PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
-  {$IFDEF GOCCIA_BAILSTATS}Inc(BailCounts[Code[PC - 1] and $FF]);{$ENDIF}
-  if Changed then
-  begin
-    Fr^.PC := PC - 1;
-    Exit(-1);
-  end;
-  Result := PC - 1;
-end;
+{$I Goccia.FastLoop.inc}
+
+{$IFDEF GOCCIA_NO_THREADS}
+{ a run under a deadline counts its instructions here (CountForDeadline), so counted runs get a fast loop too.
+  Where a timer thread keeps the deadline, only an instruction limit or a measurement counts, and Execute runs it }
+{$DEFINE GOCCIA_FASTLOOP_COUNTS}
+{$I Goccia.FastLoop.inc}
+{$UNDEF GOCCIA_FASTLOOP_COUNTS}
+{$ENDIF}
 
 { Execute's frame Fr runs in its function's realm }
 procedure SyncFrameRealm(Fr: PFrame); noinline;
@@ -11379,23 +10525,38 @@ end;
 { 14.7.5.9 EnumerateObjectProperties, as its informative definition reads it: at its turn a key is visited when
   the first object on the chain with the key as an own property (V's own keys first) has it enumerable. A key
   deleted before its turn is left out (the spec requires it), and so is one made non-enumerable; one whose own
-  shadow was deleted is visited from the prototype that has it. A proxy on the chain falls back to HasProperty }
+  shadow was deleted is visited from the prototype that has it. A proxy is asked for the key's descriptor and, when
+  it has none, for its prototype }
 function ForInVisit(Key, Obj: TValue; var Res: TValue): Boolean;
-var O: PObj; P: TValue; K: PStr; S: Integer; Idx: Int64; V: TValue; Flags: Byte; Found: Boolean;
+var O: PObj; P: TValue; K: PStr; S, Steps: Integer; Idx: Int64; V: TValue; Flags: Byte; Found: Boolean;
 begin
   if not IsString(Key) or not IsObject(Obj) then
   begin
     Res := VFalse;
     Exit(True);
   end;
+  Steps := 0;
   K := Atomize(StrOf(Key));
   P := Obj;
   while IsObject(P) do
   begin
     O := ObjOf(P);
-    if O^.OKind in [okProxy, okModuleNS] then
+    if O^.OKind = okProxy then
     begin
-      Result := HasPropertyV(Obj, K, Found);
+      if not PollInterrupt then Exit(False);
+      PushRoot(P);
+      if not ProxyCheckHook(7, P, K, Res) then begin PopRoots(1); Exit(False); end;
+      P := RootAt(TempTop - 1);
+      PopRoots(1);
+      if Res <> VUndefined then Exit(True);
+      Inc(Steps);
+      if Steps > MAX_PROXY_STEPS then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      if not GetProtoHook(P, P) then Exit(False);
+      Continue;
+    end;
+    if O^.OKind = okModuleNS then
+    begin
+      Result := HasPropertyV(P, K, Found);
       Res := MkBool(Found);
       Exit;
     end;
@@ -11497,6 +10658,31 @@ begin
   else ThrowError('ReferenceError', 'Cannot access an imported binding before its initialization');
 end;
 
+{ The errors of Execute whose message is put together: a string temporary in Execute itself would give each call of
+  it an exception frame and a release, and a built-in enters Execute once per callback }
+
+{ #key in V, where V is no object }
+procedure XThrowPrivInPrimitive(Key: PStr; V: TValue); noinline;
+begin
+  ThrowTypeError('Cannot use ''in'' operator to search for ''' + StrToUnicode(Key) + ''' in ' + ValueDisplayText(V));
+end;
+
+{ yield* into an iterator whose throw is no function }
+procedure XThrowThrowNotCallable; noinline;
+begin
+  ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+end;
+
+{ opThrowConst's (Kind is its B) }
+procedure XThrowConstMessage(Kind: Integer; Text: PStr); noinline;
+begin
+  case Kind of
+    3: ThrowError('ReferenceError', StrToUnicode(Text));
+    4: ThrowTypeError(StrToUnicode(Text));
+  else ThrowTypeError('Assignment to constant variable ''' + StrToUnicode(Text) + '''');
+  end;
+end;
+
 function Execute(StopFrame: Integer; var Res: TValue): Boolean;
 label LThrow, LReload, LNext, LDone, LBackEdge;
 var
@@ -11521,6 +10707,7 @@ var
   T: PFuncTemplate;
   CI, NP, Argc, Base, J, Cmp: Integer;
   Counted: Boolean;
+  {$IFDEF GOCCIA_NO_THREADS}CountedFast: Boolean;{$ENDIF}
   Key: PStr;
   Bool: Boolean;
   H: ^THandler;
@@ -11533,6 +10720,9 @@ var
 begin
   R0 := CurRealm;   { the caller's realm, restored when this returns }
   Counted := InstrCounted or CoverageOn or ProfileOn;
+  {$IFDEF GOCCIA_NO_THREADS}
+  CountedFast := InstrCounted and not (CoverageOn or ProfileOn);
+  {$ENDIF}
 LReload:
   Fr := FrameAt(FrameTop - 1);
   { the running function's realm (a call or a return crossed into another) }
@@ -11566,9 +10756,16 @@ LReload:
   begin
     if Counted then
     begin
+      {$IF defined(GOCCIA_NO_THREADS) and not defined(GOCCIA_OPSTATS)}
+      if CountedFast and FastOp[Code[PC] and $FF] then
+      begin
+        PC := FastLoopCounted(Code, PC, R, K, ICB, Fr, StopFrame);
+        if PC < 0 then goto LReload;
+      end;
+      {$ENDIF}
       if CoverageOn then CovStep(Fr, PC);
       if ProfileOn then ProfStepHook(Fr, PC);
-      { an instruction limit: every instruction here, none in FastLoop }
+      { an instruction limit: every instruction here but those FastLoopCounted ran and charged }
       if InstrCounted then
       begin
         if not ChargeInstruction then
@@ -11751,8 +10948,15 @@ LReload:
       opDefPrivField, opAddPriv:
         begin
           Fr^.PC := PC;
-          if Tpl^.Loaded and not (OpdPrivKey(R[I shr 40])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          Key := PStr(PtrOf(R[I shr 40]));
+          CI := I shr 40;
+          if TOp(I and $FF) = opAddPriv then
+          begin
+            Bool := (CI and ADDPRIV_ACCESSOR) <> 0;
+            CI := CI and OPERAND_REG_MASK;
+          end
+          else Bool := False;
+          if Tpl^.Loaded and not (OpdPrivKey(R[CI])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          Key := PStr(PtrOf(R[CI]));
           if not IsObject(R[A]) then begin ThrowTypeError('Cannot add a private element to a primitive'); goto LThrow; end;
           if ShapeLookup(ObjOf(R[A])^.Shape, Key) >= 0 then
           begin
@@ -11770,10 +10974,9 @@ LReload:
           end;
           B := (I shr 24) and $FFFF;
           if TOp(I and $FF) = opDefPrivField then AddProperty(ObjOf(R[A]), Key, R[B], pfWritable)
-          else if (B and $8000) = 0 then AddProperty(ObjOf(R[A]), Key, R[B], 0)
+          else if not Bool then AddProperty(ObjOf(R[A]), Key, R[B], 0)
           else
           begin
-            B := B and $7FFF;
             VB := MkPtr(NewAccessor(R[B], R[B + 1]));
             AddProperty(ObjOf(R[A]), Key, VB, pfAccessor);
           end;
@@ -11785,8 +10988,7 @@ LReload:
           if not IsObject(VB) then
           begin
             Fr^.PC := PC;
-            ThrowTypeError('Cannot use ''in'' operator to search for ''' + StrToUnicode(PStr(PtrOf(R[I shr 40]))) +
-              ''' in ' + ValueDisplayText(VB));
+            XThrowPrivInPrimitive(PStr(PtrOf(R[I shr 40])), VB);
             goto LThrow;
           end;
           if ShapeLookup(ObjOf(VB)^.Shape, PStr(PtrOf(R[I shr 40]))) >= 0 then R[A] := VTrue else R[A] := VFalse;
@@ -12713,6 +11915,7 @@ LReload:
 
       opRet, opRetUndef:
         begin
+          { RunPushedFrame repeats this for the frame it pushed: a change here goes there too }
           if Fr^.Kind = 4 then
           begin
             XGenInlineReturn(Fr);
@@ -13026,10 +12229,10 @@ LReload:
         end;
       opDefGetter, opDefSetter:
         begin
-          Key := PStr(PtrOf(K[I shr 40]));
+          CI := I shr 40;
+          Bool := (CI and DEF_ACCESSOR_ENUM) <> 0;
+          Key := PStr(PtrOf(K[CI and DEF_ACCESSOR_KEY_MASK]));
           B := (I shr 24) and $FFFF;
-          Bool := (B and $8000) <> 0;
-          B := B and $7FFF;
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and OpdClosure(R[B])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := R[B];
           ObjOf(V)^.Aux1 := R[A];
@@ -13274,7 +12477,7 @@ LReload:
                  end;
                  if not IsCallable(VB) then
                  begin
-                   ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+                   XThrowThrowNotCallable;
                    goto LThrow;
                  end;
                  { the received value from its register: the throw getter may have collected }
@@ -13481,7 +12684,7 @@ LReload:
                        begin
                          if not IsCallable(VB) then
                          begin
-                           ThrowTypeError(Format(SErrorIteratorMethodNotCallable, ['throw']));
+                           XThrowThrowNotCallable;
                            goto LThrow;
                          end;
                          { the received value from its register: a getter on the way may have collected }
@@ -13592,12 +12795,13 @@ LReload:
         begin
           Fr^.PC := PC;
           { B = 1: 13.5.1.2 delete of a super reference; 2: a strict assignment to a binding (Consts[C]) its object
-            environment lost; 3: a ReferenceError with the message Consts[C] (Annex B call assignment targets) }
+            environment lost; 3: a ReferenceError with the message Consts[C] (Annex B call assignment targets); 4: a
+            TypeError with the message Consts[C] (an enum member with no initializer after a member that is no
+            Number) }
           case (I shr 24) and $FFFF of
             1: ThrowError('ReferenceError', 'Unsupported reference to ''super''');
             2: XThrowNotDefined(PStr(PtrOf(K[I shr 40])));
-            3: ThrowError('ReferenceError', StrToUnicode(PStr(PtrOf(K[I shr 40]))));
-          else ThrowTypeError('Assignment to constant variable ''' + StrToUnicode(PStr(PtrOf(K[I shr 40]))) + '''');
+          else XThrowConstMessage((I shr 24) and $FFFF, PStr(PtrOf(K[I shr 40])));
           end;
           goto LThrow;
         end;
@@ -13695,7 +12899,7 @@ LReload:
         begin
           Fr^.PC := PC;
           if not Assigned(RegExpCreateHook) then begin ThrowError('SyntaxError', 'RegExp is not available'); goto LThrow; end;
-          if not CallRegExpCreateHook(PStr(PtrOf(K[(I shr 24) and $FFFF])), PStr(PtrOf(K[I shr 40])), V) then goto LThrow;
+          if not CallRegExpCreateHook(PStr(PtrOf(K[I shr 40])), (I shr 24) and $FFFF, V) then goto LThrow;
           R[A] := V;
         end;
       opYield, opAwait:
@@ -13776,8 +12980,11 @@ LReload:
       opDefGetterC, opDefSetterC:
         begin
           Fr^.PC := PC;
-          if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[((I shr 24) and $FFFF) and $7FFF])) then
+          CI := I shr 40;
+          Bool := (CI and DEF_ACCESSORC_ENUM) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
+          if not ToPropKey(R[CI and OPERAND_REG_MASK], Key) then goto LThrow;
+          B := (I shr 24) and $FFFF;
+          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[B])) then
             begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           CI := ShapeLookup(ObjOf(R[A])^.Shape, Key);
           if (CI >= 0) and ((ObjOf(R[A])^.Shape^.PFlags[CI] and pfConfigurable) = 0) then
@@ -13785,9 +12992,6 @@ LReload:
             ThrowTypeError('Cannot redefine a non-configurable property with a computed accessor name');
             goto LThrow;
           end;
-          B := (I shr 24) and $FFFF;
-          Bool := (B and $8000) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
-          B := B and $7FFF;
           ObjOf(R[B])^.Aux1 := R[A];
           WriteBarrier(@ObjOf(R[B])^.Hdr, R[A]);
           O := ObjOf(R[A]);
@@ -13880,6 +13084,49 @@ LDone:
   if CurRealm <> R0 then SwitchRealm(R0);
 end;
 
+{ Runs the frame native code just pushed (Kind 0, template Tpl) to its return. A built-in's callback is often a few
+  instructions that FastLoop runs to the return itself; such a call is over without Execute, whose entry would cost
+  more than the callback. Everything else goes on in Execute from where FastLoop left it }
+function RunPushedFrame(Tpl: PFuncTemplate; var Res: TValue): Boolean;
+var Fr: PFrame; Code: PQWord; PC, StopFrame: Integer; R: PValue; Op: TOp;
+begin
+  StopFrame := FrameTop - 1;
+  {$IFNDEF GOCCIA_OPSTATS}
+  Fr := FrameAt(StopFrame);
+  Code := @Tpl^.Code[0];
+  PC := Fr^.PC;
+  if FastOp[Code[PC] and $FF] and
+     not ({$IFNDEF GOCCIA_NO_THREADS}InstrCounted or {$ENDIF}CoverageOn or ProfileOn or MultiRealmAny) then
+  begin
+    StackTop := Fr^.Base + Tpl^.MaxRegs;
+    R := @VStack[Fr^.Base];
+    {$IFDEF GOCCIA_NO_THREADS}
+    if InstrCounted then PC := FastLoopCounted(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame)
+    else
+    {$ENDIF}
+      PC := FastLoop(Code, PC, R, Tpl^.KBase, Tpl^.ICBase, Fr, StopFrame);
+    { below zero: another frame runs now, or an error is thrown (InjectThrow) }
+    if PC >= 0 then
+    begin
+      Op := TOp(Code[PC] and $FF);
+      if ((Op = opRet) or (Op = opRetUndef))
+         {$IFDEF GOCCIA_NO_THREADS}and (not InstrCounted or (InstrLeft > 0)){$ENDIF} then
+      begin
+        { Execute's opRet for a frame of Kind 0 that ends at StopFrame, charged as there }
+        {$IFDEF GOCCIA_NO_THREADS}if InstrCounted then Dec(InstrLeft);{$ENDIF}
+        if Op = opRet then Res := R[InsA(Code[PC])] else Res := VUndefined;
+        CloseUpvals(Fr^.Base);
+        while (HandlerTop > 0) and (Handlers[HandlerTop - 1].Frame >= StopFrame) do Dec(HandlerTop);
+        Dec(FrameTop);
+        Exit(True);
+      end;
+      Fr^.PC := PC;
+    end;
+  end;
+  {$ENDIF}
+  Result := Execute(StopFrame, Res);
+end;
+
 { ---------------- entry ---------------- }
 
 {$IFDEF GOCCIA_JIT}
@@ -13913,7 +13160,7 @@ begin
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
-  OptCellCount := 0;
+  OptReleaseCells;
   { the caches only the JIT's thread's code reads and writes }
   if GetCurrentThreadId <> JitMainThread then Exit;
   FillChar(InstOfCache, SizeOf(InstOfCache), 0);
@@ -14203,8 +13450,11 @@ procedure GocciaVMThreadvarCleanup;
 begin
   { FPC does not finalize managed threadvars: the budget reference goes, with what it holds back to the job }
   ReleaseSharedBudget;
-  { the code a thread's engine published, when the thread ends without freeing the engine }
-  {$IFDEF GOCCIA_JIT}JitReleaseCodeMappings;{$ENDIF}
+  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the engine }
+  {$IFDEF GOCCIA_JIT}
+  JitReleaseCodeMappings;
+  OptReleaseCells;
+  {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}

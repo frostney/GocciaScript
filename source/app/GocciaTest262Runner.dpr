@@ -2062,7 +2062,7 @@ var
 begin
   if FOptions.OutputPath = '' then
     Exit;
-  ForceDirectories(ExtractFileDir(FOptions.OutputPath));
+  ForceHostDirectories(ExtractFileDir(FOptions.OutputPath));
   Categories := TStringList.Create;
   Lines := TList<string>.Create;
   ReportedCategories := TStringList.Create;
@@ -2260,7 +2260,7 @@ begin
   if not FOptions.HostEvalSourceTypeSet then
     FOptions.HostEvalModule := SourceDetectsModule(Source);
   if FOptions.HostEvalModule then
-    ProbePath := IncludeTrailingPathDelimiter(GetCurrentDir) +
+    ProbePath := IncludeTrailingPathDelimiter(HostCurrentDirectory) +
       Format('.goccia-test262-host-eval-%d.mjs', [GetProcessID])
   else
     ProbePath := IncludeTrailingPathDelimiter(HostTempDirectory) +

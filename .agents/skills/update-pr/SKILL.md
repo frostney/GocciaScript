@@ -82,13 +82,17 @@ not block the update.
    write a one-line `None` or the reason. Run
    [`template-check`](../template-check/SKILL.md#running-a-check) on the draft
    with `--kind pr --body FILE` before writing it and on the live body with
-   `--pr N` after, and fix every heading problem it reports.
+   `--pr N` after, and fix every problem it reports: the template's headings,
+   and the two character counts and the structure of the PR description
+   reference, which it checks too.
 8. Report the updated PR, any new commit, metadata changes, what the
    publication guard rewrote and observed validation. Include stack position
    and rewritten branches when applicable.
    Distinguish passed local checks from pending current-head CI. A draft PR
    stays draft until `delivery-wait` observes every check green on the
-   pushed head; only then may it be marked ready for review. Return the
+   pushed head, or reports `no-checks` for it, handled as
+   [pr-readiness](../address-feedback/references/pr-readiness.md) says; only
+   then may it be marked ready for review. Return the
    exact current head and next transition to the active publication or delivery
    caller; that caller continues through CI and feedback. Started directly,
    continue under the [delivery settings](../deliver/SKILL.md#delivery-settings);

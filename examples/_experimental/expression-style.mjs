@@ -42,8 +42,8 @@
 //     --experimental-ast --copy <your-source-dir>=/src
 //
 // Use --copy-rw in place of --copy to keep the fixes. Add the --compat-* flags
-// the checked sources need: `parse` accepts the language the host is
-// configured for, not a second one of its own.
+// the checked sources need (this script omits `compat` on `parse()`, so it
+// inherits the host's active compatibility flags).
 //
 // Written in the default profile — no `while`, no C-style `for` — so the only
 // flags a run needs are the ones the checked sources need.

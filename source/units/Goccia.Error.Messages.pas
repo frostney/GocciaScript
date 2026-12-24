@@ -537,6 +537,7 @@ const
   SErrorTypeNotAssignable = 'Type ''%s'' is not assignable to type ''%s''';
   SErrorModuleNotAvailableInVM = 'Module loading is not available in TGocciaVM';
   SErrorEnumMemberType = 'Enum member ''%s'' must be a number, string, symbol, or bigint';
+  SErrorEnumMemberAutoNotNumber = 'Enum member ''%s'' has no initializer, and the member before it, ''%s'', is not a number';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';
   SErrorGetterDecoratorReturn = 'Getter decorator must return a function or undefined';
@@ -936,7 +937,7 @@ const
 
   // Fetch API
   SErrorFetchRequiresURL = 'fetch requires a URL argument';
-  SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, and POST are allowed';
+  SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed';
   SErrorFetchInvalidRedirect = 'fetch redirect option ''%s'' is not a valid redirect mode';
   SErrorHeadersNotHeaders = 'Headers method called on non-Headers object';
   SErrorHeadersForEachNotCallable = 'Headers.prototype.forEach: callback is not a function';

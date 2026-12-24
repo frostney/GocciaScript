@@ -389,7 +389,7 @@ end;
 
 function TrustKeyForDirectory(const APath: string): string;
 begin
-  if DirectoryExists(APath) then
+  if HostDirectoryExists(APath) then
     Result := CanonicalDirectory(APath)
   else
     Result := TrustKeyForPath(APath);
@@ -1566,7 +1566,7 @@ begin
   if Length(Blocking) > 0 then
     raise EGocciaConfigTrustError.Create(FormatUntrustedReport(Blocking,
       AProgramName, FStorePath, FStoreProblem, ATrustStoreArgument,
-      AArguments, GetCurrentDir));
+      AArguments, HostCurrentDirectory));
 end;
 
 { ── Report ────────────────────────────────────────────────────── }
@@ -1711,7 +1711,7 @@ var
   I, Index, Priority: Integer;
   Directory: string;
 begin
-  if not DirectoryExists(APath) then
+  if not HostDirectoryExists(APath) then
   begin
     if FileExists(APath) then
       AConfigs.Add(ExpandFileName(APath));
@@ -1771,7 +1771,7 @@ begin
     Result := '.'
   else
     Result := DisplayPath(Expanded, AWorkingDirectory);
-  if DirectoryExists(ATarget) then
+  if HostDirectoryExists(ATarget) then
     Result := IncludeTrailingPathDelimiter(Result);
 end;
 
@@ -1813,11 +1813,11 @@ var
   WorkingDirectory, Targets, Answer: string;
   I, Declaring, Unchanged: Integer;
 begin
-  WorkingDirectory := GetCurrentDir;
+  WorkingDirectory := HostCurrentDirectory;
   RequireTargetPaths('--trust', ATargets);
   Targets := DescribeTargets(ATargets, WorkingDirectory);
   for I := 0 to ATargets.Count - 1 do
-    if not FileExists(ATargets[I]) and not DirectoryExists(ATargets[I]) then
+    if not FileExists(ATargets[I]) and not HostDirectoryExists(ATargets[I]) then
       raise Exception.CreateFmt('--trust path not found: %s', [ATargets[I]]);
 
   { A corrupt or newer store is refused before anything else. }
@@ -1958,7 +1958,7 @@ var
   WorkingDirectory: string;
 begin
   RequireTargetPaths('--untrust', ATargets);
-  WorkingDirectory := GetCurrentDir;
+  WorkingDirectory := HostCurrentDirectory;
   Store := TGocciaTrustStore.Load(AStorePath);
   Report := TStringList.Create;
   try

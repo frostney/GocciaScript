@@ -19,7 +19,7 @@ uses
 procedure InitModules;
 { frees this thread's module map with the engine it belongs to (EngineDone) }
 procedure ModulesDone;
-{ 28.1.1 %AbstractModuleSource% of the running realm (made when asked: no module source exists yet) }
+{ 28.1.1 %AbstractModuleSource% of the running realm (made when asked: the first module source or $262 asks) }
 function AbstractModuleSourceIntrinsic: TValue;
 { loads, links and evaluates the module at Path (the host's entry point); False with the error pending, Phase
   0 when it is a parse or link (resolution) error, 1 an evaluation error }
@@ -231,7 +231,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
-  Goccia.ThreadState;
+  Goccia.ThreadState, UnicodeStringList;
 
 
 const
@@ -439,6 +439,7 @@ var Age: LongInt;
 begin
   Modified := 0;
   if Assigned(FileTime) then Exit(CallFileTime(Path, Modified));
+  if HostPathHasNul(Path) then Exit(False);
   Age := FileAge(string(Path));
   Result := Age <> -1;
   if Result then Modified := FileDateToDateTime(Age);
@@ -566,7 +567,7 @@ begin
   B := '';
   if Assigned(FileRead) then Exit(CallFileRead(Path, B));
   Result := False;
-  if (Path = '') or not FileExists(string(Path)) then Exit;
+  if (Path = '') or not HostFileExists(string(Path)) then Exit;
   try
     F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
     try
@@ -671,6 +672,11 @@ begin
       { the error the host made (ResolveError), not a message }
       -2: begin Result.Path := #0#1; Exit; end;
     end;
+  if HostPathHasNul(Spec) then
+  begin
+    Result.Path := #0 + 'Module not found: "' + Spec + '"';
+    Exit;
+  end;
   if Assigned(HostModules) and IsSchemeSpecifier(Spec) then
   begin
     Result.Path := Spec;
@@ -680,7 +686,7 @@ begin
   if IsAbsoluteFilePath(Spec) then Result := HostFileAddress(UnicodeString(ExpandFileName(string(Spec))))
   else
   begin
-    if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(GetCurrentDir) + '/'
+    if (Referrer = '') or (Referrer[1] = '<') then Base := UnicodeString(HostCurrentDirectory) + '/'
     else Base := UnicodeString(ExtractFilePath(ExpandFileName(string(Referrer))));
     Result := HostFileAddress(UnicodeString(ExpandFileName(string(Base + Spec))));
   end;
@@ -1304,7 +1310,7 @@ function HostFileSize(const Path: UnicodeString): Int64;
 var F: TFileStream;
 begin
   Result := -1;
-  if Assigned(FileRead) or (Path = '') or not FileExists(string(Path)) then Exit;
+  if Assigned(FileRead) or (Path = '') or not HostFileExists(string(Path)) then Exit;
   try
     F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
     try
@@ -1614,7 +1620,10 @@ begin
   try
     Completion := ModuleReturnLast;
     if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion, Lookup) then
-      Compiled := True
+    begin
+      Compiled := True;
+      ClearParsedEntryModule;
+    end
     else
     begin
       { a lookup may have compiled something of its own (CompileArtifact resets the flag) }
@@ -1715,35 +1724,53 @@ begin
   Result := ResolveExport(M, Name, RS_);
 end;
 
-procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TStringList);
-var I, J, Probes: Integer; S: TStringList; Index: TNameIndex;
+{ the names as their UTF-16 code units, as the module records hold them: a data module's key may be a lone surrogate,
+  which a byte string cannot hold (it would come back as U+FFFD). Names arrives empty (from GetNamespace, or from this
+  routine for an export * source) and finds a name through its own table from HASH_INDEX_MIN_COUNT names on
+  (FindString), as ADR 0279 and ADR 0299 say. }
+procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TUnicodeStringList);
+var I, J, Probes: Integer; S: TUnicodeStringList; HasEmpty, Found: Boolean;
 begin
   if Seen.IndexOf(M) >= 0 then Exit;
   Seen.Add(M);
-  for I := 0 to High(M.Info.LocalExports) do Names.Add(M.Info.LocalExports[I].ExportName);
-  for I := 0 to High(M.Info.IndirectExports) do Names.Add(M.Info.IndirectExports[I].ExportName);
-  if Length(M.Info.StarExports) = 0 then Exit;
-  { Names only grows at its end from here on: the names it holds, by name }
-  Index := TNameIndex.Create(Names);
-  try
-    for I := 0 to High(M.Info.StarExports) do
-    begin
-      S := TStringList.Create;
-      S.UseLocale := False; S.CaseSensitive := True;
-      try
-        ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
-        for J := 0 to S.Count - 1 do
+  { Names' table never holds the empty name, which FindString walks the list for: HasEmpty answers for it instead from
+    the count at which FindString's table starts, with one probe, as for any other name }
+  HasEmpty := False;
+  for I := 0 to High(M.Info.LocalExports) do
+  begin
+    Names.Add(M.Info.LocalExports[I].ExportName);
+    if M.Info.LocalExports[I].ExportName = '' then HasEmpty := True;
+  end;
+  for I := 0 to High(M.Info.IndirectExports) do
+  begin
+    Names.Add(M.Info.IndirectExports[I].ExportName);
+    if M.Info.IndirectExports[I].ExportName = '' then HasEmpty := True;
+  end;
+  for I := 0 to High(M.Info.StarExports) do
+  begin
+    S := TUnicodeStringList.Create;
+    try
+      ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
+      for J := 0 to S.Count - 1 do
+      begin
+        if S[J] = 'default' then Continue;
+        if (S[J] = '') and (Names.Count >= TUnicodeStringList.HASH_INDEX_MIN_COUNT) then
         begin
-          if S[J] = 'default' then Continue;
-          if Index.IndexOf(S[J], Probes) < 0 then Names.Add(S[J]);
-          CountModuleNameLookup(Probes);
+          Found := HasEmpty;
+          Probes := 1;
+        end
+        else
+          Found := Names.FindString(S[J], Probes);
+        if not Found then
+        begin
+          Names.Add(S[J]);
+          if S[J] = '' then HasEmpty := True;
         end;
-      finally
-        S.Free;
+        CountModuleNameLookup(Probes);
       end;
+    finally
+      S.Free;
     end;
-  finally
-    Index.Free;
   end;
 end;
 
@@ -1831,13 +1858,13 @@ begin
   PopRoots(3);
 end;
 
-{ 16.2.1.10 GetModuleNamespace / 10.4.6.12 ModuleNamespaceCreate }
+// ES2026 §16.2.1.13 GetModuleNamespace / §10.4.6.12 ModuleNamespaceCreate
 function GetNamespace(M: TModRec): TValue;
-var Names: TStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
+var Names: TUnicodeStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
 begin
   Result := GetRoot(M, rNS);
   if IsObject(Result) then Exit;
-  Names := TStringList.Create; Names.UseLocale := False; Names.CaseSensitive := True;
+  Names := TUnicodeStringList.Create;
   Seen := TList<TModRec>.Create;
   Base := TempTop;
   try
@@ -2423,7 +2450,11 @@ begin
   end
   else Entry := ResolvePath(Path, '');
   EntryEvalPromise := VUndefined;
-  if not LoadAndLink(Entry, M) then Exit(False);
+  try
+    if not LoadAndLink(Entry, M) then Exit(False);
+  finally
+    ClearParsedEntryModule;
+  end;
   Phase := 1;
   PushRoot(EvaluateModule(M));
   EntryEvalPromise := RootAt(TempTop - 1);
@@ -2922,15 +2953,14 @@ begin
   Result := ThrowTypeError('AbstractModuleSource is an abstract class and cannot be constructed');
 end;
 
-{ 28.1.3.1 get %AbstractModuleSource%.prototype [ @@toStringTag ]: the [[ModuleSourceClassName]] of a module
-  source, else undefined (the engine has no module source objects) }
+{ 28.1.3.2 get %AbstractModuleSource%.prototype [ @@toStringTag ]: the [[ModuleSourceClassName]] of a module
+  source, else undefined. A module source is told by its own mark (JSModSourceKey), never by one it inherits: an
+  object that only inherits from a source is not one, and a lookup along the prototype chain would hand the key to a
+  Proxy's get trap there, which could then add the mark to any object or delete it from a source }
 function AMS_ToStringTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Mark: TValue;
 begin
-  Mark := VUndefined;
-  if IsObject(Args[0]) and (JSModSourceKey <> nil) and (ObjOf(Args[0])^.OKind <> okProxy) then
-    if not GetV(Args[0], JSModSourceKey, Mark) then Exit(False);
-  if (IsObject(HostModSource) and (Args[0] = HostModSource)) or (Mark = VTrue) then
+  if IsObject(Args[0]) and (JSModSourceKey <> nil) and (ObjOf(Args[0])^.OKind <> okProxy) and
+    (GetOwnSlot(ObjOf(Args[0]), JSModSourceKey) >= 0) then
     Res := StrFromUnicode('ModuleSource')
   else Res := VUndefined;
   Result := True;
@@ -2952,8 +2982,40 @@ begin
   PopRoots(2);
 end;
 
-{ the realm's source object of the host's source module: an object whose prototype inherits from
-  %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a host that has those) }
+{ ESM Phase Imports (tc39/proposal-esm-phase-imports, spec.emu at 20189c7b), sec-modulesource: ModuleSource()
+  throws a TypeError, called or constructed }
+function MS_Ctor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Result := ThrowTypeError('ModuleSource cannot be called or constructed: import source makes module sources');
+end;
+
+{ the realm's %ModuleSource% and %ModuleSource.prototype%, which every source text module's source object in the
+  realm inherits from (ESM Phase Imports, sec-module-source-object and
+  sec-properties-of-the-%modulesource%-prototype-object): the function is no global. The proposal's text gives it no
+  [[Prototype]] or length of its own, so it has ECMA-262's for a built-in (clause 18,
+  sec-ecmascript-standard-built-in-objects): %Function.prototype%, and 0 from "ModuleSource ( )". Its README calls
+  ModuleSource a class "extending AbstractModuleSource", which would make the [[Prototype]] %AbstractModuleSource%;
+  the text does not say so. Its prototype property is fixed, as on %AbstractModuleSource% and every ECMA-262
+  constructor with one }
+procedure MakeModuleSourceIntrinsic;
+var Base: Integer; P: TValue;
+begin
+  Base := TempTop;
+  PushRoot(AbstractModuleSourceIntrinsic);
+  GetV(RootAt(Base), AtomPrototype, P);
+  PushRoot(P);
+  PushRoot(NewNativeFunction(MS_Ctor, 'ModuleSource', 0));
+  ObjOf(RootAt(Base + 2))^.OFlags := ObjOf(RootAt(Base + 2))^.OFlags or 32;   { a constructor }
+  PushRoot(MkPtr(NewPlainObject(RootAt(Base + 1), 4)));
+  DefineOwn(RootAt(Base + 2), AtomPrototype, RootAt(Base + 3), 0);
+  DefineOwn(RootAt(Base + 3), AtomConstructor, RootAt(Base + 2), pfHidden);
+  JSModSourceProto := RootAt(Base + 3);
+  PopRoots(4);
+end;
+
+{ M's source object in the realm: a source text module's own, an instance of %ModuleSource%; else the host's source
+  module's, an object whose prototype inherits from %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a
+  host that has those) }
 function ModuleSourceOf(M: TModRec): TValue;
 var C, P: TValue; E: PValueArray;
 begin
@@ -2962,14 +3024,7 @@ begin
     { a source text module's own source object, made once }
     E := ObjOf(JSModSources)^.Elements;
     if (E <> nil) and (E^.Len > M.Id) and IsObject(E^.Data[M.Id]) then Exit(E^.Data[M.Id]);
-    if not IsObject(JSModSourceProto) then
-    begin
-      C := AbstractModuleSourceIntrinsic;
-      PushRoot(C);
-      GetV(RootAt(TempTop - 1), AtomPrototype, P);
-      JSModSourceProto := MkPtr(NewPlainObject(P, 4));
-      PopRoots(1);
-    end;
+    if not IsObject(JSModSourceProto) then MakeModuleSourceIntrinsic;
     PushRoot(MkPtr(NewPlainObject(JSModSourceProto, 2)));
     DefineOwn(RootAt(TempTop - 1), JSModSourceKey, VTrue, pfHidden);
     while (ObjOf(JSModSources)^.Elements = nil) or (ObjOf(JSModSources)^.Elements^.Len <= M.Id) do
@@ -2985,6 +3040,7 @@ begin
   GetV(RootAt(TempTop - 1), AtomPrototype, P);
   PushRoot(MkPtr(NewPlainObject(P, 4)));
   HostModSource := MkPtr(NewPlainObject(RootAt(TempTop - 1), 4));
+  DefineOwn(HostModSource, JSModSourceKey, VTrue, pfHidden);
   PopRoots(2);
   Result := HostModSource;
 end;
@@ -3226,7 +3282,7 @@ begin
   AddRoot(@AMSCtor); AddRoot(@HostModSource); AddRoot(@JSModSourceProto);
   RealmVals([@AMSCtor, @HostModSource, @JSModSourceProto]);
   { one per agent: a source object made before a ShadowRealm keeps its mark after the realm is made }
-  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
+  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal or kfBuiltinSlot);
   { the module map and the pending dynamic imports belong to the agent's first realm }
   if RealmInit then Exit;
   Mods := TList<TModRec>.Create;

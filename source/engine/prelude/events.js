@@ -4,13 +4,13 @@
 // them: attributes and operations are enumerable, as Web IDL defines them (ADR 0275, which replaces ADR 0104's
 // deviation), an exception no error listener cancels is the run's uncaught error (ADR 0260), and a rejection no
 // unhandledrejection listener cancels still fails the run (ADR 0282). Called once per realm with the global object, the
-// host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget, the global's
+// host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, webGlobal, timers). EventTarget, the global's
 // own members and the reporting of errors and rejections are set up here; Event, CustomEvent, ErrorEvent,
 // PromiseRejectionEvent, AbortController and AbortSignal by a deferred build on the first use of one of them or of what
 // needs them (ADR 0269).
 (function (G, n, shared) {
   'use strict';
-  const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL;
+  const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL, webGlobal = shared.webGlobal;
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
@@ -63,7 +63,7 @@
       super(o);
       this.#s = { type, bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
         canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, trusted: false,
-        timeStamp: n.hrNow() };
+        timeStamp: n.performanceNow() };
       // [LegacyUnforgeable]: an own, enumerable, non-configurable accessor on each event, as Web IDL defines an
       // unforgeable attribute (ADR 0275), with one getter for all of them
       defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: true, configurable: false });
@@ -763,7 +763,8 @@
         }
       },
     }, name);
-    defineProperty(G, name, { __proto__: null, get: d.get, set: d.set, enumerable: false, configurable: true });
+    // Web IDL §3.8 / §3.7.6: an attribute of a [Global] interface is an own, enumerable, configurable accessor
+    defineProperty(G, name, { __proto__: null, get: d.get, set: d.set, enumerable: true, configurable: true });
   }
   // an EventHandler's call: with the event, and a return value of false cancels it
   const invokeHandler = (h, event) => { if (ReflectApply(h, G, [event]) === false) cancel(event); };
@@ -809,8 +810,8 @@
     }
   };
 
-  hidden(G, 'reportError', reportError);
-  hidden(G, 'queueMicrotask', queueMicrotask);
+  webGlobal(G, 'reportError', reportError);
+  webGlobal(G, 'queueMicrotask', queueMicrotask);
   lazy.property(group, G, 'ErrorEvent', 5);
   lazy.property(group, G, 'PromiseRejectionEvent', 5);
   lazy.property(group, G, 'Event', 5);

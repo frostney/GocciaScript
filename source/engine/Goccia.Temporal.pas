@@ -74,7 +74,7 @@ begin
     Res := BigToValue(TBigInteger.FromInt64(Trunc(Ms)).Multiply(TBigInteger.FromInt64(1000000)));
     Exit(True);
   end;
-  { the host's epoch clock (a provider module's, which may throw), else the system's }
+  { the host's epoch clock (the deterministic profile's, or a provider module's, which may throw), else the system's }
   if not HostEpochNs(Ns) then Exit(False);
   Res := BigToValue(TBigInteger.FromInt64(Ns));
   Result := True;
@@ -113,7 +113,7 @@ end;
 { tzData(name): the zone's TZif file; only names made of the characters of IANA zone names, so no path can
   leave the zone directory }
 function Temporal_TzData(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Name: UnicodeString; I: Integer; C: WideChar;
+var Name: UnicodeString; I: Integer;
 begin
   Res := VUndefined;
   Result := True;
@@ -121,10 +121,7 @@ begin
   Name := StrToUnicode(StrOf(Args[1]));
   if (Name = '') or (Length(Name) > 256) or (Name[1] = '/') or (Pos('..', Name) > 0) then Exit;
   for I := 1 to Length(Name) do
-  begin
-    C := Name[I];
-    if not (CharInSet(C, ['A'..'Z', 'a'..'z', '0'..'9', '/', '_', '-', '+', '.'])) then Exit;
-  end;
+    if not CharInSet(Name[I], TIME_ZONE_NAME_CHARS) then Exit;
   if EnvZoneDir <> '' then Res := FileBytes(EnvZoneDir + string(Name));
   {$IFDEF UNIX}
   if Res = VUndefined then Res := FileBytes(SYSTEM_ZONE_DIR + string(Name));

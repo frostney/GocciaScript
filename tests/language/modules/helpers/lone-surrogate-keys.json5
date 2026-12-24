@@ -1,0 +1,13 @@
+// JSON5: single quotes and a trailing comma
+{
+  '\ud800': 1,
+  '\udc00': 2,
+  'a\ud800': 3,
+  '\udc00\ud800': 4,
+  '\ud800\udc00': 5,
+  '\ud801': 6,
+  '\ufffd': 7,
+  '\ud7ff': 8,
+  '\ue000': 9,
+  'a': 10,
+}

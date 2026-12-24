@@ -4,7 +4,7 @@ program goccia;
 {$MINFPCONSTPREC 64}
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
-  Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.Token,
+  Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
   Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics, ProcessEncoding;
 
@@ -117,7 +117,7 @@ end;
 { --test: the language profile and source type of the nearest goccia.json (CLI.ConfigFile, as the CLIs find
   it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
-  out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities);
+  out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities; out ModuleSources: Boolean);
 var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TStringList;
   Vals: UnicodeString; Bytes: Int64; Req: TGocciaConfigPermissionRequest; Cap: TGocciaCapability;
   function Flag(const Key: string): Boolean;
@@ -145,21 +145,22 @@ begin
       for Scope in Req.Deny[Cap].Scopes do Caps := Caps.Deny(Cap, Scope);
     end;
   end;
-  Prof.Asi := Flag('compat-asi');
-  Prof.VarDecl := Flag('compat-var');
-  Prof.FuncDecl := Flag('compat-function');
-  Prof.ForLoop := Flag('compat-traditional-for-loop');
-  Prof.WhileLoop := Flag('compat-while-loops');
-  Prof.LooseEq := Flag('compat-loose-equality');
-  Prof.NonStrict := Flag('compat-non-strict-mode');
-  Prof.ArgumentsObject := Flag('compat-arguments-object');
-  Prof.Labels := Flag('compat-label');
-  Prof.ForIn := Flag('compat-for-in-loop');
-  Prof.AnnexB := Flag('compat-annex-b');
+  Prof.Asi := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ASI);
+  Prof.VarDecl := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_VAR);
+  Prof.FuncDecl := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FUNCTION);
+  Prof.ForLoop := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_TRADITIONAL_FOR_LOOP);
+  Prof.WhileLoop := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_WHILE_LOOPS);
+  Prof.LooseEq := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LOOSE_EQUALITY);
+  Prof.NonStrict := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_NON_STRICT_MODE);
+  Prof.ArgumentsObject := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ARGUMENTS_OBJECT);
+  Prof.Labels := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LABEL);
+  Prof.ForIn := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FOR_IN_LOOP);
+  Prof.AnnexB := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ANNEX_B);
   Prof.WarningUnsupported := Flag('warning-unsupported-features');
   Prof.FunctionCtor := Flag('unsafe-function-constructor');
   Prof.ShadowRealm := Flag('unsafe-shadowrealm');
   Prof.StrictTypes := Flag('strict-types');
+  ModuleSources := Flag('experimental-js-module-source');
   if not FindConfigEntry(Entries, 'source-type', SourceType) then SourceType := '';
   { --max-memory wins over the file }
   if (HeapCeiling <= 0) and FindConfigEntry(Entries, 'max-memory', V) and TryParseByteSize(V, Bytes, SizeErr) and
@@ -195,12 +196,13 @@ end;
 
 { --test FILE: GocciaTestRunner's run of one test file. The engine with the test framework API (prelude/testing.js)
   and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
-  top-level import or export declaration), then its suites }
+  top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
+  and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
 procedure RunTestFile(const FileName: string; const SrcText: UnicodeString);
 var Prof: TLangProfile; SourceType: string; Err, ConfigJson: UnicodeString; Engine: TGocciaEngine; R: TGocciaRunResult;
-  Caps: TGocciaCapabilities;
+  Caps: TGocciaCapabilities; ModuleSources: Boolean;
 begin
-  LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps);
+  LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
   Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
   Engine.Capabilities := Caps;
   { GOCCIA_COVERAGE=1: the file runs under coverage (its results must not change) }
@@ -211,6 +213,7 @@ begin
     Engine.Coverage := True;
   end;
   Engine.Profile := Prof;
+  Engine.JSModuleSources := ModuleSources;
   Engine.ConfigJson := ConfigJson;
   Engine.TestMode := True;
   { --max-memory, else the file's config (LoadTestConfig) }

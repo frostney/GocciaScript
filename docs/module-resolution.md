@@ -37,6 +37,12 @@ TypeScript source candidates for a `.js`-style specifier, then each configured
 extension, then `<path>/index.<ext>`. A specifier therefore does not need a
 file extension, and a directory resolves to its `index` file.
 
+A specifier containing a NUL character (`U+0000`), or one whose alias,
+`imports` entry or package target contains one, is never resolved to a file or
+to a registered module: it fails with `Module not found` naming the specifier as
+written before any file is probed or opened
+([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+
 Within a realm, an on-disk module is loaded once per canonical file path and
 module type. Import attributes and implicit data and text formats can select
 different types for the same file. The resolver's spelling determines the

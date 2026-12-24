@@ -486,9 +486,11 @@ function IntAtomIfExists(I: Int64): PStr;
   Text is only a description. Ordinary keys (atoms) have Extra 0. }
 const
   kfSymbol = 1; kfPrivate = 2; kfInternal = 4;
-  { with kfPrivate: a private name of a class that a prelude defining built-ins makes (Goccia.VM's XPrivateKeyAt,
-    Goccia.Instructions' pkBuiltins), which stands for a built-in's internal slot, so an object holding one is an
-    instance of that built-in (HasBuiltinSlot) }
+  { stands for a built-in's internal slot, so an object holding one is an instance of that built-in
+    (HasBuiltinSlot), which structuredClone refuses unless a branch for a cloneable type (DOMException, Blob, File)
+    takes it first. With kfPrivate: a private name of a class that a prelude defining built-ins makes (Goccia.VM's
+    XPrivateKeyAt, Goccia.Instructions' pkBuiltins). With kfInternal: the key that brands an object native code made
+    (ShadowRealm, the FFI's objects, module sources; ADR 0297), which the engine reads only on the object itself }
   kfBuiltinSlot = 16;
   { a flat ckString owned exclusively by cfSlice views that grow backward from the end (PrependChars);
     never exposed to JavaScript directly. Its Hash field holds UsedStart (0..Len): characters at indices
@@ -529,8 +531,8 @@ function NewDictShape(Proto: TValue): PShape;
   that recorded S (the global object, when a global lexical binding starts to shadow one of its properties) }
 function ShapeFork(S: PShape): PShape;
 function ShapeLookup(S: PShape; Key: PStr): Integer;
-{ O holds a private element marked kfBuiltinSlot: an instance of a built-in written in a prelude, whose internal
-  slots are those elements, whatever its prototype is now }
+{ O holds a key marked kfBuiltinSlot (a prelude built-in's private element, or the internal key that brands an object
+  native code made): an instance of a built-in, whatever its prototype is now }
 function HasBuiltinSlot(O: PObj): Boolean;
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
 procedure ScanShapesForGC;
@@ -609,6 +611,7 @@ procedure EnsureElementsCap(A: PObj; Need: Integer);
 procedure ValueArrayStore(VA: PValueArray; I: Integer; V: TValue); inline;
 
 { ---- conversions without calling JS ---- }
+function IntToStrValue(I: Int32): TValue;
 function NumberToStr(D: Double): TValue;
 function PrimitiveToNumber(V: TValue): Double;
 function ToBool(V: TValue): Boolean; inline;
@@ -742,7 +745,7 @@ threadvar
 
 { ---- the host clock ---- }
 { a host's mocked clocks (fake timers): the epoch time in milliseconds Date, Temporal.Now and the like read, and
-  the monotonic time performance.now reads; NaN puts the real clock back }
+  the monotonic time performance.now reads; NaN puts back the one under the mock (HostEpochNs, HostMonoNs) }
 procedure SetClockOverride(EpochMs, MonoMs: Double); noinline;
 { True with Ms the mocked epoch time }
 function EpochOverride(out Ms: Double): Boolean; noinline;
@@ -752,6 +755,11 @@ function MonoOverride(out Ms: Double): Boolean; noinline;
   False with the host clock's exception pending }
 function HostEpochNs(out Ns: Int64): Boolean; noinline;
 function HostMonoNs(out Ns: Int64): Boolean; noinline;
+{ HostEpochNs in whole milliseconds, the ones before the instant (floor, for an instant before the epoch) }
+function HostEpochMs(out Ms: Double): Boolean;
+{ performance.now(): the milliseconds since the time origin, or the mock's monotonic time as it is; False with the
+  host clock's exception pending }
+function PerformanceNowMs(out Ms: Double): Boolean;
 { performance's time origin, taken as GocciaScript takes it: the monotonic time, the epoch time (the origin), the
   monotonic time again (performance.now() counts from the middle of the two); each read through the mock when
   there is one; False with the host clock's exception pending }
@@ -982,6 +990,23 @@ begin
   if Assigned(F) then Exit(F(1, Ns));
   Ns := GetNanoseconds;
   Result := True;
+end;
+
+function HostEpochMs(out Ms: Double): Boolean;
+var Ns: Int64;
+begin
+  Result := HostEpochNs(Ns);
+  if not Result then Ms := 0
+  else if Ns >= 0 then Ms := Ns div 1000000
+  else Ms := -((-(Ns + 1)) div 1000000) - 1;
+end;
+
+function PerformanceNowMs(out Ms: Double): Boolean;
+var Ns: Int64;
+begin
+  if MonoOverride(Ms) then Exit(True);
+  Result := HostMonoNs(Ns);
+  if Result then Ms := (Ns - TimeOriginMonoNs) / 1e6 else Ms := 0;
 end;
 
 function TimeOriginInit: Boolean;
@@ -1399,6 +1424,15 @@ begin
     then die in a minor collection instead of filling old space }
   if Size > (NurseryLimit - NurseryStart) div 16 then
   begin
+    { a structure charge cut the nursery's bound to its top (HeapNativeCharge), so any cell can look like more than
+      1/16 of it. The collection the charge asked for runs here and refits the bound, then the cell is measured again:
+      a small cell is never born old, where a kind that is not remembered (an accessor, an upvalue) would keep young
+      values no collection updates }
+    if ChargePending then
+    begin
+      HeapChargeCollect;
+      Exit(AllocCell(Size, Kind));
+    end;
     { direct old-space allocation still counts toward the major trigger, with the bytes AllocOld charges for it: a
       small cell's size class (2,064 bytes take 4,096), so that a cell the test let through does not find the heap
       over the limit once it is made, and refuse with no collection before it }
@@ -1777,6 +1811,11 @@ begin
   end;
   NurseryTop := NurseryStart;
   NurseryFitCeiling;
+  {$IFDEF GOCCIA_NO_THREADS}
+  { a collection under a deep stack scans every frame, so the instructions between two looks at the deadline can take
+    hundreds of milliseconds when each allocates: look here too }
+  if Assigned(DeadlinePollHook) then DeadlinePollHook;
+  {$ENDIF}
 end;
 
 procedure SweepPages;
@@ -2335,8 +2374,25 @@ type
 threadvar
   SmallIntAtoms: PIntAtoms;   { the atoms of 0..1023, made on first use (atoms are permanent) }
 
+type
+  TIntDigits = array[0..23] of WideChar;
+
+{ I in decimal at the end of Buf: the index its text starts at }
+function IntDigits(I: Int64; out Buf: TIntDigits): Integer;
+var U: QWord;
+begin
+  Result := Length(Buf);
+  if I < 0 then U := QWord(0) - QWord(I) else U := QWord(I);
+  repeat
+    Dec(Result);
+    Buf[Result] := WideChar(48 + U mod 10);
+    U := U div 10;
+  until U = 0;
+  if I < 0 then begin Dec(Result); Buf[Result] := '-'; end;
+end;
+
 function IntAtom(I: Int64): PStr;
-var Buf: array[0..23] of WideChar; P, N: Integer; U: QWord; H: UInt32; Small: Boolean;
+var Buf: TIntDigits; P, N: Integer; H: UInt32; Small: Boolean;
 begin
   Small := (I >= 0) and (I <= High(TIntAtoms));
   if Small then
@@ -2350,14 +2406,7 @@ begin
     Result := SmallIntAtoms^[I];
     if Result <> nil then Exit;
   end;
-  P := Length(Buf);
-  if I < 0 then U := QWord(0) - QWord(I) else U := QWord(I);
-  repeat
-    Dec(P);
-    Buf[P] := WideChar(48 + U mod 10);
-    U := U div 10;
-  until U = 0;
-  if I < 0 then begin Dec(P); Buf[P] := '-'; end;
+  P := IntDigits(I, Buf);
   N := Length(Buf) - P;
   H := HashChars(@Buf[P], N);
   Result := AtomFind(@Buf[P], N, H);
@@ -2366,20 +2415,25 @@ begin
 end;
 
 function IntAtomIfExists(I: Int64): PStr;
-var Buf: array[0..23] of WideChar; P, N: Integer; U: QWord;
+var Buf: TIntDigits; P, N: Integer;
 begin
   if (I >= 0) and (I <= High(TIntAtoms)) and (SmallIntAtoms <> nil) and (SmallIntAtoms^[I] <> nil) then
     Exit(SmallIntAtoms^[I]);
-  P := Length(Buf);
-  if I < 0 then U := QWord(0) - QWord(I) else U := QWord(I);
-  repeat
-    Dec(P);
-    Buf[P] := WideChar(48 + U mod 10);
-    U := U div 10;
-  until U = 0;
-  if I < 0 then begin Dec(P); Buf[P] := '-'; end;
+  P := IntDigits(I, Buf);
   N := Length(Buf) - P;
   Result := AtomFind(@Buf[P], N, HashChars(@Buf[P], N));
+end;
+
+{ 6.1.6.1.20 Number::toString of an integer. No RTL string: the conversion runs for every "a" + i }
+function IntToStrValue(I: Int32): TValue;
+var Buf: TIntDigits; P, N: Integer; S: PStr;
+begin
+  if (I >= 0) and (I <= High(TIntAtoms)) then Exit(MkPtr(IntAtom(I)));
+  P := IntDigits(I, Buf);
+  N := Length(Buf) - P;
+  S := NewString(N);
+  Move(Buf[P], S^.Chars[0], N * SizeOf(WideChar));
+  Result := MkPtr(S);
 end;
 
 { concatenation of 256+ chars builds a view on a growable buffer: appending to the newest view of a buffer

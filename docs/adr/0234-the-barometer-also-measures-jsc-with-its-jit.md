@@ -40,8 +40,8 @@ package version of the shell into the report's engine metadata, and the CI
 reports fail a report that measured `jsc-jit` without one, as they do for
 `jsc`.
 
-**It is shown for scale.** QuickJS stays the only comparator target 1
-counts, and `jsc` stays interpreter-class context. `jsc-jit` joins
+**It is shown for scale.** QuickJS stays the main
+reference, and `jsc` stays interpreter-class context. `jsc-jit` joins
 JIT-enabled Node.js as an outside reference. The PR comments give it a column
 after Node.js, labelled "JSC (JIT)". The barometer charts it relative to
 QuickJS as a line of its own, "JSC with JIT (for scale)". Daily summaries

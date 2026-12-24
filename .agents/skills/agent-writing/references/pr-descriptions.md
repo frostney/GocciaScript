@@ -36,6 +36,10 @@ Before/after media, walkthrough video, benchmark table, diagram or example.
 The 500 and 1200 character limits are hard maximums on the Markdown source of
 each section's content. They exclude the heading, the `<details>` and
 `<summary>` tags and `Closes` lines. Count both before every PR body write.
+The `template-check` skill counts them with every pull request body it
+checks, the draft and the posted one, and reports a part over its limit, a
+missing Details block and a missing section of this structure, so run it
+rather than count by eye.
 When content does not fit, keep what a reviewer needs to judge the change and
 leave longer rationale to commit messages, code comments or the linked issue.
 Do not move overflow into another section.

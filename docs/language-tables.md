@@ -69,7 +69,7 @@ APIs from WHATWG and W3C specifications — not part of ECMA-262, but widely exp
 | `performance.now`, `timeOrigin` | [High Resolution Time](https://w3c.github.io/hr-time/#dom-performance-now) | Supported |
 | `EventTarget`, `Event` | [WHATWG DOM §2](https://dom.spec.whatwg.org/#events) | Supported subset (single-target dispatch; no propagation) |
 | `AbortController`, `AbortSignal` | [WHATWG DOM §3](https://dom.spec.whatwg.org/#aborting-ongoing-activities) | Supported subset (fetch-scoped; `abort` event and `onabort`; no `any`) |
-| `fetch`, `Headers`, `Response` | [WHATWG Fetch](https://fetch.spec.whatwg.org/) | Supported (`GET`, `HEAD`, and `POST`; needs an `--allow-net` grant, see [Permissions](permissions.md)) |
+| `fetch`, `Headers`, `Response` | [WHATWG Fetch](https://fetch.spec.whatwg.org/) | Supported (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE`; needs an `--allow-net` grant, see [Permissions](permissions.md)) |
 
 ## TC39 Proposals
 
@@ -86,7 +86,7 @@ APIs from WHATWG and W3C specifications — not part of ECMA-262, but widely exp
 | [`Math.clamp`](https://github.com/tc39/proposal-math-clamp) | 2 | Supported |
 | [Pattern Matching](https://tc39.es/proposal-pattern-matching/) | 1 | Supported — `value is Pattern`, `match`, filtered `for...of` / `for await...of`, and pattern catches |
 | [Type Annotations](https://tc39.es/proposal-type-annotations/) | 1 | Supported — proposal-compatible types-as-comments semantics by default; GocciaScript's optional `--strict-types` extension adds runtime enforcement, not static structural checking. See [Type Annotations](type-annotations.md) |
-| [Enum Declarations](https://github.com/tc39/proposal-enum) | 1 | Supported — enum objects with read-only members and `Symbol.iterator`, frozen and null-prototype unless an initializer changes that. See [Enum Declarations](language.md#enum-declarations-stage-1) |
+| [Enum Declarations](https://github.com/tc39/proposal-enum) | 1 | Supported — enum objects with read-only members and `Symbol.iterator`, frozen and null-prototype unless an initializer changes that; members without initializers count up as in TypeScript. See [Enum Declarations](language.md#enum-declarations-stage-1) |
 
 ## Runtime Extensions
 

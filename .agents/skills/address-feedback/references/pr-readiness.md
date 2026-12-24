@@ -47,26 +47,40 @@ reports on the checks merging requires and ignores the rest. Only repository
 policy can declare a check advisory; without that, a check that failed, was
 cancelled, timed out or needs action keeps the PR from ready, and one still
 queued or running keeps it pending. Await the whole set through
-`delivery-wait`'s `checks-terminal` with the PR's `--pr`: `--all-workflows` where the repository
-runs GitHub Actions on the head, and one `--check` for each commit status or
-other app's check on it. Where nothing runs in Actions, or policy declares an
-Actions workflow advisory, name every other check with `--check` instead,
-because `--all-workflows` waits for a run to appear and counts every
-workflow. A `changed` result naming a merge conflict goes to `/update-pr` to
-resolve it; see `delivery-wait`'s [Results](../../delivery-wait/SKILL.md#results).
+`delivery-wait`'s `checks-terminal` with the PR's `--pr` and
+`--all-workflows`, also where nothing runs in Actions. It also judges every
+commit status and other app's check already on the head; add one `--check`
+for each commit status or other app's check that applies, so one that has not
+appeared yet is awaited. Where policy declares an Actions workflow, commit
+status or other app's check advisory, drop `--all-workflows` and name every
+check that is not advisory with `--check`, because `--all-workflows` counts
+every workflow and every status and check on the head. Build that list from
+the workflow files and the required checks, not from the checks visible when
+the wait starts: workflows add jobs in stages. A `changed` result naming a
+merge conflict goes to `/update-pr` to resolve it; see `delivery-wait`'s
+[Results](../../delivery-wait/SKILL.md#results). A `no-checks` result meets
+the check condition with no check: there is no CI to call green, so the
+readiness evidence names the repository's own local gate result on that head
+instead. Workflow files whose branch or path filters leave the PR out still
+count as able to run, so `--all-workflows` waits for them to its deadline;
+there, drop it and name the required checks with `--check`, and when the base
+requires none, readiness rests on the local gate result, as for `no-checks`.
 A `recoverable` result names a cancelled duplicate run that GitHub
 counts in place of an older run that passed: rerun it with the command the
 result gives and await `checks-terminal` again on the same head, one rerun
 at a time when it names several. A `stalled` result means GitHub started no
-workflow for the head and never computed the PR's mergeability: close and
-reopen the PR, which sends the event its workflows start from, and await
-`checks-terminal` again on the same head. A workflow run dispatched with
-`workflow_dispatch` is an early signal only, since GitHub does not evaluate
-its checks for a required status check, and a run held as `action_required`
-(a PR opened or updated with `GITHUB_TOKEN`) is approved with the command the
-wait names. Report the stall when the PR still has no run. The PR
-stays pending until that wait reports `satisfied`. A `recoverable` rerun needs
-no decision from the person, and the cancelled run never justifies bypassing a
+workflow for the head and never computed the PR's mergeability: retrigger it
+as `delivery-wait`'s [results](../../delivery-wait/SKILL.md#results) say, by
+closing and reopening the PR unless a workflow that runs on its closing, or
+the repository's instructions, make a new commit the remedy, and await
+`checks-terminal` again on the head that gives. A workflow run dispatched
+with `workflow_dispatch` is an early signal only, since GitHub does not
+evaluate its checks for a required status check, and a run held as
+`action_required` (a PR opened or updated with `GITHUB_TOKEN`) is approved
+with the command the wait names. Report the stall when the PR still has no
+run. The PR stays pending until that wait
+reports `satisfied` or `no-checks`. A `recoverable` rerun needs no decision
+from the person, and the cancelled run never justifies bypassing a
 required check.
 
 Resolving without replying does not satisfy the gate. An automation's reply to

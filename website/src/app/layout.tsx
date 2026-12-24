@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Analytics } from "@/components/analytics";
 import { SiteShell } from "@/components/site-shell";
+import { SiteTheme } from "@/components/site-theme";
 import { WebMcpTools } from "@/components/webmcp-tools";
 import "@/lib/fonts";
 import { getSiteUrlObject, SITE_DESCRIPTION, SITE_TITLE } from "@/lib/site-url";
+import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 const SITE_URL = getSiteUrlObject();
@@ -33,10 +35,6 @@ export const metadata: Metadata = {
   ],
   authors: [{ name: "Johannes Stein" }],
   creator: "Johannes Stein",
-  icons: {
-    icon: [{ url: "/logo.png", type: "image/png" }],
-    apple: "/logo.png",
-  },
   alternates: {
     canonical: "/",
   },
@@ -63,9 +61,17 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" data-accent="amber" suppressHydrationWarning>
+    <html lang="en" data-astryx-theme="goccia" suppressHydrationWarning>
+      <head>
+        <script
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: a constant from src/lib/theme.ts
+          dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
+        />
+      </head>
       <body data-grain="true">
-        <SiteShell>{children}</SiteShell>
+        <SiteTheme>
+          <SiteShell>{children}</SiteShell>
+        </SiteTheme>
         {/* `<Analytics>` reads `useSearchParams()` for page-view URLs,
             which Next requires inside `<Suspense>` for a stable SSR
             boundary. Covers page views, web vitals, and uncaught

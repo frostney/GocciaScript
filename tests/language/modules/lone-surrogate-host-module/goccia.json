@@ -1,0 +1,9 @@
+{
+  "source-type": "module",
+  "modules": {
+    "host:lone-surrogate-keys": {
+      "type": "json",
+      "content": { "\ud800": 1, "\ud801": 2, "\ufffd": 3, "a": 4 }
+    }
+  }
+}

@@ -6,6 +6,7 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils,
 
+  DetailedError,
   TestingPascalLibrary;
 
 type
@@ -34,6 +35,15 @@ type
     procedure TestRunnerTempFolderIsTheOneRead;
     procedure TestRemoveTempTreeLeavesAJunctionTargetWhole;
     procedure TestRemoveTempTreeRemovesReadOnlyEntries;
+    procedure TestAfterEachRunsAfterFailedAssertion;
+    procedure TestAfterEachRunsAfterRaisedException;
+    procedure TestOwnFailureIsReportedWhenAfterEachAlsoRaises;
+    procedure TestAfterEachFailureAfterPassingTestFailsThatTest;
+    procedure TestFailingBeforeEachSkipsTestAndAfterEach;
+    procedure TestSkippedAndAssertionlessTestsKeepLifecycleContract;
+    procedure TestAfterEachRemovesTempDirAfterFailingTest;
+    procedure TestAfterEachRunsAfterNonExceptionObjectRaise;
+    procedure TestSilentDefaultsToFalseAndSuppressesOutput;
   public
     procedure SetupTests; override;
   end;
@@ -72,6 +82,24 @@ begin
     TestRemoveTempTreeRefusesARelativePath);
   Test('RemoveTempTree refuses a path with a . or .. name',
     TestRemoveTempTreeRefusesADotName);
+  Test('AfterEach runs once after a failing assertion and between surrounding tests',
+    TestAfterEachRunsAfterFailedAssertion);
+  Test('AfterEach runs once after a test raises a non-assertion or detailed exception',
+    TestAfterEachRunsAfterRaisedException);
+  Test('The test''s own failure is reported when AfterEach also raises',
+    TestOwnFailureIsReportedWhenAfterEachAlsoRaises);
+  Test('An exception from AfterEach after a passing test fails that test',
+    TestAfterEachFailureAfterPassingTestFailsThatTest);
+  Test('A failing BeforeEach skips both the test and AfterEach',
+    TestFailingBeforeEachSkipsTestAndAfterEach);
+  Test('Skipped and assertionless tests keep their lifecycle contract',
+    TestSkippedAndAssertionlessTestsKeepLifecycleContract);
+  Test('AfterEach removes a test''s temp directory after a failing test',
+    TestAfterEachRemovesTempDirAfterFailingTest);
+  Test('AfterEach runs once when a test raises a non-Exception object',
+    TestAfterEachRunsAfterNonExceptionObjectRaise);
+  Test('TTestRunner.Silent defaults to False and suppresses runner output',
+    TestSilentDefaultsToFalseAndSuppressesOutput);
   if GetEnvironmentVariable(RUNNER_TEMP_VARIABLE) <> '' then
     Test('The temp folder a runner inspects is the one GetTempDir reads',
       TestRunnerTempFolderIsTheOneRead)
@@ -669,6 +697,786 @@ end;
 begin
 end;
 {$ENDIF}
+
+type
+  TFailedAssertionLifecycleSuite = class(TTestSuite)
+  private
+    FLog: string;
+    FBeforeEachCount: Integer;
+    FAfterEachCount: Integer;
+    procedure Passes;
+    procedure FailsAssertion;
+    procedure FailsExplicitly;
+    procedure PassesAgain;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property Log: string read FLog;
+    property BeforeEachCount: Integer read FBeforeEachCount;
+    property AfterEachCount: Integer read FAfterEachCount;
+  end;
+
+  TRaisedExceptionLifecycleSuite = class(TTestSuite)
+  private
+    FLog: string;
+    FAfterEachCount: Integer;
+    procedure RaisesPlainException;
+    procedure RaisesDetailedError;
+    procedure PassesAfter;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property Log: string read FLog;
+    property AfterEachCount: Integer read FAfterEachCount;
+  end;
+
+  TBothFailLifecycleSuite = class(TTestSuite)
+  private
+    FAfterEachCount: Integer;
+    FAfterEachMode: Integer;
+    procedure FailsAssertion;
+    procedure RaisesDetailedError;
+    procedure FailsAssertionWithNonExceptionAfterEach;
+    procedure PassesAfter;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property AfterEachCount: Integer read FAfterEachCount;
+  end;
+
+  TAfterEachFailureSuite = class(TTestSuite)
+  private
+    FStep: Integer;
+    procedure PassesWithAssertionAfterEachFailure;
+    procedure PassesWithPlainAfterEachFailure;
+    procedure PassesWithDetailedAfterEachFailure;
+    procedure PassesWithNonExceptionAfterEachFailure;
+    procedure PassesCleanly;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+  end;
+
+  TBeforeEachFailureSuite = class(TTestSuite)
+  private
+    FStep: Integer;
+    FLog: string;
+    procedure FirstTest;
+    procedure SecondTest;
+    procedure ThirdTest;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property Log: string read FLog;
+  end;
+
+  TSkippedAndAssertionlessSuite = class(TTestSuite)
+  private
+    FLog: string;
+    procedure SkippedTest;
+    procedure AssertionlessTest;
+    procedure PassingTest;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property Log: string read FLog;
+  end;
+
+  TTempDirCleanupSuite = class(TTestSuite)
+  private
+    FTempDir: string;
+    FLastTempDir: string;
+    procedure FailingTest;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property LastTempDir: string read FLastTempDir;
+  end;
+
+  TNonExceptionRaisedObject = class(TObject)
+  end;
+
+  TNonExceptionRaiseSuite = class(TTestSuite)
+  private
+    FLog: string;
+    FAfterEachCount: Integer;
+    FRaiseInAfterEach: Boolean;
+    procedure RaisesObject;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property Log: string read FLog;
+    property AfterEachCount: Integer read FAfterEachCount;
+    property RaiseInAfterEach: Boolean read FRaiseInAfterEach write FRaiseInAfterEach;
+  end;
+
+  TSimplePassingSuite = class(TTestSuite)
+  private
+    procedure Passes;
+  public
+    procedure SetupTests; override;
+  end;
+
+procedure AppendLog(var ALog: string; const AEntry: string);
+begin
+  if ALog <> '' then
+    ALog := ALog + ';';
+  ALog := ALog + AEntry;
+end;
+
+procedure TFailedAssertionLifecycleSuite.SetupTests;
+begin
+  Test('passes', Passes);
+  Test('fails assertion', FailsAssertion);
+  Test('fails explicitly', FailsExplicitly);
+  Test('passes again', PassesAgain);
+end;
+
+procedure TFailedAssertionLifecycleSuite.BeforeEach;
+begin
+  Inc(FBeforeEachCount);
+  AppendLog(FLog, 'before');
+end;
+
+procedure TFailedAssertionLifecycleSuite.AfterEach;
+begin
+  Inc(FAfterEachCount);
+  AppendLog(FLog, 'after');
+end;
+
+procedure TFailedAssertionLifecycleSuite.Passes;
+begin
+  AppendLog(FLog, 'passes');
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TFailedAssertionLifecycleSuite.FailsAssertion;
+begin
+  AppendLog(FLog, 'fails-assertion');
+  Expect<Integer>(1).ToBe(2);
+end;
+
+procedure TFailedAssertionLifecycleSuite.FailsExplicitly;
+begin
+  AppendLog(FLog, 'fails-explicitly');
+  Fail('explicit failure');
+end;
+
+procedure TFailedAssertionLifecycleSuite.PassesAgain;
+begin
+  AppendLog(FLog, 'passes-again');
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TRaisedExceptionLifecycleSuite.SetupTests;
+begin
+  Test('raises plain exception', RaisesPlainException);
+  Test('raises detailed error', RaisesDetailedError);
+  Test('passes after', PassesAfter);
+end;
+
+procedure TRaisedExceptionLifecycleSuite.BeforeEach;
+begin
+  AppendLog(FLog, 'before');
+end;
+
+procedure TRaisedExceptionLifecycleSuite.AfterEach;
+begin
+  Inc(FAfterEachCount);
+  AppendLog(FLog, 'after');
+end;
+
+procedure TRaisedExceptionLifecycleSuite.RaisesPlainException;
+begin
+  AppendLog(FLog, 'plain');
+  raise Exception.Create('unexpected failure');
+end;
+
+procedure TRaisedExceptionLifecycleSuite.RaisesDetailedError;
+begin
+  AppendLog(FLog, 'detailed');
+  raise EDetailedError.CreateDetailed('bad host input', 'missing file');
+end;
+
+procedure TRaisedExceptionLifecycleSuite.PassesAfter;
+begin
+  AppendLog(FLog, 'after-pass');
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TBothFailLifecycleSuite.SetupTests;
+begin
+  Test('fails assertion', FailsAssertion);
+  Test('raises detailed', RaisesDetailedError);
+  Test('fails assertion with non-Exception AfterEach',
+    FailsAssertionWithNonExceptionAfterEach);
+  Test('passes after', PassesAfter);
+end;
+
+procedure TBothFailLifecycleSuite.BeforeEach;
+begin
+  FAfterEachMode := 0;
+end;
+
+procedure TBothFailLifecycleSuite.AfterEach;
+begin
+  Inc(FAfterEachCount);
+  case FAfterEachMode of
+    1: raise Exception.Create('cleanup failed');
+    2: raise EDetailedError.CreateDetailed('cleanup detailed', 'cleanup context');
+    3: raise TNonExceptionRaisedObject.Create;
+  end;
+end;
+
+procedure TBothFailLifecycleSuite.FailsAssertion;
+begin
+  FAfterEachMode := 1;
+  Expect<Integer>(1).ToBe(2);
+end;
+
+procedure TBothFailLifecycleSuite.RaisesDetailedError;
+begin
+  FAfterEachMode := 2;
+  raise EDetailedError.CreateDetailed('test detailed', 'test context');
+end;
+
+procedure TBothFailLifecycleSuite.FailsAssertionWithNonExceptionAfterEach;
+begin
+  FAfterEachMode := 3;
+  Expect<Integer>(3).ToBe(4);
+end;
+
+procedure TBothFailLifecycleSuite.PassesAfter;
+begin
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TAfterEachFailureSuite.SetupTests;
+begin
+  Test('assertion afterEach failure', PassesWithAssertionAfterEachFailure);
+  Test('plain afterEach failure', PassesWithPlainAfterEachFailure);
+  Test('detailed afterEach failure', PassesWithDetailedAfterEachFailure);
+  Test('non-Exception afterEach failure', PassesWithNonExceptionAfterEachFailure);
+  Test('clean pass', PassesCleanly);
+end;
+
+procedure TAfterEachFailureSuite.BeforeEach;
+begin
+  Inc(FStep);
+end;
+
+procedure TAfterEachFailureSuite.AfterEach;
+begin
+  if FStep = 1 then
+    Expect<Integer>(1).ToBe(2)
+  else if FStep = 2 then
+    raise Exception.Create('cleanup broke')
+  else if FStep = 3 then
+    raise EDetailedError.CreateDetailed('cleanup detailed', 'leftover handle')
+  else if FStep = 4 then
+    raise TNonExceptionRaisedObject.Create;
+end;
+
+procedure TAfterEachFailureSuite.PassesWithAssertionAfterEachFailure;
+begin
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TAfterEachFailureSuite.PassesWithPlainAfterEachFailure;
+begin
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TAfterEachFailureSuite.PassesWithDetailedAfterEachFailure;
+begin
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TAfterEachFailureSuite.PassesWithNonExceptionAfterEachFailure;
+begin
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TAfterEachFailureSuite.PassesCleanly;
+begin
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TBeforeEachFailureSuite.SetupTests;
+begin
+  Test('first', FirstTest);
+  Test('second', SecondTest);
+  Test('third', ThirdTest);
+end;
+
+procedure TBeforeEachFailureSuite.BeforeEach;
+begin
+  Inc(FStep);
+  AppendLog(FLog, 'before-' + IntToStr(FStep));
+  if FStep = 1 then
+    raise Exception.Create('setup failed')
+  else if FStep = 2 then
+    raise EDetailedError.CreateDetailed('setup detailed', 'setup context');
+end;
+
+procedure TBeforeEachFailureSuite.AfterEach;
+begin
+  AppendLog(FLog, 'after-' + IntToStr(FStep));
+end;
+
+procedure TBeforeEachFailureSuite.FirstTest;
+begin
+  AppendLog(FLog, 'test-1');
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TBeforeEachFailureSuite.SecondTest;
+begin
+  AppendLog(FLog, 'test-2');
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TBeforeEachFailureSuite.ThirdTest;
+begin
+  AppendLog(FLog, 'test-3');
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TSkippedAndAssertionlessSuite.SetupTests;
+begin
+  Skip('skipped', SkippedTest, 'not applicable');
+  Test('assertionless', AssertionlessTest);
+  Test('passing', PassingTest);
+end;
+
+procedure TSkippedAndAssertionlessSuite.BeforeEach;
+begin
+  AppendLog(FLog, 'before');
+end;
+
+procedure TSkippedAndAssertionlessSuite.AfterEach;
+begin
+  AppendLog(FLog, 'after');
+end;
+
+procedure TSkippedAndAssertionlessSuite.SkippedTest;
+begin
+  AppendLog(FLog, 'skipped');
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TSkippedAndAssertionlessSuite.AssertionlessTest;
+begin
+  AppendLog(FLog, 'assertionless');
+end;
+
+procedure TSkippedAndAssertionlessSuite.PassingTest;
+begin
+  AppendLog(FLog, 'passing');
+  Expect<Boolean>(True).ToBe(True);
+end;
+
+procedure TTempDirCleanupSuite.SetupTests;
+begin
+  Test('failing test', FailingTest);
+end;
+
+procedure TTempDirCleanupSuite.BeforeEach;
+begin
+  FTempDir := CreateUniqueTempDir('goccia-aftereach-cleanup-');
+  FLastTempDir := FTempDir;
+end;
+
+procedure TTempDirCleanupSuite.AfterEach;
+begin
+  RemoveTempTree(FTempDir);
+end;
+
+procedure TTempDirCleanupSuite.FailingTest;
+begin
+  WriteTestFile(FTempDir + PathDelim + 'leftover.txt', 'data');
+  Expect<Integer>(1).ToBe(2);
+end;
+
+procedure TNonExceptionRaiseSuite.SetupTests;
+begin
+  Test('raises non-Exception object', RaisesObject);
+end;
+
+procedure TNonExceptionRaiseSuite.BeforeEach;
+begin
+  AppendLog(FLog, 'before');
+end;
+
+procedure TNonExceptionRaiseSuite.AfterEach;
+begin
+  Inc(FAfterEachCount);
+  AppendLog(FLog, 'after');
+  if FRaiseInAfterEach then
+    raise Exception.Create('cleanup failed after non-Exception raise');
+end;
+
+procedure TNonExceptionRaiseSuite.RaisesObject;
+begin
+  AppendLog(FLog, 'raise');
+  raise TNonExceptionRaisedObject.Create;
+end;
+
+procedure TSimplePassingSuite.SetupTests;
+begin
+  Test('passes', Passes);
+end;
+
+procedure TSimplePassingSuite.Passes;
+begin
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterEachRunsAfterFailedAssertion;
+var
+  Runner: TTestRunner;
+  Suite: TFailedAssertionLifecycleSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TFailedAssertionLifecycleSuite.Create('failed-assertion');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+
+    Expect<Integer>(Suite.BeforeEachCount).ToBe(4);
+    Expect<Integer>(Suite.AfterEachCount).ToBe(4);
+    Expect<string>(Suite.Log).ToBe(
+      'before;passes;after;' +
+      'before;fails-assertion;after;' +
+      'before;fails-explicitly;after;' +
+      'before;passes-again;after');
+    Expect<Integer>(Runner.Results.Count).ToBe(4);
+    Expect<Boolean>(Runner.Results[0].Status = tsPass).ToBe(True);
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage).ToBe('Expected 1 to be 2');
+    Expect<Boolean>(Runner.Results[2].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[2].ErrorMessage).ToBe('explicit failure');
+    Expect<Boolean>(Runner.Results[3].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterEachRunsAfterRaisedException;
+var
+  Runner: TTestRunner;
+  Suite: TRaisedExceptionLifecycleSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TRaisedExceptionLifecycleSuite.Create('raised-exception');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+
+    Expect<Integer>(Suite.AfterEachCount).ToBe(3);
+    Expect<string>(Suite.Log).ToBe(
+      'before;plain;after;before;detailed;after;before;after-pass;after');
+    Expect<Integer>(Runner.Results.Count).ToBe(3);
+    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('unexpected failure');
+    Expect<string>(Runner.Results[0].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage).ToBe('bad host input');
+    Expect<string>(Runner.Results[1].ErrorDetail).ToBe('missing file');
+    Expect<Boolean>(Runner.Results[2].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestOwnFailureIsReportedWhenAfterEachAlsoRaises;
+var
+  Runner: TTestRunner;
+  Suite: TBothFailLifecycleSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TBothFailLifecycleSuite.Create('both-fail');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+
+    Expect<Integer>(Suite.AfterEachCount).ToBe(4);
+    Expect<Integer>(Runner.Results.Count).ToBe(4);
+    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('Expected 1 to be 2');
+    Expect<string>(Runner.Results[0].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage).ToBe('test detailed');
+    Expect<string>(Runner.Results[1].ErrorDetail).ToBe('test context');
+    Expect<Boolean>(Runner.Results[2].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[2].ErrorMessage).ToBe('Expected 3 to be 4');
+    Expect<string>(Runner.Results[2].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[3].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterEachFailureAfterPassingTestFailsThatTest;
+var
+  Runner: TTestRunner;
+  Suite: TAfterEachFailureSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TAfterEachFailureSuite.Create('aftereach-failure');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+
+    Expect<Integer>(Runner.Results.Count).ToBe(5);
+    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('Expected 1 to be 2');
+    Expect<string>(Runner.Results[0].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage).ToBe('cleanup broke');
+    Expect<string>(Runner.Results[1].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[2].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[2].ErrorMessage).ToBe('cleanup detailed');
+    Expect<string>(Runner.Results[2].ErrorDetail).ToBe('leftover handle');
+    Expect<Boolean>(Runner.Results[3].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[3].ErrorMessage).ToBe('TNonExceptionRaisedObject');
+    Expect<string>(Runner.Results[3].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[4].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestFailingBeforeEachSkipsTestAndAfterEach;
+var
+  Runner: TTestRunner;
+  Suite: TBeforeEachFailureSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TBeforeEachFailureSuite.Create('beforeeach-failure');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+
+    Expect<string>(Suite.Log).ToBe('before-1;before-2;before-3;test-3;after-3');
+    Expect<Integer>(Runner.Results.Count).ToBe(3);
+    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('setup failed');
+    Expect<string>(Runner.Results[0].ErrorDetail).ToBe('');
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage).ToBe('setup detailed');
+    Expect<string>(Runner.Results[1].ErrorDetail).ToBe('setup context');
+    Expect<Boolean>(Runner.Results[2].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestSkippedAndAssertionlessTestsKeepLifecycleContract;
+var
+  Runner: TTestRunner;
+  Suite: TSkippedAndAssertionlessSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TSkippedAndAssertionlessSuite.Create('skipped-and-assertionless');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+
+    Expect<string>(Suite.Log).ToBe(
+      'before;assertionless;after;before;passing;after');
+    Expect<Integer>(Runner.Results.Count).ToBe(3);
+    Expect<Boolean>(Runner.Results[0].Status = tsSkip).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('not applicable');
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage).ToBe('Test has no assertions');
+    Expect<Boolean>(Runner.Results[2].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterEachRemovesTempDirAfterFailingTest;
+var
+  Runner: TTestRunner;
+  Suite: TTempDirCleanupSuite;
+  CreatedDir: string;
+begin
+  CreatedDir := '';
+  try
+    Runner := TTestRunner.Create;
+    try
+      Runner.Silent := True;
+      Suite := TTempDirCleanupSuite.Create('temp-dir-cleanup');
+      Runner.AddSuite(Suite);
+      Runner.Run;
+      CreatedDir := Suite.LastTempDir;
+      Expect<Integer>(Runner.Results.Count).ToBe(1);
+      Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
+      Expect<string>(Runner.Results[0].ErrorMessage).ToBe('Expected 1 to be 2');
+    finally
+      Runner.Free;
+    end;
+
+    Expect<Boolean>(CreatedDir <> '').ToBe(True);
+    Expect<Boolean>(DirectoryExists(CreatedDir)).ToBe(False);
+  finally
+    if CreatedDir <> '' then
+      RemoveTempTree(CreatedDir);
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterEachRunsAfterNonExceptionObjectRaise;
+var
+  Runner: TTestRunner;
+  Suite: TNonExceptionRaiseSuite;
+  CaughtObject: Boolean;
+begin
+  CaughtObject := False;
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TNonExceptionRaiseSuite.Create('non-exception-raise');
+    Runner.AddSuite(Suite);
+    try
+      Runner.Run;
+    except
+      on TNonExceptionRaisedObject do
+        CaughtObject := True;
+    end;
+
+    Expect<Boolean>(CaughtObject).ToBe(True);
+    Expect<Integer>(Runner.Results.Count).ToBe(0);
+    Expect<Integer>(Suite.AfterEachCount).ToBe(1);
+    Expect<string>(Suite.Log).ToBe('before;raise;after');
+  finally
+    Runner.Free;
+  end;
+
+  CaughtObject := False;
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TNonExceptionRaiseSuite.Create('non-exception-raise-with-aftereach-error');
+    Suite.RaiseInAfterEach := True;
+    Runner.AddSuite(Suite);
+    try
+      Runner.Run;
+    except
+      on TNonExceptionRaisedObject do
+        CaughtObject := True;
+    end;
+
+    Expect<Boolean>(CaughtObject).ToBe(True);
+    Expect<Integer>(Runner.Results.Count).ToBe(0);
+    Expect<Integer>(Suite.AfterEachCount).ToBe(1);
+    Expect<string>(Suite.Log).ToBe('before;raise;after');
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestSilentDefaultsToFalseAndSuppressesOutput;
+var
+  Runner: TTestRunner;
+  SilentCapturePath, VerboseCapturePath: string;
+  SilentText, VerboseText: string;
+
+  procedure RunCapturingOutput(const ARunner: TTestRunner; const APath: string);
+  var
+    SavedOutput: Text;
+    Opened: Boolean;
+  begin
+    Flush(Output);
+    SavedOutput := Output;
+    Opened := False;
+    try
+      AssignFile(Output, APath);
+      Rewrite(Output);
+      Opened := True;
+      ARunner.Run;
+    finally
+      try
+        if Opened then
+          CloseFile(Output);
+      finally
+        Output := SavedOutput;
+      end;
+    end;
+  end;
+
+  function ReadAllText(const APath: string): string;
+  var
+    Handle: TextFile;
+    Line: string;
+  begin
+    Result := '';
+    AssignFile(Handle, APath);
+    Reset(Handle);
+    try
+      while not EOF(Handle) do
+      begin
+        ReadLn(Handle, Line);
+        Result := Result + Line + #10;
+      end;
+    finally
+      CloseFile(Handle);
+    end;
+  end;
+
+begin
+  SilentCapturePath := UniqueTempFileName('goccia-silent-capture-');
+  VerboseCapturePath := UniqueTempFileName('goccia-verbose-capture-');
+  try
+    Runner := TTestRunner.Create;
+    try
+      Expect<Boolean>(Runner.Silent).ToBe(False);
+      Runner.Silent := True;
+      Runner.AddSuite(TSimplePassingSuite.Create('silent-suite'));
+      RunCapturingOutput(Runner, SilentCapturePath);
+    finally
+      Runner.Free;
+    end;
+
+    Runner := TTestRunner.Create;
+    try
+      Runner.AddSuite(TSimplePassingSuite.Create('verbose-suite'));
+      RunCapturingOutput(Runner, VerboseCapturePath);
+    finally
+      Runner.Free;
+    end;
+
+    SilentText := ReadAllText(SilentCapturePath);
+    VerboseText := ReadAllText(VerboseCapturePath);
+    Expect<string>(SilentText).ToBe('');
+    Expect<Boolean>(Pos('ALL TESTS PASSED', VerboseText) > 0).ToBe(True);
+  finally
+    RemoveTempTree(SilentCapturePath);
+    RemoveTempTree(VerboseCapturePath);
+  end;
+end;
 
 begin
   TestRunnerProgram.AddSuite(TTestingPascalLibraryTests.Create(

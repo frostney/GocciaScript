@@ -455,6 +455,10 @@ function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
   Lines: TStringList;
 begin
+  { A host call reads a name only up to an embedded NUL, so such a path would
+    read the file named before it. }
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   try
     try
@@ -613,7 +617,7 @@ begin
   if AEngineOptions.ModuleDefinitions.FromCommandLine then
     for I := 0 to AEngineOptions.ModuleDefinitions.Values.Count - 1 do
       if not AEngine.DefineInlineVirtualModule(AEngineOptions.ModuleDefinitions.Values[I],
-         GetCurrentDir, Err) then
+         HostCurrentDirectory, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;

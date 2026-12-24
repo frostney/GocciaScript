@@ -10,18 +10,22 @@ const rejectsWith = async (promise, ErrorType, message) => {
 };
 
 describe("fetch", () => {
-  test("is a function", () => {
-    expect(typeof fetch).toBe("function");
-  });
-
-  test("is a writable, configurable property of the global object, a function named fetch with length 1 and native source", () => {
+  test("is a writable, enumerable, configurable property of the global object before and after first use, a function named fetch with length 1 and native source", () => {
+    // Check before reading globalThis.fetch so the deferred placeholder's own enumerability is tested first
+    expect(Object.keys(globalThis).includes("fetch")).toBe(true);
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
     expect(descriptor.value).toBe(fetch);
     expect(descriptor.writable).toBe(true);
+    expect(descriptor.enumerable).toBe(true);
     expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(globalThis).includes("fetch")).toBe(true);
     expect(fetch.name).toBe("fetch");
     expect(fetch.length).toBe(1);
     expect(Function.prototype.toString.call(fetch)).toBe("function fetch() { [native code] }");
+  });
+
+  test("is a function", () => {
+    expect(typeof fetch).toBe("function");
   });
 
   test("rejects with TypeError when called with no arguments", async () => {
@@ -53,16 +57,26 @@ describe("fetch", () => {
     }
   });
 
-  test("rejects with TypeError for PUT method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "PUT" }), TypeError, /does not support method 'PUT'/);
+  test("accepts PUT, PATCH and DELETE with and without a body", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    for (const method of ["PUT", "put", "PATCH", "DELETE", "delete"]) {
+      for (const init of [{ method }, { method, body: null }, { method, body: "" }, { method, body: "hello" }]) {
+        await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
+      }
+    }
   });
 
-  test("rejects with TypeError for DELETE method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "DELETE" }), TypeError, /does not support method 'DELETE'/);
+  // WHATWG Fetch, normalize a method: PATCH is the one method here whose lower-case spelling is another method
+  test("rejects with TypeError for a PATCH that is not in upper case", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "patch" }), TypeError, /does not support method 'patch'/);
+    await rejectsWith(fetch("http://example.com", { method: "Patch" }), TypeError, /does not support method 'Patch'/);
   });
 
-  test("rejects with TypeError for PATCH method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "PATCH" }), TypeError, /does not support method 'PATCH'/);
+  // U+017F, the long s, is S in upper case; a method's case changes for ASCII letters only
+  test("rejects with TypeError for a method that is POST only in Unicode's upper case", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "po\u017Ft" }), TypeError, /does not support method 'po\u017Ft'/);
   });
 
   test("rejects with TypeError for OPTIONS method", async () => {
