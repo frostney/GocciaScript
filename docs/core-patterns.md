@@ -169,7 +169,7 @@ that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `in
   its `...AttachedVars` (`Goccia.Engine` `EngineAttachClone`). Otherwise the image's capture refuses the image and
   names the threadvar, and engines are built.
 - The system zeroes every threadvar for each thread a process starts, with an engine or without one. So a table of tens
-  of kilobytes is not a threadvar but a pointer to memory made on first use and freed by the thread's cleanup, as the
+  of kilobytes is not a threadvar but a pointer to memory made on first use and freed when the engine ends, as the
   Chinese and Dangi calendars' caches are (`LunisolarCachesMade` in `Goccia.Temporal.Calendar`). On x86_64 Linux
   `scripts/engine/engine-image-test.pas` fails in CI when the registered threadvars an engine image restores pass 128 KB
   together, and names the largest registered one. It does not count thread-owned threadvars or those set at attach.

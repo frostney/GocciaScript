@@ -65,6 +65,10 @@ function ParseTemporalCalendarStringIdentifierStrict(const AValue: string): stri
 function IsTemporalISODateInSupportedRange(const AYear, AMonth, ADay: Integer): Boolean;
 function IsTemporalISOYearMonthInSupportedRange(const AYear, AMonth: Integer): Boolean;
 
+{ frees the calling thread's caches of Chinese and Dangi dates: when its engine ends, and with the thread's cleanup.
+  The next such date makes them again }
+procedure FreeLunisolarCaches;
+
 implementation
 
 uses
@@ -324,8 +328,8 @@ var
   CalendarICULock: TGocciaCriticalSection;
 
 threadvar
-  { made on the thread's first lunisolar date (LunisolarCaches), freed by the thread's cleanup. As threadvars of
-    their own, their half a megabyte would be zeroed for every thread the process starts }
+  { made on the thread's first lunisolar date (LunisolarCaches), freed when its engine ends or by its cleanup. As
+    threadvars of their own, their half a megabyte would be zeroed for every thread the process starts }
   LunisolarCachesMade: PLunisolarCaches;
   TemporalCalendarCache: array[0..TEMPORAL_CALENDAR_CACHE_SIZE - 1] of TCachedTemporalCalendar;
   ChineseLunisolarYearOffsetValid: Boolean;
@@ -981,7 +985,7 @@ begin
     Result := 0;
 end;
 
-{ the calling thread's caches, empty ones at its first lunisolar date }
+{ the calling thread's caches, empty ones at its engine's first lunisolar date }
 function LunisolarCaches: PLunisolarCaches; {$IFDEF FPC}inline;{$ENDIF}
 begin
   if LunisolarCachesMade = nil then
@@ -3684,15 +3688,19 @@ begin
   end;
 end;
 
+procedure FreeLunisolarCaches;
+begin
+  if LunisolarCachesMade = nil then
+    Exit;
+  FreeMem(LunisolarCachesMade);
+  LunisolarCachesMade := nil;
+end;
+
 procedure CloseCachedTemporalCalendars;
 var
   Index: Integer;
 begin
-  if LunisolarCachesMade <> nil then
-  begin
-    FreeMem(LunisolarCachesMade);
-    LunisolarCachesMade := nil;
-  end;
+  FreeLunisolarCaches;
   if not CalendarICUAvailable then
     Exit;
 

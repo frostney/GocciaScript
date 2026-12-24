@@ -78,7 +78,7 @@ end;
 function RunOne(const Source: UnicodeString): UnicodeString;
 var T: PFuncTemplate; Err: UnicodeString; V, S: TValue;
 begin
-  if not ParseAndCompile(Source, 'test.js', False, T, Err, 1) then Exit('compile: ' + Err);
+  if not ParseAndCompile(Source, 'test.js', True, T, Err, 1) then Exit('compile: ' + Err);
   if not RunScriptRes(T, V) then
   begin
     if ToStringV(Pending, S) and IsString(S) then Exit('throw: ' + StrToUnicode(StrOf(S)));
@@ -528,7 +528,40 @@ begin
   end;
 end;
 
+type
+  { how much memory each engine left on a thread that runs one after another and never the thread's cleanups, as a
+    host's own thread may }
+  TLeftoverThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Left: array[0..3] of Int64;
+    Err: UnicodeString;
+  end;
+
+procedure TLeftoverThread.Execute;
+const DATE = '(Temporal.PlainDate.from("2024-01-01").withCalendar("%s").year > 0) + ""';
+var I: Integer; Calendar, Got: UnicodeString;
+begin
+  try
+    for I := 0 to High(Left) do
+    begin
+      if I = High(Left) then Calendar := 'chinese' else Calendar := 'gregory';
+      EngineInit;
+      Got := RunOne(UnicodeString(Format(string(DATE), [string(Calendar)])));
+      EngineDone;
+      if Got <> 'true' then Err := Calendar + ': ' + Got;
+      Left[I] := GetFPCHeapStatus.CurrHeapUsed;
+    end;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
+  end;
+  RunThreadvarCleanups;
+end;
+
 const
+  { less than the calendars' caches take (491,520 bytes), and more than an engine leaves otherwise }
+  LEFTOVER_MOST_BYTES = 256 * 1024;
   { the registered threadvars an engine image restores, together (docs/core-patterns.md, Thread State) }
   THREADVARS_MOST_BYTES = 128 * 1024;
 
@@ -548,6 +581,7 @@ var
   Hot, HotClone: UnicodeString;
   HookThread: THookThread;
   HoldThread: THoldThread;
+  Leftover: TLeftoverThread;
   WasCloned: Boolean;
 
 procedure Fail(const Msg: UnicodeString);
@@ -560,6 +594,18 @@ begin
   Failures := 0;
   Want := RunThread(nil, 1, Nanos, Cloned, Err);
   if Err <> '' then Fail('built engine: ' + Err);
+  { the results compared below are the scripts' own }
+  if (Length(Want) = 0) or (Want[0] <> '2') then Fail('a built engine gives no result for the first script');
+  Leftover := TLeftoverThread.Create(True, 64 * 1024 * 1024);
+  try
+    Leftover.Start;
+    Leftover.WaitFor;
+    if Leftover.Err <> '' then Fail('engines one after another on a thread: ' + Leftover.Err);
+    if Leftover.Left[3] - Leftover.Left[2] > LEFTOVER_MOST_BYTES then
+      Fail(Format('an engine that read a Chinese date left %d bytes on its thread', [Leftover.Left[3] - Leftover.Left[2]]));
+  finally
+    Leftover.Free;
+  end;
   Image := TEngineImage.Create(@BuildBare, @TeardownBare, nil);
   try
     if not EngineCloningSupported then
