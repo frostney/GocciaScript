@@ -4,6 +4,15 @@ features: [String.prototype.split]
 ---*/
 
 import { builtText, flatText, TEXT_LENGTH } from "./helpers/built-strings.js";
+import {
+  buildDifferentialCorpus,
+  fibonacciMiss,
+  manyNearMatches,
+  manyShortMatches,
+  periodicSingle,
+  plainSplit,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
 
 test("String.prototype.split splits strings", () => {
   const str = "hello world";
@@ -328,4 +337,33 @@ test("String.prototype.split of a built string keeps the unpaired surrogates of 
   expect(parts.length).toBe(41);
   expect(parts[0]).toBe("ab\u{1F600}c\uD800d\uDC00");
   expect(parts[39].charCodeAt(5)).toBe(0xd800);
+});
+
+test("String.prototype.split matches a plain search over generated repetitive strings and lone surrogates", () => {
+  const corpus = buildDifferentialCorpus();
+  for (const [text, sep] of corpus) {
+    expect(text.split(sep)).toEqual(plainSplit(text, sep, undefined));
+    expect(text.split(sep, 2)).toEqual(plainSplit(text, sep, 2));
+    expect(text.split(sep, 0)).toEqual([]);
+  }
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.split search cost", () => {
+  const run = (h, p) => h.split(p);
+
+  test("periodic single-character separator stays linear", () => {
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("Fibonacci word separator stays linear", () => {
+    expect(searchGrowth(fibonacciMiss, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("many short matches with near matches stay linear", () => {
+    expect(searchGrowth(manyShortMatches, 4000, 40000, run)).toBeLessThan(30);
+  });
+
+  test("many long near matches reuse prepared search state and stay linear", () => {
+    expect(searchGrowth(manyNearMatches, 5000, 50000, run)).toBeLessThan(30);
+  });
 });

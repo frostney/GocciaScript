@@ -8,6 +8,18 @@ import {
   createCoercedSearch,
   createCollectingPosition,
 } from "./helpers/search-gc-fixtures.js";
+import {
+  buildDifferentialCorpus,
+  fibonacciMiss,
+  halfRepeatOneChange,
+  middleChange,
+  overlappingMatches,
+  periodicDouble,
+  periodicSingle,
+  plainIndexOf,
+  range,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
 
 describe("String.prototype.indexOf", () => {
   test("finds substring from beginning", () => {
@@ -88,5 +100,48 @@ describe("String.prototype.indexOf", () => {
     Goccia.gc();
     expect(haystack.indexOf(search, position)).toBe(4);
     expect(lastSink()).toBe("zzzzzzzz-1");
+  });
+
+  test("matches a plain search over generated repetitive strings, lone surrogates, and all positions", () => {
+    const corpus = buildDifferentialCorpus();
+    for (const [text, search] of corpus) {
+      const positions =
+        text.length <= 25
+          ? [-2, -1, ...range(text.length + 3), NaN, Infinity, -Infinity]
+          : [-5, 0, 1, Math.floor(text.length / 2), text.length - search.length, text.length, text.length + 5];
+      for (const pos of positions) {
+        expect(text.indexOf(search, pos)).toBe(plainIndexOf(text, search, pos));
+      }
+      expect(text.indexOf("", -1)).toBe(0);
+      expect(text.indexOf("", text.length + 5)).toBe(text.length);
+    }
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.indexOf search cost", () => {
+  const run = (h, p) => h.indexOf(p);
+
+  test("periodic single-character search stays linear", () => {
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("periodic two-character search stays linear", () => {
+    expect(searchGrowth(periodicDouble, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("middle-mismatch repetitive search stays linear", () => {
+    expect(searchGrowth(middleChange, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("second-half-repeat with one change stays linear", () => {
+    expect(searchGrowth(halfRepeatOneChange, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("Fibonacci word search stays linear", () => {
+    expect(searchGrowth(fibonacciMiss, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("overlapping repetitive matches stay linear", () => {
+    expect(searchGrowth(overlappingMatches, 5000, 50000, run)).toBeLessThan(30);
   });
 });

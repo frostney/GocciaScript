@@ -8,6 +8,19 @@ import {
   createCoercedSearch,
   createCollectingPosition,
 } from "./helpers/search-gc-fixtures.js";
+import {
+  buildDifferentialCorpus,
+  fibonacciMiss,
+  halfRepeatOneChange,
+  middleChange,
+  overlappingMatches,
+  periodicDouble,
+  periodicSingle,
+  plainLastIndexOf,
+  range,
+  reversedCase,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
 
 describe("String.prototype.lastIndexOf", () => {
   test("finds last occurrence", () => {
@@ -85,5 +98,49 @@ describe("String.prototype.lastIndexOf", () => {
     Goccia.gc();
     expect(haystack.lastIndexOf(search, position)).toBe(4);
     expect(lastSink()).toBe("zzzzzzzz-1");
+  });
+
+  test("matches a plain reverse search over generated repetitive strings, lone surrogates, and all positions", () => {
+    const corpus = buildDifferentialCorpus();
+    for (const [text, search] of corpus) {
+      const positions =
+        text.length <= 25
+          ? [-2, -1, ...range(text.length + 3), NaN, Infinity, -Infinity, undefined]
+          : [-5, 0, 1, Math.floor(text.length / 2), text.length - search.length, text.length, text.length + 5, undefined];
+      for (const pos of positions) {
+        expect(text.lastIndexOf(search, pos)).toBe(plainLastIndexOf(text, search, pos));
+      }
+      expect(text.lastIndexOf("", -1)).toBe(0);
+      expect(text.lastIndexOf("", text.length + 5)).toBe(text.length);
+    }
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.lastIndexOf search cost", () => {
+  const run = (h, p) => h.lastIndexOf(p);
+
+  test("periodic single-character reverse search stays linear", () => {
+    expect(searchGrowth(reversedCase(periodicSingle), 5000, 50000, run)).toBeLessThan(30);
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("periodic two-character reverse search stays linear", () => {
+    expect(searchGrowth(reversedCase(periodicDouble), 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("middle-mismatch repetitive reverse search stays linear", () => {
+    expect(searchGrowth(reversedCase(middleChange), 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("second-half-repeat with one change stays linear backwards", () => {
+    expect(searchGrowth(reversedCase(halfRepeatOneChange), 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("Fibonacci word reverse search stays linear", () => {
+    expect(searchGrowth(reversedCase(fibonacciMiss), 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("overlapping repetitive matches stay linear backwards", () => {
+    expect(searchGrowth(reversedCase(overlappingMatches), 5000, 50000, run)).toBeLessThan(30);
   });
 });

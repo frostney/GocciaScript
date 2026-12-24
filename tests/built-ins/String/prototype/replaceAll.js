@@ -1,3 +1,13 @@
+import {
+  buildDifferentialCorpus,
+  fibonacciMiss,
+  manyNearMatches,
+  manyShortMatches,
+  periodicSingle,
+  plainReplaceAll,
+  searchGrowth,
+} from "./helpers/search-cost-fixtures.js";
+
 describe('String.prototype.replaceAll', () => {
   test('replaces all occurrences of a substring', () => {
     expect('aabbcc'.replaceAll('b', 'x')).toBe('aaxxcc');
@@ -161,5 +171,47 @@ describe('String.prototype.replaceAll', () => {
     expect(() => {
       'abc'.replaceAll({ [Symbol.match]: true }, 'x');
     }).toThrow(TypeError);
+  });
+
+  test('matches a plain search over generated repetitive strings and lone surrogates', () => {
+    const corpus = buildDifferentialCorpus();
+    for (const [text, search] of corpus) {
+      expect(text.replaceAll(search, 'X')).toBe(plainReplaceAll(text, search, 'X'));
+      expect(text.replaceAll(search, () => 'Y')).toBe(plainReplaceAll(text, search, 'Y'));
+    }
+  });
+
+  test('keeps search state valid when a replacer callback allocates and triggers collection', () => {
+    const needle = "a".repeat(80) + "b";
+    const unit = "a".repeat(80) + "c" + needle;
+    const text = unit.repeat(5);
+    const seen = [];
+    const result = text.replaceAll(needle, (match, offset) => {
+      seen.push(offset);
+      if (typeof Goccia !== "undefined" && typeof Goccia.gc === "function") Goccia.gc();
+      return `[${match.length}]`;
+    });
+    expect(seen).toEqual([81, 243, 405, 567, 729]);
+    expect(result).toBe(("a".repeat(80) + "c[81]").repeat(5));
+  });
+});
+
+describe.runIf(typeof Goccia !== "undefined")("String.prototype.replaceAll search cost", () => {
+  const run = (h, p) => h.replaceAll(p, "x");
+
+  test("periodic single-character search stays linear", () => {
+    expect(searchGrowth(periodicSingle, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("Fibonacci word search stays linear", () => {
+    expect(searchGrowth(fibonacciMiss, 5000, 50000, run)).toBeLessThan(30);
+  });
+
+  test("many short matches with near matches stay linear", () => {
+    expect(searchGrowth(manyShortMatches, 4000, 40000, run)).toBeLessThan(30);
+  });
+
+  test("many long near matches reuse prepared search state and stay linear", () => {
+    expect(searchGrowth(manyNearMatches, 5000, 50000, run)).toBeLessThan(30);
   });
 });
