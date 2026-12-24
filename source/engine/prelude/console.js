@@ -32,8 +32,9 @@
   // the display-form printing in progress: whether an error in it also lists a string name or message that is an
   // own enumerable property (displayFull), how many of those it left to the heading, and its namer: undefined, or a
   // function its caller passes that returns the text of an object the caller prints in a form of its own (the test
-  // library's asymmetric matchers) and undefined for any other. Each printing has its own, put back when it ends,
-  // because a getter it reads can run an assertion that prints a message of its own
+  // library's asymmetric matchers) and undefined for any other; it is called with the object, the depth the object is
+  // printed at and the depth printing stops at, so the text keeps within the limits a value has there. Each printing
+  // has its own, put back when it ends, because a getter it reads can run an assertion that prints a message of its own
   let SHOWING = { own: false, hidden: 0, named: undefined };
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
@@ -306,7 +307,7 @@
     if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm) : displayError(v, depth);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
     if (!consoleForm && SHOWING.named !== undefined) {
-      const name = SHOWING.named(v);
+      const name = SHOWING.named(v, depth, DEPTH);
       if (name !== undefined) return { text: name, multi: false };
     }
     const p = properties(v, depth, consoleForm, []);

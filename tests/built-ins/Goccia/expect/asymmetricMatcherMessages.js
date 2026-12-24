@@ -126,18 +126,18 @@ describe("each matcher prints as it does on its own", () => {
     ["anything", () => expect.anything(), null, "Anything"],
     ["closeTo", () => expect.closeTo(1), 5, "NumberCloseTo 1 (2 digits)"],
     ["not.closeTo", () => expect.not.closeTo(1, 3), 1, "NumberNotCloseTo 1 (3 digits)"],
-    ["stringContaining", () => expect.stringContaining("x"), "a", "StringContaining"],
-    ["not.stringContaining", () => expect.not.stringContaining("x"), "x", "StringNotContaining"],
-    ["stringMatching", () => expect.stringMatching(/x/), "a", "StringMatching"],
-    ["not.stringMatching", () => expect.not.stringMatching(/x/), "x", "StringNotMatching"],
-    ["arrayContaining", () => expect.arrayContaining([1]), [2], "ArrayContaining"],
-    ["not.arrayContaining", () => expect.not.arrayContaining([1]), [1], "ArrayNotContaining"],
-    ["objectContaining", () => expect.objectContaining({ k: 1 }), {}, "ObjectContaining"],
-    ["not.objectContaining", () => expect.not.objectContaining({ k: 1 }), { k: 1 }, "ObjectNotContaining"],
+    ["stringContaining", () => expect.stringContaining("x"), "a", 'StringContaining "x"'],
+    ["not.stringContaining", () => expect.not.stringContaining("x"), "x", 'StringNotContaining "x"'],
+    ["stringMatching", () => expect.stringMatching(/x/), "a", "StringMatching /x/"],
+    ["not.stringMatching", () => expect.not.stringMatching(/x/), "x", "StringNotMatching /x/"],
+    ["arrayContaining", () => expect.arrayContaining([1]), [2], "ArrayContaining [1]"],
+    ["not.arrayContaining", () => expect.not.arrayContaining([1]), [1], "ArrayNotContaining [1]"],
+    ["objectContaining", () => expect.objectContaining({ k: 1 }), {}, 'ObjectContaining {"k": 1}'],
+    ["not.objectContaining", () => expect.not.objectContaining({ k: 1 }), { k: 1 }, 'ObjectNotContaining {"k": 1}'],
     ["schemaMatching", () => expect.schemaMatching(schema), "a", "SchemaMatching"],
     ["not.schemaMatching", () => expect.not.schemaMatching(schema), 1, "SchemaNotMatching"],
-    ["toBeOneOf", () => expect.toBeOneOf([1, 2]), 3, "ToBeOneOf"],
-    ["not.toBeOneOf", () => expect.not.toBeOneOf([1, 2]), 1, "NotToBeOneOf"],
+    ["toBeOneOf", () => expect.toBeOneOf([1, 2]), 3, "toBeOneOf<[1, 2]>"],
+    ["not.toBeOneOf", () => expect.not.toBeOneOf([1, 2]), 1, "not.toBeOneOf<[1, 2]>"],
     ["toSatisfy", () => expect.toSatisfy((v) => v === 1), 2, "ToSatisfy"],
     ["not.toSatisfy", () => expect.not.toSatisfy((v) => v === 1), 1, "NotToSatisfy"],
     ["toBeFasterThan", () => expect.toBeFasterThan(bench), { latency: { mean: 2 } }, "ToBeFasterThan"],
@@ -224,7 +224,7 @@ describe("a matcher's sample", () => {
     );
   });
 
-  test("an expect.extend matcher prints in full again after a getter in its sample threw", () => {
+  test("an expect.extend matcher prints by name when a getter in its sample throws, and in full the next time", () => {
     let reads = 0;
     const sample = {
       get g() {
@@ -234,17 +234,20 @@ describe("a matcher's sample", () => {
       },
     };
     const m = expect.toBeDivisibleBy(sample);
-    expect(() => expect({ n: 1 }).toEqual({ n: m })).toThrow(RangeError);
+    // the failure is still reported: the getter's error does not take its place
+    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe("Expected { n: 1 } to equal { n: toBeDivisibleBy }");
     expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe(
       'Expected { n: 1 } to equal { n: toBeDivisibleBy<Object {\n  "g": 1,\n}> }',
     );
   });
 
-  test("a matcher whose sample holds it prints by name", () => {
+  test("a matcher whose sample holds it prints [Circular] there", () => {
     const sample = [];
     const m = expect.arrayContaining(sample);
     sample.push(m);
-    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe("Expected { n: 1 } to equal { n: ArrayContaining }");
+    expect(messageOf(() => expect({ n: 1 }).toEqual({ n: m }))).toBe(
+      "Expected { n: 1 } to equal { n: ArrayContaining [[Circular]] }",
+    );
   });
 });
 
