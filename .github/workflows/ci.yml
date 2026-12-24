@@ -1963,9 +1963,10 @@ jobs:
           esac
 
   # Moves the formula in frostney/homebrew-tap to the release: opens a pull
-  # request there and merges it once its checks pass. When this fails, or is skipped
-  # because `release` failed after publishing, the tag's CI run is red;
-  # homebrew.yml can then be run by hand.
+  # request there and merges it once its checks pass. When this fails, the tag's
+  # CI run is red, and docs/build-system.md (CI Integration) says how to go on.
+  # When it is skipped because `release` failed after publishing, run
+  # homebrew.yml by hand.
   homebrew:
     needs: [release]
     uses: ./.github/workflows/homebrew.yml
