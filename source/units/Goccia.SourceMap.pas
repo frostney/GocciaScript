@@ -40,6 +40,7 @@ type
     FSegmentCapacity: Integer;
 
     procedure GrowSegments;
+    function GetSegment(const AIndex: Integer): TGocciaSourceMapSegment;
     function FindLineStart(const AGeneratedLine: Integer): Integer;
     function EncodeMappings: string;
   public
@@ -70,6 +71,8 @@ type
     property FileName: string read FFile write FFile;
     property SourceRoot: string read FSourceRoot write FSourceRoot;
     property SegmentCount: Integer read FSegmentCount;
+    property Segments[const AIndex: Integer]: TGocciaSourceMapSegment
+      read GetSegment;
   end;
 
 implementation
@@ -111,6 +114,15 @@ procedure TGocciaSourceMap.GrowSegments;
 begin
   FSegmentCapacity := FSegmentCapacity * 2;
   SetLength(FSegments, FSegmentCapacity);
+end;
+
+function TGocciaSourceMap.GetSegment(
+  const AIndex: Integer): TGocciaSourceMapSegment;
+begin
+  if (AIndex < 0) or (AIndex >= FSegmentCount) then
+    raise ERangeError.CreateFmt('Source map segment index %d out of range',
+      [AIndex]);
+  Result := FSegments[AIndex];
 end;
 
 function TGocciaSourceMap.AddSource(const ASourcePath: string): Integer;
@@ -231,12 +243,13 @@ begin
     Exit;
   end;
 
-  // Find the best matching column within the line
+  // Find the best matching column within the line. Segments store 0-based
+  // GeneratedColumn while callers pass 1-based AColumn.
   BestIndex := LineStart;
   I := LineStart;
   while (I < FSegmentCount) and (FSegments[I].GeneratedLine = ALine) do
   begin
-    if FSegments[I].GeneratedColumn <= AColumn then
+    if FSegments[I].GeneratedColumn <= AColumn - 1 then
       BestIndex := I
     else
       Break;
@@ -248,6 +261,8 @@ begin
   // yields a 1-based result due to the mixed-base arithmetic.
   ASourceLine := FSegments[BestIndex].SourceLine + 1;
   ASourceColumn := FSegments[BestIndex].SourceColumn + (AColumn - FSegments[BestIndex].GeneratedColumn);
+  if (AColumn > 0) and (ASourceColumn < 1) then
+    ASourceColumn := 1;
   Result := True;
 end;
 

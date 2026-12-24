@@ -2397,7 +2397,7 @@ end;
 procedure TGocciaJSXTransformer.TransformJSXElement;
 var
   TagName: string;
-  StartLine, StartColumn: Integer;
+  StartLine, StartColumn, TagNameLine, TagNameColumn: Integer;
   IsFragment, IsSelfClosing: Boolean;
   HadAttributes: Boolean;
   TagIsLowercase: Boolean;
@@ -2419,6 +2419,8 @@ begin
     NoteToken(jtkPunctuator, FPos, FPos + 1);
     AdvanceInput;
     OpenNewlines := SkipTagTrivia;
+    TagNameLine := FLine;
+    TagNameColumn := FColumn;
 
     if CurrentChar = '>' then
     begin
@@ -2449,7 +2451,7 @@ begin
 
     if IsFragment then
     begin
-      Emit(FFragmentName);
+      EmitMapped(FFragmentName, StartLine, StartColumn);
       Emit(', null');
       EmitJSXChildren('', StartLine, StartColumn);
       Emit(')');
@@ -2462,7 +2464,7 @@ begin
     if TagIsLowercase then
       Emit('"' + TagName + '"')
     else
-      Emit(TagName);
+      EmitMapped(TagName, TagNameLine, TagNameColumn);
 
     // The gap between the tag name and the first attribute belongs to the
     // attribute list's line accounting, so its line terminators are counted
@@ -2553,6 +2555,13 @@ end;
 procedure TGocciaJSXTransformer.EmitJSXAttributes(
   const ALeadingNewlines: Integer; out AHadAttributes: Boolean);
 type
+  TAttributeMapping = record
+    RelativeLine: Integer;
+    RelativeColumn: Integer;
+    SourceLine: Integer;
+    SourceColumn: Integer;
+  end;
+  TAttributeMappingArray = array of TAttributeMapping;
   TAttrSegmentKind = (askObject, askSpread);
   TAttrSegment = record
     Kind: TAttrSegmentKind;
@@ -2563,46 +2572,120 @@ type
       one object literal or an `Object.assign` — so the correspondences are
       collected buffer-relative and shifted into the output when it lands. }
     Runs: TGocciaOriginRuns;
+    Mappings: TAttributeMappingArray;
   end;
 var
   Segments: array of TAttrSegment;
   SegmentCount: Integer;
   CurrentObjAttrs: TStringBuffer;
   CurrentObjRuns: TGocciaOriginRuns;
+  CurrentObjMappings: TAttributeMappingArray;
+  CurrentObjLine, CurrentObjColumn: Integer;
   AttrCount: Integer;
   AttrName: string;
   ValueStart, ValueEnd: Integer;
   I: Integer;
   GuardPosition: Integer;
   HasSpread: Boolean;
-  PendingNewlines, SpreadLineBreaks: Integer;
-  ShorthandLineBreaks, BraceLine, BraceColumn: Integer;
+  PendingNewlines, SpreadLineBreaks, SpreadBaseColumn: Integer;
+  ShorthandLineBreaks, BraceLine, BraceColumn, NameLine, NameColumn: Integer;
   ValuePrefix: string;
   SubResult: TGocciaJSXTransformResult;
   NameStart, QuoteStart: Integer;
 
-  { Line terminators the trivia scan consumed are replayed into the object
-    literal the attribute list becomes. Without them the whole list collapses
-    onto one generated line, and since no source-map mapping is added inside
-    an attribute value, every position in a multi-line attribute expression —
-    the body of an inline event handler, most often — resolves back to the
-    tag's own line instead of the line it was written on. A newline inside an
-    object literal is insignificant, so replaying costs nothing. }
-  procedure AppendPendingNewlines;
+  procedure AdvanceRelativePosition(const AText: string;
+    var ARelativeLine, ARelativeColumn: Integer);
   var
     Index: Integer;
   begin
-    for Index := 1 to PendingNewlines do
-      CurrentObjAttrs.AppendChar(#10);
-    PendingNewlines := 0;
+    for Index := 1 to Length(AText) do
+      if EndsLineAt(AText, Index) then
+      begin
+        Inc(ARelativeLine);
+        ARelativeColumn := 0;
+      end
+      else
+        Inc(ARelativeColumn);
+  end;
+
+  procedure AppendObjectText(const AText: string);
+  begin
+    CurrentObjAttrs.Append(AText);
+    AdvanceRelativePosition(AText, CurrentObjLine, CurrentObjColumn);
+  end;
+
+  procedure AppendMapping(var AMappings: TAttributeMappingArray;
+    const ARelativeLine, ARelativeColumn, ASourceLine, ASourceColumn: Integer);
+  var
+    NextIndex: Integer;
+  begin
+    NextIndex := Length(AMappings);
+    SetLength(AMappings, NextIndex + 1);
+    AMappings[NextIndex].RelativeLine := ARelativeLine;
+    AMappings[NextIndex].RelativeColumn := ARelativeColumn;
+    AMappings[NextIndex].SourceLine := ASourceLine;
+    AMappings[NextIndex].SourceColumn := ASourceColumn;
+  end;
+
+  procedure AppendSubSourceMap(var AMappings: TAttributeMappingArray;
+    const ASubSourceMap: TGocciaSourceMap;
+    const ABaseLine, ABaseColumn: Integer);
+  var
+    MappingIndex: Integer;
+    Segment: TGocciaSourceMapSegment;
+  begin
+    if not Assigned(ASubSourceMap) then
+      Exit;
+    for MappingIndex := 0 to ASubSourceMap.SegmentCount - 1 do
+    begin
+      Segment := ASubSourceMap.Segments[MappingIndex];
+      if Segment.GeneratedLine = 1 then
+        AppendMapping(AMappings, ABaseLine,
+          ABaseColumn + Segment.GeneratedColumn,
+          Segment.SourceLine, Segment.SourceColumn)
+      else
+        AppendMapping(AMappings, ABaseLine + Segment.GeneratedLine - 1,
+          Segment.GeneratedColumn, Segment.SourceLine, Segment.SourceColumn);
+    end;
+  end;
+
+  procedure EmitSegmentMappings(const AMappings: TAttributeMappingArray;
+    const AStartLine, AStartColumn: Integer);
+  var
+    MappingIndex: Integer;
+  begin
+    for MappingIndex := 0 to High(AMappings) do
+      if AMappings[MappingIndex].RelativeLine = 0 then
+        FSourceMap.AddMapping(AStartLine,
+          AStartColumn + AMappings[MappingIndex].RelativeColumn, 0,
+          AMappings[MappingIndex].SourceLine,
+          AMappings[MappingIndex].SourceColumn)
+      else
+        FSourceMap.AddMapping(AStartLine + AMappings[MappingIndex].RelativeLine,
+          AMappings[MappingIndex].RelativeColumn, 0,
+          AMappings[MappingIndex].SourceLine,
+          AMappings[MappingIndex].SourceColumn);
+  end;
+
+  { Line terminators the trivia scan consumed are replayed into the object
+    literal the attribute list becomes so each attribute stays on its source
+    line. A newline inside an object literal is insignificant, so replaying
+    costs nothing. }
+  procedure AppendPendingNewlines;
+  begin
+    if PendingNewlines > 0 then
+    begin
+      AppendObjectText(StringOfChar(#10, PendingNewlines));
+      PendingNewlines := 0;
+    end;
   end;
 
   procedure AppendAttributeSeparator;
   begin
     if AttrCount > 0 then
-      CurrentObjAttrs.AppendChar(',')
+      AppendObjectText(',')
     else
-      CurrentObjAttrs.AppendChar('{');
+      AppendObjectText('{');
     AppendPendingNewlines;
   end;
 
@@ -2610,13 +2693,17 @@ var
   begin
     if AttrCount > 0 then
     begin
-      CurrentObjAttrs.Append(' }');
+      AppendObjectText(' }');
       Inc(SegmentCount);
       SetLength(Segments, SegmentCount);
       Segments[SegmentCount - 1].Kind := askObject;
       Segments[SegmentCount - 1].Content := CurrentObjAttrs.ToString;
       Segments[SegmentCount - 1].Runs := CurrentObjRuns;
+      Segments[SegmentCount - 1].Mappings := CurrentObjMappings;
       CurrentObjRuns.Reset;
+      CurrentObjMappings := nil;
+      CurrentObjLine := 0;
+      CurrentObjColumn := 0;
       CurrentObjAttrs.Clear;
       AttrCount := 0;
     end;
@@ -2639,6 +2726,9 @@ begin
   CurrentObjAttrs := TStringBuffer.Create;
   // A local record's unmanaged fields start as whatever was on the stack.
   CurrentObjRuns.Reset;
+  CurrentObjMappings := nil;
+  CurrentObjLine := 0;
+  CurrentObjColumn := 0;
   GuardPosition := 0;
   while not IsAtEnd do
   begin
@@ -2680,17 +2770,22 @@ begin
         SetLength(Segments, SegmentCount);
         Segments[SegmentCount - 1].Kind := askSpread;
         ValuePrefix := StringOfChar(#10, SpreadLineBreaks);
+        SpreadBaseColumn := 0;
         if FContainerHasLessThan then
         begin
           ValuePrefix := ValuePrefix + '(';
           SubResult.Source := SubResult.Source + ')';
+          SpreadBaseColumn := 1;
         end;
         Segments[SegmentCount - 1].Content := ValuePrefix + SubResult.Source;
         Segments[SegmentCount - 1].Runs.AppendShifted(SubResult.OriginMap.Runs,
           Length(ValuePrefix), 0);
+        AppendSubSourceMap(Segments[SegmentCount - 1].Mappings,
+          SubResult.SourceMap, SpreadLineBreaks, SpreadBaseColumn);
         NoteNestedTokens(SubResult.Tokens);
         NoteNestedComments(SubResult.Comments);
       finally
+        SubResult.SourceMap.Free;
         SubResult.OriginMap.Free;
       end;
       if not IsAtEnd then
@@ -2710,6 +2805,8 @@ begin
       Inc(PendingNewlines, SkipTagTrivia);
       AttrName := '';
       NameStart := FPos;
+      NameLine := FLine;
+      NameColumn := FColumn;
       while not IsAtEnd and IsIdentifierPart(CurrentChar) do
       begin
         AttrName := AttrName + CurrentChar;
@@ -2727,7 +2824,10 @@ begin
         AdvanceInput;
       end;
       AppendAttributeSeparator;
-      CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': ' + AttrName);
+      AppendObjectText(' ' + FormatPropertyKey(AttrName) + ': ');
+      AppendMapping(CurrentObjMappings, CurrentObjLine, CurrentObjColumn,
+        NameLine - 1, NameColumn - 1);
+      AppendObjectText(AttrName);
       Inc(PendingNewlines, ShorthandLineBreaks);
       Inc(AttrCount);
       Continue;
@@ -2778,7 +2878,7 @@ begin
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '"') do
           AdvanceInput;
-        CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' +
+        AppendObjectText(' ' + FormatPropertyKey(AttrName) + ': "' +
           EscapeJSXString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
@@ -2790,7 +2890,7 @@ begin
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '''') do
           AdvanceInput;
-        CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' +
+        AppendObjectText(' ' + FormatPropertyKey(AttrName) + ': "' +
           EscapeJSXString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
@@ -2812,12 +2912,15 @@ begin
           end
           else
             ValuePrefix := ' ' + FormatPropertyKey(AttrName) + ': ';
-          NoteAttributeValue(CurrentObjAttrs.Length + Length(ValuePrefix),
-            SubResult);
+          AppendObjectText(ValuePrefix);
+          NoteAttributeValue(CurrentObjAttrs.Length, SubResult);
+          AppendSubSourceMap(CurrentObjMappings, SubResult.SourceMap,
+            CurrentObjLine, CurrentObjColumn);
           NoteNestedTokens(SubResult.Tokens);
           NoteNestedComments(SubResult.Comments);
-          CurrentObjAttrs.Append(ValuePrefix + SubResult.Source);
+          AppendObjectText(SubResult.Source);
         finally
+          SubResult.SourceMap.Free;
           SubResult.OriginMap.Free;
         end;
         if not IsAtEnd then
@@ -2828,7 +2931,7 @@ begin
       end;
     end
     else
-      CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': true');
+      AppendObjectText(' ' + FormatPropertyKey(AttrName) + ': true');
 
     Inc(AttrCount);
   end;
@@ -2849,6 +2952,7 @@ begin
 
   if not HasSpread and (SegmentCount = 1) and (Segments[0].Kind = askObject) then
   begin
+    EmitSegmentMappings(Segments[0].Mappings, FOutputLine, FOutputColumn - 1);
     FOriginRuns.AppendShifted(Segments[0].Runs, FOutput.Length, 0);
     Emit(Segments[0].Content);
   end
@@ -2858,6 +2962,7 @@ begin
     for I := 0 to SegmentCount - 1 do
     begin
       Emit(', ');
+      EmitSegmentMappings(Segments[I].Mappings, FOutputLine, FOutputColumn - 1);
       FOriginRuns.AppendShifted(Segments[I].Runs, FOutput.Length, 0);
       Emit(Segments[I].Content);
     end;
@@ -3097,11 +3202,11 @@ begin
     Inner.FListParser := FListParser;
     Inner.FListLexer := FListLexer;
     try
-      Inner.AddIdentityMapping;
       Inner.CopyJSXExpression;
       Inner.AnchorOrigin;
       AResult.Source := Inner.FOutput.ToString;
-      AResult.SourceMap := nil;
+      AResult.SourceMap := Inner.FSourceMap;
+      Inner.FSourceMap := nil;
       AResult.OriginMap := TGocciaOriginMap.Create(Inner.FOriginRuns,
         Length(FSource));
       SetLength(Inner.FTokens, Inner.FTokenCount);
@@ -3384,6 +3489,9 @@ begin
           Emit(')');
           AnchorOrigin;
         end;
+        // Re-anchor following tokens on this line (and after multiline JSX text)
+        // to their original line and column.
+        AddIdentityMapping;
         // Its tokens were not copied, so FLastSignificant may not have moved.
         FNewEnd := 0;
         FCalleeEnd := 0;

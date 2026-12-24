@@ -442,7 +442,7 @@ The transformer generates an internal source map, which gives a `SyntaxError` it
 
 With `--source-map`, [`GocciaRunner`](build-system.md#execution-mode) and [`GocciaBundler`](build-system.md#gocciabundler-bundler) write a map from the code the JSX transform makes back to your file, for other tools to read (Source Map version 3). A file without JSX gets no map, because nothing else moves its lines.
 
-An error thrown in a file with JSX has its place in the transformed code: after JSX text that spans lines the line is too low, and on an element's own line the column is off ([#3133](https://github.com/frostney/GocciaScript/issues/3133)). The map leads back to your file.
+Runtime errors, stack frames, and profiler positions in a file with JSX are translated back to the file's own line and column when the file is compiled, including in compiled bytecode files.
 
 ### Regular Expressions
 

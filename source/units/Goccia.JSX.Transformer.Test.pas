@@ -9,7 +9,8 @@ uses
   TestingPascalLibrary,
 
   Goccia.Error,
-  Goccia.JSX.Transformer;
+  Goccia.JSX.Transformer,
+  Goccia.SourceMap.Consumer;
 
 type
   TJSXTransformerTests = class(TTestSuite)
@@ -22,6 +23,7 @@ type
     procedure TestNameUnpairedSurrogateInAttributeError;
     procedure TestDivisionAfterConstructorTypeArguments;
     procedure TestExportedCallNamedAs;
+    procedure TestSourceMapCoversPostElementAttributesAndComponents;
   public
     procedure SetupTests; override;
   end;
@@ -80,6 +82,8 @@ begin
     TestDivisionAfterConstructorTypeArguments);
   Test('an exported call of a function named as keeps its regular expression',
     TestExportedCallNamedAs);
+  Test('source map translates tokens after elements, inside attributes, and on component tags',
+    TestSourceMapCoversPostElementAttributesAndComponents);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -227,6 +231,102 @@ const
 begin
   Expect<string>(TGocciaJSXTransformer.Transform(SOURCE, 'input.jsx').Source)
     .ToBe(SOURCE);
+end;
+
+procedure TJSXTransformerTests.
+  TestSourceMapCoversPostElementAttributesAndComponents;
+var
+  Source, Generated, JSON, SourceFile: string;
+  TransformResult: TGocciaJSXTransformResult;
+  Consumer: TGocciaSourceMapConsumer;
+  GenLine, GenCol, OrigLine, OrigCol: Integer;
+
+  procedure LocateGenerated(const ANeedle: string;
+    out ALine, AColumn: Integer);
+  var
+    NeedlePos, Index: Integer;
+  begin
+    NeedlePos := Pos(ANeedle, Generated);
+    Expect<Boolean>(NeedlePos > 0).ToBe(True);
+    ALine := 1;
+    AColumn := 1;
+    for Index := 1 to NeedlePos - 1 do
+      if Generated[Index] = #10 then
+      begin
+        Inc(ALine);
+        AColumn := 1;
+      end
+      else
+        Inc(AColumn);
+  end;
+
+begin
+  Source :=
+    'const a = <p x="1" y={attrExpr} {shortProp} {...spreadExpr}>hi</p>; const b = afterElem;' + #10 +
+    'const c = <a>' + #10 +
+    '  hello' + #10 +
+    '</a>; const d = afterMulti;' + #10 +
+    'const e = <MissingComp />;' + #10;
+  TransformResult := TGocciaJSXTransformer.Transform(Source, 'input.jsx');
+  try
+    Generated := TransformResult.Source;
+    Expect<Boolean>(Assigned(TransformResult.SourceMap)).ToBe(True);
+
+    LocateGenerated('attrExpr', GenLine, GenCol);
+    Expect<Boolean>(TransformResult.SourceMap.Translate(GenLine, GenCol,
+      OrigLine, OrigCol)).ToBe(True);
+    Expect<Integer>(OrigLine).ToBe(1);
+    Expect<Integer>(OrigCol).ToBe(23);
+
+    // Find the value reference (`shortProp: shortProp`), not the key.
+    LocateGenerated(': shortProp', GenLine, GenCol);
+    Inc(GenCol, 2);
+    Expect<Boolean>(TransformResult.SourceMap.Translate(GenLine, GenCol,
+      OrigLine, OrigCol)).ToBe(True);
+    Expect<Integer>(OrigLine).ToBe(1);
+    Expect<Integer>(OrigCol).ToBe(34);
+
+    LocateGenerated('spreadExpr', GenLine, GenCol);
+    Expect<Boolean>(TransformResult.SourceMap.Translate(GenLine, GenCol,
+      OrigLine, OrigCol)).ToBe(True);
+    Expect<Integer>(OrigLine).ToBe(1);
+    Expect<Integer>(OrigCol).ToBe(49);
+
+    LocateGenerated('afterElem', GenLine, GenCol);
+    Expect<Boolean>(TransformResult.SourceMap.Translate(GenLine, GenCol,
+      OrigLine, OrigCol)).ToBe(True);
+    Expect<Integer>(OrigLine).ToBe(1);
+    Expect<Integer>(OrigCol).ToBe(79);
+
+    LocateGenerated('afterMulti', GenLine, GenCol);
+    Expect<Boolean>(TransformResult.SourceMap.Translate(GenLine, GenCol,
+      OrigLine, OrigCol)).ToBe(True);
+    Expect<Integer>(OrigLine).ToBe(4);
+    Expect<Integer>(OrigCol).ToBe(17);
+
+    LocateGenerated('MissingComp', GenLine, GenCol);
+    Expect<Boolean>(TransformResult.SourceMap.Translate(GenLine, GenCol,
+      OrigLine, OrigCol)).ToBe(True);
+    Expect<Integer>(OrigLine).ToBe(5);
+    Expect<Integer>(OrigCol).ToBe(12);
+
+    // Serialized Source Map v3 stays valid and decodes cleanly.
+    TransformResult.SourceMap.SetSourcePath(0, 'input.jsx');
+    JSON := TransformResult.SourceMap.ToJSON;
+    Consumer := TGocciaSourceMapConsumer.CreateFromJSON(JSON);
+    try
+      LocateGenerated('afterMulti', GenLine, GenCol);
+      Expect<Boolean>(Consumer.Translate(GenLine, GenCol - 1, SourceFile,
+        OrigLine, OrigCol)).ToBe(True);
+      Expect<string>(SourceFile).ToBe('input.jsx');
+      Expect<Integer>(OrigLine).ToBe(3); // 0-based line 4
+    finally
+      Consumer.Free;
+    end;
+  finally
+    TransformResult.SourceMap.Free;
+    TransformResult.OriginMap.Free;
+  end;
 end;
 
 begin

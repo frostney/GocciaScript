@@ -41,6 +41,7 @@ type
     procedure TestMultipleSourceFiles;
     procedure TestSemicolonSeparatedLines;
     procedure TestClonePreservesTranslation;
+    procedure TestTranslateAdjacentSegmentBoundary;
   public
     procedure SetupTests; override;
   end;
@@ -69,6 +70,8 @@ begin
   Test('Multiple source files', TestMultipleSourceFiles);
   Test('Empty lines produce semicolons in mappings', TestSemicolonSeparatedLines);
   Test('Clone preserves translation', TestClonePreservesTranslation);
+  Test('Translate respects 1-based column against 0-based segment boundary',
+    TestTranslateAdjacentSegmentBoundary);
 end;
 
 procedure TSourceMapTests.WriteFixtureFile(const APath, AText: string);
@@ -540,6 +543,34 @@ begin
     Expect<Integer>(SrcCol).ToBe(3);
   finally
     Cloned.Free;
+  end;
+end;
+
+procedure TSourceMapTests.TestTranslateAdjacentSegmentBoundary;
+var
+  Map: TGocciaSourceMap;
+  SrcLine, SrcCol: Integer;
+begin
+  Map := TGocciaSourceMap.Create('output.js');
+  try
+    Map.AddSource('input.jsx');
+    Map.AddMapping(1, 0, 0, 0, 0);
+    Map.AddMapping(1, 5, 0, 0, 10);
+
+    Expect<Integer>(Map.Segments[1].GeneratedColumn).ToBe(5);
+    Expect<Integer>(Map.Segments[1].SourceColumn).ToBe(10);
+
+    // 1-based column 5 (0-based 4) precedes the segment at 0-based column 5.
+    Expect<Boolean>(Map.Translate(1, 5, SrcLine, SrcCol)).ToBe(True);
+    Expect<Integer>(SrcLine).ToBe(1);
+    Expect<Integer>(SrcCol).ToBe(5);
+
+    // 1-based column 6 (0-based 5) lands on the second segment.
+    Expect<Boolean>(Map.Translate(1, 6, SrcLine, SrcCol)).ToBe(True);
+    Expect<Integer>(SrcLine).ToBe(1);
+    Expect<Integer>(SrcCol).ToBe(11);
+  finally
+    Map.Free;
   end;
 end;
 
