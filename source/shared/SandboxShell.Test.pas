@@ -1586,14 +1586,18 @@ begin
     'sed: extra characters after y command: p');
   ExpectUsageError('printf ''a\nb\n'' | sed -n ''p;pp''',
     'sed: extra characters after p command: p');
-  // The first such command is the one named.
+  // The first such command is the one named, in a later -e script too.
   ExpectUsageError('printf ''a\nb\n'' | sed ''pd;qp''',
     'sed: extra characters after p command: d');
+  ExpectUsageError('printf ''a\nb\n'' | sed -e p -e pp',
+    'sed: extra characters after p command: p');
   // Nothing is printed: the script is refused before any line is read.
   Res := FShell.Exec('printf ''a\nb\n'' | sed pd');
   Expect<string>(Res.Output).ToBe('');
 end;
 
+// Guards: these pass on main too, and pin the separators the rule must still
+// take after a command.
 procedure TTestSandboxShell.TestSedSeparatorsBetweenCommands;
 begin
   ExpectOutput('printf ''a\nb\n'' | sed ''p;p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
@@ -1604,7 +1608,8 @@ begin
   ExpectOutput('printf ''a\nb\n'' | sed ''p'#13'p''', 'a'#10'a'#10'a'#10'b'#10'b'#10'b'#10);
   ExpectOutput('printf ''a\nb\n'' | sed '';;'#10'p ;;'#10'''', 'a'#10'a'#10'b'#10'b'#10);
   ExpectOutput('printf ''a\nb\n'' | sed ''p ''', 'a'#10'a'#10'b'#10'b'#10);
-  ExpectOutput('printf ''a\nb\n'' | sed ''3p;5p''', 'a'#10'b'#10);
+  ExpectOutput('printf ''1\n2\n3\n4\n5\n'' | sed ''3p;5p''',
+    '1'#10'2'#10'3'#10'3'#10'4'#10'5'#10'5'#10);
   ExpectOutput('printf ''a\nb\n'' | sed ''y/a/b/;p''', 'b'#10'b'#10'b'#10'b'#10);
   ExpectOutput('printf ''a\nb\n'' | sed ''q ;p''', 'a'#10);
   ExpectOutput('printf ''a\nb\n'' | sed ''='#10'd''', '1'#10'2'#10);
@@ -1625,8 +1630,6 @@ begin
   ExpectUsageError('printf ''a\nb\n'' | sed ''p#x''', 'sed: unsupported sed command: #');
   ExpectUsageError('printf ''a\nb\n'' | sed -e pp -e z',
     'sed: unsupported sed command: z');
-  ExpectUsageError('printf ''a\nb\n'' | sed -e p -e pp',
-    'sed: extra characters after p command: p');
 end;
 
 procedure TTestSandboxShell.TestSedEmptyMatchStepsWholeCharacter;

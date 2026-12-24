@@ -3155,10 +3155,11 @@ var
     ACmd.RegexHandle := nil;
   end;
 
-  // AExtraErr names the first command followed by more than blanks before a ;,
-  // a line break or the end of its script, which GNU sed and macOS sed refuse.
-  // It is reported only once every script has parsed, so a script refused for
-  // what follows such a command keeps that error.
+  // AExtraErr names the first command followed, after any blanks, by more than
+  // a ;, a line feed, a carriage return or the end of its script. It is reported
+  // only once every script has parsed, so a script refused for what follows such
+  // a command, as pz is for its unsupported z, keeps the error it was refused
+  // with.
   function ParseScript(const AScript: string; var AExtraErr: string;
     out AErr: string): Boolean;
   var
