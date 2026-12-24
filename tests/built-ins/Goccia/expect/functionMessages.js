@@ -1,0 +1,176 @@
+/*---
+description: A failure message prints a function or a class by its name, as Vitest's message does
+features: [Goccia]
+---*/
+
+// The printed forms are Vitest 4.1.10's (its message, after "expected"), unless a test says otherwise.
+const messageOf = (f) => {
+  try {
+    f();
+  } catch (e) {
+    return e.message;
+  }
+  throw new Error("the assertion passed");
+};
+
+const save = { save() {} }.save;
+const load = { load() {} }.load;
+const unnamed = [() => 1][0];
+
+describe("a failure message prints a function by its name", () => {
+  test("an arrow function without a name", () => {
+    expect(messageOf(() => expect(unnamed).toBe(1))).toBe("Expected [Function] to be 1");
+  });
+
+  test("a named function beside an unnamed one", () => {
+    expect(messageOf(() => expect(save).toBe(unnamed))).toBe("Expected [Function save] to be [Function]");
+  });
+
+  test("a function inside an object", () => {
+    expect(messageOf(() => expect({ a: save }).toEqual(1))).toBe("Expected { a: [Function save] } to equal 1");
+  });
+
+  test("a function inside an array", () => {
+    expect(messageOf(() => expect([Math.max]).toEqual([1]))).toBe("Expected [ [Function max] ] to equal [ 1 ]");
+  });
+
+  test("a function as a Map's key and value and as a Set's member", () => {
+    expect(messageOf(() => expect(new Map([[save, load]])).toEqual(1)))
+      .toBe("Expected Map(1) { [Function save] => [Function load] } to equal 1");
+    expect(messageOf(() => expect(new Set([save])).toEqual(1))).toBe("Expected Set(1) { [Function save] } to equal 1");
+  });
+
+  test("two functions under toEqual and toStrictEqual", () => {
+    expect(messageOf(() => expect(save).toEqual(load))).toBe("Expected [Function save] to equal [Function load]");
+    expect(messageOf(() => expect({ a: save }).toStrictEqual({ a: load })))
+      .toBe("Expected { a: [Function save] } to strictly equal { a: [Function load] }");
+  });
+
+  test("a class, named, unnamed and derived", () => {
+    expect(messageOf(() => expect(class Foo {}).toBe(1))).toBe("Expected [Function Foo] to be 1");
+    expect(messageOf(() => expect([class {}][0]).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(messageOf(() => expect(class Bar extends Array {}).toBe(1))).toBe("Expected [Function Bar] to be 1");
+  });
+
+  test("an async, a generator and an async generator function by their kind", () => {
+    expect(messageOf(() => expect({ async af() {} }.af).toBe(1))).toBe("Expected [AsyncFunction af] to be 1");
+    expect(messageOf(() => expect([async () => {}][0]).toBe(1))).toBe("Expected [AsyncFunction] to be 1");
+    expect(messageOf(() => expect({ *g() {} }.g).toBe(1))).toBe("Expected [GeneratorFunction g] to be 1");
+    expect(messageOf(() => expect({ async *ag() {} }.ag).toBe(1))).toBe("Expected [AsyncGeneratorFunction ag] to be 1");
+  });
+
+  test("a bound function", () => {
+    expect(messageOf(() => expect(save.bind(null)).toBe(1))).toBe("Expected [Function bound save] to be 1");
+  });
+
+  test("without its own properties, as equality compares a function by identity", () => {
+    const f = Object.assign([() => 1][0], { x: 1 });
+    f[Symbol("s")] = 2;
+    expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
+  });
+
+  test("a mock on one short line", () => {
+    const m = mock();
+    m(1);
+    expect(messageOf(() => expect(m).toBe(1))).toBe("Expected [Function Mock] to be 1");
+    expect(messageOf(() => expect({ m: mock(save).mockName("named") }).toEqual(1)))
+      .toBe("Expected { m: [Function Mock] } to equal 1");
+  });
+
+  test("a spy by the name of the function it replaces", () => {
+    const o = { save };
+    spyOn(o, "save");
+    expect(messageOf(() => expect(o.save).toBe(1))).toBe("Expected [Function save] to be 1");
+  });
+
+  test("toBeInstanceOf's subject without a constructor name in front", () => {
+    expect(messageOf(() => expect(save).toBeInstanceOf(Array)))
+      .toBe("Expected [Function save] to be an instance of Array");
+  });
+
+  test("toHaveProperty's expected value", () => {
+    expect(messageOf(() => expect({}).toHaveProperty("a", save)))
+      .toBe("Expected {} to have property a with value [Function save] but received undefined");
+  });
+
+  test("toContain's search", () => {
+    expect(messageOf(() => expect([1]).toContain(save))).toBe("Expected [ 1 ] to contain [Function save]");
+  });
+});
+
+describe("a matcher's sample prints a function as the rest of the message does", () => {
+  // Vitest prints a sample with pretty-format, as [Function anonymous] and [Function af]: one form here
+  test("a named function", () => {
+    expect(messageOf(() => expect({ a: save }).toEqual(expect.objectContaining({ a: load }))))
+      .toBe('Expected { a: [Function save] } to equal ObjectContaining {"a": [Function load]}');
+  });
+
+  test("an unnamed and an async function", () => {
+    expect(messageOf(() => expect({ a: 1 }).toEqual(expect.objectContaining({ a: unnamed }))))
+      .toBe('Expected { a: 1 } to equal ObjectContaining {"a": [Function]}');
+    expect(messageOf(() => expect([1]).toEqual(expect.arrayContaining([{ async af() {} }.af]))))
+      .toBe("Expected [ 1 ] to equal ArrayContaining [[AsyncFunction af]]");
+  });
+
+  test("a mock", () => {
+    expect(messageOf(() => expect(1).toEqual(expect.arrayContaining([mock()]))))
+      .toBe("Expected 1 to equal ArrayContaining [[Function Mock]]");
+  });
+});
+
+describe("printing a function's name never raises an error nor calls a getter", () => {
+  const withName = (descriptor) => Object.defineProperty([() => 1][0], "name", { configurable: true, ...descriptor });
+
+  // Vitest calls the getter, and prints [Function gn]
+  test("a name getter is not called", () => {
+    let calls = 0;
+    const f = withName({ get() { calls++; return "gn"; } });
+    expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(calls).toBe(0);
+  });
+
+  // Vitest raises the getter's error
+  test("a name getter that throws", () => {
+    const f = withName({ get() { throw new Error("boom"); } });
+    expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
+  });
+
+  // Vitest prints [Function 42] and [Function name() {}]: a name that is not a string is none here
+  test("a name that is not a string", () => {
+    expect(messageOf(() => expect(withName({ value: 42 })).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(messageOf(() => expect(withName({ value: { toString() { throw new Error("read"); } } })).toBe(1)))
+      .toBe("Expected [Function] to be 1");
+    expect(messageOf(() => expect(class K { static name() {} }).toBe(1))).toBe("Expected [Function] to be 1");
+  });
+
+  test("a long name and one with a line break, printed as they are", () => {
+    const long = "x".repeat(300);
+    expect(messageOf(() => expect(withName({ value: long })).toBe(1))).toBe(`Expected [Function ${long}] to be 1`);
+    expect(messageOf(() => expect(withName({ value: "a\nb" })).toBe(1))).toBe("Expected [Function a\nb] to be 1");
+  });
+
+  test("a Symbol.toStringTag getter is not called", () => {
+    let calls = 0;
+    const f = [() => 1][0];
+    Object.defineProperty(f, Symbol.toStringTag, { get() { calls++; return "AsyncFunction"; } });
+    expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(calls).toBe(0);
+  });
+
+  test("a proxy around a function, and a revoked one", () => {
+    expect(messageOf(() => expect(new Proxy(save, {})).toBe(1))).toBe("Expected [Function save] to be 1");
+    const { proxy, revoke } = Proxy.revocable(save, {});
+    revoke();
+    // Vitest raises a TypeError
+    expect(messageOf(() => expect(proxy).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(messageOf(() => expect({ p: proxy }).toEqual(1))).toBe("Expected { p: [Function] } to equal 1");
+  });
+
+  test("a proxy whose traps throw", () => {
+    const p = new Proxy(save, {
+      getOwnPropertyDescriptor() { throw new Error("trap"); },
+      getPrototypeOf() { throw new Error("trap"); },
+    });
+    expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function] to be 1");
+  });
+});

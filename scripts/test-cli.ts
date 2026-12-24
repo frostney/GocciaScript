@@ -5024,6 +5024,13 @@ console.log("Assertion failure text...");
         "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
         "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
+        // a function, as Vitest's title prints it: its source text under %s, by its name under the others (#3414)
+        "  const save = { save() {} }.save;",
+        "  test.each([[save]])('fn %s', () => { expect(1).toBe(2); });",
+        "  test.each([[class Foo {}]])('fn %o', () => { expect(1).toBe(2); });",
+        "  test.each([[{ a: save }]])('fn %O', () => { expect(1).toBe(2); });",
+        "  test.each([[Object.assign({ wp() {} }.wp, { x: 1 })]])('fn %j', () => { expect(1).toBe(2); });",
+        "  test.each([{ v: [() => 1][0] }])('named fn $v', () => { expect(1).toBe(2); });",
         "});",
         "",
       ].join("\n"),
@@ -5056,6 +5063,11 @@ console.log("Assertion failure text...");
       'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
       'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
       'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
+      'Test "fn save() {}" in suite "each": Expected 1 to be 2',
+      'Test "fn [Function Foo]" in suite "each": Expected 1 to be 2',
+      'Test "fn { a: [Function save] }" in suite "each": Expected 1 to be 2',
+      'Test "fn undefined" in suite "each": Expected 1 to be 2',
+      'Test "named fn [Function]" in suite "each": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the
@@ -6267,6 +6279,62 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     ].join("\n");
     if (binaryDepthRun.exitCode !== 0 || binaryDepthOut !== expectedBinaryDepth)
       throw new Error(`Binary --inspect-depth=1 should render ${expectedBinaryDepth}, got (exit ${binaryDepthRun.exitCode}): ${binaryDepthOut}${binaryDepthRun.stderr.toString()}`);
+
+    // An object's own enumerable symbol keys follow its string keys, as Node
+    // 24 prints them (#3432), wherever its own properties are printed; an
+    // array's other own keys follow its elements. The expected lines are
+    // Node's, without the class name Node puts in front of an instance and of
+    // an object without a prototype.
+    const symbols = join(tmp, "symbol-keys.js");
+    writeFileSync(
+      symbols,
+      [
+        'const s = Symbol("s");',
+        "console.log({ [s]: 1, a: 2 });",
+        'console.log({ [Symbol.for("reg")]: { [Symbol()]: 1 } });',
+        "const arr = [1]; arr[s] = 2; console.log(arr);",
+        "const named = [1, 2]; named.x = 3; named[s] = 4; console.log(named);",
+        "const empty = []; empty[s] = 1; console.log(empty);",
+        "class P { constructor() { this[s] = 1; this.a = 2; } }",
+        "console.log(new P());",
+        "const f = () => 1; f[s] = 1; console.log(f);",
+        "console.log(new Map([[{ [s]: 1 }, 2]]), new Map([[1, { [s]: 1 }]]), new Set([{ [s]: 1 }]));",
+        'const e = new Error("m"); e.stack = "Error: m"; e[s] = 1; console.log(e);',
+        "const ta = new Uint8Array(2); ta[s] = 1; console.log(ta);",
+        "const bare = Object.create(null); bare[s] = 1; bare.a = 2; console.log(bare);",
+        "const hidden = {}; Object.defineProperty(hidden, s, { value: 1, enumerable: false }); console.log(hidden);",
+        'console.log({ [Symbol("")]: 1, [Symbol("a\\nb")]: 2, [Symbol("it\'s")]: 3, [Symbol("\\\\")]: 4, [Symbol("\\x01\\x7f")]: 5, [Symbol.iterator]: 6 });',
+        "",
+      ].join("\n"),
+    );
+    const expectedSymbols = [
+      "{ a: 2, Symbol(s): 1 }",
+      "{ Symbol(reg): { Symbol(): 1 } }",
+      "[ 1, Symbol(s): 2 ]",
+      "[ 1, 2, x: 3, Symbol(s): 4 ]",
+      "[ Symbol(s): 1 ]",
+      "{ a: 2, Symbol(s): 1 }",
+      "[Function: f] { Symbol(s): 1 }",
+      "Map(1) { { Symbol(s): 1 } => 2 } Map(1) { 1 => { Symbol(s): 1 } } Set(1) { { Symbol(s): 1 } }",
+      "[Error: m] { Symbol(s): 1 }",
+      "Uint8Array(2) [ 0, 0, Symbol(s): 1 ]",
+      "{ a: 2, Symbol(s): 1 }",
+      "{}",
+      "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
+      "",
+    ].join("\n");
+    const symbolsRun = await $`${RUNNER} ${symbols}`.nothrow().quiet();
+    const symbolsOut = scriptStdout(symbolsRun.stdout.toString());
+    if (symbolsRun.exitCode !== 0 || symbolsOut !== expectedSymbols)
+      throw new Error(`Symbol keys should render as:\n${expectedSymbols}\ngot (exit ${symbolsRun.exitCode}):\n${symbolsOut}${symbolsRun.stderr.toString()}`);
+    // a symbol key's value is printed one level down, as a string key's is
+    const symbolDepth = join(tmp, "symbol-depth.js");
+    writeFileSync(symbolDepth, 'const s = Symbol("s");\nconsole.log({ [s]: { [s]: 1 }, a: { b: 1 } }, [[1], { [s]: [1] }]);\n');
+    const symbolDepthRun = await $`${RUNNER} --inspect-depth=1 ${symbolDepth}`.nothrow().quiet();
+    const symbolDepthOut = scriptStdout(symbolDepthRun.stdout.toString()).trim();
+    const expectedSymbolDepth = "{ a: [Object], Symbol(s): [Object] } [ [Array], { Symbol(s): [Array] } ]";
+    if (symbolDepthRun.exitCode !== 0 || symbolDepthOut !== expectedSymbolDepth)
+      throw new Error(`Symbol keys under --inspect-depth=1 should render ${expectedSymbolDepth}, got (exit ${symbolDepthRun.exitCode}): ${symbolDepthOut}${symbolDepthRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

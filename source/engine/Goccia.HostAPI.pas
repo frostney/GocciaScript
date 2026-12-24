@@ -3651,6 +3651,30 @@ begin
   PopRoots(2);
 end;
 
+{ ownKeyKinds(obj): which own keys an object has beyond its elements, read from its shape without listing them:
+  1 when an enumerable string key is there (what ownNamedKeys lists), plus 2 when it may have a symbol key (one in
+  its shape, or any for a proxy or a module namespace, whose keys are not in their shape). console.js asks it first,
+  so printing an object or a list without such keys allocates nothing for them }
+function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; S: PShape; I, Kinds: Integer;
+begin
+  Result := True;
+  Kinds := 0;
+  if (Argc >= 1) and IsObject(Args[1]) then
+  begin
+    O := ObjOf(Args[1]);
+    if O^.OKind in [okProxy, okModuleNS] then Kinds := 2;
+    S := O^.Shape;
+    for I := 0 to S^.Count - 1 do
+    begin
+      if (S^.Keys[I]^.Hdr.Extra and kfSymbol) <> 0 then Kinds := Kinds or 2
+      else if (S^.Keys[I]^.Hdr.Extra = 0) and ((S^.PFlags[I] and pfEnumerable) <> 0) then Kinds := Kinds or 1;
+      if Kinds = 3 then Break;
+    end;
+  end;
+  Res := MkNumber(Kinds);
+end;
+
 { fileURL(path): the file: URL of a module's path }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -3871,6 +3895,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
   DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
+  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);

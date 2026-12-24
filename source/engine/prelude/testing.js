@@ -254,6 +254,11 @@
     // %s %d %i %f %j %o %O %% and $name / $a.b interpolation (Vitest's test.each titles)
     // the row a test.each title is made for (%#)
     let eachIndex = 0;
+    // a function under %s: its source text, as Vitest's title prints it there, and as show prints it when that text
+    // cannot be had (a revoked proxy)
+    function functionSource(f) {
+      try { return FunctionPrototypeToString(f); } catch { return showData(f); }
+    }
     function formatTitle(title, args) {
       let i = 0;
       let out = replaceMatches(String(title), /%[sdifjoO%#]/g, (match) => {
@@ -263,7 +268,7 @@
         if (i >= args.length) return m;
         const v = args[i++];
         switch (m) {
-          case '%s': return typeof v === 'string' ? v : showData(v);
+          case '%s': return typeof v === 'string' ? v : typeof v === 'function' ? functionSource(v) : showData(v);
           case '%d': case '%i': return String(m === '%i' ? Math.trunc(Number(v)) : Number(v));
           case '%f': return String(Number(v));
           case '%j': try { return JSON.stringify(v); } catch (e) { return '[Circular]'; }
@@ -430,8 +435,9 @@
       const named = nameAndMessage(v);
       if (named !== undefined) return named;
       const rendered = show(v);
-      // (a matcher's constructor would be looked up on its class's prototype, which a script reaches)
-      if (!isObject(v) || isError(v) || isAsym(v)) return rendered;
+      // (a matcher's constructor would be looked up on its class's prototype, which a script reaches; a function
+      // prints by its own name, as Vitest's message prints one)
+      if (!isObject(v) || typeof v === 'function' || isError(v) || isAsym(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
@@ -2228,8 +2234,10 @@
         case 'symbol': return String(v);
       }
       if (s.mocks && isMock(v)) return formatMockValue(v, s, indentation, depth, refs);
-      // pretty-format's printFunction: the name only when the settings ask for it, anonymous when it has none
+      // pretty-format's printFunction: the name only when the settings ask for it, anonymous when it has none. In a
+      // failure message, a function prints as the rest of the message prints it (console.js, displayFunction)
       if (typeof v === 'function') {
+        if (s.messages && shared && shared.displayFunction) return shared.displayFunction(v);
         if (!s.printFunctionName) return '[Function]';
         const fnName = v.name;
         return '[Function ' + (typeof fnName === 'string' && fnName !== '' ? fnName : 'anonymous') + ']';

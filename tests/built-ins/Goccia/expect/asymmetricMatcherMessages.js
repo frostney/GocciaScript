@@ -343,7 +343,7 @@ describe("what a script cannot change", () => {
       $$typeof: Symbol.for("jest.asymmetricMatcher"),
     };
     expect(messageOf(() => expect({ n: 1 }).toEqual({ n: lookalike }))).toBe(
-      "Expected { n: 1 } to equal { n: { asymmetricMatch: {}, toAsymmetricMatcher: {}, $$typeof: Symbol(jest.asymmetricMatcher) } }",
+      "Expected { n: 1 } to equal { n: { asymmetricMatch: [Function asymmetricMatch], toAsymmetricMatcher: [Function toAsymmetricMatcher], $$typeof: Symbol(jest.asymmetricMatcher) } }",
     );
   });
 
