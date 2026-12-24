@@ -1,7 +1,7 @@
 <!-- doc-length-limit: 920 -->
 # Embedding the Engine
 
-<!-- search: run scripts from your own application, host program, API, SDK -->
+<!-- search: run scripts from your own application, host program -->
 *For Pascal developers who want to embed the GocciaScript engine in their own applications.*
 
 ## Executive Summary
@@ -16,7 +16,7 @@ Embedding is GocciaScript's primary goal ([Vision](../VISION.md#primary-an-engin
 
 ## Building an Embedding
 
-<!-- search: which units to use, uses clause, compile, link, dependencies, compiler version, fpc -->
+<!-- search: compile, compiler version, unit paths -->
 The engine needs FPC 3.3.1 from fpc-toolchain; `build.pas` refuses an older compiler. Delphi cannot build it yet ([Which compilers does it support?](questions.md#which-compilers-does-it-support)). A program that embeds the engine compiles with the paths `build.pas` passes for its own engine programs (`GocciaArgs`):
 
 - units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`);
@@ -27,7 +27,7 @@ The engine needs FPC 3.3.1 from fpc-toolchain; `build.pas` refuses an older comp
 
 ## Quick Start
 
-<!-- search: hello world, first example, minimal sample, evaluate a string of code -->
+<!-- search: hello world, first example, minimal sample, evaluate a string of code, which units to use, uses clause -->
 ```pascal
 program Hello;
 
@@ -171,7 +171,7 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 
 ### Threading
 
-<!-- search: several threads, run scripts in parallel, concurrent, multithreaded, workers, thread-safe, thread safety -->
+<!-- search: several threads, run scripts in parallel, concurrent, multithreaded, thread-safe, thread safety -->
 One engine exists per thread at a time; values never cross threads. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
 
 - The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
@@ -233,7 +233,7 @@ A `TGocciaEngine` host has no global `eval`: the host deletes it from every real
 
 ## Runtime Extensions
 
-<!-- search: which globals and web APIs a script gets, turn off the console -->
+<!-- search: which globals and web APIs a script gets -->
 The engine has no runtime extension classes. Its host surface is a set of JS preludes (`source/engine/prelude`) that `PrepareHost` installs with the natives they need (`Goccia.HostAPI` `InstallHostGlobals`):
 
 - **Globals**: `console`, `performance`, the timer functions, `queueMicrotask`, `URL` and `URLSearchParams`, `fetch` with `Headers` and `Response`, `AbortController`, `structuredClone`, `TextEncoder` and `TextDecoder`, `atob` and `btoa`, `DOMException`, `PermissionDenied`, and the `Goccia` object.
@@ -392,7 +392,7 @@ if not Engine.PrepareHost(Err) or
 ### Injecting a Native Function
 
 <!-- search: expose, register, add or define a custom host function in Pascal; call Pascal from JavaScript; callback, method, global function, host object -->
-`TGocciaEngine` has no method for Pascal functions, and nothing exposes a Pascal class or record as a whole: give the script a function for each thing it may do with one. A host defines a function with the `Goccia.VM` routines the host's own natives use (`Goccia.HostAPI`), after `PrepareHost`, on the engine's thread. A native is a `TNativeFn` (`Goccia.Core`): `Args[0]` is `this`, `Args[1..Argc]` the arguments; it writes its result and returns True, or returns False with an exception pending. The function value must stay rooted while anything allocates:
+A host exposes a Pascal function to its scripts with the `Goccia.VM` routines the host's own natives use (`Goccia.HostAPI`), after `PrepareHost`, on the engine's thread. A native is a `TNativeFn` (`Goccia.Core`): `Args[0]` is `this`, `Args[1..Argc]` the arguments; it writes its result and returns True, or returns False with an exception pending. The function value must stay rooted while anything allocates:
 
 ```pascal
 {$POINTERMATH ON}
@@ -428,11 +428,11 @@ begin
 end;
 ```
 
-`DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself.
+`DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself. Nothing exposes a Pascal class or record as a whole: define a function for each thing a script may do with one.
 
 ### Calling a script function
 
-<!-- search: call or invoke a JavaScript function from Pascal, event handler, method, hook -->
+<!-- search: call or invoke a JavaScript function from Pascal, event handler, hook -->
 To call a function a script defined, such as an event handler, run a second entry on the same engine. A Script's top-level declarations are still there ([Long-Lived Engine](#long-lived-engine)), an injected global carries the arguments, and `ResultText` has the answer. The call has the run's limits, jobs and error fields, as any run:
 
 ```pascal
@@ -444,7 +444,7 @@ if R.Ok and Engine.InjectInlineGlobal('order', '{"price": 4, "count": 3}', Err) 
 
 Injecting `order` again replaces its value for the next call. A Module's functions stay in the module: the script exposes one with `globalThis.onOrder = onOrder`.
 
-A native that receives a function calls it with `CallValue(F, This, Args, Argc, Res)` (`Goccia.VM`). It returns `False` with the exception pending when the function throws, and the native returns `False` to pass that on. `Args` points to the arguments only, without the `this` a native's own `Args[0]` holds. Root what the native keeps across the call. Use it only while a run is under way: after `Run` has returned, no timeout, instruction limit or abort handle stops the function.
+A native that receives a function calls it with `CallValue(F, This, Args, Argc, Res)` (`Goccia.VM`). It returns `False` with the exception pending when the function throws, and the native returns `False` to pass that on. `Args` points to the arguments only, without the `this` a native's own `Args[0]` holds. Root what the native keeps across the call. Use it only while a run is under way: after `Run` has returned, no timeout, instruction limit or abort handle stops the function (in test and benchmark mode, the limits hold until `RunTests` or `RunBenchmarks` has returned).
 
 ### Holding a built-in before a script runs
 
@@ -589,7 +589,7 @@ Result := True;
 
 ### Provided modules
 
-<!-- search: load modules on demand, from a database or the network, plugin -->
+<!-- search: load modules on demand, from a database or the network -->
 `TGocciaEngine.DefineModuleProvider(Specifier, Provider, Err)` registers a module that the engine asks the embedder for when a script first imports it. Until then the registration keeps only the callback and the specifier, and the module's content stays out of the engine's heap, so an embedder that creates one engine per run can offer many library modules without each run paying for the ones it does not import. A virtual module's inline content, by contrast, is a string in the heap from the moment it is defined. The specifier follows the [native modules](#native-modules)' rules: a virtual address outside the runtime's `goccia:` namespace that no other module uses, registered on the engine's thread before the run, also with `Bare`.
 
 The `TGocciaModuleProvider` callback runs on the engine thread when the module first loads, with the specifier, and fills a `TGocciaModuleProviderAnswer` (`Goccia.HostAPI`):
@@ -635,7 +635,7 @@ A definition is `address=source` or `address=` followed by a JSON descriptor; re
 
 ### Module Compile Cache
 
-<!-- search: compile once and run many times, start faster, reuse compiled code -->
+<!-- search: load modules faster, reuse compiled code -->
 An embedder that runs the same modules on many fresh engines can keep their compiled code and skip compiling them again. Set `ModuleCacheLookup` and `ModuleCacheStore` (types `TModuleCacheLookup` and `TModuleCacheStore` in `Goccia.Modules`) on the engine before a run:
 
 - **When the engine asks.** For the entry, whose text is the source `Run` was given, and for each module file the run loads for the first time in the engine. A module file is read through the usual reader first, so `ModuleContentCheck` sees its bytes, and the module keeps its modification time and reloads when the file changes (ADR 0139). The engine never asks for virtual, native or provided modules, typed imports, `.gbc` files or Scripts, nor while coverage is on.
@@ -676,7 +676,7 @@ Engine.AuditSink := Log.Record_;
 
 ## Error Handling
 
-<!-- search: catch a JavaScript exception in Pascal, line number, stack trace, syntax error -->
+<!-- search: catch a JavaScript exception in Pascal, line number, syntax error -->
 `Run` reports how a run ended in its `TGocciaRunResult`; a script error, a syntax error or a spent limit never raises a Pascal exception. See [Errors](errors.md) for the error types and their display, and [JSON Output](json-output.md) for the CLI's report.
 
 | Field | Meaning |
@@ -857,7 +857,7 @@ Promise jobs, timers, `Atomics.waitAsync` waits and `fetch` completions are run 
 
 ## Garbage Collector
 
-<!-- search: root a value, memory leak, lifetime of values, dangling reference -->
+<!-- search: root a value, lifetime of values, dangling reference -->
 Each engine has a generational heap (`Goccia.Core`): a nursery of 8 MiB by default (`EngineNurseryBytes`; `GOCCIA_NURSERY_KB` or `GOCCIA_NURSERY_MB` in the process environment replaces the default at start-up, and a host that assigns `EngineNurseryBytes` itself afterwards keeps its own; `GOCCIA_GC_VERIFY` turns on [heap verification](garbage-collector.md#gc-stress-and-verification) the same way), collected by `CollectMinor`, and an old generation collected by `CollectMajor`. Collection is automatic. Pascal code that holds a `TValue` across anything that allocates roots it with `PushRoot` and reads it back with `RootAt`, since a collection may move or free an unrooted value; `PopRoots` releases it. `AddRoot` (one slot) and `AddRootRange` (consecutive slots) root a variable for the life of the engine, so its storage must stay writable until the engine ends: the engine's end sets every slot still registered to `VUndefined`, which keeps the thread's next engine from scanning a value the freed heap held. Storage the host frees before the engine ends is unregistered first with `RemoveRoot`, one call per slot (each call removes every registration of that address).
 
 ## Existing Embeddings

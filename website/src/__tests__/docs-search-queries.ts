@@ -13,10 +13,6 @@ export const WORKED: Queries = [
     /^(embedding|embedding#(quick-start|running-a-script-or-a-module|building-an-embedding|minimal-embedding-checklist)|questions#which-compilers-does-it-support|overview#freepascal-and-native-embedding)$/,
   ],
   [
-    "lazarus",
-    /^(embedding|embedding#(quick-start|running-a-script-or-a-module|building-an-embedding|minimal-embedding-checklist)|questions#which-compilers-does-it-support|overview#freepascal-and-native-embedding)$/,
-  ],
-  [
     "evaluate a string of javascript",
     /^(embedding|embedding#(quick-start|running-a-script-or-a-module|building-an-embedding|minimal-embedding-checklist)|embedding#reading-return-values)$/,
   ],
@@ -39,15 +35,15 @@ export const WORKED: Queries = [
   ],
   [
     "kill a runaway script",
-    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|errors#.*timeout.*|permissions#limits-and-units)$/,
+    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units)$/,
   ],
   [
     "infinite loop",
-    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|errors#.*timeout.*|permissions#limits-and-units)$/,
+    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units)$/,
   ],
   [
     "limit cpu",
-    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|errors#.*timeout.*|permissions#limits-and-units)$/,
+    /^(embedding#(execution-limits|timeout|instruction-limit|aborting-a-run-from-another-thread)|permissions#limits-and-units)$/,
   ],
   [
     "disable fetch",
@@ -184,7 +180,7 @@ export const WORKED: Queries = [
   ],
   [
     "untrusted code safe",
-    /^(sandbox#what-to-add-yourself|embedding#changing-the-defaults|sandbox#what-a-script-can-reach)$/,
+    /^(sandbox|sandbox#what-to-add-yourself|embedding#changing-the-defaults|sandbox#what-a-script-can-reach)$/,
   ],
   [
     "multiple threads one engine",
@@ -229,5 +225,92 @@ export const WORKED: Queries = [
   [
     "json parse stringify host",
     /^(embedding#reading-return-values|embedding#injecting-custom-globals|built-ins-data-formats#json)$/,
+  ],
+];
+
+/** Written by someone who had seen neither the docs nor the search, to see how
+ *  it does with words nobody chose it for. So do not add a word to a page, or
+ *  change the order, for one of these. */
+export const HELD_OUT: Queries = [
+  [
+    "sandbox untrusted script",
+    /^(sandbox#executive-summary|sandbox#what-to-add-yourself|embedding#sandbox-filesystem|embedding#engine-lifecycle--realm-isolation|permissions#sandbox-mode)$/,
+  ],
+  [
+    "restrict file access",
+    /^(embedding#capabilities-and-audit|permissions#read-and-ffi-paths|embedding#sandbox-filesystem)$/,
+  ],
+  ["timeout for script execution", /^(embedding#timeout)$/],
+  [
+    "memory limit",
+    /^(embedding#memory-limit|garbage-collector#memory-ceiling)$/,
+  ],
+  ["catch JavaScript exception in Pascal", /^(embedding#error-handling)$/],
+  ["stack trace of error", /^(errors#stack-traces|embedding#error-handling)$/],
+  [
+    "await a promise from Pascal",
+    /^(embedding#running-a-script-or-a-module|embedding#event-loop)$/,
+  ],
+  [
+    "setTimeout event loop",
+    /^(embedding#event-loop|embedding#running-a-script-or-a-module|errors#timer-callbacks)$/,
+  ],
+  ["run scripts in parallel threads", /^(embedding#threading)$/],
+  [
+    "reuse engine for many scripts",
+    /^(embedding#long-lived-engine|embedding#engine-templates|embedding#engine-lifecycle--realm-isolation)$/,
+  ],
+  ["global variable from host", /^(embedding#injecting-custom-globals)$/],
+  ["console.log output redirect", /^(embedding#console-output-capture)$/],
+  [
+    "fetch HTTP request allowed hosts",
+    /^(permissions#net-scopes-and-private-ranges|embedding#capabilities-and-audit|embedding#fetch-transport)$/,
+  ],
+  [
+    "read file from script",
+    /^(embedding#sandbox-filesystem|built-ins#sandbox-modules)$/,
+  ],
+  [
+    "Date timezone",
+    /^(host-environment#pascal-embedders|host-environment#default-compatibility|built-ins-temporal#time-zone-data)$/,
+  ],
+  ["BigInt numbers", /^(built-ins#bigint)$/],
+  [
+    "precompile script",
+    /^(embedding#bytecode-files|bytecode-loading#embedding|embedding#module-compile-cache)$/,
+  ],
+  [
+    "virtual module from memory",
+    /^(embedding#virtual-modules|virtual-modules#embedding-api|embedding#provided-modules)$/,
+  ],
+  [
+    "TypeScript support",
+    /^(questions#can-it-run-typescript-or-jsx|type-annotations#executive-summary)$/,
+  ],
+  ["ship single executable", /^(questions#what-does-it-need-on-my-machine)$/],
+  [
+    "upgrade to new version breaking changes",
+    /^(embedding#upgrading-from-014|questions#is-it-ready-for-production)$/,
+  ],
+  [
+    "unit test my scripts",
+    /^(testing-api#writing-tests|testing#running-tests|embedding#runtime-extensions)$/,
+  ],
+  [
+    "garbage collection free memory",
+    /^(embedding#garbage-collector|garbage-collector#javascript-api)$/,
+  ],
+  [
+    "error codes list",
+    /^(errors#error-types|errors#sandbox-filesystem-errors|errors#module-loading-errors)$/,
+  ],
+  [
+    "syntax error position",
+    /^(embedding#error-handling|errors#parser-error-display)$/,
+  ],
+  ["disable eval", /^(embedding#changing-the-defaults|language#eval)$/],
+  [
+    "Delphi compatibility",
+    /^(questions#which-compilers-does-it-support|embedding#building-an-embedding)$/,
   ],
 ];

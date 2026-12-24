@@ -9,9 +9,10 @@ import {
   loadDocsIndex,
   searchDocs,
 } from "@/lib/docs-search";
+import { withoutSearchWords } from "@/lib/docs-search-words";
 import { docsSections } from "@/lib/docs-sections";
 import { docsSource } from "@/lib/docs-source";
-import { WORKED } from "./docs-search-queries";
+import { HELD_OUT, WORKED } from "./docs-search-queries";
 
 // The route reads the file of the build, which a test run does not have.
 mock.module("@/lib/docs-search-server", () => ({ docsIndex: () => index }));
@@ -103,6 +104,21 @@ describe("the words a page gives the search", () => {
     const [match] = searchDocs(index, "register");
     expect(match.excerpt).toEqual([text]);
   });
+
+  test("nor does an agent that reads the page as Markdown", () => {
+    for (const comment of ["<!-- search: a, b -->", "<!--search:  a-->"]) {
+      expect(withoutSearchWords(`# A\n\n${comment}\n\nText.`)).toBe(
+        "# A\n\nText.",
+      );
+      expect(withoutSearchWords(`Text.\n${comment}`)).toBe("Text.\n");
+    }
+    expect(withoutSearchWords("<!-- other -->\n")).toBe("<!-- other -->\n");
+  });
+
+  test("they do not take a word of the language from its page", () => {
+    expect(hrefs("function")[0]).toBe("/docs/language#functions");
+    expect(hrefs("class")[0]).toBe("/docs/tutorial#classes");
+  });
 });
 
 describe("the first three places have the answer for", () => {
@@ -161,21 +177,25 @@ describe("the first three places have the answer for", () => {
   }
 });
 
-describe("an embedder's queries", () => {
-  const missed = (queries: typeof WORKED) =>
-    queries
-      .filter(
-        ([query, answers]) =>
-          !hrefs(query)
-            .slice(0, 3)
-            .some((href) => answers.test(href.replace("/docs/", ""))),
-      )
-      .map(([query]) => query);
+describe("an embedder's queries have an answer", () => {
+  const count = (queries: typeof WORKED, places: number) =>
+    queries.filter(([query, answers]) =>
+      hrefs(query)
+        .slice(0, places)
+        .some((href) => answers.test(href.replace("/docs/", ""))),
+    ).length / queries.length;
 
-  test("five in six have an answer in the first three places", () => {
-    const wrong = missed(WORKED);
-    expect(wrong.length, wrong.join(", ")).toBeLessThan(WORKED.length / 6);
-  });
+  // A little under what they were when this was written (0.64 and 0.90, 0.37
+  // and 0.59), so that a new page of the docs may cost a place.
+  for (const [name, queries, first, inThree] of [
+    ["worked out with", WORKED, 0.6, 0.87],
+    ["held out", HELD_OUT, 0.33, 0.55],
+  ] as const) {
+    test(`${name}: first, and in the first three`, () => {
+      expect(count(queries, 1)).toBeGreaterThan(first);
+      expect(count(queries, 3)).toBeGreaterThan(inThree);
+    });
+  }
 });
 
 describe("the search of the docs", () => {

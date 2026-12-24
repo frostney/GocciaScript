@@ -63,7 +63,7 @@ Free Pascal builds every binary, and it is what a program needs to embed the eng
 ## What does it need on my machine?
 
 <!-- search: dependencies, shared library, DLL, runtime -->
-Nothing besides its own file: the compiler, the virtual machine and the garbage collector are its own, with no other engine underneath. HTTPS on Linux uses the system's OpenSSL, and `Intl` takes its locale data from the system's ICU library where there is one. There are builds for macOS and Linux on x64 and arm64, for Windows on x64 and x86, and for WebAssembly. See [WebAssembly](webassembly.md).
+Nothing besides its own file: the compiler, the virtual machine and the garbage collector are its own, with no other engine underneath. The engine itself comes as source that a Free Pascal program compiles in: there is no DLL or other shared library of it. HTTPS on Linux uses the system's OpenSSL, and `Intl` takes its locale data from the system's ICU library where there is one. There are builds for macOS and Linux on x64 and arm64, for Windows on x64 and x86, and for WebAssembly. See [WebAssembly](webassembly.md).
 
 ## How do I try it?
 

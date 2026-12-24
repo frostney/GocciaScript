@@ -96,7 +96,8 @@ export const loadDocsIndex = (json: string): DocsIndex =>
 /** The sections that fit a query, the best first. A page for users comes
  *  before one for contributors, and that before a decision record, unless it
  *  fits much worse. A section need not have every word: a reader's words are
- *  often others than the page's. */
+ *  often others than the page's. MiniSearch counts how many it has once, and
+ *  the weight here a second time. */
 export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
   const asked = askedFor(query);
   const wordsOf = (text: string) =>
@@ -124,7 +125,7 @@ export function searchDocs(index: DocsIndex, query: string): DocsMatch[] {
         position === terms.length - 1 && /^[^=!<>?&|]./u.test(term),
       fuzzy: (term) => (term.length > 4 ? 0.2 : false),
       weights: { prefix: 0.3, fuzzy: 0.1 },
-      boost: { page: 1.5, heading: 3, name: 4, about: 4, words: 2 },
+      boost: { page: 1.5, heading: 3, name: 4, about: 4, words: 1.5 },
     })
     .map((section) => ({ section, score: section.score * weigh(section) }))
     .sort((a, b) => b.score - a.score)

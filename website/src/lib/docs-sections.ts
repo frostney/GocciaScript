@@ -4,13 +4,10 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { ADR_FILE_NAME } from "../../../scripts/lib/adr-index";
 import { DOCS_PARTS, type DocsEntry } from "./docs-groups";
 import type { DocsSection } from "./docs-search";
+import { SEARCH_WORDS } from "./docs-search-words";
 import { docsSource } from "./docs-source";
 import { plainText, titleFromMarkdown } from "./docs-title";
 import { nameDocLinks } from "./remark-doc-links";
-
-/** The words a reader may look for that a section does not say itself, in a
- *  comment under its heading: `<!-- search: expose, register -->`. */
-const SEARCH_WORDS = /^<!--\s*search:\s*(.+?)\s*-->$/;
 
 const TYPES = ["heading", "paragraph", "blockquote", "tableCell", "code"];
 const PARTS: StructureOptions = {

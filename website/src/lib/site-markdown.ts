@@ -8,6 +8,7 @@ import {
 import { compatibilityFigures } from "@/lib/compatibility-view";
 import { resolveRepositoryLinks } from "@/lib/docs-links";
 import { docsList } from "@/lib/docs-list";
+import { withoutSearchWords } from "@/lib/docs-search-words";
 import {
   DOCS_DESCRIPTION,
   DOCS_TITLE,
@@ -208,18 +209,15 @@ export function renderDocsIndexMarkdown(): string {
   ].join("\n");
 }
 
-// They are for the search alone (`docs-sections.ts`).
-const SEARCH_COMMENT = /^<!-- search: .* -->\n+/gm;
-
 async function docsMarkdown(id: string): Promise<string | null> {
   const page = docPageForId(id);
   if (!page) return null;
   const markdown = await page.data.getText("processed");
   if (markdown) {
     return linkServedLogo(
-      resolveRepositoryLinks(markdown, page),
+      resolveRepositoryLinks(withoutSearchWords(markdown), page),
       page.path,
-    ).replace(SEARCH_COMMENT, "");
+    );
   }
 
   return [
