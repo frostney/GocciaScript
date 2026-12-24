@@ -133,26 +133,6 @@
     "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 10,
     "raw `<span>`: use `Text`": 4
   },
-  "src/components/test262-dashboard.tsx": {
-    "a `className`: use a component prop or token first": 63,
-    "an inline `style`: use a component prop or token first": 10,
-    "raw `<a>`: use `Link`": 4,
-    "raw `<button>`: use `Button` or `IconButton`": 1,
-    "raw `<div>`: use `VStack`, `HStack`, `Grid`, `Card`, `Section` or `Center`": 28,
-    "raw `<h1>`: use `Heading`": 2,
-    "raw `<h2>`: use `Heading`": 5,
-    "raw `<h3>`: use `Heading`": 3,
-    "raw `<li>`: use `ListItem`": 1,
-    "raw `<main>`: use `LayoutContent`": 2,
-    "raw `<p>`: use `Text`": 20,
-    "raw `<span>`: use `Text`": 11,
-    "raw `<svg>`: render icons through `Icon`, `IconButton` or an icon prop": 2,
-    "raw `<table>`: use `Table`": 1,
-    "raw `<td>`: use `Table`": 3,
-    "raw `<th>`: use `Table`": 5,
-    "raw `<tr>`: use `Table`": 2,
-    "raw `<ul>`: use `List`": 1
-  },
   "src/lib/fonts.ts": {
     "imports the stylesheet `../fonts/fonts.css`: use component props and tokens": 1
   }

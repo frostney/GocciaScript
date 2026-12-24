@@ -1,14 +1,4 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  mock,
-  setSystemTime,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Results } from "@/components/results";
 import { CHECKS, type CheckResult } from "@/lib/check-runs";
@@ -26,19 +16,15 @@ import {
 import { renderResultsMarkdown } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
 import { EPYC, performanceData, run, suite, XEON } from "./performance-fixture";
+import { onTheDayOfTheFixtures } from "./today-fixture";
+
+onTheDayOfTheFixtures();
 
 // The cache works only inside Next.js.
 mock.module("next/cache", () => ({ unstable_cache: (load: unknown) => load }));
 const { loadCheckResults, loadUncachedCheckRun } = await import(
   "@/lib/check-runs"
 );
-
-beforeAll(() => {
-  setSystemTime(new Date("2026-12-24T08:00:00Z"));
-});
-afterAll(() => {
-  setSystemTime();
-});
 
 const test262 = {
   status: "ready",

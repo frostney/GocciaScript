@@ -1,5 +1,4 @@
-// Client-safe: no imports beyond the pure percent helper. The dashboard
-// component ("use client") imports this module, so it must never pull in the
+// Client-safe: no imports beyond the pure percent helper, and so none of the
 // Blob store, `next/cache` or `node:zlib` that `test262-dashboard.ts` uses.
 import { compatibilityPercent } from "@/lib/test262-percent";
 
@@ -35,18 +34,4 @@ export function test262ModeRate(
   return counts && counts.run > 0
     ? compatibilityPercent(counts.passed, counts.run)
     : "n/a";
-}
-
-/** Per-mode rates for prose, e.g. `non-strict 98.0%, strict 97.5%`. Null when
- *  the report does not record modes: the figures are unavailable, not
- *  derivable from the combined total. */
-export function test262ModeRates(
-  byMode: Test262ModeBreakdown | null | undefined,
-  separator = ", ",
-): string | null {
-  if (!byMode) return null;
-  return TEST262_MODES.map(
-    (mode) =>
-      `${TEST262_MODE_LABELS[mode].toLowerCase()} ${test262ModeRate(byMode, mode)}`,
-  ).join(separator);
 }
