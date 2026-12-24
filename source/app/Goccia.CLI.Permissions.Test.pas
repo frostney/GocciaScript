@@ -964,7 +964,7 @@ begin
   Path := WriteConfig('sandbox-diff/goccia.json',
     '{"sandbox": {"diff": "patch"}}');
   Expect<string>(RequestError(Path)).ToBe('EGocciaConfigPermissionError: ' +
-    Path + ': "sandbox.diff" must be true, false, "json", or "unified"');
+    Path + ': "sandbox.diff" must be true, false, "json", "json-contents", or "unified"');
 
   Path := WriteConfig('sandbox-host/goccia.json',
     '{"sandbox": {"copy": ["=/x"]}}');

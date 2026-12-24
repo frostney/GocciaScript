@@ -839,7 +839,8 @@ the host paths they were copied from, including new files created inside a
 `--copy-rw` directory. The rules of
 [ADR 0119](adr/0119-host-applied-sandbox-write-back.md) hold:
 
-- a failed run writes nothing;
+- a failed run writes nothing; a host that wants what it wrote reads `--diff=json-contents`
+  ([GocciaRunner sandbox mode](build-system.md#gocciarunner-sandbox-mode));
 - when any input was copied with `--copy-rw`, changes under a `--copy`
   input, or outside every input, are reported as skipped; a run with
   no `--copy-rw` input writes nothing and prints no `write-back:` report;
@@ -911,7 +912,7 @@ copy-rw = ["out"]
 |---|---|
 | `copy`, `copy-rw` | Arrays of `<host>[=<sandbox>]` strings, as on the command line, relative to the declaring config file; a single string is an error |
 | `entry` | An absolute sandbox path, as `--entry`; a positional entry or `--entry` on the command line wins, with a note on stderr |
-| `diff` | `true`, `false`, `"json"`, or `"unified"` |
+| `diff` | `true`, `false`, `"json"`, `"json-contents"`, or `"unified"` |
 | `diff-file` | A host path, as `--diff-file`, relative to the declaring config file |
 
 - Any other key is an error that lists these; `files`, the old seed-config

@@ -18022,6 +18022,88 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
         !Array.isArray(JSON.parse(explicitJson.stdout.slice("guest\n".length)).metadataChanges))
       throw new Error(`Sandbox mode --diff=json should print a JSON diff, got (exit ${explicitJson.exitCode}):\n${explicitJson.stdout}${explicitJson.stderr}`);
 
+    // A run that fails still leaves the diff, so a host can keep what it wrote.
+    const contentsTree = writeSandboxTree(tmp, [
+      { path: "/keep.txt", text: "same" },
+      { path: "/edit.txt", text: "old" },
+      { path: "/gone.txt", text: "gone" },
+      { path: "/turned", text: "file" },
+      { path: "/dir/inner.txt", text: "inner" },
+    ]);
+    writeFileSync(join(tmp, "contents.js"), [
+      'import fs from "fs";',
+      'fs.writeFileSync("/t/edit.txt", "né\\u0000w");',
+      'fs.rmSync("/t/gone.txt");',
+      'fs.rmSync("/t/turned"); fs.mkdirSync("/t/turned");',
+      'fs.rmSync("/t/dir", { recursive: true }); fs.writeFileSync("/t/dir", "now a file");',
+      'fs.writeFileSync("/t/empty.txt", "");',
+      'fs.writeFileSync("/t/bytes.bin", new Uint8Array([0, 255, 128, 10]));',
+      'throw new Error("late");',
+    ].join("\n"));
+    const contents = runSandboxCli(
+      ["contents.js", "--copy", `${contentsTree}=/t`, "--source-type=module", "--diff-file=contents.json", "--diff=json-contents"],
+      { cwd: tmp },
+    );
+    if (contents.exitCode !== 1 || !contents.stderr.includes("late"))
+      throw new Error(`The run should fail with its own error, got (exit ${contents.exitCode}):\n${contents.stdout}${contents.stderr}`);
+    const contentsDiff = JSON.parse(readFileSync(join(tmp, "contents.json"), "utf-8"));
+    if (!Array.isArray(contentsDiff.metadataChanges))
+      throw new Error("--diff=json-contents should keep metadataChanges");
+    const described = contentsDiff.changes.map((change: any) =>
+      [change.kind, change.path, "contents" in change ? Buffer.from(change.contents, "base64").toString("hex") : "none"].join(" "));
+    const hex = (text: string) => Buffer.from(text).toString("hex");
+    const expectedContents = [
+      "create /t/bytes.bin 00ff800a",
+      `replace /t/dir ${hex("now a file")}`,
+      `modify /t/edit.txt ${hex("né\u0000w")}`,
+      "create /t/empty.txt ",
+      "replace /t/turned none",
+      "delete /t/dir/inner.txt none",
+      "delete /t/gone.txt none",
+    ];
+    if (JSON.stringify(described) !== JSON.stringify(expectedContents))
+      throw new Error(`--diff=json-contents should carry each file's bytes, expected ${JSON.stringify(expectedContents)}, got ${JSON.stringify(described)}`);
+
+    // --cwd is where the script's relative paths start; imports stay relative
+    // to their file, and an error names the path as the script gave it.
+    const cwdTree = writeSandboxTree(tmp, [
+      { path: "/work/in.txt", text: "input" },
+      { path: "/tools/run.js", text: [
+        'import fs from "fs"; import { $ } from "goccia"; import { name } from "./name.js";',
+        'fs.writeFileSync("out.txt", fs.readFileSync("in.txt", "utf8") + name);',
+        'fs.appendFileSync("./out.txt", "!"); fs.mkdirSync("sub/deep", { recursive: true });',
+        'fs.copyFileSync("out.txt", "sub/copy.txt"); fs.renameSync("sub/copy.txt", "../moved.txt"); fs.rmSync("in.txt");',
+        'console.log((await $`pwd`.text()).trim(), fs.readdirSync(".").join(), fs.globSync("*").join(), fs.existsSync("sub"), fs.statSync("sub").path, await fs.promises.readFile("/moved.txt", "utf8"));',
+        'fs.readFileSync("missing.txt");',
+      ].join("\n") },
+      { path: "/tools/name.js", text: 'export const name = "+module";' },
+      { path: "/tools/cd.js", text: [
+        'import fs from "fs"; import { $ } from "goccia";',
+        'console.log(fs.existsSync("in.txt")); await $`cd /work`.run();',
+        'console.log(fs.readFileSync("in.txt", "utf8"), fs.globSync("*").join(), (await $`pwd`.text()).trim());',
+      ].join("\n") },
+    ]);
+    const cwdRun = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/run.js", "--cwd=/work"], { cwd: tmp });
+    if (cwdRun.stdout !== "/work out.txt,sub out.txt,sub true /work/sub input+module!\n" ||
+        !cwdRun.stderr.includes("ENOENT: no such file or directory, readFile 'missing.txt'"))
+      throw new Error(`--cwd should be where relative paths start, got (exit ${cwdRun.exitCode}):\n${cwdRun.stdout}${cwdRun.stderr}`);
+    // fs, the searches and the shell share one working directory, so a `cd`
+    // moves it for all of them, with or without --cwd.
+    const cdRun = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/cd.js"], { cwd: tmp });
+    if (cdRun.stdout !== "false\ninput in.txt /work\n")
+      throw new Error(`a cd should move where fs paths start, got (exit ${cdRun.exitCode}):\n${cdRun.stdout}${cdRun.stderr}`);
+    for (const [value, message] of [
+      ["/none", "--cwd /none: the sandbox has no such directory"],
+      ["/work/in.txt", "--cwd /work/in.txt: the sandbox has no such directory"],
+      ["work", '--cwd: "work" is not an absolute sandbox path'],
+    ]) {
+      const refused = runSandboxCli([`--copy=${cwdTree}=/`, "--entry=/tools/run.js", `--cwd=${value}`], { cwd: tmp });
+      if (refused.exitCode !== 2 || !refused.stderr.includes(message))
+        throw new Error(`--cwd=${value} should be a usage error, got (exit ${refused.exitCode}):\n${refused.stdout}${refused.stderr}`);
+    }
+    if (explicitJson.stdout.includes('"contents"'))
+      throw new Error("--diff=json should not carry contents");
+
     const unified = runSandboxCli([...base, "--diff=unified"], { cwd: tmp });
     if (unified.exitCode !== 0 ||
         !unified.stdout.startsWith("guest\n--- /new.txt\n+++ /new.txt\n") ||
@@ -18057,15 +18139,15 @@ await section("Runner sandbox mode: --diff prints JSON with metadata, or unified
       const run = runSandboxCli([...base, `--diff-file=${file}`], { cwd: tmp });
       const output = run.stdout + run.stderr;
       if (run.exitCode !== 1 ||
-          !output.includes(`Cannot tell the diff format from "${file}": name the file .json or .diff, or pass --diff=json or --diff=unified`))
+          !output.includes(`Cannot tell the diff format from "${file}": name the file .json or .diff, or pass --diff=json, --diff=json-contents or --diff=unified`))
         throw new Error(`Sandbox mode --diff-file=${file} should fail naming the formats, got (exit ${run.exitCode}):\n${output}`);
       if (existsSync(join(tmp, file)))
         throw new Error(`Sandbox mode --diff-file=${file} should write nothing when the format is unknown`);
     }
 
     for (const [flag, needle] of [
-      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json or --diff=unified)"],
-      ["--diff=", "--diff= needs a format: use --diff=json or --diff=unified, or --diff alone for json"],
+      ["--diff=xml", "Invalid value for --diff: xml (use --diff=json, --diff=json-contents or --diff=unified)"],
+      ["--diff=", "--diff= needs a format: use --diff=json, --diff=json-contents or --diff=unified, or --diff alone for json"],
     ]) {
       const run = runSandboxCli([...base, flag], { cwd: tmp });
       if (run.exitCode === 0 || !(run.stdout + run.stderr).includes(needle))
@@ -18436,7 +18518,7 @@ await section("Runner sandbox mode: sandbox section keys are validated...", asyn
       ["an unknown key", { seeds: ["src"] },
         `${configPath}: unknown sandbox key "seeds" (valid: copy, copy-rw, entry, diff, diff-file)`],
       ["an invalid diff", { diff: "xml" },
-        `${configPath}: "sandbox.diff" must be true, false, "json", or "unified"`],
+        `${configPath}: "sandbox.diff" must be true, false, "json", "json-contents", or "unified"`],
       ["a string for the section", "on",
         `${configPath}: "sandbox" must be an object with copy, copy-rw, entry, diff, diff-file keys`],
     ] as const) {
@@ -18515,7 +18597,8 @@ await section("Runner: --help lists the sandbox options and explains sandbox mod
     "--copy <host>[=<sandbox>] ",
     "--copy-rw <host>[=<sandbox>] ",
     "--entry <sandbox-path> ",
-    "--diff[=json|unified] ",
+    "--cwd <sandbox-path> ",
+    "--diff[=json|json-contents|unified] ",
     "--diff-file <path> ",
     "--max-fs-bytes=",
     "--max-fs-nodes=",
