@@ -248,9 +248,18 @@ function Prose({ children }: { children: ReactNode }) {
   );
 }
 
+/** Next.js loads a page before it is asked for. A file, such as the JSON of all
+ *  runs, is a plain link, so that only a visitor who wants it loads it. */
 function TextLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <Link href={href} type="large" weight="normal" color="primary" hasUnderline>
+    <Link
+      as={href.startsWith("/api/") ? "a" : undefined}
+      href={href}
+      type="large"
+      weight="normal"
+      color="primary"
+      hasUnderline
+    >
       {children}
     </Link>
   );
