@@ -325,12 +325,13 @@ tarball. It has no token: npm accepts it as a [trusted publisher](https://docs.n
 file name, this repository and the environment `npm`.
 
 - **Once, before the first release,** an owner of the package on npm publishes a prerelease version by hand, as npm trusts
-  a workflow only for a package it has. This makes the workflow its publisher; npm drops the entry unless the workflow
-  publishes within two days, so run a trial:
+  a workflow only for a package it has. This command makes the workflow its publisher:
 
   ```bash
   npm trust github gocciascript --file npm-publish.yml --repo frostney/GocciaScript --env npm --allow-publish
   ```
+
+  npm drops the entry unless the workflow publishes within two days, so run a trial next.
 
 - **The environment `npm`** may be used by `main` and by tags such as `0.22.0` only. Whoever can push such a tag can
   publish, as with the GitHub release.
