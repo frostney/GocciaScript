@@ -329,4 +329,14 @@ describe("Number constructor", () => {
     expect(Number(largeIntegerExp)).toBe(1 / 9);
     expect(growth(smallIntegerExp, largeIntegerExp, 10)).toBeLessThan(30);
   });
+
+  test("parses long whitespace, leading-zero decimal and non-decimal strings across poll boundaries", () => {
+    const ws = " ".repeat(20000);
+    expect(Number(ws + "0".repeat(20000) + "1" + ws)).toBe(1);
+    expect(+(ws + "0".repeat(20000) + "1" + ws)).toBe(1);
+    expect(Number(ws + "0x" + "0".repeat(20000) + "ff" + ws)).toBe(255);
+    expect(Number("0x" + "1".repeat(300))).toBe(Infinity);
+    expect(Number("0b" + "0".repeat(20000) + "101")).toBe(5);
+    expect(Number("0o" + "0".repeat(20000) + "77")).toBe(63);
+  });
 });

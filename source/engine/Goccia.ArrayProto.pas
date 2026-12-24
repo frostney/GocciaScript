@@ -1542,7 +1542,7 @@ threadvar
 
 { 23.1.3.30.2 SortCompare: Less when x sorts before y (a stable sort keeps equal ones in order) }
 function SortLessThan(X, Y: TValue; var Less: Boolean): Boolean;
-var CB: array[0..1] of TValue; R, SX, SY: TValue; D: Double;
+var CB: array[0..1] of TValue; R, SX, SY: TValue; D: Double; Cmp: Integer;
 begin
   Less := False;
   if X = VUndefined then Exit(True);
@@ -1571,7 +1571,8 @@ begin
   if not ToStringV(RootAt(TempTop - 2), SY) then begin PopRoots(2); Exit(False); end;
   SX := RootAt(TempTop - 1);
   PopRoots(2);
-  Less := StrCompare(StrOf(SX), StrOf(SY)) < 0;
+  if not TryStrCompare(StrOf(SX), StrOf(SY), Cmp) then Exit(PollDeadlineLimits);
+  Less := Cmp < 0;
   Result := True;
 end;
 

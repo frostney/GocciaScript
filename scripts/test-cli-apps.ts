@@ -13198,6 +13198,66 @@ await section("Runner: a regular expression search or a loop of its matches unde
   }
 });
 
+const STRING_BUILTIN_DEADLINE_CASES: {
+  name: string;
+  base: number;
+  divisor: number;
+  build: (count: number) => string;
+  setup?: (count: number) => string;
+  call: string;
+}[] = [
+  { name: 'String.prototype.normalize("NFC")', base: 2_000_000, divisor: 4, build: (n) => `"\\u00e9".repeat(${n})`, call: 'text.normalize("NFC").length' },
+  { name: 'String.prototype.normalize("NFD")', base: 2_000_000, divisor: 4, build: (n) => `"\\u00e9".repeat(${n})`, call: 'text.normalize("NFD").length' },
+  { name: 'String.prototype.normalize combining run', base: 1_000_000, divisor: 8, build: (n) => `"a" + "\\u0301\\u0316".repeat(${n})`, call: 'text.normalize("NFC").length' },
+  { name: "String.prototype.toLowerCase", base: 8_000_000, divisor: 3, build: (n) => `"\\u03a3".repeat(${n})`, call: "text.toLowerCase().length" },
+  { name: "String.prototype.toUpperCase", base: 8_000_000, divisor: 3, build: (n) => `"\\u03c3".repeat(${n})`, call: "text.toUpperCase().length" },
+  { name: "String.prototype.toLocaleLowerCase", base: 8_000_000, divisor: 3, build: (n) => `"\\u03a3".repeat(${n})`, call: "text.toLocaleLowerCase().length" },
+  { name: 'String.prototype.toLocaleLowerCase("tr")', base: 4_000_000, divisor: 4, build: (n) => `"\\u0130".repeat(${n})`, call: 'text.toLocaleLowerCase("tr").length' },
+  { name: "String.prototype.toLocaleUpperCase", base: 8_000_000, divisor: 3, build: (n) => `"\\u03c3".repeat(${n})`, call: "text.toLocaleUpperCase().length" },
+  { name: 'String.prototype.toLocaleUpperCase("tr")', base: 4_000_000, divisor: 4, build: (n) => `"i".repeat(${n})`, call: 'text.toLocaleUpperCase("tr").length' },
+  { name: "encodeURIComponent non-ASCII", base: 4_000_000, divisor: 10, build: (n) => `"\\u00e9".repeat(${n})`, call: "encodeURIComponent(text).length" },
+  { name: "encodeURIComponent ASCII", base: 16_000_000, divisor: 3, build: (n) => `"a".repeat(${n})`, call: "encodeURIComponent(text).length" },
+  { name: "encodeURI", base: 4_000_000, divisor: 10, build: (n) => `"\\u00e9".repeat(${n})`, call: "encodeURI(text).length" },
+  { name: "decodeURIComponent", base: 10_000_000, divisor: 6, build: (n) => `"%41".repeat(${n})`, call: "decodeURIComponent(text).length" },
+  { name: "decodeURI", base: 10_000_000, divisor: 6, build: (n) => `"%41".repeat(${n})`, call: "decodeURI(text).length" },
+  { name: "parseInt", base: 16_000_000, divisor: 2, build: (n) => `"0".repeat(${n}) + "1"`, call: "parseInt(text)" },
+  { name: "parseFloat", base: 16_000_000, divisor: 2, build: (n) => `"0".repeat(${n}) + "1"`, call: "parseFloat(text)" },
+  { name: "Number", base: 16_000_000, divisor: 2, build: (n) => `"0".repeat(${n}) + "1"`, call: "Number(text)" },
+  { name: "unary +", base: 16_000_000, divisor: 2, build: (n) => `"0".repeat(${n}) + "1"`, call: "+text" },
+  { name: "JSON.stringify", base: 16_000_000, divisor: 3, build: (n) => `"a".repeat(${n})`, call: "JSON.stringify(text).length" },
+  { name: "TextEncoder.prototype.encode", base: 12_000_000, divisor: 4, build: (n) => `"\\u00e9".repeat(${n})`, setup: () => "const encoder = new TextEncoder();", call: "encoder.encode(text).length" },
+  { name: "BigInt", base: 16_000_000, divisor: 2, build: (n) => `"0".repeat(${n}) + "1"`, call: "String(BigInt(text))" },
+  { name: "equal long string ===", base: 16_000_000, divisor: 4, build: (n) => `"a".repeat(${n})`, setup: (n) => `const other = "a".repeat(${n - 1}) + "a"; const reps = Array.from({ length: 24 });`, call: 'reps.reduce((acc) => acc && text === other, true)' },
+  { name: "equal long string <", base: 16_000_000, divisor: 4, build: (n) => `"a".repeat(${n})`, setup: (n) => `const other = "a".repeat(${n - 1}) + "a"; const reps = Array.from({ length: 24 });`, call: 'reps.reduce((acc) => acc || text < other, false)' },
+];
+
+await section("Runner: long-string built-ins under way when --timeout passes end at the limit (#3433)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const budget = mostTextUnits();
+    for (const [index, { name, base, divisor, build, setup, call }] of STRING_BUILTIN_DEADLINE_CASES.entries()) {
+      const most = Math.min(Math.floor(budget / divisor), 120_000_000);
+      expectParseEndsNearDeadline(name, (scale) => {
+        const count = Math.min(most, base * scale);
+        const script = join(tmp, `string-builtin-${index}.js`);
+        const control = join(tmp, `string-builtin-${index}-control.js`);
+        const before = [`const text = ${build(count)};`, ...(setup ? [setup(count)] : [])];
+        writeFileSync(script, [
+          ...before,
+          'console.log("parsing");',
+          `try { const value = ${call}; console.log("finished " + value); }`,
+          'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [...before, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [], largest: count === most };
+      }, 120);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: a parse stopped inside a long span leaves the next file of the run to parse (#2999)...", async () => {
   const tmp = makeNativeTmp();
   try {

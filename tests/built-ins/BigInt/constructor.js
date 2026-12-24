@@ -88,3 +88,10 @@ test("BigInt is not a constructor (21.2.1.1 step 1)", () => {
   expect(() => Reflect.construct(BigInt, [1], Object)).toThrow(TypeError);
   expect(BigInt(1)).toBe(1n);
 });
+
+test("BigInt parses long whitespace and leading-zero strings across poll boundaries", () => {
+  const ws = " ".repeat(20000);
+  expect(BigInt(ws + "0".repeat(20000) + "1" + ws)).toBe(1n);
+  expect(BigInt(ws + "0x" + "0".repeat(20000) + "ff" + ws)).toBe(255n);
+  expect(BigInt(ws + "-" + "0".repeat(20000))).toBe(0n);
+});

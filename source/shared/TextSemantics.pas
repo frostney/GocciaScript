@@ -66,8 +66,14 @@ function UTF16IndexOf(const AText, ASearch: string;
   const AStart: Integer = 0): Integer;
 function UTF16LastIndexOf(const AText, ASearch: string;
   const AStart: Integer): Integer;
+type
+  TTextCancelCheck = function: Boolean;
+
 function ECMAScriptDefaultLowerCase(const AText: string): string;
 function ECMAScriptDefaultUpperCase(const AText: string): string;
+function TryMapECMAScriptDefaultCaseChars(const AChars: PWideChar;
+  const ALength: Integer; const AUppercase: Boolean;
+  const ACancel: TTextCancelCheck; out AResult: string): Boolean;
 function AdvanceUTF16StringIndex(const AText: string; const AIndex: Integer;
   const AUnicode: Boolean): Integer;
 function ExpandReplacementPattern(const AReplacement, AMatched,
@@ -611,80 +617,276 @@ begin
   Result := -1;
 end;
 
-function HasCasedCodePointBefore(const AText: string;
-  const AIndex: Integer): Boolean;
+const
+  CASE_MAP_POLL_STEPS = 4096;
+  CASE_MAP_INITIAL_CAPACITY_CAP = 65536;
+
+procedure ReadCodePointCharsAllowSurrogates(const AChars: PWideChar;
+  const ALength, AIndex: Integer; out ACodePoint: Cardinal;
+  out ACodeUnitLength: Integer); {$IFDEF FPC}inline;{$ENDIF}
+var
+  FirstUnit, SecondUnit: Word;
+begin
+  FirstUnit := Ord(AChars[AIndex]);
+  ACodePoint := FirstUnit;
+  ACodeUnitLength := 1;
+  if IsHighSurrogateCodeUnit(FirstUnit) and (AIndex + 1 < ALength) then
+  begin
+    SecondUnit := Ord(AChars[AIndex + 1]);
+    if IsLowSurrogateCodeUnit(SecondUnit) then
+    begin
+      ACodePoint := $10000 + ((Cardinal(FirstUnit) - $D800) shl 10) +
+        (Cardinal(SecondUnit) - $DC00);
+      ACodeUnitLength := 2;
+    end;
+  end;
+end;
+
+function TryHasCasedCodePointBeforeChars(const AChars: PWideChar;
+  const ALength, AIndex: Integer; const ACancel: TTextCancelCheck;
+  out AFound: Boolean): Boolean;
 var
   CodePoint: Cardinal;
-  CodeUnitLength, I: Integer;
+  CodeUnitLength, I, PollLeft: Integer;
 begin
+  AFound := False;
   I := AIndex - 1;
-  while I >= 1 do
+  PollLeft := CASE_MAP_POLL_STEPS;
+  while I >= 0 do
   begin
-    if IsLowSurrogateCodeUnit(Ord(AText[I])) and (I > 1) and
-       IsHighSurrogateCodeUnit(Ord(AText[I - 1])) then
+    if IsLowSurrogateCodeUnit(Ord(AChars[I])) and (I > 0) and
+       IsHighSurrogateCodeUnit(Ord(AChars[I - 1])) then
       Dec(I);
-    TryReadCodePointAtAllowSurrogates(AText, I, CodePoint,
+    ReadCodePointCharsAllowSurrogates(AChars, ALength, I, CodePoint,
       CodeUnitLength);
     if not IsUnicodeCaseIgnorable(CodePoint) then
-      Exit(IsUnicodeCased(CodePoint));
+    begin
+      AFound := IsUnicodeCased(CodePoint);
+      Exit(True);
+    end;
     Dec(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := CASE_MAP_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
   end;
-  Result := False;
+  Result := True;
 end;
 
-function HasCasedCodePointAfter(const AText: string;
-  const AIndex: Integer): Boolean;
+function TryHasCasedCodePointAfterChars(const AChars: PWideChar;
+  const ALength, AIndex: Integer; const ACancel: TTextCancelCheck;
+  out AFound: Boolean): Boolean;
 var
   CodePoint: Cardinal;
-  CodeUnitLength, I: Integer;
+  CodeUnitLength, I, PollLeft: Integer;
 begin
+  AFound := False;
   I := AIndex;
-  while I <= Length(AText) do
+  PollLeft := CASE_MAP_POLL_STEPS;
+  while I < ALength do
   begin
-    TryReadCodePointAtAllowSurrogates(AText, I, CodePoint,
+    ReadCodePointCharsAllowSurrogates(AChars, ALength, I, CodePoint,
       CodeUnitLength);
     if not IsUnicodeCaseIgnorable(CodePoint) then
-      Exit(IsUnicodeCased(CodePoint));
+    begin
+      AFound := IsUnicodeCased(CodePoint);
+      Exit(True);
+    end;
     Inc(I, CodeUnitLength);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := CASE_MAP_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
   end;
-  Result := False;
+  Result := True;
 end;
 
-function IsFinalSigma(const AText: string; const AIndex,
-  ACodeUnitLength: Integer): Boolean;
+procedure EnsureCaseOutputCapacity(var AResult: string; var ACapacity: Integer;
+  const ARequired: Integer);
+var
+  NewCapacity: Int64;
 begin
-  Result := HasCasedCodePointBefore(AText, AIndex) and
-    not HasCasedCodePointAfter(AText, AIndex + ACodeUnitLength);
+  if ARequired <= ACapacity then
+    Exit;
+  NewCapacity := ACapacity;
+  if NewCapacity < 16 then
+    NewCapacity := 16;
+  while NewCapacity < ARequired do
+    NewCapacity := NewCapacity * 2;
+  if NewCapacity > High(Integer) then
+    NewCapacity := ARequired;
+  ACapacity := Integer(NewCapacity);
+  SetLength(AResult, ACapacity);
+end;
+
+function TryMapECMAScriptDefaultCaseChars(const AChars: PWideChar;
+  const ALength: Integer; const AUppercase: Boolean;
+  const ACancel: TTextCancelCheck; out AResult: string): Boolean;
+var
+  CodePoint: Cardinal;
+  CodeUnitLength, I, OutLen, OutCap, MapLen, PollLeft: Integer;
+  HasBefore, HasAfter, Mapped: Boolean;
+  Mapping: string;
+begin
+  AResult := '';
+  if ALength <= 0 then
+    Exit(True);
+
+  OutCap := ALength;
+  if OutCap > CASE_MAP_INITIAL_CAPACITY_CAP then
+    OutCap := CASE_MAP_INITIAL_CAPACITY_CAP;
+  SetLength(AResult, OutCap);
+  OutLen := 0;
+  I := 0;
+  PollLeft := CASE_MAP_POLL_STEPS;
+  while I < ALength do
+  begin
+    CodePoint := Ord(AChars[I]);
+    if CodePoint <= $FF then
+    begin
+      if AUppercase then
+      begin
+        if CodePoint = $DF then
+        begin
+          if OutLen + 2 > OutCap then
+            EnsureCaseOutputCapacity(AResult, OutCap, OutLen + 2);
+          AResult[OutLen + 1] := 'S';
+          AResult[OutLen + 2] := 'S';
+          Inc(OutLen, 2);
+        end
+        else
+        begin
+          if OutLen + 1 > OutCap then
+            EnsureCaseOutputCapacity(AResult, OutCap, OutLen + 1);
+          Inc(OutLen);
+          if ((CodePoint >= $61) and (CodePoint <= $7A)) or
+             ((CodePoint >= $E0) and (CodePoint <= $F6)) or
+             ((CodePoint >= $F8) and (CodePoint <= $FE)) then
+            AResult[OutLen] := WideChar(CodePoint - 32)
+          else if CodePoint = $B5 then
+            AResult[OutLen] := #$039C
+          else if CodePoint = $FF then
+            AResult[OutLen] := #$0178
+          else
+            AResult[OutLen] := WideChar(CodePoint);
+        end;
+      end
+      else
+      begin
+        if OutLen + 1 > OutCap then
+          EnsureCaseOutputCapacity(AResult, OutCap, OutLen + 1);
+        Inc(OutLen);
+        if ((CodePoint >= $41) and (CodePoint <= $5A)) or
+           ((CodePoint >= $C0) and (CodePoint <= $D6)) or
+           ((CodePoint >= $D8) and (CodePoint <= $DE)) then
+          AResult[OutLen] := WideChar(CodePoint + 32)
+        else
+          AResult[OutLen] := WideChar(CodePoint);
+      end;
+      Inc(I);
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := CASE_MAP_POLL_STEPS;
+        if Assigned(ACancel) and ACancel() then
+        begin
+          AResult := '';
+          Exit(False);
+        end;
+      end;
+      Continue;
+    end;
+
+    ReadCodePointCharsAllowSurrogates(AChars, ALength, I, CodePoint,
+      CodeUnitLength);
+    if not AUppercase and (CodePoint = $03A3) then
+    begin
+      if not TryHasCasedCodePointBeforeChars(AChars, ALength, I, ACancel,
+        HasBefore) then
+      begin
+        AResult := '';
+        Exit(False);
+      end;
+      if HasBefore then
+      begin
+        if not TryHasCasedCodePointAfterChars(AChars, ALength,
+          I + CodeUnitLength, ACancel, HasAfter) then
+        begin
+          AResult := '';
+          Exit(False);
+        end;
+        if not HasAfter then
+        begin
+          if OutLen + 1 > OutCap then
+            EnsureCaseOutputCapacity(AResult, OutCap, OutLen + 1);
+          Inc(OutLen);
+          AResult[OutLen] := #$03C2;
+          Inc(I, CodeUnitLength);
+          Dec(PollLeft);
+          if PollLeft = 0 then
+          begin
+            PollLeft := CASE_MAP_POLL_STEPS;
+            if Assigned(ACancel) and ACancel() then
+            begin
+              AResult := '';
+              Exit(False);
+            end;
+          end;
+          Continue;
+        end;
+      end;
+    end;
+
+    if AUppercase then
+      Mapped := TryGetUnicodeDefaultUppercase(CodePoint, Mapping)
+    else
+      Mapped := TryGetUnicodeDefaultLowercase(CodePoint, Mapping);
+
+    if Mapped then
+    begin
+      MapLen := Length(Mapping);
+      if OutLen + MapLen > OutCap then
+        EnsureCaseOutputCapacity(AResult, OutCap, OutLen + MapLen);
+      Move(Mapping[1], AResult[OutLen + 1], MapLen * SizeOf(WideChar));
+      Inc(OutLen, MapLen);
+    end
+    else
+    begin
+      if OutLen + CodeUnitLength > OutCap then
+        EnsureCaseOutputCapacity(AResult, OutCap, OutLen + CodeUnitLength);
+      AResult[OutLen + 1] := AChars[I];
+      if CodeUnitLength = 2 then
+        AResult[OutLen + 2] := AChars[I + 1];
+      Inc(OutLen, CodeUnitLength);
+    end;
+    Inc(I, CodeUnitLength);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := CASE_MAP_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+      begin
+        AResult := '';
+        Exit(False);
+      end;
+    end;
+  end;
+  if OutLen <> OutCap then
+    SetLength(AResult, OutLen);
+  Result := True;
 end;
 
 function MapECMAScriptDefaultCase(const AText: string;
   const AUppercase: Boolean): string;
-var
-  Buffer: TStringBuffer;
-  CodePoint: Cardinal;
-  CodeUnitLength, I: Integer;
-  Mapping: string;
 begin
-  Buffer := TStringBuffer.Create(Length(AText));
-  I := 1;
-  while I <= Length(AText) do
-  begin
-    TryReadCodePointAtAllowSurrogates(AText, I, CodePoint,
-      CodeUnitLength);
-    if not AUppercase and (CodePoint = $03A3) and
-       IsFinalSigma(AText, I, CodeUnitLength) then
-      Mapping := #$03C2
-    else if AUppercase then
-    begin
-      if not TryGetUnicodeDefaultUppercase(CodePoint, Mapping) then
-        Mapping := Copy(AText, I, CodeUnitLength);
-    end
-    else if not TryGetUnicodeDefaultLowercase(CodePoint, Mapping) then
-      Mapping := Copy(AText, I, CodeUnitLength);
-    Buffer.Append(Mapping);
-    Inc(I, CodeUnitLength);
-  end;
-  Result := Buffer.ToString;
+  TryMapECMAScriptDefaultCaseChars(PWideChar(AText), Length(AText),
+    AUppercase, nil, Result);
 end;
 
 function ECMAScriptDefaultLowerCase(const AText: string): string;

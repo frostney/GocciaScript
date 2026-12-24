@@ -16,6 +16,7 @@ type
   private
     procedure TestTrimECMAScriptWhitespace;
     procedure TestUnicodeCaseMapping;
+    procedure TestTryMapECMAScriptDefaultCaseChars;
     procedure TestUTF8WellFormedChecks;
     procedure TestUTF8EncodingSizesOutputExactly;
     procedure TestUTF16WellFormedChecks;
@@ -46,6 +47,8 @@ begin
     TestTrimECMAScriptWhitespace);
   Test('Unicode case mapping handles non-ASCII text',
     TestUnicodeCaseMapping);
+  Test('TryMapECMAScriptDefaultCaseChars matches default mapping and checks cancel',
+    TestTryMapECMAScriptDefaultCaseChars);
   Test('UTF-8 decoder rejects invalid byte sequences',
     TestUTF8WellFormedChecks);
   Test('UTF-8 encoder sizes its output exactly',
@@ -140,6 +143,66 @@ begin
   Expect<string>(ECMAScriptDefaultLowerCase(
     'A' + #$03A3 + #$0301 + 'B')).ToBe(
     'a' + #$03C3 + #$0301 + 'b');
+end;
+
+var
+  GCaseCancelChecks: Integer;
+  GCaseCancelLimit: Integer;
+
+function CaseCancelCheck: Boolean;
+begin
+  Inc(GCaseCancelChecks);
+  Result := (GCaseCancelLimit > 0) and (GCaseCancelChecks >= GCaseCancelLimit);
+end;
+
+procedure TTextSemanticsTests.TestTryMapECMAScriptDefaultCaseChars;
+var
+  Input, Mapped, IgnorableRun: string;
+  CodeUnit: Integer;
+begin
+  SetLength(Input, 256);
+  for CodeUnit := 0 to 255 do
+    Input[CodeUnit + 1] := WideChar(CodeUnit);
+  GCaseCancelChecks := 0;
+  GCaseCancelLimit := 0;
+  Expect<Boolean>(TryMapECMAScriptDefaultCaseChars(PWideChar(Input),
+    Length(Input), False, @CaseCancelCheck, Mapped)).ToBe(True);
+  Expect<string>(Mapped).ToBe(ECMAScriptDefaultLowerCase(Input));
+  Expect<Boolean>(TryMapECMAScriptDefaultCaseChars(PWideChar(Input),
+    Length(Input), True, @CaseCancelCheck, Mapped)).ToBe(True);
+  Expect<string>(Mapped).ToBe(ECMAScriptDefaultUpperCase(Input));
+
+  // Final_Sigma looks past more than 4,096 Case_Ignorable characters in both
+  // directions and polls the cancel callback while scanning them.
+  IgnorableRun := StringOfChar(#$0301, 5000);
+  Input := 'A' + IgnorableRun + #$03A3 + IgnorableRun;
+  GCaseCancelChecks := 0;
+  GCaseCancelLimit := 0;
+  Expect<Boolean>(TryMapECMAScriptDefaultCaseChars(PWideChar(Input),
+    Length(Input), False, @CaseCancelCheck, Mapped)).ToBe(True);
+  Expect<string>(Mapped).ToBe('a' + IgnorableRun + #$03C2 + IgnorableRun);
+  Expect<Boolean>(GCaseCancelChecks >= 3).ToBe(True);
+
+  Input := 'A' + IgnorableRun + #$03A3 + IgnorableRun + 'B';
+  GCaseCancelChecks := 0;
+  GCaseCancelLimit := 0;
+  Expect<Boolean>(TryMapECMAScriptDefaultCaseChars(PWideChar(Input),
+    Length(Input), False, @CaseCancelCheck, Mapped)).ToBe(True);
+  Expect<string>(Mapped).ToBe('a' + IgnorableRun + #$03C3 + IgnorableRun + 'b');
+
+  // Cancelling stops both the main pass and the Final_Sigma context scans.
+  GCaseCancelChecks := 0;
+  GCaseCancelLimit := 1;
+  Expect<Boolean>(TryMapECMAScriptDefaultCaseChars(PWideChar(Input),
+    Length(Input), False, @CaseCancelCheck, Mapped)).ToBe(False);
+  Expect<string>(Mapped).ToBe('');
+
+  Input := StringOfChar(#$00E9, 10000);
+  GCaseCancelChecks := 0;
+  GCaseCancelLimit := 1;
+  Expect<Boolean>(TryMapECMAScriptDefaultCaseChars(PWideChar(Input),
+    Length(Input), True, @CaseCancelCheck, Mapped)).ToBe(False);
+  Expect<string>(Mapped).ToBe('');
 end;
 
 procedure TTextSemanticsTests.TestUTF8WellFormedChecks;

@@ -713,13 +713,39 @@ begin
   Result := True;
 end;
 
+const
+  { the code units UTF-8 encoding reads between two looks at the run's deadline/abort limits }
+  UTF8_ENCODE_CHUNK = 262144;
+
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr;
+var S: PStr; P: PWideChar; N, Pos, Chunk: Integer; Total: Int64;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
+  N := S^.Len;
+  if N <= UTF8_ENCODE_CHUNK then
+  begin
+    Res := MkNumber(UTF8CharsLength(StrChars(S), N));
+    Exit(True);
+  end;
+  P := StrChars(S);
+  Pos := 0;
+  Total := 0;
+  while Pos < N do
+  begin
+    Chunk := N - Pos;
+    if Chunk > UTF8_ENCODE_CHUNK then
+    begin
+      Chunk := UTF8_ENCODE_CHUNK;
+      { do not split a surrogate pair across a chunk boundary }
+      if (Ord(P[Pos + Chunk - 1]) >= $D800) and (Ord(P[Pos + Chunk - 1]) <= $DBFF) then Dec(Chunk);
+    end;
+    Inc(Total, UTF8CharsLength(P + Pos, Chunk));
+    Inc(Pos, Chunk);
+    if (Pos < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  Res := MkNumber(Total);
   Result := True;
 end;
 
@@ -732,7 +758,8 @@ end;
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; O: PObj; I, W, Room, At: Int64; Read: SizeInt;
+var S: PStr; O: PObj; P: PWideChar; Dest: PByte; I, W, Room, At: Int64;
+  N, Pos, Chunk: Integer; Read, WChunk: SizeInt;
 begin
   if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
@@ -744,10 +771,36 @@ begin
   if TAOutOfBounds(O) or (At < 0) or (At > TALength(O)) then Room := 0 else Room := TALength(O) - At;
   I := 0;
   W := 0;
-  if Room > 0 then
+  N := S^.Len;
+  if (Room > 0) and (N > 0) then
   begin
-    W := WriteUTF8Chars(StrChars(S), S^.Len, TAData(O) + At, SizeInt(Room), Read);
-    I := Read;
+    P := StrChars(S);
+    Dest := TAData(O) + At;
+    if N <= UTF8_ENCODE_CHUNK then
+    begin
+      W := WriteUTF8Chars(P, N, Dest, SizeInt(Room), Read);
+      I := Read;
+    end
+    else
+    begin
+      Pos := 0;
+      while (Pos < N) and (W < Room) do
+      begin
+        Chunk := N - Pos;
+        if Chunk > UTF8_ENCODE_CHUNK then
+        begin
+          Chunk := UTF8_ENCODE_CHUNK;
+          { do not split a surrogate pair across a chunk boundary }
+          if (Ord(P[Pos + Chunk - 1]) >= $D800) and (Ord(P[Pos + Chunk - 1]) <= $DBFF) then Dec(Chunk);
+        end;
+        WChunk := WriteUTF8Chars(P + Pos, Chunk, Dest + W, SizeInt(Room - W), Read);
+        Inc(W, WChunk);
+        Inc(Pos, Integer(Read));
+        if Integer(Read) < Chunk then Break;
+        if (Pos < N) and (W < Room) and not PollDeadlineLimits then Exit(False);
+      end;
+      I := Pos;
+    end;
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, MkNumber(I));

@@ -92,4 +92,13 @@ describe("encodeURIComponent", () => {
       expect(decodeURIComponent(encodeURIComponent(input))).toBe(input);
     });
   });
+
+  test("handles long strings crossing poll boundaries including astral pairs and lone surrogates", () => {
+    const prefix = "a".repeat(16383);
+    const input = prefix + "\u00E9\u4E2D\u{1F600}!";
+    const encoded = encodeURIComponent(input);
+    expect(encoded).toBe(prefix + "%C3%A9%E4%B8%AD%F0%9F%98%80!");
+    expect(decodeURIComponent(encoded)).toBe(input);
+    expect(() => encodeURIComponent(prefix + "\uD800")).toThrow(URIError);
+  });
 });

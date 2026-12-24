@@ -932,3 +932,9 @@ test("JSON.stringify leaves out private fields", () => {
   }
   expect(JSON.stringify(new Secret())).toBe('{"shown":2}');
 });
+
+test("JSON.stringify preserves surrogate pairs and escapes lone surrogates across poll boundaries", () => {
+  const prefix = "a".repeat(65535);
+  expect(JSON.stringify(prefix + "\uD83D\uDE00z")).toBe('"' + prefix + '\uD83D\uDE00z"');
+  expect(JSON.stringify(prefix + "\uD800z")).toBe('"' + prefix + '\\ud800z"');
+});

@@ -40,4 +40,14 @@ describe("String.prototype.toLocaleLowerCase", () => {
   test("preserves astral characters with an explicit locale", () => {
     expect("A\u{1F600}".toLocaleLowerCase("en")).toBe("a\u{1F600}");
   });
+
+  test("preserves Turkish and Greek context rules across piece boundaries", () => {
+    for (const prefixLen of [16382, 16383, 16384, 16385]) {
+      const prefix = "a".repeat(prefixLen);
+      expect((prefix + "I\u0307b").toLocaleLowerCase("tr")).toBe(prefix + "ib");
+      expect((prefix + "Ib").toLocaleLowerCase("tr")).toBe(prefix + "\u0131b");
+      expect((prefix + "A\u03A3").toLocaleLowerCase("tr")).toBe(prefix + "a\u03C2");
+      expect((prefix + "A\u03A3b").toLocaleLowerCase("tr")).toBe(prefix + "a\u03C3b");
+    }
+  });
 });

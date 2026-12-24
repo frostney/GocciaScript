@@ -270,6 +270,14 @@ after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A
 busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
+Long-string built-ins (`normalize`, `toLowerCase`, `toUpperCase`, `toLocaleLowerCase`, `toLocaleUpperCase`,
+`encodeURIComponent`, `encodeURI`, `decodeURIComponent`, `decodeURI`, `parseInt`, `parseFloat`, `Number`, unary `+`,
+`JSON.stringify`, `TextEncoder.prototype.encode` and `encodeInto`, `BigInt`, and long string comparisons) also poll
+the deadline and host abort as they go (`PollDeadlineLimits` in `Goccia.VM`, charging no instruction units): every
+4,096 to 65,536 code units, with `normalize` cutting only before a starter whose first decomposed code point has
+canonical combining class 0 and cannot compose backward, and locale case mapping (`az`, `lt`, `tr`) cutting only at
+context-safe starter boundaries.
+
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
 which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has

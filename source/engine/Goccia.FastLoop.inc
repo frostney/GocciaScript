@@ -669,7 +669,11 @@ LSetPropSlow:
           if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
           else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
           begin
-            if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
+            if IsString(VA) and IsString(VB) then
+            begin
+              if (StrOf(VA)^.Len > 65536) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+              Bool := FastStrEquals(StrOf(VA), StrOf(VB));
+            end
             else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
             else Bool := False;   { objects and symbols: the same one only }
           end
@@ -721,7 +725,11 @@ LSetPropSlow:
               Bool := True;
           end
           else if IsNumber(VA) and IsNumber(VB) then Bool := NumOf(VA) = NumOf(VB)
-          else if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
+          else if IsString(VA) and IsString(VB) then
+          begin
+            if (StrOf(VA)^.Len > 65536) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+            Bool := FastStrEquals(StrOf(VA), StrOf(VB));
+          end
           else if (VA = VB) and not IsBigInt(VA) then Bool := True
           else goto LBail;
           if TOp(PByte(IP)[-8]) = opNe then Bool := not Bool;
@@ -815,7 +823,11 @@ LSetPropSlow:
           if VA = VB then Bool := not IsDouble(VA) or (PDouble(@VA)^ = PDouble(@VA)^)
           else if ((VA shr 48) = TAG_PTR_HI) and ((VB shr 48) = TAG_PTR_HI) then
           begin
-            if IsString(VA) and IsString(VB) then Bool := FastStrEquals(StrOf(VA), StrOf(VB))
+            if IsString(VA) and IsString(VB) then
+            begin
+              if (StrOf(VA)^.Len > 65536) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+              Bool := FastStrEquals(StrOf(VA), StrOf(VB));
+            end
             else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
             else Bool := False;   { objects and symbols: the same one only }
           end

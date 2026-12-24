@@ -53,7 +53,8 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, IntlTypes, BCP47, IntlLocaleResolver,
-  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
+  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV,
+  Generated.UnicodeNormalizationData, Generated.UnicodeCaseData;
 
 {$I Goccia.Intl.inc}
 
@@ -340,6 +341,146 @@ begin
   if Result then R := O;
 end;
 
+procedure ReadCodePointAtChars(P: PWideChar; N, I: Integer; out CP: Cardinal; out Step: Integer); inline;
+var C1, C2: Word;
+begin
+  C1 := Ord(P[I]);
+  CP := C1;
+  Step := 1;
+  if (C1 >= $D800) and (C1 <= $DBFF) and (I + 1 < N) then
+  begin
+    C2 := Ord(P[I + 1]);
+    if (C2 >= $DC00) and (C2 <= $DFFF) then
+    begin
+      CP := $10000 + ((Cardinal(C1) - $D800) shl 10) + (Cardinal(C2) - $DC00);
+      Step := 2;
+    end;
+  end;
+end;
+
+{ Locale-sensitive case mapping (az, lt, tr) with deadline polling: checks for lone surrogates first (delegating
+  to default CaseConvert on lone surrogates or ICU failure) and splits long inputs at safe context boundaries
+  where Final_Sigma, More_Above, After_Soft_Dotted, Not_Before_Dot and After_I cannot cross. }
+function IntlCaseMapLocaleChecked(V: TValue; const Locale: string; Upper: Boolean; var Res: TValue): Boolean;
+const
+  ICU_CASE_PIECE_UNITS = 16384;
+  SCAN_POLL_UNITS = 65536;
+var
+  S: PStr;
+  P: PWideChar;
+  N, I, PieceStart, PieceEnd, Step, OutLen, OutCap, PollLeft, MappedLen: Integer;
+  C: Word;
+  CP, PrevCP: Cardinal;
+  HasPrev, HasLone: Boolean;
+  Piece, Mapped, Out_: UnicodeString;
+  MappedStr: string;
+  NewCap: Int64;
+begin
+  S := StrOf(V);
+  P := StrChars(S);
+  N := S^.Len;
+  if N = 0 then begin Res := V; Exit(True); end;
+
+  HasLone := False;
+  I := 0;
+  PollLeft := SCAN_POLL_UNITS;
+  while I < N do
+  begin
+    C := Ord(P[I]);
+    if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Ord(P[I + 1]) >= $DC00) and (Ord(P[I + 1]) <= $DFFF) then
+      Inc(I, 2)
+    else if (C >= $D800) and (C <= $DFFF) then begin HasLone := True; Break; end
+    else Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := SCAN_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
+  end;
+  if HasLone then Exit(CaseConvert(V, Upper, Res));
+
+  if N <= ICU_CASE_PIECE_UNITS then
+  begin
+    SetString(Piece, P, N);
+    if Upper then
+    begin
+      if TryICUUpperCase(Locale, Piece, MappedStr) then
+      begin
+        Mapped := MappedStr;
+        Exit(StrFromWideCharsChecked(PWideChar(Mapped), Length(Mapped), Res));
+      end;
+    end
+    else if TryICULowerCase(Locale, Piece, MappedStr) then
+    begin
+      Mapped := MappedStr;
+      Exit(StrFromWideCharsChecked(PWideChar(Mapped), Length(Mapped), Res));
+    end;
+    Exit(CaseConvert(V, Upper, Res));
+  end;
+
+  OutCap := 65536;
+  SetLength(Out_, OutCap);
+  OutLen := 0;
+  PieceStart := 0;
+  while PieceStart < N do
+  begin
+    I := PieceStart;
+    PrevCP := 0;
+    HasPrev := False;
+    PollLeft := 4096;
+    while I < N do
+    begin
+      ReadCodePointAtChars(P, N, I, CP, Step);
+      if HasPrev and (I - PieceStart >= ICU_CASE_PIECE_UNITS) and
+         (PrevCP <> $03A3) and (CP <> $03A3) and
+         (UnicodeCanonicalCombiningClass(CP) = 0) and
+         not IsUnicodeCaseIgnorable(PrevCP) and
+         not IsUnicodeCaseIgnorable(CP) then
+        Break;
+      PrevCP := CP;
+      HasPrev := True;
+      Inc(I, Step);
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := 4096;
+        if not PollDeadlineLimits then Exit(False);
+      end;
+    end;
+    PieceEnd := I;
+    SetString(Piece, P + PieceStart, PieceEnd - PieceStart);
+    if Upper then
+    begin
+      if not TryICUUpperCase(Locale, Piece, MappedStr) then Exit(CaseConvert(V, Upper, Res));
+    end
+    else
+    begin
+      if not TryICULowerCase(Locale, Piece, MappedStr) then Exit(CaseConvert(V, Upper, Res));
+    end;
+    Mapped := MappedStr;
+    MappedLen := Length(Mapped);
+    if Int64(OutLen) + MappedLen > MAX_STRING_LENGTH then
+    begin
+      Out_ := '';
+      Exit(ThrowError('RangeError', 'Invalid string length'));
+    end;
+    if OutLen + MappedLen > OutCap then
+    begin
+      NewCap := OutCap;
+      while NewCap < Int64(OutLen) + MappedLen do NewCap := NewCap * 2;
+      if NewCap > MAX_STRING_LENGTH then NewCap := MAX_STRING_LENGTH;
+      OutCap := Integer(NewCap);
+      SetLength(Out_, OutCap);
+    end;
+    if MappedLen > 0 then Move(Mapped[1], Out_[OutLen + 1], MappedLen * SizeOf(WideChar));
+    Inc(OutLen, MappedLen);
+    PieceStart := PieceEnd;
+    if (PieceStart < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  Result := StrFromWideCharsChecked(PWideChar(Out_), OutLen, Res);
+end;
+
 { intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the
   host ICU's data fails there: the number is then formatted in Latin digits and mapped to the system's }
 procedure FormatNumberOp(Args: TArgs; Argc: Integer; var Res: TValue);
@@ -517,9 +658,9 @@ begin
     60:
       { the case mapping of String.prototype.toLocaleLowerCase / toLocaleUpperCase }
       begin
-        if IntlCaseMap(StrToUnicode(StrOf(Args[3])), SArg(Args, Argc, 2), Args[4] = VTrue, U) then Res := StrFromUnicode(U)
-        else if Args[4] = VTrue then Res := StrFromUnicode(ECMAScriptDefaultUpperCase(StrToUnicode(StrOf(Args[3]))))
-        else Res := StrFromUnicode(ECMAScriptDefaultLowerCase(StrToUnicode(StrOf(Args[3]))));
+        S := SArg(Args, Argc, 2);
+        if S = '' then Result := CaseConvert(Args[3], Args[4] = VTrue, Res)
+        else Result := IntlCaseMapLocaleChecked(Args[3], S, Args[4] = VTrue, Res);
       end;
     41:
       if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then

@@ -179,4 +179,15 @@ describe("TextEncoder.prototype.encodeInto", () => {
     expect(() => enc.encodeInto("ok", new DataView(new ArrayBuffer(4)))).toThrow(TypeError);
     expect(() => enc.encodeInto("ok", new ArrayBuffer(4))).toThrow(TypeError);
   });
+
+  test("preserves surrogate pairs straddling the 65,536-unit chunk boundary", () => {
+    const prefix = "a".repeat(65535);
+    const full = new Uint8Array(65540);
+    expect(enc.encodeInto(prefix + "\uD83D\uDE00z", full)).toEqual({ read: 65538, written: 65540 });
+    expect(Array.from(full.subarray(65535))).toEqual([0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+
+    // Room for 2 bytes after the prefix cannot fit a 4-byte pair.
+    const shortDst = new Uint8Array(65537);
+    expect(enc.encodeInto(prefix + "\uD83D\uDE00z", shortDst)).toEqual({ read: 65535, written: 65535 });
+  });
 });

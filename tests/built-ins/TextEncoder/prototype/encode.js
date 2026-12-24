@@ -139,4 +139,15 @@ describe("TextEncoder.prototype.encode", () => {
   test("throws TypeError when called on a non-TextEncoder receiver", () => {
     expect(() => TextEncoder.prototype.encode.call({}, "x")).toThrow(TypeError);
   });
+
+  test("preserves surrogate pairs and lone surrogates straddling the 65,536-unit chunk boundary", () => {
+    const prefix = "a".repeat(65535);
+    const pairBytes = enc.encode(prefix + "\uD83D\uDE00z");
+    expect(pairBytes.length).toBe(65535 + 4 + 1);
+    expect(Array.from(pairBytes.subarray(65535))).toEqual([0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+
+    const loneBytes = enc.encode(prefix + "\uD800z");
+    expect(loneBytes.length).toBe(65535 + 3 + 1);
+    expect(Array.from(loneBytes.subarray(65535))).toEqual([0xEF, 0xBF, 0xBD, 0x7A]);
+  });
 });

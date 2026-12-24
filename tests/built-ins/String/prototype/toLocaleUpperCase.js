@@ -33,4 +33,12 @@ describe("String.prototype.toLocaleUpperCase", () => {
   test("preserves astral characters with an explicit locale", () => {
     expect("a\u{1F600}".toLocaleUpperCase("en")).toBe("A\u{1F600}");
   });
+
+  test("preserves Turkish and Lithuanian mappings across piece boundaries", () => {
+    for (const prefixLen of [16382, 16383, 16384, 16385]) {
+      const prefix = "a".repeat(prefixLen);
+      expect((prefix + "i").toLocaleUpperCase("tr")).toBe("A".repeat(prefixLen) + "\u0130");
+      expect((prefix + "i\u0307").toLocaleUpperCase("lt")).toBe("A".repeat(prefixLen) + "I");
+    }
+  });
 });

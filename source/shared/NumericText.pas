@@ -9,6 +9,9 @@ uses
 
   BigInteger;
 
+type
+  TNumericCancelCheck = function: Boolean;
+
 function CreateInvariantFormatSettings: TFormatSettings;
 
 // Uses each compiler's native RTL name for parsing an unsigned 64-bit value.
@@ -50,6 +53,12 @@ function NumberToString(const AValue: Double): string;
 // constant folding can share a single implementation instead of each keeping
 // its own partial parser.
 function StringToNumber(const AText: string): Double;
+function TryDecimalTextToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+function TryStringToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
 
 // The value of a NonDecimalIntegerLiteral's text (0b, 0o or 0x and its
 // digits, no sign, no whitespace and no separators), or NaN when it is not
@@ -1261,6 +1270,377 @@ begin
 
   // StrDecimalLiteral, or NaN when the text is not a StringNumericLiteral.
   Result := DecimalTextToNumber(Trimmed);
+end;
+
+const
+  NUMERIC_CHARS_POLL_STEPS = 16384;
+
+function TryDecimalComponentsSlice(const AChars: PWideChar;
+  const AStart, ALength: Integer; const ACancel: TNumericCancelCheck;
+  out AComponents: TDecimalComponents; out AValid: Boolean): Boolean;
+var
+  Index, StopIndex, StoredDigits, TrailingIndex, PollLeft: Integer;
+  HasAnyDigit, ExponentNegative, HasExponent: Boolean;
+  FractionDigits, DroppedDigits, ExponentValue: Int64;
+  Character: Char;
+begin
+  Result := True;
+  AValid := False;
+  AComponents.Negative := False;
+  AComponents.DigitCount := 0;
+  AComponents.DecimalExponent := 0;
+  AComponents.HasTruncatedNonZero := False;
+  Index := AStart;
+  StopIndex := AStart + ALength;
+  StoredDigits := 0;
+  HasAnyDigit := False;
+  FractionDigits := 0;
+  DroppedDigits := 0;
+  PollLeft := NUMERIC_CHARS_POLL_STEPS;
+
+  if Index < StopIndex then
+  begin
+    if AChars[Index] = '-' then
+    begin
+      AComponents.Negative := True;
+      Inc(Index);
+    end
+    else if AChars[Index] = '+' then
+      Inc(Index);
+  end;
+
+  while Index < StopIndex do
+  begin
+    Character := AChars[Index];
+    if not IsDecimalDigit(Character) then
+      Break;
+    HasAnyDigit := True;
+    AppendSignificantDigit(AComponents, StoredDigits, DroppedDigits, Character);
+    Inc(Index);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := NUMERIC_CHARS_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
+  end;
+
+  if (Index < StopIndex) and (AChars[Index] = '.') then
+  begin
+    Inc(Index);
+    while Index < StopIndex do
+    begin
+      Character := AChars[Index];
+      if not IsDecimalDigit(Character) then
+        Break;
+      HasAnyDigit := True;
+      Inc(FractionDigits);
+      AppendSignificantDigit(AComponents, StoredDigits, DroppedDigits,
+        Character);
+      Inc(Index);
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := NUMERIC_CHARS_POLL_STEPS;
+        if Assigned(ACancel) and ACancel() then
+          Exit(False);
+      end;
+    end;
+  end;
+
+  if not HasAnyDigit then
+    Exit;
+
+  ExponentValue := 0;
+  ExponentNegative := False;
+  HasExponent := False;
+  if (Index < StopIndex) and
+     ((AChars[Index] = 'e') or (AChars[Index] = 'E')) then
+  begin
+    HasExponent := True;
+    Inc(Index);
+    if (Index < StopIndex) and
+       ((AChars[Index] = '+') or (AChars[Index] = '-')) then
+    begin
+      ExponentNegative := AChars[Index] = '-';
+      Inc(Index);
+    end;
+    if (Index >= StopIndex) or not IsDecimalDigit(AChars[Index]) then
+      Exit;
+    while (Index < StopIndex) and IsDecimalDigit(AChars[Index]) do
+    begin
+      Character := AChars[Index];
+      if ExponentValue < DECIMAL_EXPONENT_CLAMP then
+      begin
+        ExponentValue := ExponentValue * 10 + Ord(Character) - Ord('0');
+        if ExponentValue > DECIMAL_EXPONENT_CLAMP then
+          ExponentValue := DECIMAL_EXPONENT_CLAMP;
+      end;
+      Inc(Index);
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := NUMERIC_CHARS_POLL_STEPS;
+        if Assigned(ACancel) and ACancel() then
+          Exit(False);
+      end;
+    end;
+  end;
+
+  if Index < StopIndex then
+    Exit;
+  if StoredDigits = 0 then
+  begin
+    AValid := True;
+    Exit(True);
+  end;
+
+  if HasExponent and ExponentNegative then
+    ExponentValue := -ExponentValue;
+  AComponents.DecimalExponent := ExponentValue - FractionDigits + DroppedDigits;
+
+  if AComponents.HasTruncatedNonZero then
+  begin
+    AComponents.Digits[StoredDigits] := '1';
+    Inc(StoredDigits);
+    Dec(AComponents.DecimalExponent);
+  end
+  else
+  begin
+    TrailingIndex := StoredDigits;
+    while (TrailingIndex > 1) and
+          (AComponents.Digits[TrailingIndex - 1] = '0') do
+    begin
+      Dec(TrailingIndex);
+      Inc(AComponents.DecimalExponent);
+    end;
+    StoredDigits := TrailingIndex;
+  end;
+
+  AComponents.DigitCount := StoredDigits;
+  AValid := True;
+end;
+
+function TryDecimalTextToNumberSlice(const AChars: PWideChar;
+  const AStart, ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+var
+  Components: TDecimalComponents;
+  DecimalOrder: Int64;
+  DigitsText: string;
+  Valid: Boolean;
+begin
+  if not TryDecimalComponentsSlice(AChars, AStart, ALength, ACancel,
+    Components, Valid) then
+  begin
+    ANumber := NaN;
+    Exit(False);
+  end;
+  if not Valid then
+  begin
+    ANumber := NaN;
+    Exit(True);
+  end;
+  if Components.DigitCount = 0 then
+  begin
+    ANumber := SignedZero(Components.Negative);
+    Exit(True);
+  end;
+  if TryFastDecimalToNumber(Components, ANumber) then
+    Exit(True);
+
+  DecimalOrder := Int64(Components.DigitCount) +
+    Components.DecimalExponent - 1;
+  if DecimalOrder > DOUBLE_MAXIMUM_DECIMAL_ORDER then
+  begin
+    ANumber := SignedInfinity(Components.Negative);
+    Exit(True);
+  end;
+  if DecimalOrder < DOUBLE_MINIMUM_DECIMAL_ORDER then
+  begin
+    ANumber := SignedZero(Components.Negative);
+    Exit(True);
+  end;
+
+  SetString(DigitsText, PChar(@Components.Digits[0]),
+    Components.DigitCount);
+  ANumber := ExactDecimalToNumber(DigitsText,
+    Integer(Components.DecimalExponent), Components.Negative);
+  Result := True;
+end;
+
+function TryDecimalTextToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+begin
+  Result := TryDecimalTextToNumberSlice(AChars, 0, ALength, ACancel, ANumber);
+end;
+
+function SliceEqualsInfinity(const AChars: PWideChar;
+  const AStart: Integer): Boolean;
+begin
+  Result := (AChars[AStart] = 'I') and (AChars[AStart + 1] = 'n') and
+    (AChars[AStart + 2] = 'f') and (AChars[AStart + 3] = 'i') and
+    (AChars[AStart + 4] = 'n') and (AChars[AStart + 5] = 'i') and
+    (AChars[AStart + 6] = 't') and (AChars[AStart + 7] = 'y');
+end;
+
+function TryNonDecimalIntegerSlice(const AChars: PWideChar;
+  const AStart, ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double; out AMatched: Boolean): Boolean;
+var
+  Radix, MaxSignificantDigits, Index, StopIndex, DigitValue, FirstNonZero,
+    SigLen, PollLeft: Integer;
+  Digits: string;
+  IntegerValue: TBigInteger;
+begin
+  Result := True;
+  AMatched := False;
+  ANumber := NaN;
+  if (ALength < 2) or (AChars[AStart] <> '0') then
+    Exit;
+
+  case AChars[AStart + 1] of
+    'b', 'B':
+      begin
+        Radix := 2;
+        MaxSignificantDigits := 1024;
+      end;
+    'o', 'O':
+      begin
+        Radix := 8;
+        MaxSignificantDigits := 342;
+      end;
+    'x', 'X':
+      begin
+        Radix := 16;
+        MaxSignificantDigits := 256;
+      end;
+  else
+    Exit;
+  end;
+
+  AMatched := True;
+  if ALength < 3 then
+    Exit;
+
+  StopIndex := AStart + ALength;
+  FirstNonZero := -1;
+  PollLeft := NUMERIC_CHARS_POLL_STEPS;
+  for Index := AStart + 2 to StopIndex - 1 do
+  begin
+    DigitValue := HexDigitValue(AChars[Index]);
+    if (DigitValue < 0) or (DigitValue >= Radix) then
+      Exit;
+    if (FirstNonZero < 0) and (DigitValue <> 0) then
+      FirstNonZero := Index;
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := NUMERIC_CHARS_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
+  end;
+
+  if FirstNonZero < 0 then
+  begin
+    ANumber := 0.0;
+    Exit(True);
+  end;
+
+  SigLen := StopIndex - FirstNonZero;
+  if SigLen > MaxSignificantDigits then
+  begin
+    ANumber := Infinity;
+    Exit(True);
+  end;
+
+  SetString(Digits, PChar(@AChars[FirstNonZero]), SigLen);
+  case Radix of
+    2: IntegerValue := TBigInteger.FromBinaryString(Digits);
+    8: IntegerValue := TBigInteger.FromOctalString(Digits);
+  else
+    IntegerValue := TBigInteger.FromHexString(Digits);
+  end;
+  ANumber := IntegerValue.ToDouble;
+end;
+
+function TryStringToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+var
+  StartIndex, EndIndex, TrimmedLength, PollLeft: Integer;
+  Matched: Boolean;
+begin
+  ANumber := NaN;
+  StartIndex := 0;
+  EndIndex := ALength - 1;
+  PollLeft := NUMERIC_CHARS_POLL_STEPS;
+
+  while (StartIndex <= EndIndex) and
+        IsECMAScriptWhitespaceCodePoint(Ord(AChars[StartIndex])) do
+  begin
+    Inc(StartIndex);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := NUMERIC_CHARS_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
+  end;
+
+  while (EndIndex >= StartIndex) and
+        IsECMAScriptWhitespaceCodePoint(Ord(AChars[EndIndex])) do
+  begin
+    Dec(EndIndex);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := NUMERIC_CHARS_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
+  end;
+
+  TrimmedLength := EndIndex - StartIndex + 1;
+  if TrimmedLength <= 0 then
+  begin
+    ANumber := 0.0;
+    Exit(True);
+  end;
+
+  if (TrimmedLength = 8) and SliceEqualsInfinity(AChars, StartIndex) then
+  begin
+    ANumber := Infinity;
+    Exit(True);
+  end;
+  if TrimmedLength = 9 then
+  begin
+    if (AChars[StartIndex] = '+') and
+       SliceEqualsInfinity(AChars, StartIndex + 1) then
+    begin
+      ANumber := Infinity;
+      Exit(True);
+    end;
+    if (AChars[StartIndex] = '-') and
+       SliceEqualsInfinity(AChars, StartIndex + 1) then
+    begin
+      ANumber := NegInfinity;
+      Exit(True);
+    end;
+  end;
+
+  if not TryNonDecimalIntegerSlice(AChars, StartIndex, TrimmedLength, ACancel,
+    ANumber, Matched) then
+    Exit(False);
+  if Matched then
+    Exit(True);
+
+  Result := TryDecimalTextToNumberSlice(AChars, StartIndex, TrimmedLength,
+    ACancel, ANumber);
 end;
 
 end.
