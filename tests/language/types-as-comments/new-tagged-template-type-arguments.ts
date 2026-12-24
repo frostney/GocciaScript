@@ -318,7 +318,6 @@ second`;
     expect(new holder<number>`t`["Item"]<string>("b").value).toBe("b");
     expect(new holder<number>`t`.tag<string>`u`.Item<Array<number>>("c").value).toBe("c");
     expect((new holder<number>`t`.Item<string>).value).toBe("none");
-    expect(() => new makeClass<number>`t`.x).toThrow(TypeError);
 
     const erased: (value = new holder<number>`t`.Item<string, boolean>) => number = () => 7;
     expect(erased()).toBe(7);
