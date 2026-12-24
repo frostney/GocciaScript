@@ -1248,8 +1248,10 @@ LAttempt:
   Top := 0;
   Entries := 0;
   RepeatDepth := 0;
-  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before }
-  Dec(NextPoll, StepCount);
+  { the step limit counts per attempt; the countdown to the next look goes on from the attempt before, and an
+    attempt's clearing of the capture slots brings the look closer by a step per four slots, so that a pattern of
+    thousands of groups looks as often as one of a few }
+  Dec(NextPoll, StepCount + SlotCount shr 2);
   StepCount := 0;
   if UseBits then BitsReset(C) else MemoReset(C);
 

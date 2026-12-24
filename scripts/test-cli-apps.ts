@@ -12800,9 +12800,15 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
 /**
  * The regular expression calls of #3336: one search, and the native loops of matches that replace, split and the
  * global match make. `call` runs on `text`, which `build(scale)` makes, and grows with the scale. The work starts at
- * about 50 ms in a production build.
+ * about 50 ms in a production build. `setup(scale)` runs before the work starts, in the control too: the compile of
+ * a pattern of many groups, which is not what the case is about.
  */
-const REGEXP_DEADLINE_CASES: { name: string; build: (scale: number) => string; call: string }[] = [
+const REGEXP_DEADLINE_CASES: {
+  name: string;
+  build: (scale: number) => string;
+  setup?: (scale: number) => string;
+  call: string;
+}[] = [
   // a search whose every start position backtracks over a run of "a"s: the matcher's own steps, at one start
   { name: "A search", build: (scale) => `("a".repeat(5000) + "c").repeat(${2 * scale})`, call: "/(?:a|x)*b/.test(text)" },
   // a lookbehind that walks back from every start position: each of its runs stays below one look's steps
@@ -12813,6 +12819,13 @@ const REGEXP_DEADLINE_CASES: { name: string; build: (scale: number) => string; c
   { name: "A nested lookahead", build: (scale) => `"a".repeat(${1_500 * scale})`, call: "/(?=a(?=[a]{0,10000}Z))/.test(text)" },
   // a back reference compares its whole group in one step of the matcher: few steps, each as long as the input
   { name: "A back reference", build: (scale) => `"a".repeat(${10_000 * scale})`, call: "/^(a*)\\1b/.test(text)" },
+  // a pattern of 20,000 groups, whose start positions take few steps each but clear 40,002 capture slots
+  {
+    name: "A search for a pattern of many groups",
+    build: (scale) => `"a".repeat(${2_000 * scale})`,
+    setup: () => 'const re = new RegExp("(?:x" + "(a?)".repeat(20000) + ")|ac");',
+    call: "re.test(text)",
+  },
   { name: "A global match", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.match(/a/g).length" },
   { name: "A global replace", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: 'text.replace(/a/g, "b").length' },
   // each match's search stays below one look of the matcher, and the result is short: the loop that collects the
@@ -12823,6 +12836,14 @@ const REGEXP_DEADLINE_CASES: { name: string; build: (scale: number) => string; c
     call: 'text.replace(/(?:a|aa)*b/g, "c").length',
   },
   { name: "A split at a pattern", build: (scale) => `"a".repeat(${1_000_000 * scale})`, call: "text.split(/a/).length" },
+  // a split at 1,000 positions, below one look of the loop, that pushes every group of a pattern whose groups grow
+  // with the scale, each search below one look of the matcher: only the groups bring a look of the loop before its end
+  {
+    name: "A split at a pattern of many groups",
+    build: () => '"b".repeat(1000)',
+    setup: (scale) => `const re = new RegExp("b" + "(a?)".repeat(${1_000 * scale}));`,
+    call: "text.split(re).length",
+  },
   // a needle that nearly matches at every position: finding the positions is most of the call. 10,000 matches or
   // more, as above
   {
@@ -12848,19 +12869,20 @@ const REGEXP_DEADLINE_CASES: { name: string; build: (scale: number) => string; c
 await section("Runner: a regular expression search or a loop of its matches under way when --timeout passes ends at the limit (#3336)...", async () => {
   const tmp = makeNativeTmp();
   try {
-    for (const [index, { name, build, call }] of REGEXP_DEADLINE_CASES.entries()) {
+    for (const [index, { name, build, setup, call }] of REGEXP_DEADLINE_CASES.entries()) {
       expectParseEndsNearDeadline(name, (scale) => {
         const script = join(tmp, `regexp-${index}.js`);
         const control = join(tmp, `regexp-${index}-control.js`);
         // the stop is the limit's abort: neither the catch nor the finally runs
+        const before = [`const text = ${build(scale)};`, ...(setup ? [setup(scale)] : [])];
         writeFileSync(script, [
-          `const text = ${build(scale)};`,
+          ...before,
           'console.log("parsing");',
           `try { const value = ${call}; console.log("finished " + value); }`,
           'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
           "",
         ].join("\n"));
-        writeFileSync(control, [`const text = ${build(scale)};`, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        writeFileSync(control, [...before, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
         return { script, control, args: [] };
       });
     }
@@ -12869,13 +12891,22 @@ await section("Runner: a regular expression search or a loop of its matches unde
   }
 });
 
+/** Linux on x86-64, the only platform with a JIT: there the runs with it compile each function at its first entry. */
+const MATCH_LOOP_JIT = process.platform === "linux" && process.arch === "x64";
+
+/** The environment of a run with the JIT, which compiles at once where there is one, or with GOCCIA_JIT=0 (#3336). */
+function matchLoopEnv(jitOff: boolean, extra: Record<string, string> = {}): Record<string, string | undefined> {
+  if (jitOff) return { ...process.env, GOCCIA_JIT: "0", ...extra };
+  return MATCH_LOOP_JIT ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", ...extra } : { ...process.env, ...extra };
+}
+
 /**
  * Whether `script` runs to its end under --max-instructions=`budget`, with GOCCIA_JIT=0 when `jitOff` (#3336). A run
  * that printed "finished" can still meet the limit with the instructions after it, which the run's end counts.
  */
 function finishesWithin(script: string, budget: number, jitOff: boolean): boolean {
   const proc = spawnSync([resolve(RUNNER), script, `--max-instructions=${budget}`], {
-    stdout: "pipe", stderr: "pipe", timeout: 180_000, env: jitOff ? { ...process.env, GOCCIA_JIT: "0" } : process.env,
+    stdout: "pipe", stderr: "pipe", timeout: 180_000, env: matchLoopEnv(jitOff),
   });
   const out = proc.stdout.toString() + proc.stderr.toString();
   if (proc.exitCode === 0 && out.includes("finished")) return true;
@@ -12915,11 +12946,19 @@ await section("Runner: a loop of regular expression matches charges --max-instru
       ["settled", (count) => [`const text = "a".repeat(${count / 10});`, "for (const _ of Array(10)) text.match(/a/g);"]],
     ];
     for (const [name, lines] of loops) {
+      // in a function, which the JIT compiles where there is one: the count must be the same once compiled
       const write = (count: number): string => {
         const script = join(tmp, `${name}-${count}.js`);
-        writeFileSync(script, [...lines(count), 'console.log("finished");', ""].join("\n"));
+        writeFileSync(script, ["const run = () => {", ...lines(count), "};", "run();", 'console.log("finished");', ""].join("\n"));
         return script;
       };
+      if (MATCH_LOOP_JIT) {
+        const compiled = spawnSync([resolve(RUNNER), write(300), "--max-instructions=1000000"], {
+          stdout: "pipe", stderr: "pipe", env: matchLoopEnv(false, { GOCCIA_JITMAP: "1" }),
+        });
+        if (!/^jitmap \S+ \d+ base run len /m.test(compiled.stderr.toString()))
+          throw new Error(`${name}: the baseline JIT should compile run\n${compiled.stderr.toString().slice(0, 2000)}`);
+      }
       // 10,000 matches spend a budget of 5,000 and fit one of 1,000,000 (a loop used to cost nothing but its call)
       const many = write(10_000);
       const spent = parseLimitRun([many, "--max-instructions=5000"]);

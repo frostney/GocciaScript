@@ -1493,7 +1493,8 @@ end;
 
 { 22.2.6.14 for an unmodified RegExp (and RegExp's own species): the sticky splitter is unobservable }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen, PollLeft, Owed: Integer;
+var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen: Integer;
+  PollLeft, Owed, Weight: Integer;
   Lim: Int64; V: TValue;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(TNativeFn(ObjOf(StrSplitOrig)^.Native)(Args, Argc, Res));
@@ -1522,11 +1523,14 @@ begin
   P := 0; Q := 0;
   PollLeft := MATCH_LOOP_POLL_STEPS;
   Owed := 0;
+  { each part pushes all of the pattern's captures: a pattern of many groups looks sooner, by a position per 64
+    groups }
+  Weight := 1 + C^.M.CaptureCount shr 6;
   while Q < SLen do
   begin
     { a look at the run's limits every MATCH_LOOP_POLL_STEPS positions tried, each part split off one instruction
       unit }
-    Dec(PollLeft);
+    Dec(PollLeft, Weight);
     if (PollLeft <= 0) and not PollMatchLoop(PollLeft, Owed) then begin PopRoots(1); Exit(False); end;
     S := StrOf(Args[0]);
     Sc := C^.M;
