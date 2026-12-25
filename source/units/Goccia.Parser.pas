@@ -18052,8 +18052,11 @@ begin
     // a regular expression there.
     if not AInExpression and SlashGivenBack then
     begin
+      // Only once the type is complete: after `number |` it goes on across
+      // the line break, as for any other token, and the `/` is refused in it.
       if (BracketStack.Count = 0) and FAutomaticSemicolonInsertion and
-         HasLineTerminatorBeforePeek then
+         HasLineTerminatorBeforePeek and (FCurrent - 1 >= StartIndex) and
+         not TypeTokenExpectsOperand(FCurrent - 1, StartIndex, nil) then
         Exit;
       // A committed annotation reads it as the operator it is, and refuses it
       // below.

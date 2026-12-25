@@ -5052,6 +5052,8 @@ console.log("A slash where only a punctuator can follow...");
       { desc: "a type alias's list closed twice", source: `type T<U>> = number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
       { desc: "a type alias's list closed by >>=", source: `type T<U>>= number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
       { desc: "an ambient function's list closed by >>=", source: `declare function f<T>>= 2 (): void;\n${after}`, message: functionParen, line: 1, column: 22, flags: [] },
+      // A type that is not complete goes on across a line break under ASI.
+      { desc: "a slash on the line after a type that is not complete", source: `let x: number |\n/=a/.test("=a");\n${after}`, message: '"/=" is not valid type syntax', line: 2, column: 1, flags: ["--compat-asi"] },
       // A `>>` inside an object type closes no list there.
       { desc: "a >> inside an object type in a type alias's list", source: `type T<U extends { a: X>> }> = 1;\n${after}`, message: 'Unexpected ">>" in type syntax', line: 1, column: 24, flags: [] },
       // ADR 0332: a type that starts with a `/` is refused at it
