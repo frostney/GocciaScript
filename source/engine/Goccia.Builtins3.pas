@@ -152,10 +152,10 @@ function Symbol_For(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue; K: PStr; I: Integer;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
-  K := Atomize(StrOf(S));
+  if not AtomizeChecked(StrOf(S), K) then Exit(False);
   I := GetOwnSlot(ObjOf(SymbolRegistry), K);
   if I >= 0 then begin Res := GetSlot(ObjOf(SymbolRegistry), I); Exit(True); end;
-  S := NewSymbolValue(StrToUnicode(K));
+  if not NewSymbolOfChecked(K, S) then Exit(False);
   PushRoot(S);
   AddProperty(ObjOf(SymbolRegistry), K, S, pfDefault);
   Res := RootAt(TempTop - 1);
@@ -398,7 +398,7 @@ begin
 end;
 
 function Object_Is(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var A, B: TValue; X, Y: Double;
+var A, B: TValue; X, Y: Double; Cmp: Integer;
 begin
   A := Arg(Args, Argc, 1); B := Arg(Args, Argc, 2);
   if IsNumber(A) and IsNumber(B) then
@@ -407,7 +407,12 @@ begin
     if IsNaN(X) or IsNaN(Y) then Res := MkBool(IsNaN(X) and IsNaN(Y))
     else Res := MkBool((X = Y) and ((X <> 0) or ((PQWord(@X)^ shr 63) = (PQWord(@Y)^ shr 63))));
   end
-  else Res := MkBool(StrictEquals(A, B));
+  else
+  begin
+    Cmp := StrictEqualsStatus(A, B);
+    if Cmp < 0 then Exit(PollDeadlineLimits);
+    Res := MkBool(Cmp <> 0);
+  end;
   Result := True;
 end;
 
