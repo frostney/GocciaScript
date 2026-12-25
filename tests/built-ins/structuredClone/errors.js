@@ -112,6 +112,19 @@ test("a DOMException clone keeps the original's stack", () => {
   expect(clone.stack).toBe(exception.stack);
 });
 
+// the stack is the one the engine wrote (HTML: a string that represents the
+// exception's [[Stack]]), read from its own data property: a getter a script
+// put in its place is not called
+test("a DOMException clone does not call a stack getter", () => {
+  const exception = new DOMException("x", "AbortError");
+  let calls = 0;
+  Object.defineProperty(exception, "stack", { get() { calls++; throw new Error("the getter ran"); }, configurable: true });
+  const clone = structuredClone(exception);
+  expect(calls).toBe(0);
+  expect(clone.name).toBe("AbortError");
+  expect(typeof clone.stack).toBe("string");
+});
+
 test("a DOMException clone has no own name, message or code", () => {
   const clone = structuredClone(new DOMException("m", "DataCloneError"));
   expect(Object.keys(clone)).toEqual([]);

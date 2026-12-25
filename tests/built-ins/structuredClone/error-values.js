@@ -20,6 +20,21 @@ test("clones a plain Error as an Error", () => {
   expect(typeof clone.stack).toBe("string");
 });
 
+// HTML gives the clone "an implementation-defined string that represents
+// value.[[Stack]]": the stack the engine wrote, its own data property. A
+// getter a script put in its place is not called
+test("copies an own stack and calls no stack getter", () => {
+  const original = new Error("boom");
+  original.stack = "the stack";
+  expect(structuredClone(original).stack).toBe("the stack");
+  let calls = 0;
+  Object.defineProperty(original, "stack", { get() { calls++; throw new Error("the getter ran"); }, configurable: true });
+  const clone = structuredClone(original);
+  expect(calls).toBe(0);
+  expect(clone.message).toBe("boom");
+  expect(typeof clone.stack).toBe("string");
+});
+
 test("keeps the constructor of a standard error type", () => {
   expect(structuredClone(new TypeError("t")) instanceof TypeError).toBe(true);
   expect(structuredClone(new RangeError("r")) instanceof RangeError).toBe(true);
