@@ -897,6 +897,8 @@ begin
       begin
         Res.ErrorMessage := 'the test report could not be read';
         Res.SuiteErrors := 1;
+        SetLength(Res.FailedTests, Length(Res.FailedTests) + 1);
+        Res.FailedTests[High(Res.FailedTests)] := ShownName + ': ' + Res.ErrorMessage;
       end
       else
       begin
@@ -1370,7 +1372,11 @@ begin
           WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults), ',', FFinalizationError)
       else
         WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
-    end;
+    end
+    { no test ran, and a file failed outside one (a describe that threw or timed out): the reasons, as the JSON
+      report's failedTests names them }
+    else if JoinFailedTests(FResults) <> '' then
+      WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
   end;
   if IsJsonOutput then
     WriteResultsJSON('', IsCompactJsonOutput, ATiming, AMemory)

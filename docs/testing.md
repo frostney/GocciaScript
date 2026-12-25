@@ -653,7 +653,7 @@ The `GocciaTestRunner` program:
    installed host, and collects results.
 6. Frees the file's engine (`TGocciaEngine.Destroy`), and its heap with it, on the thread that ran the file. Every file starts on a fresh heap; there is no collection between files.
 7. Aggregates pass/fail/skip counts across all files.
-8. Prints a summary with total statistics.
+8. Prints a summary with total statistics and a `Failed Tests:` line that names each failure, a test's or a file's, with the text of the JSON report's `failedTests`. A file that failed outside a test, such as a `describe` callback that threw or timed out (`Describe "broken": Error: in the describe`), a top-level throw or rejection, a parse error, a failed import or a spent limit, is named there whether or not any test ran. A file with no test fails nothing and adds nothing to the line.
 
 ## CLI Behavior Tests (CI Integration)
 

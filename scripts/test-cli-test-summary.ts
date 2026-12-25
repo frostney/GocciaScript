@@ -46,8 +46,63 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
         throw new Error(`Finalization summary mismatch (attributed=${attributed}):\n${output}${proc.stderr.toString()}`);
       }
     }
+    verifyFailureReasons(binary, tmp);
   } finally {
     clean(tmp);
+  }
+}
+
+/**
+ * A file that fails outside a test names its reason in the text summary as the JSON report's failedTests names it,
+ * whether or not any test ran (#3545): a describe that throws or times out, a rejected top-level await, a file that
+ * does not parse, an import that fails, alone, together and beside a passing file. A file with no test fails nothing.
+ */
+function verifyFailureReasons(binary: string, tmp: string): void {
+  const files: Record<string, string> = {
+    "throws.js": 'describe("broken", () => { throw new Error("in the describe"); });\n',
+    "slow.js": 'describe("slow", () => {\n' +
+      "  const end = Date.now() + 2000;\n" +
+      "  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() > end }) }) }) {}\n" +
+      '  test("never collected", () => {});\n' +
+      "});\n",
+    "rejects.js": 'await Promise.reject(new Error("at the top level"));\ntest("never collected", () => {});\n',
+    "unparsed.js": 'test("t", () => { expect(1).toBe(1);\n',
+    "imports.js": 'import { x } from "./missing.js";\ntest("t", () => { expect(x).toBe(1); });\n',
+    "empty.js": "const nothing = 1;\n",
+    "passes.js": 'test("passes", () => { expect(1).toBe(1); });\n',
+  };
+  for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
+  const cases: { files: string[]; reasons: string[] }[] = [
+    { files: ["throws.js"], reasons: ['Describe "broken": Error: in the describe'] },
+    { files: ["slow.js"], reasons: ['Describe "slow": describe timed out after 100ms'] },
+    { files: ["rejects.js"], reasons: ["rejects.js: Error: at the top level"] },
+    { files: ["unparsed.js"], reasons: ['unparsed.js: Expected "}" after function body'] },
+    { files: ["imports.js"], reasons: ['imports.js: Error: Module not found: "./missing.js"'] },
+    { files: ["empty.js"], reasons: [] },
+    { files: ["throws.js", "slow.js", "empty.js"],
+      reasons: ['Describe "broken": Error: in the describe', 'Describe "slow": describe timed out after 100ms'] },
+    { files: ["throws.js", "passes.js"], reasons: ['Describe "broken": Error: in the describe'] },
+    { files: ["rejects.js", "throws.js", "passes.js"],
+      reasons: ["rejects.js: Error: at the top level", 'Describe "broken": Error: in the describe'] },
+  ];
+  for (const { files: names, reasons } of cases) {
+    for (const jobs of [1, 2]) {
+      const args = [resolve(binary), "-P", "--no-progress", "--describe-timeout=100", `--jobs=${jobs}`, ...names];
+      const text = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const json = spawnSync([...args, "--output=compact-json"], { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const output = normalizeLineEndings(text.stdout.toString());
+      const report = JSON.parse(json.stdout.toString()) as { files: { failedTests: string[] }[] };
+      const named = report.files.flatMap(file => file.failedTests);
+      const summary = output.split("\n").filter(line => line.startsWith("Test Results Failed Tests:"));
+      const expectedExit = reasons.length > 0 ? 1 : 0;
+      const expectedSummary = reasons.length > 0 ? [`Test Results Failed Tests: ${reasons.join(",")}`] : [];
+      if (text.exitCode !== expectedExit || json.exitCode !== expectedExit ||
+          JSON.stringify(named) !== JSON.stringify(reasons) ||
+          JSON.stringify(summary) !== JSON.stringify(expectedSummary)) {
+        throw new Error(`Failure reasons mismatch (${names.join(" ")}, jobs=${jobs}, text exit=${text.exitCode}, ` +
+          `json exit=${json.exitCode}):\nJSON failedTests: ${JSON.stringify(named)}\n${output}${text.stderr.toString()}`);
+      }
+    }
   }
 }
 
