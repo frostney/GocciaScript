@@ -206,8 +206,9 @@ Everything else needs a `read` grant covering the canonical path:
   inside the project (`ShadowRealm.prototype.importValue` counts as computed);
 - a `bytes` or data import outside the project.
 
-A computed specifier is detected at compile time: the bytecode compiler emits
-`OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode.
+A computed `import()` specifier is detected at compile time: the bytecode
+compiler emits `OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode. An
+`importValue` call is marked when it runs, whatever its specifier.
 
 A **deny** removes the exemption too. A deny scope covering a project file
 refuses even its static imports, and an unscoped `read` deny refuses every host
@@ -251,7 +252,10 @@ path the alias maps it to.
 
 A denial raises a `PermissionDenied`, an `Error` subclass registered with the
 core error constructors; a refused dynamic `import()` or `fetch` rejects its
-promise with it rather than throwing. It is always the realm's own constructor, the one the
+promise with it rather than throwing. A refused `ShadowRealm.prototype.importValue`
+rejects with a `TypeError` of the calling realm instead, since no object may cross
+from the other realm; the host-side report still has the suggestion. A
+`PermissionDenied` is always the realm's own constructor, the one the
 host installed before any script ran: a script that replaces or deletes
 `globalThis.PermissionDenied` does not change the error a denial raises, and
 none of its code runs during the check.
@@ -277,17 +281,17 @@ settings resolve it, or an engine's `DiagnosticPathRoot`, relative to the root
 or as `<external>/<name>`:
 [Errors — Hidden paths](errors.md#hidden-paths)) and how to grant it: `--allow-read=<dir>`
 or `"allow-read"` in a `permissions` block for a read the capability does not
-cover (with a note that a computed `import()` is outside the module graph),
+cover (with a note that a computed `import()` and `importValue` are outside the module graph),
 `--allow-ffi[=<dir>]` for a library, `--allow-net=<host>` or `private` for a
 host. When a deny refused the request it names the deny instead: the read or
 ffi deny covering the path, or the net deny scope that matched the host
 (`refused by the net deny example.com`, `127.0.0.0/8`, or `private`), since
 no allow can override it.
 The suggestion also travels on the error object (never as a guest-visible
-property), so a denial that surfaces through a rejected `import()` or
-`fetch()` promise still reports it. A denial is located at the
+property), so a denial that surfaces through a rejected `import()`,
+`importValue` or `fetch()` promise still reports it. A denial is located at the
 guest request that caused it: the `import` or `export … from` declaration, the
-`import()` expression, or the `fetch()`/`FFI.open()` call — each at the
+`import()` expression, or the `importValue()`/`fetch()`/`FFI.open()` call — each at the
 position the parser records for that expression.
 
 ## Audit events
@@ -341,12 +345,12 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.Grants`, `.Allows`, `.AllowsPath`, `.AllowsUnscoped`, `.AllowsNetHost`, `.AllowsNetAddress`, `.NodeModulesCeiling`, `.DeniesAll`, `.DeniesPath`, `.DeniesNodeModules`, `.AllowsProviderPackage`, `.ProviderPackageDenyScope` | Queries |
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
-| `TGocciaEngine.Capabilities` | The run's set; set it before the host is prepared. With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
-| `Engine.ProjectRoot` | The exemption's project directory; override before running |
+| `TGocciaEngine.Capabilities` | The engine's set; set it before the host is prepared (later, it reaches module reads only). With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
-| `Engine.AuditSink` | Receives each capability decision of the run ([Capability Audit](capability-audit.md)) |
+| `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 
-The `import` capability's `node_modules` scope is answered by the run's resolver
+The `import` capability's `node_modules` scope is answered by the engine's resolver
 (`TGocciaEngine.Resolver`), which the CLI tools build with the set; see
 [Embedding — Bare Specifiers and node_modules](embedding.md#bare-specifiers-and-node_modules).
 
@@ -808,12 +812,14 @@ never reachable from the guest.
 - Symbolic links are refused rather than followed, anywhere in a copied tree:
   `Copy path is a symlink (not supported): <path>` (exit 1, see
   [ADR 0071](adr/0071-reject-symlinks-in-sandbox-seed-imports.md)).
+- Each copied directory is opened without following a link and held open while it is listed and read, and everything below it is opened from that open directory, never by its path again, so a directory or file another process swaps for a link during the copy is refused or not found, never read through (POSIX directory descriptors with `O_NOFOLLOW`). Windows reaches each name by its directory's path instead: the directory is held without delete sharing, so it cannot be renamed or deleted meanwhile, and a file or directory opened below it is kept only when the system reports it directly in that directory, so a junction put in on the way is refused. The WebAssembly build has no links and reaches everything by path. Links among the ancestors of the input itself are still followed. Each directory level holds one open descriptor (a handle on Windows) until its copy ends, so a tree deeper than the process's open-file limit fails with that reason.
+- A directory copy-in cannot open or list, the input itself included, ends the copy before the script runs, as an unreadable file does: `Copy path could not be read: <path> (<reason>)` (exit 1). So does a listing that fails part of the way. An empty directory is copied as an empty directory. The WebAssembly build cannot tell a listing that failed from an empty directory, so there an unlistable directory is copied empty.
 - Anything else that is neither a regular file nor a directory, such as a
   FIFO, a socket or a device, is refused without being read, so copy-in never
   waits on it: `Copy path is not a regular file (not supported): <path>`
-  (exit 1). Its type is judged from its name before anything is opened; on
-  POSIX the read checks the opened file again, so one swapped in after that
-  check is refused the same way.
+  (exit 1). Its type is judged before anything is opened; on POSIX the read
+  checks the opened file again, so one swapped in after that check is refused
+  the same way.
 
 The positional entry file is copied, without write-back, to `/<basename>` — unless it lies
 inside a copied input, in which case it runs at that input's sandbox path and is
@@ -846,6 +852,7 @@ the host paths they were copied from, including new files created inside a
   input, or outside every input, are reported as skipped; a run with
   no `--copy-rw` input writes nothing and prints no `write-back:` report;
 - a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate, or a character the locale's encoding cannot spell (any non-ASCII one under `C` or `POSIX`), is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md)); the same holds for the part of an input's own path that the write has to spell: a file input whose own name has such a character is skipped with `has a character in its path that this locale's encoding cannot spell`, and a config input whose route from its config's directory has one cannot be pinned, so once the run changes a file under it nothing is written. A command-line directory input is opened by its UTF-8 bytes, so its own path may have such a character (`--copy-rw d€` under ISO-8859-1) and its files are still written;
+- a file is written only under its own name. macOS's default volume and Windows fold letter case, macOS also treats a composed `é` and `e` with a combining accent as one name, and Windows also finds a file by its short 8.3 name or with trailing dots or spaces. When the host directory a write goes to already holds the name, or a directory on the way, under another spelling, the file is skipped with `the host directory already has README.md, which its volume does not tell apart from readme.md` (`… already has readme.md under another spelling …` when the held name could not be read, and `the host directory could not be listed to check how it spells …` with the system's reason when the directory could not be asked) and the run exits 1; other files are still written ([ADR 0341](adr/0341-write-back-writes-a-file-only-under-the-spelling-the-host-directory-holds.md)). So a new `readme.md` cannot replace a host `README.md`, and of two new names the volume holds for one, the first in the report's order is written; a rename that only changes case is skipped too. The directory is asked, not the volume, so where names keep their case both files are written; on POSIX one write-back lists each directory once, and again for any name not in that listing exactly as written. The input's own path is the one the user named and is not checked;
 - a symbolic link met at write-back, at the file or on its way, is refused
   and the run exits 1 (other files are still written): copy-in already
   refuses links, so one found then was planted during the run; so is a file below a path whose real path is unknown for a reason other than its length (a write goes one name at a time and has no path limit);

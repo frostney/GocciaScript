@@ -5886,6 +5886,67 @@ await section("Loader: ShadowRealm.importValue inherits the host module aliases.
   }
 });
 
+await section("Loader: ShadowRealm.importValue needs a read grant inside the project too...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "value.js"), "export const value = 7;\n");
+    writeFileSync(join(tmp, "entry.mjs"), [
+      'import { value } from "./value.js";',
+      'console.log("static: " + value);',
+      'const computed = ["./value", "js"].join(".");',
+      'for (const specifier of ["./value.js", computed]) {',
+      '  await new ShadowRealm().importValue(specifier, "value").then(',
+      '    (v) => console.log("importValue: " + v),',
+      '    (e) => console.log("importValue: " + (e instanceof TypeError)),',
+      "  );",
+      "}",
+      "",
+    ].join("\n"));
+    const audit = join(tmp, "audit.jsonl");
+    const runs: [string[], string, string][] = [
+      [[], "true", "deny"],
+      [["--allow-read=value.js"], "7", "allow"],
+      [["--allow-read=.", "--deny-read=other.js"], "7", "allow"],
+    ];
+    for (const [grants, answer, decision] of runs) {
+      const proc = spawnSync(
+        [resolve(RUNNER), "entry.mjs", "--unsafe-shadowrealm", `--audit-log=${audit}`, ...grants],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      const lines = proc.stdout.toString().split(/\r?\n/).filter((line) => /^(static|importValue): /.test(line));
+      const reads = readCapabilityEvents(audit).events
+        .filter((event) => event.kind === "read.file" && event.subject.endsWith("value.js"))
+        .map((event) => event.decision);
+      if (proc.exitCode !== 0 ||
+          lines.join() !== `static: 7,importValue: ${answer},importValue: ${answer}` ||
+          reads.join() !== `${decision},${decision}`)
+        throw new Error(`importValue with [${grants}]: ${lines.join()} and reads ${reads.join()}: ${proc.stderr.toString()}`);
+    }
+    writeFileSync(join(tmp, "uncaught.mjs"), 'await new ShadowRealm().importValue("./value.js", "value");\n');
+    const uncaught = spawnSync([resolve(RUNNER), "uncaught.mjs", "--unsafe-shadowrealm"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const report = uncaught.stdout.toString() + uncaught.stderr.toString();
+    if (uncaught.exitCode === 0 ||
+        !report.includes("TypeError: ShadowRealm.prototype.importValue: the module could not be loaded, or threw") ||
+        !report.includes("needs a read grant: --allow-read=") || !report.includes("uncaught.mjs:1:"))
+      throw new Error(`An uncaught importValue refusal should suggest the grant, got ${uncaught.exitCode}: ${report}`);
+
+    // the suggestion for an error the module itself throws stays out: the report does not show the message it is about
+    writeFileSync(join(tmp, "throws.js"), "const missing = undefined;\nmissing();\n");
+    writeFileSync(join(tmp, "imports.mjs"), 'import "./throws.js";\n');
+    writeFileSync(join(tmp, "realm.mjs"), 'await new ShadowRealm().importValue("./throws.js", "value");\n');
+    for (const [entry, suggests] of [["imports.mjs", true], ["realm.mjs", false]] as const) {
+      const threw = spawnSync([resolve(RUNNER), entry, "--unsafe-shadowrealm", "--allow-read=."],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const text = threw.stdout.toString() + threw.stderr.toString();
+      if (threw.exitCode === 0 || !text.includes("TypeError: ") || text.includes("Suggestion:") !== suggests)
+        throw new Error(`${entry} should report the module's error, got ${threw.exitCode}: ${text}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: relative aliases use the invocation or config directory...", async () => {
   const tmp = makeTmp();
   try {
@@ -12751,6 +12812,212 @@ await section("REPL: a line that throws takes its queued jobs and timers with it
     throw new Error(`REPL ran a thrown line's queued work with the next line: ${stdout}\n${stderr}`);
 });
 
+await section("REPL: each line has its own budget of virtual timers, and one that spends it is reported...", async () => {
+  // The session keeps one engine: what earlier lines fired must not keep a
+  // later line's timers from firing (#3509, ADR 0347).
+  const chain = (length: number) =>
+    `n = 0; next = () => { n = n + 1; if (n < ${length}) setTimeout(next, 1); }; setTimeout(next, 1); 0`;
+  const proc = spawnSync([REPL], {
+    stdin: new TextEncoder().encode([
+      "let n = 0; let next;",
+      chain(9000),
+      '"first " + n',
+      chain(9001),
+      '"second " + n',
+      chain(20000),
+      '"third " + n',
+      'setTimeout(() => console.log("TIMER " + "FIRED"), 1); 0',
+      "",
+    ].join("\n")),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  const out = `${proc.stdout.toString()}\n${proc.stderr.toString()}`;
+  const lines = replOutputLines(out);
+  for (const line of ["'first 9000'", "'second 9001'", "'third 10001'", "TIMER FIRED"])
+    if (!lines.includes(line)) throw new Error(`REPL should print ${JSON.stringify(line)}: ${out}`);
+  if (lines.filter((line) => line.includes("Timer limit reached: 10000 timers")).length !== 1)
+    throw new Error(`REPL should report the one line that spent its timers: ${out}`);
+});
+
+await section("TestRunner: a test that spends the budget of virtual timers fails with an error that names it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const endless = "const next = () => setTimeout(next, 1); next();";
+    const run = (name: string, source: string[], ...flags: string[]) => {
+      const file = join(tmp, name);
+      writeFileSync(file, `${source.join("\n")}\n`);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", ...flags], { stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+    };
+    const waiting = [
+      `test("waits", async () => { ${endless} await new Promise(() => {}); });`,
+      'test("has its own budget", async () => { await new Promise((resolve) => setTimeout(resolve, 1)); console.log("SECOND " + "TEST"); });',
+    ];
+    // Without a deadline of its own the test ends the file; with one, only
+    // the test fails and the next one runs.
+    const file = run("waits.test.js", waiting);
+    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit, got exit ${file.exitCode}:\n${file.out}`);
+    const single = run("deadline.test.js", waiting, "--test-timeout=60000");
+    if (single.exitCode !== 1 || !single.out.includes("Timer limit reached: 10000 timers") || !containsLine(single.out, "SECOND TEST"))
+      throw new Error(`TestRunner should fail only the test that spent its timers, got exit ${single.exitCode}:\n${single.out}`);
+    // A file whose top-level await spends its load's budget is told so too.
+    const load = run("load.test.mjs", [`${endless} await new Promise(() => {});`, 'test("never", () => {});']);
+    if (load.exitCode !== 1 || !load.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a loading file met, got exit ${load.exitCode}:\n${load.out}`);
+    // So is one that is a Script, whose import waits.
+    writeFileSync(join(tmp, "waits.mjs"), `export const never = 1; ${endless} await new Promise(() => {});\n`);
+    const script = run("script.test.js", ['import { never } from "./waits.mjs";', 'test("never", () => {});'], "--source-type=script");
+    if (script.exitCode !== 1 || !script.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a Script's import met, got exit ${script.exitCode}:\n${script.out}`);
+    // Nothing waits for what a body or a hook leaves: it is dropped.
+    const left = run("left.test.js", [`test("leaves a chain", () => { ${endless} });`, `afterAll(() => { ${endless} });`]);
+    if (left.exitCode !== 0)
+      throw new Error(`TestRunner should drop an endless chain nothing waits for, got exit ${left.exitCode}:\n${left.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that --test-timeout ends takes its timers with it, and the next test's run in order...", async () => {
+  // The deadline stops the test wherever it is, so also while the queue puts
+  // a timer in its place: nothing of that may reach the next test (#3509).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    const rounds = 6;
+    writeFileSync(
+      file,
+      `${Array.from({ length: rounds }, (_, round) => [
+        `test("stopped ${round}", () => {`,
+        '  setTimeout(() => console.log("LEFT " + "OVER"), 0);',
+        '  setInterval(() => console.log("LEFT " + "OVER"), 1);',
+        "  Array.from({ length: 1000000 }, (_, i) => clearTimeout(setTimeout(() => {}, 1000000 - i)));",
+        "});",
+        `test("next ${round}", async () => {`,
+        "  const ran = [];",
+        "  let ticks = 0;",
+        '  const interval = setInterval(() => { ran.push("tick"); if (++ticks === 3) clearInterval(interval); }, 10);',
+        "  [25, 5, 15, 35].forEach((delay) => setTimeout(() => ran.push(delay), delay));",
+        "  await new Promise((resolve) => setTimeout(resolve, 50));",
+        '  expect(ran).toEqual([5, "tick", 15, "tick", 25, "tick", 35]);',
+        "});",
+      ].join("\n")).join("\n")}\n`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== rounds || report.failed !== rounds || !failures.every((text) => text.includes("stopped") && text.includes("TIMEOUT")))
+      throw new Error(`TestRunner should fail only the stopped tests: ${JSON.stringify({ passed: report.passed, failures })}`);
+    if ((proc.stdout.toString() + proc.stderr.toString()).includes("LEFT OVER"))
+      throw new Error("TestRunner ran a timer a stopped test left");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: an exception in a timer of a test that --test-timeout ends, and a timer its jobs start, are not the next test's...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", async () => {
+  setTimeout(() => { throw new Error("of the stopped test"); }, 0);
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  Promise.resolve().then(() => setTimeout(() => { throw new Error("of a job it queued"); }, 0));
+  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}
+});
+afterEach(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+test("next", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(1).toBe(1);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the drain of a test that --test-timeout ends does not go on inside the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", () => {
+  setTimeout(() => {
+    Promise.resolve().then(() => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+  }, 0);
+});
+test("next", async () => {
+  let ticks = 0;
+  await new Promise((resolve) => {
+    const interval = setInterval(() => { if (++ticks === 3) { clearInterval(interval); resolve(); } }, 1);
+  });
+  expect(ticks).toBe(3);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "described.test.js");
+    writeFileSync(
+      file,
+      `
+const ran = [];
+const interval = setInterval(() => {
+  ran.push("tick");
+  if (ran.length === 1) {
+    describe("slow", () => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+    clearTimeout(setTimeout(() => {}, 1));
+  }
+  if (ran.length === 6) clearInterval(interval);
+}, 10);
+[5, 15, 25, 35, 45].forEach((delay) => setTimeout(() => ran.push(delay), delay + 5));
+setTimeout(() => console.log("ORDER " + ran.join(" ")), 100);
+`,
+    );
+    const reportFile = join(tmp, "report.json");
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${reportFile}`, "--describe-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    const failures: string[] = JSON.parse(readFileSync(reportFile, "utf8")).files[0].failedTests;
+    if (failures.length !== 1 || !failures[0].includes("describe timed out after 60ms") || !output.includes("ORDER tick 5 15 tick 25 tick 35 45"))
+      throw new Error(`TestRunner should end the describe and go on with the timers in order: ${JSON.stringify(failures)}\n${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
   // Without a test runner a timer's exception is an uncaught error, as a
   // throwing queued callback is: the line fails with it, located where it
@@ -16443,6 +16710,35 @@ await section("Runner sandbox mode: readFileSync is refused at the memory limit 
   }
 });
 
+await section("Runner sandbox mode: fs reads and writes bytes without reading the global ArrayBuffer...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          "const proto = ArrayBuffer.prototype;",
+          "let reads = 0;",
+          'Object.defineProperty(globalThis, "ArrayBuffer", { get() { reads++; throw new Error("read"); }, configurable: true });',
+          'fs.writeFileSync("/out.bin", new Uint8Array([1, 2, 3]));',
+          'const bytes = fs.readFileSync("/out.bin");',
+          'console.log(reads, Object.getPrototypeOf(bytes.buffer) === proto, bytes.join(","));',
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const stdout = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || stdout !== "0 true 1,2,3")
+      throw new Error(`Sandbox mode fs should make its buffers with the realm's ArrayBuffer.prototype and read no global, expected "0 true 1,2,3", got ${proc.exitCode}: ${stdout} ${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: aliases and import maps resolve sandbox module paths...", async () => {
   const tmp = makeNativeTmp();
   try {
@@ -18545,6 +18841,213 @@ const expectSandboxUsageError = (label: string, run: SandboxRun, needle: string)
   if (run.exitCode !== 2 || !run.stderr.includes(`Error: ${needle}`))
     throw new Error(`${label} should exit 2 with ${JSON.stringify(needle)} on stderr, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
 };
+
+await section("Runner sandbox mode: a directory copy-in cannot read ends the copy, and an empty one is copied empty (#2911)...", async () => {
+  const tmp = makeNativeTmp();
+  const SCRIPT = [
+    'import { readdirSync, writeFileSync } from "fs";',
+    'console.log(JSON.stringify({ tree: readdirSync("/tree"), sub: readdirSync("/tree/sub"), empty: readdirSync("/tree/empty") }));',
+    'writeFileSync("/tree/sub/new.txt", "new");',
+  ].join("\n");
+  // A project directory holding the tree and the script, and for the config route its goccia.json.
+  const makeProject = (name: string, config?: object): { tree: string; entry: string } => {
+    const tree = join(tmp, name, "tree");
+    mkdirSync(join(tree, "ok"), { recursive: true });
+    mkdirSync(join(tree, "sub"));
+    mkdirSync(join(tree, "empty"));
+    writeFileSync(join(tree, "c.txt"), "c");
+    writeFileSync(join(tree, "ok", "b.txt"), "b");
+    writeFileSync(join(tree, "sub", "a.txt"), "a");
+    writeFileSync(join(tmp, name, "ls.js"), SCRIPT);
+    if (config) writeFileSync(join(tmp, name, "goccia.json"), JSON.stringify(config));
+    return { tree, entry: join(tmp, name, "ls.js") };
+  };
+  const locked: string[] = [];
+  try {
+    const plain = makeProject("plain");
+    const configured = makeProject("configured", { sandbox: { "copy-rw": ["tree"] } });
+    const readable = runSandboxCli([plain.entry, "--copy", plain.tree]);
+    if (readable.exitCode !== 0 || !containsLine(readable.stdout, '{"tree":["c.txt","empty","ok","sub"],"sub":["a.txt"],"empty":[]}'))
+      throw new Error(`A readable tree with an empty directory should copy whole, got (exit ${readable.exitCode}):\n${readable.stdout}${readable.stderr}`);
+
+    // chmod takes read permission away only on POSIX, and never from root: there the rows below cannot be set up.
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      console.log("  skipped the unreadable directories: chmod does not take read permission away here");
+      return;
+    }
+    const routes: [string, { tree: string; entry: string }, string[]][] = [
+      ["--copy", plain, [plain.entry, "--copy", plain.tree, "--diff"]],
+      ["--copy-rw", plain, [plain.entry, "--copy-rw", plain.tree, "--diff"]],
+      ["the config's sandbox section", configured, [configured.entry, "-P", "--diff"]],
+    ];
+    for (const [label, project, args] of routes) {
+      for (const unreadable of [join(project.tree, "sub"), project.tree]) {
+        chmodSync(unreadable, 0o000);
+        locked.push(unreadable);
+        try {
+          const run = runSandboxCli(args, { cwd: tmp });
+          const what = `${label} with ${unreadable === project.tree ? "the input" : "a directory in it"} unreadable`;
+          if (run.exitCode !== 1 || !run.stderr.includes(`Error: Copy path could not be read: ${unreadable} (Permission denied)`))
+            throw new Error(`${what} should exit 1 naming the directory and the reason, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+          // The script never ran, so there is no listing, no diff and no write-back.
+          if (run.stdout !== "" || run.stderr.includes("write-back:"))
+            throw new Error(`${what} should stop before the script runs, got:\n${run.stdout}${run.stderr}`);
+        } finally {
+          chmodSync(unreadable, 0o755);
+          locked.pop();
+        }
+      }
+      if (existsSync(join(project.tree, "sub", "new.txt")))
+        throw new Error(`${label}: a run whose copy failed wrote a file back`);
+    }
+  } finally {
+    for (const path of locked) chmodSync(path, 0o755);
+    clean(tmp);
+  }
+});
+
+/** Whether the volume of `dir` finds a file created as `created` under the name `lookedUp`. */
+const volumeFinds = (dir: string, created: string, lookedUp: string): boolean => {
+  const probe = join(dir, "spelling-probe");
+  mkdirSync(probe);
+  try {
+    writeFileSync(join(probe, created), "probe");
+    return existsSync(join(probe, lookedUp));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+};
+
+// é composed (U+00E9) and as e followed by a combining acute accent (U+0301).
+const COMPOSED = "caf\u00e9.txt";
+const DECOMPOSED = "cafe\u0301.txt";
+
+await section("Runner sandbox mode: write-back writes a file only under its own spelling, never over another a volume folds to it (#2887)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const foldsCase = volumeFinds(tmp, "Probe.txt", "probe.txt");
+    const foldsNormalization = volumeFinds(tmp, DECOMPOSED, COMPOSED);
+    const tree = join(tmp, "tree");
+    const entry = join(tmp, "main.js");
+    // Runs `lines` as the script over a fresh tree holding `files`, with tree copied by --copy-rw.
+    const runOver = (files: Record<string, string>, lines: string[], extra: string[] = []): SandboxRun => {
+      rmSync(tree, { recursive: true, force: true });
+      mkdirSync(tree);
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(tree, name)), { recursive: true });
+        writeFileSync(join(tree, name), text);
+      }
+      writeFileSync(entry, ['import fs from "fs";', ...lines].join("\n"));
+      return runSandboxCli([entry, "--copy-rw", tree, ...extra], { cwd: tmp });
+    };
+    const refusal = (path: string, held: string, name: string): string =>
+      `write-back: ${path}: the host directory already has ${held}, which its volume does not tell apart from ${name}`;
+    const names = (dir: string): string => readdirSync(dir).sort().join("|");
+    const expectLines = (what: string, run: SandboxRun, exitCode: number, lines: string[]): void => {
+      for (const line of lines)
+        if (!containsLine(run.stderr, line))
+          throw new Error(`${what}: stderr should include ${JSON.stringify(line)}, got (exit ${run.exitCode}):\n${run.stderr}`);
+      if (run.exitCode !== exitCode)
+        throw new Error(`${what}: should exit ${exitCode}, got ${run.exitCode}:\n${run.stdout}${run.stderr}`);
+    };
+
+    if (foldsCase) {
+      // A new file whose name the host holds in another case.
+      const readme = runOver({ "README.md": "the host file the script never wrote" }, [
+        'fs.writeFileSync("/tree/readme.md", "new file written by the script");',
+      ], ["--diff=json"]);
+      expectLines("readme.md beside README.md", readme, 1, [
+        refusal(join(tree, "readme.md"), "README.md", "readme.md"),
+        "write-back: 0 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "README.md" || readFileSync(join(tree, "README.md"), "utf8") !== "the host file the script never wrote")
+        throw new Error(`readme.md beside README.md changed the host file: ${names(tree)}`);
+      // The diff still lists what the script did.
+      if (!JSON.parse(readme.stdout).changes.some((c: any) => c.kind === "create" && c.path === "/tree/readme.md"))
+        throw new Error(`readme.md beside README.md: the diff should list the created file, got: ${readme.stdout}`);
+
+      // Two new names the volume holds for one: the first in the report's order is written.
+      const notes = runOver({}, [
+        'fs.writeFileSync("/tree/Notes.txt", "from Notes.txt");',
+        'fs.writeFileSync("/tree/notes.txt", "from notes.txt");',
+      ]);
+      expectLines("Notes.txt and notes.txt", notes, 1, [
+        `write-back: ${join(tree, "Notes.txt")}`,
+        refusal(join(tree, "notes.txt"), "Notes.txt", "notes.txt"),
+        "write-back: 1 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "Notes.txt" || readFileSync(join(tree, "Notes.txt"), "utf8") !== "from Notes.txt")
+        throw new Error(`Notes.txt and notes.txt left ${names(tree)}`);
+
+      // A directory whose name differs only in case.
+      const docs = runOver({ "Docs/a.txt": "a" }, [
+        'fs.mkdirSync("/tree/docs");',
+        'fs.writeFileSync("/tree/docs/b.txt", "b");',
+      ]);
+      expectLines("docs/b.txt beside Docs", docs, 1, [
+        refusal(join(tree, "docs", "b.txt"), "Docs", "docs"),
+        "write-back: 0 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "Docs" || names(join(tree, "Docs")) !== "a.txt")
+        throw new Error(`docs/b.txt beside Docs left ${names(tree)} and ${names(join(tree, "Docs"))}`);
+
+      // A rename that only changes the case, beside an edit and a delete: the edit is written, the delete and the
+      // rename are not.
+      const renamed = runOver({ "a.txt": "a before", "kept.txt": "kept before", "gone.txt": "gone" }, [
+        'fs.renameSync("/tree/a.txt", "/tree/A.txt");',
+        'fs.writeFileSync("/tree/kept.txt", "kept after");',
+        'fs.rmSync("/tree/gone.txt");',
+      ]);
+      expectLines("a rename from a.txt to A.txt", renamed, 1, [
+        refusal(join(tree, "A.txt"), "a.txt", "A.txt"),
+        `write-back: ${join(tree, "kept.txt")}`,
+        "write-back: 1 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "a.txt|gone.txt|kept.txt" || readFileSync(join(tree, "a.txt"), "utf8") !== "a before" ||
+          readFileSync(join(tree, "kept.txt"), "utf8") !== "kept after")
+        throw new Error(`a rename from a.txt to A.txt left ${names(tree)}`);
+
+      // The input's own name is the user's: a config that names it in another case still writes under it.
+      const project = join(tmp, "project");
+      mkdirSync(join(project, "tree"), { recursive: true });
+      writeFileSync(join(project, "tree", "a.txt"), "before");
+      writeFileSync(join(project, "main.js"), 'import fs from "fs";\nfs.writeFileSync("/Tree/a.txt", "after");\n');
+      writeFileSync(join(project, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["Tree"] } }));
+      const configured = runSandboxCli([join(project, "main.js"), "-P"], { cwd: project });
+      if (configured.exitCode !== 0 || readFileSync(join(project, "tree", "a.txt"), "utf8") !== "after")
+        throw new Error(`A config input named in another case should be written back, got (exit ${configured.exitCode}):\n${configured.stderr}`);
+    } else {
+      // Where names keep their case, both files are written, as before.
+      const both = runOver({ "README.md": "host" }, [
+        'fs.writeFileSync("/tree/readme.md", "new");',
+        'fs.writeFileSync("/tree/Notes.txt", "from Notes.txt");',
+        'fs.writeFileSync("/tree/notes.txt", "from notes.txt");',
+      ]);
+      expectLines("names that differ only in case on a volume that keeps case", both, 0, [
+        "write-back: 3 file(s) written, 0 skipped",
+      ]);
+      if (names(tree) !== "Notes.txt|README.md|notes.txt|readme.md" || readFileSync(join(tree, "README.md"), "utf8") !== "host")
+        throw new Error(`names that differ only in case left ${names(tree)}`);
+      console.log("  skipped the folded-case rows: this host's temporary directory keeps letter case");
+    }
+
+    if (foldsNormalization) {
+      const accents = runOver({ [DECOMPOSED]: "decomposed on the host" }, [
+        `fs.writeFileSync("/tree/${COMPOSED}", "composed");`,
+      ]);
+      expectLines("a composed name beside a decomposed one", accents, 1, [
+        refusal(join(tree, COMPOSED), DECOMPOSED, COMPOSED),
+        "write-back: 0 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== DECOMPOSED || readFileSync(join(tree, DECOMPOSED), "utf8") !== "decomposed on the host")
+        throw new Error(`a composed name beside a decomposed one changed the host file`);
+    } else {
+      console.log("  skipped the normalisation row: this host's temporary directory keeps composed and decomposed names apart");
+    }
+  } finally {
+    clean(tmp);
+  }
+});
 
 await section("Runner: host mode provides neither fs nor goccia...", async () => {
   const tmp = makeNativeTmp();

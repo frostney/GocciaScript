@@ -227,7 +227,7 @@ function EntryOfCell(P: PObj; S: Integer): Integer;
 var A: PAccessor;
 begin
   A := PAccessor(PtrOf(GetSlot(P, S)));
-  Result := Integer(ObjOf(A^.Getter)^.Pad and $00FFFFFF);
+  Result := Integer(ObjOf(A^.Getter)^.Pad and MAX_NATIVE_DATA);
 end;
 
 { the slot of entry E's property while it still holds E's placeholder, else -1 }
