@@ -236,8 +236,8 @@ The engine has no growth gate. Array elements and overflow property slots are or
 collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
 stops doubling near the limit: when twice the capacity would not fit, an array's elements and an object's overflow
 slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer stops doubling the
-same way, and is reserved first (below): when twice the result would not fit without a collection, the buffer is the
-result and a sixteenth more, or the result alone.
+same way, and is reserved first (below): when twice the result does not fit, before any collection or after the one
+that reserving the result runs, the buffer is the result and a sixteenth more, or the result alone.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
@@ -253,16 +253,17 @@ runs on; one a little smaller that the engine's own baseline already leaves no r
 ends within the limit outside a reservation, such as `Goccia.gc()` in the script's `catch`, resets the count only when
 it leaves less than the last refusal's collection did
 ([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
-buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response` body (`Goccia.Fetch`), the sandbox's file
-reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once (`ArrayCreate`, `new Array(n)`, a
-longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
+buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response`'s body, URL, status text and headers
+(`Goccia.Fetch`), the sandbox's file reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once
+(`ArrayCreate`, `new Array(n)`, a longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
 strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap and `join`, `JSON.stringify` and
 `replace` copy from their buffers, a substring of 32 or more code units copied out of a string built by
 concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `split`, a RegExp match's results and
 the legacy `RegExp.lastMatch` family reach; `SubStringValue` throws its refusal, and a `match` with the `g` flag
-throws it itself once `lastIndex` is set), the new buffer a concatenation of 256 or more code units grows into
-(`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal), and a
+throws it itself once `lastIndex` is set), the new buffer a concatenation of more than 512 code units grows into
+(`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal; a
+shorter result's buffer has the least capacity, 1,024 code units, and is made at once, as a short string is), and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
 `toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
 `Object.prototype.toString`, and the host functions' results (`StrFromUnicodeChecked` in `Goccia.VM`, which
