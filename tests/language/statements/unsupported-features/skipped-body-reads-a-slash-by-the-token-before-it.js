@@ -3,7 +3,8 @@ description: >
   In a function body that warning mode skips, a `/` divides after an operand
   and begins a regular expression after a token that ends none: an operator,
   the `}` of a block, the `)` of a statement's head and keywords such as
-  `typeof`. The code after the body runs.
+  `typeof`. After the `}` of a function expression it divides, and after a
+  function declaration's it begins one. The code after the body runs.
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -61,6 +62,18 @@ describe.runIf(hasGoccia)("a skipped body reads a slash by the token before it",
       return g(4) / h();
     }
     const after = 14 / 7;
+    expect(after).toBe(2);
+  });
+
+  test("the } of a function expression ends an operand, and a declaration's a statement", () => {
+    function f(x) {
+      const g = function () {} / 2;
+      const h = [async function () {} / 2, function* () {} / 2];
+      function k() {}
+      /}/.test(x);
+      return g;
+    }
+    const after = 16 / 8;
     expect(after).toBe(2);
   });
 });

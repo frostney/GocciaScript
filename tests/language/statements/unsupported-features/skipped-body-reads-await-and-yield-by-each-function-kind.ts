@@ -1,8 +1,9 @@
 /*---
 description: >
-  In a TypeScript body that warning mode skips, a nested function, method or
-  arrow with type parameters or a return type has a kind of its own: in its
-  body `await` and `yield` are operators or names by that kind. The code
+  In a TypeScript body that warning mode skips, a function declared with
+  `function` that has type parameters or a return type has a kind of its
+  own, and `await` and `yield` read by it; in an async or generator method
+  or arrow they are operators. A function type is no function. The code
   after the body runs.
 features: [parser-warnings, unsupported-features, types-as-comments]
 ---*/
@@ -42,5 +43,14 @@ describe.runIf(hasGoccia)("a skipped TypeScript body reads await and yield by ea
     }
     const after: number = 6 / 3;
     expect(after).toBe(2);
+  });
+
+  test("a function type in an annotation or in type arguments", () => {
+    function f(s: string): void {
+      async function g(): Promise<void> { const m: () => void = await /}/.exec(s); }
+      async function h(): Promise<void> { f<() => void>(await /}/); }
+    }
+    const after: number = 9 / 3;
+    expect(after).toBe(3);
   });
 });

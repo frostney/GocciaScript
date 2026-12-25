@@ -784,8 +784,8 @@ console.log("A body that warning mode skips...");
   // parses with the warning policy of the run and skips the body of a
   // `for (;;)` loop there, through the same step as a function's body; a
   // function declaration it reads instead. On x86_64 Linux one parse of
-  // 4,000 lines took 1.14 times as long as eight of 500, and with a copy
-  // that looks back over every earlier token at each `(` 7.86 times;
+  // 4,000 lines took 1.16 times as long as eight of 500, and with a copy
+  // that looks back over every earlier token at each `(` 7.85 times;
   // neither was measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-skipped-body-");
   try {

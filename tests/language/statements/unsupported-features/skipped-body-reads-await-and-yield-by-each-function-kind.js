@@ -1,10 +1,11 @@
 /*---
 description: >
-  A function, method or arrow inside a function body that warning mode skips
-  has a kind of its own: in its body `await` and `yield` are operators or
-  names by that kind, as they are in a body that is parsed, so a `/` after
-  one begins a regular expression or divides by it. The code after the body
-  runs.
+  In a function body that warning mode skips, `await` and `yield` are
+  operators inside a generator, an async function, method or arrow, or a
+  method or arrow in one, so a `/` after one begins a regular expression.
+  In a function declared with `function` whose head says it is not async,
+  `await` is a name up to an `async` in its body, so a `/` after it divides.
+  The code after the body runs.
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -49,17 +50,13 @@ describe.runIf(hasGoccia)("a skipped body reads await and yield by each function
     expect(after).toBe(2);
   });
 
-  test("a plain function or arrow inside an async one reads await as a name", () => {
+  test("a plain function inside an async one reads await as a name", () => {
     async function f() {
       function g() {
         let await = 6;
         return await / 2;
       }
-      const h = () => {
-        let await = 6;
-        return await / 3;
-      };
-      return g() + h();
+      return g();
     }
     const after = 12 / 6;
     expect(after).toBe(2);
@@ -99,5 +96,19 @@ describe.runIf(hasGoccia)("a skipped body reads await and yield by each function
     }
     const after = 14 / 7;
     expect(after).toBe(2);
+  });
+
+  test("a parenthesized branch, a key named class, a class after extends and an object after yield", () => {
+    function f(c, a, b, d, B) {
+      const g = c ? (a) : async (b) => await /}/;
+      const h = [c ? (a) : b < d, async y => await /}/];
+      const o = { class: "x", h: () => { a; b < c, async q => await /}/ } };
+      class A extends B(class {}) { async m() { await /}/ } }
+      class E extends class {} { async m() { await /}/ } }
+      return 4 / 2;
+    }
+    function* k(a) { yield { async m() { await /}/ } }; }
+    const after = 15 / 5;
+    expect(after).toBe(3);
   });
 });
