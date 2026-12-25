@@ -1367,7 +1367,7 @@ begin
           FormatDuration(ATiming.ExecuteTimeNanoseconds), FormatDuration(ATiming.TotalTimeNanoseconds)]));
     end;
     { also when no test ran, such as when a describe threw }
-    if (RunTests > 0) or (SuiteErrors > 0) then
+    if (RunTests > 0) or (Failed > 0) or (SuiteErrors > 0) then
       if FinalizationUnattributed then
         if JoinFailedTests(FResults) = '' then
           WriteLn('Test Results Failed Tests: ', FFinalizationError)

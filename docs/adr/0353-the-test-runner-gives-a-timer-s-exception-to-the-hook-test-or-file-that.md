@@ -21,21 +21,24 @@ that `afterEach` left without waiting for it ran inside the next test for the sa
 
 - **An exception goes to what started the timer:** the `beforeAll` or `afterAll` hooks, the test, or the loading file
   that ran at that time, whatever waits when the timer fires. A timer that another timer's callback starts belongs with
-  that one.
-- **One that no hook or test can take any more fails the file.** `beforeAll` and the loading file can leave a timer for
-  the tests, an interval for instance, so they do not drain. When it throws later, the hook has ended and the test it
-  runs in did not start it, so it is a suite error, "Uncaught exception outside a test", once for each timer. An
-  exception thrown while the file loads is one too.
+  that one. One that a promise reaction starts belongs to what runs then, as a rejection a reaction leaves does.
+- **One that no hook or test can take any more fails the file.** `beforeAll` does not drain, so the timers it leaves run
+  with the first test after it, as before, and so does an interval the file's own code leaves. When one throws there,
+  the hook has ended and the test did not start it, so it is a suite error, "Uncaught exception outside a test", once
+  for a timer and those its callbacks started. The first exception thrown while the file loads is one too.
 - **`afterEach` and `onTestFinished` are part of their test.** Once they have run, the timers they left run on a drain
   like the one after the body, before the next test starts, and one that throws fails the test.
 - **A nested suite's `afterAll` drains too,** because tests can follow it. The file's own `afterAll` does not: what it
   leaves runs after the report, as before.
 - **Each of these drains has a budget of its own,** as the one after the body.
-- **A hook that throws or rejects gives up the timers it left,** as before; `onTestFinished` hooks do too now.
+- **A hook that throws or rejects gives up the timers it left,** as before. An `onTestFinished` callback that does
+  gives up every timer and job the test's hooks have left by then.
 
 ## Consequences
 
 - A teardown whose timer throws fails its own test or file. Suites that passed with such a teardown fail now.
-- No test and no hook fails for a timer it did not start. The report of one that `beforeAll` left names no hook.
+- No test and no hook fails for a timer that an earlier hook, test or the loading file started, or that such a timer's
+  callback started. The report of one that `beforeAll` left names no hook.
+- A timer that `beforeAll` left is still dropped when the first test ends, as a leftover of that test is.
 - An interval or a timer that `afterEach` starts for the next test no longer reaches it; `beforeEach` is the place
   for that.
