@@ -2274,7 +2274,12 @@ function InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: Unicod
 var Obj, Keys, V: TValue; I, N: Integer; Name: UnicodeString;
 begin
   Result := False;
-  if not DataValue(Text, Ext, Obj) then begin Err := TakePendingText; Exit; end;
+  if not DataValue(Text, Ext, Obj) then
+  begin
+    DataParseFailed('the globals file "' + ShownSpecifier(Path) + '"');
+    Err := TakePendingText;
+    Exit;
+  end;
   if not IsObject(Obj) or (ObjOf(Obj)^.OKind = okArray) then
   begin
     Err := 'Globals file ' + ShownSpecifier(Path) + ' must contain an object';
@@ -2358,20 +2363,22 @@ begin
 end;
 
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
-var Text: UnicodeString; V: TValue;
+var Text, Path: UnicodeString; V: TValue;
 begin
   Result := False;
+  Path := UnicodeString(ExpandFileName(UTF8Encode(ManifestPath)));
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
-    Err := 'Cannot read the module manifest ' + ShownSpecifier(ManifestPath);
+    Err := 'Cannot read the module manifest ' + ShownSpecifier(Path);
     Exit;
   end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
   begin
+    DataParseFailed('the module manifest "' + ShownSpecifier(Path) + '"');
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(ExpandFileName(UTF8Encode(ManifestPath)))), Err);
+  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(UTF8Encode(Path))), Err);
 end;
 
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;

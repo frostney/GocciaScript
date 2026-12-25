@@ -384,9 +384,8 @@ begin
       if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
         RootConfigHeld, RootConfigText) then
       begin
-        { an error the host threw keeps its name (a refused read's PermissionDenied) }
-        if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          SetupError := ToWellFormedUTF16(HostError.ErrorName) + ': ' + ToWellFormedUTF16(HostError.ErrorText);
+        if LocatedSetupFailure(Engine, SetupError, HostError) then
+          raise ELocatedSetupFailure.CreateFor(Engine, FileName, SetupError, HostError);
         raise Exception.Create(SetupError);
       end;
       if not InstallBenchmarkAPI(Err) then
@@ -489,10 +488,20 @@ begin
       { an engine fault is no verdict on the file: it stops the run (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FileName, E);
-      { a file the host could not set up is one failed file (GocciaBenchmarkRunner's "Error loading") }
-      if not FParallel then
-        WriteLn(ErrOutput, 'Error: ', E.Message);
-      AssignErrorFileResult(Res, ShownName, E.Message);
+      { a file the host could not set up is one failed file (GocciaBenchmarkRunner's "Error loading"), reported as a
+        file that threw when the error says where it stands }
+      if E is ELocatedSetupFailure then
+      begin
+        if not FParallel then
+          WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
+        AssignErrorFileResult(Res, ShownName, ELocatedSetupFailure(E).Report);
+      end
+      else
+      begin
+        if not FParallel then
+          WriteLn(ErrOutput, 'Error: ', E.Message);
+        AssignErrorFileResult(Res, ShownName, E.Message);
+      end;
     end;
   end;
   Resolver.Free;

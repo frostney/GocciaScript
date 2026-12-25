@@ -599,7 +599,7 @@ begin
             if (J.P > J.N) or (J.S[J.P] <> ':') then begin FreeSubs; PopRoots(1); Exit(JErr(J, 'Expected '':'' after property name')); end;
             Inc(J.P);
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
-            K := AtomOf(T);
+            if not AtomOfChecked(T, K) then begin Sub.Free; FreeSubs; PopRoots(1); Exit(False); end;
             { 25.5.1.1: CreateDataProperty, the later of two equal names winning (__proto__ is an own property) }
             DefineOwn(RootAt(TempTop - 1), K, V, pfDefault);
             if J.Recs then
@@ -1276,11 +1276,14 @@ begin
         if not PollInterrupt then begin PopRoots(N); Exit(False); end;
         if not GetV(RootAt(TempTop - 2), IntAtom(I), V) then begin PopRoots(N); Exit(False); end;
         K := nil;
-        if IsString(V) then K := Atomize(StrOf(V))
+        if IsString(V) then
+        begin
+          if not AtomizeChecked(StrOf(V), K) then begin PopRoots(N); Exit(False); end;
+        end
         else if IsNumber(V) or (IsObject(V) and (ObjOf(V)^.OKind in [okNumber, okStringObj])) then
         begin
           if not ToStringV(V, V) then begin PopRoots(N); Exit(False); end;
-          K := Atomize(StrOf(V));
+          if not AtomizeChecked(StrOf(V), K) then begin PopRoots(N); Exit(False); end;
         end;
         if K <> nil then
         begin
