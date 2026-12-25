@@ -46,7 +46,8 @@ function LoadRulesOf(ModuleId: Integer): TLoadRules;
   (its top-level await settled through the microtasks and the host's ModuleHostTaskHook tasks), its namespace in NS;
   the jobs it leaves are the entry's. It loads by the rules SetHostLoadRules set }
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
-{ whether the entry RunModuleFile ran is still evaluating: its top-level await waits on what nothing settled }
+{ whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
+  waits on what nothing settled }
 function EntryEvaluationPending: Boolean;
 { the asynchronous module evaluations started so far, a mark for the next two }
 function ModuleEvaluationMark: Int64;
@@ -389,7 +390,7 @@ threadvar
   { the engine's table of module load failure records, keyed by each failure's error (RecordLoadFailure) }
   LoadFailureTable: TValue;
   JSModuleSourcesOn: Boolean;
-  { the evaluation promise of the entry RunModuleFile ran last }
+  { the evaluation promise of the entry RunModuleFile, or of the imports StartScriptImports, ran last }
   EntryEvalPromise: TValue;
   ResolveErrorV: TValue;
 
@@ -2774,6 +2775,7 @@ begin
   if PromiseStatus(RootAt(TempTop - 1), R) = 0 then
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
   Evaluation := RootAt(TempTop - 1);
+  EntryEvalPromise := Evaluation;
   PopRoots(1);
   Result := True;
 end;
