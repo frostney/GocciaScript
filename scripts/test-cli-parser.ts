@@ -3177,6 +3177,17 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a static declare method", "class C { static declare m() {} }\n", [], DECLARE_KIND, 1, 18],
     ["two declare fields with no semicolon between them", "class C { declare x: number y: string }\n", [],
       "Unexpected", 1, 29],
+
+    // Modifier orders (#2770): `async` and `accessor` stay next to the name,
+    // and a second `static` is a name.
+    ["async before static", "class C { async static m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
+    ["accessor before static", "class C { accessor static x = 1; }\n", [], 'Expected ";" after accessor declaration', 1, 27],
+    ["async before a TypeScript modifier", "class C { async public m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
+    ["static twice before a name", "class C { static static x = 1; }\n", [], MEMBER, 1, 25],
+    ["static twice around a TypeScript modifier", "class C { static public static x = 1; }\n", [], MEMBER, 1, 32],
+    ["declare on a line of its own without ASI", "class C {\ndeclare\nx: number;\n}\n", [], MEMBER, 3, 1],
+    ["a TypeScript modifier on a line of its own without ASI", "class C {\npublic\nx = 1;\n}\n", [], MEMBER, 3, 1],
+    ["readonly on a line of its own before static without ASI", "class C {\nreadonly\nstatic x = 1;\n}\n", [], MEMBER, 3, 1],
   ];
   for (const [desc, source, flags, messageIncludes, line, column] of cases)
     assertSyntaxError(source, desc, flags, { messageIncludes, line, column });

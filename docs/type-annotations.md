@@ -9,7 +9,7 @@
 - **Extension decides `<`** — A leading `<` is read as JSX or as a type parameter list by file extension, modeled on TypeScript with GocciaScript-specific extension rules (JSX is also recognized in `.js` and `.mjs`, and never in `.ts` or `.mts`)
 - **Restricted `!` productions** — Definite assignment and non-null assertions must sit on the same line as their operand, so ASI code keeps its usual meaning
 - **Namespaces run as tsc emits them** — `namespace N { ... }` is not a type: it runs as the code TypeScript compiles it to, with a lexical binding ([Namespaces](#namespaces))
-- **Class members as TypeScript reads them** — `declare` fields and a field's `!`, each read where TypeScript's parser reads it ([Class Members](#class-members))
+- **Class members as TypeScript reads them** — Modifiers in any order, `declare` fields, and a field's `!`, each read where TypeScript's parser reads it ([Class Members](#class-members))
 - **Bounded surface** — Parameter properties and angle-bracket assertions are deliberately unsupported
 
 The annotation surface is part of GocciaScript's language profile; see
@@ -202,6 +202,7 @@ class Box<T> implements Container {
   public value: T;
   private label?: string;
   readonly id: number = 1;
+  private static readonly KIND = "box";  // modifiers in any order
   declare tag: string;                   // a declare field defines nothing
   constructor(value: T) { this.value = value; }
   get(): T { return this.value; }
@@ -411,6 +412,10 @@ This only applies when ASI is enabled; see [Language](language.md#automatic-semi
 Both `!` forms are restricted productions: the `!` must appear on the same line as the binding or field name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
 
 ## Class Members
+
+A class member's modifiers are read as TypeScript 5.9.3's parser reads them (`parseModifiers` and `nextTokenCanFollowModifier`). TypeScript's erased modifiers (`public`, `protected`, `private`, `readonly`, `override`, `abstract` and `declare`) and `static` come in any order, followed by at most one of `accessor` and `async`, then `*`, or by `get` or `set`, then the member's name. TypeScript's checker reports an order other than its own (an accessibility modifier, `static`, `override`, `readonly`) and a modifier written twice, but its output is the same for each, so they are taken: `private static readonly x = 1` and `readonly static private x = 1` both define a static `x`. `async`, `accessor`, `*`, `get` and `set` stay next to the name, as in JavaScript: `async static m() {}` is a `SyntaxError`, as TypeScript's output for it is.
+
+A word that can be a modifier is the member's own name where what follows can only follow a name: `(`, `<`, `=`, `;`, `:`, `?`, `!` or `}` (`readonly = 1`, `declare() {}`, `static<T>() {}`, `async<T>(x: T) {}`). A second `static` is a name too (`public static static = 1`). `async`, `accessor` and TypeScript's modifiers are also the name before a line break, as TypeScript reads them only on the line of what follows: under ASI the member ends there (`public` on its own line is a field named `public`), and without ASI that is a missing `;`. `static`, `get` and `set` reach across a line break, except before a decorator under ASI, which starts the next member: `get` alone on a line before `@dec x = 1` is a field named `get`. A `<` on the line after a member's name continues it as a generic method, with or without ASI. A field's type ends at the `}` that closes the class body, as at `;` and `=`; a `}` that closes something in the type belongs to it (`class Point { x: number; y: { z: number } }`).
 
 A `declare` field (`declare x: number;`, `declare static y?: string`) defines nothing, on an instance or on the class, as TypeScript emits nothing for it; it can narrow an inherited property's type without replacing its value. What TypeScript's output would drop is a `SyntaxError` instead: an initializer (TS1039), a decorator (TS1206), and a computed name other than a literal or a dotted name such as `[Symbol.iterator]`, since the name is never evaluated (TS1166). `declare` on a method, an accessor, an `accessor` field or a private name is a `SyntaxError`, as in TypeScript's checker (TS1031, TS1243, TS18019).
 

@@ -12662,20 +12662,59 @@ var
     ];
   end;
 
-  // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
-  // restriction, so it names the member only when the next token cannot
-  // continue a static element, or under ASI before `@` on a new line:
-  // TC39 Decorators §15.7 ClassElement : DecoratorList(opt) `static` ...
-  // puts an element's decorators before `static`, never after it.
+  function LineBreakAfterCurrent: Boolean;
+  begin
+    EnsureToken(FCurrent, glgInputElementDiv);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
+    Result := (FCurrent + 1 < FTokens.Count) and
+      HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]);
+  end;
+
+  // Whether the current word, one that can be a modifier, is one here rather
+  // than the member's own name. TypeScript 5.9.3 reads a modifier only where
+  // the rest of a member can follow it (parseModifiers,
+  // nextTokenCanFollowModifier), and the ECMAScript grammar reads `static`,
+  // `async`, `accessor`, `get` and `set` the same way:
+  // - before a token that can only follow a name, the word is the name;
+  // - a word restricted to its line (`async` and `accessor`, ES2026 §15.8 and
+  //   TC39 Decorators §15.7, and TypeScript's erased modifiers, which
+  //   TypeScript reads only on the line of what follows) is the name before a
+  //   line break: ASI may end the member there, and without ASI a line break
+  //   ends no member, so that is a missing semicolon;
+  // - `static`, `get` and `set` reach across a line break, but under ASI they
+  //   are the name before a decorator on the next line: a decorator comes
+  //   before an element's modifiers, never after them (TC39 Decorators §15.7
+  //   ClassElement : DecoratorList(opt) `static` ...), so it starts the next
+  //   member.
+  function CurrentWordIsModifier(const ARestrictedToItsLine: Boolean): Boolean;
+  begin
+    if NextTokenFollowsClassMemberName then
+      Exit(False);
+    if not LineBreakAfterCurrent then
+      Exit(True);
+    if ARestrictedToItsLine then
+      Exit(False);
+    Result := not (FAutomaticSemicolonInsertion and
+      (FTokens[FCurrent + 1].TokenType = gttAt));
+  end;
+
   function IsStaticModifierStart: Boolean;
   begin
-    Result := Check(gttStatic) and
-      not NextTokenFollowsClassMemberName and
-      not (FAutomaticSemicolonInsertion and
-        (FCurrent + 1 < FTokens.Count) and
-        HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
-        (FTokens[FCurrent + 1].TokenType = gttAt));
+    Result := Check(gttStatic) and CurrentWordIsModifier(False);
   end;
+
+  // TypeScript's member modifiers, erased: `public`, `protected`, `private`,
+  // `readonly`, `override`, `abstract` and `declare`.
+  function IsErasedModifierStart: Boolean;
+  begin
+    Result := Check(gttIdentifier) and not Peek.ContainsEscape and
+      ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or
+       (Peek.Lexeme = KEYWORD_PRIVATE) or (Peek.Lexeme = KEYWORD_READONLY) or
+       (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT) or
+       (Peek.Lexeme = KEYWORD_DECLARE)) and
+      CurrentWordIsModifier(True);
+  end;
+
   // The name of a `declare` field is never evaluated, as TypeScript emits
   // nothing for the field: a computed name is accepted only when evaluating
   // it would do nothing either, a literal or a dotted name
@@ -12842,38 +12881,35 @@ begin
         end;
       end;
 
-      // TypeScript's member modifiers, erased. A word is the member's name
-      // instead when what follows it can only follow a name, as for `static`
-      // above: `abstract = 1`, `readonly() {}` and `declare = 1` are members
-      // so named.
+      // TypeScript's member modifiers, erased, and `static`, in any order
+      // and before `accessor`, `async`, `*`, `get` or `set`, which belong
+      // next to the name. TypeScript's parser takes them in any order and
+      // repeated, and its checker reports an order other than its own (an
+      // accessibility modifier, `static`, `override`, `readonly`) or a
+      // repeat; their meaning does not depend on either, so both are taken.
+      // A second `static` is the member's name, as in TypeScript.
       IsAbstract := False;
       IsDeclare := False;
       DeclareLine := 0;
       DeclareColumn := 0;
-      while Check(gttIdentifier) and not Peek.ContainsEscape and
-        ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or (Peek.Lexeme = KEYWORD_PRIVATE) or
-         (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT) or
-         (Peek.Lexeme = KEYWORD_DECLARE)) do
+      while True do
       begin
-        if NextTokenFollowsClassMemberName or
-           (FAutomaticSemicolonInsertion and (FCurrent + 1 < FTokens.Count) and
-            HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1])) then
-          Break;
-        if Peek.Lexeme = KEYWORD_ABSTRACT then
-          IsAbstract := True
-        else if (Peek.Lexeme = KEYWORD_DECLARE) and not IsDeclare then
+        if not IsStatic and IsStaticModifierStart then
+          IsStatic := True
+        else if IsErasedModifierStart then
         begin
-          IsDeclare := True;
-          DeclareLine := Peek.StartLine;
-          DeclareColumn := Peek.Column;
-        end;
+          if Peek.Lexeme = KEYWORD_ABSTRACT then
+            IsAbstract := True
+          else if (Peek.Lexeme = KEYWORD_DECLARE) and not IsDeclare then
+          begin
+            IsDeclare := True;
+            DeclareLine := Peek.StartLine;
+            DeclareColumn := Peek.Column;
+          end;
+        end
+        else
+          Break;
         Advance;
-      end;
-
-      if not IsStatic and IsStaticModifierStart then
-      begin
-        Advance;
-        IsStatic := True;
       end;
 
       MemberSourceLine := Peek.StartLine;
@@ -12884,9 +12920,7 @@ begin
       // `accessor` is the modifier unless the next token can only follow a
       // member's name or comes after a line break.
       if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) and
-         not NextTokenFollowsClassMemberName and
-         (FCurrent + 1 < FTokens.Count) and
-         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
+         CurrentWordIsModifier(True) then
       begin
         Advance;
         IsAccessor := True;
@@ -12902,9 +12936,7 @@ begin
       // comma.
       if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
          not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-         not NextTokenFollowsClassMemberName and
-         (FCurrent + 1 < FTokens.Count) and
-         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
+         CurrentWordIsModifier(True) then
       begin
         Advance;
         IsAsync := True;
