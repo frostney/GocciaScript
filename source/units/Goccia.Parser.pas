@@ -869,7 +869,7 @@ type
       const AOpenParenIndex: Integer = -1): Boolean;
     function DotContinuesAcrossLineBreak(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
-    function FollowsInferName(const ATokenIndex,
+    function TakesConstraintAcrossLineBreak(const ATokenIndex,
       ATypeStartIndex: Integer): Boolean;
     function TypeContinuesAcrossLineBreak(const ATokenIndex,
       ATypeStartIndex: Integer; const AClosesImportType: Boolean;
@@ -14476,15 +14476,23 @@ begin
     not NextLineStartsStatementAfterDot(ALexicalGoal);
 end;
 
-// Whether FTokens[ATokenIndex] is the name after `infer`, whose constraint's
-// `extends` may start the next line, as TypeScript's
-// tryParseConstraintOfInferType reads it.
-function TGocciaParser.FollowsInferName(const ATokenIndex,
+// Whether FTokens[ATokenIndex] is a name whose constraint's `extends` may
+// start the next line: the name after `infer`, as TypeScript's
+// tryParseConstraintOfInferType reads it, or a type parameter's, after the
+// '<' or ',' of its list or a modifier (`in`, `out`, `const`), as
+// parseTypeParameter reads it. Neither tests for a line break.
+function TGocciaParser.TakesConstraintAcrossLineBreak(const ATokenIndex,
   ATypeStartIndex: Integer): Boolean;
+var
+  Before: TGocciaToken;
 begin
-  Result := (ATokenIndex - 1 >= ATypeStartIndex) and
-    (FTokens[ATokenIndex - 1].TokenType = gttIdentifier) and
-    (FTokens[ATokenIndex - 1].Lexeme = KEYWORD_INFER);
+  if ATokenIndex < 1 then
+    Exit(False);
+  Before := FTokens[ATokenIndex - 1];
+  Result := (Before.TokenType in [gttLess, gttLeftShift, gttComma, gttIn,
+      gttConst]) or
+    ((Before.TokenType = gttIdentifier) and
+     ((Before.Lexeme = KEYWORD_INFER) or (Before.Lexeme = KEYWORD_OUT)));
 end;
 
 // Whether a type continues across a line break between FTokens[ATokenIndex] and
@@ -14498,9 +14506,10 @@ end;
 //   statement of its own (`typeof shapes.` / `let unit = 2`);
 // - Peek is an infix type operator (`|`, `&`, `=>`, `?`, `:`), or
 //   `is` continuing an `asserts` predicate target across the line break;
-//   `extends` continues only an `infer` name: TypeScript starts no
-//   conditional type at an `extends` after a line break, so under ASI
-//   `p: number` and then `extends = 1` are two class members;
+//   `extends` continues only the name of an `infer` or a type parameter
+//   (TakesConstraintAcrossLineBreak): TypeScript starts no conditional type
+//   at an `extends` after a line break, so under ASI `p: number` and then
+//   `extends = 1` are two class members;
 // - Peek is a leading '.' that qualifies FTokens[ATokenIndex]: a name or
 //   keyword (other than `true`, `false`, `null`, `void` and `this` when
 //   standing as whole types rather than entity or member names), or the ')' of
@@ -14519,7 +14528,7 @@ begin
   Result := TypeTokenExpectsOperand(ATokenIndex, ATypeStartIndex, Peek) or
     (TypeOperatorContinuesType(Peek) and
      ((Peek.TokenType <> gttExtends) or
-      FollowsInferName(ATokenIndex, ATypeStartIndex))) or
+      TakesConstraintAcrossLineBreak(ATokenIndex, ATypeStartIndex))) or
     ((Peek.TokenType = gttIdentifier) and (Peek.Lexeme = KEYWORD_IS) and
      IsAssertsTarget(ATokenIndex, ATypeStartIndex)) or
     ((Peek.TokenType = gttDot) and

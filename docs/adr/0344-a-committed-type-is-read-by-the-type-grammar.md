@@ -24,7 +24,9 @@ word:
 - a type that starts with an operator: `let x: ++ n = 1;`, `(x: number): + n++ => x` (#3470).
 
 Each new stop token or special case closed one shape and left the next. TypeScript's parser refuses every one of these
-sources, so no valid program depends on the erasure.
+sources but the #2688 ones, where its own semicolon insertion ends the type at the line break and runs the block; a
+program with no `--compat-asi` has no such insertion, and there the block was erased. No valid program depends on the
+erasure.
 
 ## Decision
 
@@ -39,8 +41,8 @@ sources, so no valid program depends on the erasure.
   next line and no `;` is `Unexpected "static" after the type "Foo"` at `static`, not an error at the end of the class.
 - **Expressions inside a type stay expressions.** A parameter's or a binding element's default and a computed property
   name hold an expression in TypeScript too. The token-level check reads them as it did; it records where each default
-  ends, and the reader steps over it. A `;` outside the expression's brackets is refused there
-  (`(x = 1; n++) => void`), because it would end the statement and erase the next one.
+  ends, and the reader steps over it. A `;` in the expression outside a function's or a class's body is refused there
+  (`(x = 1; n++) => void`, `(x = (1; n++)) => void`), because it would end the statement and erase the next one.
 - **A class field's type takes no call after it.** Under ASI the type ends at a line break, and a `(` on the next line
   would open a bodiless method of the same name that erases its parameters' defaults: `p: Foo` / `(n = 5);` is
   `Unexpected "(" after the type "Foo"`, as TypeScript reports it.
@@ -49,10 +51,15 @@ sources, so no valid program depends on the erasure.
   an accessor's body in an object type (TS1183), a decorator on a function type's parameter after the first (TS1206;
   TypeScript's parser refuses one on the first), the JSDoc type forms (`*`, `?T`, `T?` outside a tuple, `function(…)`,
   `Foo.<T>`, TS8020/17019/17020) and an empty type argument or type parameter list (`Foo<>`, TS1099/1098). An import
-  type's attribute value that is not a string, which TypeScript's parser reads as an expression, is refused too.
+  type's attribute value that is not a string, which TypeScript's parser reads as an expression and nothing in
+  TypeScript reports, is refused too, as is a `;` between its attributes.
 - **More lenient in three places that erase no code,** kept as the parser took them before: a function type as a member
   of a union or an intersection without parentheses (TS1385/1386), a type predicate at the top of any annotation, and a
   private name after `.` in a type query.
+- **Under ASI an `extends` on the line after a type starts no conditional type,** as in TypeScript: the type ends at
+  the break, in an annotation and in a skipped `type` alias alike, so a class member named `extends` on the next line
+  is a member of its own. It continues only the name of an `infer` or of a type parameter, whose constraint TypeScript
+  reads across a line break: `type A<T` / `extends string> = T`.
 - **Line breaks between tokens are found in the source text.** The reader and the parser's own line terminator test
   (`HasLineTerminatorBetween`, the type range reader's `BreakBefore`) look for a line terminator in the characters from
   the earlier token's last character up to the later token (`LineTerminatorBetween` in `Goccia.Token`), which says
@@ -61,8 +68,9 @@ sources, so no valid program depends on the erasure.
 ## Consequences
 
 - Code is no longer erased inside, before or after a committed type; each case above is a `SyntaxError` at its token,
-  in `.ts` and `.tsx`, with and without `--compat-asi`. A type nested more than 1,024 levels deep is left to the
-  token-level check, as types may nest deeper than expressions, so code inside one that deep is still erased.
+  in `.ts` and `.tsx`, with and without `--compat-asi`. A type nested more than 1,024 levels deep (256 in a WebAssembly
+  build) is left to the token-level check, as types may nest deeper than expressions, so code inside one that deep is
+  still erased.
 - A file that silences TypeScript's checker with `// @ts-nocheck` and holds one of the stricter forms above no longer
   runs.
 - Compared with TypeScript 5.9.3's parser over 110,000 generated files, every file this refuses and TypeScript accepts

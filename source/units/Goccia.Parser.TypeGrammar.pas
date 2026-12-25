@@ -44,10 +44,10 @@ unit Goccia.Parser.TypeGrammar;
 //
 // A computed property name and a parameter's default, `(x = a / b) => T`, hold
 // an expression in TypeScript too; the parser's token-level check
-// (ValidateTypeSyntaxTokens) has read it, and this steps over it. A ';'
-// outside its brackets is refused, as TypeScript's parser refuses it: the
-// token-level check steps over it, and it would end one statement and erase
-// the next, `(x = 1; n++) => void`.
+// (ValidateTypeSyntaxTokens) has read it, and this steps over it. A ';' in it
+// outside a function's or a class's body is refused, as TypeScript's parser
+// refuses it: the token-level check steps over it, and it would end one
+// statement and erase the next, `(x = 1; n++) => void`.
 //
 // The tokens are already lexed and the reader lexes nothing. It reads a '>>'
 // or '>>>' that closes type argument lists as that many '>', and a '<<' where a
@@ -1468,6 +1468,8 @@ begin
   if IsWord(KEYWORD_READONLY) then
     Next;
   Expect(gttLeftBracket, '"["', 'to open a mapped type''s key');
+  if not (TypeAt in BINDING_TOKENS) then
+    FailExpected('a name', 'as a mapped type''s key');
   Next;
   Expect(gttIn, '"in"', 'after a mapped type''s key');
   ReadType;
@@ -1656,8 +1658,10 @@ procedure TTypeGrammarReader.ReadTypeParameters;
 begin
   Next;
   repeat
+    // TS1098; after a ',' a '>' ends the loop below.
     if TypeAt = gttGreater then
-      FailExpected('a type parameter', 'before ">"');
+      Fail('A type parameter list cannot be empty',
+        SSuggestEmptyTypeParameterList);
     while IsModifierWord and NextCanFollowModifier(True) do
       Next;
     if not (TypeAt in BINDING_TOKENS) then
@@ -1754,30 +1758,56 @@ begin
 end;
 
 // The expression of a default or a computed property name, from AFrom up to,
-// not including, ATo, is one expression: a ';' outside its brackets, which
-// the token-level check steps over, would end a statement and start another,
-// `(x = 1; n++) => void`, that erasing the type would never run.
+// not including, ATo, is one expression: a ';' in it, which the token-level
+// check steps over, would end a statement and start another,
+// `(x = 1; n++) => void` or `(x = (1; n++)) => void`, that erasing the type
+// would never run. Only a function's or a class's body holds statements: a
+// '{' after `=>`, `class`, a closing bracket, a name or the end of a return
+// type (a literal, `this`, or `void` after its ':') opens one, as no object
+// literal follows those, and a ';' anywhere inside it is its own. Any other
+// '{' is an object literal.
 procedure TTypeGrammarReader.RefuseStatementEnd(const AFrom, ATo: Integer;
   const AWhat, AWhere: string);
 var
-  Depth, I: Integer;
+  Depth, BodyDepth, I: Integer;
 begin
   Depth := 0;
+  // The depth inside the outermost body, or -1 outside every body.
+  BodyDepth := -1;
   for I := AFrom to ATo - 1 do
     case FTokens.At(I).TokenType of
+      gttLeftBrace:
+        begin
+          if (BodyDepth < 0) and (I > AFrom) and
+             ((FTokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
+               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
+               gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
+               gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
+               gttTemplate, gttTemplateTail]) or
+              ((FTokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
+               (FTokens.At(I - 2).TokenType = gttColon))) then
+            BodyDepth := Depth;
+          Inc(Depth);
+        end;
       // A '}' that closes a template substitution is a gttRightBrace; the
       // span after it is the gttTemplateMiddle or gttTemplateTail.
-      gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
-      gttTemplateMiddle:
+      gttLeftParen, gttLeftBracket, gttTemplateHead, gttTemplateMiddle:
         Inc(Depth);
       gttRightParen, gttRightBracket, gttRightBrace:
-        Dec(Depth);
+        begin
+          Dec(Depth);
+          if Depth <= BodyDepth then
+            BodyDepth := -1;
+        end;
       gttSemicolon:
-        if Depth <= 0 then
+        if BodyDepth < 0 then
         begin
           FPosition := I;
           Sync;
-          FailExpected(AWhat, AWhere);
+          if Depth <= 0 then
+            FailExpected(AWhat, AWhere);
+          Fail('Unexpected ";" in an expression inside a type',
+            SSuggestNotTypeSyntax);
         end;
     else
       ;

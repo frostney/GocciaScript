@@ -142,6 +142,7 @@ const
   SSuggestNotTypeSyntax = 'A type holds no expression or statement, so this would be erased with it and never run: end the type before it, or write the code outside the type';
   SSuggestCodeAfterType = 'The type ends here, and what follows would be erased with it: end the statement after the type, or write the code outside it';
   SSuggestTypeOperandExpected = 'Write a type here';
+  SSuggestEmptyTypeParameterList = 'Name a type parameter between "<" and ">", or remove the empty "<>"';
   SSuggestModifierOnThisParameter = 'Remove the modifier: a "this" parameter only declares the type of "this"';
   SSuggestInitializerInType = 'A property in a type takes no initializer, so its code would never run: write the value in a class or an object';
   SSuggestAccessorBodyInType = 'An accessor in an object type has no body: end its signature with '';'' and write the body in a class or an object';

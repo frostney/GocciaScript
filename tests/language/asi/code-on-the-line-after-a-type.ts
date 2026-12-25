@@ -58,6 +58,36 @@ describe("ASI ends a complete type at the line break", () => {
     expect(new B().extends()).toBe(2)
   })
 
+  test("a type parameter's constraint may start the next line", () => {
+    type A<T
+      extends string> = T
+    type B<T, U
+      extends T> = U
+    type C<
+      in T
+      extends string> = { take: (x: T) => void }
+    type D = <T
+      extends string>() => T
+    let f: <T
+      extends string>(x: T) => T = (x) => x
+    let g: Array<<T
+      extends string>(x: T) => T> = [f]
+    let x = 1
+    x = 5
+
+    expect(f("a")).toBe("a")
+    expect(g[0]("b")).toBe("b")
+    expect(x).toBe(5)
+  })
+
+  test("an infer name's constraint may start the next line", () => {
+    type First<T> = T extends infer U
+      extends string ? U : never
+    let v: First<"a"> = "a"
+
+    expect(v).toBe("a")
+  })
+
   test("a type ending in keyof applied to a type named is ends at the line break", () => {
     type is = { a: number }
     let x = 1

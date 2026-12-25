@@ -2285,11 +2285,12 @@ console.log("Code inside or beside a type...");
   // inside its brackets, an operator between two types and the code after a
   // type stop being erased with it (#2694, #2677, #2688, #3470). Each row is a
   // type with the token the SyntaxError stands at marked as <|...|>, and it is
-  // refused in every place a type is written, on one line and across lines,
-  // in a .ts file and, when the source holds a '<', in a .tsx file. A line
-  // break is where ASI could end the type, so --compat-asi runs across lines
-  // and for the row whose type a line break continues; on one line it reads
-  // the type as the run without it does.
+  // refused in every place a type is written: on one line without ASI, and
+  // across lines with --compat-asi, where a line break could end the type
+  // (without ASI a line break inside a type changes nothing, so the one-line
+  // run covers it). The row whose type a line break continues runs in both
+  // modes, and a .tsx file, whose lexer reads a '<' as an element, is
+  // checked once for each row and place whose source holds a '<'.
   // `infix` marks a row whose marked token joins two operands: in an `as`
   // or `satisfies` assertion it ends the type and is the operator it is
   // (`x as Foo + (n = 5)` adds), so those rows stand in the other places.
@@ -2350,11 +2351,12 @@ console.log("Code inside or beside a type...");
           const before = source.slice(0, offset);
           const line = before.split("\n").length;
           const column = offset - before.lastIndexOf("\n");
-          const asi = layout === "across lines" || type.includes("\n");
-          for (const extension of source.includes("<") ? ["ts", "tsx"] : ["ts"]) {
+          const modes = type.includes("\n") ? [[], ["--compat-asi"]]
+            : layout === "across lines" ? [["--compat-asi"]] : [[]];
+          for (const extension of layout === "one line" && source.includes("<") ? ["ts", "tsx"] : ["ts"]) {
             const path = join(tmp, `case.${extension}`);
             writeFileSync(path, source);
-            for (const flags of asi ? [[], ["--compat-asi"]] : [[]])
+            for (const flags of extension === "tsx" ? [[]] : modes)
               assertSyntaxError("", `${JSON.stringify(type)} in ${place.name}, ${layout} (case.${extension}, ${mode(flags)})`,
                 [...flags, path], place.asserted && asserted != null
                   ? { messageIncludes: asserted, line, column }
@@ -2378,6 +2380,17 @@ console.log("Code inside or beside a type...");
       { desc: "an empty type argument list", source: "let v: Foo<> = null;", message: 'Expected a type before ">"', column: 12 },
       { desc: "a ';' between an import type's attributes", source: 'let v: import("m", { with: { a: "x"; b: "y" } }).T = null;', message: 'Expected "," after an import attribute, found ";"', column: 36 },
       { desc: "an import type's attribute value that is not a string", source: 'let v: import("m", { with: { a: n++ } }).T = null;', message: 'Expected a string as an import attribute\'s value, found "n"', column: 33 },
+      { desc: "a JSDoc type argument list after '.'", source: "let v: Foo.<T> = null;", message: 'Expected a name after ".", found "<"', column: 12 },
+      { desc: "an empty type parameter list", source: "let v: <>() => void = null as any;", message: "A type parameter list cannot be empty", column: 9 },
+      { desc: "a keyword as a tuple element", source: "let v: [if: Foo] = null as any;", message: '"if" is not valid type syntax', column: 9 },
+      { desc: "a mapped type's key that is not a name", source: "let v: { +readonly [5 in Foo]: string } = null as any;", message: 'Expected a name as a mapped type\'s key, found "5"', column: 21 },
+      // A ';' in a default or a computed key ends a statement wherever it
+      // stands outside a function's or a class's body.
+      { desc: "a ';' in parentheses in a default", source: "let a: (x = (1; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 15 },
+      { desc: "a ';' in an array literal in a default", source: "let a: (x = [1; n++]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 15 },
+      { desc: "a ';' in a call's arguments in a default", source: "let a: (x = Math.max(1; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in an object literal in a default", source: "let a: (x = { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 19 },
+      { desc: "a ';' in parentheses in a computed key", source: "let a: { [(1; n++)]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 13 },
     ];
     for (const { desc, source, message, column } of refused) {
       const path = join(tmp, "refused.ts");
@@ -2391,6 +2404,11 @@ console.log("Code inside or beside a type...");
       { desc: "a type predicate in a variable's annotation", source: "const g = (x: unknown) => { const v: x is string = 'ok' as any; return v; }; let v = g(1);" },
       { desc: "a private name in a type query", source: "class K { #p = 'ok'; m() { const v: typeof this.#p = this.#p; return v; } } let v = new K().m();" },
       { desc: "a template literal with a substitution in a default before a ';'", source: "let x = 1; let f: (cb = () => { String(`${x}`); }) => void; let v = 'ok';" },
+      { desc: "a class body in a default", source: "let f: (x = class { a = 1; b = 2; }) => void; let v = 'ok';" },
+      { desc: "a for statement in a function body in a default", source: "let f: (cb = () => { for (;;) { break; } }) => void; let v = 'ok';" },
+      { desc: "a ';' in a method's body in an object literal in a default", source: "let f: (x = { m() { return 1; } }) => void; let v = 'ok';" },
+      { desc: "a ';' in the body of a function with an object return type in a default", source: "let f: (x = function (): { k: number } { return { k: 1 }; }) => void; let v = 'ok';" },
+      { desc: "a ';' in the body of a function with a literal return type in a default", source: "let f: (x = function (): 'a' { return 'a'; }) => void; let v = 'ok';" },
     ];
     for (const { desc, source } of lenient) {
       const path = join(tmp, "lenient.ts");
@@ -2936,7 +2954,7 @@ console.log("Malformed type annotations...");
       ["v as any ++;", 10, '"++" after the type "any"'],
       ["v as any --;", 10, '"--" after the type "any"'],
       ["v satisfies number ++;", 20, '"++" after the type "number"'],
-      ["const r = 1 as any ~ f();", 20, '"~" after the type "any"'],
+      ["const r = 1 as any ~ (n = 5);", 20, '"~" after the type "any"'],
       ["const r = v as any ?. x;", 20, '"?." after the type "any"'],
       ["const r = v as any => 2;", 20, '"=>" after the type "any"'],
     ].flatMap(([line2, column, message]) => [[], ["--compat-asi"]].map((args) => ({
@@ -2982,15 +3000,15 @@ console.log("Malformed type annotations...");
   // every line terminator, and a comment that holds one, ends a type under ASI
   // as a line feed does: the block after the annotation runs, and a '(' after
   // a class field's type is refused. On one line both are refused.
-  for (const [name, terminator] of [["CRLF", "\r\n"], ["CR", "\r"], ["U+2028", "\u2028"], ["U+2029", "\u2029"],
-    ["a block comment holding a line feed", " /*\n*/ "]]) {
+  for (const [name, terminator, column] of [["CRLF", "\r\n", 1], ["CR", "\r", 1], ["U+2028", "\u2028", 1],
+    ["U+2029", "\u2029", 1], ["a block comment holding a line feed", " /*\n*/ ", 4]] as const) {
     const res = runLoaderJson(`let x = 1\nclass Foo {}\nlet a: Foo${terminator}{ x++ }\nconsole.log(x)\n`, ["--compat-asi"]);
     if (res.exitCode !== 0 || res.json.ok !== true || !JSON.stringify(res.json.output).includes("2"))
       throw new Error(`a block after an annotation and a ${name} under ASI should run, got exit ${res.exitCode} ` +
         `${JSON.stringify(res.json.error ?? res.json.output)}`);
     assertSyntaxError(`let n = 0\nclass Foo {}\nclass C { p: Foo${terminator}(n = 5); }\nconsole.log(n)\n`,
       `a parenthesized assignment after a class field's type and a ${name} under ASI`, ["--compat-asi"],
-      { messageIncludes: 'Unexpected "(" after the type "Foo"' });
+      { messageIncludes: 'Unexpected "(" after the type "Foo"', line: 4, column });
   }
 
   // Under ASI the '.' of a qualified type name continues it across a line
