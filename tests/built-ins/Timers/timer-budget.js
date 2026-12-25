@@ -17,9 +17,11 @@ let waiting = 0;
 Array.from({ length: 11000 }, (_, i) => setTimeout(() => { waiting += 1; }, i % 5));
 
 describe("timers a test file starts while it loads", () => {
-  test("a chain longer than the load's budget stops there, and every timer that waited fired", () => {
-    expect(loaded).toBeGreaterThan(9000);
-    expect(loaded).toBeLessThan(15000);
+  test("a chain longer than the load's budget stops there", () => {
+    expect(loaded).toBe(10001);
+  });
+
+  test("every timer that waited fired", () => {
     expect(waiting).toBe(11000);
   });
 
@@ -42,6 +44,16 @@ describe("chains tests start", () => {
   // three tests that need more timers together than one budget has
   test.each([1, 2, 3])("each test has the whole budget (%i)", async () => {
     expect(await chain(6000)).toBe(6000);
+  });
+
+  let finished = 0;
+  test("a body returns and leaves 11,000 timers waiting", () => {
+    Array.from({ length: 11000 }, (_, i) => setTimeout(() => { finished += 1; }, i % 5));
+    expect(finished).toBe(0);
+  });
+
+  test("the drain after it ran them all", () => {
+    expect(finished).toBe(11000);
   });
 
   let left = 0;

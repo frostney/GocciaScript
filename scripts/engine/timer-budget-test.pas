@@ -75,18 +75,23 @@ begin
 end;
 
 procedure CheckPending(AEngine: TGocciaEngine);
+const
+  { finding the next of 50,000 timers by looking at each would take more than a billion }
+  LINEAR_INSTRUCTIONS = 200000000;
 begin
   { timers a script leaves waiting are finitely many: they cost nothing, whether its own or AbortSignal.timeout's, and
-    this many of them take no time to speak of }
+    the work of firing them grows with their number, not with its square }
+  AEngine.MaxInstructions := LINEAR_INSTRUCTIONS;
   CheckRun(AEngine, 'fired = 0; for (const i of Array(50000).keys()) setTimeout(() => { fired++; }, i % 7); 0;', '0');
   CheckRun(AEngine, 'fired;', '50000');
   CheckRun(AEngine, 'fired = 0; for (const i of Array(50000).keys()) ' +
     'AbortSignal.timeout(i % 7).addEventListener("abort", () => { fired++; }); 0;', '0');
   CheckRun(AEngine, 'fired;', '50000');
-  { an interval repeats for as long as another timer waits }
+  AEngine.MaxInstructions := 0;
+  { an interval repeats for as long as another timer waits, its first tick free as that of any timer that waited }
   CheckSpent(AEngine, 'fired = 0; setInterval(() => { fired++; }, 10); setTimeout(() => {}, 1000000000);');
-  CheckRun(AEngine, 'fired;', '10000');
-  CheckRun(AEngine, 'fired;', '10000');
+  CheckRun(AEngine, 'fired;', '10001');
+  CheckRun(AEngine, 'fired;', '10001');
 end;
 
 { a file's tests have a budget of their own beside its load's, and a run after them has its own too }

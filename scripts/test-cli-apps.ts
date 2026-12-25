@@ -12631,10 +12631,54 @@ await section("TestRunner: a test that spends the budget of virtual timers fails
     const load = run("load.test.mjs", [`${endless} await new Promise(() => {});`, 'test("never", () => {});']);
     if (load.exitCode !== 1 || !load.out.includes("Timer limit reached: 10000 timers"))
       throw new Error(`TestRunner should name the timer limit a loading file met, got exit ${load.exitCode}:\n${load.out}`);
+    // So is one that is a Script, whose import waits.
+    writeFileSync(join(tmp, "waits.mjs"), `export const never = 1; ${endless} await new Promise(() => {});\n`);
+    const script = run("script.test.js", ['import { never } from "./waits.mjs";', 'test("never", () => {});'], "--source-type=script");
+    if (script.exitCode !== 1 || !script.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a Script's import met, got exit ${script.exitCode}:\n${script.out}`);
     // Nothing waits for what a body or a hook leaves: it is dropped.
     const left = run("left.test.js", [`test("leaves a chain", () => { ${endless} });`, `afterAll(() => { ${endless} });`]);
     if (left.exitCode !== 0)
       throw new Error(`TestRunner should drop an endless chain nothing waits for, got exit ${left.exitCode}:\n${left.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that --test-timeout ends takes its timers with it, and the next test's run in order...", async () => {
+  // The deadline stops the test wherever it is, so also while the queue puts
+  // a timer in its place: nothing of that may reach the next test (#3509).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    const rounds = 6;
+    writeFileSync(
+      file,
+      `${Array.from({ length: rounds }, (_, round) => [
+        `test("stopped ${round}", () => {`,
+        '  setTimeout(() => console.log("LEFT " + "OVER"), 0);',
+        '  setInterval(() => console.log("LEFT " + "OVER"), 1);',
+        "  Array.from({ length: 1000000 }, (_, i) => clearTimeout(setTimeout(() => {}, 1000000 - i)));",
+        "});",
+        `test("next ${round}", async () => {`,
+        "  const ran = [];",
+        "  let ticks = 0;",
+        '  const interval = setInterval(() => { ran.push("tick"); if (++ticks === 3) clearInterval(interval); }, 10);',
+        "  [25, 5, 15, 35].forEach((delay) => setTimeout(() => ran.push(delay), delay));",
+        "  await new Promise((resolve) => setTimeout(resolve, 50));",
+        '  expect(ran).toEqual([5, "tick", 15, "tick", 25, "tick", 35]);',
+        "});",
+      ].join("\n")).join("\n")}\n`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== rounds || report.failed !== rounds || !failures.every((text) => text.includes("stopped") && text.includes("TIMEOUT")))
+      throw new Error(`TestRunner should fail only the stopped tests: ${JSON.stringify({ passed: report.passed, failures })}`);
+    if ((proc.stdout.toString() + proc.stderr.toString()).includes("LEFT OVER"))
+      throw new Error("TestRunner ran a timer a stopped test left");
   } finally {
     clean(tmp);
   }

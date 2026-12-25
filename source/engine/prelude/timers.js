@@ -231,14 +231,14 @@
     return first(oneShots) !== undefined;
   }
   // No time passes between virtual timers, so timers that keep starting timers would never let a run end: a run may fire
-  // LOOP_LIMIT of the timers started, or repeated, since its first one fired. The timers already waiting then are
-  // finitely many and cost nothing, however many a script left (an AbortSignal.timeout for each request, say)
+  // LOOP_LIMIT of the timers started, or intervals started again, since its first one fired. What already waited then is
+  // finite and costs nothing, however many timers a script left (an AbortSignal.timeout for each request, say)
   let budget = LOOP_LIMIT;
-  let budgetFrom = 0;        // the first timer id that costs, 0 until a run's first timer fires
+  let budgetFrom = 0;        // the first order that costs, 0 until a run's first timer fires
   function refill() { budget = LOOP_LIMIT; budgetFrom = 0; }
   function spend(t) {
-    if (budgetFrom === 0) budgetFrom = nextId;
-    if (t.id < budgetFrom && t.interval < 0) return true;
+    if (budgetFrom === 0) budgetFrom = nextOrder;
+    if (t.order < budgetFrom) return true;
     if (budget === 0) return false;
     budget--;
     return true;
@@ -267,19 +267,24 @@
   // the test runner, after a test body: its fetch tasks (a data: URL's response, ADR 0284) and timers, the fetch tasks
   // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers
   // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,
-  // which the fake members do not reach: the faked ones are the fake timers' API's to run. The next test has the whole
-  // budget for the timers it waits for
+  // which the fake members do not reach: the faked ones are the fake timers' API's to run. It has a budget of its
+  // own, and so do the next test's waits
   async function drainTest() {
     refill();
-    for (let i = 0; i < LOOP_LIMIT; i++) {
+    for (let waits = 0; ;) {
       const tasks = shared.fetchTasks;
-      if (tasks !== undefined && tasks.pending()) { await tasks.settled(); continue; }
+      if (tasks !== undefined && tasks.pending()) {
+        if (++waits > LOOP_LIMIT) break;
+        await tasks.settled();
+        continue;
+      }
       const t = earliest(Infinity, fake || oneShotPending(), fake);
-      if (t === undefined) break;
+      if (t === undefined || !spend(t)) break;
       try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
       await yieldTask();
     }
     discard();
+    refill();
     const p = parked;
     parked = null;
     return p;
@@ -469,7 +474,18 @@
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit failed: what it left on the real timers does not run (fake timers are the suite's)
   function discard() { if (!fake) dropAll(); else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); }); }
-  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, oneShots,
+  // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
+  // left half done is put right, with the timers that wait kept
+  function interrupted() {
+    taskNesting = 0;
+    ticking = 0;
+    emptyHeaps();
+    heaped = false;
+    settle();
+    MapPrototypeForEach(queue, (t) => { t.armed = true; });
+    refill();
+  }
+  shared.timers = { fireNext, drainTest, add, clear, discard, interrupted, count: () => MapPrototypeGetSize(queue), queue, oneShots,
     intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

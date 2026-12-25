@@ -29,11 +29,11 @@ Johannes decided on 2026-12-25 ("Agreed") that the budget is refilled for each r
 with an error that names the limit.
 
 - **Each run has the whole budget.** `StartRunTimers` in `Goccia.HostAPI` marks where one starts: `Run` and
-  `RunArtifact`, the tests of a loaded file, and its benchmarks. The drain after a test body still refills it too, so
-  each test has its own.
-- **What costs is a timer started, or an interval repeated, since the run's first timer fired.** The timers already
-  waiting then are finitely many, and each fires once at no cost. So the budget bounds what can go on for good, and a
-  script that only leaves many timers waiting does not newly fail.
+  `RunArtifact`, the tests of a loaded file, and its benchmarks. Each test has its own too, and so does
+  the drain after its body, which counted every timer it ran before.
+- **What costs is a timer started, or an interval started again, since the run's first timer fired.** What already
+  waited then is finite, and each fires once at no cost, an interval's first tick included. So the budget bounds what
+  can go on for good, and a script that only leaves many timers waiting does not newly fail.
 - **A run that needs one timer more fails** with an uncaught `Error` that starts with "Timer limit reached: 10000
   timers". As after any uncaught error, the work still pending goes with the run, and the next run starts anew.
 - **Under a test runner,** a test that waits while its timers spend the budget fails with that error: alone when it runs
@@ -41,7 +41,8 @@ with an error that names the limit.
   still waits.
 - **Where nothing waits, a test file's timers are left alone or dropped as before.** Once a file has loaded, what the
   load did not reach stays queued and goes on with the tests. The drain after a test body, and the one after the
-  report, drop what they do not reach, as ADR 0113 and ADR 0259 have them.
+  report, drop what they do not reach, as ADR 0113 and ADR 0259 have them. A test that its own deadline ends now drops
+  its timers as well: they ran in the next test, although ADR 0113 has none cross that boundary.
 
 One function, `spend` in `prelude/timers.js`, decides what a timer costs. A mode in which a host paces the timers in
 real time (#3515) has nothing to bound there, because time does pass between its timers.

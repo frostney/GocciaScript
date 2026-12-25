@@ -3,7 +3,7 @@ description: many waiting timers run in due order and then in the order they wer
 features: [Timers]
 ---*/
 
-import { useFakeTimers, useRealTimers } from "goccia:timers";
+import { clearAllTimers, useFakeTimers, useRealTimers } from "goccia:timers";
 
 // a fixed pseudorandom sequence, so a failure repeats
 const sequence = (seed) => () => {
@@ -30,9 +30,8 @@ test("timers started in any order of delays, a third of them cleared", async () 
   expect(ran).toEqual(expected);
 });
 
-test("callbacks that start, clear and repeat timers", async () => {
+test("a tick due with a timeout runs in the order the two were started", async () => {
   const log = [];
-  const later = setTimeout(() => log.push("never"), 20);
   let ticks = 0;
   const interval = setInterval(() => {
     ticks += 1;
@@ -40,17 +39,50 @@ test("callbacks that start, clear and repeat timers", async () => {
     if (ticks === 3) clearInterval(interval);
   }, 10);
   setTimeout(() => {
-    log.push("clears");
-    clearTimeout(later);
+    log.push("at 15");
     setTimeout(() => log.push("started at 15 for 20"), 5);
   }, 15);
-  // cleared from its own callback, and from another timer due with it
+  await wait(50);
+  // the second tick was started at 10
+  expect(log).toEqual(["tick 1", "at 15", "tick 2", "started at 15 for 20", "tick 3"]);
+});
+
+test("a callback clears a later timer", async () => {
+  const log = [];
+  const later = setTimeout(() => log.push("never"), 20);
+  setTimeout(() => { log.push("clears"); clearTimeout(later); }, 15);
+  await wait(50);
+  expect(log).toEqual(["clears"]);
+});
+
+test("a callback clears its own interval", async () => {
+  const log = [];
   const own = setInterval(() => { log.push("own"); clearInterval(own); }, 12);
+  await wait(50);
+  expect(log).toEqual(["own"]);
+});
+
+test("a callback clears an interval due with it", async () => {
+  const log = [];
   setTimeout(() => clearInterval(other), 13);
   const other = setInterval(() => log.push("never"), 13);
   await wait(50);
-  // the interval's second tick was started at 10, before the timeout started at 15
-  expect(log).toEqual(["tick 1", "own", "clears", "tick 2", "started at 15 for 20", "tick 3"]);
+  expect(log).toEqual([]);
+});
+
+test("clearing most of what waits from an interval's callback leaves its next ticks in place", async () => {
+  const log = [];
+  const waiting = Array.from({ length: 50 }, () => setTimeout(() => log.push("never"), 45));
+  let ticks = 0;
+  const interval = setInterval(() => {
+    ticks += 1;
+    log.push(`tick ${ticks}`);
+    if (ticks === 1) waiting.forEach((id) => clearTimeout(id));
+    if (ticks === 3) clearInterval(interval);
+  }, 10);
+  setTimeout(() => log.push("at 25"), 25);
+  await wait(50);
+  expect(log).toEqual(["tick 1", "tick 2", "at 25", "tick 3"]);
 });
 
 test("most waiting timers cleared, again and again", async () => {
@@ -78,4 +110,32 @@ test("a signal's timeout keeps its place while fake timers come and go", async (
   setTimeout(() => ran.push("timeout 10"), 10);
   await wait(50);
   expect(ran).toEqual(["signal 10", "timeout 10", "timeout 15", "signal 20", "signal 30"]);
+});
+
+test("a callback that installs fake timers and removes them keeps the signals' order", async () => {
+  const ran = [];
+  [40, 20, 30].forEach((delay) => {
+    AbortSignal.timeout(delay).addEventListener("abort", () => ran.push(`signal ${delay}`));
+  });
+  const done = new Promise((resolve) => {
+    AbortSignal.timeout(50).addEventListener("abort", resolve);
+  });
+  setTimeout(() => {
+    useFakeTimers();
+    useRealTimers();
+    setTimeout(() => ran.push("timeout at 25"), 15);
+  }, 10);
+  await done;
+  expect(ran).toEqual(["signal 20", "timeout at 25", "signal 30", "signal 40"]);
+});
+
+test("clearAllTimers drops every real timer, and later ones run in order", async () => {
+  const ran = [];
+  setTimeout(() => ran.push("never"), 5);
+  setInterval(() => ran.push("never"), 5);
+  clearAllTimers();
+  setTimeout(() => ran.push(20), 20);
+  setTimeout(() => ran.push(10), 10);
+  await wait(50);
+  expect(ran).toEqual([10, 20]);
 });

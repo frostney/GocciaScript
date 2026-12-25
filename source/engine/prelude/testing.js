@@ -263,6 +263,7 @@
         // --describe-timeout: the callback (the suite's registration) under a deadline of its own
         if (describeTimeoutMs > 0) {
           const r = shared.deadline.callWithin(arg(args, 1), describeTimeoutMs);
+          if (r[0] === 'timeout' && shared.timers) shared.timers.interrupted();
           if (r[0] === 'timeout' && collectionError === null)
             collectionError = `Describe "${fullName(s)}": describe timed out after ${describeTimeoutMs}ms`;
           if (r[0] === 'threw') throw r[1];
@@ -3392,6 +3393,8 @@
                 // the timeout is the test's first failure: the body the deadline ended reports its own later
                 if (r[0] === 'timeout') {
                   timedOut = true;
+                  // its timers end with it, as the drain after a body that returned leaves none
+                  if (shared.timers) { shared.timers.interrupted(); shared.timers.discard(); }
                   fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
                 } else if (r[0] === 'threw') thrownFailure(r[1]);
               });
