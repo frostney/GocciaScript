@@ -630,9 +630,9 @@ end;
 // has re-entered many times; past NESTING_UNCHECKED_DEPTH levels the match
 // fails with ERegExpStackExhausted instead of running off the end of the
 // stack. Out of line: RunVM calls it only for lookarounds nested that deep.
-procedure CheckLookaroundStack;
+procedure CheckLookaroundStack(const ALookDepth: Integer);
 begin
-  if NativeStackNearlyExhausted then
+  if NativeStackNearlyExhausted(ALookDepth + 1) then
     raise ERegExpStackExhausted.Create(SErrorRegExpLookaroundStack);
 end;
 
@@ -1447,7 +1447,7 @@ begin
           SetLength(LookSlots, SlotCount);
           Move(ASlots[0], LookSlots[0], SlotCount * SizeOf(Integer));
           if ALookDepth >= NESTING_UNCHECKED_DEPTH then
-            CheckLookaroundStack;
+            CheckLookaroundStack(ALookDepth);
           LookMatched := RunVM(AProgram, AInput, InputPos, LookSlots,
             SlotCount, LookStack, PC + 1, nil, False, ALookDepth + 1, PollSteps);
           if Negated then
@@ -1477,7 +1477,7 @@ begin
           SetLength(LookSlots, SlotCount);
           Move(ASlots[0], LookSlots[0], SlotCount * SizeOf(Integer));
           if ALookDepth >= NESTING_UNCHECKED_DEPTH then
-            CheckLookaroundStack;
+            CheckLookaroundStack(ALookDepth);
           LookMatched := RunVM(AProgram, AInput, InputPos, LookSlots,
             SlotCount, LookStack, PC + 1, nil, True, ALookDepth + 1, PollSteps);
           if Negated then
