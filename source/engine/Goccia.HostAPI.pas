@@ -2129,70 +2129,10 @@ threadvar
   { a host's resolver, in place of HostResolver }
   ProvidedResolver: TModuleResolver;
   ResolveCandidate: UnicodeString;
-  ImportSpecifiers: TStringList;   { module key = the first specifier that resolved to it }
-  { ImportSpecifiers's entries by the AnsiLowerCase of their names (#3016): the first entry under each, and for each
-    entry the next one under its name (ImportSpecifierNext, -1 for none). IndexOfName compared the name with every
-    entry, so a program's resolutions cost time in the square of its modules. A TDictionary because its keys are byte
-    strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16 strings, and THashMap a string key's
-    address }
-  ImportSpecifierIndex: TDictionary<AnsiString, Integer>;
-  ImportSpecifierNext: TList<Integer>;
-  { the last entry under each lowered name, where the next one is chained: a name holding '=' is never found (the
-    list splits an entry at its first '='), so each resolution of it adds an entry under the same lowered name }
-  ImportSpecifierLast: TDictionary<AnsiString, Integer>;
-
-{ ImportSpecifiers.IndexOfName(Name): the first entry whose name AnsiCompareText calls equal to Name, as a
-  TStringList compares names without regard to case. Only the entries whose names lower to Name's are compared: on
-  Unix AnsiCompareText and AnsiLowerCase both go through the RTL's one case table, so two names compare equal exactly
-  when they lower alike. Windows compares with the user's locale, which may call two names equal that lower
-  differently; such names now keep an entry each. }
-function ImportSpecifierIndexOf(const Name: AnsiString): Integer;
-var I, Probes: Integer;
-begin
-  Result := -1;
-  if (ImportSpecifiers = nil) or (ImportSpecifierIndex = nil) then Exit;
-  Probes := 0;
-  if not ImportSpecifierIndex.TryGetValue(AnsiLowerCase(Name), I) then I := -1;
-  while I >= 0 do
-  begin
-    Inc(Probes);
-    if AnsiCompareText(Name, AnsiString(ImportSpecifiers.Names[I])) = 0 then
-    begin
-      Result := I;
-      Break;
-    end;
-    I := ImportSpecifierNext[I];
-  end;
-  CountModuleRecordLookup(Probes);
-end;
-
-{ ImportSpecifiers.Add(Entry), and the entry's name indexed }
-procedure AddImportSpecifier(const Entry: AnsiString);
-var I, Last: Integer; Key: AnsiString;
-begin
-  if ImportSpecifiers = nil then ImportSpecifiers := TStringList.Create;
-  if ImportSpecifierIndex = nil then
-  begin
-    ImportSpecifierIndex := TDictionary<AnsiString, Integer>.Create;
-    ImportSpecifierNext := TList<Integer>.Create;
-    ImportSpecifierLast := TDictionary<AnsiString, Integer>.Create;
-  end;
-  I := ImportSpecifiers.Add(Entry);
-  { the list is only appended to, so an entry's index is its place in ImportSpecifierNext }
-  ImportSpecifierNext.Add(-1);
-  Key := AnsiLowerCase(AnsiString(ImportSpecifiers.Names[I]));
-  if ImportSpecifierLast.TryGetValue(Key, Last) then ImportSpecifierNext[Last] := I
-  else ImportSpecifierIndex.Add(Key, I);
-  ImportSpecifierLast.AddOrSetValue(Key, I);
-end;
-
-procedure FreeImportSpecifiers;
-begin
-  FreeAndNil(ImportSpecifierIndex);
-  FreeAndNil(ImportSpecifierNext);
-  FreeAndNil(ImportSpecifierLast);
-  FreeAndNil(ImportSpecifiers);
-end;
+  { each module key the resolver answered, and the first specifier that resolved to it. Looked up once for each
+    resolution, so by hash (#3016). Keys are compared exactly, as Goccia.Modules' records are: two keys that differ in
+    case are two modules }
+  ImportSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 
 procedure SetHostResolver(R: TModuleResolver);
 begin
@@ -2236,7 +2176,7 @@ begin
   FreeAndNil(ActiveNativeFactories);
   FreeAndNil(ShadowWarned);
   FreeAndNil(HostResolver);
-  FreeImportSpecifiers;
+  FreeAndNil(ImportSpecifiers);
   ProvidedResolver := nil;
   ResolveCandidate := '';
 end;
@@ -2955,8 +2895,9 @@ end;
 { ---- the read policy ---- }
 
 type
-  { rdUnresolved: the path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
-  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport, rdUnresolved);
+  { rdNoProject: a literal import, and the host named no project (ProjectRoot) it could be inside; rdUnresolved: the
+    path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
+  TReadDenial = (rdDenied, rdNoProject, rdOutsideProject, rdComputedImport, rdUnresolved);
 
   { a host candidate the policy refused while the resolver probed it }
   EReadRefused = class(Exception)
@@ -2968,7 +2909,9 @@ type
   TReadPolicy = class
   public
     Caps: TGocciaCapabilities;
+    { the project's canonical path ('' without a project, or when its real path is unknown) }
     Root: string;
+    ProjectNamed: Boolean;
     Audit: TGocciaReadAudit;
     { the request being resolved }
     Spec: string;
@@ -3023,6 +2966,7 @@ end;
 
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
+    'the host named no project directory and no read grant covers the path',
     'the path is outside the project and no read grant covers it', 'a computed import() or an importValue() needs a read grant',
     'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
@@ -3062,6 +3006,7 @@ begin
   { spelled as the paths it is compared with are (CanonicalCapabilityPath): a root from the working directory can be
     a Windows short name (C:\Users\RUNNER~1\...) that the canonical path of a file inside it spells out in full }
   if ProjectRoot <> '' then ReadPolicy.Root := CanonicalCapabilityPath(ProjectRoot) else ReadPolicy.Root := '';
+  ReadPolicy.ProjectNamed := ProjectRoot <> '';
   ReadPolicy.Audit := Audit;
 end;
 
@@ -3092,7 +3037,9 @@ begin
   if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
   if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
-  if Literal_ then Denial := rdOutsideProject else Denial := rdComputedImport;
+  if not Literal_ then Denial := rdComputedImport
+  else if not ProjectNamed then Denial := rdNoProject
+  else Denial := rdOutsideProject;
   Result := False;
 end;
 
@@ -3149,14 +3096,18 @@ begin
     Pending := VUndefined;
     Exit(-2);
   end;
-  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
+  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths). An engine without a project is a Pascal
+    host's: every command-line program names one }
   case Denial of
     rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
+    rdNoProject: Suggestion := Format(SSuggestReadNoProject, [ShownHostPath(Canonical),
+      ShownHostPath(ExtractFileDir(Canonical))]);
     rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
       ShownHostPath(ExtractFileDir(Canonical))]);
     rdUnresolved: Suggestion := Format(SSuggestReadUnresolved, [ShownHostPath(Canonical)]);
   else
-    Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
+    if ReadPolicy.ProjectNamed then Suggestion := SSuggestReadComputed else Suggestion := SSuggestReadComputedNoProject;
+    Suggestion := Format(Suggestion, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
@@ -3347,8 +3298,9 @@ begin
         raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
     end;
     { the first specifier a module is imported by names it in its load errors (specifierOf) }
-    if ImportSpecifierIndexOf(UTF8Encode(Resolved)) < 0 then
-      AddImportSpecifier(UTF8Encode(Resolved) + '=' + UTF8Encode(Spec));
+    if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
+    CountModuleRecordLookup(1);
+    ImportSpecifiers.TryAdd(Resolved, Spec);
     Result := 1;
   except
     on E: EReadRefused do
@@ -4070,11 +4022,10 @@ end;
 { the specifier the module at Key was first imported by (Key itself when none was recorded), as a load error's message
   shows it (ShownSpecifier) }
 function HostModuleSpecifier(const Key: UnicodeString): UnicodeString;
-var I: Integer;
+var First: UnicodeString;
 begin
-  I := -1;
-  if ImportSpecifiers <> nil then I := ImportSpecifierIndexOf(UTF8Encode(Key));
-  if I >= 0 then Result := ShownSpecifier(UTF8DecodeKeepingNoncharacters(ImportSpecifiers.ValueFromIndex[I]))
+  CountModuleRecordLookup(1);
+  if (ImportSpecifiers <> nil) and ImportSpecifiers.TryGetValue(Key, First) then Result := ShownSpecifier(First)
   else Result := ShownSpecifier(Key);
 end;
 
@@ -5491,7 +5442,7 @@ begin
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';
-  FreeImportSpecifiers;
+  FreeAndNil(ImportSpecifiers);
   ShadowWarned.Free;
   ShadowWarned := nil;
   ManifestWritten := '';

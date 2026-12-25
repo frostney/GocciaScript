@@ -440,6 +440,12 @@ begin
   Result := ObjOf(ModRoots)^.Elements^.Data[M.Id * RS + K];
 end;
 
+{ whether GetRoot may read M's root K: the array reaches only as far as the last root set (SetRoot grows it) }
+function RootInReach(M: TModRec; K: Integer): Boolean; inline;
+begin
+  Result := M.Id * RS + K < Integer(ObjOf(ModRoots)^.Elements^.Len);
+end;
+
 procedure SetRoot(M: TModRec; K: Integer; V: TValue);
 begin
   while ObjOf(ModRoots)^.Elements^.Len <= M.Id * RS + K do
@@ -2699,10 +2705,18 @@ begin
     if (D = nil) or not CollectGraph(D, L, Unloaded) then Exit(False);
 end;
 
+{ L's records are not linked: a later import links them anew, with new tables. A namespace holds the cells of the
+  tables there were when it was made (GetNamespace), so the ones this link made go too; no code ran that could have
+  kept one }
 function LinkFail(L: TList<TModRec>): Boolean;
 var M: TModRec;
 begin
-  for M in L do M.Status := msNew;
+  for M in L do
+  begin
+    M.Status := msNew;
+    if RootInReach(M, rNS) then SetRoot(M, rNS, VUndefined);
+    if RootInReach(M, rDNS) then SetRoot(M, rDNS, VUndefined);
+  end;
   Result := False;
 end;
 
@@ -4293,8 +4307,7 @@ begin
       the error, so that error stays while a deferred namespace of the record or of a member deferring to it was made }
     SetLength(KeepError, Mods.Count);
     for M in Mods do
-      { a record's slots reach only as far as the last one set (SetRoot grows the array) }
-      if (M.Id * RS + rDNS < Integer(ObjOf(ModRoots)^.Elements^.Len)) and IsObject(GetRoot(M, rDNS)) then
+      if RootInReach(M, rDNS) and IsObject(GetRoot(M, rDNS)) then
       begin
         KeepError[M.Id] := True;
         if M.CycleRoot <> nil then KeepError[M.CycleRoot.Id] := True;

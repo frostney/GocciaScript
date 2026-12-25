@@ -125,7 +125,8 @@ begin
   end;
 end;
 
-function NewWhileEngine: TGocciaEngine;
+{ AProject: the folder its scripts may import from, none by default }
+function NewWhileEngine(const AProject: string = ''): TGocciaEngine;
 var Profile: TLangProfile; ErrorText: UnicodeString;
 begin
   Result := TGocciaEngine.Create;
@@ -134,6 +135,7 @@ begin
   Result.Profile := Profile;
   if not Result.PrepareHost(ErrorText) then Check(False, 'host setup: ' + ErrorText);
   Result.ResultForm := grfString;
+  Result.ProjectRoot := AProject;
 end;
 
 { a run that fails with an uncaught exception takes the jobs and timers it queued with it, as an aborted run does;
@@ -283,7 +285,7 @@ begin
   WriteModule(ADir + 'globals-throws.mjs',
     'import("./globals-pending.mjs"); await Promise.resolve(); await Promise.resolve(); throw undefined;' +
     'export const x = 1;');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     ErrorText := '';
     Check(not Engine.InjectModuleGlobals(UnicodeString(ADir + 'globals-throws.mjs'), ErrorText),
@@ -343,13 +345,13 @@ begin
   WriteModule(ADir + 'await-timer.mjs',
     'globalThis.runs = (globalThis.runs ?? 0) + 1; await new Promise((r) => setTimeout(r, 0));' +
     'globalThis.done = true; export const value = "timer";');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     CheckImport('sync-loop.mjs', 'import "./sync-loop.mjs";', 'imported sync runs=2', True);
   finally
     Engine.Free;
   end;
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     CheckImport('await-loop.mjs', 'import "./await-loop.mjs";', 'imported await runs=2', True);
   finally
@@ -357,7 +359,7 @@ begin
   end;
   { a run that fails while a module it imported waits for a timer: the timer goes with the run, and the module keeps
     the run's error. The module starts in the import's job, before the run's own timer fails it. }
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     CheckImport('await-timer.mjs', 'import("./await-timer.mjs");' +
       'setTimeout(() => queueMicrotask(() => { throw new Error("left by the failed run"); }), 0);',
@@ -378,7 +380,7 @@ var
   Before, After: Int64;
   I: Integer;
 begin
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     Engine.MaxInstructions := 2000000;
     for I := 0 to 8 do
@@ -430,7 +432,7 @@ begin
   { an entry module a timeout stopped: importing its file later evaluates it afresh }
   WriteModule(ADir + 'timed-entry.mjs', 'globalThis.entryRuns = (globalThis.entryRuns ?? 0) + 1; ' +
     'if (globalThis.entryRuns === 1) while (true) {} export const value = "entry";');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     Engine.TimeoutMs := 100;
     RunResult := Engine.Run(ADir + 'timed-entry.mjs', 'globalThis.entryRuns = (globalThis.entryRuns ?? 0) + 1; ' +
@@ -448,7 +450,7 @@ begin
   WriteModule(ADir + 'memory-dep.mjs', 'globalThis.memoryRuns = (globalThis.memoryRuns ?? 0) + 1; ' +
     'if (globalThis.memoryRuns === 1) while (true) { try { refuseMemory(); while (true) {} } catch {} } ' +
     'export const value = "memory";');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     DefineNative(GlobalObj, 'refuseMemory', @RefuseMemory, 0);
     Engine.MaxInstructions := 100000;
@@ -466,7 +468,7 @@ begin
     again, while the namespace taken before the abort stays with the record the abort ended }
   WriteModule(ADir + 'deferred-loop.mjs', 'globalThis.deferredRuns = (globalThis.deferredRuns ?? 0) + 1; ' +
     'if (globalThis.deferredRuns === 1) while (true) {} export const value = "deferred";');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     RunResult := Engine.Run(ADir + 'deferred-link.mjs',
       'globalThis.deferred = await import.defer("./deferred-loop.mjs"); globalThis.deferredRuns ?? 0;');
@@ -490,7 +492,7 @@ begin
     'if (globalThis.cycleRuns === 1) while (true) {} export const root = 1;');
   WriteModule(ADir + 'cycle-member.mjs', 'import "./cycle-root.mjs"; ' +
     'globalThis.memberRuns = (globalThis.memberRuns ?? 0) + 1; export const member = 2;');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     Engine.MaxInstructions := 100000;
     RunResult := Engine.Run(ADir + 'cycle-entry.mjs', 'import "./cycle-root.mjs";');
@@ -507,7 +509,7 @@ begin
   { a globals module the host's setup aborted: setting up again evaluates it afresh }
   WriteModule(ADir + 'globals-loop.mjs', 'globalThis.globalsRuns = (globalThis.globalsRuns ?? 0) + 1; ' +
     'if (globalThis.globalsRuns === 1) while (true) {} export const fromGlobals = "globals";');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     Engine.MaxInstructions := 100000;
     ErrorText := '';
@@ -528,6 +530,7 @@ begin
   WriteModule(ADir + 'tests-loop.mjs', 'globalThis.testsRuns = (globalThis.testsRuns ?? 0) + 1; ' +
     'if (globalThis.testsRuns === 1) while (true) {} export const value = "tests";');
   Engine := TGocciaEngine.Create;
+  Engine.ProjectRoot := ADir;
   try
     Profile := Engine.Profile;
     Profile.WhileLoop := True;
@@ -581,7 +584,7 @@ begin
   Nested := 'class C0 { f = 0 }';
   for I := 1 to 32 do Nested := 'class C' + IntToStr(I) + ' { f = ' + Nested + ' }';
   WriteModule(ADir + 'nested-fields.mjs', 'globalThis.nested = ' + Nested + '; while (true) {}');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     Engine.MaxInstructions := 100000;
     Started := GetTickCount64;
@@ -598,7 +601,7 @@ begin
   { a function the aborted module let out still reads the same import.meta object afterwards }
   WriteModule(ADir + 'meta-escape.mjs', 'import.meta.tag = "kept"; globalThis.readMeta = () => import.meta.tag; ' +
     'while (true) {}');
-  Engine := NewWhileEngine;
+  Engine := NewWhileEngine(ADir);
   try
     Engine.MaxInstructions := 100000;
     RunResult := Engine.Run(ADir + 'meta-escape-entry.mjs', 'import "./meta-escape.mjs";');
