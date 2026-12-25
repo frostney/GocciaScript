@@ -13190,8 +13190,8 @@ begin
       // has no run-time presence, so nothing of it is kept.
       if IsAbstract and not IsGetter and not IsSetter and
          not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) and
-         not Check(gttLeftParen) and
-         not Check(gttLess) and CheckSemicolonOrASI then
+         (HasFieldType or (not Check(gttLeftParen) and not Check(gttLess))) and
+         CheckSemicolonOrASI then
       begin
         Match(gttSemicolon);
         Continue;
@@ -13328,9 +13328,12 @@ begin
       // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list,
       // nor, in TypeScript, the type parameter list before one: nothing ends
       // before a `<` there (`foo` and `<T>() {}` on the next line are a
-      // generic method).
-      else if (not IsGetter) and (not IsSetter) and not Check(gttLeftParen) and
-        not Check(gttLess) and CheckSemicolonOrASI then
+      // generic method). After a field's type a line break ends the field
+      // before either, as in TypeScript, and the line after it is the next
+      // member: `x: number` and then `<T>(a: T) {}` is no method.
+      else if (not IsGetter) and (not IsSetter) and
+        (HasFieldType or (not Check(gttLeftParen) and not Check(gttLess))) and
+        CheckSemicolonOrASI then
       begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndField, IsStatic);
@@ -17708,10 +17711,16 @@ begin
     // joining the two, `string number`, or the next statement when the
     // semicolon is missing: `const v = x as Foo[]` and then `n++;`. A
     // statement keyword there is the next statement too.
+    // On the next line the name starts what follows the type, so the hint
+    // is the missing ';' rather than a missing type operator.
     if Assigned(PreviousMeaningful) and PreviousEndsType and
        IsTypeOperandToken(Token) and
        not IsInfixOperandKeyword(Token) and not StartsNextMember then
+    begin
+      if HasLineTerminatorBetween(PreviousMeaningful, Token) then
+        RaiseUnexpectedAfterType(SSuggestMemberAfterType);
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+    end;
 
     // A private name can end a type query, `typeof this.#a`, but only after
     // the dot: `this as C #a` reads no member.

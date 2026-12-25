@@ -3149,9 +3149,17 @@ console.log("Class member modifiers, declare fields and a field's definite assig
 
     // A typed field's end (#2732): the message points at the field.
     ["two typed fields with no semicolon between them", "class C { x: number y: string }\n", [],
-      "Unexpected", 1, 21],
+      'Unexpected "y" after the type "number"', 1, 21],
     ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
-      "Unexpected", 2, 1],
+      'Unexpected "y" after the type "number"', 2, 1],
+    // Under ASI a line break after a field's type ends the field, before a
+    // `<` or a `(` too: the next line is no method of the field's name.
+    ["type parameters on the line after a typed field under ASI", "class C { x: number\n<T>(a: T) { return a; } }\n", ASI,
+      "Expected method or property name", 2, 1],
+    ["parameters on the line after a typed field under ASI", "class C { x: number\n(a) { return a; } }\n", ASI,
+      "Expected method or property name", 2, 1],
+    ["type parameters on the line after an abstract typed field under ASI", "abstract class C { abstract x: number\n<T>() {} }\n", ASI,
+      "Expected method or property name", 2, 1],
     // `static` or a decorator after a typed field starts the next member,
     // which a missing ';' would erase with the type.
     ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],

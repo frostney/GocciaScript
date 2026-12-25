@@ -34,6 +34,8 @@ describe("typed field directly before the closing brace", () => {
 
   test("an abstract field is erased", () => {
     abstract class A { abstract x: number }
+    // TypeScript's checker reports that B implements no x (TS2515); its
+    // output is the same.
     class B extends A {}
     expect(Object.keys(new B())).toEqual([]);
   });

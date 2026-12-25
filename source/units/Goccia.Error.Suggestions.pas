@@ -138,7 +138,7 @@ const
   SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
-  SSuggestMemberAfterType = 'The type ends here: add a '';'' before the member or declaration that follows it';
+  SSuggestMemberAfterType = 'The type ends here: add a '';'' before the member, declaration or statement that follows it';
   SSuggestBracketAfterTypeLineBreak = 'A line break ends the type before ''['': write T[] or T[K] on one line, or add a '';'' before what follows the type';
   SSuggestStaticBeforeAccessor = 'Write ''static'' before ''accessor'': static accessor x = 1';
   SSuggestAccessorOnlyOnField = 'Remove ''accessor'': a getter or setter is an accessor already';
