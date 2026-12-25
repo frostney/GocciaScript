@@ -1094,10 +1094,6 @@ type
 const
   { the timers kept for the runs to come, in the process: past that many, a timer ends with its run }
   IDLE_LIMIT_TIMERS_MAX = 32;
-  { ReserveErrorText: a message longer than LONG_ERROR_MESSAGE code units is reserved with what repeats it, a stack's
-    frame lines counted at STACK_FRAME_RESERVE code units each }
-  LONG_ERROR_MESSAGE = 4096;
-  STACK_FRAME_RESERVE = 128;
 
 var
   IdleLimitTimers: TLimitTimer;
@@ -4279,6 +4275,10 @@ end;
 
 const
   STACK_TRACE_FRAME_LIMIT = 100;   { frames a stack trace renders; the rest are counted in a last line }
+  { ReserveErrorText: a message longer than LONG_ERROR_MESSAGE code units is reserved with what repeats it, a stack's
+    frame lines counted at STACK_FRAME_RESERVE code units each }
+  LONG_ERROR_MESSAGE = 4096;
+  STACK_FRAME_RESERVE = 128;
 
 { a data property of O or its prototypes (False for an accessor or none: reading it never runs code) }
 function DataPropertyOf(O: PObj; Key: PStr; var V: TValue): Boolean;
