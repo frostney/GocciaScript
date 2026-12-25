@@ -1167,13 +1167,13 @@ begin
           host-owned module's is not shown (docs/module-resolution.md, Runtime code frames) }
         if Located then
           WriteLn(FailureText(AFileName, HostError, nil, Engine, '', nil, False, True, IsColorTerminal))
-        { an error without a location of its own (a refused read of the module itself) keeps its name }
+        { an error without a location of its own (a data file that does not parse, a file that is not there or may not
+          be read) keeps its name, and its message says which file it is: no place in the entry is at fault }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
-            ShownName, 0, 0, ASource, IsColorTerminal, ''))
+          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName),
+            ToWellFormedUTF16(HostError.ErrorText), '', 0, 0, nil, IsColorTerminal))
         else
-          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError,
-            ShownName, 0, 0, ASource, IsColorTerminal, ''));
+          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError, '', 0, 0, nil, IsColorTerminal));
         ExitCode := 1;
         Exit;
       end;
