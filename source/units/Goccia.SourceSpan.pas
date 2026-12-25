@@ -35,6 +35,8 @@ type
     procedure PositionAtOffset(const AOffset: Integer; out ALine,
       AColumn: Integer);
     function OffsetAtPosition(const ALine, AColumn: Integer): Integer;
+    // The source, read without a reference of its own.
+    property Text: string read FSource;
   end;
 
   // A node's source text (Function.prototype.toString), kept as a range of

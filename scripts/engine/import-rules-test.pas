@@ -273,19 +273,21 @@ begin
   CheckEqual('loaded secret', Host.Global('result'), 'an import inside the project the host changed to');
 end;
 
+{ importValue() is a computed import: a file of the project needs a read grant as well, whose use is audited }
 procedure RealmImportBetweenRuns(Host: THost);
 var Profile: TLangProfile;
 begin
   Profile := Host.Engine.Profile;
   Profile.ShadowRealm := True;
   Host.Engine.Profile := Profile;
+  Host.Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir + 'project');
   Host.Run('globalThis.start = () => { new ShadowRealm().importValue("@lib/answer.mjs", "value").then(' +
     '(v) => { globalThis.result = "loaded " + v; }, (e) => { globalThis.result = e.name + ": " + e.message; }); };');
   Host.Call('start');
   Host.Log.Clear;
   Check(RunEventLoop, 'the event loop failed');
   CheckEqual('loaded 42', Host.Global('result'), 'importValue');
-  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the host''s calls');
+  CheckEqual('allow, check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the host''s calls');
 end;
 
 { a function a globals module left, called before the first run }
