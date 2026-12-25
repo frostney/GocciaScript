@@ -239,9 +239,10 @@ early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
 early_stop scan-statements "$D/scan-statements.js"
 # one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
 # deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
-# a numeral of many digits: the lexer's loop over a hexadecimal one, and a legacy octal one's digit check and conversion
+# a numeral of many digits: the lexer's loop over a hexadecimal one and its conversion, with no pre-parse before them
+# (GOCCIA_LAZY=0), whose own look would stop the run; and a legacy octal one's digit check and conversion
 long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
-long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; early_stop hex "$D/hex.js" 7 10
+long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; GOCCIA_LAZY=0 early_stop hex "$D/hex.js"
 long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy-octal "$D/legacy-octal.js"
 # a regular expression literal, compiled once to check it, and an array literal of holes
 long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
