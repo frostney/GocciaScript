@@ -21170,28 +21170,35 @@ await section("Loader: an aborted fetch records an abandoned audit event...", ()
 
 await section("Loader: an aborted fetch's worker reports its address decision after the abandoned event...", () => withFetchTestServer(async (baseUrl) => {
   const tmp = makeTmp();
-  const audit = join(tmp, "aborted-hops-audit.jsonl");
   try {
     // the fixture answers at once: line 2's worker connects (its resolved-address decision is made) and finishes
     // during line 3's busy wait, which runs no pump, so line 4's abort cancels a request whose worker is done. Line
-    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event
-    const { exitCode, json, stderr } = await runLoaderJsonAsync(
-      `const c = new AbortController();\n` +
-      `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
-      `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= 300) break; }\n` +
-      `c.abort();\n` +
-      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
-      `await fetch("${baseUrl}/after-abort");\nname;\n`,
-      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
-      { timeout: 15_000 },
-    );
-    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
-      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
-    // the aborted request's own events, by its fetch() call's line
-    const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
-    checkAbandonedAudit("Aborted fetch whose worker had finished", events);
-    if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
-      throw new Error(`The worker's address decision should follow the abandoned event: ${JSON.stringify(events)}`);
+    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event.
+    // Neither the script nor its host can see that the worker is done, and one that is not when the engine ends
+    // reports to no one (docs/capability-audit.md). So a run without the decision is repeated with twice the wait,
+    // and only the longest one fails
+    for (let wait = 300; ; wait *= 2) {
+      const audit = join(tmp, `aborted-hops-${wait}-audit.jsonl`);
+      const { exitCode, json, stderr } = await runLoaderJsonAsync(
+        `const c = new AbortController();\n` +
+        `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
+        `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= ${wait}) break; }\n` +
+        `c.abort();\n` +
+        `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
+        `await fetch("${baseUrl}/after-abort");\nname;\n`,
+        ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+        { timeout: 15_000 },
+      );
+      if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+        throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
+      // the aborted request's own events, by its fetch() call's line
+      const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
+      checkAbandonedAudit("Aborted fetch whose worker had finished", events);
+      if (events.length === 3 && wait < 4_800) continue;
+      if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
+        throw new Error(`The worker's address decision should follow the abandoned event (waited ${wait} ms): ${JSON.stringify(events)}`);
+      break;
+    }
   } finally {
     clean(tmp);
   }
