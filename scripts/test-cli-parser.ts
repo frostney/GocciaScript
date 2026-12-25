@@ -3145,6 +3145,12 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a `!` on the line after a field's name", "class C {\nx\n!: number;\n}\n", [], MEMBER, 3, 1],
     ["a `!` on the line after a field's name under ASI", "class C {\nx\n!: number;\n}\n", ASI,
       "Expected method or property name", 3, 1],
+
+    // A typed field's end (#2732): the message points at the field.
+    ["two typed fields with no semicolon between them", "class C { x: number y: string }\n", [],
+      "Unexpected", 1, 21],
+    ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
+      "Unexpected", 2, 1],
   ];
   for (const [desc, source, flags, messageIncludes, line, column] of cases)
     assertSyntaxError(source, desc, flags, { messageIncludes, line, column });

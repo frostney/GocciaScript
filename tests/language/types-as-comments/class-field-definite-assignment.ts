@@ -56,6 +56,19 @@ describe("definite assignment assertion on a class field", () => {
     expect(Object.prototype.hasOwnProperty.call(instance, Symbol.iterator)).toBe(true);
   });
 
+  test("directly before the closing brace", () => {
+    class C { x!: number }
+    expect(Object.keys(new C())).toEqual(["x"]);
+  });
+
+  test("a type that holds braces", () => {
+    class C {
+      x!: { a: number; b: () => { c: string } };
+      y!: Array<{ a: number }>
+    }
+    expect(Object.keys(new C())).toEqual(["x", "y"]);
+  });
+
   test("in a class expression", () => {
     const C = class {
       x!: number;

@@ -1,0 +1,37 @@
+/*---
+description: Under ASI a typed class field with no initializer ends at a line break or at the class body's closing brace
+features: [automatic-semicolon-insertion, types-as-comments, class, class-fields-public]
+---*/
+
+describe("typed fields under ASI", () => {
+  test("a typed field before the closing brace on its line", () => {
+    class C { x: number }
+    expect(Object.keys(new C())).toEqual(["x"]);
+  });
+
+  test("two typed fields on two lines", () => {
+    class C { x: number
+      y: string }
+    expect(Object.keys(new C())).toEqual(["x", "y"]);
+  });
+
+  test("a typed field on each line, with the closing brace on its own line", () => {
+    class C {
+      x: number
+      y: { a: number }
+      z: Array<{ b: string }>
+    }
+    expect(Object.keys(new C())).toEqual(["x", "y", "z"]);
+  });
+
+  test("a class expression", () => {
+    const C = class { x: number }
+    expect(Object.keys(new C())).toEqual(["x"])
+  });
+
+  test("a definite assignment assertion before a line break", () => {
+    class C { x!: number
+      y = 1 }
+    expect(Object.keys(new C())).toEqual(["x", "y"]);
+  });
+});

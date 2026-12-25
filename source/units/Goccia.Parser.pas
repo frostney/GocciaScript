@@ -13029,8 +13029,10 @@ begin
       begin
         Advance;
         HasFieldType := True;
-        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
-          FieldTypeRanges);
+        // The class body's `}` ends the type, as `;` and `=` do; one that
+        // closes something opened in the type belongs to it.
+        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon,
+          gttRightBrace], '', '', False, True, FieldTypeRanges);
       end;
 
       // TypeScript's checker (checkGrammarProperty) refuses the `!` without
