@@ -94,7 +94,8 @@ begin
   CheckRun(AEngine, 'fired;', '10001');
 end;
 
-{ a file's tests have a budget of their own beside its load's, and a run after them has its own too }
+{ a file's tests have a budget of their own beside its load's, and a run after them has its own too, in which nothing
+  the tests left fires }
 procedure CheckAfterTests;
 var
   Engine: TGocciaEngine;
@@ -112,9 +113,17 @@ begin
       '  if (fired !== 10001) throw new Error("the load fired " + fired);' +
       '  await new Promise((resolve) => setTimeout(resolve, 1000000));' +
       '  if (fired !== 15000) throw new Error("the tests fired up to " + fired);' +
+      '});' +
+      'globalThis.left = 0;' +
+      'afterAll(() => {' +
+      '  const again = () => { left++; setTimeout(again, 1); };' +
+      '  again();' +
+      '  setInterval(() => { left++; }, 1);' +
       '}); fired;', '0');
     Check(Engine.RunTests(Json, Err, Aborted) and (Pos('"failed":0', Json) > 0), 'the tests: ' + Err + Json);
     Engine.EndTests;
+    CheckRun(Engine, 'globalThis.seen = left; setTimeout(() => {}, 1000); seen > 1000;', 'true');
+    CheckRun(Engine, 'left === seen;', 'true');
     CheckRun(Engine, 'chain(9000);', 'undefined');
     CheckRun(Engine, 'fired;', '9000');
     CheckSpent(Engine, 'chain(10002);');

@@ -189,7 +189,7 @@ No time passes between virtual timers, so timers that keep starting timers would
 Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting timers would never let the run end
 ```
 
-The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. Clear an interval, or end a chain, once its work is done. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
+The timers that already waited when the first one fired cost nothing, however many there are. Each run on an engine has the whole budget, so a REPL's next line and an embedder's next `Run` do. A file's benchmarks count as one run. Clear an interval, or end a chain, once its work is done. [Without fake timers](testing-api.md#without-fake-timers) says what the limit means for a test, and [ADR 0347](adr/0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) records the decision.
 
 ## Error Properties
 

@@ -26,6 +26,8 @@
   function append(list, value) { defineProperty(list, list.length, { __proto__: null, value, writable: true, enumerable: true, configurable: true }); }
   const webGlobal = shared.webGlobal;
   const LOOP_LIMIT = 10000;
+  // how often the drain after a test body waits for fetch tasks, which a response's own handlers can queue for good
+  const FETCH_WAITS = 10000;
   // one advance may fire a great many timers (a 10ms interval over an hour fires 360000); the bound only stops a
   // zero-period interval, which re-arms at the instant it ran so the clock cannot move past it
   const ADVANCE_LIMIT = 1000000;
@@ -120,6 +122,7 @@
   // timer's callback. It ends when the callback returns: HTML's microtask checkpoint runs each microtask as the
   // running task, so a microtask the callback queued, like a host task, is not a timer's task
   let taskNesting = 0;
+  const active = [];         // real timers: those whose callbacks run now, an outer one first
   let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it
   let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved
   const hostTasks = [];      // resolvers of the async advances' yields, run once the microtasks drain
@@ -198,8 +201,9 @@
     if (fake && !faked(t)) { if (t.callAt > realNow) realNow = t.callAt; }
     else if (t.callAt > now) now = t.callAt;
     // the level of the code that ran it (0, unless a callback advanced fake timers), back when the callback returns
-    const outer = taskNesting;
+    const outer = taskNesting, depth = active.length;
     if (!fake) {
+      append(active, t);
       taskNesting = t.nesting;
       removeFirst(t.interval < 0 ? oneShots : intervals);
       t.armed = false;
@@ -219,6 +223,7 @@
     } finally {
       n.asyncSet(saved);
       taskNesting = outer;
+      active.length = depth;
       if (t.interval >= 0 && !fake) append(rearmed, t);
     }
   }
@@ -253,7 +258,7 @@
   // final: the test report is done, so the intervals wait while other timers run (ADR 0259)
   // starts: the first call of a run, which has its whole budget
   function fireNext(repeating, dueOnly, park, final = false, starts = false) {
-    if (starts) refill();
+    if (starts) { refill(); active.length = 0; }   // (a run that was stopped in a callback left it there)
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }
     if (MapPrototypeGetSize(queue) === 0) return false;
     // under fake timers only the host timers run here, on the real clock
@@ -268,13 +273,13 @@
   // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers
   // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,
   // which the fake members do not reach: the faked ones are the fake timers' API's to run. It has a budget of its
-  // own, and so do the next test's waits
+  // own, and so have the hooks that run after it
   async function drainTest() {
     refill();
     for (let waits = 0; ;) {
       const tasks = shared.fetchTasks;
       if (tasks !== undefined && tasks.pending()) {
-        if (++waits > LOOP_LIMIT) break;
+        if (++waits > FETCH_WAITS) break;
         await tasks.settled();
         continue;
       }
@@ -283,10 +288,9 @@
       try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
       await yieldTask();
     }
+    const p = parked;
     discard();
     refill();
-    const p = parked;
-    parked = null;
     return p;
   }
   function yieldTask() { return new Promise((resolve) => { append(hostTasks, resolve); }); }
@@ -472,20 +476,29 @@
     getTimerCount() { requireFake(); return fakedCount(); }
   };
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
-  // the test runner, after a unit failed: what it left on the real timers does not run (fake timers are the suite's)
-  function discard() { if (!fake) dropAll(); else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); }); }
+  // the test runner, after a unit: what it left on the real timers does not run (fake timers are the suite's), and the
+  // exception kept for it is no other unit's
+  function discard() {
+    parked = null;
+    if (!fake) dropAll();
+    else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
+  }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
-  // left half done is put right, with the timers that wait kept
-  function interrupted() {
-    taskNesting = 0;
-    ticking = 0;
+  // left half done is put right, with the timers that wait kept. outer: what running() gave before that code ran, since
+  // a callback or an advance that called describe goes on
+  function running() { return { nesting: taskNesting, ticks: ticking, depth: active.length }; }
+  function interrupted(outer) {
+    taskNesting = outer.nesting;
+    ticking = outer.ticks;
+    active.length = outer.depth;
     emptyHeaps();
     heaped = false;
     settle();
+    // an interval waits for its callback's end only while that callback goes on
     MapPrototypeForEach(queue, (t) => { t.armed = true; });
-    refill();
+    for (let i = 0; i < active.length; i++) active[i].armed = false;
   }
-  shared.timers = { fireNext, drainTest, add, clear, discard, interrupted, count: () => MapPrototypeGetSize(queue), queue, oneShots,
-    intervals, hostTasks, rearmed, settle };
+  shared.timers = { fireNext, drainTest, refill, add, clear, discard, running, interrupted, count: () => MapPrototypeGetSize(queue),
+    queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

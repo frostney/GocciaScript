@@ -29,8 +29,9 @@ Johannes decided on 2026-12-25 ("Agreed") that the budget is refilled for each r
 with an error that names the limit.
 
 - **Each run has the whole budget.** `StartRunTimers` in `Goccia.HostAPI` marks where one starts: `Run` and
-  `RunArtifact`, the tests of a loaded file, and its benchmarks. Each test has its own too, and so does
-  the drain after its body, which counted every timer it ran before.
+  `RunArtifact`, the tests of a loaded file, and its benchmarks. Each test has its own too, `beforeEach` hooks included.
+  So does the drain after its body, which counted every timer it ran before, and so do the hooks from there to the next
+  test.
 - **What costs is a timer started, or an interval started again, since the run's first timer fired.** What already
   waited then is finite, and each fires once at no cost, an interval's first tick included. So the budget bounds what
   can go on for good, and a script that only leaves many timers waiting does not newly fail.
@@ -42,7 +43,9 @@ with an error that names the limit.
 - **Where nothing waits, a test file's timers are left alone or dropped as before.** Once a file has loaded, what the
   load did not reach stays queued and goes on with the tests. The drain after a test body, and the one after the
   report, drop what they do not reach, as ADR 0113 and ADR 0259 have them. A test that its own deadline ends now drops
-  its timers as well: they ran in the next test, although ADR 0113 has none cross that boundary.
+  its timers as well, with an exception one of them threw: they reached the next test, although ADR 0113 has none cross
+  that boundary. A timer the drain after the report leaves ends with the file's tests: a later run on the engine, which
+  now has a budget for it, would have fired it.
 
 One function, `spend` in `prelude/timers.js`, decides what a timer costs. A mode in which a host paces the timers in
 real time (#3515) has nothing to bound there, because time does pass between its timers.

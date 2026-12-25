@@ -262,8 +262,9 @@
       try {
         // --describe-timeout: the callback (the suite's registration) under a deadline of its own
         if (describeTimeoutMs > 0) {
+          const outer = shared.timers ? shared.timers.running() : null;
           const r = shared.deadline.callWithin(arg(args, 1), describeTimeoutMs);
-          if (r[0] === 'timeout' && shared.timers) shared.timers.interrupted();
+          if (r[0] === 'timeout' && shared.timers) shared.timers.interrupted(outer);
           if (r[0] === 'timeout' && collectionError === null)
             collectionError = `Describe "${fullName(s)}": describe timed out after ${describeTimeoutMs}ms`;
           if (r[0] === 'threw') throw r[1];
@@ -3336,6 +3337,8 @@
           assertionCount = 0; expectedAssertions = null; needAssertions = false; endMessage();
           finishedHooks = [];
           const testMark = work ? work.mark() : 0;
+          // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)
+          if (shared && shared.timers) shared.timers.refill();
           const label = suiteName !== '' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;
           // the test's first failure (its failedTests detail) and a console line for each, as the old reporter
           // prints them
@@ -3388,17 +3391,24 @@
             // --test-timeout: the body and the work it waits for run under the test's own deadline
             if (testTimeoutMs > 0) {
               let r;
+              const outer = shared.timers ? shared.timers.running() : null;
               await underDeadline(body, testTimeoutMs, (result) => {
                 r = result;
                 // the timeout is the test's first failure: the body the deadline ended reports its own later
                 if (r[0] === 'timeout') {
                   timedOut = true;
                   // its timers end with it, as the drain after a body that returned leaves none
-                  if (shared.timers) { shared.timers.interrupted(); shared.timers.discard(); }
+                  if (shared.timers) {
+                    shared.timers.interrupted(outer);
+                    shared.timers.discard();
+                    shared.timers.refill();
+                  }
                   fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
                 } else if (r[0] === 'threw') thrownFailure(r[1]);
               });
               if (r[0] === 'ok') await r[1];
+              // the jobs it had queued ran meanwhile, and the timers they started are its own too
+              else if (timedOut && shared.timers) shared.timers.discard();
             } else await body();
           } catch (e) { thrownFailure(e); }
           const afterError = await runEachHooks(chainHooks(suite, 'afterEach'));

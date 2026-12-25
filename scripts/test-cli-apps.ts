@@ -12684,6 +12684,71 @@ await section("TestRunner: a test that --test-timeout ends takes its timers with
   }
 });
 
+await section("TestRunner: an exception in a timer of a test that --test-timeout ends, and a timer its jobs start, are not the next test's...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", async () => {
+  setTimeout(() => { throw new Error("of the stopped test"); }, 0);
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  Promise.resolve().then(() => setTimeout(() => { throw new Error("of a job it queued"); }, 0));
+  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}
+});
+afterEach(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+test("next", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(1).toBe(1);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "described.test.js");
+    writeFileSync(
+      file,
+      `
+const ran = [];
+const interval = setInterval(() => {
+  ran.push("tick");
+  if (ran.length === 1) {
+    describe("slow", () => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+    clearTimeout(setTimeout(() => {}, 1));
+  }
+  if (ran.length === 6) clearInterval(interval);
+}, 10);
+[5, 15, 25, 35, 45].forEach((delay) => setTimeout(() => ran.push(delay), delay + 5));
+setTimeout(() => console.log("ORDER " + ran.join(" ")), 100);
+`,
+    );
+    const reportFile = join(tmp, "report.json");
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${reportFile}`, "--describe-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    const failures: string[] = JSON.parse(readFileSync(reportFile, "utf8")).files[0].failedTests;
+    if (failures.length !== 1 || !failures[0].includes("describe timed out after 60ms") || !output.includes("ORDER tick 5 15 tick 25 tick 35 45"))
+      throw new Error(`TestRunner should end the describe and go on with the timers in order: ${JSON.stringify(failures)}\n${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
   // Without a test runner a timer's exception is an uncaught error, as a
   // throwing queued callback is: the line fails with it, located where it

@@ -72,4 +72,14 @@ describe("chains tests start", () => {
     expect(await chain(6000)).toBe(6000);
     expect(left).toBe(before);
   });
+
+  describe("around hooks that start chains", () => {
+    beforeEach(async () => { await chain(3000); });
+    afterEach(async () => { await chain(9000); });
+
+    // the hooks after one test cost the next one nothing
+    test.each([1, 2])("a test has the whole budget with its beforeEach (%i)", async () => {
+      expect(await chain(6000)).toBe(6000);
+    });
+  });
 });

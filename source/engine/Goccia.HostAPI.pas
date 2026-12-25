@@ -4948,7 +4948,7 @@ end;
 
 { the run has spent its budget of Limit timers and another is due (ADR 0347). True ends the drain and leaves that timer
   queued: once a test file has loaded, whose tests go on with it on a budget of their own, and after the test report,
-  when no test waits for it. Everywhere else, a test file whose top-level await still waits included, the run fails with
+  when no test waits for it and RunTestSuites drops it. Everywhere else, a test file whose top-level await still waits included, the run fails with
   an error that names the limit, or the test that ran under its own deadline does, and the timers go with it }
 function TimerBudgetSpent(Limit: TValue): Boolean;
 var R: TValue;
@@ -5176,6 +5176,9 @@ begin
       Late := TakePendingString;
       if Late = '' then Late := 'uncaught exception';
     end;
+    { a timer the tests left that the event loop did not reach (an interval, a chain that spent the budget) ends with
+      them. An abort meanwhile is the caller's to report }
+    if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Pending := VUndefined;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
