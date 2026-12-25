@@ -413,8 +413,8 @@ The read capability judges the run's module graph as GocciaScript's loader does 
 `import()` specifier included, needs a read grant. `Goccia.HostAPI` sets the resolver's probe guard, so every candidate
 path is judged before the host is asked whether it exists, then judges the file the request resolved to. A refusal
 throws `PermissionDenied` naming the specifier as written, with the host path and the grant in the host's
-suggestion, and both kinds of decision are audited. The host's own loads before the run (the command line's
-manifests, globals and host environment) are not judged. What a config names is read as the script's: judged
+suggestion, and both kinds of decision are audited. The host's own loads (the command line's
+manifests, globals and host environment), before a run, between two or as one starts, are not judged. What a config names is read as the script's: judged
 against the directory of the config that names it, its JavaScript manifests and globals modules evaluated in a realm
 of their own, and a globals module may export data only.
 
