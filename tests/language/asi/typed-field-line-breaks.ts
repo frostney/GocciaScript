@@ -49,6 +49,13 @@ describe("typed fields under ASI", () => {
     expect(new C().k).toBe(1);
   });
 
+  test("a method named extends on the line after a typed field", () => {
+    class C { x: string
+      extends(a: number): number { return a } }
+    expect(new C().extends(4)).toBe(4);
+    expect(Object.keys(new C())).toEqual(["x"]);
+  });
+
   test("a definite assignment assertion before a line break", () => {
     class C { x!: number
       y = 1 }

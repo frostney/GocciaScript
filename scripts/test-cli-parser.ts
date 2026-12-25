@@ -3153,19 +3153,28 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
       'Unexpected "y" after the type "number"', 2, 1],
     // Under ASI a line break after a field's type ends the field, before a
-    // `<` or a `(` too: the next line is no method of the field's name.
-    ["type parameters on the line after a typed field under ASI", "class C { x: number\n<T>(a: T) { return a; } }\n", ASI,
-      "Expected method or property name", 2, 1],
+    // `(` too: the next line is no method of the field's name. The `<` forms
+    // are with the `.ts` cases below, as a `<` that starts a line is JSX here.
     ["parameters on the line after a typed field under ASI", "class C { x: number\n(a) { return a; } }\n", ASI,
       "Expected method or property name", 2, 1],
-    ["type parameters on the line after an abstract typed field under ASI", "abstract class C { abstract x: number\n<T>() {} }\n", ASI,
-      "Expected method or property name", 2, 1],
+    // TypeScript reads a conditional type's `extends` only on the line of the
+    // type before it, and refuses a conditional type without `?` or `:`.
+    ["a method named extends on the line after a typed field without ASI", "class C {\nx: string\nextends(a) { return a; }\n}\n", [],
+      MEMBER, 3, 1],
+    ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
+      'Expected "?" in a conditional type', 1, 32],
+    ["a conditional type without its : at a class field's end", "class C { x: number extends {} ? 1 }\n", [],
+      'Expected ":" in a conditional type', 1, 36],
+    ["a conditional type without its ? at a variable's end", "let v: number extends string;\n", [],
+      'Expected "?" in a conditional type', 1, 29],
     // `static` or a decorator after a typed field starts the next member,
     // which a missing ';' would erase with the type.
     ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],
       'Unexpected "static" after the type "number"', 3, 1],
     ["a static field on the line after a typed field without ASI", "class C { x: number\nstatic y = 1\n}\n", [],
       'Unexpected "static" after the type "number"', 2, 1],
+    ["static after a typed field on its line", "class C { x: number static y = 1 }\n", [],
+      'Unexpected "static" after the type "number"', 1, 21],
     ["static after a variable's type", "let x: number static = 1;\n", [],
       'Unexpected "static" after the type "number"', 1, 15],
     ["a decorator after a typed field under ASI", "const dec = (v) => v;\nclass C { x: number @dec\nm() {} }\n", ASI,
@@ -3246,6 +3255,13 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
     ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
     ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+    // Guards: `main` refuses these too. Under ASI a line break after a
+    // field's type ends the field before a `<`: the next line is no generic
+    // method of the field's name.
+    ["type parameters on the line after a typed field under ASI", "class C { x: number\n<T>(a: T) { return a; } }\n", ASI,
+      "Expected method or property name", 2, 1],
+    ["type parameters on the line after an abstract typed field under ASI", "abstract class C { abstract x: number\n<T>() {} }\n", ASI,
+      "Expected method or property name", 2, 1],
   ];
   const tmp = mkdtemp("goccia-accessor-order-");
   try {
@@ -3277,6 +3293,8 @@ console.log("Class member modifiers, declare fields and a field's definite assig
         "Write 'static' before 'accessor': static accessor x = 1"],
       ["accessor before get", "class C { accessor get x() { return 1; } }\n", [],
         "Remove 'accessor': a getter or setter is an accessor already"],
+      ["a conditional type without its ?", "class C { x: number extends {} }\n", [],
+        "A conditional type is T extends U ? X : Y: give it its '?' and its ':' branch"],
     ];
     for (const [desc, source, flags, hint] of suggestions) {
       const path = join(tmp, "case.ts");
