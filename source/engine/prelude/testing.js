@@ -3251,10 +3251,11 @@
       }
     }
     // a hook list: its error, else a rejection it left unhandled, else a queued job of it that threw, else a timer
-    // callback of it that threw. drains: unless it failed, the timers it left run before it ends, as a test's do, for
+    // callback of it that threw. drains: unless it threw, the timers it left run before it ends, as a test's do, for
     // tests follow it (ADR 0353)
     async function runUnit(run, drains) {
       const mark = work ? work.mark() : 0;
+      if (shared && shared.timers) shared.timers.begin();
       let error = NONE;
       try { await run(); } catch (e) { error = e; }
       const threw = shared && shared.timers ? (drains && error === NONE ? await shared.timers.drainTest() : shared.timers.takeError()) : null;
@@ -3347,7 +3348,7 @@
           finishedHooks = [];
           const testMark = work ? work.mark() : 0;
           // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)
-          if (shared && shared.timers) shared.timers.refill();
+          if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }
           const label = suiteName !== '' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;
           // the test's first failure (its failedTests detail) and a console line for each, as the old reporter
           // prints them
@@ -3428,7 +3429,10 @@
           const fins = finishedHooks; finishedHooks = null;
           for (let fi = 0; fi < fins.length; fi++) {
             const fn = fins[fi];
-            try { await fn(); } catch (e) { fail('Callback threw an exception: ' + describeThrown(e)); }
+            try { await fn(); } catch (e) {
+              discardPendingWork();
+              fail('Callback threw an exception: ' + describeThrown(e));
+            }
           }
           // the timers those hooks scheduled are the test's too
           if (afterHooks.length > 0 || fins.length > 0) await drainTimers();
@@ -3461,6 +3465,10 @@
         return runnable;
       }
       await runSuite(root, false);
+      // what a timer that beforeAll or the file's own code left threw later is no test's either
+      const strays = shared && shared.timers ? shared.timers.strays : [];
+      for (let i = 0; i < strays.length; i++) outsideATest(strays[i].error);
+      strays.length = 0;
       // the file's snapshots written, the obsolete ones pruned or reported: each problem fails the file
       if (snapshotNatives && snapshotNatives.available()) {
         const errors = snapshotNatives.finish(true);

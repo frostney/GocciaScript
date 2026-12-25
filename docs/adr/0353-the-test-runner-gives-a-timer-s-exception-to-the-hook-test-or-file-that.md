@@ -1,10 +1,12 @@
-# The test runner gives a timer's exception to the hook, test or file that was running
+# The test runner gives a timer's exception to the hook, test or file that started the timer
 
 **Date:** 2026-12-25
 **Area:** `testing`
-**Refines:** [ADR 0214](0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)'s "the queue parks the
-exception as ADR 0113 describes", and the drains
-[ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md) names; their other decisions stand.
+**Refines:** [ADR 0214](0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)'s "keep failing the test
+that scheduled the timer", and the drains
+[ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md) and
+[ADR 0347](0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md) name; their other decisions
+stand.
 **Related:** [Testing API](../testing-api.md#without-fake-timers),
 [#3544](https://github.com/frostney/GocciaScript/issues/3544)
 
@@ -17,20 +19,23 @@ that `afterEach` left without waiting for it ran inside the next test for the sa
 
 ## Decision
 
-- **Each unit takes its own.** What a timer throws while `beforeAll` or `afterAll` waits fails that hook, and what one
-  throws while the file loads is a suite error, "Uncaught exception outside a test", as a queued job's is.
+- **An exception goes to what started the timer:** the `beforeAll` or `afterAll` hooks, the test, or the loading file
+  that ran at that time, whatever waits when the timer fires. A timer that another timer's callback starts belongs with
+  that one.
+- **One that no hook or test can take any more fails the file.** `beforeAll` and the loading file can leave a timer for
+  the tests, an interval for instance, so they do not drain. When it throws later, the hook has ended and the test it
+  runs in did not start it, so it is a suite error, "Uncaught exception outside a test", once for each timer. An
+  exception thrown while the file loads is one too.
 - **`afterEach` and `onTestFinished` are part of their test.** Once they have run, the timers they left run on a drain
   like the one after the body, before the next test starts, and one that throws fails the test.
 - **A nested suite's `afterAll` drains too,** because tests can follow it. The file's own `afterAll` does not: what it
   leaves runs after the report, as before.
-- **Each of these drains has a budget of its own**
-  ([ADR 0347](0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md)), as the one after the body.
-- **`beforeAll` does not drain.** What it starts, an interval for instance, is there for the tests, so a timer it
-  leaves runs with the first test after it and fails that test when it throws.
-- **A hook that fails gives up the timers it left,** as before.
+- **Each of these drains has a budget of its own,** as the one after the body.
+- **A hook that throws or rejects gives up the timers it left,** as before; `onTestFinished` hooks do too now.
 
 ## Consequences
 
 - A teardown whose timer throws fails its own test or file. Suites that passed with such a teardown fail now.
+- No test and no hook fails for a timer it did not start. The report of one that `beforeAll` left names no hook.
 - An interval or a timer that `afterEach` starts for the next test no longer reaches it; `beforeEach` is the place
   for that.
