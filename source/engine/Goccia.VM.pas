@@ -11543,8 +11543,8 @@ LReload:
           begin
             { a bytecode file's enum member: always the define itself, and the cache is neither read nor filled. The
               cached add transition is right only for the compiler's code, whose receiver is the ordinary object the
-              declaration made and whose cache no other instruction has: a file can put a function with the cached
-              shape in the register, or point a class field's define at the same cache }
+              declaration made: a file can put a function with the cached shape in the register. (No other
+              instruction of a file has its cache: the verifier refuses that) }
             if not DefineEnumMemberOrThrow(R[A], Tpl^.ICs[I shr 40].Key, R[(I shr 24) and $FFFF]) then goto LThrow;
           end
           else if TOp(I and $FF) <> opDefFieldC then
