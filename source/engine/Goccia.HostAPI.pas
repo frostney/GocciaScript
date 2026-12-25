@@ -171,7 +171,7 @@ function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { a thrown value as text without running script: for a symbol or an object, made from strings the heap already holds
   (an object with a string name or message as Error.prototype.toString joins them, any other object as
   "[object Tag]"); for another primitive, its string ('' for a BigInt whose string an interrupt stopped, or during an
-  abort the abort error's text). Clears Pending }
+  abort the abort error's text), and then clears Pending }
 function ThrownText(V: TValue): UnicodeString;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
@@ -2272,7 +2272,7 @@ end;
   as Error.prototype.toString joins them (20.5.3.4), any other object as "[object Tag]", and a primitive's string. For
   a symbol or an object the text is made from strings the heap already holds, outside the collected heap; only a
   BigInt's string can fail (an interrupt while it is made), which gives '', or during an abort the abort error's text.
-  Pending is cleared }
+  A primitive's path clears Pending }
 function ThrownText(V: TValue): UnicodeString;
 const
   okDate = 18; { Goccia.Date's }
