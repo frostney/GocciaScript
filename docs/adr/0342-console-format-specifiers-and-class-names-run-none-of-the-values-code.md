@@ -47,7 +47,9 @@ value's code.
 - **A conversion that would throw does not raise**: `%d` of `Object.create(null)` and `%d`, `%i` and `%f` of a
   boxed symbol print `NaN`, and `%s` of a function whose prototype is `null` prints the function, where Node throws a
   `TypeError` out of `console.log`. An array nested deeper than the
-  stack allows still raises a `RangeError` under `%s`, `%d`, `%i` and `%f`, as in Node.
+  stack allows still raises a `RangeError` under `%d`, `%i` and `%f`, and under `%s` when Node converts it with
+  `String` (its first `toString` sits on a script's own prototype), as in Node; `%s` of a plain array prints it one
+  level deep.
 - **An object prints after its class's name, as Node 24's `util.inspect` names it**, found from data properties
   alone: the `name` of the first `constructor` data property up the chain that holds a function whose `prototype`
   is on the object's chain, checked as `OrdinaryHasInstance` would check it, and stopped by a script's own
@@ -85,6 +87,14 @@ Not chosen:
   `FinalizationRegistry` and a Map or Set iterator keep their kind's name, as in V8 (`WeakSet <…>`,
   `[MapIterator: null prototype]`); an array, string or regular-expression iterator, a generator and an iterator
   helper print as `Object`, where V8 names them (`StringIterator <…>`).
+- **Dropping a `URL`'s, `URLSearchParams`'s or `Headers`'s form once its prototype is replaced.** The form is
+  chosen by the object's internal state, so it still lists its fields: `URL { href: … }` for a URL whose prototype
+  is `null`, where Node prints `[URL: null prototype] {}`, and `K { href: … }` for one given a class's prototype,
+  where Node prints `K {}`.
+- **A `constructor` that is a bound function.** `instanceof` asks a bound function's target, which no data property
+  gives, so `A.prototype.constructor = A.bind(null)` makes `new A()` print by the next name up the chain
+  (`{ x: 1 }`), where Node prints `bound A { x: 1 }`; a bound function given a `prototype` property of its own
+  is read by that property, which `instanceof` does not ask.
 - **Renaming an error whose prototype was replaced.** Its header is its own name and message, as before:
   `RangeError: r` where Node prints `RangeError <[Object: null prototype] {}>: r`, and `[RangeError: null prototype]: r`
   where Node prints `[Error: null prototype]: r`.

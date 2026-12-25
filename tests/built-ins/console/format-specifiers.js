@@ -67,7 +67,7 @@ test("a specifier takes every kind of value without raising", () => {
     Object(Symbol("b")), Object(2n), new Date(NaN), /x/g, new Map([[1, 2]]), new Set([1]), new Uint8Array(2),
     new BigInt64Array([1n]), new ArrayBuffer(2), new DataView(new ArrayBuffer(2)), Promise.resolve(1), new WeakMap(),
     { f() {} }.f, class C {}, new Error("e"), new URL("https://a.b/"), new URLSearchParams("a=1"),
-    Proxy.revocable({}, {}), new Proxy({ f() {} }.f, {}), new Proxy(new Uint8Array(1), {})];
+    Proxy.revocable({}, {}).proxy, new Proxy({ f() {} }.f, {}), new Proxy(new Uint8Array(1), {})];
   const { proxy, revoke } = Proxy.revocable([1], {});
   revoke();
   values.push(proxy);
@@ -114,6 +114,20 @@ test("a script's replaced globals and prototype methods are not what formats", (
     String.prototype.slice = saved.stringSlice;
     String.prototype.indexOf = saved.stringIndexOf;
     String.prototype.charCodeAt = saved.charCodeAt;
+  }
+  expect(ran).toEqual([]);
+});
+
+test("a script's accessor on Symbol.prototype[Symbol.toPrimitive] is not read by a conversion", () => {
+  const ran = [];
+  const saved = Object.getOwnPropertyDescriptor(Symbol.prototype, Symbol.toPrimitive);
+  try {
+    Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {
+      get() { ran.push("Symbol.prototype[Symbol.toPrimitive] getter"); return saved.value; }, configurable: true,
+    });
+    for (const spec of SPECIFIERS) console.log(spec, new Date(0), Object(Symbol("s")));
+  } finally {
+    Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, saved);
   }
   expect(ran).toEqual([]);
 });

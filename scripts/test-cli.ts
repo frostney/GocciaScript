@@ -6585,7 +6585,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // them, a proxy as its target, boxed values, binary data, subclasses of built-ins, namespaces such as Math,
     // built-in prototypes, URL, URLSearchParams, Headers and Intl, an array whose prototype has no Symbol.iterator,
     // a class that extends a proxy, a class whose chain leads back to itself through a proxy, built-in kinds whose
-    // prototype was replaced, and a URL subclass past the depth. The expected lines are Node's for the same script
+    // prototype was replaced, a URL subclass past the depth, and an unnamed prototype printed inside itself. The
+    // expected lines are Node's for the same script
     // at --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. One part
     // differs from Node: an instance whose prototype was set to null prints as [Object: null prototype], where V8
     // still names it by the class that made it ([A: null prototype]), which nothing left on the object records.
@@ -6632,6 +6633,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "console.log(Object.setPrototypeOf(new WeakSet(), Object.create(null)), Object.setPrototypeOf(new Map([[1, 2]]).keys(), Object.create(null)));",
         "console.log({ a: { b: { c: Object.setPrototypeOf(new WeakMap(), null), d: Object.setPrototypeOf(new Set([1]).values(), null) } } });",
         "class SubU extends URL {} console.log({ a: { b: { c: new SubU(\"https://c.example/\") } } }); console.log(\"%s\", [new SubU(\"https://d.example/\")]);",
+        "const cp = Object.create(null); cp.child = Object.create(cp); console.log(cp);",
         "",
       ].join("\n"),
     );
@@ -6668,6 +6670,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ a: { b: { c: [WeakMap: null prototype], d: [SetIterator: null prototype] } } }",
       "{ a: { b: { c: SubU [URL] {} } } }",
       "[ SubU [URL] {} ]",
+      "[Object: null prototype] { child: Object <[Object: null prototype]> {} }",
       "",
     ].join("\n");
     const namesRun = await $`${RUNNER} --inspect-depth=3 ${names}`.nothrow().quiet();

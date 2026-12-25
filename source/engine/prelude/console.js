@@ -630,8 +630,9 @@
   }
   // the printing in progress in the console form: the objects it is inside (SEEN), so one met again inside itself
   // prints [Circular *N] (the check comes before the depth's, as in Node), and the numbers given to those (CIRCULAR,
-  // made on the first), which mark the outer object <ref *N>. An object met twice but not inside itself prints twice
-  const SEEN = [];
+  // made on the first), which mark the outer object <ref *N>. An object met twice but not inside itself prints twice.
+  // Each printing (inspectAs) has its own, as each of Node's inspect calls has
+  let SEEN = [];
   let CIRCULAR;
   function render(v, nested, depth, consoleForm) {
     const t = typeof v;
@@ -1204,12 +1205,13 @@
   // one console-form printing of v to the depth given, %o's (hidden) or not; a string at the top prints in quotes when
   // quoted says so
   function inspectAs(v, depth, hidden, quoted) {
-    const outerSeen = SEEN.length, outerCircular = CIRCULAR, outerDepth = DEPTH, outerHidden = HIDDEN;
+    const outerSeen = SEEN, outerCircular = CIRCULAR, outerDepth = DEPTH, outerHidden = HIDDEN;
+    SEEN = [];
     DEPTH = depth;
     HIDDEN = hidden;
     CIRCULAR = undefined;
     try { return render(v, quoted, 0, true).text; }
-    finally { SEEN.length = outerSeen; CIRCULAR = outerCircular; DEPTH = outerDepth; HIDDEN = outerHidden; }
+    finally { SEEN = outerSeen; CIRCULAR = outerCircular; DEPTH = outerDepth; HIDDEN = outerHidden; }
   }
   const inspect = (v) => inspectAs(v, n.inspectDepth(), false, false);
   shared.inspect = inspect;
@@ -1410,7 +1412,7 @@
     if (exotic === BLOCKED || (exotic !== undefined && !isData(exotic))) return NO_PRIMITIVE;
     if (exotic !== undefined && exotic.value != null) {
       // (Date's orders the two methods by the hint, as OrdinaryToPrimitive does; Symbol's gives the symbol)
-      if (exotic.value === SymbolPrototype[SymbolToPrimitive]) return slot === SLOT_SYMBOL ? SymbolPrototypeValueOf(v) : NO_PRIMITIVE;
+      if (exotic.value === SymbolPrototypeToPrimitive) return slot === SLOT_SYMBOL ? SymbolPrototypeValueOf(v) : NO_PRIMITIVE;
       if (exotic.value !== DatePrototypeToPrimitive) return NO_PRIMITIVE;
     }
     for (let step = 0; step < 2; step++) {
@@ -1423,7 +1425,9 @@
     }
     return NO_PRIMITIVE;
   }
-  const SymbolPrototype = Symbol.prototype, DatePrototypeToPrimitive = Date.prototype[SymbolToPrimitive];
+  // (both read when the console loads, so a script's later accessor on either is never called)
+  const SymbolPrototypeToPrimitive = Symbol.prototype[SymbolToPrimitive];
+  const DatePrototypeToPrimitive = Date.prototype[SymbolToPrimitive];
   // what each built-in valueOf and toString answers for v (with its internal slot), as primitiveOf calls them:
   // AN_OBJECT for Object.prototype.valueOf, and NO_PRIMITIVE where the built-in would throw. RegExp.prototype.toString
   // answers a text that is no number, which is all the number specifiers need of it
