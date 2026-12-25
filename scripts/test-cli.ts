@@ -2540,8 +2540,9 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     const everyRoundCaught = retry.exitCode === 0 && retry.output.includes("done") &&
       [0, 1, 2, 3, 4, 5, 6, 7].every((r) =>
         retry.output.includes(`round ${r} Allocation failed: GC heap size exceeds the configured memory limit`));
+    // (an uncaught refusal is reported with its name, which no caught round's line has)
     const endedByRefusal = retry.exitCode === 1 &&
-      retry.output.includes("Allocation failed: GC heap size exceeds the configured memory limit");
+      retry.output.includes("RangeError: Allocation failed: GC heap size exceeds the configured memory limit");
     if (!everyRoundCaught && !endedByRefusal)
       throw new Error(`Retries with fresh sparse keys should each be refused: exit ${retry.exitCode}, ${retry.output}`);
     assertPeakRssBelow(retry, "retry with fresh sparse keys, above an idle run", bound);
@@ -6583,7 +6584,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // prototype, a Symbol.toStringTag, a promise and its state, weak collections, iterators with what is left in
     // them, a proxy as its target, boxed values, binary data, subclasses of built-ins, namespaces such as Math,
     // built-in prototypes, URL, URLSearchParams, Headers and Intl, an array whose prototype has no Symbol.iterator,
-    // and a class that extends a proxy. The expected lines are Node's for the same script
+    // a class that extends a proxy, a class whose chain leads back to itself through a proxy, built-in kinds whose
+    // prototype was replaced, and a URL subclass past the depth. The expected lines are Node's for the same script
     // at --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. One part
     // differs from Node: an instance whose prototype was set to null prints as [Object: null prototype], where V8
     // still names it by the class that made it ([A: null prototype]), which nothing left on the object records.
@@ -6626,6 +6628,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "console.log(Object.defineProperty(new WeakMap(), \"x\", { get() { return 1; }, enumerable: true }));",
         "const s5 = new String(\"ab\"); s5[5] = 1; console.log({ a: { b: { s5 } } }, s5);",
         "class PB extends new Proxy(class Base {}, {}) {} class MyH extends Headers {} console.log(new PB(), new MyH([[\"a\", \"1\"]]));",
+        "class Looped { constructor() { this.x = 1; } } Object.setPrototypeOf(Looped, new Proxy(Looped, {})); console.log(new Looped());",
+        "console.log(Object.setPrototypeOf(new WeakSet(), Object.create(null)), Object.setPrototypeOf(new Map([[1, 2]]).keys(), Object.create(null)));",
+        "console.log({ a: { b: { c: Object.setPrototypeOf(new WeakMap(), null), d: Object.setPrototypeOf(new Set([1]).values(), null) } } });",
+        "class SubU extends URL {} console.log({ a: { b: { c: new SubU(\"https://c.example/\") } } }); console.log(\"%s\", [new SubU(\"https://d.example/\")]);",
         "",
       ].join("\n"),
     );
@@ -6657,6 +6663,11 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "WeakMap { <items unknown>, x: [Getter] }",
       "{ a: { b: { s5: [String] } } } [String: 'ab'] { '5': 1 }",
       "PB {} Headers { a: '1' }",
+      "{ x: 1 }",
+      "WeakSet <[Object: null prototype] {}> { <items unknown> } MapIterator <[Object: null prototype] {}> {}",
+      "{ a: { b: { c: [WeakMap: null prototype], d: [SetIterator: null prototype] } } }",
+      "{ a: { b: { c: SubU [URL] {} } } }",
+      "[ SubU [URL] {} ]",
       "",
     ].join("\n");
     const namesRun = await $`${RUNNER} --inspect-depth=3 ${names}`.nothrow().quiet();

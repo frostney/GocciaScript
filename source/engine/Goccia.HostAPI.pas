@@ -3702,10 +3702,11 @@ const
   object has, which a script cannot add or fake (its prototype does not count): 0 for none of those named above.
   console.js asks it first, so printing an object or a list without such keys allocates nothing for them, and an
   object without an accessor is read without a descriptor for each property. With a second argument true it stops
-  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only. With a second argument
-  2 it gives those and OWN_KEYED when the object has an own enumerable key util.inspect lists, an array's or a typed
-  array's indices and a String object's characters aside (an arguments object's elements count), looking no further
-  than the first: console.js asks it for an object past the depth, which prints whole when it has none }
+  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only (not SLOT_PRIVATE,
+  which takes a look at each key of the shape). With a second argument 2 it gives those, SLOT_PRIVATE included, and
+  OWN_KEYED when the object has an own enumerable key util.inspect lists, an array's or a typed array's indices and a
+  String object's characters aside (an arguments object's elements count), looking for keys no further than the
+  first: console.js asks it for an object past the depth, which prints whole when it has none }
 function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64; E: PValueArray; Indexed: Boolean;
 

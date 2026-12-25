@@ -82,6 +82,11 @@ const namedValues = (ran) => {
     Object.setPrototypeOf(new Map(), new Proxy(Map.prototype, traps("map prototype proxy"))),
     Object.setPrototypeOf(new Uint8Array(1), null), Object.setPrototypeOf(new Date(0), null),
     plainArray, plainTyped, overProxy, branded, new File([], "f"),
+    // built-in kinds whose prototype was replaced, named by their slot
+    Object.setPrototypeOf(new WeakSet(), Object.create(null)), Object.setPrototypeOf(new WeakMap(), null),
+    Object.setPrototypeOf(new WeakRef({}), Object.create(null)),
+    Object.setPrototypeOf(new FinalizationRegistry(() => {}), Object.create(null)),
+    Object.setPrototypeOf(new Map([[1, 2]]).keys(), Object.create(null)), Object.setPrototypeOf(new Set([1]).values(), null),
   ];
   armed = true;
   return values;
@@ -95,6 +100,18 @@ describe("class names run none of the value's code", () => {
       expect(ran).toEqual([]);
     });
   }
+});
+
+// (what it prints is pinned in scripts/test-cli.ts; here, that each way of printing it returns)
+test("a class whose chain leads back to itself through a proxy names its instance and returns", () => {
+  class Looped { constructor() { this.x = 1; } }
+  Object.setPrototypeOf(Looped, new Proxy(Looped, {}));
+  let printed = 0;
+  for (const print of Object.values(PRINTS)) {
+    print(new Looped());
+    printed++;
+  }
+  expect(printed).toBe(Object.keys(PRINTS).length);
 });
 
 test("a host object's name and form come from its own state, not its prototype's methods", () => {

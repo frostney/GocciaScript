@@ -45,7 +45,8 @@ value's code.
   the console prints it one level deep, and `%d`, `%i` and `%f` print `NaN`. Node's choice between `String` and
   `util.inspect` for `%s` is made the same way, from data properties.
 - **A conversion that would throw does not raise**: `%d` of `Object.create(null)` and `%d`, `%i` and `%f` of a
-  boxed symbol print `NaN`, where Node throws a `TypeError` out of `console.log`. An array nested deeper than the
+  boxed symbol print `NaN`, and `%s` of a function whose prototype is `null` prints the function, where Node throws a
+  `TypeError` out of `console.log`. An array nested deeper than the
   stack allows still raises a `RangeError` under `%s`, `%d`, `%i` and `%f`, as in Node.
 - **An object prints after its class's name, as Node 24's `util.inspect` names it**, found from data properties
   alone: the `name` of the first `constructor` data property up the chain that holds a function whose `prototype`
@@ -80,12 +81,24 @@ Not chosen:
   here such a class names nothing, and the next class up the chain names the object.
 - **V8's name for an instance whose prototype was set to null.** V8 keeps the class that made an object in its map
   (`[A: null prototype] { x: 1 }`); nothing left on the object records it here, so it prints as
-  `[Object: null prototype] { x: 1 }`.
+  `[Object: null prototype] { x: 1 }`. Of the built-in kinds, a weak collection, a `WeakRef`, a
+  `FinalizationRegistry` and a Map or Set iterator keep their kind's name, as in V8 (`WeakSet <…>`,
+  `[MapIterator: null prototype]`); an array, string or regular-expression iterator, a generator and an iterator
+  helper print as `Object`, where V8 names them (`StringIterator <…>`).
+- **Renaming an error whose prototype was replaced.** Its header is its own name and message, as before:
+  `RangeError: r` where Node prints `RangeError <[Object: null prototype] {}>: r`, and `[RangeError: null prototype]: r`
+  where Node prints `[Error: null prototype]: r`.
+- **Following `Array.prototype.toString` for an object that is not an array.** `%d` of `Object.create(Array.prototype)`
+  prints `NaN`, where Node joins its missing elements to `''` and prints `0`.
+- **Exhausting the iterator a preview shows.** Node's preview of a Map or Set iterator leaves it at its end; here
+  printing does not change the value (ADR 0331), so after `console.log(it)` and `map.set(5, 5)`, `it.next()` still
+  gives `{ value: 5, done: false }` where Node gives `{ value: undefined, done: true }`.
 - **`Headers` names in the case they were first given in.** A `Headers` stores names lowercased; Node keeps the
   first-given case for printing. It prints `{ 'b-x': '2' }` where Node prints `{ 'B-x': '2' }`.
 - **Node's other inspectors.** A `Blob` or `File` prints its name without the `size`, `type`, `name` and
   `lastModified` Node's own inspector lists, and `%o` of a `WeakMap` or `WeakSet` prints `<items unknown>` where V8
-  previews the entries. `Object.create(Error.prototype)`, which has no error data, prints as an object (`Error {}`),
+  previews the entries. `%o` of a `URL` leaves out the `Symbol(context): URLContext {…}` entry Node's inspector
+  adds under `showHidden`. `Object.create(Error.prototype)`, which has no error data, prints as an object (`Error {}`),
   where Node prints `[Error]`.
 - **Calling `Intl.Locale`'s and Temporal's `toString` for `%s`, as Node's rule would.** Their classes are built on
   first use (ADR 0269) and give the console no hold on their original methods, so a script's replacement could not be

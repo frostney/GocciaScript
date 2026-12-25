@@ -650,7 +650,7 @@
       if (v === null) return { text: !consoleForm && t === 'function' ? '[Function]' : '<Revoked Proxy>', multi: false };
       kinds = ownKeyKinds(v, past ? KIND_AND_KEYED : false);
     }
-    if (!consoleForm) return renderObject(v, t, depth, false, kinds);
+    if (!consoleForm) return renderObject(v, t, depth, kinds);
     for (let i = 0; i < SEEN.length; i++) {
       if (SEEN[i] !== v) continue;
       if (CIRCULAR === undefined) CIRCULAR = new MapCtor();
@@ -850,7 +850,7 @@
       return braced(prefixOf(ctor, tag, 'Promise', ''), entries, multi);
     }
     if (slot === SLOT_PRIVATE && VIEWS.length > 0) {
-      const r = renderView(v, ctor, depth, kinds);
+      const r = renderView(v, ctor, tag, depth, kinds);
       if (r !== undefined) return r;
     }
     if (slot === SLOT_PRIVATE && (isWeakSetObject(v) || isWeakMapObject(v))) {
@@ -884,7 +884,7 @@
   // parts print from depth 0 again, as Node's own util.inspect of them does
   const VIEWS = [], VIEW_URL = 0, VIEW_PARAMS = 1, VIEW_HEADERS = 2;
   shared.consoleView = (test, view) => append(VIEWS, [test, view]);
-  function renderView(v, ctor, depth, kinds) {
+  function renderView(v, ctor, tag, depth, kinds) {
     for (let i = 0; i < VIEWS.length; i++) {
       if (!VIEWS[i][0](v)) continue;
       const parts = VIEWS[i][1](v), kind = parts[0], list = parts[1];
@@ -892,7 +892,9 @@
       const name = kind === VIEW_HEADERS ? 'Headers' : ctor !== null ? ctor : kind === VIEW_URL ? 'URL' : 'URLSearchParams';
       if (depth >= DEPTH && kind !== VIEW_HEADERS) {
         if (kind === VIEW_PARAMS) return { text: '[Object]', multi: false };
-        return { text: (kinds & KEYED) !== 0 ? '[' + name + ']' : name + ' {}', multi: false };
+        // (past the depth Node prints a URL as an object, its tag after a subclass's name: SubU [URL] {})
+        const shown = ctor !== null ? prefixOf(ctor, tag, '', '') : name;
+        return { text: (kinds & KEYED) !== 0 ? '[' + shown + ']' : shown + ' {}', multi: false };
       }
       const entries = [];
       let multi = false;
@@ -939,12 +941,25 @@
   // included, which V8 still names by its class)
   const KIND_NAMES = { __proto__: null, [SLOT_DATE]: 'Date', [SLOT_REGEXP]: 'RegExp', [SLOT_NUMBER]: 'Number',
     [SLOT_STRING]: 'String', [SLOT_BOOLEAN]: 'Boolean', [SLOT_BIGINT]: 'BigInt', [SLOT_SYMBOL]: 'Symbol',
-    [SLOT_PROMISE]: 'Promise' };
+    [SLOT_PROMISE]: 'Promise', [SLOT_MAP_ITERATOR]: 'MapIterator', [SLOT_SET_ITERATOR]: 'SetIterator' };
+  // (a WeakRef's deref and a FinalizationRegistry's unregister throw for any other object and change nothing)
+  const isWeakRefObject = brand(WeakRef.prototype.deref);
+  const FinalizationRegistryUnregister = FinalizationRegistry.prototype.unregister;
+  const isFinalizationRegistryObject = (v) => {
+    try { apply(FinalizationRegistryUnregister, v, [{}]); return true; } catch { return false; }
+  };
   function kindName(v, slot) {
     if (typeof v === 'function') return 'Function';
     if (isArray(v)) return 'Array';
     const name = KIND_NAMES[slot];
     if (name !== undefined) return name;
+    // (ownKeyKinds(v, true) does not look for a weak collection's slot, which takes a look at each key)
+    if (slot === 0 || slot === SLOT_PRIVATE) {
+      if (isWeakMapObject(v)) return 'WeakMap';
+      if (isWeakSetObject(v)) return 'WeakSet';
+      if (isWeakRefObject(v)) return 'WeakRef';
+      if (isFinalizationRegistryObject(v)) return 'FinalizationRegistry';
+    }
     if (slot === SLOT_MAP_OR_SET) return isSet(v) ? 'Set' : 'Map';
     if (slot === SLOT_BINARY) {
       const ta = typedArrayTag(v);
@@ -1021,12 +1036,15 @@
   // whether v's prototype chain holds C.prototype (OrdinaryHasInstance), read as data: false where instanceof would
   // run code (a Symbol.hasInstance other than Function.prototype's, a proxy on v's chain) or throw. A proxy on C's
   // chain, as a web platform interface object is, is read as its target, so File and a class that extends such an
-  // interface keep their own names
+  // interface keep their own names; a proxy met again ends the walk, as only a proxy can make the chain a cycle
   function isInstance(C, v) {
-    let h;
+    let h, proxies;
     for (let o = C; o !== null;) {
       const kinds = ownKeyKinds(o, KIND_ONLY);
       if ((kinds & PROXY_KEYS) !== 0) {
+        if (proxies === undefined) proxies = new MapCtor();
+        else if (MapPrototypeHas(proxies, o)) return false;
+        MapPrototypeSet(proxies, o, true);
         o = proxyTarget(o);
         if (o === undefined) return false;
         continue;
@@ -1080,9 +1098,12 @@
         if ((ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) return multi;
         o = getPrototypeOf(o);
         if (o === null || (ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) return multi;
+        // (a module namespace layer ends the walk, as reading a binding not yet initialized would throw)
+        if ((ownKeyKinds(o, KIND_ONLY) >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return multi;
         const d = getOwnPropertyDescriptor(o, 'constructor');
         if (d !== undefined && isData(d) && typeof d.value === 'function' && builtInName(ownName(d.value))) return multi;
       }
+      if (o !== v && (ownKeyKinds(o, KIND_ONLY) >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return multi;
       for (let i = 0; i < keys.length; i++) append(above, keys[i]);
       keys = ReflectOwnKeys(o);
       for (let i = 0; i < keys.length; i++) {
@@ -1100,12 +1121,12 @@
   }
   // an object in the display form that is not a proxy (render looks through one), with what ownKeyKinds says of it;
   // renderConsole prints the console form
-  function renderObject(v, t, depth, consoleForm, kinds) {
+  function renderObject(v, t, depth, kinds) {
     // (before any other test: a function in the display form prints by its name and kind alone)
-    if (!consoleForm && t === 'function') return { text: displayFunction(v), multi: false };
+    if (t === 'function') return { text: displayFunction(v), multi: false };
     if (isArray(v)) {
       if (depth >= DEPTH) return { text: '[Array]', multi: false };
-      const a = arrayEntries(v, depth, consoleForm, kinds), entries = a.entries;
+      const a = arrayEntries(v, depth, false, kinds), entries = a.entries;
       let multi = a.multi;
       if (entries.length === 0) return { text: '[]', multi: false };
       return { text: join('', '[', ']', entries, multi), multi };
@@ -1117,7 +1138,7 @@
       apply(setForEach, v, [(x) => append(items, x)]);
       if (items.length === 0) return { text: 'Set(0) {}', multi: false };
       let multi = false;
-      const entries = mapList(items, (x) => { const r = render(x, true, depth + 1, consoleForm); multi = multi || r.multi; return r.text; });
+      const entries = mapList(items, (x) => { const r = render(x, true, depth + 1, false); multi = multi || r.multi; return r.text; });
       return { text: join('Set(' + items.length + ')', '{', '}', entries, multi), multi };
     }
     if (slot === SLOT_MAP_OR_SET && isMap(v)) {
@@ -1128,7 +1149,7 @@
       let multi = false;
       const entries = mapList(pairs, (pair) => {
         const key = pair[0], val = pair[1];
-        const a = render(key, true, depth + 1, consoleForm), b = render(val, true, depth + 1, consoleForm);
+        const a = render(key, true, depth + 1, false), b = render(val, true, depth + 1, false);
         multi = multi || a.multi || b.multi;
         return a.text + ' => ' + b.text;
       });
@@ -1142,7 +1163,7 @@
       let multi = false;
       const entries = [];
       for (let i = 0; i < shown; i++) {
-        const r = render(v[i], true, depth + 1, consoleForm);
+        const r = render(v[i], true, depth + 1, false);
         multi = multi || r.multi;
         append(entries, r.text);
       }
@@ -1150,40 +1171,34 @@
         const rest = len - MAX_BINARY_ITEMS;
         append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
       }
-      if ((kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0) multi = namedEntries(v, entries, depth, consoleForm, kinds) || multi;
+      if ((kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0) multi = namedEntries(v, entries, depth, false, kinds) || multi;
       const header = taTag + '(' + len + ')';
       return { text: entries.length === 0 ? header + ' []' : join(header, '[', ']', entries, multi), multi };
     }
-    if (slot === SLOT_BINARY && isArrayBuffer(v)) return renderBuffer(v, 'ArrayBuffer', abByteLength(v), abDetached(v), depth, consoleForm, kinds);
-    if (slot === SLOT_BINARY && isSharedArrayBuffer(v)) return renderBuffer(v, 'SharedArrayBuffer', sabByteLength(v), false, depth, consoleForm, kinds);
+    if (slot === SLOT_BINARY && isArrayBuffer(v)) return renderBuffer(v, 'ArrayBuffer', abByteLength(v), abDetached(v), depth, false, kinds);
+    if (slot === SLOT_BINARY && isSharedArrayBuffer(v)) return renderBuffer(v, 'SharedArrayBuffer', sabByteLength(v), false, depth, false, kinds);
     if (slot === SLOT_BINARY && isDataView(v)) {
       if (depth >= DEPTH) return { text: '[DataView]', multi: false };
       const byteLength = dvByteLength(v);
       const byteOffset = dvByteOffset(v);
-      const buf = render(dvBuffer(v), true, depth + 1, consoleForm);
+      const buf = render(dvBuffer(v), true, depth + 1, false);
       const entries = [
         '[byteLength]: ' + byteLength,
         '[byteOffset]: ' + byteOffset,
         '[buffer]: ' + buf.text,
       ];
-      const p = properties(v, depth, consoleForm, [], false, kinds, 0);
+      const p = properties(v, depth, false, [], false, kinds, 0);
       const multi = buf.multi || p.multi;
       for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
       return { text: join('DataView', '{', '}', entries, multi), multi };
     }
-    if (t === 'function') {
-      const base = functionBase(v);
-      if (depth >= DEPTH) return { text: base, multi: false };
-      const p = properties(v, depth, consoleForm, [], false, kinds, 0);
-      return { text: p.entries.length > 0 ? join(base, '{', '}', p.entries, p.multi) : base, multi: p.multi };
-    }
     if (ErrorIsError(v)) return displayError(v, depth, kinds);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
-    if (!consoleForm && SHOWING.named !== undefined) {
+    if (SHOWING.named !== undefined) {
       const name = SHOWING.named(v, depth, DEPTH);
       if (name !== undefined) return { text: name, multi: false };
     }
-    const p = properties(v, depth, consoleForm, [], !consoleForm && (kinds & SYMBOL_KEYS) !== 0 && showsSymbols(v, kinds), kinds, 0);
+    const p = properties(v, depth, false, [], (kinds & SYMBOL_KEYS) !== 0 && showsSymbols(v, kinds), kinds, 0);
     return { text: p.entries.length === 0 ? '{}' : join('', '{', '}', p.entries, p.multi), multi: p.multi };
   }
   // one console-form printing of v to the depth given, %o's (hidden) or not; a string at the top prints in quotes when
@@ -1295,9 +1310,9 @@
     } else if (t !== 'object' || v === null) return StringCtor(v);
     else if (!builtInToString(v)) {
       // (Node's String(v), where the built-ins alone give it: a typed array's elements joined, a URL's href)
+      let p;
       EXACT = true;
-      const p = primitiveOf(v, HINT_STRING, undefined);
-      EXACT = false;
+      try { p = primitiveOf(v, HINT_STRING, undefined); } finally { EXACT = false; }
       if (p !== NO_PRIMITIVE && typeof p !== 'symbol') return StringCtor(p);
     }
     // (util.inspect's depth 0, which is the console's depth 1)
