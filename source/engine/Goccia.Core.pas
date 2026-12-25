@@ -704,8 +704,8 @@ function InterruptPending: Boolean; inline;
   error path); call it on the thread, before deep recursion is possible }
 procedure StackGuardInit;
 { the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
-  call (Goccia.VM SetNativeStackReserve): at most half the stack, and nothing where the bounds are unknown or the
-  stack is small }
+  call (Goccia.VM SetNativeStackReserve): at most half the stack, and all but RESERVE_LEAVES of a small one; nothing
+  where the bounds are unknown }
 procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
@@ -898,6 +898,9 @@ const
   SMALL_STACK = 1024 * 1024;
   NATIVE_STACK_PART = 16;
   NESTING_CHECK_PART = 17;
+  { what a host's reserve (StackGuardReserve) never takes: the floors above, the JIT's a little higher, and as much
+    again for the script and the host's preludes }
+  RESERVE_LEAVES = 2 * 1024 * 1024;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
@@ -930,8 +933,9 @@ begin
   begin
     NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
     if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
-    if NativeStackMargin <> 0 then Bytes := 0
-    else if Bytes > Size div 2 then Bytes := Size div 2;
+    if Size <= RESERVE_LEAVES then Bytes := 0
+    else if Bytes > Size - RESERVE_LEAVES then Bytes := Size - RESERVE_LEAVES;
+    if Bytes > Size div 2 then Bytes := Size div 2;
     Low := Low + Bytes;
     NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
     { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
