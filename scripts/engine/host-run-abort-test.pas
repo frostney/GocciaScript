@@ -628,7 +628,7 @@ end;
   a busy machine can lengthen a run but not shorten it, and its text doubles until that fastest run takes 300 ms, so
   one slow run does not settle the size; the stopped run must end in less than half that time after the request. The
   request comes a sixth of that time after "ready". The parser first copies its text, which charges nothing and takes
-  a share of the parse's time (about 4% on Linux), so a delay that did not grow with that time could fall into the copy
+  a share of the parse's time (a few percent), so a delay that did not grow with that time could fall into the copy
   (#3503). An attempt that a busy machine delayed or a quieter one sped up proves nothing, so it is made again, three
   in all: with twice the delay when nothing was charged yet, with half of it when half of the parse was. }
 procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
