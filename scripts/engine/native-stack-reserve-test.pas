@@ -15,8 +15,9 @@ program NativeStackReserveTest;
     compiles every function on its first entry).
 
   The least stackLeft() measured must be the reserve or more, the scripts must use the stack above it, and the script
-  must be able to catch the RangeError and go on. Each thread runs one engine after another: the reserve ends with its
-  engine, and the next engine's natives find what the engine itself keeps. An engine from a template keeps the reserve
+  must be able to catch the RangeError and go on. The nesting checks of the parser stand on the same floor, which is read
+  from the shared unit that holds it. Each thread runs one engine after another: the reserve ends with its engine, and
+  the next engine's natives, one from a template included, find what the engine itself keeps. An engine from a template keeps the reserve
   it is given, also when a setting changed after it was made has it built again. A stack of 2 MiB or less keeps none, and
   a larger one always leaves 2 MiB beside the reserve.
 
@@ -108,6 +109,18 @@ begin
     Failures := Failures + LineEnding + '  ' + AWhat + ': ' + AWrong;
 end;
 
+{ Whether the floor of the parser's nesting checks lies above AReserve bytes of the thread's stack, and close to it. What
+  is wrong with it, or '' }
+function NestingFloor(AReserve: NativeUInt): string;
+var
+  Floor: NativeUInt;
+begin
+  Floor := NativeStackLimit - StackLow;
+  if (Floor > AReserve + ENGINE_BOUND) and (Floor <= AReserve + ENGINE_BOUND + SLACK) then Exit('');
+  Result := Format('source nests down to %d KiB of the stack, and %d KiB are reserved',
+    [Floor div KIB, AReserve div KIB]);
+end;
+
 { One run of ASource on AEngine, which it frees: the least stack a native may find is ABound, and one of the calls must
   come within SLACK of it, unless ANear is False. What went wrong, or '' }
 function RunOn(AEngine: TGocciaEngine; const ASource: UnicodeString; ABound: NativeUInt; ANear: Boolean): string;
@@ -119,6 +132,8 @@ begin
   LeastLeft := High(NativeUInt);
   try
     if not AEngine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
+    if ABound >= ENGINE_BOUND then Result := NestingFloor(ABound - ENGINE_BOUND);
+    if Result <> '' then Exit;
     DefineNative(GlobalObj, 'stackLeft', @StackLeft, 0);
     RunResult := AEngine.Run('recursion.js', ASource);
     if not RunResult.Ok then
@@ -131,6 +146,11 @@ begin
         [ABound div KIB, LeastLeft div KIB]);
   finally
     AEngine.Free;
+  end;
+  if (Result = '') and (ABound >= ENGINE_BOUND) then
+  begin
+    Result := NestingFloor(0);
+    if Result <> '' then Result := 'after the engine ended, ' + Result;
   end;
 end;
 
@@ -157,7 +177,7 @@ var
   Engine: TGocciaEngine;
 begin
   Engine := Template.NewEngine;
-  Engine.NativeStackReserve := AReserve;
+  if AReserve <> 0 then Engine.NativeStackReserve := AReserve;
   if AChanged then Engine.ExposeTimers := not Engine.ExposeTimers;
   Result := RunOn(Engine, ASource, ABound, ANear);
 end;
@@ -229,6 +249,10 @@ begin
     Check('built-ins, built again', RunFromTemplate(True, Quarter, THROUGH_BUILT_INS, Quarter + ENGINE_BOUND, True));
     Check('calls, built again', RunFromTemplate(True, Quarter, THROUGH_CALLS, Quarter + ENGINE_BOUND, CallsNear));
     Check('calls, the engine after a reserve', Run(0, THROUGH_CALLS, ENGINE_BOUND, CallsNear));
+    Check('calls, a quarter again', Run(Quarter, THROUGH_CALLS, Quarter + ENGINE_BOUND, CallsNear));
+    Check('built-ins, from a template after a reserve', RunFromTemplate(False, 0, THROUGH_BUILT_INS, ENGINE_BOUND, True));
+    Check('calls, a quarter once more', Run(Quarter, THROUGH_CALLS, Quarter + ENGINE_BOUND, CallsNear));
+    Check('calls, from a template after a reserve', RunFromTemplate(False, 0, THROUGH_CALLS, ENGINE_BOUND, CallsNear));
   except
     on E: Exception do Check('the thread', E.Message);
   end;

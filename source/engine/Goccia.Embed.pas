@@ -461,8 +461,8 @@ type
     property InstructionBudget: IGocciaInstructionBudget read FInstructionBudget write FInstructionBudget;
     property MaxFrames: Integer read FMaxFrames write FMaxFrames;
     { the native stack in bytes that stays free for the host's own natives, however deep the script that calls them is;
-      set on the engine's thread, in force at once. At most half the thread's stack, and all but 2 MiB of a small one; 0
-      for the engine's margin alone }
+      set on the engine's thread, in force at once. It keeps at most half the thread's stack and always leaves 2 MiB, so
+      nothing on a stack of 2 MiB or less, and it reads back as it was set; 0 for the engine's margin alone }
     property NativeStackReserve: PtrUInt read FNativeStackReserve write SetNativeStackReserve;
     { the heap limit in bytes, set as the running thread's HeapCeiling when this engine runs (each thread has its
       own); 0 for the default (Goccia.HostAPI DefaultHeapCeiling) }
@@ -1285,7 +1285,7 @@ begin
   InjectFaultAt('engine-free');
   {$ENDIF}
   HostEngineDone;
-  { the reserve is this engine's, not the thread's next one's }
+  { the reserve is this engine's: what else the thread runs, such as a parser, has the stack to itself again }
   if FNativeStackReserve <> 0 then NativeStackReserve := 0;
   inherited Destroy;
 end;

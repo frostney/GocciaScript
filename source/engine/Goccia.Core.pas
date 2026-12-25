@@ -704,8 +704,8 @@ function InterruptPending: Boolean; inline;
   error path); call it on the thread, before deep recursion is possible }
 procedure StackGuardInit;
 { the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
-  call (Goccia.VM SetNativeStackReserve): at most half the stack, and all but RESERVE_LEAVES of a small one; nothing
-  where the bounds are unknown }
+  call (Goccia.VM SetNativeStackReserve): at most half the stack, and always RESERVE_LEAVES left, so nothing on a stack
+  of that size or less; nothing either where the bounds are unknown }
 procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
