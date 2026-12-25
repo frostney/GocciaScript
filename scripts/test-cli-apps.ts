@@ -22226,17 +22226,23 @@ await section("Memory budget: a substring of a built string is reserved before i
 });
 
 // A string result whose length the script chose is reserved before it is made,
-// as `repeat` is (ADR 0202): the buffer a concatenation grows into (#2890).
-// Before, the buffer that did not fit was made and kept, the live heap passed
+// as `repeat` is (ADR 0202): the buffer a concatenation grows into (#2890) and
+// the copy a built-in makes of the text it built outside the heap (#2891).
+// Before, the result that did not fit was made and kept, the live heap passed
 // the limit, and the refusal that followed came again inside the script's catch
 // block. Each program keeps results until one is refused: the handler's line
 // must be printed and the peak live heap must stay within the limit. The count
 // before the refusal is expected too, so that a reservation that refuses a
-// result that fits is caught as well. The input and each result take 4 MB of
-// the 16 MiB. A concatenation's buffer is twice its result while that fits, so
-// the first result takes 8 MB and the second, made at its own size, does not
-// fit.
-await section("Memory budget: a string result is reserved before it is made (#2890)...", async () => {
+// result that fits is caught as well. A plain input and each result take 4 MB
+// of the 16 MiB, so two results fit beside the input and a third does not. A
+// concatenation's buffer is twice its result while that fits, so the first
+// result takes 8 MB and the second, made at its own size, does not fit; an
+// input made by concatenation holds such a buffer, so one result fits beside it.
+// `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
+// `btoa` is left out: its live heap stays within the limit, but its peak, with
+// the garbage of the concatenations it builds its result from, passes it by
+// what the nursery holds, as on main (#2892).
+await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
   const tmp = makeTmp();
   try {
     const plain = '"a".repeat(2000000)';
@@ -22245,6 +22251,16 @@ await section("Memory budget: a string result is reserved before it is made (#28
       "+ with the string on the right": [plain, '"y" + s', 1],
       "concat": [plain, 's.concat("y")', 1],
       "a template literal": [plain, "`${s}y`", 1],
+      "toUpperCase": [plain, "s.toUpperCase()", 2],
+      "toLowerCase": ['"A".repeat(2000000)', "s.toLowerCase()", 2],
+      "toLocaleUpperCase": [plain, "s.toLocaleUpperCase()", 2],
+      "toWellFormed": ['"\\ud800" + "a".repeat(1999999)', "s.toWellFormed()", 1],
+      "normalize": ['"\\u00e9".repeat(1000000)', 's.normalize("NFD")', 3],
+      "encodeURIComponent": [plain, "encodeURIComponent(s)", 2],
+      "decodeURIComponent": ['"%41" + "a".repeat(1999999)', "decodeURIComponent(s)", 1],
+      "replace with a RegExp": [plain, 's.replace(/a/, "b")', 2],
+      "Error.prototype.toString": [plain, 'Error.prototype.toString.call({ name: "E", message: s })', 2],
+      "Object.prototype.toString": [plain, "Object.prototype.toString.call({ [Symbol.toStringTag]: s })", 2],
     };
     const failures: string[] = [];
     for (const [label, [input, expression, made]] of Object.entries(cases)) {

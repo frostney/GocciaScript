@@ -231,9 +231,14 @@ begin
   PopRoots(1);
 end;
 
-procedure AppendStr(Base: Integer; const S: UnicodeString);
+{ Append of a heap string of S, which a script's files, paths or output can make as long as it likes: reserved first
+  (StrFromUnicodeChecked). Once one is refused Ok is False, its RangeError pending, and the later ones append nothing }
+procedure AppendStr(Base: Integer; const S: UnicodeString; var Ok: Boolean);
+var V: TValue;
 begin
-  Append(Base, StrFromUnicode(S));
+  if not Ok then Exit;
+  Ok := StrFromUnicodeChecked(S, V);
+  if Ok then Append(Base, V);
 end;
 
 { Name = V on the object at root Base }
@@ -464,6 +469,7 @@ end;
 { sbReaddir(path): the entries' names }
 function SB_Readdir(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path: UnicodeString; Entries: TSandboxFsStatArray; I, Base: Integer;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -478,8 +484,10 @@ begin
     end;
   end;
   Base := TempTop;
+  Ok := True;
   PushArray(Length(Entries));
-  for I := 0 to High(Entries) do AppendStr(Base, Entries[I].Name);
+  for I := 0 to High(Entries) do AppendStr(Base, Entries[I].Name, Ok);
+  if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
   Result := True;
@@ -488,6 +496,7 @@ end;
 { sbStat(path): [path, name, type, size, atimeMs, mtimeMs, ctimeMs, birthtimeMs, isFile, isDirectory] }
 function SB_Stat(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Path: UnicodeString; S: TSandboxFsStat; Base: Integer;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Path := StrArg(Args, Argc, 1);
@@ -502,10 +511,11 @@ begin
     end;
   end;
   Base := TempTop;
+  Ok := True;
   PushArray(10);
-  AppendStr(Base, S.Path);
-  AppendStr(Base, S.Name);
-  AppendStr(Base, SandboxFsKindName(S.Kind));
+  AppendStr(Base, S.Path, Ok);
+  AppendStr(Base, S.Name, Ok);
+  AppendStr(Base, SandboxFsKindName(S.Kind), Ok);
   Append(Base, MkNumber(S.Size));
   Append(Base, MkNumber(SandboxDateTimeToUnixMilliseconds(S.AccessedAt)));
   Append(Base, MkNumber(SandboxDateTimeToUnixMilliseconds(S.ModifiedAt)));
@@ -513,6 +523,7 @@ begin
   Append(Base, MkNumber(SandboxDateTimeToUnixMilliseconds(S.BirthTime)));
   Append(Base, MkBool(S.Kind = nkFile));
   Append(Base, MkBool(S.Kind = nkDirectory));
+  if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
   Result := True;
@@ -624,6 +635,7 @@ end;
 function SB_Glob(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Method, Cwd: UnicodeString; Patterns, Excludes: TSandboxGlobPatternArray; Paths: TStringArray;
   I, Base: Integer;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Method := StrArg(Args, Argc, 1);
@@ -644,8 +656,10 @@ begin
     end;
   end;
   Base := TempTop;
+  Ok := True;
   PushArray(Length(Paths));
-  for I := 0 to High(Paths) do AppendStr(Base, Paths[I]);
+  for I := 0 to High(Paths) do AppendStr(Base, Paths[I], Ok);
+  if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
   Result := True;
@@ -678,6 +692,7 @@ end;
 function SB_Grep(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Opt: TGocciaSandboxGrepOptions; Files: TSandboxSearchFileArray; Found: TGocciaSandboxGrepResult;
   I, J, K, Base, M, L: Integer;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := Default(TGocciaSandboxGrepOptions);
@@ -702,29 +717,36 @@ begin
     end;
   end;
   Base := TempTop;
+  Ok := True;
   PushArray(Length(Found.Matches) + 1);
   Append(Base, MkBool(Found.Truncated));
   for I := 0 to High(Found.Matches) do
   begin
     M := TempTop;
     PushArray(6);
-    AppendStr(M, Found.Matches[I].Path);
+    AppendStr(M, Found.Matches[I].Path, Ok);
     Append(M, MkNumber(Found.Matches[I].Line));
     Append(M, MkNumber(Found.Matches[I].Column));
-    AppendStr(M, Found.Matches[I].Text);
+    AppendStr(M, Found.Matches[I].Text, Ok);
     for K := 0 to 1 do
     begin
       L := TempTop;
       PushArray(0);
       if K = 0 then
-        for J := 0 to High(Found.Matches[I].Before) do AppendStr(L, Found.Matches[I].Before[J])
+        for J := 0 to High(Found.Matches[I].Before) do AppendStr(L, Found.Matches[I].Before[J], Ok)
       else
-        for J := 0 to High(Found.Matches[I].After) do AppendStr(L, Found.Matches[I].After[J]);
+        for J := 0 to High(Found.Matches[I].After) do AppendStr(L, Found.Matches[I].After[J], Ok);
       Append(M, RootAt(L));
       PopRoots(1);
     end;
     Append(Base, RootAt(M));
     PopRoots(1);
+  end;
+  if not Ok then
+  begin
+    PopRoots(TempTop - Base);
+    ReleaseNativeBytes(Found.ReservedBytes);
+    Exit(False);
   end;
   Res := RootAt(Base);
   PopRoots(1);
@@ -737,6 +759,7 @@ end;
 function SB_Fuzzy(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Query: UnicodeString; Limit: Int64; Files: TSandboxSearchFileArray; Found: TSandboxFuzzyMatchArray;
   Match: TSandboxFuzzyMatch; Count, I, K, Base, M, P: Integer;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Query := FoldSandboxFuzzyQuery(StrArg(Args, Argc, 1));
@@ -754,13 +777,14 @@ begin
   SortSandboxFuzzyMatches(Found);
   if Count > Limit then Count := Integer(Limit);
   Base := TempTop;
+  Ok := True;
   PushArray(Count + 1);
   Append(Base, MkBool(Length(Found) > Limit));
   for I := 0 to Count - 1 do
   begin
     M := TempTop;
     PushArray(3);
-    AppendStr(M, Found[I].Path);
+    AppendStr(M, Found[I].Path, Ok);
     Append(M, MkNumber(Found[I].Score));
     P := TempTop;
     PushArray(Length(Found[I].Positions));
@@ -770,6 +794,7 @@ begin
     Append(Base, RootAt(M));
     PopRoots(1);
   end;
+  if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
   Result := True;
@@ -791,6 +816,7 @@ end;
 { sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R: TExecResult; Opt: TSandboxShellExecOptions; Base: Integer; OutBytes: Int64;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   Opt := DefaultSandboxShellExecOptions;
@@ -823,10 +849,12 @@ begin
   if (OutBytes > 0) and not HeapReserve(StringBytes(Length(R.Output)) + StringBytes(Length(R.ErrorOutput)) +
      ValueArrayBytes(3) + ObjectCellBytes, OutBytes) then Exit(ThrowMemoryLimit);
   Base := TempTop;
+  Ok := True;
   PushArray(3);
   Append(Base, MkNumber(R.ExitCode));
-  AppendStr(Base, R.Output);
-  AppendStr(Base, R.ErrorOutput);
+  AppendStr(Base, R.Output, Ok);
+  AppendStr(Base, R.ErrorOutput, Ok);
+  if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
   Result := True;
@@ -845,6 +873,7 @@ end;
 function SB_RunScript(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Opt: TGocciaSandboxRunOptions; R: TGocciaSandboxRunResult; Copies: TStringArray; C: TGocciaSandboxCopySpec;
   I, Base: Integer; Kind, A, B: UnicodeString; Bytes: TBytes;
+  Ok: Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
   if not Assigned(Box.RunScriptCallback) then Exit(ThrowTypeError('runScript is not configured'));
@@ -901,15 +930,17 @@ begin
     end;
   end;
   Base := TempTop;
+  Ok := True;
   PushArray(8);
   Append(Base, MkBool(R.Ok));
   Append(Base, MkNumber(R.ExitCode));
-  AppendStr(Base, R.Output);
-  AppendStr(Base, R.ErrorOutput);
+  AppendStr(Base, R.Output, Ok);
+  AppendStr(Base, R.ErrorOutput, Ok);
   if R.HasResultEncoded then Append(Base, DecodeSandboxValue(R.ResultEncoded)) else Append(Base, VNull);
-  if R.ErrorMessage <> '' then AppendStr(Base, R.ErrorMessage) else Append(Base, VNull);
-  if R.DiffRequested then AppendStr(Base, R.Diff) else Append(Base, VNull);
-  AppendStr(Base, SandboxFailureKindName(R.FailureKind));
+  if R.ErrorMessage <> '' then AppendStr(Base, R.ErrorMessage, Ok) else Append(Base, VNull);
+  if R.DiffRequested then AppendStr(Base, R.Diff, Ok) else Append(Base, VNull);
+  AppendStr(Base, SandboxFailureKindName(R.FailureKind), Ok);
+  if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
   Result := True;

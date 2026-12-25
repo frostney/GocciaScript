@@ -556,7 +556,7 @@ begin
   begin
     D := SymbolDescription(V);
     if D = VUndefined then S := StrFromUnicode('Symbol()')
-    else S := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+    else Exit(StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(D)) + ')', S));
     Exit(True);
   end;
   Result := ToStringV(V, S);

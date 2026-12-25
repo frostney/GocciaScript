@@ -1,7 +1,8 @@
 /*---
 description: >
   A string result whose length the script chose is reserved before it is
-  made: the buffer a concatenation grows into. A result that does not fit is a
+  made: the buffer a concatenation grows into, and the copy a built-in makes
+  of the text it built outside the heap. A result that does not fit is a
   catchable RangeError with the heap still within the limit, so a collection
   in the handler is not refused too.
 features: [Goccia.gc]
@@ -45,6 +46,34 @@ describe("a string result is reserved before it is made", () => {
     ["concat", plain, (s) => s.concat("y")],
     ["a template literal", plain, (s) => `${s}y`],
   ])("concatenation with %s", (_, input, make) => {
+    const s = input();
+    const { refused, afterwards, results } = keepUntilRefused(() => make(s));
+    expect(refused).toBe("RangeError");
+    expect(afterwards).toBe("none");
+    expect(results > 0).toBe(true);
+  });
+
+  const upper = () => "A".repeat(2000000);
+  const lone = () => "\ud800" + "a".repeat(1999999);
+  const accented = () => "\u00e9".repeat(1000000);
+  const escaped = () => "%41" + "a".repeat(1999999);
+
+  test.each([
+    ["toUpperCase", plain, (s) => s.toUpperCase()],
+    ["toLowerCase", upper, (s) => s.toLowerCase()],
+    ["toLocaleUpperCase", plain, (s) => s.toLocaleUpperCase()],
+    ["toLocaleLowerCase", upper, (s) => s.toLocaleLowerCase()],
+    ["toWellFormed", lone, (s) => s.toWellFormed()],
+    ["normalize", accented, (s) => s.normalize("NFD")],
+    ["encodeURIComponent", plain, (s) => encodeURIComponent(s)],
+    ["encodeURI", plain, (s) => encodeURI(s)],
+    ["decodeURIComponent", escaped, (s) => decodeURIComponent(s)],
+    ["decodeURI", escaped, (s) => decodeURI(s)],
+    ["btoa", () => "a".repeat(1500000), (s) => btoa(s)],
+    ["replace with a RegExp", plain, (s) => s.replace(/a/, "b")],
+    ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
+    ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
+  ])("%s", (_, input, make) => {
     const s = input();
     const { refused, afterwards, results } = keepUntilRefused(() => make(s));
     expect(refused).toBe("RangeError");

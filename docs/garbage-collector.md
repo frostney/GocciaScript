@@ -261,11 +261,15 @@ strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap and
 `replace` copy from their buffers, a substring of 32 or more code units copied out of a string built by
 concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `split`, a RegExp match's results and
 the legacy `RegExp.lastMatch` family reach; `SubStringValue` throws its refusal, and a `match` with the `g` flag
-throws it itself once `lastIndex` is set), and the new buffer a concatenation of 256 or more code units grows into
-(`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal). A buffer
-small enough to start in the nursery (no larger than a sixteenth of the nursery's bound) needs no reservation: the
-nursery's own bound holds it, and `HeapReserveCell` succeeds for it at once. `HeapReserve` collects, so the caller's
-values must be rooted, as for any allocation.
+throws it itself once `lastIndex` is set), the new buffer a concatenation of 256 or more code units grows into
+(`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal), and a
+string a native builds outside the heap and then copies in, such as the results of the case conversions,
+`toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
+`Object.prototype.toString`, and the host functions' results (`StrFromUnicodeChecked` in `Goccia.VM`, which
+throws its refusal). A string cell small enough to start in the nursery (no larger than a sixteenth of the
+nursery's bound) needs no reservation: the nursery's own bound holds it, and the string reservations
+(`HeapReserveString`, `HeapReserveCell`) succeed for it at once. `HeapReserve` collects, so the caller's values must
+be rooted, as for any allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
 engine. Release the charge when freeing the storage. This includes failed construction and replacement of a buffer.

@@ -359,6 +359,8 @@ function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
   so a full nursery collects before the heap can pass it); one that starts in old space is HeapReserve of the bytes
   old space charges for it. Collects only when that does not fit: the caller's values stay rooted }
 function HeapReserveCell(Size: Int64): Boolean;
+{ HeapReserveCell for a flat string of Len code units (NewString) }
+function HeapReserveString(Len: Int64): Boolean;
 { Native storage owned by one engine. Charge growth before allocating and release it when the owner frees it.
   A match holding an unrooted heap pointer can ask for a check that never collects. }
 type
@@ -2040,6 +2042,11 @@ begin
   { (AllocCell's test, on the size it rounds to) }
   if (Size + 7) and not 7 <= (NurseryLimit - NurseryStart) div 16 then Exit(True);
   Result := HeapReserve(CellBytes(Size));
+end;
+
+function HeapReserveString(Len: Int64): Boolean;
+begin
+  Result := HeapReserveCell(SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar));
 end;
 
 function THeapExternalCharge.TryGrow(const ABytes: Int64; const ACanCollect: Boolean): Boolean;

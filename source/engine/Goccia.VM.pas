@@ -566,8 +566,9 @@ procedure RemoveRoot(P: PValue);
 procedure SetFunctionProto(P: TValue);
 { a function shape: the prototype's root shape with length then name (10.2.9, 10.2.10: configurable only) }
 function FnShapeFor(Proto: TValue): PShape;
-{ 10.2.9 SetFunctionName from a property key (a symbol's description in brackets), with an optional prefix }
-procedure SetFnNameFromKey(F: TValue; Key: PStr; const Prefix: UnicodeString);
+{ 10.2.9 SetFunctionName from a property key (a symbol's description in brackets), with an optional prefix. False
+  with the limit's RangeError when the name, as long as the key, does not fit (StrFromUnicodeChecked). Collects }
+function SetFnNameFromKey(F: TValue; Key: PStr; const Prefix: UnicodeString): Boolean;
 procedure SetGenNextNative(P: Pointer);
 { the global lexical bindings (let, const and class at the top level of Scripts): index of Key, -1 if none }
 function GLexFind(Key: PStr): Integer;
@@ -686,10 +687,13 @@ function ThrowError(const Kind, Msg: UnicodeString): Boolean;
 function ThrowTypeError(const Msg: UnicodeString): Boolean;
 function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
-  conformance host) only its provenance, the site it was made at }
-procedure AttachStack(E: TValue);
+  conformance host) only its provenance, the site it was made at. Reserved, for an error the script makes (its
+  constructor), whose stack is as long as the message it gave: the stack's text is reserved first, and when it does
+  not fit E gets none and the result is False with the limit's RangeError pending (StrFromUnicodeChecked); True
+  otherwise. Collects }
+function AttachStack(E: TValue; Reserved: Boolean = False): Boolean;
 { same as AttachStack, with the first line formed directly from Name and Msg rather than read from E's prototypes }
-procedure AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString);
+function AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString; Reserved: Boolean = False): Boolean;
 { the stack an error object was made with (its .stack as the engine wrote it, whatever the script has done to the
   property since), or under a profile without stack traces the line "    at source:line:column" of the site it was
   made at: False for anything else, such as a plain object with a stack of its own }
@@ -706,8 +710,9 @@ function StackFramesNow: UnicodeString;
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
 { the name and message an error made by a host prelude (newError) was made with, kept in internal slots the script
   cannot see or change, so a host describes it after the run without running a getter: a DOMException's name and
-  message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller }
-procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+  message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller. Both are as long as
+  the script made them, so each is reserved first: False with the limit's RangeError when one does not fit }
+function SetErrorHeader(E: TValue; const Name, Msg: UnicodeString): Boolean;
 function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
 { the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
@@ -725,6 +730,11 @@ function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
 { Goccia.Core's ConcatStrings, else ThrowMemoryLimit: A + B, whose buffer is refused before it is made when not even
   the result fits. Collects }
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
+{ HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
+  script chose. Collects }
+function ReserveStringHeap(Len: Int64): Boolean;
+{ StrFromWideCharsChecked of S: a heap string whose length the script chose, made from a native one }
+function StrFromUnicodeChecked(const S: UnicodeString; var Res: TValue): Boolean;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
@@ -2113,6 +2123,7 @@ begin
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   if N <= COPY_CHUNK_UNITS then
   begin
+    if not ReserveStringHeap(N) then Exit(False);
     R := NewString(N);
     Move(P^, StrChars(R)[0], N * SizeOf(WideChar));
     Res := MkPtr(R);
@@ -4463,15 +4474,19 @@ begin
   end;
 end;
 
-procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+function SetErrorHeader(E: TValue; const Name, Msg: UnicodeString): Boolean;
+var V: TValue;
 begin
+  Result := True;
   if not IsObject(E) then Exit;
   ErrorHeaderKeysNow;
   PushRoot(E);
-  PushRoot(StrFromUnicode(Name));
+  if not StrFromUnicodeChecked(Name, V) then begin PopRoots(1); Exit(False); end;
+  PushRoot(V);
   DefineOwn(RootAt(TempTop - 2), HeaderNameKey, RootAt(TempTop - 1), pfHidden);
   PopRoots(1);
-  PushRoot(StrFromUnicode(Msg));
+  if not StrFromUnicodeChecked(Msg, V) then begin PopRoots(1); Exit(False); end;
+  PushRoot(V);
   DefineOwn(RootAt(TempTop - 2), HeaderMessageKey, RootAt(TempTop - 1), pfHidden);
   PopRoots(2);
 end;
@@ -4543,6 +4558,16 @@ end;
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
   Result := ConcatStrings(A, B, Res) or ThrowMemoryLimit;
+end;
+
+function ReserveStringHeap(Len: Int64): Boolean;
+begin
+  Result := HeapReserveString(Len) or ThrowMemoryLimit;
+end;
+
+function StrFromUnicodeChecked(const S: UnicodeString; var Res: TValue): Boolean;
+begin
+  Result := StrFromWideCharsChecked(PWideChar(S), Length(S), Res);
 end;
 
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
@@ -4623,9 +4648,10 @@ begin
   Result := False;
 end;
 
-procedure AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString);
-var Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean;
+function AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString; Reserved: Boolean): Boolean;
+var Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean; V: TValue;
 begin
+  Result := True;
   if not IsObject(E) then Exit;
   if not ProfileStackTraces then
   begin
@@ -4646,9 +4672,16 @@ begin
   { under hidden paths (Goccia.DiagnosticPaths) the script's stack shows each frame's file as a diagnostic does }
   Hidden := StackPathRoot <> '';
   PushRoot(E);
-  if Hidden then PushRoot(StrFromUnicode(Text + StackFramesText(True)));
+  if Hidden then
+  begin
+    if not Reserved then V := StrFromUnicode(Text + StackFramesText(True))
+    else if not StrFromUnicodeChecked(Text + StackFramesText(True), V) then begin PopRoots(1); Exit(False); end;
+    PushRoot(V);
+  end;
   Text := Text + Frames;
-  PushRoot(StrFromUnicode(Text));
+  if not Reserved then V := StrFromUnicode(Text)
+  else if not StrFromUnicodeChecked(Text, V) then begin PopRoots(1 + Ord(Hidden)); Exit(False); end;
+  PushRoot(V);
   DefineOwn(RootAt(TempTop - 2 - Ord(Hidden)), AtomStack, RootAt(TempTop - 1 - Ord(Hidden)), pfHidden);
   { the provenance a host reads (ErrorStackProvenance): the stack as made, its files by the names they were compiled
     under, which the script cannot rewrite }
@@ -4657,21 +4690,18 @@ begin
   PopRoots(2 + Ord(Hidden));
 end;
 
-procedure AttachStack(E: TValue);
+function AttachStack(E: TValue; Reserved: Boolean): Boolean;
 var V: TValue; Name, Msg: UnicodeString;
 begin
+  Result := True;
   if not IsObject(E) then Exit;
-  if not ProfileStackTraces then
-  begin
-    AttachStackWithHeader(E, '', '');
-    Exit;
-  end;
+  if not ProfileStackTraces then Exit(AttachStackWithHeader(E, '', ''));
   { the first line as Error.prototype.toString would make it, from data properties only }
   Name := 'Error';
   if DataPropertyOf(ObjOf(E), AtomName, V) and IsString(V) then Name := StrToUnicode(StrOf(V));
   Msg := '';
   if DataPropertyOf(ObjOf(E), AtomMessage, V) and IsString(V) then Msg := StrToUnicode(StrOf(V));
-  AttachStackWithHeader(E, Name, Msg);
+  Result := AttachStackWithHeader(E, Name, Msg, Reserved);
 end;
 
 { Aux2 is undefined, a stack string, or [stack, source, line, column]. Its values
@@ -6328,9 +6358,10 @@ end;
 { out of ToStringV, as its RTL string would give every conversion an exception frame. The conversion stops at a
   spent limit (TBigInteger's abort check) }
 function BigIntToStringV(V: TValue; var Res: TValue): Boolean; noinline;
+var Text: UnicodeString;
 begin
-  Res := StrFromUnicode(BigToString(V));
-  Result := PollInterrupt;
+  Text := BigToString(V);
+  Result := PollInterrupt and StrFromUnicodeChecked(Text, Res);
 end;
 
 { 7.1.17 ToString }
@@ -13342,10 +13373,10 @@ LReload:
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], AtomName)) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           if not ToPropKey(R[(I shr 24) and $FFFF], Key) then goto LThrow;
           case I shr 40 of
-            1: SetFnNameFromKey(R[A], Key, 'get');
-            2: SetFnNameFromKey(R[A], Key, 'set');
+            1: if not SetFnNameFromKey(R[A], Key, 'get') then goto LThrow;
+            2: if not SetFnNameFromKey(R[A], Key, 'set') then goto LThrow;
           else
-            SetFnNameFromKey(R[A], Key, '');
+            if not SetFnNameFromKey(R[A], Key, '') then goto LThrow;
           end;
         end;
       opCheckHole:
@@ -13945,7 +13976,7 @@ begin
   Result := ShapeAdd(ShapeAdd(RootShapeFor(Proto), AtomOf('length'), pfConfigurable), AtomOf('name'), pfConfigurable);
 end;
 
-procedure SetFnNameFromKey(F: TValue; Key: PStr; const Prefix: UnicodeString);
+function SetFnNameFromKey(F: TValue; Key: PStr; const Prefix: UnicodeString): Boolean;
 var N: UnicodeString; S: TValue;
 begin
   if (Key^.Hdr.Extra and kfSymbol) <> 0 then
@@ -13959,9 +13990,11 @@ begin
   else N := StrToUnicode(Key);
   if Prefix <> '' then N := Prefix + ' ' + N;
   PushRoot(F);
-  S := StrFromUnicode(N);
+  { the key's text, as long as the script made it: reserved (F rooted across the collection it may run) }
+  if not StrFromUnicodeChecked(N, S) then begin PopRoots(1); Exit(False); end;
   DefineOwn(RootAt(TempTop - 1), AtomName, S, pfConfigurable);
   PopRoots(1);
+  Result := True;
 end;
 
 procedure SetFunctionProto(P: TValue);

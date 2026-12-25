@@ -136,7 +136,7 @@ end;
 
 { 21.2.3.3 toString ( [ radix ] ) }
 function BigProto_ToString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Radix: Int64; B: TValue;
+var Radix: Int64; B: TValue; Text: UnicodeString;
 begin
   if not ThisBig(Args[0], B) then Exit(False);
   PushRoot(B);
@@ -146,10 +146,10 @@ begin
     if (Radix < 2) or (Radix > 36) then begin PopRoots(1); Exit(ThrowError('RangeError', 'toString() radix must be between 2 and 36')); end;
   end
   else Radix := 10;
-  Res := StrFromUnicode(BigToString(RootAt(TempTop - 1), Radix));
+  Text := BigToString(RootAt(TempTop - 1), Radix);
   PopRoots(1);
   { the conversion stops at a spent limit (TBigInteger's abort check) }
-  Result := PollInterrupt;
+  Result := PollInterrupt and StrFromUnicodeChecked(Text, Res);
 end;
 
 { 21.2.3.4 valueOf, 21.2.3.2 toLocaleString }
@@ -159,11 +159,11 @@ begin
 end;
 
 function BigProto_ToLocaleString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var B: TValue;
+var B: TValue; Text: UnicodeString;
 begin
   if not ThisBig(Args[0], B) then Exit(False);
-  Res := StrFromUnicode(BigToString(B, 10));
-  Result := PollInterrupt;
+  Text := BigToString(B, 10);
+  Result := PollInterrupt and StrFromUnicodeChecked(Text, Res);
 end;
 
 { ---------------- ArrayBuffer ---------------- }

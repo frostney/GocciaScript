@@ -1098,7 +1098,10 @@ begin
   else
   begin
     if not Address.VirtualKey and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Address.Path));
-    if AType = 'text' then V := StrFromUnicode(Src)
+    if AType = 'text' then
+    begin
+      if not StrFromUnicodeChecked(Src, V) then Exit(False);
+    end
     else if not JSONTextHook(Src, V) then Exit(JSONModuleParseFailed(Address.Path));
   end;
   if (AType = 'json') and Assigned(JSONExportsHook) then
@@ -3247,7 +3250,9 @@ begin
   { the loading runs as a job: import() never evaluates synchronously }
   if AType <> '' then
   begin
-    S := StrFromUnicode(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType));
+    { the key, as long as the script's specifier: reserved, a refusal rejecting the import as any other error }
+    if not StrFromUnicodeChecked(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType), S) then
+      Exit(Reject);
     PopRoots(1);
     PushRoot(S);
   end;

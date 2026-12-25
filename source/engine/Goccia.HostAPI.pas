@@ -452,6 +452,15 @@ begin
   PopRoots(1);
 end;
 
+{ PushAt of a heap string of S, as long as the script made it: reserved first (StrFromUnicodeChecked), False with
+  the limit's RangeError when it does not fit }
+function PushStrAt(Slot: Integer; const S: UnicodeString): Boolean;
+var V: TValue;
+begin
+  Result := StrFromUnicodeChecked(S, V);
+  if Result then PushAt(Slot, V);
+end;
+
 const
   { the slots of the URL record array url.js holds (RecordValue pushes them in this order) }
   URL_SLOT_SCHEME = 0;
@@ -468,25 +477,36 @@ const
   URL_SLOT_HAS_NULL_FRAGMENT = 11;
   URL_RECORD_LENGTH = 12;
 
-{ the URL record as url.js reads it, its fields in URL_SLOT_ order }
-function RecordValue(const R: TGocciaURLRecord): TValue;
+{ the URL record as url.js reads it, its fields in URL_SLOT_ order; False with the limit's RangeError when a field,
+  as long as the script's input made it, does not fit }
+function RecordValue(const R: TGocciaURLRecord; var Res: TValue): Boolean;
 var Slot: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
-  PushAt(Slot, StrFromUnicode(R.Scheme));
-  PushAt(Slot, StrFromUnicode(R.Username));
-  PushAt(Slot, StrFromUnicode(R.Password));
-  PushAt(Slot, StrFromUnicode(R.Host));
-  PushAt(Slot, MkBool(R.HasNullHost));
-  PushAt(Slot, MkInt(R.Port));
-  PushAt(Slot, StrFromUnicode(SerializePath(R)));
-  PushAt(Slot, MkBool(R.HasOpaquePath));
-  PushAt(Slot, StrFromUnicode(R.Query));
-  PushAt(Slot, MkBool(R.HasNullQuery));
-  PushAt(Slot, StrFromUnicode(R.Fragment));
-  PushAt(Slot, MkBool(R.HasNullFragment));
-  Result := RootAt(Slot);
+  Result := PushStrAt(Slot, R.Scheme) and PushStrAt(Slot, R.Username) and PushStrAt(Slot, R.Password) and
+    PushStrAt(Slot, R.Host);
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullHost));
+    PushAt(Slot, MkInt(R.Port));
+    Result := PushStrAt(Slot, SerializePath(R));
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasOpaquePath));
+    Result := PushStrAt(Slot, R.Query);
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullQuery));
+    Result := PushStrAt(Slot, R.Fragment);
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullFragment));
+    Res := RootAt(Slot);
+  end;
   PopRoots(1);
 end;
 
@@ -507,7 +527,7 @@ begin
   except
     on ENativeWorkStopped do Exit(False);
   end;
-  if R.IsValid then Res := RecordValue(R) else Res := VNull;
+  if R.IsValid then Result := RecordValue(R, Res) else Res := VNull;
 end;
 
 { the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
@@ -597,7 +617,7 @@ begin
   except
     on ENativeWorkStopped do Exit(False);
   end;
-  Res := RecordValue(R);
+  Result := RecordValue(R, Res);
 end;
 
 { urlOrigin(scheme, host, hasNullHost, port) }
@@ -609,16 +629,14 @@ begin
   R.Host := ArgStr(Args, Argc, 2);
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
-  Res := StrFromUnicode(SerializeOrigin(R));
-  Result := True;
+  Result := StrFromUnicodeChecked(SerializeOrigin(R), Res);
 end;
 
 { urlEncodeUserinfo(input): input percent-encoded with the userinfo percent-encode set, as the username and password
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)));
-  Result := True;
+  Result := StrFromUnicodeChecked(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { formParse(input): names and values interleaved }
@@ -628,20 +646,19 @@ begin
   ParseFormEncoded(ArgStr(Args, Argc, 1), Names, Values);
   PushRoot(MkPtr(NewArray(0, 2 * Length(Names))));
   Slot := TempTop - 1;
+  Result := True;
   for I := 0 to High(Names) do
   begin
-    PushAt(Slot, StrFromUnicode(Names[I]));
-    PushAt(Slot, StrFromUnicode(Values[I]));
+    Result := PushStrAt(Slot, Names[I]) and PushStrAt(Slot, Values[I]);
+    if not Result then Break;
   end;
-  Res := RootAt(Slot);
+  if Result then Res := RootAt(Slot);
   PopRoots(1);
-  Result := True;
 end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)));
-  Result := True;
+  Result := StrFromUnicodeChecked(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)), Res);
 end;
 
 { plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object or an array),
@@ -3293,8 +3310,9 @@ begin
   O := NewObject(RootShapeFor(Args[1]), 6, okError);
   Res := MkPtr(O);
   PushRoot(Res);
-  AttachStackWithHeader(Res, Nm, Msg);
-  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
+  { the stack, as long as the message: reserved }
+  if not AttachStackWithHeader(Res, Nm, Msg, True) then begin PopRoots(1); Exit(False); end;
+  if not SetErrorHeader(RootAt(TempTop - 1), Nm, Msg) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -3310,13 +3328,9 @@ begin
   Result := True;
   if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
   PushRoot(MkPtr(NewArray(0, 2)));
-  PushRoot(StrFromUnicode(Nm));
-  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
-  PopRoots(1);
-  PushRoot(StrFromUnicode(Msg));
-  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
-  PopRoots(1);
-  Res := RootAt(TempTop - 1);
+  { the message, as long as the script's: reserved }
+  Result := PushStrAt(TempTop - 1, Nm) and PushStrAt(TempTop - 1, Msg);
+  if Result then Res := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 
@@ -3410,7 +3424,7 @@ begin
   if not ReadModuleBytes(Path, FilePath, B) then Exit(Pending = VUndefined);
   if (Length(B) >= 3) and (B[1] = #$EF) and (B[2] = #$BB) and (B[3] = #$BF) then Delete(B, 1, 3);
   SetCodePage(B, CP_UTF8, False);
-  Res := StrFromUnicode(UTF8DecodeKeepingNoncharacters(B));
+  Result := StrFromUnicodeChecked(UTF8DecodeKeepingNoncharacters(B), Res);
 end;
 
 { fileSize(path): a file's size in bytes, -1 when it cannot be read }
@@ -3554,8 +3568,7 @@ begin
       its error, thrown here, is the run's uncatchable one }
     on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
   end;
-  Res := StrFromUnicode(Json);
-  Result := True;
+  Result := StrFromUnicodeChecked(Json, Res);
 end;
 
 { dataParse(kind, text): a parse as Goccia.DataTree's JSON (DataTreeToJSON), which datatree.js rebuilds: kind 0 YAML
@@ -3605,8 +3618,7 @@ begin
       Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     end;
   end;
-  Res := StrFromUnicode(Json);
-  Result := True;
+  Result := StrFromUnicodeChecked(Json, Res);
 end;
 
 { RFC 8089: a host path as a file: URL (absolute, percent-encoded), as GocciaScript's import.meta.url has it }

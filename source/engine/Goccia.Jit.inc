@@ -2832,12 +2832,11 @@ begin
   end;
   if not ToPropKey(VStack[Fr^.Base + Integer((I shr 24) and $FFFF)], Key) then Exit(False);
   case I shr 40 of
-    1: SetFnNameFromKey(VStack[A], Key, 'get');
-    2: SetFnNameFromKey(VStack[A], Key, 'set');
+    1: Result := SetFnNameFromKey(VStack[A], Key, 'get');
+    2: Result := SetFnNameFromKey(VStack[A], Key, 'set');
   else
-    SetFnNameFromKey(VStack[A], Key, '');
+    Result := SetFnNameFromKey(VStack[A], Key, '');
   end;
-  Result := True;
 end;
 
 { opDefPropC (the interpreter's case: a computed key's data property on the object literal in R[A], the key in
