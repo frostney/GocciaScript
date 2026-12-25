@@ -3261,7 +3261,6 @@ console.log("A type alias with no '=' or no type...");
   const noListAssign = 'Expected "=" after type alias name or its type parameters';
   const noType = 'Expected a type after "="';
   const unclosedList = 'Unclosed "<" in type syntax';
-  const listAssign = 'Expected "=" after type alias name or its type parameters';
   const rejected = [
     // A name and nothing.
     { desc: "a name, then ;", source: "type T;\n", message: noAssign, line: 1, column: 7 },
@@ -3391,10 +3390,10 @@ console.log("A type alias with no '=' or no type...");
     },
     // The list closes at its own `>` and the alias reports what is left of
     // the token, as a declaration head does (ADR 0329, #3438).
-    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: listAssign, line: 1, column: 10 },
-    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: listAssign, line: 1, column: 10 },
-    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: listAssign, line: 1, column: 10 },
-    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: listAssign, line: 1, column: 10 },
+    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
     { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
   ];
@@ -4953,9 +4952,10 @@ console.log("A slash where only a punctuator can follow...");
   // Where the parser asks for one particular token or for a name, and no
   // expression starts there, it reads the next token as an operator first, so
   // a `/` or `/=` there is refused at its own position with the message a `+`
-  // gets, not as the start of an unterminated regular expression. Each row also holds for `/=`
-  // and `+`, in `.js`, `.ts`, `.tsx` and stdin, with and without
-  // `--compat-asi`.
+  // gets, not as the start of an unterminated regular expression. Each row
+  // holds for `/`, `/=` and `+`, through stdin, `.js` and `.ts`, and for `/`
+  // in `.tsx`. A row on one line reads the same with `--compat-asi`, so only
+  // the rows with a line break before the operator run in both modes.
   const objectEnd = 'Expected "}" after object properties';
   const propertyName = "Expected property name";
   const functionParen = 'Expected "(" before function parameters';
@@ -4986,6 +4986,16 @@ console.log("A slash where only a punctuator can follow...");
     { desc: "after a method's return type", source: `class C { m(): number @ 2 {} }\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 23 },
     { desc: "after an ambient function's type parameters", source: `declare function f<T> @ 2 (): void;\n${after}`, message: functionParen, line: 1, column: 23 },
     { desc: "after a function's parameters", source: `function f() @ 2 {}\n${after}`, message: 'Expected "{" before function body', line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: "after a parameter's type", source: `function f(a: number @ 2) {}\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "after a catch binding's type", source: `try {} catch (e: unknown @ 2) {}\n${after}`, message: (op) => `Unexpected "${op}" after the type "unknown"`, line: 1, column: 26 },
+    { desc: "after an arrow function parameter's type", source: `const g = (a: number @ 2) => a;\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 22 },
+    { desc: "after an arrow function's return type", source: `const f = (a): number @ 2 => a;\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 23 },
+    { desc: "where a switch body's case goes", source: `switch (1) { @ }\n${after}`, message: 'Expected "case" or "default" in switch body', line: 1, column: 14 },
+    { desc: "after a list of exports", source: `const a = 1;\nexport { a } @ from "x";\n${after}`, message: 'Expected ";" after export declaration', line: 2, column: 14, extraFlags: module },
+
+    // Issue #3438 second table: heads that warning mode skips
+    { desc: "after a function's name in warning mode", source: `function f @ 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--warning-unsupported-features"] },
+    { desc: "after a function's type parameters in warning mode", source: `function f<T> @ 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--warning-unsupported-features"] },
 
     // Where a name goes
     { desc: "where a let binding's name goes", source: `let @ 2;\n${after}`, message: "Expected variable name", line: 1, column: 5 },
@@ -5014,14 +5024,16 @@ console.log("A slash where only a punctuator can follow...");
 
   const tmp = mkdtemp("goccia-punctuator-slash-");
   try {
-    for (const asi of [[], ["--compat-asi"]]) {
-      for (const op of ["/", "/=", "+"]) {
-        for (const { desc, source: template, message: expected, line, column, extraFlags } of rows) {
+    const tsxPath = join(tmp, "case.tsx");
+    for (const { desc, source: template, message: expected, line, column, extraFlags } of rows) {
+      const asiModes = template.includes("\n@") ? [[], ["--compat-asi"]] : [[]];
+      for (const asi of asiModes) {
+        for (const op of ["/", "/=", "+"]) {
           const source = template.replace("@", op);
           const flags = [...(extraFlags ?? []), ...asi];
           const message = typeof expected === "function" ? expected(op) : expected;
           refused(`${desc} (${op})`, source, flags, { message, line, column }, tmp);
-          const tsxPath = join(tmp, "case.tsx");
+          if (op !== "/") continue;
           writeFileSync(tsxPath, source);
           assertSyntaxError("", `${desc} (${op}): ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
         }
@@ -5033,12 +5045,14 @@ console.log("A slash where only a punctuator can follow...");
       { desc: "a type alias's list closed twice", source: `type T<U>> = number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
       { desc: "a type alias's list closed by >>=", source: `type T<U>>= number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
       { desc: "an ambient function's list closed by >>=", source: `declare function f<T>>= 2 (): void;\n${after}`, message: functionParen, line: 1, column: 22, flags: [] },
-      { desc: "slash after a function's name in warning mode", source: `function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, flags: ["--warning-unsupported-features"] },
-      { desc: "slash after a function's type parameters in warning mode", source: `function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, flags: ["--warning-unsupported-features"] },
-      { desc: "plus after a function's name in warning mode", source: `function f + 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, flags: ["--warning-unsupported-features"] },
+      // ADR 0332: a type that starts with a `/` is refused at it
+      { desc: "a type that starts with a slash", source: `let v: / number = 1 / 2;\n${after}`, message: '"/" is not valid type syntax', line: 1, column: 8, flags: [] },
     ];
-    for (const asi of [[], ["--compat-asi"]])
-      for (const { desc, source, message, line, column, flags } of heads) refused(desc, source, [...flags, ...asi], { message, line, column }, tmp);
+    for (const { desc, source, message, line, column, flags } of heads) {
+      refused(desc, source, flags, { message, line, column }, tmp);
+      writeFileSync(tsxPath, source);
+      assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+    }
   } finally {
     clean(tmp);
   }

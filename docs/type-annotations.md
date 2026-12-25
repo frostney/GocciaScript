@@ -352,7 +352,7 @@ let total: number (compute());        // SyntaxError: Unexpected "(" after the t
 const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
 ```
 
-In an annotation, an operator of an expression after a complete type is a `SyntaxError` as well, at the operator. A type goes on only with a type operator such as `|`, `&` or `=>`, and the annotation's own end, such as `=`, `;` or `)`. In an assertion, the same operator ends the type and the expression goes on ([Operators After `as` and `satisfies`](#operators-after-as-and-satisfies)):
+In an annotation, an arithmetic, comparison, logical or compound assignment operator after a complete type is a `SyntaxError` as well, at the operator: `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--`, and `+=` and the other compound assignments. This holds in the annotation of a binding, a parameter, a return type, a class field and `catch`. It does not reach inside brackets (`let o: { a: number + 1 }` still runs), a type alias's type, an interface's members or a `declare let`. In an assertion, the same operator ends the type and the expression goes on ([Operators After `as` and `satisfies`](#operators-after-as-and-satisfies)):
 
 ```typescript
 let total: number + 2;                // SyntaxError: Unexpected "+" after the type "number"

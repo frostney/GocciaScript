@@ -31,13 +31,15 @@ ADR 0329 also left these open:
 - **A reader that asks for one particular token reads a token not yet scanned as an operator.** `Check`, `Match`,
   `CheckNext`, `Consume`, the checks for a contextual keyword and the ASI check for a line break all scan it under the
   Div goal. When the token is a `/` or `/=`, it is not the token asked for. The reader hands it back unscanned and goes
-  on as it would after a `+`. If it then refuses the token, it reports the error at the `/`. Where an expression can
-  start, the reader of that expression scans the `/` again under its own goal, so a regular expression there reads as
-  before.
+  on as it would after a `+`. If it then refuses the token, it reports the error at the `/`, as does every error raised
+  at the cursor. Where an expression can start, the reader of that expression scans the `/` again under its own goal,
+  so a regular expression there reads as before. A later ask at the same place answers from the slash given back,
+  without scanning it again.
 - **After a complete type, an operator of an expression is refused where it stands.** `class C { x: number + 2 }` is
   `Unexpected "+" after the type "number"` at the `+`. Before that, the type is checked up to the operator, so an
   earlier defect gets its own error. This holds for committed annotations: bindings, parameters, return types, class
-  fields and `catch`. It does not hold for `as` and `satisfies`, where an operator ends the type.
+  fields and `catch`, and the parameters and return type of an arrow function, whose guess steps over the operator as
+  it steps over a `+`. It does not hold for `as` and `satisfies`, where an operator ends the type.
 - **A type alias's list closes at its own `>`**, as a head's list does under ADR 0329. `type T<U>> = number;` is
   `Expected "=" after type alias name or its type parameters` at the second `>`.
 - **The readers that skip a `declare function` and a function that warning mode drops read the token after its name
@@ -48,14 +50,21 @@ ask covers every place, including places added later, and scanning a token as an
 
 ## Consequences
 
-- A source that was refused is still refused. A `/` or `/=` there gets the message and the position a `+` gets.
+- A source that was refused is still refused. Where the parser asks for one token, a `/` or `/=` gets the message and
+  the position a `+` gets.
+- Two kinds of place keep a `/` as the start of a regular expression. One is where an expression can start, such as
+  after `throw` or `export default`, where it is one. The other is a declaration that is skipped without being read,
+  such as `declare let a / 2;` or a type alias's type, `type T = number / 2;`, where a `+` is not refused either
+  (#2693).
 - A differential run compared `main` and this change on every program in the repository's tests, benchmarks and
   examples, on generated programs and on mutations of them, in `.js`, `.ts`, `.jsx` and `.tsx`. The runs covered
   default, `--compat-asi` and `--warning-unsupported-features`. No valid program reads differently, and no refused
   program runs.
 - An annotation that went on through an operator and erased it is refused at that operator. Examples are
-  `let x: number + 2;`, `function f(): number + 2 {}` and `let v: / number = 1 / 2;`, where the regular expression was
-  taken into the type. TypeScript refuses each of them. This settles the operator rows of #2694 at an annotation's own
-  level. Its rows inside brackets stay open.
+  `let x: number + 2;`, `function f(a: number + 2) {}`, `function f(): number + 2 {}`, `catch (e: unknown + 2)` and
+  `let v: / number = 1 / 2;`, where the regular expression was taken into the type. A type after `as` or `satisfies`
+  that starts with a `/` is refused too: `a as / number / 2`. TypeScript's grammar has no such type; TypeScript itself
+  was not run on them. This settles the operator rows of #2694 at an annotation's own level. Its rows inside brackets
+  stay open, and so does a type that starts with another operator (#3470).
 - Under ASI, a `/` on the line after a token that can end a statement still starts a regular expression: `let a`, then
   `/re/.test(c)` on the next line.
