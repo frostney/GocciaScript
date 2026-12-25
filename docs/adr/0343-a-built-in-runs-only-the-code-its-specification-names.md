@@ -33,14 +33,17 @@ script.
   message, it learns without calling a getter, a `Proxy` trap or a conversion. `structuredClone` names a refused
   function only by an own `name` that is a data property holding a string, a `Proxy`'s from its innermost target
   (the host's `inspectTarget`, as `console.js` reads a name, ADR 0331), and says `function could not be cloned.`
-  otherwise. It copies an error's and a `DOMException`'s stack from its own `stack` data property, and calls no getter
-  a script put there. Where the specification names a read, such as the `Get` of an error's `name` or the getters of
+  otherwise. It copies an error's and a `DOMException`'s stack from its own `stack` data property when that holds a
+  string, gives the empty string otherwise, as `Error.prototype`'s `stack` getter does, and calls no getter a script
+  put there. Where the specification names a read, such as the `Get` of an error's `name` or the getters of
   an object's own enumerable properties, the read stays.
 - **A native function reaches a prelude through the handle the prelude returned to the engine, never through the
   global object.** The handle is an object no script reaches; the function it holds uses what the prelude captured.
   The Temporal prelude's handle (`Goccia.Temporal`'s `TemporalInternals`, which Intl already reads) holds
   `instantOfDate`, which runs Temporal's build when nothing has yet and returns CreateTemporalInstant of the date's
-  time value; `toTemporalInstant` calls it. A script that never calls it builds no Temporal for it.
+  time value; `toTemporalInstant` calls it. A script that never calls it builds no Temporal for it. A native function
+  that needs an intrinsic the engine holds for the realm, such as the sandbox `fs` module's `ArrayBuffer.prototype`
+  (`RealmArrayBufferProto`), takes it from there.
 
 Not chosen:
 
@@ -54,7 +57,7 @@ Not chosen:
 
 - `structuredClone` of a function, a `Proxy` of one included, is a `DataCloneError` whatever its `name` holds, and runs
   no code; the message reads `function could not be cloned.` where it read a name a getter or a trap returned.
-- An error whose `stack` is an accessor clones with the stack the clone was made with, not the getter's value.
+- An error whose `stack` is an accessor, or is missing or not a string, clones with the empty string as its stack.
 - `toTemporalInstant` returns the realm's own `Temporal.Instant` whatever a script did to `Temporal`, and a deleted
   `Temporal` global stays deleted when the method builds Temporal.
 - `tests/built-ins/structuredClone/unsupported.js` counts the code each refused value runs (none) at the top, in an
