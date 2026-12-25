@@ -164,6 +164,8 @@ declare const process: { env: Record<string, string | undefined> };
 declare module "virtual:assets" { const url: string; export default url; }
 declare global { interface Window { app: unknown } }
 export declare function helper(name: string): void;
+// A `declare` class field defines nothing either (see Class Members below).
+class Model { declare id: string; }
 
 // Runtime-erased as, satisfies, and generic constructor syntax
 const asserted = 42 as number;
