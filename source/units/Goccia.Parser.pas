@@ -18406,9 +18406,9 @@ var
       (FTokens[PreviousIndex].TokenType = gttIdentifier));
   end;
 
-  { A conditional type left without its '?' or its ':' where a committed
-    annotation ends, `x: number extends {} }`, is refused as TypeScript's
-    '?' expected and ':' expected are, rather than erased with the type. }
+  // A conditional type left without its '?' or its ':' where a committed
+  // annotation ends, `x: number extends {} }`, is refused as TypeScript's
+  // '?' expected and ':' expected are, rather than erased with the type.
   procedure CheckConditionalTypeComplete;
   begin
     if not ARaiseOnBracketError or AInExpression then
