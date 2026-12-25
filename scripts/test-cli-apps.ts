@@ -22919,17 +22919,26 @@ await section("Memory budget: a substring of a built string is reserved before i
 // `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
 // `btoa` is left out: its live heap stays within the limit, but its peak, with
 // the garbage of the concatenations it builds its result from, passes it by
-// what the nursery holds, as on main (#2892). The last three check the refusal
-// and the peak only: an error message and its stack, a resolved specifier and a
-// response's URL are copied more than once on their way in, so their counts
-// tell little.
+// what the nursery holds, as on main (#2892). The counts flip at a limit of
+// about 16,986,076 bytes, 1.2% above 16 MiB, the same margin as #2855's
+// section. An error message and its stack, a resolved specifier and a
+// response's URL are copied more than once on their way in: the TypeError runs
+// at 32 MiB, where main passes the limit and 16 MiB does not tell, and its
+// cases and the HEAD response check the refusal and the peak only.
+// `import.meta.resolve` keeps no result before its refusal at 16 MiB, where
+// main keeps one. `import()` with a type attribute copies its request key, a
+// 9 MB copy of the specifier that does not fit beside it.
 await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
   const tmp = makeTmp();
   try {
     const plain = '"a".repeat(2000000)';
     // made: the results kept before the refusal, or null where only the refusal and the peak are checked; module:
-    // the program is a module (import.meta, top-level await)
-    const cases: Record<string, [input: string, expression: string, made: number | null, module?: boolean]> = {
+    // the program is a module (import.meta, top-level await); limit: --max-memory, 16MiB unless given; args: more
+    // runner options
+    type Options = { module?: boolean; limit?: string; args?: string[] };
+    const typeError =
+      "(() => { try { return null[s]; } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()";
+    const cases: Record<string, [input: string, expression: string, made: number | null, options?: Options]> = {
       "+": [plain, 's + "y"', 1],
       "+ with the string on the right": [plain, '"y" + s', 1],
       "concat": [plain, 's.concat("y")', 1],
@@ -22944,14 +22953,17 @@ await section("Memory budget: a string result is reserved before it is made (#28
       "replace with a RegExp": [plain, 's.replace(/a/, "b")', 2],
       "Error.prototype.toString": [plain, 'Error.prototype.toString.call({ name: "E", message: s })', 2],
       "Object.prototype.toString": [plain, "Object.prototype.toString.call({ [Symbol.toStringTag]: s })", 2],
-      "a TypeError that quotes a property key": [plain,
-        "(() => { try { return null[s]; } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()",
-        null],
-      "import.meta.resolve": [plain, 'import.meta.resolve("./" + s)', null, true],
-      "a HEAD response's URL": ['"data:," + "a".repeat(2000000)', 'await fetch(s, { method: "HEAD" })', null, true],
+      "a TypeError that quotes a property key": [plain, typeError, null, { limit: "32MiB" }],
+      "a TypeError that quotes a property key, with --hide-paths": [plain, typeError, null,
+        { limit: "32MiB", args: ["--hide-paths"] }],
+      "import.meta.resolve": [plain, 'import.meta.resolve("./" + s)', 0, { module: true }],
+      "import() with a type attribute": ['"./x".repeat(1500000)', 'await import(s, { with: { type: "text" } })', 0,
+        { module: true }],
+      "a HEAD response's URL": ['"data:," + "a".repeat(2000000)', 'await fetch(s, { method: "HEAD" })', null,
+        { module: true }],
     };
     const failures: string[] = [];
-    for (const [label, [input, expression, made, module]] of Object.entries(cases)) {
+    for (const [label, [input, expression, made, { module, limit = "16MiB", args = [] } = {}]] of Object.entries(cases)) {
       const file = join(tmp, "string-result.js");
       writeFileSync(
         file,
@@ -22969,7 +22981,7 @@ await section("Memory budget: a string result is reserved before it is made (#28
           "",
         ].join("\n"),
       );
-      const run = spawnSync([RUNNER, "--max-memory=16MiB", "--output=json", file], {
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, ...args, "--output=json", file], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 60_000,

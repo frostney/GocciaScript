@@ -38,6 +38,13 @@ const keepUntilRefused = (make) => {
   return { refused, afterwards, results };
 };
 
+// On main, the five concatenations, toWellFormed, Error.prototype.toString,
+// Object.prototype.toString and the test of a result made at its own size
+// fail. The other cases pass on main too, so they guard the change rather than
+// prove it: the case conversions, normalize, the URI functions, btoa, the
+// RegExp replace, import.meta.resolve, the TypeError and a HEAD response.
+// scripts/test-cli-apps.ts checks the peak, which main passes, for the last
+// three and for import() with a type attribute.
 describe("a string result is reserved before it is made", () => {
   // each input is made in its own test, so that only one is alive at a time
   const plain = () => "a".repeat(2000000);
@@ -76,8 +83,6 @@ describe("a string result is reserved before it is made", () => {
     ["replace with a RegExp", plain, (s) => s.replace(/a/, "b")],
     ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
     ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
-    // these two pass on main too, as guards: there the copy that passes the limit is garbage by the time the
-    // handler collects, so only the peak tells (scripts/test-cli-apps.ts checks it)
     ["import.meta.resolve", plain, (s) => import.meta.resolve("./" + s)],
     // the TypeError's message quotes the key; the limit's RangeError passes through
     ["a TypeError that quotes a property key", plain, (s) => {
@@ -96,7 +101,7 @@ describe("a string result is reserved before it is made", () => {
     expect(results > 0).toBe(true);
   });
 
-  test("a concatenation that fits is made at its own size when twice it does not fit", () => {
+  test("a concatenation whose result fits is made when a buffer of twice its size does not fit", () => {
     // copies as large as the result are kept until one is refused, which
     // leaves less room than one result, then one is dropped: the result fits
     // and the buffer of twice its size does not
@@ -117,9 +122,8 @@ describe("a string result is reserved before it is made", () => {
 
   test("a response without a body keeps its URL within the limit", async () => {
     // a HEAD response's URL is the request's, as long as the script made it. The URL is a quarter of the other
-    // inputs: one of 2,000,000 code units and its copies on the way in do not fit beside the rest under 32 MiB, so
-    // the first fetch is refused (on main it was made past the limit). A guard on main too, for the reason above
-    // the import.meta.resolve case gives; scripts/test-cli-apps.ts checks the peak
+    // inputs: with one of 2,000,000 code units, its copies on the way in left no room beside what this file holds
+    // under 32 MiB for even one response to be kept
     const url = "data:," + "a".repeat(500000);
     const kept = [];
     let refused = "none";
@@ -135,6 +139,18 @@ describe("a string result is reserved before it is made", () => {
     expect(refused).toBe("RangeError");
     expect(afterwards).toBe("none");
     expect(results > 0).toBe(true);
+  });
+
+  test("import() with a type attribute rejects with the limit's RangeError when its request key does not fit", async () => {
+    // the request key copies the specifier: 18 MB beside the specifier's own 18 MB does not fit under 32 MiB
+    const s = "./x".repeat(3000000);
+    let result;
+    try {
+      result = typeof (await import(s, { with: { type: "text" } }));
+    } catch (error) {
+      result = error instanceof RangeError ? "RangeError" : String(error);
+    }
+    expect(result).toBe("RangeError");
   });
 
   test("the program goes on after each refusal", () => {
