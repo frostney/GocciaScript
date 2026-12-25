@@ -269,12 +269,15 @@ type
   end;
 
   { A TypeScript assertion erased from the tree: `x as T` (and `as const`),
-    `x satisfies T`, `x!`. }
-  TGocciaTypeAssertionKind = (takAs, takSatisfies, takNonNull);
+    `x satisfies T`, `x!`, and the type arguments of a value that no call
+    follows, `f<T>` (an instantiation expression). }
+  TGocciaTypeAssertionKind = (takAs, takSatisfies, takNonNull,
+    takInstantiation);
 
   { Where an erased assertion's text is, as offsets into the parsed text:
-    the `as`, `satisfies` or `!` and the type after it, or from the opening
-    parenthesis when the expression was parenthesized before it. }
+    the `as`, `satisfies` or `!` and the type after it, or the type argument
+    list from its `<`, or from the opening parenthesis when the expression
+    was parenthesized before it. }
   TGocciaTypeAssertion = record
     Kind: TGocciaTypeAssertionKind;
     StartOffset: Integer;

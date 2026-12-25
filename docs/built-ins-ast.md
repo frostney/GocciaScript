@@ -137,7 +137,8 @@ Kinds follow ESTree, with Babel's literal kinds: `Identifier`,
 `AccessorProperty`, `StaticBlock`, `ImportDefaultSpecifier`,
 `ImportNamespaceSpecifier`, `ImportSpecifier`, `ExportSpecifier`, `ImportAttribute`, `JSXElement`, `IsExpression`,
 `MatchExpression`, and TypeScript's `TSAsExpression` (`x as T`, `x as const`),
-`TSSatisfiesExpression` and `TSNonNullExpression` (`x!`). An import's or
+`TSSatisfiesExpression`, `TSNonNullExpression` (`x!`) and
+`TSInstantiationExpression` (`f<T>` with no call after it). An import's or
 re-export's module path is a `StringLiteral` child of its declaration, after
 its specifiers (below), and each attribute of its `with` clause an
 `ImportAttribute` after the path, covering `type: "json"` with the key

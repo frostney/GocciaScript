@@ -14893,4 +14893,105 @@ console.log("Members and type arguments around a template inside new: refusals..
   }
 }
 
+// -- A value's type arguments without a call: refusals ----------------------------
+
+console.log("A value's type arguments without a call: refusals...");
+{
+  const tmp = mkdtemp("goccia-instantiation-refusals-");
+  try {
+    const preamble = "const tag = (...v) => v.length, f = tag, xs = [1], o = { a: 1 };\n";
+    // Each source with its error in a .ts file and in a .js file, where the
+    // list is a comparison and the error stays what it was before #3443.
+    type Expected = { message: string; line: number; column: number };
+    const cases: Array<[string, string, Expected, Expected]> = [
+      [
+        "an assignment to it",
+        "tag<string> = f;",
+        { message: "Invalid assignment target", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "a compound assignment to it",
+        "tag<string> += 1;",
+        { message: "Invalid assignment target", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "an assignment to it in parentheses",
+        "(tag<string>) = f;",
+        { message: "Invalid assignment target", line: 2, column: 2 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "an increment of it",
+        "++tag<string>;",
+        { message: "Invalid target for increment/decrement", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 14 },
+      ],
+      [
+        "it as an array pattern's element",
+        "[tag<string>] = xs;",
+        { message: "Invalid destructuring target", line: 2, column: 2 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "it as an object pattern's value",
+        "({ a: tag<string> } = o);",
+        { message: "Invalid destructuring target", line: 2, column: 7 },
+        { message: "Expected expression", line: 2, column: 19 },
+      ],
+      [
+        "it as an arrow function's parameter",
+        "(tag<string>) => 1;",
+        { message: 'Expected ";" between expressions', line: 2, column: 15 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      // TypeScript reports a member access after the list (TS1477).
+      [
+        "a member access after it",
+        "tag<string>.length;",
+        { message: "Expected expression", line: 2, column: 12 },
+        { message: "Expected expression", line: 2, column: 12 },
+      ],
+      [
+        "an optional member access after it",
+        "tag<string>?.length;",
+        { message: "Expected expression", line: 2, column: 12 },
+        { message: "Expected expression", line: 2, column: 12 },
+      ],
+      [
+        "a non-null assertion after it",
+        "tag<string>!;",
+        { message: "Expected expression", line: 2, column: 13 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+    ];
+    for (const [index, [desc, source, inTs, inJs]] of cases.entries()) {
+      for (const [extension, expected] of [["ts", inTs], ["js", inJs]] as const) {
+        const file = join(tmp, `case-${index}.${extension}`);
+        writeFileSync(file, `${preamble}${source}\n`);
+        for (const flags of [[], ["--compat-asi"]]) {
+          assertSyntaxError("", `${desc} (.${extension}, ${mode(flags)})`, [...flags, file], expected);
+        }
+      }
+    }
+
+    // Without --compat-asi a list at the end of a line ends the expression
+    // and the next line has no ';' before it; under it, two statements run.
+    const file = join(tmp, "line-end.ts");
+    writeFileSync(file, `${preamble}const t = tag<string>\nconsole.log(t === tag)\n`);
+    assertSyntaxError("", "a list at the end of a line (.ts, no flags)", [file], {
+      message: 'Expected ";" after variable declaration',
+      line: 3,
+      column: 1,
+    });
+    const res = spawnSync([RUNNER, "--compat-asi", file], { stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+    if (res.exitCode !== 0 || !containsLine(out, "true"))
+      throw new Error(`a list at the end of a line should end the statement under --compat-asi, got ${res.exitCode}: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
