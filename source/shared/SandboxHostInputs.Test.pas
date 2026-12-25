@@ -404,9 +404,15 @@ begin
     TestCopyInRefusesANameThatIsNotUTF8,
     'this host refuses a file name that is not UTF-8, or has none');
   {$IFEND}
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
   Test('A directory swapped for a link after copy-in judged it is refused, ' +
     'not followed, at every level below the input',
     TestALinkSwappedInBelowTheInputIsRefused);
+  {$ELSE}
+  Skip('A directory swapped for a link after copy-in judged it is refused, ' +
+    'not followed, at every level below the input',
+    TestALinkSwappedInBelowTheInputIsRefused, 'this platform has no links');
+  {$IFEND}
   {$IFDEF UNIX}
   if fpGetUid = 0 then
     Skip('A directory copy-in cannot read ends the copy with the reason',

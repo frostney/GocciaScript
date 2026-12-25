@@ -1956,7 +1956,9 @@ begin
   Expect<Boolean>(TryHostDirectoryIdentity(FTempDir, Identity)).ToBe(True);
   Cache := THostSpellingCache.Create;
   try
-    { the second write finds a.txt and lists the directory into the cache }
+    { a.txt is on the host, so the first write finds it and lists the
+      directory into the cache, which answers the second }
+    WriteUTF8FileText(FTempDir + PathDelim + 'a.txt', 'host');
     Expect<Boolean>(ReplaceHostFileBeneath(FTempDir, Identity, 'a.txt', '.tmp',
       0, Cache, Bytes, Error)).ToBe(True);
     Expect<Boolean>(ReplaceHostFileBeneath(FTempDir, Identity, 'a.txt', '.tmp',
