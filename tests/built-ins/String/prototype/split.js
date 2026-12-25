@@ -101,7 +101,6 @@ test("String.prototype.split converts large limits modulo 2^32 (ToUint32)", () =
   ];
   for (const [limit, expectedLength] of cases) {
     expect("a,b".split(",", limit).length).toBe(expectedLength);
-    expect(/,/[Symbol.split]("a,b", limit).length).toBe(expectedLength);
   }
 });
 

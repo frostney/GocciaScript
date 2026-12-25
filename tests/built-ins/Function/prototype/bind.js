@@ -85,6 +85,26 @@ describe("Function.prototype.bind", () => {
     expect(infinite.bind(null, 1).length).toBe(Infinity);
   });
 
+  test("bound length keeps a target length past 2^63 and truncates a fraction", () => {
+    const cases = [
+      [2 ** 53, 2 ** 53, 2 ** 53 - 1],
+      [2 ** 63, 2 ** 63, 2 ** 63],
+      [2 ** 64, 2 ** 64, 2 ** 64],
+      [1e300, 1e300, 1e300],
+      [2.9, 2, 1],
+      [0.5, 0, 0],
+      [-(2 ** 64), 0, 0],
+      [-Infinity, 0, 0],
+      [NaN, 0, 0],
+    ];
+    for (const [length, bound, boundWithOne] of cases) {
+      const fn = () => {};
+      Object.defineProperty(fn, "length", { value: length });
+      expect(fn.bind(null).length).toBe(bound);
+      expect(fn.bind(null, 1).length).toBe(boundWithOne);
+    }
+  });
+
   test("bound length normalizes negative zero", () => {
     const negativeZeroLength = () => {};
     Object.defineProperty(negativeZeroLength, "length", {

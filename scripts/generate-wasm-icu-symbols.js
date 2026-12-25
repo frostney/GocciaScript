@@ -20,7 +20,7 @@ const CALL = /\b(?:ResolveSymbol\(\s*\w+\s*,|LoadSymbol\(|ICUGetProcAddress\()\s
 // Every header the table's functions are declared in, and the two the data setup needs
 const HEADERS = [
   'unicode/putil.h', 'unicode/uclean.h', 'unicode/ures.h',
-  'unicode/ubrk.h', 'unicode/ucal.h', 'unicode/ucasemap.h', 'unicode/ucol.h', 'unicode/ucurr.h',
+  'unicode/ubrk.h', 'unicode/ucal.h', 'unicode/ucol.h', 'unicode/ucurr.h',
   'unicode/udat.h', 'unicode/udateintervalformat.h', 'unicode/udatpg.h', 'unicode/uenum.h',
   'unicode/ufieldpositer.h', 'unicode/uformattedvalue.h', 'unicode/ulistformatter.h', 'unicode/uloc.h',
   'unicode/unorm2.h', 'unicode/unum.h', 'unicode/unumberformatter.h', 'unicode/unumberrangeformatter.h',

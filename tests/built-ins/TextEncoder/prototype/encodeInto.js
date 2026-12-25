@@ -180,7 +180,7 @@ describe("TextEncoder.prototype.encodeInto", () => {
     expect(() => enc.encodeInto("ok", new ArrayBuffer(4))).toThrow(TypeError);
   });
 
-  test("preserves surrogate pairs straddling the 65,536-unit chunk boundary", () => {
+  test("encodes a surrogate pair at the end of a long string whole or not at all", () => {
     const prefix = "a".repeat(65535);
     const full = new Uint8Array(65540);
     expect(enc.encodeInto(prefix + "\uD83D\uDE00z", full)).toEqual({ read: 65538, written: 65540 });

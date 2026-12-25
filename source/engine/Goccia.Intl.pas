@@ -53,8 +53,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, IntlTypes, BCP47, IntlLocaleResolver,
-  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV,
-  Generated.UnicodeNormalizationData, Generated.UnicodeCaseData;
+  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
 
@@ -316,109 +315,12 @@ begin
   Result.TimeZoneName := S(17);
 end;
 
-procedure ReadCodePointAtChars(P: PWideChar; N, I: Integer; out CP: Cardinal; out Step: Integer); inline;
-var C1, C2: Word;
+{ the case mapping entries of a language transformCase names: 'az', 'lt', 'tr', or '' for the default mapping }
+function CaseMappingRulesOf(const Language: string): TCaseMappingRules;
 begin
-  C1 := Ord(P[I]);
-  CP := C1;
-  Step := 1;
-  if (C1 >= $D800) and (C1 <= $DBFF) and (I + 1 < N) then
-  begin
-    C2 := Ord(P[I + 1]);
-    if (C2 >= $DC00) and (C2 <= $DFFF) then
-    begin
-      CP := $10000 + ((Cardinal(C1) - $D800) shl 10) + (Cardinal(C2) - $DC00);
-      Step := 2;
-    end;
-  end;
-end;
-
-{ Locale-sensitive case mapping (az, lt, tr) with the deadline looked at between pieces. A long text is mapped in
-  pieces that end where no rule looks across: Final_Sigma, More_Above, After_Soft_Dotted, Not_Before_Dot and After_I
-  all stop at a character that is neither Case_Ignorable nor a combining mark. A lone surrogate, which the UTF-8 round
-  trip of the ICU calls would lose, is such a character: it is a piece of its own and stays as it is }
-function IntlCaseMapLocaleChecked(V: TValue; const Locale: string; Upper: Boolean; var Res: TValue): Boolean;
-const
-  ICU_CASE_PIECE_UNITS = 16384;
-  SCAN_POLL_UNITS = 4096;
-var
-  S: PStr;
-  P: PWideChar;
-  N, I, PieceStart, Step, OutLen, OutCap, PollLeft, MappedLen: Integer;
-  CP, PrevCP: Cardinal;
-  Lone: Boolean;
-  Piece, Out_: UnicodeString;
-  Mapped: string;
-  NewCap: Int64;
-begin
-  S := StrOf(V);
-  P := StrChars(S);
-  N := S^.Len;
-  if N = 0 then begin Res := V; Exit(True); end;
-
-  OutCap := 0;
-  OutLen := 0;
-  PieceStart := 0;
-  while PieceStart < N do
-  begin
-    I := PieceStart;
-    PrevCP := 0;
-    Lone := False;
-    PollLeft := SCAN_POLL_UNITS;
-    while I < N do
-    begin
-      ReadCodePointAtChars(P, N, I, CP, Step);
-      if (CP >= $D800) and (CP <= $DFFF) then
-      begin
-        Lone := I = PieceStart;
-        if Lone then Inc(I);
-        Break;
-      end;
-      if (I - PieceStart >= ICU_CASE_PIECE_UNITS) and
-         (PrevCP <> $03A3) and (CP <> $03A3) and
-         (UnicodeCanonicalCombiningClass(CP) = 0) and
-         not IsUnicodeCaseIgnorable(PrevCP) and
-         not IsUnicodeCaseIgnorable(CP) then
-        Break;
-      PrevCP := CP;
-      Inc(I, Step);
-      Dec(PollLeft);
-      if PollLeft = 0 then
-      begin
-        PollLeft := SCAN_POLL_UNITS;
-        if not PollDeadlineLimits then Exit(False);
-      end;
-    end;
-    SetString(Piece, P + PieceStart, I - PieceStart);
-    if Lone then Mapped := Piece
-    else if Upper then
-    begin
-      if not TryICUUpperCase(Locale, Piece, Mapped) then Exit(CaseConvert(V, Upper, Res));
-    end
-    else if not TryICULowerCase(Locale, Piece, Mapped) then Exit(CaseConvert(V, Upper, Res));
-    MappedLen := Length(Mapped);
-    { most texts are one piece }
-    if (PieceStart = 0) and (I = N) then
-      Exit(StrFromWideCharsChecked(PWideChar(Mapped), MappedLen, Res));
-    if Int64(OutLen) + MappedLen > MAX_STRING_LENGTH then
-    begin
-      Out_ := '';
-      Exit(ThrowError('RangeError', 'Invalid string length'));
-    end;
-    if OutLen + MappedLen > OutCap then
-    begin
-      NewCap := Max(OutCap, 1024);
-      while NewCap < Int64(OutLen) + MappedLen do NewCap := NewCap * 2;
-      if NewCap > MAX_STRING_LENGTH then NewCap := MAX_STRING_LENGTH;
-      OutCap := Integer(NewCap);
-      SetLength(Out_, OutCap);
-    end;
-    if MappedLen > 0 then Move(Mapped[1], Out_[OutLen + 1], MappedLen * SizeOf(WideChar));
-    Inc(OutLen, MappedLen);
-    PieceStart := I;
-    if not PollDeadlineLimits then Exit(False);
-  end;
-  Result := StrFromWideCharsChecked(PWideChar(Out_), OutLen, Res);
+  if (Language = 'az') or (Language = 'tr') then Result := cmrTurkic
+  else if Language = 'lt' then Result := cmrLithuanian
+  else Result := cmrDefault;
 end;
 
 { intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the
@@ -597,11 +499,7 @@ begin
       end;
     60:
       { the case mapping of String.prototype.toLocaleLowerCase / toLocaleUpperCase }
-      begin
-        S := SArg(Args, Argc, 2);
-        if S = '' then Result := CaseConvert(Args[3], Args[4] = VTrue, Res)
-        else Result := IntlCaseMapLocaleChecked(Args[3], S, Args[4] = VTrue, Res);
-      end;
+      Result := CaseConvert(Args[3], Args[4] = VTrue, Res, CaseMappingRulesOf(SArg(Args, Argc, 2)));
     41:
       if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then
       begin

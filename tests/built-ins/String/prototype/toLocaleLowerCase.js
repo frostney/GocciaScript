@@ -41,7 +41,7 @@ describe("String.prototype.toLocaleLowerCase", () => {
     expect("A\u{1F600}".toLocaleLowerCase("en")).toBe("a\u{1F600}");
   });
 
-  test("preserves Turkish and Greek context rules across piece boundaries", () => {
+  test("applies Turkish and Greek context rules at the end of a long string", () => {
     for (const prefixLen of [16382, 16383, 16384, 16385]) {
       const prefix = "a".repeat(prefixLen);
       expect((prefix + "I\u0307b").toLocaleLowerCase("tr")).toBe(prefix + "ib");
@@ -49,6 +49,25 @@ describe("String.prototype.toLocaleLowerCase", () => {
       expect((prefix + "A\u03A3").toLocaleLowerCase("tr")).toBe(prefix + "a\u03C2");
       expect((prefix + "A\u03A3b").toLocaleLowerCase("tr")).toBe(prefix + "a\u03C3b");
     }
+  });
+
+  test("looks past a long run of marks for the dot after a Turkish or Lithuanian I", () => {
+    const marks = "\u0316".repeat(5000);
+    expect(("I" + marks + "\u0307").toLocaleLowerCase("tr")).toBe("i" + marks);
+    expect(("I" + marks + "\u0301\u0307").toLocaleLowerCase("tr")).toBe("\u0131" + marks + "\u0301\u0307");
+    expect(("I" + marks).toLocaleLowerCase("tr")).toBe("\u0131" + marks);
+    expect(("I" + marks + "\u0301").toLocaleLowerCase("lt")).toBe("i\u0307" + marks + "\u0301");
+    expect(("I" + marks + "a").toLocaleLowerCase("lt")).toBe("i" + marks + "a");
+  });
+
+  test("keeps the dot of a Lithuanian i, j and i with ogonek under an accent", () => {
+    expect("I\u0300 J\u0301 \u012E\u0303".toLocaleLowerCase("lt")).toBe("i\u0307\u0300 j\u0307\u0301 \u012F\u0307\u0303");
+    expect("\u00CC\u00CD\u0128".toLocaleLowerCase("lt")).toBe("i\u0307\u0300i\u0307\u0301i\u0307\u0303");
+    expect("IJ\u012E".toLocaleLowerCase("lt")).toBe("ij\u012F");
+  });
+
+  test("maps a text of sigmas alone with a locale's rules", () => {
+    expect("\u03a3".repeat(5000).toLocaleLowerCase("lt")).toBe("\u03c3".repeat(4999) + "\u03c2");
   });
 
   test("a lone surrogate does not switch off a locale's mapping", () => {

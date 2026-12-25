@@ -68,7 +68,7 @@ describe("Number.parseInt", () => {
     expect(Number.isNaN(Number.parseInt("+Infinity"))).toBe(true);
   });
 
-  test("parses long strings with leading whitespace and zeros across poll boundaries", () => {
+  test("parses strings with long leading whitespace and zeros", () => {
     expect(Number.parseInt(" ".repeat(20000) + "0".repeat(20000) + "42")).toBe(42);
     expect(Number.parseInt("0x" + "0".repeat(20000) + "ff")).toBe(255);
     expect(Object.is(Number.parseInt("-" + "0".repeat(20000)), -0)).toBe(true);

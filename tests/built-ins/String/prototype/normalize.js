@@ -46,7 +46,7 @@ describe("String.prototype.normalize", () => {
     expect("hello".normalize(undefined)).toBe("hello");
   });
 
-  test("preserves composition and ordering across piece boundaries", () => {
+  test("composes and orders marks at the end of a long string", () => {
     for (const prefixLen of [4094, 4095, 4096, 4097]) {
       const prefix = "e".repeat(prefixLen);
       expect((prefix + "e\u0301x").normalize("NFC")).toBe(prefix + "\u00E9x");
@@ -57,7 +57,7 @@ describe("String.prototype.normalize", () => {
     }
   });
 
-  test("stably orders a combining mark run longer than one normalization piece", () => {
+  test("keeps the order of equal combining classes in a long run of marks", () => {
     const input = "a" + "\u0301\u0316".repeat(5000) + "b";
     const expectedNFD = "a" + "\u0316".repeat(5000) + "\u0301".repeat(5000) + "b";
     expect(input.normalize("NFD")).toBe(expectedNFD);

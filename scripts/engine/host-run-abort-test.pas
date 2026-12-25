@@ -1030,10 +1030,12 @@ var
   StoppedInside: Boolean;
 
 { stopsInside(f, this, argument): requests the run's abort and calls the native f itself, so that only f's own looks at
-  the limits can see the request. Without f, the engine's comparisons of two strings: a === b, then a < b }
+  the limits can see the request. stopsInside(operator, a, b): the engine's own function for that operator. A script's
+  a === b cannot follow the request, which stops a run after any call }
 function StopsInside(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
 var
   Value: TValue;
+  Op: UnicodeString;
   Equal: Boolean;
   Order: Integer;
 begin
@@ -1042,8 +1044,15 @@ begin
   if IsObject(AArgs[1]) then
     Result := TNativeFn(ObjOf(AArgs[1])^.Native)(@AArgs[2], AArgc - 2, Value)
   else
-    Result := TryStrEquals(StrOf(AArgs[2]), StrOf(AArgs[3]), Equal) and
-      TryStrCompare(StrOf(AArgs[2]), StrOf(AArgs[3]), Order);
+  begin
+    Op := StrToUnicode(StrOf(AArgs[1]));
+    if Op = '===' then
+      Result := StrictEqualsStatus(AArgs[2], AArgs[3]) >= 0
+    else if Op = '==' then
+      Result := LooseEquals(AArgs[2], AArgs[3], Equal)
+    else
+      Result := TryStrCompare(StrOf(AArgs[2]), StrOf(AArgs[3]), Order);
+  end;
   StoppedInside := not Result;
 end;
 
@@ -1051,7 +1060,7 @@ end;
   call, so no clock decides: a short text is done before the first look, a long one stops at it. }
 procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
 const
-  Calls: array[0..14] of record
+  Calls: array[0..15] of record
     Text, Call: UnicodeString;
   end = (
     (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
@@ -1067,8 +1076,9 @@ const
     (Text: '"0".repeat(COUNT) + "1"'; Call: 'parseFloat, undefined, text'),
     (Text: '"0".repeat(COUNT) + "1"'; Call: 'BigInt, undefined, text'),
     (Text: '"a".repeat(COUNT)'; Call: 'JSON.stringify, undefined, text'),
-    (Text: '"a".repeat(COUNT)'; Call: 'undefined, text, "a".repeat(COUNT - 1) + "a"'),
-    (Text: '"a".repeat(COUNT)'; Call: 'undefined, text, "a".repeat(COUNT) + "b"')
+    (Text: '"a".repeat(COUNT)'; Call: '"===", text, "a".repeat(COUNT - 1) + "a"'),
+    (Text: '"a".repeat(COUNT)'; Call: '"==", text, "a".repeat(COUNT - 1) + "a"'),
+    (Text: '"a".repeat(COUNT)'; Call: '"<", text, "a".repeat(COUNT) + "b"')
   );
 var
   I: Integer;

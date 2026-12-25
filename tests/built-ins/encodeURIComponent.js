@@ -93,7 +93,7 @@ describe("encodeURIComponent", () => {
     });
   });
 
-  test("handles long strings crossing poll boundaries including astral pairs and lone surrogates", () => {
+  test("encodes surrogate pairs and rejects lone surrogates at the end of a long string", () => {
     const prefix = "a".repeat(16383);
     const input = prefix + "\u00E9\u4E2D\u{1F600}!";
     const encoded = encodeURIComponent(input);

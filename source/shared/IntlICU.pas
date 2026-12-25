@@ -103,8 +103,6 @@ function TryICUFormatRelativeTimeToParts(const ALocale: string; AValue: Double;
 function TryICUGetDefaultLocale(out ALocale: string): Boolean;
 
 function TryICUNormalize(const AForm, AStr: string; out AResult: string): Boolean;
-function TryICUUpperCase(const ALocale, AStr: string; out AResult: string): Boolean;
-function TryICULowerCase(const ALocale, AStr: string; out AResult: string): Boolean;
 
 // The zero digit of a numbering system with contiguous decimal digits (UTF-16,
 // one code point), '' when there is none. Lets a caller map ASCII digits when
@@ -390,18 +388,6 @@ begin
 end;
 
 function TryICUNormalize(const AForm, AStr: string; out AResult: string): Boolean;
-begin
-  AResult := '';
-  Result := False;
-end;
-
-function TryICUUpperCase(const ALocale, AStr: string; out AResult: string): Boolean;
-begin
-  AResult := '';
-  Result := False;
-end;
-
-function TryICULowerCase(const ALocale, AStr: string; out AResult: string): Boolean;
 begin
   AResult := '';
   Result := False;
@@ -790,15 +776,6 @@ type
     var AStatus: TICUErrorCode); cdecl;
   TUreldatefmtResultAsValue = function(AResult: Pointer;
     var AStatus: TICUErrorCode): Pointer; cdecl;
-  TUCaseMap = Pointer;
-  TUcasemapOpen = function(const ALocale: PAnsiChar; AOptions: LongInt;
-    var AStatus: TICUErrorCode): TUCaseMap; cdecl;
-  TUcasemapClose = procedure(ACsm: TUCaseMap); cdecl;
-  TUcasemapUtf8Map = function(ACsm: TUCaseMap; ADest: PAnsiChar;
-    ADestCapacity: LongInt; const ASrc: PAnsiChar; ASrcLength: LongInt;
-    var AStatus: TICUErrorCode): LongInt; cdecl;
-  TUcasemapUtf8ToUpper = TUcasemapUtf8Map;
-  TUcasemapUtf8ToLower = TUcasemapUtf8Map;
   TUnorm2GetInstance = function(var AStatus: TICUErrorCode): Pointer; cdecl;
   TUnorm2Normalize = function(ANormalizer: Pointer; const ASrc: PUChar;
     ASrcLength: LongInt; ADest: PUChar; ADestCapacity: LongInt;
@@ -911,10 +888,6 @@ type
     UreldatefmtFormatNumericToResult: TUreldatefmtFormatNumericToResult;
     UreldatefmtFormatToResult: TUreldatefmtFormatToResult;
     UreldatefmtResultAsValue: TUreldatefmtResultAsValue;
-    UcasemapOpen: TUcasemapOpen;
-    UcasemapClose: TUcasemapClose;
-    UcasemapUtf8ToUpper: TUcasemapUtf8ToUpper;
-    UcasemapUtf8ToLower: TUcasemapUtf8ToLower;
     Unorm2GetNFCInstance: TUnorm2GetInstance;
     Unorm2GetNFDInstance: TUnorm2GetInstance;
     Unorm2GetNFKCInstance: TUnorm2GetInstance;
@@ -1273,14 +1246,6 @@ begin
   if Assigned(S) then F.UreldatefmtFormatToResult := TUreldatefmtFormatToResult(S);
   S := ResolveSymbol(AHandle, 'ureldatefmt_resultAsValue');
   if Assigned(S) then F.UreldatefmtResultAsValue := TUreldatefmtResultAsValue(S);
-  S := ResolveSymbol(AHandle, 'ucasemap_open');
-  if Assigned(S) then F.UcasemapOpen := TUcasemapOpen(S);
-  S := ResolveSymbol(AHandle, 'ucasemap_close');
-  if Assigned(S) then F.UcasemapClose := TUcasemapClose(S);
-  S := ResolveSymbol(AHandle, 'ucasemap_utf8ToUpper');
-  if Assigned(S) then F.UcasemapUtf8ToUpper := TUcasemapUtf8ToUpper(S);
-  S := ResolveSymbol(AHandle, 'ucasemap_utf8ToLower');
-  if Assigned(S) then F.UcasemapUtf8ToLower := TUcasemapUtf8ToLower(S);
   S := ResolveSymbol(AHandle, 'unorm2_getNFCInstance');
   if Assigned(S) then F.Unorm2GetNFCInstance := TUnorm2GetInstance(S);
   S := ResolveSymbol(AHandle, 'unorm2_getNFDInstance');
@@ -5352,82 +5317,6 @@ begin
     AResult := string(Normalized);
   end;
   Result := True;
-end;
-
-function TryICUCaseMapUTF8(const ALocale, AStr: string;
-  AMap: TUcasemapUtf8ToUpper; out AResult: string): Boolean;
-var
-  Status: TICUErrorCode;
-  CaseMap: TUCaseMap;
-  DestBytes, LocaleBytes, SourceBytes: TBytes;
-  DestCapacity: LongInt;
-  ErrorOffset: Integer;
-  ResultLen: LongInt;
-begin
-  Result := False;
-  AResult := AStr;
-
-  if not EnsureLoaded then
-    Exit;
-
-  if not Assigned(IntlFunctions.UcasemapOpen) or
-     not Assigned(IntlFunctions.UcasemapClose) or not Assigned(AMap) then
-    Exit;
-
-  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) or
-     not TryEncodeUTF8(AStr, SourceBytes, ErrorOffset) then
-    Exit;
-
-  Status := ICU_SUCCESS;
-  CaseMap := IntlFunctions.UcasemapOpen(BytePointer(LocaleBytes), 0, Status);
-  if not ICUSucceeded(Status) or not Assigned(CaseMap) then
-    Exit;
-
-  try
-    DestCapacity := Max(Length(SourceBytes) * 4 + 8, 8);
-    repeat
-      SetLength(DestBytes, DestCapacity);
-      Status := ICU_SUCCESS;
-      ResultLen := AMap(CaseMap, BytePointer(DestBytes), DestCapacity,
-        BytePointer(SourceBytes), Length(SourceBytes), Status);
-      if (Status = ICU_BUFFER_OVERFLOW) or (ResultLen > DestCapacity) then
-        DestCapacity := Max(ResultLen, DestCapacity * 2)
-      else
-        Break;
-    until False;
-
-    if not ICUSucceeded(Status) or (ResultLen < 0) then
-      Exit;
-
-    SetLength(DestBytes, ResultLen);
-    if not TryDecodeUTF8(DestBytes, AResult, ErrorOffset) then
-      Exit;
-    Result := True;
-  finally
-    IntlFunctions.UcasemapClose(CaseMap);
-  end;
-end;
-
-function TryICUUpperCase(const ALocale, AStr: string; out AResult: string): Boolean;
-begin
-  if not EnsureLoaded then
-  begin
-    AResult := AStr;
-    Exit(False);
-  end;
-  Result := TryICUCaseMapUTF8(ALocale, AStr,
-    IntlFunctions.UcasemapUtf8ToUpper, AResult);
-end;
-
-function TryICULowerCase(const ALocale, AStr: string; out AResult: string): Boolean;
-begin
-  if not EnsureLoaded then
-  begin
-    AResult := AStr;
-    Exit(False);
-  end;
-  Result := TryICUCaseMapUTF8(ALocale, AStr,
-    IntlFunctions.UcasemapUtf8ToLower, AResult);
 end;
 
 initialization

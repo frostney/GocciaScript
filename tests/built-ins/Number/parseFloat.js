@@ -71,7 +71,7 @@ describe("Number.parseFloat", () => {
     expect(Object.is(Number.parseFloat("-1e-100000000000000000000tail"), -0)).toBe(true);
   });
 
-  test("parses long leading whitespace and zeros across poll boundaries", () => {
+  test("parses strings with long leading whitespace and zeros", () => {
     expect(Number.parseFloat(" ".repeat(20000) + "0".repeat(20000) + "1.5tail")).toBe(1.5);
     expect(Number.parseFloat(" ".repeat(20000) + "-Infinitytail")).toBe(-Infinity);
   });

@@ -9,7 +9,7 @@ unit Goccia.Builtins;
 interface
 
 uses
-  SysUtils, Math, DateUtils, Goccia.Core, Goccia.Instructions, Goccia.VM;
+  SysUtils, Math, DateUtils, TextSemantics, Goccia.Core, Goccia.Instructions, Goccia.VM;
 
 procedure InitBuiltins;
 { Math.random's own stream from Seed (the engine's is fixed until a host seeds it: the conformance and benchmark
@@ -27,12 +27,12 @@ threadvar
 { the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
 function AggregateErrorPrototype: TValue; noinline;
 { 22.1.3.28 / 22.1.3.30 default Unicode case mapping with deadline polling (shared by Goccia.Intl root locale) }
-function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue): Boolean;
+function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules = cmrDefault): Boolean;
 
 implementation
 
 uses
-  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
+  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, UnicodeNormalization, Goccia.Error.Messages
   {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, FdLibm, Goccia.NumberExponentiation,
   Goccia.ThreadState;
 
@@ -115,7 +115,7 @@ end;
 
 { ---------------- global functions ---------------- }
 
-{ 7.1.4.1.1 StrWhiteSpaceChar: WhiteSpace or LineTerminator }
+{ 7.1.4.1 StrWhiteSpaceChar: WhiteSpace or LineTerminator }
 function IsJSWhite(C: WideChar): Boolean; inline;
 begin
   case Ord(C) of
@@ -847,8 +847,9 @@ begin
     if IsNumber(LenV) then
     begin
       D := NumOf(LenV);
-      if IsInfinite(D) then begin if D > 0 then L := D else L := 0; end
-      else if not IsNaN(D) then L := Max(Trunc(D) - Max(Argc - 1, 0), 0);
+      { in doubles: a length may be past any 64-bit integer }
+      if not IsNaN(D) then L := DTrunc(D) - Max(Argc - 1, 0);
+      if L <= 0 then L := 0;
     end;
   end;
   ObjOf(RootAt(TempTop - 1))^.Slots[0] := MkNumber(L);
@@ -2187,8 +2188,9 @@ begin
 end;
 
 { 22.1.3.28 / 22.1.3.30 toLowerCase / toUpperCase: ASCII in place (the string itself when nothing changes), the
-  rest by the full default case mapping (special casing and final sigma included) }
-function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue): Boolean;
+  rest by the full default case mapping (special casing and final sigma included). Rules: a language with entries of
+  its own (ECMA-402 19.1.2 TransformCase) }
+function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules): Boolean;
 const
   CASE_ASCII_POLL_UNITS = 65536;
 var S, OutS: PStr; P, Dst: PWideChar; I, N, ChunkEnd: Integer; C: WideChar; Ascii, Change: Boolean; R: UnicodeString;
@@ -2196,9 +2198,10 @@ begin
   S := StrOf(V);
   N := S^.Len;
   P := StrChars(S);
-  Ascii := True; Change := False;
+  { az and tr map an ASCII i to another letter }
+  Ascii := Rules <> cmrTurkic; Change := False;
   I := 0;
-  while I < N do
+  while Ascii and (I < N) do
   begin
     ChunkEnd := I + CASE_ASCII_POLL_UNITS;
     if ChunkEnd > N then ChunkEnd := N;
@@ -2249,9 +2252,9 @@ begin
     Res := MkPtr(OutS);
     Exit(True);
   end;
-  { the default case mapping (Unicode's, with special casing and final sigma) of the engine's own generated
+  { the case mapping (Unicode's, with special casing and final sigma) of the engine's own generated
     Unicode data: the host ICU's may be older }
-  if not TryMapECMAScriptDefaultCaseChars(P, N, Upper, @InterruptPending, R) then Exit(PollDeadlineLimits);
+  if not TryMapECMAScriptCaseChars(P, N, Upper, Rules, @InterruptPending, R) then Exit(PollDeadlineLimits);
   Result := StrFromWideCharsChecked(PWideChar(R), Length(R), Res);
 end;
 

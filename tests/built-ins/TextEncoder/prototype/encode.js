@@ -140,7 +140,7 @@ describe("TextEncoder.prototype.encode", () => {
     expect(() => TextEncoder.prototype.encode.call({}, "x")).toThrow(TypeError);
   });
 
-  test("preserves surrogate pairs and lone surrogates straddling the 65,536-unit chunk boundary", () => {
+  test("encodes surrogate pairs and lone surrogates at the end of a long string", () => {
     const prefix = "a".repeat(65535);
     const pairBytes = enc.encode(prefix + "\uD83D\uDE00z");
     expect(pairBytes.length).toBe(65535 + 4 + 1);

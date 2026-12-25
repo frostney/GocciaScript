@@ -330,7 +330,7 @@ describe("Number constructor", () => {
     expect(growth(smallIntegerExp, largeIntegerExp, 10)).toBeLessThan(30);
   });
 
-  test("parses long whitespace, leading-zero decimal and non-decimal strings across poll boundaries", () => {
+  test("parses strings with long whitespace and long leading zeros in every base", () => {
     const ws = " ".repeat(20000);
     expect(Number(ws + "0".repeat(20000) + "1" + ws)).toBe(1);
     expect(+(ws + "0".repeat(20000) + "1" + ws)).toBe(1);

@@ -13204,6 +13204,7 @@ const STRING_BUILTIN_DEADLINE_CASES: { name: string; base: number; perUnit: numb
   { name: "normalize", base: 2_000_000, perUnit: 4, text: (n) => `"\\u00e9".repeat(${n})`, call: 'text.normalize("NFC")' },
   { name: "normalize, one run of marks", base: 1_000_000, perUnit: 8, text: (n) => `"a" + "\\u0301\\u0316".repeat(${n})`, call: 'text.normalize("NFC")' },
   { name: 'toLocaleLowerCase("tr")', base: 4_000_000, perUnit: 4, text: (n) => `"\\u0130".repeat(${n})`, call: 'text.toLocaleLowerCase("tr")' },
+  { name: 'toLocaleLowerCase("lt") of sigmas', base: 4_000_000, perUnit: 4, text: (n) => `"\\u03a3".repeat(${n})`, call: 'text.toLocaleLowerCase("lt")' },
   { name: 'toLocaleUpperCase("tr")', base: 4_000_000, perUnit: 4, text: (n) => `"i".repeat(${n})`, call: 'text.toLocaleUpperCase("tr")' },
   { name: "encodeURIComponent", base: 4_000_000, perUnit: 10, text: (n) => `"\\u00e9".repeat(${n})`, call: "encodeURIComponent(text)" },
   { name: "TextEncoder.prototype.encode", base: 16_000_000, perUnit: 4, text: (n) => `"\\u00e9".repeat(${n})`, call: "new TextEncoder().encode(text)" },

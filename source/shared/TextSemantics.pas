@@ -68,12 +68,18 @@ function UTF16LastIndexOf(const AText, ASearch: string;
   const AStart: Integer): Integer;
 type
   TTextCancelCheck = function: Boolean;
+  // cmrTurkic: the languages az and tr. cmrLithuanian: lt.
+  TCaseMappingRules = (cmrDefault, cmrTurkic, cmrLithuanian);
 
 function ECMAScriptDefaultLowerCase(const AText: string): string;
 function ECMAScriptDefaultUpperCase(const AText: string): string;
-function TryMapECMAScriptDefaultCaseChars(const AChars: PWideChar;
+// The whole text in upper or lower case, by Unicode's default case mapping and
+// the entries SpecialCasing.txt adds to it for ARules. False, with an empty
+// AResult, once ACancel (nil: never) answers True.
+function TryMapECMAScriptCaseChars(const AChars: PWideChar;
   const ALength: Integer; const AUppercase: Boolean;
-  const ACancel: TTextCancelCheck; out AResult: string): Boolean;
+  const ARules: TCaseMappingRules; const ACancel: TTextCancelCheck;
+  out AResult: string): Boolean;
 function AdvanceUTF16StringIndex(const AText: string; const AIndex: Integer;
   const AUnicode: Boolean): Integer;
 function ExpandReplacementPattern(const AReplacement, AMatched,
@@ -124,6 +130,7 @@ uses
   Math,
 
   Generated.UnicodeCaseData,
+  Generated.UnicodeNormalizationData,
   ProcessEncoding,
   StringBuffer,
   TextEncoding;
@@ -620,6 +627,8 @@ end;
 const
   CASE_MAP_POLL_STEPS = 4096;
   CASE_MAP_INITIAL_CAPACITY_CAP = 65536;
+  COMBINING_CLASS_ABOVE = 230;
+  COMBINING_DOT_ABOVE = $0307;
 
 procedure ReadCodePointCharsAllowSurrogates(const AChars: PWideChar;
   const ALength, AIndex: Integer; out ACodePoint: Cardinal;
@@ -725,9 +734,145 @@ begin
   SetLength(AResult, ACapacity);
 end;
 
-function TryMapECMAScriptDefaultCaseChars(const AChars: PWideChar;
+// The nearest code point of combining class 0 or 230 from AIndex on, or before
+// AIndex when ABackward, and 0 where there is none: the contexts of
+// SpecialCasing.txt's az, lt and tr entries look past every other one.
+function TryNearestAboveOrBaseChars(const AChars: PWideChar;
+  const ALength, AIndex: Integer; const ABackward: Boolean;
+  const ACancel: TTextCancelCheck; out AFound: Cardinal): Boolean;
+var
+  CodeUnitLength, I, PollLeft: Integer;
+begin
+  I := AIndex;
+  if ABackward then
+    Dec(I);
+  PollLeft := CASE_MAP_POLL_STEPS;
+  while (I >= 0) and (I < ALength) do
+  begin
+    if ABackward and (I > 0) and
+       IsLowSurrogateCodeUnit(Ord(AChars[I])) and
+       IsHighSurrogateCodeUnit(Ord(AChars[I - 1])) then
+      Dec(I);
+    ReadCodePointCharsAllowSurrogates(AChars, ALength, I, AFound,
+      CodeUnitLength);
+    if UnicodeCanonicalCombiningClass(AFound) in
+       [0, COMBINING_CLASS_ABOVE] then
+      Exit(True);
+    if ABackward then
+      Dec(I)
+    else
+      Inc(I, CodeUnitLength);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := CASE_MAP_POLL_STEPS;
+      if Assigned(ACancel) and ACancel() then
+        Exit(False);
+    end;
+  end;
+  AFound := 0;
+  Result := True;
+end;
+
+// The code units TryMapLanguageCase may map.
+function MayHaveLanguageCase(const ACodeUnit: WideChar): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  case Ord(ACodeUnit) of
+    Ord('I'), Ord('J'), Ord('i'), $00CC, $00CD, $0128, $012E, $0130,
+    COMBINING_DOT_ABOVE:
+      Result := True;
+  else
+    Result := False;
+  end;
+end;
+
+// The entry SpecialCasing.txt has under ARules for the code unit at AIndex:
+// AMapped is False where the default mapping holds.
+function TryMapLanguageCase(const AChars: PWideChar;
+  const ALength, AIndex: Integer; const AUppercase: Boolean;
+  const ARules: TCaseMappingRules; const ACancel: TTextCancelCheck;
+  out AMapped: Boolean; out AMapping: string): Boolean;
+var
+  Nearest: Cardinal;
+  CodeUnit: WideChar;
+begin
+  AMapped := False;
+  AMapping := '';
+  Result := True;
+  CodeUnit := AChars[AIndex];
+  if AUppercase then
+  begin
+    if ARules = cmrTurkic then
+    begin
+      AMapped := CodeUnit = 'i';
+      AMapping := #$0130;
+    end
+    else if CodeUnit = WideChar(COMBINING_DOT_ABOVE) then
+    begin
+      // After_Soft_Dotted: the dot goes
+      Result := TryNearestAboveOrBaseChars(AChars, ALength, AIndex, True,
+        ACancel, Nearest);
+      AMapped := IsUnicodeSoftDotted(Nearest);
+    end;
+    Exit;
+  end;
+
+  if ARules = cmrTurkic then
+  begin
+    case Ord(CodeUnit) of
+      Ord('I'):
+        begin
+          // Not_Before_Dot
+          Result := TryNearestAboveOrBaseChars(AChars, ALength, AIndex + 1,
+            False, ACancel, Nearest);
+          AMapped := Nearest <> COMBINING_DOT_ABOVE;
+          AMapping := #$0131;
+        end;
+      $0130:
+        begin
+          AMapped := True;
+          AMapping := 'i';
+        end;
+      COMBINING_DOT_ABOVE:
+        begin
+          // After_I: the dot goes
+          Result := TryNearestAboveOrBaseChars(AChars, ALength, AIndex, True,
+            ACancel, Nearest);
+          AMapped := Nearest = Ord('I');
+        end;
+    end;
+    Exit;
+  end;
+
+  AMapped := True;
+  case Ord(CodeUnit) of
+    $00CC:
+      AMapping := 'i'#$0307#$0300;
+    $00CD:
+      AMapping := 'i'#$0307#$0301;
+    $0128:
+      AMapping := 'i'#$0307#$0303;
+    Ord('I'), Ord('J'), $012E:
+      begin
+        // More_Above
+        Result := TryNearestAboveOrBaseChars(AChars, ALength, AIndex + 1,
+          False, ACancel, Nearest);
+        AMapped := UnicodeCanonicalCombiningClass(Nearest) =
+          COMBINING_CLASS_ABOVE;
+        if CodeUnit = #$012E then
+          AMapping := #$012F#$0307
+        else
+          AMapping := WideChar(Ord(CodeUnit) + 32) + #$0307;
+      end;
+  else
+    AMapped := False;
+  end;
+end;
+
+function TryMapECMAScriptCaseChars(const AChars: PWideChar;
   const ALength: Integer; const AUppercase: Boolean;
-  const ACancel: TTextCancelCheck; out AResult: string): Boolean;
+  const ARules: TCaseMappingRules; const ACancel: TTextCancelCheck;
+  out AResult: string): Boolean;
 var
   CodePoint: Cardinal;
   CodeUnitLength, I, OutLen, OutCap, MapLen, PollLeft: Integer;
@@ -747,6 +892,37 @@ begin
   PollLeft := CASE_MAP_POLL_STEPS;
   while I < ALength do
   begin
+    if (ARules <> cmrDefault) and MayHaveLanguageCase(AChars[I]) then
+    begin
+      if not TryMapLanguageCase(AChars, ALength, I, AUppercase, ARules,
+        ACancel, Mapped, Mapping) then
+      begin
+        AResult := '';
+        Exit(False);
+      end;
+      if Mapped then
+      begin
+        MapLen := Length(Mapping);
+        if OutLen + MapLen > OutCap then
+          EnsureCaseOutputCapacity(AResult, OutCap, OutLen + MapLen);
+        if MapLen > 0 then
+          Move(Mapping[1], AResult[OutLen + 1], MapLen * SizeOf(WideChar));
+        Inc(OutLen, MapLen);
+        Inc(I);
+        Dec(PollLeft);
+        if PollLeft = 0 then
+        begin
+          PollLeft := CASE_MAP_POLL_STEPS;
+          if Assigned(ACancel) and ACancel() then
+          begin
+            AResult := '';
+            Exit(False);
+          end;
+        end;
+        Continue;
+      end;
+    end;
+
     CodePoint := Ord(AChars[I]);
     if CodePoint <= $FF then
     begin
@@ -885,8 +1061,8 @@ end;
 function MapECMAScriptDefaultCase(const AText: string;
   const AUppercase: Boolean): string;
 begin
-  TryMapECMAScriptDefaultCaseChars(PWideChar(AText), Length(AText),
-    AUppercase, nil, Result);
+  TryMapECMAScriptCaseChars(PWideChar(AText), Length(AText), AUppercase,
+    cmrDefault, nil, Result);
 end;
 
 function ECMAScriptDefaultLowerCase(const AText: string): string;

@@ -671,7 +671,7 @@ LSetPropSlow:
           begin
             if IsString(VA) and IsString(VB) then
             begin
-              if (StrOf(VA)^.Len > 65536) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+              if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
               Bool := FastStrEquals(StrOf(VA), StrOf(VB));
             end
             else if IsBigInt(VA) and IsBigInt(VB) then goto LBail
@@ -727,7 +727,7 @@ LSetPropSlow:
           else if IsNumber(VA) and IsNumber(VB) then Bool := NumOf(VA) = NumOf(VB)
           else if IsString(VA) and IsString(VB) then
           begin
-            if (StrOf(VA)^.Len > 65536) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+            if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
             Bool := FastStrEquals(StrOf(VA), StrOf(VB));
           end
           else if (VA = VB) and not IsBigInt(VA) then Bool := True
@@ -825,7 +825,7 @@ LSetPropSlow:
           begin
             if IsString(VA) and IsString(VB) then
             begin
-              if (StrOf(VA)^.Len > 65536) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
+              if (StrOf(VA)^.Len > STR_CMP_POLL_UNITS) and (StrOf(VA)^.Len = StrOf(VB)^.Len) then goto LBail;
               Bool := FastStrEquals(StrOf(VA), StrOf(VB));
             end
             else if IsBigInt(VA) and IsBigInt(VB) then goto LBail

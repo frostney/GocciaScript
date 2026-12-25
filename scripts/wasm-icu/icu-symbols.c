@@ -10,7 +10,6 @@
 #include <unicode/ures.h>
 #include <unicode/ubrk.h>
 #include <unicode/ucal.h>
-#include <unicode/ucasemap.h>
 #include <unicode/ucol.h>
 #include <unicode/ucurr.h>
 #include <unicode/udat.h>
@@ -54,10 +53,6 @@ static const struct {
   { "ucal_set",                                              (goccia_icu_function)ucal_set },
   { "ucal_setGregorianChange",                               (goccia_icu_function)ucal_setGregorianChange },
   { "ucal_setMillis",                                        (goccia_icu_function)ucal_setMillis },
-  { "ucasemap_close",                                        (goccia_icu_function)ucasemap_close },
-  { "ucasemap_open",                                         (goccia_icu_function)ucasemap_open },
-  { "ucasemap_utf8ToLower",                                  (goccia_icu_function)ucasemap_utf8ToLower },
-  { "ucasemap_utf8ToUpper",                                  (goccia_icu_function)ucasemap_utf8ToUpper },
   { "ucfpos_close",                                          (goccia_icu_function)ucfpos_close },
   { "ucfpos_getCategory",                                    (goccia_icu_function)ucfpos_getCategory },
   { "ucfpos_getField",                                       (goccia_icu_function)ucfpos_getField },

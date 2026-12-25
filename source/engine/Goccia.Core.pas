@@ -466,7 +466,11 @@ function NewString(Len: Integer): PStr;
 function StrFromUnicode(const S: UnicodeString): TValue;
 function StrToUnicode(S: PStr): UnicodeString;
 function StrHash(S: PStr): UInt32;
+const
+  { TryStrEquals and TryStrCompare look at the deadline and a host's abort after this many code units }
+  STR_CMP_POLL_UNITS = 65536;
 function StrEquals(A, B: PStr): Boolean;
+{ False: the run is to stop, and Eq is not the answer }
 function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 function Atomize(S: PStr): PStr;
 function AtomOf(const S: UnicodeString): PStr;
@@ -2161,9 +2165,6 @@ begin
   Result := S^.Hash;
 end;
 
-const
-  STR_CMP_POLL_UNITS = 65536;
-
 function TryStrEqualsLong(A, B: PStr; out Eq: Boolean): Boolean; noinline;
 var Done, Run, N: Integer; PA, PB: PWideChar;
 begin
@@ -2207,7 +2208,11 @@ end;
 
 function StrEquals(A, B: PStr): Boolean;
 begin
-  TryStrEquals(A, B, Result);
+  if A = B then Exit(True);
+  if A^.Len <> B^.Len then Exit(False);
+  if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then Exit(True);
+  if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then Exit(False);
+  Result := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
 end;
 
 function TryStrCompareLong(A, B: PStr; out Cmp: Integer): Boolean; noinline;
@@ -2257,8 +2262,13 @@ begin
 end;
 
 function StrCompare(A, B: PStr): Integer;
+var I, N: Integer;
 begin
-  TryStrCompare(A, B, Result);
+  N := Min(A^.Len, B^.Len);
+  for I := 0 to N - 1 do
+    if StrChars(A)[I] <> StrChars(B)[I] then
+      Exit(Ord(StrChars(A)[I]) - Ord(StrChars(B)[I]));
+  Result := A^.Len - B^.Len;
 end;
 
 procedure AtomGrow;
