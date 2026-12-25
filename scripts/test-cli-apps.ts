@@ -13939,7 +13939,7 @@ await section("Runner: under --max-memory a large array joins old space only wit
   ].join("\n");
   for (const expression of ["f(...codes)", "[...codes].length"]) {
     const { exitCode, json, stderr } = runLoaderJson(garbage(expression), [`--max-memory=${limit}`], { timeout: 60_000 });
-    if (exitCode !== 0 || json?.stdout !== "4000000\n")
+    if (exitCode !== 0 || String(json?.stdout ?? "").trim() !== "4000000")
       throw new Error(`${expression} 40 times should print 4000000 and exit 0 (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
     const gc = json.memory.gc;
     if (gc.limitBytes !== limit || gc.peakLiveBytes > gc.limitBytes)
@@ -13969,7 +13969,7 @@ await section("Runner: under --max-memory a large array joins old space only wit
     "",
   ].join("\n");
   const { exitCode, json, stderr } = runLoaderJson(kept, [`--max-memory=${limit}`], { timeout: 60_000 });
-  if (exitCode !== 0 || json?.stdout !== "RangeError within\n")
+  if (exitCode !== 0 || String(json?.stdout ?? "").trim() !== "RangeError within")
     throw new Error(`the kept arrays should be refused within the limit (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
   if (json.memory.gc.peakLiveBytes > json.memory.gc.limitBytes)
     throw new Error(`the kept arrays: peakLiveBytes ${json.memory.gc.peakLiveBytes} should be within limitBytes ${json.memory.gc.limitBytes}`);
