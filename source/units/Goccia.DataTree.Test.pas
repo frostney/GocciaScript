@@ -317,9 +317,10 @@ end;
 
 const
   THREAD_STACK = 512 * 1024;
-  // Fewer than DATA_TREE_MAX_DEPTH levels fit in what is left of it.
-  STACK_LEFT = 96 * 1024;
-  SHALLOW_LEVELS = 20;
+  // Fewer than DATA_TREE_MAX_DEPTH levels fit in what is left of it, however
+  // little stack a level takes on the target.
+  STACK_LEFT = 24 * 1024;
+  SHALLOW_LEVELS = 8;
 
 type
   TLittleStackParses = class(TThread)
