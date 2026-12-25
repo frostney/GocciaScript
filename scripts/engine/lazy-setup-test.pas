@@ -22,8 +22,9 @@ program LazySetupTest;
 
   Each engine is made afresh, so what the test costs is what making one costs. Linked against the runner's units it
   reads the host's preludes from their snapshot (Goccia.Snapshot), as the shipped programs do. The engine target's
-  units have no snapshot of them: every engine then parses and compiles them, and so does a build at a first use. CI
-  runs the whole test with the first and --first-uses with the second.
+  units have no snapshot of them: every engine then parses and compiles them, and a build at a first use of one parses
+  its functions from source. Temporal and Intl, the builds the limits are checked around, are in both snapshots. CI runs
+  the whole test with the runner's units and --first-uses with the engine target's.
 
   Four probes do the same for the host modules set up on their first import (ADR 0267: goccia:json5, jsonl, csv, tsv,
   yaml, toml, semver and node:async_hooks): their first imports with the global listing before and after, first uses
