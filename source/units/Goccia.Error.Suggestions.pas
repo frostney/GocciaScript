@@ -148,6 +148,11 @@ const
   SSuggestAccessorBodyInType = 'An accessor in an object type has no body: end its signature with '';'' and write the body in a class or an object';
   SSuggestJSDocType = 'JSDoc types such as *, ?T and function(T) are only valid in documentation comments: write any, T | null or (a: T) => R';
   SSuggestDecoratorInType = 'A parameter of a function type takes no decorator, so its code would never run';
+  SSuggestAmbientInitializer = 'An initializer in an ambient declaration is erased with it, so it can only be a string, a number, a bigint, a boolean or an enum member (E.A): write the value in a declaration that runs';
+  SSuggestAmbientImplementation = 'An ambient declaration has no body, so its code would never run: end the signature with '';'' and write the body in a declaration without ''declare''';
+  SSuggestAmbientEnumValue = 'An ambient enum is erased, so a member''s value can only be a constant: numbers, strings, other members and the arithmetic and bitwise operators between them; write the value in an enum without ''declare''';
+  SSuggestComputedNameInDeclaration = 'A declaration that is erased whole runs no code, so a computed name in it can only be a literal or a name and its members, such as [Symbol.iterator]: compute the key in code that runs';
+  SSuggestAmbientClassMember = 'An ambient class holds properties, methods, accessors and index signatures without bodies: write code in a class without ''declare''';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';

@@ -360,7 +360,9 @@ let total: number (compute());        // SyntaxError: Unexpected "(" after the t
 const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
 ```
 
-In an annotation, an arithmetic, equality, logical or assignment operator after a complete type is a `SyntaxError` as well, at the operator: `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--`, and `+=` and the other compound assignments except the shifts (`<<=`, `>>=`, `>>>=`). This holds in the annotation of a binding, a parameter, a return type, a class field and `catch`. It does not reach a type alias's type, an interface's members or a `declare` declaration's types, and `>=`, `instanceof`, `?`, `!` and `~` are not in the list. Inside brackets the type grammar below refuses the operator instead: `let o: { a: number + 1 }` is `Unexpected "+" after the type "number"`. In an assertion, the same operator ends the type and the expression goes on ([Operators After `as` and `satisfies`](#operators-after-as-and-satisfies)):
+In an annotation, an arithmetic, equality, logical or assignment operator after a complete type is a `SyntaxError` as well, at the operator: `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--`, and `+=` and the other compound assignments except the shifts (`<<=`, `>>=`, `>>>=`). This holds in the annotation of a binding, a parameter, a return type, a class field and `catch`. `>=`, `instanceof`, `?`, `!` and `~` are not in the list.
+
+Inside brackets, and in a declaration that is erased whole ([below](#declarations-erased-whole)), the type grammar refuses the operator instead: `let o: { a: number + 1 }` and `type T = number + 1` are `Unexpected "+" after the type "number"`. In an assertion, the same operator ends the type and the expression goes on ([Operators After `as` and `satisfies`](#operators-after-as-and-satisfies)):
 
 ```typescript
 let total: number + 2;                // SyntaxError: Unexpected "+" after the type "number"
@@ -387,6 +389,36 @@ A `(` anywhere else is type syntax and stays: a function or constructor type's p
 TypeScript rejects the same forms when they are on the line of the type. Where a line break comes first, TypeScript ends the statement at the break. GocciaScript does that with [ASI](#automatic-semicolon-insertion-and-type-syntax); without it the statement has no end, and what follows the type is this `SyntaxError`. So without ASI an overload signature needs its semicolon: `function area(shape: Circle): number` with the next `function area` on the line below is `Unexpected "function" after the type "number"`, and a block on the line after a type, `let a: Foo` and then `{ x++; }`, is `Unexpected "{" after the type "Foo"`. With ASI the block runs. A class field's type takes no `(` on the next line under ASI either: `p: Foo` and then `(n = 5);` would declare a method signature of the same name whose default is erased, so it is `Unexpected "(" after the type "Foo"`, as TypeScript reports it.
 
 An asserted type is held to the checks an annotation's type is: `1 as string number` is a `SyntaxError`, as `let n: string number` is. The members of an object type may be separated by line breaks instead of `;` or `,`, and `get` and `set` accessors are members too.
+
+## Declarations Erased Whole
+
+A type alias, an interface, a `declare` declaration and a type-only import are erased whole, and so are the type parameters of a function, an arrow, a class and a method, and the type arguments of a class's `extends`. Each of them is read by the same type grammar as an annotation, so code inside one or after it on its line is a `SyntaxError` at its first token, not erased with the declaration ([ADR 0356](adr/0356-a-skipped-type-declaration-is-read-by-the-type-grammar.md)):
+
+```typescript
+type Size = number count();             // SyntaxError: Unexpected "count" after the type "number"
+interface Box { size: number run() }    // SyntaxError: Unexpected "run" after the type "number"
+function first<T = f()>(items: T[]) {}  // SyntaxError: Unexpected "(" after the type "f"
+class List extends Base<f()> {}         // SyntaxError: Unexpected "(" after the type "f"
+import type { Shape } from "./shape.js" draw(); // SyntaxError: Expected ";" after import declaration
+```
+
+A declaration of this kind ends where TypeScript ends it. Without ASI it needs its `;`, as an annotation does, and the code on the next line is the `SyntaxError` at its first token: `type Size = number` and then `run();` is `Unexpected "run" after the type "number"`. Under ASI it ends at the line break and the next line runs.
+
+A type-only import is read as a value import is, from `import type` on, with its attributes (`with` or, as TypeScript also takes, `assert`). It binds and loads nothing. `import type A = require("m")` and `import type A = N.B` are TypeScript's import aliases and are erased the same way. `import type from "./x.js"` and `import type, { y } from "./x.js"` stay value imports of a default binding named `type`.
+
+Nothing in an ambient declaration runs, so it holds only what runs no code, as TypeScript's checker requires:
+
+- An initializer of `declare const`, `let` or `var`, or of an ambient class's property, is a string, a template literal with no substitution, a number or a bigint with or without `-`, `true`, `false`, or an enum member (`E.A`, `E["A"]`). Anything else, `declare const a = f()` or `declare const a = x as number`, is `Unexpected "f" in an ambient initializer` (TS1039, TS1254).
+- An ambient function, method or accessor has no body: `declare function f(): void { run() }` is `An ambient declaration has no body, found "{"` (TS1183).
+- An ambient class has no decorator and no static block: `Unexpected "@" in an ambient class`.
+- An ambient enum member's value is a constant: a number, a string, a template whose substitutions are constants, another member, and the unary `+`, `-`, `~` and arithmetic and bitwise operators between them. `declare enum E { A = f() }` is `An ambient enum member's value must be a constant` (TS1066).
+
+Two places in a type hold an expression. In an annotation they stay expressions and are erased with it, as [ADR 0344](adr/0344-a-committed-type-is-read-by-the-type-grammar.md) decided. In a declaration erased whole no check reads that expression, so the grammar takes only what runs no code there, as TypeScript's checker does:
+
+- A parameter's default in a function type or a signature, `interface I { m(a = 1): void }`, is `"=" is not valid type syntax` (TS2371).
+- A computed property name is a string, a number, a template literal with no substitution, or a name and its members: `[Symbol.iterator]`, `[Keys.first]`, `[Keys["first"]]`. `interface I { [f()]: number }` is `Unexpected "(" in a computed property name` (TS1169, TS1170).
+
+A namespace's and a module's body inside `declare` is only stepped over.
 
 ## Automatic Semicolon Insertion and Type Syntax
 

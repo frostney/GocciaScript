@@ -843,6 +843,11 @@ type
     procedure RaiseCallAfterFieldType;
     procedure CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
+    procedure CheckSkippedTypeGrammar(const AStartIndex, AEndIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext);
+    procedure RaiseSkippedTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext);
+    function SkippedRunEnd(const AStartIndex: Integer): Integer;
     procedure RaiseTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
     procedure RaiseEarlierTypeGrammarFault(const AStartIndex,
@@ -959,6 +964,7 @@ type
       const AAfterExportDefault: Boolean = False): Boolean;
     function StartsTypeAliasStatement: Boolean;
     procedure SkipTypeAliasDeclaration;
+    procedure SkipAmbientVariables;
     function StartTypeAliasAngleWalk(
       const AFirstIndex: Integer): TTypeAliasAngleWalk;
     procedure WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
@@ -1073,6 +1079,7 @@ type
     function ParseDecorators: TGocciaDecoratorList;
     function ParseDecoratorExpression: TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
+    function ParseEnumBody: TArray<TGocciaEnumMember>;
     function ImportDeclaration: TGocciaStatement;
     function ExportDeclaration(
       const ALeadingDecorators: TGocciaDecoratorList;
@@ -11315,13 +11322,9 @@ end;
 // TC39 proposal-enum
 function TGocciaParser.EnumDeclaration: TGocciaStatement;
 var
-  Name, MemberName: string;
+  Name: string;
   Members: TArray<TGocciaEnumMember>;
-  MemberCount: Integer;
-  Initializer: TGocciaExpression;
-  Line, Column, NameOffset, MemberLine, MemberColumn, MemberNameOffset: Integer;
-  IsBinding: Boolean;
-  MemberNames: TOrderedStringMap<Boolean>;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -11329,6 +11332,24 @@ begin
   Name := ConsumeIdentifierBinding('Expected enum name',
     SSuggestEnumName).Lexeme;
   NameOffset := Previous.Span.StartOffset;
+  Members := ParseEnumBody;
+
+  Result := TGocciaEnumDeclaration.Create(Name, Members, SourceSpanAtPosition(Line, Column));
+  TGocciaEnumDeclaration(Result).NameOffset := NameOffset;
+end;
+
+// An enum's body, from its '{' to its '}': its members, each with its
+// initializer, an expression.
+function TGocciaParser.ParseEnumBody: TArray<TGocciaEnumMember>;
+var
+  MemberName: string;
+  Members: TArray<TGocciaEnumMember>;
+  MemberCount: Integer;
+  Initializer: TGocciaExpression;
+  MemberLine, MemberColumn, MemberNameOffset: Integer;
+  IsBinding: Boolean;
+  MemberNames: TOrderedStringMap<Boolean>;
+begin
   EnsureToken(FCurrent, glgInputElementDiv);
   Consume(gttLeftBrace, 'Expected "{" after enum name',
     SSuggestOpenBraceEnumBody);
@@ -11415,9 +11436,7 @@ begin
 
   Consume(gttRightBrace, 'Expected "}" after enum members',
     SSuggestCloseEnum);
-
-  Result := TGocciaEnumDeclaration.Create(Name, Members, SourceSpanAtPosition(Line, Column));
-  TGocciaEnumDeclaration(Result).NameOffset := NameOffset;
+  Result := Members;
 end;
 
 function TGocciaParser.ImportDeclaration: TGocciaStatement;
@@ -17808,6 +17827,49 @@ begin
     RaiseTypeGrammarFault(AStartIndex, AEndIndex, AContext);
 end;
 
+// A run of tokens a declaration that is erased whole holds, held to the type
+// grammar (ADR 0356): a type parameter or type argument list, a type alias's
+// type, an interface's body, an ambient declaration. No token-level check has
+// read an expression in it, which the reader is told by a default count of
+// -1: a parameter's default there is refused, as TypeScript's checker refuses
+// it (TS2371), and a computed property name is read as a literal or a name
+// and its members, what its checker takes there (TS1169).
+procedure TGocciaParser.CheckSkippedTypeGrammar(const AStartIndex,
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
+begin
+  if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, -1, FTypeGrammarScratch) then
+    RaiseSkippedTypeGrammarFault(AStartIndex, AEndIndex, AContext);
+end;
+
+procedure TGocciaParser.RaiseSkippedTypeGrammarFault(const AStartIndex,
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
+var
+  Error: TGocciaTypeGrammarError;
+  Index: Integer;
+  Token: TGocciaToken;
+begin
+  if ReadTypeGrammar(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, -1, FTypeGrammarScratch, Error) then
+    Exit;
+  Index := Error.TokenIndex;
+  if Index >= FTokens.Count then
+    Index := FTokens.Count - 1;
+  Token := FTokens[Index];
+  raise TGocciaSyntaxError.Create(Error.Message, Token.StartLine,
+    Token.Column, FFileName, FSourceLines, Error.Suggestion);
+end;
+
+// Where the run that SkipUntilSemicolon skipped from AStartIndex ends: before
+// the ';' it took, or where it stopped.
+function TGocciaParser.SkippedRunEnd(const AStartIndex: Integer): Integer;
+begin
+  Result := FCurrent;
+  if (Result > AStartIndex) and
+     (FTokens[Result - 1].TokenType = gttSemicolon) then
+    Dec(Result);
+end;
+
 procedure TGocciaParser.RaiseTypeGrammarFault(const AStartIndex,
   AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
 var
@@ -20084,11 +20146,26 @@ var
     end;
     if AMode = ssmAmbientDeclaration then
     begin
+      // No statement starts with a ',': on the next line it adds a binding
+      // to an ambient variable list, as TypeScript reads it
+      // (`declare let a: number` and then `, b: string`).
+      if Peek.TokenType = gttComma then
+        Exit(False);
+      // The skip starts at a token of the declaration: the '(' of an
+      // ambient function's parameters may start the line after its name or
+      // its type parameters, as in TypeScript.
+      if FCurrent = StartIndex then
+        Exit(False);
       if TypeKind <> stkNone then
         Result := not ((TypeKind = stkAnnotation) and
             (Peek.TokenType = gttAssign)) and
           not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
             OpenerFollowsImport, DefaultLexicalGoal)
+      else if InInitializer then
+        // An initializer is an expression, which a line break ends where it
+        // ends one: `= -` and then `1` is one initializer, as TypeScript
+        // reads it, and the type grammar then reads what it holds.
+        Result := not StatementContinuesAcrossLineBreak(True)
       else
         // The name of an ambient declaration may follow the keyword, or a
         // generator's `*`, on a later line (RequireAmbientDeclarationName).
@@ -20416,7 +20493,7 @@ end;
 procedure TGocciaParser.SkipInterfaceDeclaration;
 var
   BracketStack: TTypeBracketStack;
-  StartIndex: Integer;
+  StartIndex, BodyIndex: Integer;
 begin
   // IsTypeDeclaration has found a name here. `debugger`, and a reserved word
   // written with an escape, reach here as identifiers and name nothing.
@@ -20437,7 +20514,9 @@ begin
     RaiseSyntaxErrorAtCursor('Expected "{" before interface body',
       SSuggestOpenBraceInterfaceBody);
 
+  BodyIndex := FCurrent;
   SkipBracedBody;
+  CheckSkippedTypeGrammar(BodyIndex, FCurrent, tgcInterfaceBody);
 end;
 
 // The token at the cursor is none the declaration being read can go on with.
@@ -20919,6 +20998,7 @@ end;
 procedure TGocciaParser.SkipAmbientClass(const AAllowAnonymous: Boolean);
 var
   BracketStack: TTypeBracketStack;
+  ListIndex: Integer;
   ConsumeName: Boolean;
   NextToken: TGocciaToken;
 begin
@@ -20984,7 +21064,9 @@ begin
     else if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
       RaiseSyntaxErrorAtCursor('Expected "{" before class body',
         SSuggestOpenBraceClassBody);
+    ListIndex := FCurrent;
     SkipBracedBody;
+    CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcAmbientClassBody);
   finally
     LeaveNesting;
   end;
@@ -21011,11 +21093,92 @@ end;
 // token is read as a statement's first token is and a regular expression there
 // stays one, as after `global`; without ASI only a '{', a ';', a '}' or the end
 // may follow, and a '/' is refused at its position.
+//
+// What a variable, a function or a class declares is then read by the type
+// grammar (ADR 0356): its types, an initializer that is a literal or an enum
+// member, and members and signatures without bodies. An enum's body is
+// parsed as a running enum's is, and a member's value has to be a constant.
+// Anything else in them is code that would be erased with the declaration,
+// and a SyntaxError where it stands (#2693). A namespace's or a module's body
+// is only stepped over.
 procedure TGocciaParser.SkipAmbientDeclaration;
 var
-  NameIndex: Integer;
+  NameIndex, SignatureIndex, I: Integer;
+  Members: TArray<TGocciaEnumMember>;
+  Fault: TGocciaExpression;
   Keyword, QualifiedNameSuggestion, BodySuggestion: string;
   Goal: TGocciaLexicalGoal;
+
+  // The first part of an ambient enum member's value that is no constant,
+  // or nil. A constant is what TypeScript's checker computes an ambient enum
+  // member's value from (TS1066 for anything else): a number or a string, a
+  // template whose substitutions are constants, a name or a member of one
+  // (another member), and the unary + - ~ and the arithmetic and bitwise
+  // operators between constants. None of them runs code, so erasing the
+  // value erases nothing that would have run.
+  function ConstantFault(const AValue: TGocciaExpression): TGocciaExpression;
+  var
+    J: Integer;
+    Member: TGocciaMemberExpression;
+  begin
+    Result := nil;
+    if AValue is TGocciaLiteralExpression then
+    begin
+      if not (TGocciaLiteralExpression(AValue).Kind in [lkNumber, lkString]) then
+        Result := AValue;
+    end
+    else if (AValue is TGocciaTemplateLiteralExpression) or
+      (AValue is TGocciaIdentifierExpression) then
+      Result := nil
+    else if AValue is TGocciaTemplateWithInterpolationExpression then
+    begin
+      for J := 0 to TGocciaTemplateWithInterpolationExpression(AValue).Parts.Count - 1 do
+      begin
+        Result := ConstantFault(TGocciaTemplateWithInterpolationExpression(AValue).Parts[J]);
+        if Assigned(Result) then
+          Exit;
+      end;
+    end
+    else if AValue is TGocciaUnaryExpression then
+    begin
+      if TGocciaUnaryExpression(AValue).Operator in [gttPlus, gttMinus, gttBitwiseNot] then
+        Result := ConstantFault(TGocciaUnaryExpression(AValue).Operand)
+      else
+        Result := AValue;
+    end
+    else if AValue is TGocciaBinaryExpression then
+    begin
+      if TGocciaBinaryExpression(AValue).Operator in [gttPlus, gttMinus, gttStar,
+        gttSlash, gttPercent, gttPower, gttBitwiseAnd, gttBitwiseOr,
+        gttBitwiseXor, gttLeftShift, gttRightShift, gttUnsignedRightShift] then
+      begin
+        Result := ConstantFault(TGocciaBinaryExpression(AValue).Left);
+        if not Assigned(Result) then
+          Result := ConstantFault(TGocciaBinaryExpression(AValue).Right);
+      end
+      else
+        Result := AValue;
+    end
+    else if AValue is TGocciaMemberExpression then
+    begin
+      // E.A and E["A"]: a member of a name, as TypeScript's entity name
+      // expressions are.
+      Member := TGocciaMemberExpression(AValue);
+      if Member.Optional or not ((Member.ObjectExpr is TGocciaIdentifierExpression) or
+        (Member.ObjectExpr is TGocciaMemberExpression)) then
+        Result := AValue
+      else if Member.Computed and Assigned(Member.PropertyExpression) and
+        not ((Member.PropertyExpression is TGocciaLiteralExpression) and
+          (TGocciaLiteralExpression(Member.PropertyExpression).Kind in [lkNumber, lkString])) and
+        not (Member.PropertyExpression is TGocciaTemplateLiteralExpression) then
+        Result := Member.PropertyExpression
+      else
+        Result := ConstantFault(Member.ObjectExpr);
+    end
+    else
+      Result := AValue;
+  end;
+
 begin
   Advance;
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) then
@@ -21118,7 +21281,7 @@ begin
     Advance;
     if not Check(gttEnum) then
     begin
-      SkipUntilSemicolon(ssmAmbientDeclaration);
+      SkipAmbientVariables;
       Exit;
     end;
   end;
@@ -21139,16 +21302,23 @@ begin
       // nothing of it and took `declare function f + 2 (): void;`.
       while FCurrent <= NameIndex do
         Advance;
+      SignatureIndex := FCurrent;
       if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
         CollectGenericParameters;
       if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
         RaiseSyntaxErrorAtCursor('Expected "(" before function parameters',
           SSuggestOpenParenMethodParameterList);
       SkipUntilSemicolon(ssmAmbientDeclaration);
+      // Its type parameters, parameters and return type, with no body.
+      CheckSkippedTypeGrammar(SignatureIndex, SkippedRunEnd(SignatureIndex),
+        tgcAmbientFunction);
       Exit;
     end;
     if Check(gttLet) or Check(gttVar) then
-      SkipUntilSemicolon(ssmAmbientDeclaration)
+    begin
+      Advance;
+      SkipAmbientVariables;
+    end
     else
     begin
       // `declare type`: the alias is asked for its '=' and its type as a
@@ -21167,7 +21337,23 @@ begin
   if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
     RaiseSyntaxErrorAtCursor('Expected "{" after enum name',
       SSuggestOpenBraceEnumBody);
-  SkipBracedBody;
+  // Its body is read as an enum's that runs (ADR 0356). A member's value is
+  // erased with the declaration, so it can only be a constant: anything else
+  // is a SyntaxError where it starts.
+  Members := ParseEnumBody;
+  try
+    for I := 0 to High(Members) do
+      if Assigned(Members[I].Initializer) then
+      begin
+        Fault := ConstantFault(Members[I].Initializer);
+        if Assigned(Fault) then
+          raise TGocciaSyntaxError.Create(SErrorAmbientEnumValue, Fault.Line,
+            Fault.Column, FFileName, FSourceLines, SSuggestAmbientEnumValue);
+      end;
+  finally
+    for I := 0 to High(Members) do
+      Members[I].Initializer.Free;
+  end;
 end;
 
 { An exported overload signature is erased as one, from its `export`. }
@@ -21330,8 +21516,10 @@ end;
 // `let big = 5 >= limit;`. A ';' or a statement's first token in it is a
 // SyntaxError at that token instead.
 //
-// The type is skipped from the token after the '=' (SkipUntilSemicolon), and
-// only its presence is asked for: what it holds is not read (#2693).
+// The type is skipped from the token after the '=' (SkipUntilSemicolon), which
+// decides where the alias ends, and is then read by the type grammar
+// (ADR 0356): code inside it or after it on its line is a SyntaxError where
+// it stands, not erased with the alias (#2693).
 //
 // A part that is missing is a SyntaxError at the token that stands where it
 // belongs: `Expected "=" after type alias name` (after a list, `... or its
@@ -21385,6 +21573,22 @@ begin
     RaiseAt(Peek, 'Expected a type after "="');
   if FTokens[TypeIndex].TokenType = gttSemicolon then
     RaiseAt(FTokens[TypeIndex], 'Expected a type after "="');
+  CheckSkippedTypeGrammar(TypeIndex, SkippedRunEnd(TypeIndex), tgcType);
+end;
+
+// `declare let`, `declare const` or `declare var`, from the token after its
+// keyword to its end, which is where a `type` alias's would be
+// (SkipUntilSemicolon), held to the declarations TypeScript reads there
+// (ADR 0356): `x: T`, `y = 1`, `{ a }: U`, with no expression but a literal or
+// an enum member in an initializer.
+procedure TGocciaParser.SkipAmbientVariables;
+var
+  StartIndex: Integer;
+begin
+  StartIndex := FCurrent;
+  SkipUntilSemicolon(ssmAmbientDeclaration);
+  CheckSkippedTypeGrammar(StartIndex, SkippedRunEnd(StartIndex),
+    tgcAmbientVariables);
 end;
 
 // Starts a walk over the angle brackets of a type alias's type, whose first

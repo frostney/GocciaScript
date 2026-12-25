@@ -545,6 +545,7 @@ const
   SErrorNamespaceArguments = '''arguments'' cannot be referenced in a namespace body';
   SErrorNamespaceNewTarget = 'new.target cannot be used in a namespace body';
   SErrorEnumMemberAutoNotNumber = 'Enum member ''%s'' has no initializer, and the member before it, ''%s'', is not a number';
+  SErrorAmbientEnumValue = 'An ambient enum member''s value must be a constant';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';
   SErrorGetterDecoratorReturn = 'Getter decorator must return a function or undefined';
