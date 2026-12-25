@@ -339,11 +339,12 @@ type
   TCopyEntryKind = (cekMissing, cekLink, cekDirectory, cekRegularFile,
     cekOther);
 
-{ What APath is, judged from the name itself without following a link or
-  opening anything, and looked up by its UTF-8 bytes, the bytes
-  ListHeldHostDirectory read the name from. One judgement decides a link, a
+{ What the input path APath is, judged from the name itself without
+  following a link or opening anything, and looked up by its UTF-8 bytes,
+  the bytes write-back writes it as. One judgement decides a link, a
   directory, a regular file and anything else, so the refusals cannot
-  disagree about a name. }
+  disagree about a name. Names below a directory input are judged from its
+  held listing instead. }
 function CopyEntryKind(const APath: string): TCopyEntryKind;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 var
@@ -863,8 +864,7 @@ begin
   HostPath := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(AHostPath));
   Kind := CopyEntryKind(HostPath);
   if Kind = cekLink then
-    raise ESandboxHostInputError.Create(
-      'Copy path is a symlink (not supported): ' + HostPath);
+    RefuseLink(HostPath);
   if Kind = cekMissing then
     raise ESandboxHostInputError.Create('Copy path does not exist: ' +
       HostPath);
@@ -1152,22 +1152,21 @@ end;
   named and copy-in read, so a file input has no such names. }
 function FirstNameBelowInput(const AOrigin: TSandboxHostOrigin): Integer;
 var
-  I: Integer;
-  InName: Boolean;
+  Parts: TStringList;
+  Error: string;
 begin
   if not AOrigin.IsDirectory then
     Exit(MaxInt);
-  Result := 0;
-  InName := False;
-  for I := 1 to Length(AOrigin.WriteRoute) do
-    if (AOrigin.WriteRoute[I] = PathDelim) or
-       (AOrigin.WriteRoute[I] = SANDBOX_SEPARATOR) then
-      InName := False
-    else if not InName then
-    begin
-      InName := True;
-      Inc(Result);
-    end;
+  { counted by the split ReplaceHostFileBeneath makes of the whole path, so
+    the index names the same part there; a route it cannot split fails that
+    write anyway, and then every name is checked }
+  if not TrySplitRelativeHostPath(AOrigin.WriteRoute, Parts, Error) then
+    Exit(0);
+  try
+    Result := Parts.Count;
+  finally
+    Parts.Free;
+  end;
 end;
 
 function TSandboxHostInputs.ApplyWriteBack(const APlan: TSandboxWriteBackPlan;

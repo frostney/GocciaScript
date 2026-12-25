@@ -73,6 +73,7 @@ type
     procedure TestListHostDirectoryReadsUTF8Names;
     procedure TestAHeldDirectoryIsReadWhateverTakesItsName;
     procedure TestAHeldDirectoryRefusesALinkBelowIt;
+    procedure TestAHeldDirectoryRefusesWhatItsPathReachesThroughAJunction;
     procedure TestASpellingCacheAnswersOnlyNamesItHolds;
     procedure TestAWriteThroughASpellingCacheListsAgainForANewName;
     procedure TestListHostDirectoryMarksANameThatIsNotUTF8;
@@ -89,6 +90,22 @@ type
     procedure BeforeEach; override;
     procedure AfterEach; override;
   end;
+
+{ True when the volume of this host's temporary directory finds a file
+  created as Probe.txt by the name probe.txt. }
+function TempVolumeFoldsCase: Boolean;
+var
+  Directory: string;
+begin
+  Directory := ExcludeTrailingPathDelimiter(CreateUniqueTempDir(
+    'goccia_fileutils_probe_'));
+  try
+    WriteUTF8FileText(Directory + PathDelim + 'Probe.txt', 'probe');
+    Result := FileExists(Directory + PathDelim + 'probe.txt');
+  finally
+    RemoveTempTree(Directory);
+  end;
+end;
 
 procedure TFileUtilsTests.SetupTests;
 begin
@@ -277,19 +294,35 @@ begin
   {$IFEND}
   Test('A held directory is listed and read as itself whatever takes its ' +
     'name', TestAHeldDirectoryIsReadWhateverTakesItsName);
-  {$IFDEF UNIX}
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
   Test('A held directory refuses a link at a name below it, and lists it as ' +
     'a link', TestAHeldDirectoryRefusesALinkBelowIt);
   {$ELSE}
   Skip('A held directory refuses a link at a name below it, and lists it as ' +
     'a link', TestAHeldDirectoryRefusesALinkBelowIt,
-    'creating a symlink is not available on this platform');
+    'this platform has no links');
+  {$IFEND}
+  {$IFDEF MSWINDOWS}
+  Test('A held directory refuses a name its path reaches through a junction',
+    TestAHeldDirectoryRefusesWhatItsPathReachesThroughAJunction);
+  {$ELSE}
+  Skip('A held directory refuses a name its path reaches through a junction',
+    TestAHeldDirectoryRefusesWhatItsPathReachesThroughAJunction,
+    'only Windows reaches a held directory''s names by its path; elsewhere ' +
+    'they are opened from the held directory itself');
   {$ENDIF}
   Test('A spelling cache answers only the names it holds, for its own ' +
     'directory', TestASpellingCacheAnswersOnlyNamesItHolds);
-  Test('A write through a spelling cache lists the directory again for a ' +
-    'name the cache does not hold',
-    TestAWriteThroughASpellingCacheListsAgainForANewName);
+  if TempVolumeFoldsCase then
+    Test('A write through a spelling cache lists the directory again for a ' +
+      'name the cache does not hold',
+      TestAWriteThroughASpellingCacheListsAgainForANewName)
+  else
+    Skip('A write through a spelling cache lists the directory again for a ' +
+      'name the cache does not hold',
+      TestAWriteThroughASpellingCacheListsAgainForANewName,
+      'the volume of this host''s temporary directory keeps letter case, so ' +
+      'no name the cache lacks is refused');
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
   Test('ListHostDirectory marks a name whose bytes are not UTF-8',
     TestListHostDirectoryMarksANameThatIsNotUTF8);
@@ -1745,15 +1778,56 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+{ Makes ALink a directory junction to ATarget: unlike a symbolic link, a
+  junction needs no elevated rights. }
+function MakeJunction(const ALink, ATarget: string): Integer;
+begin
+  Result := ExecuteProcess(GetEnvironmentVariable('ComSpec'),
+    '/c mklink /J "' + ALink + '" "' + ATarget + '" >NUL');
+end;
+{$ENDIF}
+
 procedure TFileUtilsTests.TestAHeldDirectoryRefusesALinkBelowIt;
-{$IFDEF UNIX}
+{$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
 var
   Hold, Child: THostDirectoryHold;
   Entries: THostDirectoryEntries;
   Error: string;
   I: Integer;
-{$ENDIF}
+{$IFEND}
 begin
+  {$IFDEF MSWINDOWS}
+  { a directory junction only: a file link needs elevated rights }
+  CreateTempDir('held');
+  CreateTempDir('outside');
+  WriteUTF8FileText(FTempDir + PathDelim + 'outside' + PathDelim +
+    'secret.txt', 'outside');
+  Expect<Integer>(MakeJunction(FTempDir + PathDelim + 'held' + PathDelim +
+    'dir-link', FTempDir + PathDelim + 'outside')).ToBe(0);
+  try
+    Expect<Integer>(Ord(OpenHostDirectory(FTempDir + PathDelim + 'held' +
+      PathDelim + 'dir-link', Hold, Error))).ToBe(Ord(hdoLink));
+    Expect<Integer>(Ord(OpenHostDirectory(FTempDir + PathDelim + 'held',
+      Hold, Error))).ToBe(Ord(hdoOpened));
+    try
+      Expect<Boolean>(ListHeldHostDirectory(Hold, Entries, Error)).ToBe(True);
+      Expect<Integer>(Length(Entries)).ToBe(1);
+      for I := 0 to High(Entries) do
+        Expect<Integer>(Ord(Entries[I].Kind)).ToBe(Ord(hekLink));
+      Expect<Integer>(Ord(OpenHostDirectoryBeneath(Hold, 'dir-link', Child,
+        Error))).ToBe(Ord(hdoLink));
+      Expect<string>(HeldFileText(Hold, 'dir-link')).ToBe(
+        'link: a symbolic link');
+    finally
+      CloseHostDirectory(Hold);
+    end;
+  finally
+    RemoveDir(FTempDir + PathDelim + 'held' + PathDelim + 'dir-link');
+  end;
+  Expect<Boolean>(FileExists(FTempDir + PathDelim + 'outside' + PathDelim +
+    'secret.txt')).ToBe(True);
+  {$ENDIF}
   {$IFDEF UNIX}
   CreateTempDir('held');
   CreateTempDir('outside');
@@ -1786,6 +1860,54 @@ begin
   end;
   {$ENDIF}
 end;
+
+{ What a held directory's path reaches through a junction put in on the way
+  is not in the held directory, so it is refused as a link, not read. The
+  hold's path is pointed at a junction to another directory, as it would
+  reach one if the held directory's contents were replaced. }
+procedure TFileUtilsTests.TestAHeldDirectoryRefusesWhatItsPathReachesThroughAJunction;
+{$IFDEF MSWINDOWS}
+var
+  Hold, Elsewhere, Child: THostDirectoryHold;
+  Bytes: TBytes;
+  Error: string;
+begin
+  CreateTempFile('held' + PathDelim + 'f.txt');
+  CreateTempDir('held' + PathDelim + 'd');
+  CreateTempFile('other' + PathDelim + 'f.txt');
+  CreateTempDir('other' + PathDelim + 'd');
+  Expect<Integer>(MakeJunction(FTempDir + PathDelim + 'hop',
+    FTempDir + PathDelim + 'other')).ToBe(0);
+  try
+    Expect<Integer>(Ord(OpenHostDirectory(FTempDir + PathDelim + 'held',
+      Hold, Error))).ToBe(Ord(hdoOpened));
+    try
+      { the held directory's own names are opened and read }
+      Expect<Integer>(Ord(OpenHostDirectoryBeneath(Hold, 'd', Child,
+        Error))).ToBe(Ord(hdoOpened));
+      CloseHostDirectory(Child);
+      Expect<Integer>(Ord(ReadRegularHostFileBytesBeneath(Hold, 'f.txt',
+        Bytes, Error))).ToBe(Ord(rhfRead));
+      { the same names reached through the junction are refused }
+      Elsewhere := Hold;
+      Elsewhere.Path := FTempDir + PathDelim + 'hop';
+      Expect<Integer>(Ord(OpenHostDirectoryBeneath(Elsewhere, 'd', Child,
+        Error))).ToBe(Ord(hdoLink));
+      Expect<string>(Error).ToBe('a symbolic link');
+      Expect<Integer>(Ord(ReadRegularHostFileBytesBeneath(Elsewhere, 'f.txt',
+        Bytes, Error))).ToBe(Ord(rhfLink));
+      Expect<Integer>(Length(Bytes)).ToBe(0);
+    finally
+      CloseHostDirectory(Hold);
+    end;
+  finally
+    RemoveDir(FTempDir + PathDelim + 'hop');
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 procedure TFileUtilsTests.TestASpellingCacheAnswersOnlyNamesItHolds;
 var
@@ -1829,7 +1951,6 @@ var
   Identity: THostDirectoryIdentity;
   Error: string;
   Bytes: TBytes;
-  FoldsCase: Boolean;
 begin
   Bytes := TEncoding.UTF8.GetBytes('data');
   Expect<Boolean>(TryHostDirectoryIdentity(FTempDir, Identity)).ToBe(True);
@@ -1842,16 +1963,12 @@ begin
       0, Cache, Bytes, Error)).ToBe(True);
     { B.txt appears after that listing }
     WriteUTF8FileText(FTempDir + PathDelim + 'B.txt', 'host');
-    FoldsCase := FileExists(FTempDir + PathDelim + 'b.txt');
     Expect<Boolean>(ReplaceHostFileBeneath(FTempDir, Identity, 'b.txt', '.tmp',
-      0, Cache, Bytes, Error)).ToBe(not FoldsCase);
-    if FoldsCase then
-    begin
-      Expect<string>(Error).ToBe('the host directory already has B.txt, ' +
-        'which its volume does not tell apart from b.txt');
-      Expect<string>(ReadUTF8FileText(FTempDir + PathDelim + 'B.txt')).ToBe(
-        'host');
-    end;
+      0, Cache, Bytes, Error)).ToBe(False);
+    Expect<string>(Error).ToBe('the host directory already has B.txt, ' +
+      'which its volume does not tell apart from b.txt');
+    Expect<string>(ReadUTF8FileText(FTempDir + PathDelim + 'B.txt')).ToBe(
+      'host');
   finally
     Cache.Free;
   end;

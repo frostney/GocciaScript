@@ -43,8 +43,10 @@ written.
   that spelling. It is not checked, and neither is a file input's own name.
 - **On POSIX** the check lists the directory, looking each entry up by its inode. To keep a write-back of many files
   into one directory from listing it once per file, one write-back keeps each directory's listing and trusts it only
-  for a name it holds exactly; any other name lists the directory again, and names write-back creates are added.
-- **On Windows**, `FindFirst` on the name answers the spelling the directory holds.
+  for a name it holds exactly; any other name lists the directory again, and names write-back creates are added. A
+  directory the write itself makes is not checked: the volume may store its name otherwise (HFS+ decomposes it).
+- **On Windows**, `FindFirst` on the name answers the spelling the directory holds, also when the lookup found the
+  file by its short 8.3 name or with trailing dots or spaces dropped, so those are refused too.
 
 The rule needs no knowledge of the volume. Where names keep their case, a lookup never finds another spelling, and
 both files are written as before.

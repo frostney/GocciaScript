@@ -40,9 +40,10 @@ type
     function Now: TDateTime; override;
   end;
 
-  {$IFDEF UNIX}
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
   { A sandbox clock that, the AAsk-th time the sandbox asks it the time once
-    it is armed, moves a host directory away and puts a symbolic link to
+    it is armed, moves a host directory away and puts a symbolic link (a
+    directory junction on Windows, which needs no elevated rights) to
     another directory in its place. Copy-in asks when it makes the sandbox
     directory for a host directory, after it judged the host directory by
     its name and before it opens it, so the swap lands in the step a swap
@@ -58,7 +59,7 @@ type
     function Now: TDateTime; override;
     property Fired: Boolean read FFired;
   end;
-  {$ENDIF}
+  {$IFEND}
 
   { Copy-in whose listing of one host directory fails after it has read
     that directory's names, as a listing that fails part of the way does:
@@ -161,6 +162,7 @@ type
     procedure TestWriteBackRefusesAnotherCaseOfAHostDirectory;
     procedure TestWriteBackRefusesARenameThatOnlyChangesCase;
     procedure TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy;
+    procedure TestWriteBackChecksEveryNameBelowATwoPartRoute;
     procedure TestWriteBackRefusesAnotherNormalizationOfAHostFile;
     procedure TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase;
   protected
@@ -402,10 +404,10 @@ begin
     TestCopyInRefusesANameThatIsNotUTF8,
     'this host refuses a file name that is not UTF-8, or has none');
   {$IFEND}
-  {$IFDEF UNIX}
   Test('A directory swapped for a link after copy-in judged it is refused, ' +
     'not followed, at every level below the input',
     TestALinkSwappedInBelowTheInputIsRefused);
+  {$IFDEF UNIX}
   if fpGetUid = 0 then
     Skip('A directory copy-in cannot read ends the copy with the reason',
       TestAnUnreadableDirectoryEndsTheCopy,
@@ -414,11 +416,6 @@ begin
     Test('A directory copy-in cannot read ends the copy with the reason',
       TestAnUnreadableDirectoryEndsTheCopy);
   {$ELSE}
-  Skip('A directory swapped for a link after copy-in judged it is refused, ' +
-    'not followed, at every level below the input',
-    TestALinkSwappedInBelowTheInputIsRefused,
-    'creating a link needs elevated rights on Windows; a held directory ' +
-    'there cannot be renamed at all');
   Skip('A directory copy-in cannot read ends the copy with the reason',
     TestAnUnreadableDirectoryEndsTheCopy,
     'chmod does not take read permission away on Windows');
@@ -441,6 +438,8 @@ begin
     Test('Write-back writes a file input back under the name it was copied ' +
       'by, whatever case the host holds it in',
       TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy);
+    Test('Write-back checks every name below a two-part route and none of ' +
+      'the route', TestWriteBackChecksEveryNameBelowATwoPartRoute);
     Skip('Write-back writes both of two names that differ only in case ' +
       'where the volume keeps case',
       TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase, FOLDS_CASE);
@@ -461,6 +460,8 @@ begin
     Skip('Write-back writes a file input back under the name it was copied ' +
       'by, whatever case the host holds it in',
       TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy, KEEPS_CASE);
+    Skip('Write-back checks every name below a two-part route and none of ' +
+      'the route', TestWriteBackChecksEveryNameBelowATwoPartRoute, KEEPS_CASE);
     Test('Write-back writes both of two names that differ only in case ' +
       'where the volume keeps case',
       TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase);
@@ -2488,7 +2489,7 @@ begin
   end;
 end;
 
-{$IFDEF UNIX}
+{$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
 procedure TSwapToLinkClock.Arm(const ADirectory, ATarget: string;
   const AAsk: Integer);
 begin
@@ -2506,15 +2507,20 @@ begin
     if FCountdown = 0 then
     begin
       if not RenameFile(FDirectory, FDirectory + '.real') or
+         {$IFDEF MSWINDOWS}
+         (ExecuteProcess(GetEnvironmentVariable('ComSpec'), '/c mklink /J "' +
+          FDirectory + '" "' + FTarget + '" >NUL') <> 0) then
+         {$ELSE}
          (FpSymlink(PAnsiChar(AnsiString(FTarget)),
           PAnsiChar(AnsiString(FDirectory))) <> 0) then
+         {$ENDIF}
         raise Exception.Create('could not swap ' + FDirectory);
       FFired := True;
     end;
   end;
   Result := SysUtils.Now;
 end;
-{$ENDIF}
+{$IFEND}
 
 function TFailingListingInputs.ListDirectory(const AHold: THostDirectoryHold;
   out AEntries: THostDirectoryEntries; out AError: string): Boolean;
@@ -2528,7 +2534,7 @@ begin
 end;
 
 procedure TSandboxHostInputsTests.TestALinkSwappedInBelowTheInputIsRefused;
-{$IFDEF UNIX}
+{$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
 const
   { The input, a directory in it, and one in that. }
   LEVELS: array[0..2] of string = ('tree', 'tree/sub', 'tree/sub/deep');
@@ -2539,9 +2545,9 @@ var
   Level: Integer;
   Error: string;
   Fired: Boolean;
-{$ENDIF}
+{$IFEND}
 begin
-  {$IFDEF UNIX}
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
   WriteHostFile('outside/secret.txt', 'outside the copied tree');
   WriteHostFile('tree/sub/deep/inside.txt', 'inside');
   for Level := 0 to High(LEVELS) do
@@ -2572,12 +2578,18 @@ begin
       Clock.Free;
       if Fired then
       begin
+        {$IFDEF MSWINDOWS}
+        RemoveDir(HostPath(LEVELS[Level]));
+        {$ELSE}
         FpUnlink(PAnsiChar(AnsiString(HostPath(LEVELS[Level]))));
+        {$ENDIF}
         RenameFile(HostPath(LEVELS[Level]) + '.real', HostPath(LEVELS[Level]));
       end;
     end;
   end;
-  {$ENDIF}
+  Expect<string>(ReadHostText('outside/secret.txt')).ToBe(
+    'outside the copied tree');
+  {$IFEND}
 end;
 
 procedure TSandboxHostInputsTests.TestAnUnreadableDirectoryEndsTheCopy;
@@ -2832,6 +2844,49 @@ begin
     Names := HostNames(HostPath('tree'));
     Expect<Boolean>(SameText(Names, 'readme.md')).ToBe(True);
     Expect<string>(ReadHostText('tree/' + Names)).ToBe('after');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+{ An input pinned two directories below its root: the route's names are
+  the config's and are not checked, every name below them is. The route's
+  last directory is renamed to another case after the copy, which keeps it
+  the same directory, so a check of the route would refuse every write. }
+procedure TSandboxHostInputsTests.TestWriteBackChecksEveryNameBelowATwoPartRoute;
+var
+  Pin: TSandboxHostPin;
+  Problem: string;
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('project/a/out/README.md', 'host');
+  WriteHostFile('project/a/out/Docs/x.txt', 'x');
+  Expect<Boolean>(TryPinBeneath(HostPath('project'), HostPath('project/a/out'),
+    Pin, Problem)).ToBe(True);
+  FInputs.CopyIn(HostPath('project/a/out'), '/out', True, Pin);
+  Expect<Boolean>(RenameFile(HostPath('project/a/out'),
+    HostPath('project/a/OUT'))).ToBe(True);
+  Expect<string>(HostNames(HostPath('project/a'))).ToBe('OUT');
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/out/readme.md', 'new');
+    FFs.MakeDirectory('/out/docs', True);
+    FFs.WriteAllText('/out/docs/y.txt', 'y');
+    FFs.WriteAllText('/out/ok.txt', 'ok');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    Expect<string>(Report.Text).ToBe(
+      SpellingRefusal(HostPath('project/a/out/docs/y.txt'), 'Docs', 'docs') +
+      sLineBreak + 'write-back: ' + HostPath('project/a/out/ok.txt') +
+      sLineBreak +
+      SpellingRefusal(HostPath('project/a/out/readme.md'), 'README.md',
+      'readme.md') + sLineBreak +
+      'write-back: 1 file(s) written, 2 skipped' + sLineBreak);
+    Expect<string>(ReadHostText('project/a/out/README.md')).ToBe('host');
+    Expect<string>(ReadHostText('project/a/out/ok.txt')).ToBe('ok');
   finally
     Report.Free;
     Baseline.Free;

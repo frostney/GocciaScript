@@ -586,6 +586,12 @@ function TryHostDirectoryIdentityBeneath(const ARoot: string;
   const ARootIdentity: THostDirectoryIdentity; const ARoute: string;
   out AIdentity: THostDirectoryIdentity; out AError: string): Boolean;
 
+
+{ Splits APath, relative and well formed, into its names at PathDelim or
+  `/`, leaving out empty ones. False, with AError saying why, when APath is
+  not well formed. The caller frees AParts. }
+function TrySplitRelativeHostPath(const APath: string;
+  out AParts: TStringList; out AError: string): Boolean;
 { ReplaceHostFile for ARelativePath under the directory ARoot, which must
   still be the directory recorded as ARootIdentity: a root replaced since (a
   different directory, or a link to one) is refused. Every directory between
@@ -2507,6 +2513,14 @@ begin
     AError := SysErrorMessage(fpgeterrno);
     Exit(False);
   end;
+  { dup does not carry close-on-exec over, so the duplicate gets it as every
+    other descriptor here does }
+  if fpFcntl(Duplicate, F_SETFD, FD_CLOEXEC) < 0 then
+  begin
+    AError := SysErrorMessage(fpgeterrno);
+    fpClose(Duplicate);
+    Exit(False);
+  end;
   AStream := HostFdOpenDir(Duplicate);
   if AStream = nil then
   begin
@@ -2578,7 +2592,7 @@ function HeldEntryKind(const AType: Byte; const ADirectoryPath: string;
   const AName: PAnsiChar): THostEntryKind;
 var
   PathBytes: TBytes;
-  ErrorOffset, Length0, NameLength: Integer;
+  ErrorOffset, PrefixLength, NameLength: Integer;
   Info: Stat;
 begin
   case AType of
@@ -2597,10 +2611,11 @@ begin
   if not TryEncodeUTF8NullTerminated(
      IncludeTrailingPathDelimiter(ADirectoryPath), PathBytes, ErrorOffset) then
     Exit;
-  Length0 := Length(PathBytes) - 1;
+  { the directory's bytes without their terminating NUL }
+  PrefixLength := Length(PathBytes) - 1;
   NameLength := StrLen(AName);
-  SetLength(PathBytes, Length0 + NameLength + 1);
-  Move(AName^, PathBytes[Length0], NameLength + 1);
+  SetLength(PathBytes, PrefixLength + NameLength + 1);
+  Move(AName^, PathBytes[PrefixLength], NameLength + 1);
   if fpLStat(PAnsiChar(@PathBytes[0]), Info) <> 0 then
     Exit;
   if fpS_ISLNK(Info.st_mode) then
@@ -2616,10 +2631,10 @@ end;
 { Opens the directory AName names relative to ADirectory (HOST_AT_FDCWD for
   a path) without following a link at it. AOneName says AName is one name
   in a held directory, where ELOOP (EMLINK on FreeBSD) can only mean a link
-  at it. macOS answers ENOTDIR for a link opened as a directory, and a
-  whole path's ELOOP can be a loop among its ancestors, so otherwise APath
-  is looked at without following its last name to tell a link apart. That
-  look only names the refusal: nothing is opened by it. }
+  at it. macOS and Linux answer ENOTDIR for a link opened as a directory,
+  and a whole path's ELOOP can be a loop among its ancestors, so otherwise
+  APath is looked at without following its last name to tell a link apart.
+  That look only names the refusal: nothing is opened by it. }
 function OpenDirectoryAt(const ADirectory: cint; const AName, APath: string;
   const AOneName: Boolean; out AHold: THostDirectoryHold;
   out AError: string): THostDirectoryOpen;
