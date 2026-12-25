@@ -48,6 +48,8 @@ type
     { the calls in Log that name FileName }
     function Calls(const FileName: string): string;
     procedure SetUp(const FileName: string);
+    { a module provider that defines the modules of project/manifest.mjs, a set-up call made during a run }
+    function ProvideAfterSetUp(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
   end;
 
   TCase = procedure(Host: THost);
@@ -182,6 +184,17 @@ begin
   Check(Engine.InjectModuleGlobals(UnicodeString(Dir + FileName), Err), FileName + ' did not load: ' + Err);
 end;
 
+function THost.ProvideAfterSetUp(const Specifier: UnicodeString; var Answer: TGocciaModuleProviderAnswer): Boolean;
+var Err: UnicodeString;
+begin
+  Err := '';
+  if not Engine.DefineModuleManifestVirtualModules(UnicodeString(Dir + 'project/manifest.mjs'), Err) then
+    raise ECheckFailed.Create('the manifest did not load: ' + UTF8Encode(Err));
+  Answer.Kind := mpaSource;
+  Answer.Source := 'export { default as value } from "host:from-manifest";';
+  Result := True;
+end;
+
 function StartOf(const Specifier: string): UnicodeString;
 begin
   Result := UnicodeString(StringReplace(START, '%s', Specifier, []));
@@ -301,6 +314,18 @@ begin
   CheckResolved(Host.Global('laterAlias'), 'setup/@lib/answer.mjs');
 end;
 
+{ a set-up call a host's callback makes during a run loads as a part of that run }
+procedure SetUpDuringRun(Host: THost);
+var Err: UnicodeString;
+begin
+  Err := '';
+  Check(Host.Engine.DefineModuleProvider('host:provided', Host.ProvideAfterSetUp, Err), 'no provider: ' + Err);
+  Host.Run('globalThis.seen = (await import("host:provided")).value;');
+  CheckEqual('42', Host.Global('seen'), 'the manifest''s module');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('manifest.mjs')), 'the calls for the manifest');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the calls for its aliased import');
+end;
+
 { a set-up load that waits runs the script's queued work: each import keeps the rules of the code that made it }
 procedure ScriptImportDuringSetUp(Host: THost);
 begin
@@ -345,10 +370,14 @@ begin
     Host.SetUp(Format('setup/wait%d.mjs', [I]));
     CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), JOBS[I]);
   end;
+  Host.Run('globalThis.result = "none";');
   Host.Call('start');
   Host.Engine.HostEnvironment := UnicodeString(Dir + 'setup/environment.mjs');
+  Host.Log.Clear;
   Host.Run('');
-  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'while the host environment loads');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('duringEnvironment'),
+    'while the host environment loads');
+  CheckEqual('deny', UnicodeString(Host.Calls('secret.mjs')), 'the host''s calls');
 end;
 
 { what a host module's function imports from code made of a string is the host's as well, so a script's error does not
@@ -395,6 +424,8 @@ begin
   CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
   Host.Run('globalThis.seen = fromConfig;');
   CheckEqual('config', Host.Global('seen'), 'the config''s global');
+  { its module is of the set-up, in a realm of its own }
+  CheckResolved(Host.Global('configAlias'), 'outside/@lib/answer.mjs');
 end;
 
 { the host environment's module loads without the read policy and through the run's resolver and checks; a script's
@@ -406,7 +437,7 @@ begin
   Host.Engine.HostEnvironment := UnicodeString(Dir + 'setup/environment.mjs');
   Host.Log.Clear;
   Host.Run('');
-  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('duringEnvironment'), 'the script''s import');
   CheckEqual('check, lookup, store', UnicodeString(Host.Calls('part.mjs')), 'the calls for what the environment imports');
   CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the calls for its aliased import');
 end;
@@ -436,10 +467,12 @@ begin
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-import-rules-'));
   try
     WriteFile('project/lib/answer.mjs', 'export const value = 42;');
+    WriteFile('project/manifest.mjs', 'import { value } from "@lib/answer.mjs"; ' +
+      'export default { "host:from-manifest": { content: `export default ${value};` } };');
     WriteFile('outside/secret.mjs', 'export const value = "secret";');
     WriteFile('outside/packaged.mjs', 'export const value = "packaged";');
     WriteFile('outside/config.mjs', 'import "./config-part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
-      'export const fromConfig = "config";');
+      'export const fromConfig = "config"; export const configAlias = import.meta.resolve("@lib/answer.mjs");');
     WriteFile('outside/config-part.mjs', 'export {};');
     WriteFile('setup/part.mjs', 'export const part = "part";');
     WriteFile('setup/globals.mjs', 'import { part } from "./part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
@@ -458,6 +491,7 @@ begin
       '(m) => { globalThis.result = "loaded " + m.value; }, (e) => { globalThis.result = e.message; }); };');
     WriteFile('setup/calls-start.mjs', 'start(); for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; export {};');
     WriteFile('setup/environment.mjs', 'import "./part.mjs"; import "@lib/answer.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
+      'globalThis.duringEnvironment = globalThis.result; ' +
       'export const epochNanoseconds = () => 0n; export const monotonicNanoseconds = () => 0n; ' +
       'export const timeZoneIdentifier = () => "UTC"; export const random = () => 0.5;');
     RunCase('an import between runs uses the engine''s resolver, content check and cache', ImportBetweenRuns);
@@ -468,6 +502,7 @@ begin
     RunCase('a setting changed between runs holds from then on', SettingsChangedBetweenRuns);
     RunCase('an import before the first run uses the engine''s settings', ImportBeforeFirstRun);
     RunCase('a set-up load reaches none of the callbacks', SetUpReachesNoCallback);
+    RunCase('a set-up call during a run loads as part of the run', SetUpDuringRun);
     RunCase('a script''s import during a set-up load uses the engine''s settings', ScriptImportDuringSetUp);
     RunCase('a script''s import during a set-up load is judged', ScriptRefusedDuringSetUp);
     RunCase('a script''s function called by a set-up module is judged', ScriptFunctionCalledBySetUp);

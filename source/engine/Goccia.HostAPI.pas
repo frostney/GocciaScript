@@ -2854,7 +2854,7 @@ end;
 
 function ResolverUnder(Rules: TLoadRules): TModuleResolver;
 begin
-  if Rules = lrSetUp then Result := nil else Result := ProvidedResolver;
+  if ReachesHostSettings(Rules) then Result := ProvidedResolver else Result := nil;
   if Result = nil then
   begin
     if HostResolver = nil then
@@ -2919,13 +2919,20 @@ function InProviderPackage(const Path, ImportingFile, PackageRoot: string): Bool
 var H: TProviderGraphCheck;
 begin
   H := ProviderGraph;
-  Result := Assigned(H) and (CurrentLoadRules <> lrSetUp) and H(Path, ImportingFile, PackageRoot);
+  Result := Assigned(H) and ReachesHostSettings(CurrentLoadRules) and H(Path, ImportingFile, PackageRoot);
 end;
 
-{ whether the load under way is one a config names, judged as the script's }
-function GuestLoad: Boolean;
+{ whether the load under way is one a config names (SetGuestLoads), not one of a script whose job runs meanwhile }
+function IsConfigLoad: Boolean;
 begin
   Result := GuestLoads and (CurrentLoadRules <> lrEngine);
+end;
+
+{ whether the read policy judges the load under way: a script's, whenever it runs (a function a host module left behind
+  imports as the guest it runs for), and a config's. The host's own loads are not judged }
+function LoadIsJudged: Boolean;
+begin
+  Result := (CurrentLoadRules = lrEngine) or IsConfigLoad;
 end;
 
 procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
@@ -3023,7 +3030,7 @@ begin
   { a provider package's own file: confined and verified, the import grant covers it }
   if Assigned(Resolver) and InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
-  if Verdict(Canonical, Literal, GuestLoad, Denial) then Exit;
+  if Verdict(Canonical, Literal, IsConfigLoad, Denial) then Exit;
   E := EReadRefused.Create(Spec);
   E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
@@ -3188,13 +3195,11 @@ begin
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
   else if SandboxActive then Ref := UTF8Encode(Referrer)
   else Ref := ExpandFileName(UTF8Encode(Referrer));
-  { the read policy judges every import of a script, whenever it runs (a function a host module left behind imports as
-    the guest it runs for), and a config's loads; the host's own loads are not judged, nor is a sandbox, whose files
-    are its own }
+  { a sandbox's files are its own, and never judged }
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
     capability set (docs/virtual-modules.md), so it reaches no host file the script could not }
-  Guard := (Policy <> nil) and not SandboxActive and ((CurrentLoadRules = lrEngine) or GuestLoads);
+  Guard := (Policy <> nil) and not SandboxActive and LoadIsJudged;
   if Guard then
   begin
     Policy.Spec := UTF8Encode(Spec);
@@ -3243,7 +3248,7 @@ begin
         Policy.PackageDir := CanonicalCapabilityPath(Resolver.ProbePackageDirectory);
       ProviderAllowed := InProviderPackage(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
-      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, GuestLoad, Denial) then
+      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad, Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
           Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
@@ -3897,8 +3902,8 @@ begin
   Result := True;
 end;
 
-{ metaResolve(modulePath, argc, specifier): import.meta.resolve(specifier) of the module at modulePath, as
-  GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
+{ metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
+  modulePath, as GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
   URL (the file need not exist) }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
@@ -3909,7 +3914,8 @@ begin
   Spec := UTF8Encode(StrToUnicode(StrOf(S)));
   Ref := ArgStr(Args, Argc, 1);
   { as an import of this module resolves }
-  Resolver := ResolverUnder(LoadRulesOf(Ref));
+  if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
+  else Resolver := ResolverUnder(lrEngine);
   Result := True;
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
   if FindHostModuleKey(UnicodeString(Spec), Registered) then
@@ -3970,9 +3976,9 @@ begin
   Res := StrFromUnicode(ModuleFileURL(Path));
 end;
 
-{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path) (modules.js) }
-function HostInitImportMeta(Meta: TValue; const Path: UnicodeString): Boolean;
-var A: array[0..1] of TValue; F, R: TValue;
+{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path, module) (modules.js) }
+function HostInitImportMeta(Meta: TValue; const Path: UnicodeString; ModuleId: Integer): Boolean;
+var A: array[0..2] of TValue; F, R: TValue;
 begin
   Result := True;
   if not IsObject(SharedV) then Exit;
@@ -3982,7 +3988,8 @@ begin
   if not GetV(SharedV, AtomOf('initImportMeta'), F) or not IsCallable(F) then begin PopRoots(2); Exit; end;
   A[0] := RootAt(TempTop - 2);
   A[1] := RootAt(TempTop - 1);
-  Result := CallValue(F, SharedV, @A[0], 2, R);
+  A[2] := MkInt(ModuleId);
+  Result := CallValue(F, SharedV, @A[0], 3, R);
   PopRoots(2);
 end;
 
@@ -4114,7 +4121,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
-  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
+  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 4);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
   DefineNative(RootAt(TempTop - 1), 'fileSize', Host_FileSize, 1);
   DefineNative(RootAt(TempTop - 1), 'isAbsolutePath', Host_IsAbsolutePath, 1);

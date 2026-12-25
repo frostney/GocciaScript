@@ -400,7 +400,8 @@ type
       afterwards. The hosts that raise EGocciaCapabilityAuditDeliveryError tell that abort from a host's own by it }
     property AuditDeliveryFailed: Boolean read FAuditDeliveryFailed;
     { the engine's capability set (ADR 0122): with the ffi capability the FFI global is installed, and FFI.open judges
-      each library by its scopes. Set before the host is prepared; without it there is no FFI }
+      each library by its scopes. Set before the host is prepared; without it there is no FFI. Set later, it reaches
+      module reads alone: fetch() and FFI keep the set the host was prepared with }
     property Capabilities: TGocciaCapabilities read FCapabilities write SetCapabilities;
     { fetch()'s response-body ceiling in bytes (--max-fetch-bytes); 0 for the default (8 MiB) }
     property FetchMaxResponseBytes: Integer read FFetchMaxResponseBytes write FFetchMaxResponseBytes;

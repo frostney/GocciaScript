@@ -28,8 +28,8 @@ rules of whoever asks for it, not of the moment it happens in.**
   policy. A config's load is judged by the read policy, as before.
 - A module record remembers which of the host's loads made it. Its own `import()` follows that load's rules, only while
   that very load is under way. Every other import follows the engine's: one of a script whose job runs during the load,
-  and one of a module an earlier load left, whose functions a script can call. The loads before the first entry count
-  as one, because no script exists yet.
+  and one of a module an earlier load left, whose functions a script can call. The loads before the first entry, the
+  first host environment's included, count as one, because no script has run yet.
 - Code made from a string (`eval`, `Function`) resolves from its caller, which can be a set-up module that only called
   a script's function. The caller cannot show whose code it is, so its import follows the engine's rules. What it loads
   is host-owned when the caller is, so its source stays out of a script's error reports.

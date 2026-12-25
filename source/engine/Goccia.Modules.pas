@@ -37,8 +37,11 @@ type
 function SetHostLoadRules(Rules: TLoadRules): TLoadRules;
 { the rules of the load under way }
 function CurrentLoadRules: TLoadRules;
-{ the rules an import of the module whose code resolves from Path would follow now }
-function LoadRulesOf(const Path: UnicodeString): TLoadRules;
+{ whether a load by Rules goes through what the host set on the engine: its resolver, content check, compiled module
+  cache and provider package check. Whether the read policy judges it is Goccia.HostAPI's to say (LoadIsJudged) }
+function ReachesHostSettings(Rules: TLoadRules): Boolean; inline;
+{ the rules an import of the module with this record id would follow now }
+function LoadRulesOf(ModuleId: Integer): TLoadRules;
 { a module a host evaluates before its entry (a globals module, a module manifest): loaded, linked and evaluated
   (its top-level await settled through the microtasks and the host's ModuleHostTaskHook tasks), its namespace in NS;
   the jobs it leaves are the entry's. It loads by the rules SetHostLoadRules set }
@@ -123,8 +126,8 @@ procedure SetHostModuleHook(Hook: THostModuleHook; KeyHook: THostModuleKeyHook =
   NoSourceHook: THostModuleKeyHook = nil; SupportsFileFormats: Boolean = False);
 { 16.2.1.10 HostGetImportMetaProperties / HostFinalizeImportMeta: the host fills a module's import.meta (made
   with a null prototype) once, given the module's address (a host file's canonical path, the base its relative
-  imports resolve from); nil leaves it empty }
-var ImportMetaInitHook: function(Meta: TValue; const Path: UnicodeString): Boolean = nil;
+  imports resolve from) and its record's id (LoadRulesOf); nil leaves it empty }
+var ImportMetaInitHook: function(Meta: TValue; const Path: UnicodeString; ModuleId: Integer): Boolean = nil;
 { the host's exports of a JSON module (type: 'json') from its value, names and values interleaved (GocciaScript
   exports the top-level object's properties besides default); nil: default only, as ECMA-262 has it }
 var JSONExportsHook: function(V: TValue; var Exp: TValue): Boolean = nil;
@@ -357,8 +360,9 @@ threadvar
   HostLoading: Boolean;
   { the rules of the load under way, and of the host's own loads (SetHostLoadRules) }
   LoadRules, HostLoadRules: TLoadRules;
-  { the host's loads so far (SetHostLoadRules), those before the first entry counted as one: no script is there yet to
-    hold a function one of them left }
+  { the host's loads so far (SetHostLoadRules). Those before the first entry, the first host environment's included,
+    count as one: no script has run yet that could hold a function one of them left, and the read policy judges what a
+    config names there anyway (Goccia.HostAPI LoadIsJudged) }
   HostLoads: Integer;
   EntryStarted: Boolean;
   AsyncEvalCount: Int64;   { IncrementModuleAsyncEvaluationCount }
@@ -606,6 +610,11 @@ begin
   Result := LoadRules;
 end;
 
+function ReachesHostSettings(Rules: TLoadRules): Boolean;
+begin
+  Result := Rules <> lrSetUp;
+end;
+
 { the rules an import of M's code follows now: those of the host's load that made M while it is under way, and the
   engine's otherwise. A module of an earlier load can be running for a script, which must not borrow the host's }
 function ImportRulesOf(M: TModRec): TLoadRules;
@@ -614,14 +623,10 @@ begin
   else Result := lrEngine;
 end;
 
-function LoadRulesOf(const Path: UnicodeString): TLoadRules;
-var M: TModRec;
+function LoadRulesOf(ModuleId: Integer): TLoadRules;
 begin
-  if (HostLoadRules <> lrEngine) and (Mods <> nil) then
-    for M in Mods do
-      if not M.Superseded and (M.Address.ReferrerPath = Path) and (ImportRulesOf(M) <> lrEngine) then
-        Exit(ImportRulesOf(M));
-  Result := lrEngine;
+  if (ModuleId > 0) and (ModuleId <= Mods.Count) then Result := ImportRulesOf(Mods[ModuleId - 1])
+  else Result := lrEngine;
 end;
 
 { a module file's bytes, through the host's content check }
@@ -638,7 +643,7 @@ begin
     ContentRefused := True;
     Exit(False);
   end;
-  if not Result or not Assigned(ContentCheck) or (LoadRules = lrSetUp) then Exit;
+  if not Result or not Assigned(ContentCheck) or not ReachesHostSettings(LoadRules) then Exit;
   try
     CallContentCheck(Path, B);
   except
@@ -1832,7 +1837,7 @@ begin
     Lookup := CacheLookup;
     Store := CacheStore;
     Coverage := CompileCoverageOn;
-    Cacheable := (I <> 2) and not Coverage and (LoadRules <> lrSetUp) and (Assigned(Lookup) or Assigned(Store));
+    Cacheable := (I <> 2) and not Coverage and ReachesHostSettings(LoadRules) and (Assigned(Lookup) or Assigned(Store));
   end;
   M := TModRec.Create;
   M.Address := Address;
@@ -3392,7 +3397,7 @@ begin
     SetRoot(M, rMeta, Res);
     if Assigned(ImportMetaInitHook) then
     begin
-      if not ImportMetaInitHook(Res, M.Address.ReferrerPath) then Exit(False);
+      if not ImportMetaInitHook(Res, M.Address.ReferrerPath, ModuleId) then Exit(False);
       Res := GetRoot(M, rMeta);
     end;
   end;
