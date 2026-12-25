@@ -722,6 +722,9 @@ function ReserveHeap(Bytes: Int64): Boolean;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
+{ Goccia.Core's ConcatStrings, else ThrowMemoryLimit: A + B, whose buffer is refused before it is made when not even
+  the result fits. Collects }
+function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
@@ -4535,6 +4538,11 @@ end;
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 begin
   Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
+end;
+
+function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
+begin
+  Result := ConcatStrings(A, B, Res) or ThrowMemoryLimit;
 end;
 
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
@@ -8549,8 +8557,7 @@ begin
     SB := IntToStrValue(IntOf(B));
     A := RootAt(TempTop - 1);
     PopRoots(1);
-    Res := ConcatStrings(StrOf(A), StrOf(SB));
-    Exit(True);
+    Exit(ConcatStringsValue(StrOf(A), StrOf(SB), Res));
   end;
   PushRoot(B);
   if not ToPrimitiveHint(A, phDefault, PA) then begin PopRoots(1); Exit(False); end;
@@ -8568,8 +8575,7 @@ begin
     if not ToStringV(RootAt(TempTop - 2), SB) then begin PopRoots(2); Exit(False); end;
     SA := RootAt(TempTop - 1);
     PopRoots(2);
-    Res := ConcatStrings(StrOf(SA), StrOf(SB));
-    Exit(True);
+    Exit(ConcatStringsValue(StrOf(SA), StrOf(SB), Res));
   end;
   { ToNumeric of each: a Symbol throws }
   if not ToNumberV(PA, DA) then Exit(False);
@@ -11906,7 +11912,15 @@ LReload:
           else if IsNumber(VA) and IsNumber(VB) then
             R[A] := MkDouble(NumOf(VA) + NumOf(VB))
           else if IsString(VA) and IsString(VB) then
-            R[A] := ConcatStrings(StrOf(VA), StrOf(VB))
+          begin
+            if not ConcatStrings(StrOf(VA), StrOf(VB), V) then
+            begin
+              Fr^.PC := PC;
+              ThrowMemoryLimit;
+              goto LThrow;
+            end;
+            R[A] := V;
+          end
           else
           begin
             Fr^.PC := PC;

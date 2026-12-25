@@ -2575,7 +2575,11 @@ begin
         if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := MkInt(Int32(Sum)) else R[A] := MkDouble(Sum);
       end
       else if IsNumber(VA) and IsNumber(VB) then R[A] := MkDouble(NumOf(VA) + NumOf(VB))
-      else if IsString(VA) and IsString(VB) then R[A] := ConcatStrings(StrOf(VA), StrOf(VB))
+      else if IsString(VA) and IsString(VB) then
+      begin
+        if not ConcatStringsValue(StrOf(VA), StrOf(VB), V) then Exit(False);
+        R[A] := V;
+      end
       else
       begin
         if not AddNumbersSlow(VA, VB, V) then Exit(False);

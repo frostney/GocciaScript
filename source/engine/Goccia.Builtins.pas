@@ -2812,7 +2812,7 @@ begin
   begin
     PushRoot(Res);
     if not ToStringV(Args[I], V) then begin PopRoots(1); Exit(False); end;
-    Res := ConcatStrings(StrOf(RootAt(TempTop - 1)), StrOf(V));
+    if not ConcatStringsValue(StrOf(RootAt(TempTop - 1)), StrOf(V), Res) then begin PopRoots(1); Exit(False); end;
     PopRoots(1);
   end;
   Result := True;

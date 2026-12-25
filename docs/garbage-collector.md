@@ -232,10 +232,12 @@ refusal the run never reached a safe point for.
 
 ### Gated growth points
 
-The engine has no growth gate. Array elements, overflow property slots and string buffers are ordinary heap cells, counted
-and collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
+The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and
+collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
 stops doubling near the limit: when twice the capacity would not fit, an array's elements and an object's overflow
-slots grow to what they need and a sixteenth more (`GrowValueCap`).
+slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer stops doubling the
+same way, and is reserved first (below): when twice the result would not fit, the buffer is the result and a sixteenth
+more, or the result alone.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
@@ -256,11 +258,14 @@ reads and search memory (`Goccia.Sandbox`), an array's elements allocated at onc
 longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
 strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap and `join`, `JSON.stringify` and
-`replace` copy from their buffers, and a substring of 32 or more code units copied out of a string built by
+`replace` copy from their buffers, a substring of 32 or more code units copied out of a string built by
 concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `split`, a RegExp match's results and
 the legacy `RegExp.lastMatch` family reach; `SubStringValue` throws its refusal, and a `match` with the `g` flag
-throws it itself once `lastIndex` is set). `HeapReserve` collects, so the caller's values must be rooted, as for
-any allocation.
+throws it itself once `lastIndex` is set), and the new buffer a concatenation of 256 or more code units grows into
+(`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal). A buffer
+small enough to start in the nursery (no larger than a sixteenth of the nursery's bound) needs no reservation: the
+nursery's own bound holds it, and `HeapReserveCell` succeeds for it at once. `HeapReserve` collects, so the caller's
+values must be rooted, as for any allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
 engine. Release the charge when freeing the storage. This includes failed construction and replacement of a buffer.
