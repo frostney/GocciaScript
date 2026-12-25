@@ -700,8 +700,8 @@ begin
         okProxy: Tag := 'Proxy';
       end;
   end;
-  Res := StrFromUnicode(Tag);
-  Result := True;
+  { a tag the script set (Symbol.toStringTag) is as long as it made it: reserved }
+  Result := StrFromUnicodeChecked(Tag, Res);
 end;
 
 { viewInfo(view): [length-tracking, out of bounds] of a typed array or a DataView (25.3.1.3 IsViewOutOfBounds:

@@ -4849,22 +4849,30 @@ begin
     ThrowMemoryLimit;
 end;
 
+{ the prototype of the engine error Kind names, read from the realm's intrinsics, which are roots }
+function ErrorProtoOfKind(const Kind: UnicodeString): TValue;
+begin
+  if Kind = 'TypeError' then Result := TypeErrorProto
+  else if Kind = 'RangeError' then Result := RangeErrorProto
+  else if Kind = 'SyntaxError' then Result := SyntaxErrorProto
+  else if Kind = 'ReferenceError' then Result := ReferenceErrorProto
+  else if Kind = 'URIError' then Result := URIErrorProto
+  else if Kind = 'EvalError' then Result := EvalErrorProto
+  else Result := ErrorProto;
+end;
+
 function ThrowError(const Kind, Msg: UnicodeString): Boolean;
 var P, N: TValue; NameLen: Int64;
 begin
-  if Kind = 'TypeError' then P := TypeErrorProto
-  else if Kind = 'RangeError' then P := RangeErrorProto
-  else if Kind = 'SyntaxError' then P := SyntaxErrorProto
-  else if Kind = 'ReferenceError' then P := ReferenceErrorProto
-  else if Kind = 'URIError' then P := URIErrorProto
-  else if Kind = 'EvalError' then P := EvalErrorProto
-  else P := ErrorProto;
   { a message that quotes what the script named, such as a property key, is as long as the script made it, and so is
     the name the stack's first line reads from the prototype when the script set one (AttachStack): the message and
     its stacks are reserved first, and when they do not fit the limit's RangeError is thrown instead }
+  P := ErrorProtoOfKind(Kind);
   NameLen := 0;
   if IsObject(P) and DataPropertyOf(ObjOf(P), AtomName, N) and IsString(N) then NameLen := StrOf(N)^.Len;
   if not ReserveErrorText(Length(Msg), 0, NameLen) then Exit(False);
+  { read again: the reservation can collect, and a young prototype (a new ShadowRealm's) moves }
+  P := ErrorProtoOfKind(Kind);
   NativeRaising := True;
   try
     Pending := MakeError(P, Msg);
