@@ -122,7 +122,13 @@ test("a DOMException clone does not call a stack getter", () => {
   const clone = structuredClone(exception);
   expect(calls).toBe(0);
   expect(clone.name).toBe("AbortError");
-  expect(typeof clone.stack).toBe("string");
+  expect(clone.stack).toBe("");
+});
+
+test("a DOMException with its stack deleted clones with an empty stack", () => {
+  const exception = new DOMException("x", "AbortError");
+  delete exception.stack;
+  expect(structuredClone(exception).stack).toBe("");
 });
 
 test("a DOMException clone has no own name, message or code", () => {

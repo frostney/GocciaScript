@@ -320,15 +320,20 @@
   function cloneError(what) {
     return makeDOMException(`${what} could not be cloned.`, 'DataCloneError');
   }
+  // o's own property k when it is a data property holding a string, else undefined: read from its descriptor, so no
+  // getter runs (o is never a proxy here)
+  const ownString = (o, k) => {
+    const d = getOwnPropertyDescriptor(o, k);
+    return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && typeof d.value === 'string' ? d.value : undefined;
+  };
   // HTML StructuredSerializeInternal refuses a callable value without reading anything of it, so its message names a
   // function only by an own name that is a data property holding a string, read as console.js reads it: a proxy's
   // from its innermost target (n.inspectTarget), none for a revoked one. No getter, trap or conversion runs
   const inspectTarget = n.inspectTarget;
   function functionName(f) {
     const t = inspectTarget(f);
-    if (t === null) return '';
-    const d = getOwnPropertyDescriptor(t, 'name');
-    return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && typeof d.value === 'string' ? d.value : '';
+    const name = t === null ? undefined : ownString(t, 'name');
+    return name === undefined ? '' : name;
   }
   function describe(v) {
     if (typeof v === 'function') {
@@ -338,12 +343,12 @@
     if (typeof v === 'symbol') return String(v);
     return 'value';
   }
-  // an error's stack as the engine wrote it (HTML: "an implementation-defined string that represents
-  // value.[[Stack]]"): its own stack data property when that holds a string, undefined otherwise; a getter a script
-  // put there is not called
-  const ownStack = (v) => {
-    const d = getOwnPropertyDescriptor(v, 'stack');
-    return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && typeof d.value === 'string' ? d.value : undefined;
+  // the stack a clone of an error carries (HTML: "an implementation-defined string that represents value.[[Stack]]"):
+  // the error's own stack data property when that holds a string, which is where the engine writes it, and the empty
+  // string otherwise, as Error.prototype's stack getter answers then; a getter a script put there is not called
+  const errorStack = (v) => {
+    const stack = ownString(v, 'stack');
+    return stack === undefined ? '' : stack;
   };
 
   // the nesting a clone follows before it gives up, as a RangeError
@@ -477,8 +482,7 @@
         // HTML §2.7.4 / §2.7.7 and Web IDL §4.4: serialize and deserialize the stored name and message, not own properties
         const dom = force(domGroup);
         out = dom.make(dom.message(v), dom.name(v));
-        const domStack = ownStack(v);
-        if (domStack !== undefined) defineProperty(out, 'stack', { __proto__: null, value: domStack, writable: true, enumerable: false, configurable: true });
+        defineProperty(out, 'stack', { __proto__: null, value: errorStack(v), writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         return out;
       }
@@ -504,14 +508,13 @@
         // included, selects Error (no conversion runs on it). The message comes from the error's own property
         // descriptor, after the name: ToString of a data property's value (a template literal: a Symbol is a
         // TypeError), and none for an accessor, whose getter is not called, or where there is no own property. The
-        // stack is the error's own (ownStack)
+        // stack is errorStack's
         const name = v.name;
         const Ctor = typeof name === 'string' && ObjectPrototypeHasOwnProperty(ERROR_TYPES, name) ? ERROR_TYPES[name] : Error;
         const messageDesc = getOwnPropertyDescriptor(v, 'message');
         const hasMessage = messageDesc !== undefined && ObjectPrototypeHasOwnProperty(messageDesc, 'value');
         out = hasMessage ? new Ctor(`${messageDesc.value}`) : new Ctor();
-        const stack = ownStack(v);
-        if (stack !== undefined) defineProperty(out, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
+        defineProperty(out, 'stack', { __proto__: null, value: errorStack(v), writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
         // the cause, as browsers attach it (HTML leaves "interesting accompanying data" to the user agent): an own data
         // property's value, cloned (after the error is in memory, so a cause that refers back to it is the clone),
