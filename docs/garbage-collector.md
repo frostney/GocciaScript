@@ -236,8 +236,8 @@ The engine has no growth gate. Array elements and overflow property slots are or
 collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
 stops doubling near the limit: when twice the capacity would not fit, an array's elements and an object's overflow
 slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer stops doubling the
-same way, and is reserved first (below): when twice the result would not fit, the buffer is the result and a sixteenth
-more, or the result alone.
+same way, and is reserved first (below): when twice the result would not fit without a collection, the buffer is the
+result and a sixteenth more, or the result alone.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
@@ -269,9 +269,11 @@ string a native builds outside the heap and then copies in, such as the results 
 throws its refusal), and an engine error's message of more than 4,096 code units, such as one that quotes a
 property key the script made, with the stack that repeats it (`ThrowError`, which throws the limit's `RangeError`
 in its place). A string cell small enough to start in the nursery (no larger than a sixteenth of the
-nursery's bound) needs no reservation: the nursery's own bound holds it, and the string reservations
-(`HeapReserveString`, `HeapReserveCell`) succeed for it at once. `HeapReserve` collects, so the caller's values must
-be rooted, as for any allocation.
+nursery's bound) is not reserved: the string reservations (`HeapReserveString`, `HeapReserveCell`) succeed for it at
+once and leave it to the nursery's bound. That bound is fitted to the limit only at a collection, so until
+[#2892](https://github.com/frostney/GocciaScript/issues/2892) is fixed the nursery and old space together can pass the
+limit by up to what the nursery holds. `HeapReserve` collects, so the caller's values must be rooted, as for any
+allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
 engine. Release the charge when freeing the storage. This includes failed construction and replacement of a buffer.
