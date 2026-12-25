@@ -2821,9 +2821,9 @@ const
   IMPORT_PRELOADS = 8;     { a PreloadModule }
 
 { a native that carries the import record rooted at Rec }
-function NewImportNative(Fn: TNativeFn; const Name: UnicodeString; Length, Rec: Integer): TValue;
+function NewImportNative(Fn: TNativeFn; Length, Rec: Integer): TValue;
 begin
-  Result := NewNativeFunction(Fn, Name, Length);
+  Result := NewNativeFunction(Fn, '', Length);
   ObjOf(Result)^.Aux1 := RootAt(Rec);
   WriteBarrier(@ObjOf(Result)^.Hdr, RootAt(Rec));
 end;
@@ -2904,8 +2904,8 @@ procedure ThenImport(P: TValue; OnF: TNativeFn; Rec: Integer);
 var F: TValue;
 begin
   PushRoot(P);
-  PushRoot(NewImportNative(OnF, '', 0, Rec));
-  F := NewImportNative(ImportRejectedFn, '', 1, Rec);
+  PushRoot(NewImportNative(OnF, 0, Rec));
+  F := NewImportNative(ImportRejectedFn, 1, Rec);
   PushRoot(F);
   PromiseThenNative(RootAt(TempTop - 3), RootAt(TempTop - 2), RootAt(TempTop - 1), VUndefined);
   PopRoots(3);
@@ -3055,7 +3055,7 @@ begin
   if not Loaded and Waits then
   begin
     { again as it was made: in this realm and async context, with this job's record }
-    PushRoot(NewImportNative(ImportJob, 'import', 0, Rec));
+    PushRoot(NewImportNative(ImportJob, 0, Rec));
     ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
     ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
     PopRoots(1);
@@ -3312,7 +3312,7 @@ begin
     F := StrFromUnicode(Frames);
     SetImportField(Rec, IMPORT_STACK, F);
   end;
-  F := NewImportNative(ImportJob, 'import', 0, Rec);
+  F := NewImportNative(ImportJob, 0, Rec);
   PopRoots(1);
   EnqueueCallback(F);
   PopRoots(1);

@@ -589,10 +589,16 @@ begin
 end;
 
 { a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
-  aggregate's field accessors are made with it }
-function NewTypeObject(D: TGocciaFFITypeDescriptor): TValue;
+  aggregate's field accessors are made with it. False, D released, once the accessors' native data has no number left
+  for its fields }
+function NewTypeObject(D: TGocciaFFITypeDescriptor; var Res: TValue): Boolean;
 var Id, I, N, F: Integer; Name: UnicodeString; Fun: TValue;
 begin
+  if D.IsAggregate and (Length(FieldRefs) + FieldCountOf(D) > MAX_NATIVE_DATA + 1) then
+  begin
+    D.ReleaseReference;
+    Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
+  end;
   Id := Length(Descs);
   SetLength(Descs, Id + 1);
   Descs[Id] := D;
@@ -623,8 +629,9 @@ begin
   DefineOwn(RootAt(TempTop - 1), AtomOf('size'), MkInt(D.Size), pfEnumerable);
   DefineOwn(RootAt(TempTop - 1), AtomOf('alignment'), MkInt(D.Alignment), pfEnumerable);
   if D.Kind = ftkArray then DefineOwn(RootAt(TempTop - 1), AtomOf('length'), MkInt(D.ElementCount), pfEnumerable);
-  Result := RootAt(TempTop - 1);
+  Res := RootAt(TempTop - 1);
   PopRoots(1);
+  Result := True;
 end;
 
 { ---------------- marshalling ---------------- }
@@ -1515,8 +1522,7 @@ begin
         Exit(ThrowTypeError(E.Message));
       end;
     end;
-    Res := NewTypeObject(D);
-    Result := True;
+    Result := NewTypeObject(D, Res);
   finally
     ReleaseTypes(Types, Ret);
   end;
@@ -1542,8 +1548,7 @@ begin
   finally
     E.ReleaseReference;
   end;
-  Res := NewTypeObject(D);
-  Result := True;
+  Result := NewTypeObject(D, Res);
 end;
 
 { ---------------- FFILibrary ---------------- }
@@ -1555,9 +1560,6 @@ begin
   if Libs[Id].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIBindLibraryClosed));
   if not TextOf(ArgOf(Args, Argc, 1), Name) then Exit(False);
   if Argc < 2 then Exit(ThrowTypeError(SErrorFFIBindRequiresNameAndSig));
-  { a bound function finds its binding through its native data }
-  if Length(Bounds) > MAX_NATIVE_DATA then
-    Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
   if not ParseSignature(Args[2], Sig, Variadic) then Exit(False);
   try
     Sym := Libs[Id].Guard.FindSymbol(Name);
@@ -1570,6 +1572,12 @@ begin
     end;
   end;
   B := Length(Bounds);
+  { a bound function finds its binding through its native data }
+  if B > MAX_NATIVE_DATA then
+  begin
+    Sig.Free;
+    Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
+  end;
   SetLength(Bounds, B + 1);
   Bounds[B].Symbol := Sym;
   Bounds[B].Sig := Sig;
@@ -1869,9 +1877,6 @@ begin
   Result := False;
   try
     if N = 0 then Exit(ThrowTypeError(SErrorFFIAggregateDefinitionEmpty));
-    { an accessor finds its field through its native data (NewTypeObject) }
-    if Length(FieldRefs) + N > MAX_NATIVE_DATA + 1 then
-      Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
     for I := 0 to N - 1 do
     begin
       if not GetElemV(RootAt(TempTop - 1), MkInt(I), K) then Exit;
@@ -1889,8 +1894,7 @@ begin
         Exit(ThrowTypeError(E.Message));
       end;
     end;
-    Res := NewTypeObject(D);
-    Result := True;
+    Result := NewTypeObject(D, Res);
   finally
     PopRoots(2);
     for I := 0 to High(Fields) do
@@ -1924,8 +1928,7 @@ begin
   finally
     E.ReleaseReference;
   end;
-  Res := NewTypeObject(D);
-  Result := True;
+  Result := NewTypeObject(D, Res);
 end;
 
 { FFI.metadata(value): an aggregate's buffer, byteOffset, size and (an array's) length }

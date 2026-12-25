@@ -464,7 +464,7 @@ const
   SErrorFFICallbackClosed = 'Cannot use a closed FFI callback';
   SErrorFFICallbackSlotLimit = 'FFI supports a maximum of %d active callbacks per process';
   SErrorFFIBindingLimit = 'FFI supports a maximum of %d bound functions per engine';
-  SErrorFFIAggregateFieldLimit = 'FFI supports a maximum of %d struct and union fields per engine';
+  SErrorFFIAggregateFieldLimit = 'FFI supports a maximum of %d struct and union fields and array elements per engine';
   SErrorFFIAggregateBackingStore = 'FFI aggregate backing ArrayBuffer is detached or out of bounds';
   SErrorFFICallLayoutLimit = 'FFI signature exceeds the native call layout limit';
   SErrorFFIInvalidCompiledSignature = 'FFI signature is not valid for the current platform ABI';
