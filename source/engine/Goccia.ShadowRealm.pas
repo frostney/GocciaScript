@@ -215,9 +215,25 @@ begin
   if Result then Result := WrapValue(CurRealm, V, Res);
 end;
 
+{ 3.1.4.2 ImportValueError functions: the caller's TypeError (CreateTypeErrorCopy, whose message is the host's to
+  choose) says what failed, at the importValue call whose frames are its data (Aux1). The reason, Args[1], stays in
+  its realm; only the host's suggestion for a PermissionDenied, which no script can read, goes with the error }
+function SR_ImportFailed(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+const FAILED = 'ShadowRealm.prototype.importValue: the module could not be loaded, or threw';
+var Suggestion, Frames: UnicodeString;
+begin
+  Frames := StrToUnicode(StrOf(ObjOf(NativeSelf)^.Aux1));
+  Suggestion := '';
+  { another error's suggestion would be about a message this report does not show }
+  if IsPermissionDenied(Arg(Args, Argc, 1)) then ErrorHostSuggestion(Args[1], Suggestion);
+  Result := ThrowTypeError(FAILED);
+  if Frames <> '' then SetEngineErrorStack(Pending, 'TypeError: ' + FAILED + Frames, ProfileStackTraces);
+  if Suggestion <> '' then SetErrorHostSuggestion(Pending, Suggestion);
+end;
+
 { 3.4.2 ShadowRealm.prototype.importValue ( specifier, exportName ): ShadowRealmImportValue }
 function SR_ImportValue(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var EvalRealm, CallerRealm, Base, CallerModule: Integer; S, Inner, F: TValue; Referrer: UnicodeString;
+var EvalRealm, CallerRealm, Base, CallerModule: Integer; S, Inner, F: TValue; Referrer: UnicodeString; Imported: Boolean;
 begin
   if not ThisRealm(Args[0], EvalRealm) then Exit(False);
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
@@ -240,7 +256,12 @@ begin
   { the loading runs in the evaluation realm (import()'s job is a function of the realm that made it) }
   SwitchRealm(EvalRealm);
   ImportPhase := 0;
-  if not ImportHook(Referrer, CallerModule, RootAt(Base), VUndefined, Inner) then
+  { no part of the module graph, so the host's read policy takes the specifier for one computed at run time, a string
+    literal too (docs/permissions.md) }
+  ImportComputed := True;
+  Imported := ImportHook(Referrer, CallerModule, RootAt(Base), VUndefined, Inner);
+  ImportComputed := False;
+  if not Imported then
   begin
     SwitchRealm(CallerRealm);
     PopRoots(1);
@@ -253,10 +274,14 @@ begin
   WriteBarrier(@ObjOf(F)^.Hdr, Args[2]);
   PushRoot(F);
   PushRoot(NewPendingPromise);
-  { rejections become the caller's TypeError: its %ThrowTypeError% }
-  PromiseThenNative(RootAt(Base + 1), RootAt(Base + 2), PAccessor(PtrOf(ThrowerAcc))^.Getter, RootAt(Base + 3));
+  { rejections become the caller's TypeError }
+  PushRoot(NewNativeFunction(SR_ImportFailed, '', 1));
+  S := StrFromUnicode(StackFramesNow);
+  ObjOf(RootAt(Base + 4))^.Aux1 := S;
+  WriteBarrier(@ObjOf(RootAt(Base + 4))^.Hdr, S);
+  PromiseThenNative(RootAt(Base + 1), RootAt(Base + 2), RootAt(Base + 4), RootAt(Base + 3));
   Res := RootAt(Base + 3);
-  PopRoots(4);
+  PopRoots(5);
   Result := True;
 end;
 

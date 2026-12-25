@@ -501,6 +501,8 @@ threadvar
   host's suggestion (an Error with that message when the realm has no PermissionDeniedCtor); False with the error
   that stopped it pending }
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
+{ whether E is one: an object with a capability of its own. Runs no script }
+function IsPermissionDenied(E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
 { the tick (GetTickCount64) the run's deadline falls at, 0 when it has none }
@@ -2331,6 +2333,11 @@ begin
     PopRoots(1);
   end;
   PopRoots(2);
+end;
+
+function IsPermissionDenied(E: TValue): Boolean;
+begin
+  Result := IsObject(E) and (GetOwnSlot(ObjOf(E), AtomOf('capability')) >= 0);
 end;
 
 function LimitRemainingMs: Int64;
