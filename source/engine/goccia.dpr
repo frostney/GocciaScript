@@ -205,6 +205,7 @@ begin
   LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
   Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
   Engine.Capabilities := Caps;
+  Engine.ProjectRoot := DiscoverProjectRoot(FileName);
   { GOCCIA_COVERAGE=1: the file runs under coverage (its results must not change) }
   if GetEnvironmentVariable('GOCCIA_COVERAGE') = '1' then
   begin

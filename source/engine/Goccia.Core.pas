@@ -703,6 +703,10 @@ function InterruptPending: Boolean; inline;
 { records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
   error path); call it on the thread, before deep recursion is possible }
 procedure StackGuardInit;
+{ the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
+  call (Goccia.VM SetNativeStackReserve): at most half the stack, and always RESERVE_LEAVES left, so nothing on a stack
+  of that size or less; nothing either where the bounds are unknown }
+procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
 function NativeStackLow: Boolean; noinline;
@@ -894,6 +898,9 @@ const
   SMALL_STACK = 1024 * 1024;
   NATIVE_STACK_PART = 16;
   NESTING_CHECK_PART = 17;
+  { what a host's reserve (StackGuardReserve) never takes: the floors above, the JIT's a little higher, and as much
+    again for the script and the host's preludes }
+  RESERVE_LEAVES = 2 * 1024 * 1024;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
@@ -913,6 +920,11 @@ begin
 end;
 
 procedure StackGuardInit;
+begin
+  StackGuardReserve(0);
+end;
+
+procedure StackGuardReserve(Bytes: PtrUInt);
 var Low, Size: NativeUInt;
 begin
   NativeStackLimit := 0;
@@ -921,6 +933,10 @@ begin
   begin
     NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
     if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
+    if Size <= RESERVE_LEAVES then Bytes := 0
+    else if Bytes > Size - RESERVE_LEAVES then Bytes := Size - RESERVE_LEAVES;
+    if Bytes > Size div 2 then Bytes := Size div 2;
+    Low := Low + Bytes;
     NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
     { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
       Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested

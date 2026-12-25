@@ -470,6 +470,8 @@ begin
   Manifest := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(ParamStr(0)))) + 'provider-nested-manifest.mjs';
   Lines := TStringList.Create;
   Engine := TGocciaEngine.Create;
+  { a set-up call made during a run is part of the run, so its file is judged as the run's }
+  Engine.ProjectRoot := ExtractFileDir(Manifest);
   try
     Lines.Text := 'export default { "host:from-nested": { content: "export default 1;" } };';
     Lines.SaveToFile(Manifest);

@@ -85,6 +85,10 @@ jobs:
       - name: Check formatting
         run: ./format.pas --check
 
+      # Before any build, since build.pas brings the includes up to date itself
+      - name: Check prelude includes
+        run: ./scripts/generate-preludes.pas --check
+
       - name: Check build-system behavior
         run: python3 scripts/test-build-system.py
 
