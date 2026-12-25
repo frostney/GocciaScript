@@ -26,7 +26,9 @@ parser takes, while its output is still defined for most of it.
 - **TypeScript's erased modifiers and `static` come in any order,** repeated too; a second `static` is a name.
   TypeScript's checker reports an order other than its own and a repeat (TS1028, TS1029, TS1030), but its output does
   not depend on either, and the engine took most of them already. `accessor`, `async`, `*`, `get` and `set` stay next
-  to the name, where JavaScript has them: TypeScript's output for `async static m() {}` does not run.
+  to the name, where JavaScript has them: TypeScript's output for `async static m() {}` does not run. In a TypeScript
+  file `static` after `accessor`, which TypeScript reads as a modifier across a line break too, and `get` or `set`
+  after it are refused (TS1029, TS1275), where a JavaScript file reads the word as the field's name.
 - **A checker error is taken when TypeScript's output for it is the source without the types,** and refused when that
   output would drop code the source has or a name it relies on: a `declare` field's initializer (TS1039), decorators
   (TS1206) or computed name that is not a literal or a dotted name (TS1166), and `declare` on a private name, a
