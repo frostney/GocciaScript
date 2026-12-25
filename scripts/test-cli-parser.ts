@@ -10048,8 +10048,12 @@ console.log("A for head with no ';' of its own...");
   // Warning recovery reads every head as the loop options and --compat-var
   // read it, and skips a loop once its head is read: with its kind's warning
   // at `for` while that kind is off, and with the `var` warning at the `var`
-  // while its head declares with `var` and --compat-var is off (#3530).
-  // Without warning recovery each is the error it was.
+  // while its head declares with `var` and --compat-var is off (#3530). A
+  // for(init; test; update) head is that loop's whatever its first token
+  // (#3532), and in module code a head that starts with `await` is no target
+  // (#2782). Without warning recovery each is the error it was: a head that
+  // starts with an operator, or with `using of =`, is read as a target there,
+  // and refused where that reading stops.
   const varWarning = "Warning: 'var' declarations are not supported in GocciaScript";
   const headsReadWhole = [
     {
@@ -10086,6 +10090,48 @@ console.log("A for head with no ';' of its own...");
       kind: "in",
       declaresVar: true,
       without: { message: "Expected expression", line: 1, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that starts with ++",
+      source: 'let x = 0;\nfor (++x; x < 2; x++) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 2, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that starts with !",
+      source: 'let x = 0;\nfor (!x; x < 2; x++) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 2, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that starts with ! before a regular expression holding a semicolon",
+      source: 'let x = 0;\nfor (!/;/.test(";"); x < 1; x++) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 2, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that declares a binding named of with using",
+      source: 'for (using of = null; ; ) { console.log("ran", of); break; }\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 1, column: 15 },
+    },
+    {
+      desc: "a for(;;) head that starts with await, in module code",
+      source: 'export {};\nfor (await 1; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: traditionalDisabled, line: 2, column: 1 },
+    },
+    {
+      desc: "a for(;;) head that starts with await using, in module code",
+      source: 'export {};\nfor (await using r = { [Symbol.asyncDispose]() {} }; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: traditionalDisabled, line: 2, column: 1 },
     },
   ] as const;
 

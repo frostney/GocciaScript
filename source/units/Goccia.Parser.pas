@@ -10015,6 +10015,9 @@ var
   Token: TGocciaToken;
   // The warnings before the head, and where its `var` is, if it has one.
   WarningsBefore, VarLine, VarColumn: Integer;
+  // A head that starts with no declaration, read as a for(;;) head first.
+  ReadAsLoop: Boolean;
+  HeadKind: TForHeadKind;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -10388,8 +10391,32 @@ begin
       // the parse below reads under the goals of the grammar. This is the one
       // caller that asks for the `;` and not for its absence, so the scan
       // reads on past a `/` here, to the `;` or to where the head ends for it.
-      if FTraditionalForLoopsEnabled and not IsAwait and
-         (ClassifyForHead(FCurrent, False, False) = fhkLoop) then
+      // Under warning recovery while traditional loops are off, the scan that
+      // stops at a `/` asks instead: a head in which it finds a `;` of the
+      // head's own is this loop's, as `for (using of = null; ; )` is, and so
+      // is a head that starts with a prefix operator or an `await` operator,
+      // which begins no target, unless it finds where a for-in or for-of head
+      // ends. Each is read as this loop reads it (#3532, #2782). Any other
+      // head goes on to the target, as it does with traditional loops off.
+      // The search that reads past a `/`, which can leave the head (#3085),
+      // runs only for traditional loops.
+      if IsAwait then
+        ReadAsLoop := False
+      else if FTraditionalForLoopsEnabled then
+        ReadAsLoop := ClassifyForHead(FCurrent, False, False) = fhkLoop
+      else if FWarningUnsupportedFeatures then
+      begin
+        HeadKind := ClassifyForHead(FCurrent, False, True);
+        ReadAsLoop := (HeadKind = fhkLoop) or
+          ((HeadKind <> fhkInOrOf) and
+           ((Peek.TokenType in [gttNot, gttBitwiseNot, gttPlus, gttMinus,
+              gttIncrement, gttDecrement, gttTypeof, gttVoid, gttDelete]) or
+            (CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
+             IsAwaitOperatorContext)));
+      end
+      else
+        ReadAsLoop := False;
+      if ReadAsLoop then
       begin
         RewindTo(SavedCurrent);
         Exit(ParseTraditionalForBody(Line, Column, WarningsBefore));
