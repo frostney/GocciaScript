@@ -180,7 +180,7 @@ export function verifyModuleIdentity() {
       symlinkSync(join(project, "fb", "lib.mjs"), join(project, "fa", "lib.mjs"));
       write("lib-main.mjs", ['import "./fa/lib.mjs";']);
       write("virtual-lib-main.mjs", ['import "./fa/vlib.mjs";']);
-      const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm");
+      const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm", "--allow-read=.");
       assert.ok(libOutput.includes("lib imports: real directory | real directory | real directory\n"), libOutput);
       assert.match(libOutput, /^lib meta: file:\/\/\S*\/fb\/lib\.mjs file:\/\/\S*\/fb\/sib\.mjs$/m, libOutput);
 

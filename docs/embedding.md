@@ -98,7 +98,7 @@ The host's globals and modules are installed once, by `PrepareHost(Err)` or by t
 
 A `.cjs` entry is a Script whatever `SourceKind` says, and an import or export declaration in it fails the compile with a `SyntaxError` instead of being linked as `gskScript`'s Script imports are ([ADR 0212](adr/0212-a-cjs-entry-is-always-a-script.md)).
 
-`TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`.
+`TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. Timers that keep starting timers end the run with an error at [the timer limit](errors.md#the-timer-limit), which each run has anew. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`.
 
 An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests` or `RunBenchmarks` called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on an engine of its own on another thread ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
 
@@ -430,7 +430,7 @@ begin
 end;
 ```
 
-`DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself. Nothing exposes a Pascal class or record as a whole: define a function for each thing a script may do with one.
+`DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a value of at most 24 bits (`MAX_NATIVE_DATA`, 16,777,215), which the native reads from `NativeData` before it calls anything else; a larger one is refused with `EArgumentOutOfRangeException`. For more than that, attach an index into a table of the host's own. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself. Nothing exposes a Pascal class or record as a whole: define a function for each thing a script may do with one.
 
 ### Calling a script function
 

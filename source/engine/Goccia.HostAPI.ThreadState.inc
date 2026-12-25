@@ -15,6 +15,8 @@ ThreadStateAdd(TestingInstallV, SizeOf(TestingInstallV), 'Goccia.HostAPI.Testing
 ThreadStateAdd(FireNextV, SizeOf(FireNextV), 'Goccia.HostAPI.FireNextV');
 ThreadStateAdd(DiscardTimersV, SizeOf(DiscardTimersV), 'Goccia.HostAPI.DiscardTimersV');
 ThreadStateAdd(TimerQueue, SizeOf(TimerQueue), 'Goccia.HostAPI.TimerQueue');
+ThreadStateAdd(TimerOneShots, SizeOf(TimerOneShots), 'Goccia.HostAPI.TimerOneShots');
+ThreadStateAdd(TimerIntervals, SizeOf(TimerIntervals), 'Goccia.HostAPI.TimerIntervals');
 ThreadStateAdd(TimerHostTasks, SizeOf(TimerHostTasks), 'Goccia.HostAPI.TimerHostTasks');
 ThreadStateAdd(TimerRearmed, SizeOf(TimerRearmed), 'Goccia.HostAPI.TimerRearmed');
 ThreadStateAdd(SettleTimersV, SizeOf(SettleTimersV), 'Goccia.HostAPI.SettleTimersV');
@@ -54,6 +56,7 @@ ThreadStateAdd(InspectDepth, SizeOf(InspectDepth), 'Goccia.HostAPI.InspectDepth'
 ThreadStateAdd(TestModuleOnly, SizeOf(TestModuleOnly), 'Goccia.HostAPI.TestModuleOnly');
 ThreadStateAdd(TestModuleGen, SizeOf(TestModuleGen), 'Goccia.HostAPI.TestModuleGen');
 ThreadStateAdd(SnapshotState, SizeOf(SnapshotState), 'Goccia.HostAPI.SnapshotState');
+ThreadStateAdd(TimerBudgetStarts, SizeOf(TimerBudgetStarts), 'Goccia.HostAPI.TimerBudgetStarts');
 ThreadStateAdd(BenchApiV, SizeOf(BenchApiV), 'Goccia.HostAPI.BenchApiV');
 ThreadStateAdd(BenchApiRootedGen, SizeOf(BenchApiRootedGen), 'Goccia.HostAPI.BenchApiRootedGen');
 ThreadStateAdd(BenchClockBase, SizeOf(BenchClockBase), 'Goccia.HostAPI.BenchClockBase');

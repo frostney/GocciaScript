@@ -458,7 +458,7 @@ const
   // Capability denials (ADR 0122). %s is the canonical host path; the
   // second %s the directory a grant would name.
   SSuggestReadNotGranted = 'the read capability does not cover %s; grant it with --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
-  SSuggestReadComputed = 'a computed import() specifier is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
+  SSuggestReadComputed = 'the specifier of a computed import() or of ShadowRealm importValue() is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadDenied = 'a read deny (--deny-read or "deny-read" in goccia.json) covers %s';
   SSuggestReadUnresolved = 'the real path of %s has no text form in this process, or the host could not resolve it, ' +
     'so no read scope can describe it and no grant allows it';
