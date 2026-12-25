@@ -185,11 +185,12 @@ test("a signal stops a script that is starting", async () => {
       signal: controller.signal,
       timeoutMs: 30_000,
     });
-    setTimeout(() => controller.abort(), afterMs);
-    const { aborted, exitCode } = await running;
-    assert.equal(aborted, true);
-    // null for a run whose worker had to be stopped, which loses its files
-    assert.notEqual(exitCode, null, `aborted after ${afterMs} ms`);
+    await new Promise((resolve) => setTimeout(resolve, afterMs));
+    const stopped = performance.now();
+    controller.abort();
+    assert.equal((await running).aborted, true);
+    // the engine ended the run, not the host at the end of its 2 s of grace
+    assert.ok(performance.now() - stopped < 2000, `after ${afterMs} ms`);
   }
 });
 
