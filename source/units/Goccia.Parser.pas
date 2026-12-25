@@ -9187,8 +9187,9 @@ end;
 // scanned with the goal the parse would give it: a `/` where an operand is
 // expected, or after a token that ends none (the `}` of a block, the `)` of a
 // statement's head, a keyword such as `typeof`), starts a regular expression,
-// and a `/` after an operand divides. A template literal is stepped over whole
-// (SkipTemplateLiteral). ABlock says the group is a block, as a function's
+// and a `/` after an operand divides. A template literal is stepped over whole,
+// each substitution as a group of its own (SkipTemplate). ABlock says the
+// group is a block, as a function's
 // body is, whose `:` ends a label or a case clause.
 //
 // A function, method or arrow inside the group has a kind of its own, as the
@@ -9202,15 +9203,20 @@ procedure TGocciaParser.SkipToGroupClose(const AOpenType,
 type
   // A function's body the scan is in: the bracket depth while it is open
   // (FScanBracketTop), and the kind of the function around it.
+  // An arrow's expression body (Concise) has no bracket of its own: it ends
+  // at a `,`, a `;` or the `:` of a `?` before it (QuestionCount counts the
+  // `?` it holds), or where ASI ends the statement.
   TSkipFunctionFrame = record
     Level: Integer;
     Concise: Boolean;
+    QuestionCount: Integer;
     SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   end;
   // What the tokens before a `(` say it opens: the parameters of a function
-  // or method of that kind (IsFunction), or of an `async` arrow (ArrowAsync).
+  // (ByKeyword, after `function`) or a method of that kind (IsFunction), or
+  // of an `async` arrow (ArrowAsync).
   TSkipParenHead = record
-    IsFunction, IsAsync, IsGenerator, ArrowAsync: Boolean;
+    IsFunction, ByKeyword, IsAsync, IsGenerator, ArrowAsync: Boolean;
   end;
 var
   Depth: Integer;
@@ -9238,19 +9244,40 @@ var
   // The `[` of each open bracket, and the `[` and `]` of the last closed one.
   BracketOpens: array of Integer;
   BracketCount, LastBracketOpen, LastBracketClose: Integer;
-
-  function NextGoal: TGocciaLexicalGoal;
-  begin
-    if ScanState.NeedsOperand or not ScanState.PreviousWasCompleteOperand then
-      Exit(glgInputElementRegExp);
-    Result := glgInputElementDiv;
-  end;
+  // Whether the brace at each depth holds members, an object literal's or a
+  // class body's, where a name before `(` begins a method; and a `class`
+  // whose body is the next brace at ClassLevel.
+  MemberBraces: array of Boolean;
+  ClassPending: Boolean;
+  ClassLevel: Integer;
 
   function TypeAt(const AIndex: Integer): TGocciaTokenType;
   begin
     if (AIndex < 0) or (AIndex >= FTokens.Count) then
       Exit(gttEOF);
     Result := FTokens[AIndex].TokenType;
+  end;
+
+  function NextGoal: TGocciaLexicalGoal;
+  begin
+    if ScanState.NeedsOperand or not ScanState.PreviousWasCompleteOperand then
+      Exit(glgInputElementRegExp);
+    // Under ASI a line break ends `let a` with no initializer, so a `/` that
+    // starts the next line begins a regular expression, as in a parse
+    // (ADR 0332)
+    if FAutomaticSemicolonInsertion and
+       (TypeAt(FCurrent - 1) = gttIdentifier) and
+       (TypeAt(FCurrent - 2) in [gttLet, gttConst, gttVar]) and
+       HasLineTerminatorBeforePeek then
+      Exit(glgInputElementRegExp);
+    Result := glgInputElementDiv;
+  end;
+
+  // Whether the bracket that holds depth ALevel is a brace with members.
+  function InMemberBrace(const ALevel: Integer): Boolean;
+  begin
+    Result := (ALevel > ScanState.StackBase) and
+      (ALevel - 1 < Length(MemberBraces)) and MemberBraces[ALevel - 1];
   end;
 
   // An unescaped `async` at AIndex, on the line of the token after it.
@@ -9269,6 +9296,7 @@ var
     NameIndex, Before: Integer;
   begin
     Result.IsFunction := False;
+    Result.ByKeyword := False;
     Result.IsAsync := False;
     Result.IsGenerator := False;
     Result.ArrowAsync := False;
@@ -9284,6 +9312,7 @@ var
     if TypeAt(NameIndex) = gttFunction then
     begin
       Result.IsFunction := True;
+      Result.ByKeyword := True;
       Result.IsAsync := IsAsyncAt(NameIndex - 1);
       Exit;
     end;
@@ -9291,6 +9320,7 @@ var
        (TypeAt(NameIndex - 1) = gttFunction) then
     begin
       Result.IsFunction := True;
+      Result.ByKeyword := True;
       Result.IsGenerator := True;
       Result.IsAsync := IsAsyncAt(NameIndex - 2);
       Exit;
@@ -9312,12 +9342,14 @@ var
     if TypeAt(Before) = gttFunction then
     begin
       Result.IsFunction := True;
+      Result.ByKeyword := True;
       Result.IsAsync := IsAsyncAt(Before - 1);
       Exit;
     end;
     if (TypeAt(Before) = gttStar) and (TypeAt(Before - 1) = gttFunction) then
     begin
       Result.IsFunction := True;
+      Result.ByKeyword := True;
       Result.IsGenerator := True;
       Result.IsAsync := IsAsyncAt(Before - 2);
       Exit;
@@ -9338,6 +9370,7 @@ var
       SetLength(Frames, FrameCount * 2 + 4);
     Frames[FrameCount].Level := ALevel;
     Frames[FrameCount].Concise := AConcise;
+    Frames[FrameCount].QuestionCount := 0;
     Frames[FrameCount].SavedInAsyncFunction := FInAsyncFunction;
     Frames[FrameCount].SavedInGeneratorFunction := FInGeneratorFunction;
     Inc(FrameCount);
@@ -9352,6 +9385,59 @@ var
     Dec(FFunctionDepth);
     FInAsyncFunction := Frames[FrameCount].SavedInAsyncFunction;
     FInGeneratorFunction := Frames[FrameCount].SavedInGeneratorFunction;
+  end;
+
+  // Whether the expression an arrow's body is, at the top frame, ends
+  // before the token at the cursor: at a `,` or a `;`, at the `:` of a `?`
+  // before the arrow, or under ASI at a line break before a token that cannot
+  // go on with it.
+  function ConciseBodyEndsAt(const AType: TGocciaTokenType): Boolean;
+  begin
+    Result := (FrameCount > 0) and Frames[FrameCount - 1].Concise and
+      (Frames[FrameCount - 1].Level = FScanBracketTop) and
+      ((AType in [gttComma, gttSemicolon]) or
+       ((AType = gttColon) and (Frames[FrameCount - 1].QuestionCount = 0)) or
+       (FAutomaticSemicolonInsertion and
+        ScanState.PreviousWasCompleteOperand and
+        not TokenCanFollowOperand(AType) and
+        HasLineTerminatorBetween(FTokens[FCurrent - 1], FTokens[FCurrent])));
+  end;
+
+  // Whether a `<` at the cursor can open type parameters or arguments that a
+  // head of a function, method or arrow, or a return type, holds: never
+  // after an operand that a comparison could follow.
+  function AngleMayOpen: Boolean;
+  var
+    NameIndex: Integer;
+  begin
+    if PendingActive and (PendingColon >= 0) and
+       (FScanBracketTop = PendingLevel) then
+      Exit(True);
+    // `<T,>(x) =>`, where an operand starts
+    if ScanState.NeedsOperand or not ScanState.PreviousWasCompleteOperand then
+      Exit(True);
+    NameIndex := FCurrent - 1;
+    // `async <T>(x) =>` and `function <T>(`
+    if IsAsyncAt(NameIndex) or (TypeAt(NameIndex) = gttFunction) or
+       ((TypeAt(NameIndex) = gttStar) and
+        (TypeAt(NameIndex - 1) = gttFunction)) then
+      Exit(True);
+    if not IsIdentifierNameToken(TypeAt(NameIndex)) then
+      Exit(False);
+    // `function name<T>(`
+    if (TypeAt(NameIndex - 1) = gttFunction) or
+       ((TypeAt(NameIndex - 1) = gttStar) and
+        (TypeAt(NameIndex - 2) = gttFunction)) then
+      Exit(True);
+    // A method's name, where a member starts
+    Result := InMemberBrace(FScanBracketTop) and
+      ((TypeAt(NameIndex - 1) in [gttLeftBrace, gttRightBrace, gttSemicolon,
+          gttComma, gttStar, gttHash, gttStatic]) or
+       ((TypeAt(NameIndex - 1) = gttIdentifier) and
+        ((FTokens[NameIndex - 1].Lexeme = KEYWORD_ASYNC) or
+         (FTokens[NameIndex - 1].Lexeme = KEYWORD_GET) or
+         (FTokens[NameIndex - 1].Lexeme = KEYWORD_SET) or
+         (FTokens[NameIndex - 1].Lexeme = KEYWORD_STATIC))));
   end;
 
   // Before the scan state takes the token at the cursor.
@@ -9369,11 +9455,26 @@ var
       else
         PushFrame(FScanBracketTop, True, ArrowAsync, False);
     end
-    else if AType in [gttComma, gttSemicolon] then
-      // A `,` or `;` ends the expression an arrow's body is
-      while (FrameCount > 0) and Frames[FrameCount - 1].Concise and
-            (Frames[FrameCount - 1].Level = FScanBracketTop) do
+    else
+    begin
+      // A `:` that ends an inner body may end outer ones too, or close a `?`
+      // of the next one out
+      while ConciseBodyEndsAt(AType) do
         PopFrame;
+      if (FrameCount > 0) and Frames[FrameCount - 1].Concise and
+         (Frames[FrameCount - 1].Level = FScanBracketTop) then
+        if AType = gttQuestion then
+          Inc(Frames[FrameCount - 1].QuestionCount)
+        else if AType = gttColon then
+          Dec(Frames[FrameCount - 1].QuestionCount);
+    end;
+
+    if (AType = gttClass) and
+       not (TypeAt(FCurrent - 1) in [gttDot, gttOptionalChaining]) then
+    begin
+      ClassPending := True;
+      ClassLevel := FScanBracketTop;
+    end;
 
     // Inside the type arguments of a return type, as `Promise<{ a: T }>`,
     // no `{` opens the body and no `,` ends the head
@@ -9399,7 +9500,11 @@ var
               Peek)) then
         begin
           PendingActive := False;
-          if PendingHead.IsFunction then
+          // A method's body follows its name only where members stand:
+          // under ASI, `f(x)` and a block on the next line are a call and a
+          // block
+          if PendingHead.IsFunction and
+             (PendingHead.ByKeyword or InMemberBrace(PendingLevel)) then
           begin
             BodyAfter := True;
             BodyAsync := PendingHead.IsAsync;
@@ -9448,7 +9553,7 @@ var
       if AngleDepth < 0 then
         AngleDepth := 0;
     end
-    else if (AType = gttLess) and (AngleDepth = 0) then
+    else if (AType = gttLess) and (AngleDepth = 0) and AngleMayOpen then
     begin
       AngleDepth := 1;
       AngleLevel := FScanBracketTop;
@@ -9456,9 +9561,54 @@ var
     end;
   end;
 
+  // Steps over the template literal at the cursor. Each substitution is a
+  // group of this step's own, read with the goals and the function kinds
+  // around it, up to the `}` that closes it; the part after that `}` is read
+  // again as the template's continuation, as ParseTemplateLiteral reads it.
+  procedure SkipTemplate(const AType: TGocciaTokenType);
+  var
+    SavedStackTop: Integer;
+  begin
+    Advance;
+    if AType = gttTemplate then
+      Exit;
+    SavedStackTop := FScanBracketTop;
+    // The groups a scan has open around a substitution are not recorded (see
+    // PopScanBracket).
+    FScanRecordableFrom := FScanBracketTop;
+    try
+      repeat
+        EnterNesting;
+        try
+          SkipToGroupClose(gttLeftBrace, gttRightBrace, False);
+        finally
+          LeaveNesting;
+        end;
+        // An unterminated substitution leaves the cursor at the end
+        if not Check(gttRightBrace) then
+          Exit;
+        Advance;
+      until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+    finally
+      FScanBracketTop := SavedStackTop;
+      if FScanRecordableFrom > FScanBracketTop then
+        FScanRecordableFrom := FScanBracketTop;
+    end;
+  end;
+
   // After the scan state took the token at the cursor.
   procedure AfterToken(const AType: TGocciaTokenType);
   begin
+    if AType = gttLeftBrace then
+    begin
+      if Length(MemberBraces) < FScanBracketTop then
+        SetLength(MemberBraces, FScanBracketTop * 2);
+      MemberBraces[FScanBracketTop - 1] :=
+        (FScanBracketStack[FScanBracketTop - 1].Kind = sbkObjectBrace) or
+        (ClassPending and (ClassLevel = FScanBracketTop - 1));
+      if ClassPending and (ClassLevel = FScanBracketTop - 1) then
+        ClassPending := False;
+    end;
     if BodyAfter and (AType = gttLeftBrace) then
       PushFrame(FScanBracketTop, False, BodyAsync, BodyGenerator);
     BodyAfter := False;
@@ -9534,6 +9684,8 @@ begin
   BracketCount := 0;
   LastBracketOpen := -1;
   LastBracketClose := -1;
+  ClassPending := False;
+  ClassLevel := -1;
   InitScanLexicalState(ScanState);
   if ABlock then
     PushScanBracket(sbkBlockBrace, -1);
@@ -9564,7 +9716,7 @@ begin
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
         AfterTopLevelAwait := False;
-        SkipTemplateLiteral;
+        SkipTemplate(CurrentType);
         FinishScanTemplate(ScanState);
         AfterToken(CurrentType);
         Continue;

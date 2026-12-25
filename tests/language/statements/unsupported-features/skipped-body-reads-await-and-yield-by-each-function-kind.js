@@ -65,6 +65,26 @@ describe.runIf(hasGoccia)("a skipped body reads await and yield by each function
     expect(after).toBe(2);
   });
 
+  test("an arrow's expression body ends where its expression ends", () => {
+    async function f(c) {
+      const r = c ? () => 1 : await /}/;
+      const s = c ? (x) => x ? 1 : 2 : await /}/;
+      const t = a < b, g = async x => await /}/;
+      return [r, s, t, g];
+    }
+    const after = 9 / 3;
+    expect(after).toBe(3);
+  });
+
+  test("a template's substitutions read by the function around them", () => {
+    async function f(x) {
+      return `${ await /\// } and ${ (() => { if (x) {} return /}/.test(x) })() } and ${ x / 2 }`;
+    }
+    function* g() { yield `${ yield /\// }`; }
+    const after = 12 / 4;
+    expect(after).toBe(3);
+  });
+
   test("the kind around a nested function comes back after its body", () => {
     async function f() {
       function g() { return 1 }

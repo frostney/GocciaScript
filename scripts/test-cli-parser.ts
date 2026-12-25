@@ -770,61 +770,29 @@ console.log("What a decorator may be...");
 
 console.log("A body that warning mode skips...");
 {
-  // A function's body that --warning-unsupported-features skips is stepped
-  // over with the goal each token needs: a `/` after an operand divides, and
-  // one where an operand starts begins a regular expression. Read as one,
-  // `4 / 2` ran on to the end of the line as an unterminated regular
-  // expression, or to the next `/`, which took the body's `}` with it. The
-  // tests under tests/language/statements/unsupported-features hold the rows
-  // in a script; these hold the ones a module has.
-  const flags = ["--warning-unsupported-features", "--source-type=module"];
-  const sources = [
-    "export function f() { const a = 4 / 2 }\nconsole.log(8 / 4);\n",
-    "export default function () { let a = 4; a /= 2; return /[/{]/.test(`${a / 2}}`) }\nconsole.log(8 / 4);\n",
-    "export async function f() { await /}/; return 4 / 2 }\nconsole.log(8 / 4);\n",
-    "export function* g() { yield /}/; const a = 4 / 2 }\nconsole.log(8 / 4);\n",
-    // A function nested in the body reads await and yield by its own kind
-    "export function f() { const g = async () => { await /{/ }; function* h() { yield /{/ } return 4 / 2 }\nconsole.log(8 / 4);\n",
-  ];
-  for (const source of sources) {
-    const res = runLoaderJson(source, flags);
-    if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "2\n")
-      throw new Error(`${JSON.stringify(source)} (${mode(flags)}) should skip the function and print 2, ` +
-        `got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
-  }
-
-  // Under ASI a line break ends a skipped function's complete return type, as
-  // it ends one that is read: an overload signature, after which a regular
-  // expression starts the next statement, and a body on the next line.
-  const asiTmp = mkdtemp("goccia-skipped-signature-");
-  try {
-    const casePath = join(asiTmp, "case.ts");
-    writeFileSync(casePath, 'function parse(input: string): string\n/x/.test("x") && console.log(8 / 4)\n' +
-      'function f(): number\n{ return 4 / 2 }\nconsole.log("after")\n');
-    const asiFlags = ["--warning-unsupported-features", "--compat-asi"];
-    const res = runLoaderJson("", [...asiFlags, casePath]);
-    if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "2\nafter\n")
-      throw new Error(`skipped signatures under ASI (case.ts, ${mode(asiFlags)}) should print 2 and after, ` +
-        `got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
-  } finally {
-    clean(asiTmp);
-  }
-
-  // The step over a body stays linear: one parse of a body eight times as
-  // long takes about as long as eight of the shorter one, in one process
-  // (scripts/test-cli/growth.ts). Function() parses with the warning policy
-  // of the run.
+  // A body that --warning-unsupported-features skips is stepped over with the
+  // goal each token needs, which the tests under
+  // tests/language/statements/unsupported-features and
+  // tests/language/asi/unsupported-features check. The step stays linear: one
+  // parse of a body eight times as long takes about as long as eight of the
+  // shorter one, in one process (scripts/test-cli/growth.ts). Function()
+  // parses with the warning policy of the run and skips the body of a
+  // `for (;;)` loop there, through the same step as a function's body; a
+  // function declaration it reads instead. On x86_64 Linux one parse of
+  // 4,000 lines took 1.14 times as long as eight of 500, and with a copy
+  // that looks back over every earlier token at each `(` 7.86 times;
+  // neither was measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-skipped-body-");
   try {
-    expectGrowsLinearly("a function body that warning mode skips", tmp, {
+    expectGrowsLinearly("a body that warning mode skips", tmp, {
       source: `const prepare = (size) =>
-  "function f(a, b) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); function* g() { yield /{/ }\\n".repeat(size) + "}\\n";
-const work = (text) => Function(text);`,
+  "for (;;) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); function* g() { yield /{/ }\\n".repeat(size) + "}\\n";
+const work = (text) => Function("a", "b", text);`,
       unit: "lines",
       run: "parse",
       runs: "parses",
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
-    }, 2000, { bound: 2.5, timeout: 180_000 });
+    }, 500, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
