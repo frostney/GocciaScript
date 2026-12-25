@@ -51,6 +51,9 @@ const
   {$ELSE}
     {$ERROR Declare the open(2) and *at(2) constants for this host in FileUtils}
   {$IFEND}
+  { fcntl(2)'s close-on-exec descriptor flag: 1 on Linux, Darwin and FreeBSD,
+    and missing from FPC's Linux BaseUnix. }
+  HOST_FD_CLOEXEC = 1;
 {$IFEND}
 
 function FindAllFiles(const ADirectory: string; const AFileExtension: string): TStringList; overload;
@@ -2515,7 +2518,7 @@ begin
   end;
   { dup does not carry close-on-exec over, so the duplicate gets it as every
     other descriptor here does }
-  if fpFcntl(Duplicate, F_SETFD, FD_CLOEXEC) < 0 then
+  if fpFcntl(Duplicate, F_SETFD, HOST_FD_CLOEXEC) < 0 then
   begin
     AError := SysErrorMessage(fpgeterrno);
     fpClose(Duplicate);
