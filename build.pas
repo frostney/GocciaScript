@@ -1552,15 +1552,15 @@ begin
   BuildEngineProgram('source/app/GocciaScriptLoaderBare.dpr', 'loaderbare', 'build' + DirectorySeparator + 'GocciaScriptLoaderBare');
 end;
 
-{ generate: writes the sources the engine programs generate (the version include, which every run writes, the JS
-  preludes and the test262 corrections) and builds nothing. CI's compile-programs.py runs it before it builds several
+{ generate: brings the sources the engine programs are built from up to date (the version include, which every run
+  writes, the committed prelude includes and the test262 corrections) and builds nothing. CI's compile-programs.py runs it before it builds several
   engine programs at once: each build then finds them unchanged and writes none of them while another one's compiler
   reads them, so no build compiles a unit again because a file it read was replaced in the meantime. }
 procedure GenerateEngineSources;
 begin
   UpdateEnginePreludes;
   GenerateTest262Corrections;
-  WriteLn('Generated the engine programs'' sources in ', GocciaGeneratedDirectory);
+  WriteLn('The engine programs'' generated sources are up to date in source/generated and ', GocciaGeneratedDirectory);
 end;
 
 { listingscan: two FPC miscompiles that only the generated code shows, both fixed in fpc-toolchain's 3.3.1+10 and kept
