@@ -705,6 +705,67 @@ console.log("Decorators before and after export early errors...");
     assertSyntaxError(source, desc, args, { messageIncludes: message, line: 3 });
 }
 
+// -- What a decorator may be (#3471) --------------------------------------------
+
+console.log("What a decorator may be...");
+{
+  // tc39/ecma262#2417, Decorators: a decorator is `@` and an
+  // IdentifierReference, names and private names joined by `.`, one call of
+  // that, or `( Expression )`. A token after the `@` that starts none of these
+  // is refused where it stands, and so is a token that would go on with an
+  // expression past the end of one: `.`, `?.`, `(`, a template, and a `[`
+  // where it starts no computed member name. Babel's parser (decorators
+  // 2023-11 with allowCallParenthesized off, its reading of the grammar)
+  // refuses each row at the same token. Each row runs through stdin, `.js`
+  // and `.ts`, in every place a decorator stands.
+  const grammar = 'A decorator is a name, names joined by ".", one call of them, or an expression in parentheses';
+  const after = 'console.log("after");\n';
+  // The decorator after its `@`, and the offset of the refused token in it.
+  const decorators: [string, number][] = [
+    ["1", 0], ['"s"', 0], ["[d]", 0], ["/re/", 0], ["new d()", 0], ["this", 0], ["this.d", 0], ["super.d", 0],
+    ["import.meta", 0], ["d?.e", 1], ["d`x`", 1], ["d()()", 3], ["d().e", 3], ["d.e().f", 5], ["(d)()", 3],
+    ["(d).e", 3], ["(d)`x`", 3], ["(d)?.e", 3], ["d()`x`", 3],
+  ];
+  // Where a decorator stands: the text before its `@` on line 2 and after it.
+  const places: { where: string; before: string; after: string; flags: string[] }[] = [
+    { where: "on a class declaration", before: "", after: " class C {}", flags: [] },
+    { where: "on a class expression", before: "const K = ", after: " class {};", flags: [] },
+    { where: "before export", before: "", after: " export class C {}", flags: ["--source-type=module"] },
+    { where: "after export", before: "export ", after: " class C {}", flags: ["--source-type=module"] },
+    { where: "after export default", before: "export default ", after: " class {}", flags: ["--source-type=module"] },
+    { where: "on a method", before: "class C { ", after: " m() {} }", flags: [] },
+    { where: "on a static field", before: "class C { ", after: " static x = 1; }", flags: [] },
+    { where: "on an accessor", before: "class C { ", after: " accessor x = 1; }", flags: [] },
+    { where: "on a getter", before: "class C { ", after: " get g() { return 1; } }", flags: [] },
+    { where: "on a private method", before: "class C { ", after: " #p() {} }", flags: [] },
+  ];
+  const tmp = mkdtemp("goccia-decorator-grammar-");
+  try {
+    for (const [decorator, offset] of decorators)
+      for (const place of places) {
+        const source = `const d = (c) => c;\n${place.before}@${decorator}${place.after}\n${after}`;
+        refused(`@${decorator} ${place.where}`, source, place.flags,
+          { message: grammar, line: 2, column: place.before.length + 2 + offset }, tmp);
+      }
+    // A `[` after a decorator starts a computed member name in a class body,
+    // and nothing outside one.
+    for (const place of places.slice(0, 5)) {
+      const source = `const d = (c) => c;\n${place.before}@d[0]${place.after}\n${after}`;
+      refused(`@d[0] ${place.where}`, source, place.flags,
+        { message: grammar, line: 2, column: place.before.length + 3 }, tmp);
+    }
+    // In an async function `await` is no name.
+    refused("@await in an async method", `class A { async g() { @await class C {} } }\n${after}`, [],
+      { message: grammar, line: 1, column: 24 }, tmp);
+    // A refused decorator stops the file before any of it runs.
+    const runsNothing = runLoaderJson(`console.log("before");\nconst d = (c) => c;\n@1 class C {}\n`, []);
+    if (runsNothing.json.output?.length)
+      throw new Error(`a refused decorator should stop the file before it runs, got ${JSON.stringify(runsNothing.json.output)}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- A body that warning mode skips (#3477) -------------------------------------
 
 console.log("A body that warning mode skips...");

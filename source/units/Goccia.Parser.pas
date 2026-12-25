@@ -1060,8 +1060,10 @@ type
       const AStart: TGocciaToken = nil): TGocciaStatement;
     function DecoratedClassDeclaration(const ADecorators: TGocciaDecoratorList;
       const AStart: TGocciaToken): TGocciaStatement;
-    function ParseDecorators: TGocciaDecoratorList;
-    function ParseDecoratorExpression: TGocciaExpression;
+    function ParseDecorators(
+      const AInClassBody: Boolean = False): TGocciaDecoratorList;
+    function ParseDecoratorExpression(
+      const AInClassBody: Boolean): TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
     function ImportDeclaration: TGocciaStatement;
     function ExportDeclaration(
@@ -1194,6 +1196,8 @@ const
     'Use explicit property access, or enable --compat-non-strict-mode';
   SUnexpectedEvalOrArgumentsInStrictMode =
     'Unexpected eval or arguments in strict mode';
+  SDecoratorGrammar = 'A decorator is a name, names joined by ".", one ' +
+    'call of them, or an expression in parentheses';
   // The tokens that start an operand of await, apart from names, `<` and a
   // regular expression: those that cannot follow a variable named `await` on
   // its line, and those that go on with the expression after such a name.
@@ -11546,28 +11550,92 @@ begin
       SourceSpanAtPosition(Line, Column));
 end;
 
-// TC39 proposal-decorators
-function TGocciaParser.ParseDecoratorExpression: TGocciaExpression;
+// tc39/ecma262#2417, Decorators:
+//   Decorator : @ DecoratorMemberExpression | @ DecoratorParenthesizedExpression
+//     | @ DecoratorCallExpression
+//   DecoratorMemberExpression : IdentifierReference
+//     | DecoratorMemberExpression . IdentifierName
+//     | DecoratorMemberExpression . PrivateIdentifier
+//   DecoratorParenthesizedExpression : ( Expression[+In] )
+//   DecoratorCallExpression : DecoratorMemberExpression Arguments
+// A token after the `@` that starts none of these, and a token that would go
+// on with an expression past the end of one (`.`, `?.`, `(`, a template, or a
+// `[` outside a class body, where it starts no computed member name), is a
+// SyntaxError where it stands (#3471). Any other expression goes in
+// parentheses.
+function TGocciaParser.ParseDecoratorExpression(
+  const AInClassBody: Boolean): TGocciaExpression;
 var
   Arguments: TObjectList<TGocciaExpression>;
   Arg: TGocciaExpression;
   PropertyName: string;
   Line, Column: Integer;
-  CalleeEnd: TGocciaToken;
+  CalleeEnd, Token: TGocciaToken;
   SpreadSpan: TGocciaSourceSpan;
+
+  // `await` where it is the operator and `yield` in a generator are no
+  // IdentifierReference (ES2026 §13.1). At the top level of a source whose
+  // goal is still being detected, ValidateIdentifierReference holds `await`
+  // back until the goal is known.
+  function IsOperatorKeyword(const AToken: TGocciaToken): Boolean;
+  begin
+    if AToken.Lexeme = KEYWORD_YIELD then
+      Exit(FInGeneratorFunction > 0);
+    if AToken.Lexeme <> KEYWORD_AWAIT then
+      Exit(False);
+    Result := IsAwaitOperatorContext and
+      not (FDetectModuleGoal and not FModuleSource and (FFunctionDepth = 0) and
+           (FStaticBlockFunctionDepth < 0));
+  end;
+
 begin
   if Match(gttLeftParen) then
   begin
     Result := Expression;
     Consume(gttRightParen, 'Expected ")" after decorator expression',
       SSuggestCloseParenDecoratorExpression);
-    Exit;
-  end;
-
-  Result := Primary;
-
-  while True do
+  end
+  else
   begin
+    if not (IsIdentifierBindingToken(Peek.TokenType) or
+            (Check(gttLet) and EffectiveNonStrictModeEnabled)) then
+      RaiseSyntaxErrorAtCursor(SDecoratorGrammar,
+        SSuggestDecoratorParenthesized);
+    if not Check(gttLet) then
+      ValidateIdentifierReference(Peek);
+    if IsOperatorKeyword(Peek) then
+      RaiseSyntaxErrorAtCursor(SDecoratorGrammar,
+        SSuggestDecoratorParenthesized);
+    Token := Advance;
+    Result := TGocciaIdentifierExpression.Create(Token.Lexeme, Token.Span);
+    while Match(gttDot) do
+    begin
+      Line := Previous.StartLine;
+      Column := Previous.Column;
+      if Match(gttHash) then
+      begin
+        PropertyName := Consume(gttIdentifier,
+          'Expected private field name after "#"',
+          SSuggestPrivateFieldMustFollow).Lexeme;
+        RecordPrivateNameReference(PropertyName, Previous.StartLine,
+          Previous.Column);
+        Result := TGocciaPrivateMemberExpression.Create(
+          Result, PropertyName, SourceSpanAtPosition(Line, Column));
+      end
+      else
+      begin
+        if IsIdentifierNameToken(AskedTokenType) then
+          PropertyName := Advance.Lexeme
+        else
+          RaiseSyntaxErrorAtCursor('Expected property name after "."',
+            SSuggestPropertyNameIdentifier);
+        Result := TGocciaMemberExpression.Create(
+          Result, PropertyName, False, SourceSpanFromToken(Previous));
+      end;
+      // A link counts once it is parsed, as in Call.
+      CountChainLink;
+    end;
+
     if Check(gttLeftParen) then
     begin
       { Read before Advance consumes the `(`, as in Call. }
@@ -11592,46 +11660,26 @@ begin
         end;
         Consume(gttRightParen, 'Expected ")" after arguments',
           SSuggestCloseParenArguments);
-        Result := TGocciaCallExpression.Create(Result, Arguments,
-          SourceSpanFromToken(CalleeEnd));
-        NoteDirectEvalCandidate(TGocciaCallExpression(Result));
       except
         Arguments.Free;
         raise;
       end;
-    end
-    else if Match(gttDot) then
-    begin
-      Line := Previous.StartLine;
-      Column := Previous.Column;
-      if Match(gttHash) then
-      begin
-        PropertyName := Consume(gttIdentifier,
-          'Expected private field name after "#"',
-          SSuggestPrivateFieldMustFollow).Lexeme;
-        RecordPrivateNameReference(PropertyName, Previous.StartLine, Previous.Column);
-        Result := TGocciaPrivateMemberExpression.Create(
-          Result, PropertyName, SourceSpanAtPosition(Line, Column));
-      end
-      else
-      begin
-        if IsIdentifierNameToken(AskedTokenType) then
-          PropertyName := Advance.Lexeme
-        else
-          RaiseSyntaxErrorAtCursor('Expected property name after "."',
-            SSuggestPropertyNameIdentifier);
-        Result := TGocciaMemberExpression.Create(
-          Result, PropertyName, False, SourceSpanFromToken(Previous));
-      end;
-    end
-    else
-      Break;
-    // A link counts once its arguments are parsed, as in Call.
-    CountChainLink;
+      Result := TGocciaCallExpression.Create(Result, Arguments,
+        SourceSpanFromToken(CalleeEnd));
+      NoteDirectEvalCandidate(TGocciaCallExpression(Result));
+      CountChainLink;
+    end;
   end;
+
+  if Check(gttDot) or Check(gttOptionalChaining) or Check(gttLeftParen) or
+     Check(gttTemplate) or Check(gttTemplateHead) or
+     (not AInClassBody and Check(gttLeftBracket)) then
+    RaiseSyntaxErrorAtCursor(SDecoratorGrammar,
+      SSuggestDecoratorParenthesized);
 end;
 
-function TGocciaParser.ParseDecorators: TGocciaDecoratorList;
+function TGocciaParser.ParseDecorators(
+  const AInClassBody: Boolean): TGocciaDecoratorList;
 begin
   SetLength(Result, 0);
   while Check(gttAt) do
@@ -11641,7 +11689,7 @@ begin
     // Each decorator is a tree of its own: its chain links must not add up
     // with those of the decorators beside it (see LeaveNesting).
     EnterNesting;
-    Result[High(Result)] := ParseDecoratorExpression;
+    Result[High(Result)] := ParseDecoratorExpression(AInClassBody);
     LeaveNesting;
   end;
 end;
@@ -13180,7 +13228,7 @@ begin
       // A member's range starts at its first decorator.
       EnsureToken(FCurrent, glgInputElementDiv);
       MemberRangeStart := Peek.Span.StartOffset;
-      MemberDecorators := ParseDecorators;
+      MemberDecorators := ParseDecorators(True);
       EnsureToken(FCurrent, glgInputElementDiv);
       IsAccessor := False;
       MemberStartLine := Peek.StartLine;
