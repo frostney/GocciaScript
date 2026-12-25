@@ -8,6 +8,9 @@ description: >
 features: [Goccia.gc]
 ---*/
 
+// a module, for import.meta
+export {};
+
 const refusal = (fn) => {
   try {
     fn();
