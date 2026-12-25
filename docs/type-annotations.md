@@ -331,6 +331,8 @@ const pick = c ? (x: number): number => x : (y: number) => -y; // return-typed a
 const make = c ? (l) => ({ a: 1 }) : (l) => 2;                 // `({ a: 1 })` is the body
 ```
 
+To find where the arrow's body ends, the type syntax in it is read as the parse reads it, so its `,`, `?` and `:` end nothing: a call's, a value's or a `new` expression's type arguments, and the type of an `as` or `satisfies` assertion. `c ? (x): number => f<string, number>(x) : b` and `c ? (x): unknown => x as Map<string, number> : 0` are return-typed arrows, in an arrow function's parameter default too ([ADR 0351](adr/0351-type-arguments-are-read-wherever-typescript-reads-them.md)).
+
 ## Operators After `as` and `satisfies`
 
 An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`. `as` and `satisfies` sit on the line of the value they assert: at the start of a line each is an ordinary name ([Language](language.md#automatic-semicolon-insertion)).

@@ -33,6 +33,11 @@ list with a comma ended the body at the comma, so `c ? (x): T => f<string, numbe
 - **The list is erased and recorded on the value,** as an `as` assertion is (`takInstantiation`), so `goccia:ast` reports a
   `TSInstantiationExpression` around it and the parser can tell the value from a reference: it is no assignment, update,
   destructuring or parameter target, as in TypeScript.
+- **The probe that finds the end of a return-typed arrow's body reads type syntax with the parse's own readers:** a
+  call's, a value's and a `new` expression's type arguments, the type of an `as` or `satisfies` assertion, and a generic
+  arrow's type parameters, each only outside every bracket. It keeps counting brackets for the rest, so a chain of such
+  conditionals is read once, as before. Its type argument reads share one record of what each `<` opens, so a line of
+  comparisons in the body is read once too.
 
 ## Consequences
 
@@ -42,3 +47,5 @@ list with a comma ended the body at the comma, so `c ? (x): T => f<string, numbe
   these comparisons, where TypeScript's `.tsx` reads the list.
 - Every `<` after an operand in a TypeScript file was already read by the call's reader; the value's rule asks the same
   read a wider question, so it adds no reads.
+- The body probe reads each type argument list in the body once more than the parse does, and each asserted type once
+  more, as it already read each token of the body.

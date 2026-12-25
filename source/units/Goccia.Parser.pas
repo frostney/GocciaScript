@@ -1258,6 +1258,21 @@ const
   AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace,
     gttExtends];
 
+  // What ends the type of an `as` or `satisfies` assertion
+  // (CollectExpressionTypeAnnotation).
+  ASSERTED_TYPE_TERMINATORS: array[0..46] of TGocciaTokenType = (
+    gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
+    gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
+    gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
+    gttLess, gttLessEqual, gttGreater, gttGreaterEqual,
+    gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
+    gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
+    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
+    gttPercentAssign, gttPowerAssign, gttLeftShiftAssign, gttRightShiftAssign,
+    gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
+    gttBitwiseXorAssign, gttNullishCoalescingAssign,
+    gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs);
+
   // What makes type arguments a call's or a tagged template's: a '(' or a
   // template after them. A class's `extends` expression, ambient or not, goes
   // on past type arguments only before one of these (#3115).
@@ -14132,12 +14147,25 @@ end;
 // '?' of its own, or — after a complete operand — a token on a new line that
 // cannot continue the expression (the automatic semicolon insertion boundary).
 // A block arrow body is a brace group, so `=> { ... }` skips whole too.
+//
+// Type syntax outside every bracket is stepped over as the parse reads it, so
+// that its ',', '?' and ':' end nothing: a call's, a value's or a `new`
+// expression's type arguments, through the readers the parse uses; the type
+// of an `as` or `satisfies` assertion, through the parse's own collector; and
+// a generic arrow function's type parameters (#3475). `f<string, number>(x)`,
+// `x as Map<string, number>` and `<A, B>(y: A) => y` are one operand each. The
+// readers share one record of what each '<' opens, so a line of comparisons
+// `a < b < c ...` is read once.
 procedure TGocciaParser.SkipAssignmentExpressionForProbe;
 var
   Depth, QuestionDepth: Integer;
   ScanState: TScanLexicalState;
   Token: TGocciaToken;
   CurrentType: TGocciaTokenType;
+  // Whether the tokens since a `new` outside every bracket can still be its
+  // callee, whose type arguments are a constructor's.
+  InNewCallee: Boolean;
+  Starts: TGocciaTypeArgumentStarts;
 
   // Whether a token on a new line can follow a complete operand within the
   // same expression: a binary, assignment or conditional operator, a call,
@@ -14156,9 +14184,70 @@ var
     end;
   end;
 
+  // The type arguments at the cursor, if the parse reads its '<' as theirs.
+  function SkipTypeArguments: Boolean;
+  var
+    TypeArguments: TGocciaTypeRangeArray;
+    Instantiation: Boolean;
+  begin
+    if not Assigned(Starts) then
+      Starts := TGocciaTypeArgumentStarts.Create;
+    if InNewCallee then
+      Result := TryCollectNewExpressionTypeArguments(TypeArguments, Starts)
+    else
+      Result := TryCollectCallExpressionTypeArguments(TypeArguments,
+        Instantiation, False, Starts);
+  end;
+
+  // The type parameters of a generic arrow function at the cursor, where an
+  // operand starts, as Primary reads them (SkipToGenericArrowParameters), up
+  // to the '(' of its parameters.
+  function SkipTypeParameters: Boolean;
+  var
+    SavedCurrent: Integer;
+    SavedLexer: TGocciaLexerCheckpoint;
+  begin
+    SavedCurrent := FCurrent;
+    if Assigned(FLexer) then
+      SavedLexer := FLexer.CreateCheckpoint;
+    Result := (CollectGenericParameters(False) <> '') and
+      CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv);
+    if not Result then
+    begin
+      RewindTo(SavedCurrent);
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
+    end;
+  end;
+
+  // From the `as` or `satisfies` at the cursor over the type it asserts, as
+  // TryParseTypeAssertion reads it. False where the parse would report an
+  // error in the type.
+  function SkipAssertedType: Boolean;
+  var
+    IsAs: Boolean;
+  begin
+    IsAs := Peek.TokenType = gttAs;
+    Advance;
+    if IsAs and Check(gttConst) then
+    begin
+      Advance;
+      Exit(True);
+    end;
+    try
+      Result := CollectTypeAnnotationTokens(ASSERTED_TYPE_TERMINATORS,
+        KEYWORD_IS, KEYWORD_SATISFIES, False, True, '', False) <> '';
+    except
+      on E: TGocciaSyntaxError do
+        Result := False;
+    end;
+  end;
+
 begin
   Depth := 0;
   QuestionDepth := 0;
+  InNewCallee := False;
+  Starts := nil;
   InitScanLexicalState(ScanState);
   ScanState.RecordsGroups := True;
   try
@@ -14190,6 +14279,55 @@ begin
         if not ScanState.NeedsOperand and HasLineTerminatorBetween(Previous, Token) and
            not ContinuesExpression(Token) then
           Exit;
+
+        if ScanState.NeedsOperand and (CurrentType = gttLess) and
+           SkipTypeParameters then
+        begin
+          InNewCallee := False;
+          Continue;
+        end;
+        if not ScanState.NeedsOperand then
+        begin
+          if (CurrentType = gttLess) and SkipTypeArguments then
+          begin
+            // A template after a constructor's type arguments is still its
+            // callee's, `new A<B>`t`()`.
+            InNewCallee := InNewCallee and
+              (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               [gttTemplate, gttTemplateHead]);
+            ScanState.NeedsOperand := False;
+            ScanState.PreviousWasCompleteOperand := True;
+            Continue;
+          end;
+          if ((CurrentType = gttAs) or
+              ((CurrentType = gttIdentifier) and
+               (Token.Lexeme = KEYWORD_SATISFIES))) and
+             not HasLineTerminatorBetween(Previous, Token) then
+          begin
+            if not SkipAssertedType then
+              Exit;
+            InNewCallee := False;
+            ScanState.NeedsOperand := False;
+            ScanState.PreviousWasCompleteOperand := True;
+            Continue;
+          end;
+        end;
+
+        // `new`, then the name or the group it constructs, members and
+        // templates, until its arguments or anything else.
+        case CurrentType of
+          gttNew:
+            InNewCallee := True;
+          gttDot, gttHash, gttLeftBracket, gttTemplate, gttTemplateHead:
+            ;
+          gttLeftParen:
+            InNewCallee := InNewCallee and (Previous.TokenType = gttNew);
+        else
+          InNewCallee := InNewCallee and
+            (IsIdentifierNameToken(CurrentType) or
+             (CurrentType in [gttThis, gttSuper])) and
+            (Previous.TokenType in [gttNew, gttDot, gttHash]);
+        end;
       end;
 
       if CurrentType in [gttTemplateHead, gttTemplate] then
@@ -14214,6 +14352,7 @@ begin
     end;
   finally
     EndScanLexicalState(ScanState);
+    Starts.Free;
   end;
 end;
 
@@ -18594,18 +18733,7 @@ begin
   else
     LoopSeparator := '';
   StartIndex := FCurrent;
-  Result := CollectTypeAnnotationTokens([
-    gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
-    gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
-    gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
-    gttLess, gttLessEqual, gttGreater, gttGreaterEqual,
-    gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
-    gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttLeftShiftAssign, gttRightShiftAssign,
-    gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
-    gttBitwiseXorAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
+  Result := CollectTypeAnnotationTokens(ASSERTED_TYPE_TERMINATORS,
     KEYWORD_IS, KEYWORD_SATISFIES, False, True, LoopSeparator, True);
   // An assertion is a committed parse, so its type is held to type syntax as
   // an annotation's is.

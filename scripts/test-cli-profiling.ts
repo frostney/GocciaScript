@@ -588,6 +588,33 @@ export function verifyArrowProbeBound(): void {
       if (!(short > 0) || long > short * 2.5)
         throw new Error(`"${open}${inner}${close}" (.${extension}) must cost arrow probe tokens in proportion to its size: ${short} at 150 levels, ${long} at 300`);
     }
+
+    // The probe reads the type syntax in a return-typed arrow's body as the
+    // parse does (#3475, ADR 0351): its type argument lists count as
+    // type-argument probe tokens and the rest as arrow probe tokens, and each
+    // stays in proportion to the size of a chain of such conditionals, a nest
+    // of them, and a line of comparisons in one body.
+    const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
+    const bodies: [string, (n: number) => string, number][] = [
+      ["a chain of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies asserting a type with two arguments", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
+      ["a chain of bodies constructing with two type arguments", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies that are generic arrows", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
+      ["a nest of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
+      ["a nest of bodies asserting a type with two arguments", (n) => `${"c ? (p): T => c ? (q): T => x as Map<string, number> : ".repeat(n)}1${" : 1".repeat(n)}`, 75],
+      ["a line of comparisons in a body", (n) => `c ? (p): T => ${"a < ".repeat(n)}b : 1`, 1000],
+      ["a line of comparisons before a call in a body", (n) => `c ? (p): T => ${"a < ".repeat(n)}b > (1) : 1`, 1000],
+    ];
+    for (const [what, text, size] of bodies) {
+      const [short, long] = [size, size * 2].map((n) =>
+        compileCounters(tmp, `body-${n}`, "ts", `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.ts)`));
+      for (const counter of ["arrowProbeTokens", "typeArgumentProbeTokens"]) {
+        if (long[counter] > Math.max(short[counter], 1) * 2.5)
+          throw new Error(`${what} (.ts) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
+      }
+      if (!(short.arrowProbeTokens > 0))
+        throw new Error(`${what} (.ts) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
+    }
   } finally {
     clean(tmp);
   }
