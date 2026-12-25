@@ -2054,7 +2054,7 @@ end;
 procedure TGocciaCLIApplication.Execute;
 var
   Paths: TStringList;
-  ConfigPath, ConfigStartDir: string;
+  ConfigPath, ConfigStartDir, WorkingDirectoryRefusal: string;
   RootConfigEntries: TConfigEntryArray;
   I: Integer;
 
@@ -2118,6 +2118,15 @@ begin
       Write(BuildHelpText);
       Exit;
     end;
+
+    { A file name is the UTF-8 of its text (ADR 0340). A working directory
+      whose name is not UTF-8 has no text: a path relative to it, a config
+      found from it and a scope given as `.` would each name the directory
+      whose name has U+FFFD in place of those bytes, so the run ends here,
+      after --help and before the first relative path is resolved. }
+    WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
+    if WorkingDirectoryRefusal <> '' then
+      raise TCLIUsageError.Create(WorkingDirectoryRefusal);
 
     { --trust, --untrust, and --list-trusted manage the trust store and run
       nothing, so they come before the no-argument rule. }

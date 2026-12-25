@@ -16885,15 +16885,16 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
   // Windows makes UTF-8 the code page of text and file names whatever a locale variable says, so only the default locale runs there.
   // The engine takes its code page from the locale's name alone, so these rows need no installed locale. Each row
   // decodes standard error as the locale encodes it: the report is console text.
-  type Row = { label: string; env: Record<string, string>; encoding: "utf-8" | "latin1" };
-  const rows: Row[] = [{ label: "no locale variable", env: {}, encoding: "utf-8" }];
+  // `ascii` marks a locale whose console writes a character above 7F as `?`.
+  type Row = { label: string; env: Record<string, string>; encoding: "utf-8" | "latin1"; ascii: boolean };
+  const rows: Row[] = [{ label: "no locale variable", env: {}, encoding: "utf-8", ascii: false }];
   if (process.platform !== "win32") {
     rows.push(
-      { label: "LC_ALL=C", env: ASCII_LOCALE, encoding: "latin1" },
-      { label: "LC_ALL=POSIX", env: { LC_ALL: "POSIX" }, encoding: "latin1" },
-      { label: "LANG=de_DE.ISO-8859-1", env: { LANG: "de_DE.ISO-8859-1" }, encoding: "latin1" },
-      { label: "LANG=de_DE.ISO-8859-15", env: { LANG: "de_DE.ISO-8859-15" }, encoding: "latin1" },
-      { label: "LANG=en_US.UTF-8", env: { LANG: "en_US.UTF-8" }, encoding: "utf-8" },
+      { label: "LC_ALL=C", env: ASCII_LOCALE, encoding: "latin1", ascii: true },
+      { label: "LC_ALL=POSIX", env: { LC_ALL: "POSIX" }, encoding: "latin1", ascii: true },
+      { label: "LANG=de_DE.ISO-8859-1", env: { LANG: "de_DE.ISO-8859-1" }, encoding: "latin1", ascii: false },
+      { label: "LANG=de_DE.ISO-8859-15", env: { LANG: "de_DE.ISO-8859-15" }, encoding: "latin1", ascii: false },
+      { label: "LANG=en_US.UTF-8", env: { LANG: "en_US.UTF-8" }, encoding: "utf-8", ascii: false },
     );
   } else {
     console.log("  skipped the rows for LC_ALL=C, ISO-8859-1 and ISO-8859-15 and every argument that is not UTF-8: " +
@@ -16922,6 +16923,8 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
   // Each row is a locale; a file name is the UTF-8 of its text in every one (ADR 0340), so every row expects what
   // the UTF-8 row does.
   const notUTF8Argument = "the path's bytes are not UTF-8, and a file name is UTF-8 in every locale";
+  // A path as the row's console prints it.
+  const shown = (row: Row, path: string): string => (row.ascii ? path.replace(/[^\x00-\x7f]/g, "?") : path);
   const editScript = [
     'import { readdirSync, readFileSync, writeFileSync } from "fs";',
     SANDBOX_NAME_ESCAPE,
@@ -16947,8 +16950,9 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         hostFiles(join(work, "tree")) === JSON.stringify([[hex("é.txt"), "host+edit"]]),
         `expected only é.txt, edited, got ${hostFiles(join(work, "tree"))}`);
       check(`--copy-rw tree with ${row.label}, report and exit status`,
-        edited.exitCode === 0 && containsLine(edited.stderr, "write-back: 1 file(s) written, 0 skipped"),
-        `expected é.txt written and exit 0, got exit=${edited.exitCode} stderr=${edited.stderr}`);
+        edited.exitCode === 0 && containsLine(edited.stderr, `write-back: ${shown(row, join(work, "tree", "é.txt"))}`) &&
+          containsLine(edited.stderr, "write-back: 1 file(s) written, 0 skipped"),
+        `expected é.txt reported written and exit 0, got exit=${edited.exitCode} stderr=${edited.stderr}`);
 
       // A read-only copy shows the script the same name.
       mkdirSync(join(work, "ro"));
@@ -17068,6 +17072,19 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           check(`${what} with ${row.label}`, proc.exitCode === 2 && proc.stderr.includes(notUTF8Argument),
             `expected the argument refused with the reason and exit 2, got exit=${proc.exitCode} stderr=${proc.stderr}`);
         }
+        // every program reads its positional paths and path options the same way
+        for (const [what, program, command] of [
+          ["GocciaTestRunner \\xE9.js", TESTRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
+          ["GocciaBundler \\xE9.js", BUNDLER, `exec "$1" "$(printf '\\351.js')"`],
+          ["GocciaBundler src/e.js --output=\\xE9.gbc", BUNDLER, `exec "$1" src/e.js "--output=$(printf '\\351.gbc')"`],
+          ["GocciaBenchmarkRunner \\xE9.js", BENCHRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
+          ["GocciaScriptLoaderBare \\xE9.js", BARE, `exec "$1" "$(printf '\\351.js')"`],
+          ["GocciaRunner --allow-import=node_modules=/\\xE9", RUNNER, `exec "$1" src/e.js "--allow-import=node_modules=$(printf '/\\351')"`],
+        ] as const) {
+          const proc = runShell(row, args, command, program);
+          check(`${what} with ${row.label}`, proc.exitCode === 2 && proc.stderr.includes(notUTF8Argument),
+            `expected the argument refused with the reason and exit 2, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+        }
       }
     });
 
@@ -17096,11 +17113,20 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         for (const [name, program, args] of [
           ["GocciaRunner", RUNNER, "plain.js -P"],
           ["GocciaTestRunner", TESTRUNNER, "plain.js --no-progress"],
+          ["GocciaBundler", BUNDLER, "plain.js"],
+          ["GocciaBenchmarkRunner", BENCHRUNNER, "plain.js --no-progress"],
+          ["GocciaREPL", REPL, "< /dev/null"],
+          ["GocciaScriptLoaderBare", BARE, "plain.js"],
         ] as const) {
           const inside = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" ${args}`, program);
           check(`${name} ${args} in the directory C E9 with ${row.label}`,
             inside.exitCode === 2 && inside.stderr.includes(`the working directory's name is not UTF-8: ${work}/c\\xE9`),
             `expected the run refused with the reason and exit 2, got exit=${inside.exitCode} stderr=${inside.stderr}`);
+          // --help answers before the working directory is looked at (CLI conventions: help exits 0)
+          const help = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" --help`, program);
+          check(`${name} --help in the directory C E9 with ${row.label}`,
+            help.exitCode === 0 && help.stdout.length > 0 && !help.stderr.includes("working directory"),
+            `expected help and exit 0, got exit=${help.exitCode} stderr=${help.stderr}`);
         }
       });
     } else {
@@ -17122,6 +17148,8 @@ await section("A path names the same file in every locale: imports, config outpu
   const check = (row: string, ok: boolean, detail: string): void => {
     if (!ok) failures.push(`${row}: ${detail}`);
   };
+  // The ISO rows spell the codeset ISO8859-1, as `locale -a` lists it; the section above spells it ISO-8859-1. The
+  // engine reads both as one code page, and each spelling is run once.
   const locales: [string, Record<string, string>][] = [["no locale variable", {}]];
   if (process.platform !== "win32") {
     locales.push(
@@ -17164,7 +17192,7 @@ await section("A path names the same file in every locale: imports, config outpu
     writeFileSync(join(mods, "map.json"), JSON.stringify({ imports: { x: "./lib/é.js" } }));
     // é as ISO-8859-1 would have sent it, read as UTF-8: another name, which must not reach the denied directory
     writeFileSync(join(mods, "latin.js"), 'import { v } from "./denied-Ã©/x.js";\nconsole.log(v);\n');
-    for (const sub of ["cfgalias", "cfgmap"]) {
+    for (const sub of ["cfgalias", "cfgmap", "cfgimports"]) {
       mkdirSync(join(mods, sub, "lib"), { recursive: true });
       writeFileSync(join(mods, sub, "lib", "é.js"), 'export const v = "found";\n');
       writeFileSync(join(mods, sub, "main.js"), 'import { v } from "x";\nconsole.log(v);\n');
@@ -17172,6 +17200,13 @@ await section("A path names the same file in every locale: imports, config outpu
     }
     writeFileSync(join(mods, "cfgalias", "goccia.json"), JSON.stringify({ alias: ["x=./lib/é.js"] }));
     writeFileSync(join(mods, "cfgmap", "goccia.json"), JSON.stringify({ "import-map": "map.json" }));
+    writeFileSync(join(mods, "cfgimports", "goccia.json"), JSON.stringify({ imports: { x: "./lib/é.js" } }));
+    // an import scope's node_modules=<dir> is a path: a ceiling in a directory named with é bounds the walk there
+    const packages = join(mods, "pé");
+    mkdirSync(join(packages, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(packages, "node_modules", "pkg", "package.json"), '{"name": "pkg", "main": "index.js"}\n');
+    writeFileSync(join(packages, "node_modules", "pkg", "index.js"), 'export const v = "found";\n');
+    writeFileSync(join(packages, "bare.mjs"), 'import { v } from "pkg";\nconsole.log(v);\n');
     for (const [label, env] of locales) {
       for (const [what, dir, args] of [
         ["import ./lib/é.js", mods, ["src.js", "--allow-read=."]],
@@ -17179,6 +17214,8 @@ await section("A path names the same file in every locale: imports, config outpu
         ["--alias x=./lib/é.js", mods, ["main.js", "--allow-read=.", "--alias", "x=./lib/é.js"]],
         ["config alias", join(mods, "cfgalias"), ["main.js", "--allow-read=."]],
         ["config import-map", join(mods, "cfgmap"), ["main.js", "--allow-read=."]],
+        ["config imports", join(mods, "cfgimports"), ["main.js", "--allow-read=."]],
+        ["--allow-import=node_modules=<pé>", packages, ["bare.mjs", `--allow-import=node_modules=${packages}`]],
         ["the entry é.js", mods, ["é.js"]],
         ["--deny-read=./deny/?.js beside ./deny/é.js", mods, ["deny.js", "--allow-read=.", "--deny-read=./deny/?.js"]],
       ] as const) {
@@ -17189,6 +17226,11 @@ await section("A path names the same file in every locale: imports, config outpu
       const denied = run(RUNNER, mods, ["deny.js", "--allow-read=.", "--deny-read=./deny/é.js"], env);
       check(`--deny-read=./deny/é.js with ${label}`, denied.exitCode === 1 && denied.stdout.includes("PermissionDenied"),
         `expected the import denied and exit 1, got exit=${denied.exitCode} stdout=${denied.stdout} stderr=${denied.stderr}`);
+      const ceilingDenied = run(RUNNER, packages,
+        ["bare.mjs", "--allow-import=node_modules", `--deny-import=node_modules=${packages}`], env);
+      check(`--deny-import=node_modules=<pé> with ${label}`,
+        ceilingDenied.exitCode === 1 && !ceilingDenied.stdout.includes("found"),
+        `expected the import denied and exit 1, got exit=${ceilingDenied.exitCode} stdout=${ceilingDenied.stdout} stderr=${ceilingDenied.stderr}`);
       const latin = run(RUNNER, mods, ["latin.js", "--allow-read=.", "--deny-read=./denied-é"], env);
       check(`./denied-Ã©/x.js under a deny of ./denied-é with ${label}`,
         latin.exitCode === 1 && latin.stdout.includes("Module not found") && !latin.stdout.includes("read the denied file"),
@@ -17230,6 +17272,18 @@ await section("A path names the same file in every locale: imports, config outpu
       check(`GocciaBundler --output=out/é.gbc with ${label}`,
         bundled.exitCode === 0 && JSON.stringify(hexNames(join(cli, "out"), () => true)) === JSON.stringify([hex("é.gbc")]),
         `expected out/é.gbc and exit 0, got exit=${bundled.exitCode} files=${hexNames(join(cli, "out"), () => true)} stderr=${bundled.stderr}`);
+      // a path variable is read as the UTF-8 of its bytes: --trust writes the store under HOME=<hé>
+      const home = join(outputs, "hé");
+      const project = join(outputs, "trusted");
+      mkdirSync(home);
+      mkdirSync(project);
+      writeFileSync(join(project, "goccia.json"), JSON.stringify({ permissions: { "allow-read": ["."] } }));
+      const trusted = run(RUNNER, project, ["--trust", ".", "--yes"], { ...env, HOME: home, XDG_CONFIG_HOME: "" });
+      check(`--trust with HOME=<hé> and ${label}`,
+        trusted.exitCode === 0 && readdirSync(home).length > 0 &&
+          JSON.stringify(hexNames(outputs, (name) => name.startsWith("h"))) === JSON.stringify([hex("hé")]),
+        `expected the store under hé and exit 0, got exit=${trusted.exitCode} home=${readdirSync(home)} ` +
+          `names=${hexNames(outputs, () => true)} stderr=${trusted.stderr}`);
     });
 
     // #2915: a config beside the entry, or in a directory above it, is applied wherever the working directory is

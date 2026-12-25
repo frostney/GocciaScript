@@ -280,7 +280,7 @@ end;
   are its names, the names copy-in, write-back and the pins send in every
   locale (ADR 0340). The value is UTF-8 text from the config, and the
   config's path is text too, since a program does not start in a working
-  directory whose name is not UTF-8 (Goccia.Application). A path with an
+  directory whose name is not UTF-8 (Goccia.CLI.Application). A path with an
   embedded NUL or an unpaired surrogate is refused where sandbox mode uses
   it (Goccia.CLI.SandboxMode). }
 function SandboxConfigHostPath(const APath, ALocation: string): string;

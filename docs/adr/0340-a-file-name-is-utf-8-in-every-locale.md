@@ -7,7 +7,10 @@ page, and a path given on the command line or in a path variable is read from it
 [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
 [ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md) and
 [ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md): their code-page refusals and skips
-now meet only a malformed path.
+now meet only a malformed path, and ADR 0268's command-line host path that is not UTF-8 is a usage error (exit 2), not
+exit 1. [ADR 0292](0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md): a confined output path
+with a character the locale lacks, refused before the run under `C` and ISO-8859-1, is now written under its UTF-8
+name.
 **Related:** [ADR 0099](0099-canonical-utf16-text-boundaries.md),
 [#2910](https://github.com/frostney/GocciaScript/issues/2910),
 [#2907](https://github.com/frostney/GocciaScript/issues/2907),
@@ -45,22 +48,30 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   argument, the text of an environment variable, and a child's environment (`ProcessEncoding.LocaleCodePage`).
 - **A path given on the command line** is read from the argument's own bytes as strict UTF-8 in every locale:
   `CLI.Parser` does so for each option that names a host path (`TOptionBase.NamesHostPath`, set by every path option
-  and by every option that writes a file) and for the positional paths of the programs built on
-  `Goccia.CLI.Application`; the `goccia` binary reads its file and `--harness` the same way (`ParamHostPath`). An
-  argument whose bytes are not UTF-8 names no text, so it is a usage error with the reason, exit 2.
+  and by every option that writes a file, an import scope's `node_modules=<dir>` and the whole of an `--alias`, its
+  key included) and for the positional paths of the programs built on `Goccia.CLI.Application`; the `goccia` binary
+  and `GocciaScriptLoaderBare` read their file the same way (`ParamHostPath`). An argument whose bytes are not UTF-8
+  names no text, so it is a usage error with the reason, exit 2:
+  `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`.
 - **An environment variable that holds a path** (`HOME` and the other trust store variables, `TMPDIR`, `PATH` for a
   child's program, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP`, `FPC_TOOLCHAIN_ROOT`, `LD_LIBRARY_PATH`) is
-  read as the UTF-8 of its bytes (`ProcessEncoding.EnvironmentHostPath`).
+  read as the UTF-8 of its bytes (`ProcessEncoding.EnvironmentHostPath`); `LocaleEnvironmentVariable` is left to `build.pas`.
+  A value whose bytes are not UTF-8 is read with U+FFFD for each such byte, so it names a directory that is not there:
+  the run goes on, and the call that uses the variable fails to find it or, for the trust store, looks it up and writes
+  it under that other name. Such a variable is not refused at the start, since most runs never read it.
 - **A child process** gets its program, working directory and parameters as UTF-8 bytes, and its environment in the
   locale's code page (`TChildProcess`).
 - **A working directory whose name is not UTF-8** has no text. The runtime library would read it with U+FFFD for each
   such byte, which names another directory: a relative path, a config found from it and a scope given as `.` would
-  each reach that directory. Every program built on `Goccia.Application` (GocciaRunner, GocciaTestRunner,
-  GocciaBundler, GocciaBenchmarkRunner, GocciaREPL) and the `goccia` binary ends before it starts, with the
-  directory's name and each byte that is not UTF-8 written as `\xHH`, exit 2. This answers #2915's third bullet: in
+  each reach that directory. Every program built on `Goccia.CLI.Application` (GocciaRunner, GocciaTestRunner,
+  GocciaBundler, GocciaBenchmarkRunner, GocciaREPL), `GocciaScriptLoaderBare` and the `goccia` binary ends after
+  `--help` and before it resolves a path, with the directory's name and each byte that is not UTF-8 written as
+  `\xHH`, exit 2 (`FileUtils.HostWorkingDirectoryRefusal`). `TGocciaApplication.Run` itself does not check, so an
+  embedder's application is not refused. This answers #2915's third bullet: in
   such a directory the run ends with the reason, for every call, rather than applying a config.
-- **A name on disk that is not UTF-8** is not reached by a path: no text has its bytes. A listing still shows it, as
-  ADR 0268's copy-in already does, with the reason it is skipped.
+- **A name on disk that is not UTF-8** is not reached by a path: no text has its bytes. Copy-in's listing still shows
+  it with the reason it is skipped (ADR 0268). Test and benchmark discovery leaves it out without a word, as it already
+  did under a UTF-8 locale.
 - **A sandbox target** is compared as its UTF-16 text after `.` and `..` are resolved, so an unpaired surrogate is not
   U+FFFD (#2888).
 
@@ -91,6 +102,13 @@ This is the outcome #2910, #2907 and #2915 preferred and ADR 0099 asks of Unix b
   text; it is found by a path only once it is renamed to UTF-8. Such a name was already refused by copy-in.
 - A config trusted under ISO-8859-1 from a directory with a non-ASCII name was stored under the path the locale's
   code page read (`dÃ©` for `dé`). It is now looked up by its UTF-8 path, so it is asked about once more.
+- What worked before and is now refused or not found:
+  - in a directory whose name is not UTF-8, every program stops with exit 2, in every locale; the REPL, GocciaBundler
+    and `goccia` ran there before under UTF-8 and ISO-8859-1, though a relative path named the right file only under
+    ISO-8859-1 and only when the name was Latin-1;
+  - under ISO-8859-1, a path argument typed in that locale's bytes (`E9` for `é`) is a usage error, a test or benchmark
+    file whose name is in Latin-1 bytes is no longer discovered, and a path variable in those bytes
+    (`HOME=/home/jos\xE9`) names another directory.
 - A text argument that is not a path is decoded as before (ADR 0280), and so is a text environment variable.
 - The development tools that parse `ParamStr` themselves (the test262, fuzz and compliance runners, `build.pas`)
   still read their arguments through the locale's code page; they are run on ASCII paths by the build.

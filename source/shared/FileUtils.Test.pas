@@ -257,8 +257,6 @@ begin
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
     'code page', TestListHostDirectoryReadsUTF8Names);
-  Test('HostWorkingDirectoryProblem names a working directory whose name ' +
-    'is not UTF-8', TestHostWorkingDirectoryProblem);
   Test('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
     'up by its UTF-8 bytes under every code page',
     TestHostCallsLookUpAPathByItsUTF8Bytes);
@@ -266,9 +264,6 @@ begin
   Skip('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
     'code page', TestListHostDirectoryReadsUTF8Names,
     'only POSIX hosts take the file-name code page from the locale');
-  Skip('HostWorkingDirectoryProblem names a working directory whose name ' +
-    'is not UTF-8', TestHostWorkingDirectoryProblem,
-    'only POSIX hosts read the working directory''s name as bytes');
   Skip('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
     'up by its UTF-8 bytes under every code page',
     TestHostCallsLookUpAPathByItsUTF8Bytes,
@@ -277,7 +272,12 @@ begin
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
   Test('ListHostDirectory marks a name whose bytes are not UTF-8',
     TestListHostDirectoryMarksANameThatIsNotUTF8);
+  Test('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'is not UTF-8', TestHostWorkingDirectoryProblem);
   {$ELSE}
+  Skip('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'is not UTF-8', TestHostWorkingDirectoryProblem,
+    'this host refuses a directory name that is not UTF-8, or has none');
   Skip('ListHostDirectory marks a name whose bytes are not UTF-8',
     TestListHostDirectoryMarksANameThatIsNotUTF8,
     'this host refuses a file name that is not UTF-8, or has none');
@@ -1696,30 +1696,29 @@ begin
 end;
 
 procedure TFileUtilsTests.TestHostWorkingDirectoryProblem;
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
 var
   Saved: string;
   Directory: RawByteString;
-  Problem: string;
+  Problem, Refusal: string;
 begin
   Expect<string>(HostWorkingDirectoryProblem).ToBe('');
+  Expect<string>(HostWorkingDirectoryRefusal).ToBe('');
   Saved := HostCurrentDirectory;
   Directory := UTF8Encode(FTempDir) + RawByteString('/c');
   Directory := Directory + AnsiChar($E9);
-  if FpMkdir(PAnsiChar(Directory), &755) <> 0 then
-  begin
-    { macOS refuses a name that is not UTF-8: no such directory can exist }
-    Expect<Boolean>(True).ToBe(True);
-    Exit;
-  end;
+  Expect<Integer>(FpMkdir(PAnsiChar(Directory), &755)).ToBe(0);
   Expect<Integer>(FpChdir(PAnsiChar(Directory))).ToBe(0);
   try
     Problem := HostWorkingDirectoryProblem;
+    Refusal := HostWorkingDirectoryRefusal;
   finally
     SetCurrentDir(Saved);
   end;
   Expect<string>(Problem).ToBe('the working directory''s name is not ' +
     'UTF-8: ' + FTempDir + '/c\xE9');
+  Expect<string>(Refusal).ToBe(Problem + '; run from a directory whose ' +
+    'name is UTF-8');
 end;
 {$ELSE}
 begin

@@ -775,13 +775,15 @@ never reachable from the guest.
   each byte outside UTF-8 shown as `\xHH`:
   `Copy path has a name that is not UTF-8 (not supported): <path>` (exit 1).
 - A command-line path (the host and sandbox parts of `--copy` and `--copy-rw`,
-  `--entry`, `--cwd`, the entry file, an `--alias` value) is read as the UTF-8
+  `--entry`, `--cwd`, the entry file, an `--alias`) is read as the UTF-8
   of the bytes it was given as, in every locale, as every path option is
   ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)). An argument
   whose bytes are not UTF-8 is refused before the run with
-  `<option> <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`
+  `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`
   (exit 2), and a program started in a working directory whose name is not
-  UTF-8 ends with `the working directory's name is not UTF-8: <path>` (exit 2).
+  UTF-8 ends after `--help` with `the working directory's name is not UTF-8: <path>`
+  (exit 2). The rule is every program's, not only sandbox mode's
+  ([Build System](build-system.md#executive-summary)).
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into

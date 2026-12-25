@@ -387,7 +387,7 @@ parameters as UTF-8 and its environment in the locale's bytes. Under UTF-8,
 malformed bytes and a lone surrogate become U+FFFD; a single-byte code page
 writes a character it lacks as `?`, drops a lone surrogate, and under ASCII
 reads a byte above 0x7F as U+FFFD. The programs refuse a working directory whose
-name is not UTF-8, which has no text (`HostWorkingDirectoryProblem`). The unit
+name is not UTF-8, which has no text (`HostWorkingDirectoryRefusal`). The unit
 uses no `cwstring` or `setlocale`, iconv only for a code page code sets
 explicitly, and ASCII case mapping. On WASI every code page is UTF-8.
 

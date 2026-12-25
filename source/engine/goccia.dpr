@@ -570,7 +570,7 @@ begin
           begin
             SetLength(Harness, Length(Harness) + 1);
             if not ParamHostPath(I, Harness[High(Harness)]) then
-              UsageError('The path''s bytes are not UTF-8: ' + LocaleParamStr(I), TEST262_USAGE_LINE);
+              UsageError(HostPathNotUTF8Message(LocaleParamStr(I)), TEST262_USAGE_LINE);
           end;
         else
           UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
@@ -585,7 +585,7 @@ begin
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + TestFile + ')', TEST262_USAGE_LINE);
       HasFile := True;
       if not ParamHostPath(I, TestFile) then
-        UsageError('The path''s bytes are not UTF-8: ' + Arg, TEST262_USAGE_LINE);
+        UsageError(HostPathNotUTF8Message(Arg), TEST262_USAGE_LINE);
     end;
     Inc(I);
   end;
@@ -628,14 +628,6 @@ var
   Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal, WorkingDirectoryProblem: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  { as the CLI programs (Goccia.Application): a working directory whose name is not UTF-8 has no text, so no path
-    relative to it and no config found from it names the right file (ADR 0340) }
-  WorkingDirectoryProblem := HostWorkingDirectoryProblem;
-  if WorkingDirectoryProblem <> '' then
-  begin
-    WriteLn(ErrOutput, 'Error: ', WorkingDirectoryProblem, '; run from a directory whose name is UTF-8');
-    Halt(EXIT_CODE_USAGE);
-  end;
   if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
   HasFile := False;
@@ -724,12 +716,20 @@ begin
       HasFile := True;
       { a file name is UTF-8 in every locale (ADR 0340): the path is read from the argument's bytes }
       if not ParamHostPath(I, FileName) then
-        UsageError('The path''s bytes are not UTF-8: ' + Arg, USAGE_LINE);
+        UsageError(HostPathNotUTF8Message(Arg), USAGE_LINE);
     end;
   end;
   if not HasFile then
   begin
     WriteLn(ErrOutput, USAGE_LINE);
+    Halt(EXIT_CODE_USAGE);
+  end;
+  { as the CLI programs (Goccia.CLI.Application), after --help: a working directory whose name is not UTF-8 has no
+    text, so no path relative to it names the right file (ADR 0340) }
+  WorkingDirectoryProblem := HostWorkingDirectoryRefusal;
+  if WorkingDirectoryProblem <> '' then
+  begin
+    WriteLn(ErrOutput, 'Error: ', WorkingDirectoryProblem);
     Halt(EXIT_CODE_USAGE);
   end;
   { as GocciaRunner reports it, not as an unhandled EFOpenError }

@@ -163,8 +163,7 @@ begin
   if not AIsHostPath then
     Exit(AText);
   if not HostPathFromBytes(ABytes, Result) then
-    raise TCLIUsageError.CreateFmt('%s: the path''s bytes are not UTF-8, ' +
-      'and a file name is UTF-8 in every locale', [AShown]);
+    raise TCLIUsageError.Create(HostPathNotUTF8Message(AShown));
 end;
 
 function ParseArguments(const AArgs: array of string;

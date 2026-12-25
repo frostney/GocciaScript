@@ -544,6 +544,14 @@ function ParamHostPath(const AIndex: Integer; out APath: string): Boolean;
   read the directory's name as text, and there this is always ''. }
 function HostWorkingDirectoryProblem: string;
 
+{ HostWorkingDirectoryProblem with what to do about it, or '': the usage
+  error a program gives before it resolves a relative path (ADR 0340) }
+function HostWorkingDirectoryRefusal: string;
+
+{ The usage error for a path argument whose bytes are not UTF-8: AShown names
+  the argument, `<value>` or `<option> <value>` }
+function HostPathNotUTF8Message(const AShown: string): string;
+
 implementation
 
 uses
@@ -3167,6 +3175,19 @@ begin
   APath := LocaleParamStr(AIndex);
   Result := True;
   {$ENDIF}
+end;
+
+function HostWorkingDirectoryRefusal: string;
+begin
+  Result := HostWorkingDirectoryProblem;
+  if Result <> '' then
+    Result := Result + '; run from a directory whose name is UTF-8';
+end;
+
+function HostPathNotUTF8Message(const AShown: string): string;
+begin
+  Result := AShown + ': the path''s bytes are not UTF-8, and a file name is ' +
+    'UTF-8 in every locale';
 end;
 
 function HostWorkingDirectoryProblem: string;

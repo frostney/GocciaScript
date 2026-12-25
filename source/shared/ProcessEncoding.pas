@@ -79,14 +79,15 @@ function ParamBytes(const AIndex: Integer): RawByteString;
 
 { The environment variable AName's value as text ('' when it is not set): on
   Linux and macOS its bytes are in the locale's code page (TextFromLocaleBytes),
-  where SysUtils.GetEnvironmentVariable would read them as UTF-8. }
+  where SysUtils.GetEnvironmentVariable would read them as UTF-8. build.pas
+  reads its variables so; the programs read a path with EnvironmentHostPath. }
 function LocaleEnvironmentVariable(const AName: string): string;
 
 { The environment variable AName, which holds a path or a list of them
   (HOME, PATH, TMPDIR), as text ('' when it is not set): on Linux and macOS
   its bytes read as UTF-8 whatever the locale, as every file name is (ADR
-  0340), a byte outside a well-formed UTF-8 sequence as U+FFFD.
-  LocaleEnvironmentVariable reads a variable that holds text. }
+  0340), a byte outside a well-formed UTF-8 sequence as U+FFFD, so a value
+  that is not UTF-8 names a file that is not there. }
 function EnvironmentHostPath(const AName: string): string;
 
 { ParamStr(AIndex) as text: on Linux and macOS the argument's bytes are in the
@@ -873,7 +874,9 @@ end;
 
 function GetStandardCodePage(const AStandardCodePage: TStandardCodePageEnum): TSystemCodePage;
 begin
-  if AStandardCodePage = scpAnsi then
+  { file names are UTF-8 in every locale (ADR 0340); the console's code page
+    is the locale's }
+  if AStandardCodePage in [scpAnsi, scpFileSystemSingleByte] then
     Result := CP_UTF8
   else
     Result := GLocaleCodePage;
@@ -942,8 +945,10 @@ end;
 function ParamBytes(const AIndex: Integer): RawByteString;
 begin
   {$IFDEF UNIX}
-  { argv holds an argument's bytes as the system gave them, where ParamStr
-    decodes them as UTF-8 and makes a byte outside a UTF-8 sequence U+FFFD.
+  { argv holds an argument's bytes as the system gave them. ParamStr gives
+    this program a string, made from those bytes read as UTF-8 with U+FFFD for
+    a byte outside a well-formed sequence, so its bytes are not always the
+    argument's (ProcessEncoding.Test, TestParamBytesAreTheArgumentsOwn).
     Argument 0 is the program's own path, which ParamStr finds. }
   if (AIndex >= 1) and (AIndex < argc) then
     Result := RawByteString(argv[AIndex])

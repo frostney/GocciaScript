@@ -969,6 +969,8 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
 
       const encodingCases: {
         label: string; config: string; bin: string; args: string[]; env: Record<string, string>; expect: string;
+        // for a path in the directory é, the one file written there
+        inside?: string;
       }[] = [
         {
           label: "config log with accented directory beside '?' under LC_ALL=C",
@@ -977,6 +979,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           args: ["app.js"],
           env: ASCII_LOCALE,
           expect: "é",
+          inside: "out.log",
         },
         {
           label: "config log with accented filename beside 'log-?.log' under LC_ALL=C",
@@ -993,6 +996,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           args: ["app.js"],
           env: ASCII_LOCALE,
           expect: "é",
+          inside: "out.gbc",
         },
         {
           label: "config bundler output targeting accented directory beside '?' under LC_ALL=C",
@@ -1001,6 +1005,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           args: ["app.js"],
           env: ASCII_LOCALE,
           expect: "é",
+          inside: "app.gbc",
         },
         {
           label: "config bundler output with accented filename beside 'out-?.gbc' under LC_ALL=C",
@@ -1017,6 +1022,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           args: ["-P", "sb-write.js"],
           env: ASCII_LOCALE,
           expect: "é",
+          inside: "diff.json",
         },
         {
           label: "config sandbox.diff-file with accented filename beside 'diff-?.json' under LC_ALL=C",
@@ -1056,7 +1062,9 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           throw new Error(`${c.label} should exit 0, got ${res.exitCode}: ${res.combined}`);
         assertOutsideUntouched(c.label, res.combined);
         const extras = readdirSync(proj).filter((name) => !baselineProj.has(name));
-        const wrote = c.expect === "é" ? readdirSync(accentedDir).length > 0 : extras.includes(c.expect);
+        const wrote = c.expect === "é"
+          ? JSON.stringify(readdirSync(accentedDir)) === JSON.stringify([c.inside])
+          : extras.includes(c.expect);
         if (!wrote)
           throw new Error(`${c.label} should write ${c.expect}, got proj/ ${JSON.stringify(extras)} and é/ ` +
             `${JSON.stringify(readdirSync(accentedDir))}: ${res.combined}`);

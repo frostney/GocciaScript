@@ -368,9 +368,11 @@ begin
     FAllow[Capability].ConfigHint := PERMISSIONS_CONFIG_HINT;
     FDeny[Capability].CommandLineOnly := True;
     FDeny[Capability].ConfigHint := PERMISSIONS_CONFIG_HINT;
-    { a read or ffi scope is a host path }
-    FAllow[Capability].NamesHostPath := Capability in [gcRead, gcFFI];
-    FDeny[Capability].NamesHostPath := Capability in [gcRead, gcFFI];
+    { a read or ffi scope is a host path, and so is an import scope's
+      node_modules=<dir> (its other forms are ASCII) }
+    FAllow[Capability].NamesHostPath :=
+      Capability in [gcRead, gcFFI, gcImport];
+    FDeny[Capability].NamesHostPath := Capability in [gcRead, gcFFI, gcImport];
   end;
 end;
 

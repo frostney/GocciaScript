@@ -2454,6 +2454,13 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         expectIncludes(result.stdout, reason, label);
         expectExcludes(result.stdout, "OPENED", label);
       };
+      // A library the host has no file for fails to load as any missing library does, not with a refusal of the
+      // path for the locale's encoding, which no locale gives since a file name is UTF-8 in every one (ADR 0340).
+      const expectNotFound = (result: RunResult, label: string): void => {
+        expectFailsToLoad(result, label, "Failed to load library:");
+        expectExcludes(result.stdout, "encoding", label);
+        expectExcludes(result.stdout, "the host would be sent other bytes", label);
+      };
 
       // Plain-name guards under LC_ALL=C.
       const allowed = run(RUNNER, ["plain.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE });
@@ -2531,10 +2538,9 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
       // A bare library name is never resolved to a path, so only an unscoped grant covers it. One with a
       // non-ASCII character that names no library fails to load as any missing library does.
       for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
-        expectFailsToLoad(
+        expectNotFound(
           run(RUNNER, ["bare-accent.mjs", "--allow-ffi"], { cwd: proj, env }),
           `FFI.open bare accented name under ${label}`,
-          "Failed to load library:",
         );
       }
 
@@ -2558,10 +2564,9 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         underDenyOnAccentedDir("denied-accent.mjs"),
         "FFI.open into a denied accented directory under ISO-8859-1",
       );
-      expectFailsToLoad(
+      expectNotFound(
         underDenyOnAccentedDir("denied-bytes.mjs"),
         "FFI.open into a denied accented directory spelled as its bytes in Latin-1 under ISO-8859-1",
-        "Failed to load library:",
       );
       // A scope whose bytes are not UTF-8 (é as a terminal in that locale types it, the byte E9) names no text, so
       // the command line is refused before anything runs.
@@ -2586,10 +2591,9 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
           throw new Error(`could not create a library named with the byte E9: ${made.stderr.toString()}`);
         writeFileSync(join(latin1Dir, "accent.mjs"), probe(`"./lib-\\u00e9${ext}"`));
 
-        expectFailsToLoad(
+        expectNotFound(
           run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: latin1Dir, env: LATIN1_LOCALE }),
           "FFI.open library named with the byte E9 under ISO-8859-1",
-          "Failed to load library:",
         );
 
         // An ASCII link leads into a directory named with the byte E9. The library's real path is not UTF-8 and

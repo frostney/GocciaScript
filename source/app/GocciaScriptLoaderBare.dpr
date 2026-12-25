@@ -22,6 +22,8 @@ uses
   CLI.Options,
   CLI.Parser,
   CLI.Units,
+  FileUtils,
+  ProcessEncoding,
   TextSemantics,
 
   Goccia.CLI.FileEngine,
@@ -244,6 +246,16 @@ begin
       [Name, Copy(AArgument, EqualPos + 1, MaxInt)]);
 end;
 
+{ The command-line argument AIndex (from 0), a path, as the text of its bytes
+  read as UTF-8 (ADR 0340), less the APrefix it starts with }
+function HostPathArgument(const AIndex: Integer; const APrefix: string): string;
+begin
+  if not ParamHostPath(AIndex + 1, Result) then
+    raise TCLIUsageError.Create(HostPathNotUTF8Message(LocaleParamStr(
+      AIndex + 1)));
+  Result := Copy(Result, Length(APrefix) + 1, MaxInt);
+end;
+
 procedure ParseOptions(out AOptions: TBareOptions);
 var
   Arg: string;
@@ -318,14 +330,13 @@ begin
       ParseProfileMode(Copy(Arg, Length('--profile=') + 1, MaxInt),
         AOptions)
     else if StartsStr('--profile-output=', Arg) then
-      AOptions.ProfileOutputPath :=
-        Copy(Arg, Length('--profile-output=') + 1, MaxInt)
+      AOptions.ProfileOutputPath := HostPathArgument(I, '--profile-output=')
     else if StartsStr('--', Arg) or
        ((Length(Arg) = 2) and (Arg[1] = '-') and (Arg[2] <> '-')) then
       raise Exception.Create('Unknown option: ' + Arg)
     else if not AOptions.FileNameExplicit then
     begin
-      AOptions.FileName := Arg;
+      AOptions.FileName := HostPathArgument(I, '');
       AOptions.FileNameExplicit := True;
     end
     else
@@ -505,6 +516,7 @@ end;
 var
   Options: TBareOptions;
   SetupError: UnicodeString;
+  WorkingDirectoryRefusal: string;
   SnapshotEngine: TGocciaEngine;
 begin
   { the build's prelude snapshot stage (build.pas sets GOCCIA_SNAPSHOT_OUT): the
@@ -536,6 +548,12 @@ begin
     InjectFaultAt('startup');
     {$ENDIF}
     ParseOptions(Options);
+    { as the CLI programs (Goccia.CLI.Application), after --help: a working
+      directory whose name is not UTF-8 has no text, so no path relative to it
+      names the right file (ADR 0340) }
+    WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
+    if WorkingDirectoryRefusal <> '' then
+      raise TCLIUsageError.Create(WorkingDirectoryRefusal);
     { clig.dev no-argument rule — see Goccia.CLI.Stdin.  Bare has its own
       argument parser, so the shared TGocciaCLIApplication gate does not
       cover it and the same decision is applied here. }
