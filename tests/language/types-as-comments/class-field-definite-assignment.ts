@@ -23,6 +23,8 @@ describe("definite assignment assertion on a class field", () => {
       public c!: number;
       readonly d!: number;
       public readonly e!: number;
+      // TypeScript's checker reports `override` in a class with no base
+      // (TS4112); its output is the same.
       override f!: number;
     }
     expect(Object.keys(new C())).toEqual(["a", "b", "c", "d", "e", "f"]);
