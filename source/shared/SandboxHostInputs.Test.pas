@@ -40,6 +40,42 @@ type
     function Now: TDateTime; override;
   end;
 
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
+  { A sandbox clock that, the AAsk-th time the sandbox asks it the time once
+    it is armed, moves a host directory away and puts a symbolic link (a
+    directory junction on Windows, which needs no elevated rights) to
+    another directory in its place. Copy-in asks when it makes the sandbox
+    directory for a host directory, after it judged the host directory by
+    its name and before it opens it, so the swap lands in the step a swap
+    in a race would have to hit. }
+  TSwapToLinkClock = class(TSandboxFsClock)
+  private
+    FDirectory: string;
+    FTarget: string;
+    FCountdown: Integer;
+    FFired: Boolean;
+  public
+    procedure Arm(const ADirectory, ATarget: string; const AAsk: Integer);
+    function Now: TDateTime; override;
+    property Fired: Boolean read FFired;
+  end;
+  {$IFEND}
+
+  { Copy-in whose listing of one host directory fails after it has read
+    that directory's names, as a listing that fails part of the way does:
+    no file system fails a listing on request. }
+  TFailingListingInputs = class(TSandboxHostInputs)
+  private
+    FFailingDirectory: string;
+  protected
+    function ListDirectory(const AHold: THostDirectoryHold;
+      out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+      override;
+  public
+    property FailingDirectory: string read FFailingDirectory
+      write FFailingDirectory;
+  end;
+
   { Records origins as CopyIn does, without copying: for an input no test
     can copy, such as a whole filesystem root. }
   TRecordingHostInputs = class(TSandboxHostInputs)
@@ -117,6 +153,18 @@ type
     procedure TestCopyInRefusesANameThatIsNotUTF8;
     procedure TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell;
     procedure TestConfigInputWithAnUnspellableRouteGetsNothingWritten;
+    procedure TestALinkSwappedInBelowTheInputIsRefused;
+    procedure TestAnUnreadableDirectoryEndsTheCopy;
+    procedure TestAListingThatFailsEndsTheCopy;
+    procedure TestAnEmptyDirectoryIsCopiedEmpty;
+    procedure TestWriteBackRefusesAnotherCaseOfAHostFile;
+    procedure TestWriteBackWritesOneOfTwoNamesTheVolumeHoldsForOne;
+    procedure TestWriteBackRefusesAnotherCaseOfAHostDirectory;
+    procedure TestWriteBackRefusesARenameThatOnlyChangesCase;
+    procedure TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy;
+    procedure TestWriteBackChecksEveryNameBelowATwoPartRoute;
+    procedure TestWriteBackRefusesAnotherNormalizationOfAHostFile;
+    procedure TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase;
   protected
     procedure BeforeEach; override;
     procedure AfterEach; override;
@@ -146,8 +194,58 @@ begin
   Result := SysUtils.Now;
 end;
 
-procedure TSandboxHostInputsTests.SetupTests;
+{ A file name in two spellings a volume may hold for one name: letter case,
+  and é composed (U+00E9) against e followed by a combining acute accent
+  (U+0301). }
+function ComposedName: string;
 begin
+  Result := 'caf' + Char($00E9) + '.txt';
+end;
+
+function DecomposedName: string;
+begin
+  Result := 'cafe' + Char($0301) + '.txt';
+end;
+
+{ Whether the volume the tests' temporary directories are on finds a file
+  created as ACreated under the name ALookedUp. }
+function TempVolumeFinds(const ACreated, ALookedUp: string): Boolean;
+var
+  Directory: string;
+begin
+  Directory := ExcludeTrailingPathDelimiter(CreateUniqueTempDir(
+    'goccia-host-inputs-probe-'));
+  try
+    WriteUTF8FileText(Directory + PathDelim + ACreated, 'probe');
+    Result := FileExists(Directory + PathDelim + ALookedUp);
+  finally
+    RemoveTempTree(Directory);
+  end;
+end;
+
+function TempVolumeFoldsCase: Boolean;
+begin
+  Result := TempVolumeFinds('Probe.txt', 'probe.txt');
+end;
+
+function TempVolumeFoldsNormalization: Boolean;
+begin
+  Result := TempVolumeFinds(DecomposedName, ComposedName);
+end;
+
+procedure TSandboxHostInputsTests.SetupTests;
+const
+  KEEPS_CASE = 'the volume of this host''s temporary directory keeps ' +
+    'letter case, so no other spelling finds a file';
+  KEEPS_NORMALIZATION = 'the volume of this host''s temporary directory ' +
+    'keeps Unicode normalisation apart';
+  FOLDS_CASE = 'the volume of this host''s temporary directory folds ' +
+    'letter case';
+var
+  FoldsCase, FoldsNormalization: Boolean;
+begin
+  FoldsCase := TempVolumeFoldsCase;
+  FoldsNormalization := TempVolumeFoldsNormalization;
   Test('A file lands at its target, or inside a directory target',
     TestFileTargets);
   Test('A directory''s contents land in its target', TestDirectoryTargets);
@@ -306,6 +404,83 @@ begin
     TestCopyInRefusesANameThatIsNotUTF8,
     'this host refuses a file name that is not UTF-8, or has none');
   {$IFEND}
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
+  Test('A directory swapped for a link after copy-in judged it is refused, ' +
+    'not followed, at every level below the input',
+    TestALinkSwappedInBelowTheInputIsRefused);
+  {$ELSE}
+  Skip('A directory swapped for a link after copy-in judged it is refused, ' +
+    'not followed, at every level below the input',
+    TestALinkSwappedInBelowTheInputIsRefused, 'this platform has no links');
+  {$IFEND}
+  {$IFDEF UNIX}
+  if fpGetUid = 0 then
+    Skip('A directory copy-in cannot read ends the copy with the reason',
+      TestAnUnreadableDirectoryEndsTheCopy,
+      'root reads a directory whatever its permissions')
+  else
+    Test('A directory copy-in cannot read ends the copy with the reason',
+      TestAnUnreadableDirectoryEndsTheCopy);
+  {$ELSE}
+  Skip('A directory copy-in cannot read ends the copy with the reason',
+    TestAnUnreadableDirectoryEndsTheCopy,
+    'chmod does not take read permission away on Windows');
+  {$ENDIF}
+  Test('A listing that fails part of the way ends the copy with the reason',
+    TestAListingThatFailsEndsTheCopy);
+  Test('An empty directory is copied as an empty directory',
+    TestAnEmptyDirectoryIsCopiedEmpty);
+  if FoldsCase then
+  begin
+    Test('Write-back refuses a new file whose name the host directory ' +
+      'holds in another case', TestWriteBackRefusesAnotherCaseOfAHostFile);
+    Test('Write-back writes the first of two names the volume holds for ' +
+      'one and refuses the second',
+      TestWriteBackWritesOneOfTwoNamesTheVolumeHoldsForOne);
+    Test('Write-back refuses a directory name the host directory holds in ' +
+      'another case', TestWriteBackRefusesAnotherCaseOfAHostDirectory);
+    Test('Write-back refuses a rename that only changes the case of a name',
+      TestWriteBackRefusesARenameThatOnlyChangesCase);
+    Test('Write-back writes a file input back under the name it was copied ' +
+      'by, whatever case the host holds it in',
+      TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy);
+    Test('Write-back checks every name below a two-part route and none of ' +
+      'the route', TestWriteBackChecksEveryNameBelowATwoPartRoute);
+    Skip('Write-back writes both of two names that differ only in case ' +
+      'where the volume keeps case',
+      TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase, FOLDS_CASE);
+  end
+  else
+  begin
+    Skip('Write-back refuses a new file whose name the host directory ' +
+      'holds in another case', TestWriteBackRefusesAnotherCaseOfAHostFile,
+      KEEPS_CASE);
+    Skip('Write-back writes the first of two names the volume holds for ' +
+      'one and refuses the second',
+      TestWriteBackWritesOneOfTwoNamesTheVolumeHoldsForOne, KEEPS_CASE);
+    Skip('Write-back refuses a directory name the host directory holds in ' +
+      'another case', TestWriteBackRefusesAnotherCaseOfAHostDirectory,
+      KEEPS_CASE);
+    Skip('Write-back refuses a rename that only changes the case of a name',
+      TestWriteBackRefusesARenameThatOnlyChangesCase, KEEPS_CASE);
+    Skip('Write-back writes a file input back under the name it was copied ' +
+      'by, whatever case the host holds it in',
+      TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy, KEEPS_CASE);
+    Skip('Write-back checks every name below a two-part route and none of ' +
+      'the route', TestWriteBackChecksEveryNameBelowATwoPartRoute, KEEPS_CASE);
+    Test('Write-back writes both of two names that differ only in case ' +
+      'where the volume keeps case',
+      TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase);
+  end;
+  if FoldsNormalization then
+    Test('Write-back refuses a name the host directory holds in another ' +
+      'Unicode normalisation',
+      TestWriteBackRefusesAnotherNormalizationOfAHostFile)
+  else
+    Skip('Write-back refuses a name the host directory holds in another ' +
+      'Unicode normalisation',
+      TestWriteBackRefusesAnotherNormalizationOfAHostFile,
+      KEEPS_NORMALIZATION);
 end;
 
 procedure TSandboxHostInputsTests.BeforeEach;
@@ -2314,6 +2489,475 @@ begin
       'a UTF-8 locale to write it back); nothing written', Report[1]) > 0)
       .ToBe(True);
     Expect<string>(Report[2]).ToBe('write-back: 0 file(s) written, 1 skipped');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+{$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
+procedure TSwapToLinkClock.Arm(const ADirectory, ATarget: string;
+  const AAsk: Integer);
+begin
+  FDirectory := ADirectory;
+  FTarget := ATarget;
+  FCountdown := AAsk;
+  FFired := False;
+end;
+
+function TSwapToLinkClock.Now: TDateTime;
+begin
+  if FCountdown > 0 then
+  begin
+    Dec(FCountdown);
+    if FCountdown = 0 then
+    begin
+      if not RenameFile(FDirectory, FDirectory + '.real') or
+         {$IFDEF MSWINDOWS}
+         (ExecuteProcess(GetEnvironmentVariable('ComSpec'), '/c mklink /J "' +
+          FDirectory + '" "' + FTarget + '" >NUL') <> 0) then
+         {$ELSE}
+         (FpSymlink(PAnsiChar(AnsiString(FTarget)),
+          PAnsiChar(AnsiString(FDirectory))) <> 0) then
+         {$ENDIF}
+        raise Exception.Create('could not swap ' + FDirectory);
+      FFired := True;
+    end;
+  end;
+  Result := SysUtils.Now;
+end;
+{$IFEND}
+
+function TFailingListingInputs.ListDirectory(const AHold: THostDirectoryHold;
+  out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+begin
+  Result := inherited ListDirectory(AHold, AEntries, AError);
+  if Result and (AHold.Path = FFailingDirectory) then
+  begin
+    AError := 'Input/output error';
+    Result := False;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestALinkSwappedInBelowTheInputIsRefused;
+{$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
+const
+  { The input, a directory in it, and one in that. }
+  LEVELS: array[0..2] of string = ('tree', 'tree/sub', 'tree/sub/deep');
+var
+  Clock: TSwapToLinkClock;
+  Fs: TSandboxVirtualFileSystem;
+  Inputs: TSandboxHostInputs;
+  Level: Integer;
+  Error: string;
+  Fired: Boolean;
+{$IFEND}
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
+  WriteHostFile('outside/secret.txt', 'outside the copied tree');
+  WriteHostFile('tree/sub/deep/inside.txt', 'inside');
+  for Level := 0 to High(LEVELS) do
+  begin
+    Clock := TSwapToLinkClock.Create;
+    Fs := TSandboxVirtualFileSystem.Create(SWAP_TEST_QUOTA_BYTES, Clock);
+    Inputs := TSandboxHostInputs.Create(Fs);
+    try
+      { The sandbox makes /tree, /tree/sub and /tree/sub/deep in turn, each
+        just before the host directory is opened. }
+      Clock.Arm(HostPath(LEVELS[Level]), HostPath('outside'), Level + 1);
+      Error := '';
+      try
+        Inputs.CopyIn(HostPath('tree'), '/tree', False);
+      except
+        on E: ESandboxHostInputError do
+          Error := E.Message;
+      end;
+      Expect<Boolean>(Clock.Fired).ToBe(True);
+      Expect<string>(Error).ToBe('Copy path is a symlink (not supported): ' +
+        HostPath(LEVELS[Level]));
+      Expect<Boolean>(Fs.IsFile('/' + LEVELS[Level] + '/secret.txt'))
+        .ToBe(False);
+    finally
+      Fired := Clock.Fired;
+      Inputs.Free;
+      Fs.Free;
+      Clock.Free;
+      if Fired then
+      begin
+        {$IFDEF MSWINDOWS}
+        RemoveDir(HostPath(LEVELS[Level]));
+        {$ELSE}
+        FpUnlink(PAnsiChar(AnsiString(HostPath(LEVELS[Level]))));
+        {$ENDIF}
+        RenameFile(HostPath(LEVELS[Level]) + '.real', HostPath(LEVELS[Level]));
+      end;
+    end;
+  end;
+  Expect<string>(ReadHostText('outside/secret.txt')).ToBe(
+    'outside the copied tree');
+  {$IFEND}
+end;
+
+procedure TSandboxHostInputsTests.TestAnUnreadableDirectoryEndsTheCopy;
+{$IFDEF UNIX}
+const
+  NO_PERMISSIONS = 0;
+  DIRECTORY_MODE = $1ED;
+var
+  Refusal: string;
+  ReadWrite: Boolean;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  WriteHostFile('tree/c.txt', 'c');
+  WriteHostFile('tree/ok/b.txt', 'b');
+  WriteHostFile('tree/sub/a.txt', 'a');
+  Refusal := ' (' + SysErrorMessage(ESysEACCES) + ')';
+  for ReadWrite := False to True do
+  begin
+    Expect<Integer>(FpChmod(PAnsiChar(AnsiString(HostPath('tree/sub'))),
+      NO_PERMISSIONS)).ToBe(0);
+    try
+      try
+        FInputs.CopyIn(HostPath('tree'), '/tree', ReadWrite);
+        Fail('copy-in read past a directory it cannot list');
+      except
+        on E: ESandboxHostInputError do
+          Expect<string>(E.Message).ToBe('Copy path could not be read: ' +
+            HostPath('tree/sub') + Refusal);
+      end;
+      Expect<Boolean>(FFs.IsFile('/tree/sub/a.txt')).ToBe(False);
+    finally
+      FpChmod(PAnsiChar(AnsiString(HostPath('tree/sub'))), DIRECTORY_MODE);
+    end;
+    { the input itself }
+    Expect<Integer>(FpChmod(PAnsiChar(AnsiString(HostPath('tree'))),
+      NO_PERMISSIONS)).ToBe(0);
+    try
+      try
+        FInputs.CopyIn(HostPath('tree'), '/input', ReadWrite);
+        Fail('copy-in read past an input it cannot list');
+      except
+        on E: ESandboxHostInputError do
+          Expect<string>(E.Message).ToBe('Copy path could not be read: ' +
+            HostPath('tree') + Refusal);
+      end;
+    finally
+      FpChmod(PAnsiChar(AnsiString(HostPath('tree'))), DIRECTORY_MODE);
+    end;
+  end;
+  {$ENDIF}
+end;
+
+procedure TSandboxHostInputsTests.TestAListingThatFailsEndsTheCopy;
+var
+  Fs: TSandboxVirtualFileSystem;
+  Inputs: TFailingListingInputs;
+  Error: string;
+begin
+  WriteHostFile('tree/c.txt', 'c');
+  WriteHostFile('tree/sub/a.txt', 'a');
+  WriteHostFile('tree/sub/b.txt', 'b');
+  Fs := TSandboxVirtualFileSystem.Create;
+  Inputs := TFailingListingInputs.Create(Fs);
+  try
+    Inputs.FailingDirectory := HostPath('tree/sub');
+    Error := '';
+    try
+      Inputs.CopyIn(HostPath('tree'), '/tree', True);
+    except
+      on E: ESandboxHostInputError do
+        Error := E.Message;
+    end;
+    Expect<string>(Error).ToBe('Copy path could not be read: ' +
+      HostPath('tree/sub') + ' (Input/output error)');
+    Expect<Boolean>(Fs.IsFile('/tree/sub/a.txt')).ToBe(False);
+    Expect<Boolean>(Fs.IsFile('/tree/sub/b.txt')).ToBe(False);
+  finally
+    Inputs.Free;
+    Fs.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestAnEmptyDirectoryIsCopiedEmpty;
+begin
+  WriteHostFile('tree/c.txt', 'c');
+  ForceDirectories(HostPath('tree/empty'));
+  FInputs.CopyIn(HostPath('tree'), '/tree', False);
+  Expect<Boolean>(FFs.IsDirectory('/tree/empty')).ToBe(True);
+  Expect<Integer>(Length(FFs.SnapshotList('/tree/empty'))).ToBe(0);
+  Expect<string>(FFs.ReadAllText('/tree/c.txt')).ToBe('c');
+end;
+
+{ The names in the host directory ADirectory, in code unit order, joined
+  with `|`. }
+function HostNames(const ADirectory: string): string;
+var
+  Entries: THostDirectoryEntries;
+  Swap: THostDirectoryEntry;
+  I, J: Integer;
+begin
+  Result := '';
+  if not ListHostDirectory(ADirectory, Entries) then
+    Exit('(not listed)');
+  for I := 1 to High(Entries) do
+    for J := I downto 1 do
+      if Entries[J].Name < Entries[J - 1].Name then
+      begin
+        Swap := Entries[J];
+        Entries[J] := Entries[J - 1];
+        Entries[J - 1] := Swap;
+      end;
+  for I := 0 to High(Entries) do
+  begin
+    if I > 0 then
+      Result := Result + '|';
+    Result := Result + Entries[I].Name;
+  end;
+end;
+
+{ The report line of a write the host directory refused, for ANameInPath
+  (the file, or a directory on its way) held there as AHeld. }
+function SpellingRefusal(const AHostPath, AHeld, AName: string): string;
+begin
+  Result := 'write-back: ' + AHostPath + ': the host directory already has ' +
+    AHeld + ', which its volume does not tell apart from ' + AName;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackRefusesAnotherCaseOfAHostFile;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('tree/README.md', 'the host file the script never wrote');
+  FInputs.CopyIn(HostPath('tree'), '/tree', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/tree/readme.md', 'new file written by the script');
+    FFs.WriteAllText('/tree/other.txt', 'other');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    Expect<string>(Report.Text).ToBe(
+      'write-back: ' + HostPath('tree/other.txt') + sLineBreak +
+      SpellingRefusal(HostPath('tree/readme.md'), 'README.md', 'readme.md') +
+      sLineBreak + 'write-back: 1 file(s) written, 1 skipped' + sLineBreak);
+    Expect<string>(HostNames(HostPath('tree'))).ToBe('README.md|other.txt');
+    Expect<string>(ReadHostText('tree/README.md')).ToBe(
+      'the host file the script never wrote');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackWritesOneOfTwoNamesTheVolumeHoldsForOne;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  ForceDirectories(HostPath('tree'));
+  FInputs.CopyIn(HostPath('tree'), '/tree', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/tree/Notes.txt', 'from Notes.txt');
+    FFs.WriteAllText('/tree/notes.txt', 'from notes.txt');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    { the plan's order: N before n }
+    Expect<string>(Report.Text).ToBe(
+      'write-back: ' + HostPath('tree/Notes.txt') + sLineBreak +
+      SpellingRefusal(HostPath('tree/notes.txt'), 'Notes.txt', 'notes.txt') +
+      sLineBreak + 'write-back: 1 file(s) written, 1 skipped' + sLineBreak);
+    Expect<string>(HostNames(HostPath('tree'))).ToBe('Notes.txt');
+    Expect<string>(ReadHostText('tree/Notes.txt')).ToBe('from Notes.txt');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackRefusesAnotherCaseOfAHostDirectory;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('tree/Docs/a.txt', 'a');
+  FInputs.CopyIn(HostPath('tree'), '/tree', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.MakeDirectory('/tree/docs', True);
+    FFs.WriteAllText('/tree/docs/b.txt', 'b');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    Expect<string>(Report.Text).ToBe(
+      SpellingRefusal(HostPath('tree/docs/b.txt'), 'Docs', 'docs') +
+      sLineBreak + 'write-back: 0 file(s) written, 1 skipped' + sLineBreak);
+    Expect<string>(HostNames(HostPath('tree/Docs'))).ToBe('a.txt');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackRefusesARenameThatOnlyChangesCase;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('tree/a.txt', 'before');
+  FInputs.CopyIn(HostPath('tree'), '/tree', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.MovePath('/tree/a.txt', '/tree/A.txt');
+    FFs.WriteAllText('/tree/A.txt', 'after');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    Expect<string>(Report.Text).ToBe(
+      SpellingRefusal(HostPath('tree/A.txt'), 'a.txt', 'A.txt') +
+      sLineBreak + 'write-back: 0 file(s) written, 1 skipped' + sLineBreak);
+    Expect<string>(HostNames(HostPath('tree'))).ToBe('a.txt');
+    Expect<string>(ReadHostText('tree/a.txt')).ToBe('before');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+{ A file input names its host file itself: the user chose that name, so
+  write-back asks no directory how it spells it. }
+procedure TSandboxHostInputsTests.TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+  Names: string;
+begin
+  WriteHostFile('tree/README.md', 'before');
+  FInputs.CopyIn(HostPath('tree/readme.md'), '/readme.md', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/readme.md', 'after');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(True);
+    Expect<string>(Report.Text).ToBe(
+      'write-back: ' + HostPath('tree/readme.md') + sLineBreak +
+      'write-back: 1 file(s) written, 0 skipped' + sLineBreak);
+    { one file, under whichever case the volume keeps after the replace }
+    Names := HostNames(HostPath('tree'));
+    Expect<Boolean>(SameText(Names, 'readme.md')).ToBe(True);
+    Expect<string>(ReadHostText('tree/' + Names)).ToBe('after');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+{ An input pinned two directories below its root: the route's names are
+  the config's and are not checked, every name below them is. The route's
+  last directory is renamed to another case after the copy, which keeps it
+  the same directory, so a check of the route would refuse every write. }
+procedure TSandboxHostInputsTests.TestWriteBackChecksEveryNameBelowATwoPartRoute;
+var
+  Pin: TSandboxHostPin;
+  Problem: string;
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('project/a/out/README.md', 'host');
+  WriteHostFile('project/a/out/Docs/x.txt', 'x');
+  Expect<Boolean>(TryPinBeneath(HostPath('project'), HostPath('project/a/out'),
+    Pin, Problem)).ToBe(True);
+  FInputs.CopyIn(HostPath('project/a/out'), '/out', True, Pin);
+  Expect<Boolean>(RenameFile(HostPath('project/a/out'),
+    HostPath('project/a/OUT'))).ToBe(True);
+  Expect<string>(HostNames(HostPath('project/a'))).ToBe('OUT');
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/out/readme.md', 'new');
+    FFs.MakeDirectory('/out/docs', True);
+    FFs.WriteAllText('/out/docs/y.txt', 'y');
+    FFs.WriteAllText('/out/ok.txt', 'ok');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    Expect<string>(Report.Text).ToBe(
+      SpellingRefusal(HostPath('project/a/out/docs/y.txt'), 'Docs', 'docs') +
+      sLineBreak + 'write-back: ' + HostPath('project/a/out/ok.txt') +
+      sLineBreak +
+      SpellingRefusal(HostPath('project/a/out/readme.md'), 'README.md',
+      'readme.md') + sLineBreak +
+      'write-back: 1 file(s) written, 2 skipped' + sLineBreak);
+    Expect<string>(ReadHostText('project/a/out/README.md')).ToBe('host');
+    Expect<string>(ReadHostText('project/a/out/ok.txt')).ToBe('ok');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackRefusesAnotherNormalizationOfAHostFile;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('tree/' + DecomposedName, 'decomposed on the host');
+  ForceDirectories(HostPath('empty'));
+  FInputs.CopyIn(HostPath('tree'), '/tree', True);
+  FInputs.CopyIn(HostPath('empty'), '/empty', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    { a new file under the host file's other normalisation, and two new
+      files under the two normalisations of one name }
+    FFs.WriteAllText('/tree/' + ComposedName, 'composed');
+    FFs.WriteAllText('/empty/' + ComposedName, 'composed');
+    FFs.WriteAllText('/empty/' + DecomposedName, 'decomposed');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(False);
+    { the plan's order: e (U+0065) before U+00E9 }
+    Expect<string>(Report.Text).ToBe(
+      'write-back: ' + HostPath('empty/' + DecomposedName) + sLineBreak +
+      SpellingRefusal(HostPath('empty/' + ComposedName), DecomposedName,
+      ComposedName) + sLineBreak +
+      SpellingRefusal(HostPath('tree/' + ComposedName), DecomposedName,
+      ComposedName) + sLineBreak +
+      'write-back: 1 file(s) written, 2 skipped' + sLineBreak);
+    Expect<string>(HostNames(HostPath('tree'))).ToBe(DecomposedName);
+    Expect<string>(ReadHostText('tree/' + DecomposedName)).ToBe(
+      'decomposed on the host');
+    Expect<string>(HostNames(HostPath('empty'))).ToBe(DecomposedName);
+    Expect<string>(ReadHostText('empty/' + DecomposedName)).ToBe('decomposed');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+begin
+  WriteHostFile('tree/README.md', 'host');
+  FInputs.CopyIn(HostPath('tree'), '/tree', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/tree/readme.md', 'new');
+    FFs.WriteAllText('/tree/Notes.txt', 'from Notes.txt');
+    FFs.WriteAllText('/tree/notes.txt', 'from notes.txt');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(True);
+    Expect<string>(Report[Report.Count - 1]).ToBe(
+      'write-back: 3 file(s) written, 0 skipped');
+    Expect<string>(HostNames(HostPath('tree'))).ToBe(
+      'Notes.txt|README.md|notes.txt|readme.md');
+    Expect<string>(ReadHostText('tree/README.md')).ToBe('host');
+    Expect<string>(ReadHostText('tree/notes.txt')).ToBe('from notes.txt');
   finally
     Report.Free;
     Baseline.Free;

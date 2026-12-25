@@ -6,8 +6,7 @@ features: [structuredClone]
 // StructuredSerializeInternal throws for an object with an internal slot it
 // has no branch for and for a platform object that is not serializable,
 // instead of copying its properties into a plain object. A Proxy throws too,
-// even around an array, which the spec's IsArray step would see through: this
-// follows V8 and SpiderMonkey.
+// even around an array: it is an exotic object and not an Array exotic object.
 const expectDataCloneError = (value, message) => {
   let error;
   try {
@@ -111,6 +110,157 @@ describe("values with no serialization", () => {
     expectDataCloneError({ nested: Promise.resolve() });
     expectDataCloneError([new Proxy({}, {})]);
   });
+});
+
+// HTML StructuredSerializeInternal: "if IsCallable(value) is true, then throw
+// a DataCloneError DOMException", without reading anything of the value. The
+// message names a function by an own name that is a string data property, and
+// reads no other.
+describe("a function is refused without running any of its code", () => {
+  const counted = (make) => {
+    const counter = { ran: 0 };
+    counter.value = make(() => {
+      counter.ran++;
+    });
+    return counter;
+  };
+  const refusedUnrun = (make, message) => {
+    const counter = counted(make);
+    expectDataCloneError(counter.value, message);
+    expect(counter.ran).toBe(0);
+  };
+
+  test("a function whose name getter throws", () => {
+    refusedUnrun((hit) => Object.defineProperty(() => 1, "name", { get() { hit(); throw new Error("getter ran"); } }), "function could not be cloned.");
+  });
+
+  test("a function whose name getter returns a string", () => {
+    refusedUnrun((hit) => Object.defineProperty(() => 1, "name", { get() { hit(); return "g"; } }), "function could not be cloned.");
+  });
+
+  test("a class whose static name getter throws", () => {
+    refusedUnrun((hit) => class { static get name() { hit(); throw new Error("getter ran"); } }, "function could not be cloned.");
+  });
+
+  test("a Proxy of a function whose get trap throws", () => {
+    refusedUnrun((hit) => new Proxy(() => 1, { get() { hit(); throw new Error("trap ran"); } }), "function could not be cloned.");
+  });
+
+  test("a Proxy of a function whose get trap forwards", () => {
+    refusedUnrun((hit) => new Proxy(() => 1, { get(t, k, r) { hit(); return Reflect.get(t, k, r); } }), "function could not be cloned.");
+  });
+
+  test("a Proxy of a named function, whose every trap counts, names the target", () => {
+    const named = () => 1;
+    const traps = ["get", "getOwnPropertyDescriptor", "has", "ownKeys", "getPrototypeOf", "apply"];
+    refusedUnrun((hit) => {
+      const handler = {};
+      for (const trap of traps) handler[trap] = (...args) => { hit(); return Reflect[trap](...args); };
+      return new Proxy(new Proxy(named, handler), handler);
+    }, "function named could not be cloned.");
+  });
+
+  test("a revoked Proxy of a function", () => {
+    refusedUnrun(() => {
+      const r = Proxy.revocable(() => 1, {});
+      r.revoke();
+      return r.proxy;
+    }, "function could not be cloned.");
+  });
+
+  test("a function whose name is a Symbol", () => {
+    refusedUnrun(() => Object.defineProperty(() => 1, "name", { value: Symbol("s") }), "function could not be cloned.");
+  });
+
+  test("a function whose name is an object with a throwing toString", () => {
+    refusedUnrun((hit) => Object.defineProperty(() => 1, "name", { value: { toString() { hit(); throw new Error("toString ran"); } } }), "function could not be cloned.");
+  });
+
+  test("a function whose own name was deleted", () => {
+    refusedUnrun(() => {
+      const f = () => 1;
+      delete f.name;
+      return f;
+    }, "function could not be cloned.");
+  });
+
+  test("a function named by a string data property", () => {
+    const plain = () => 1;
+    expectDataCloneError(plain, "function plain could not be cloned.");
+    expectDataCloneError(class Named {}, "function Named could not be cloned.");
+    expectDataCloneError(Object.defineProperty(() => 1, "name", { value: "given" }), "function given could not be cloned.");
+  });
+});
+
+// each value HTML refuses, refused wherever it sits, with no getter, trap or
+// conversion of it run
+describe("a refused value runs none of its code where it sits", () => {
+  const traps = ["get", "set", "has", "deleteProperty", "ownKeys", "getOwnPropertyDescriptor", "defineProperty",
+    "getPrototypeOf", "setPrototypeOf", "isExtensible", "preventExtensions", "apply", "construct"];
+  const counting = (hit) => {
+    const handler = {};
+    for (const trap of traps) handler[trap] = (...args) => { hit(); return Reflect[trap](...args); };
+    return handler;
+  };
+  const accessor = (o, key, hit) => Object.defineProperty(o, key, { get() { hit(); return "x"; }, configurable: true });
+  const kinds = [
+    ["a function with a counting name getter", (hit) => accessor(() => 1, "name", hit)],
+    ["a Proxy of a function", (hit) => new Proxy(() => 1, counting(hit))],
+    ["a Proxy of a class", (hit) => new Proxy(class K {}, counting(hit))],
+    ["a Symbol", () => Symbol("s")],
+    ["a Symbol object", (hit) => accessor(Object(Symbol("s")), Symbol.toStringTag, hit)],
+    ["a WeakMap", (hit) => accessor(new WeakMap(), Symbol.toStringTag, hit)],
+    ["a WeakSet", (hit) => accessor(new WeakSet(), Symbol.toStringTag, hit)],
+    ["a WeakRef", (hit) => accessor(new WeakRef({}), Symbol.toStringTag, hit)],
+    ["a FinalizationRegistry", (hit) => accessor(new FinalizationRegistry(() => {}), Symbol.toStringTag, hit)],
+    ["a Promise", (hit) => accessor(Promise.resolve(1), "then", hit)],
+    ["a detached ArrayBuffer", (hit) => {
+      const b = new ArrayBuffer(8);
+      b.transfer();
+      return accessor(b, "byteLength", hit);
+    }],
+    ["a Proxy of an object", (hit) => new Proxy({ a: 1 }, counting(hit))],
+    ["a Proxy of an array", (hit) => new Proxy([1], counting(hit))],
+    ["a Proxy of a Map", (hit) => new Proxy(new Map(), counting(hit))],
+    ["a Proxy of an Error", (hit) => new Proxy(new Error("m"), counting(hit))],
+    ["a revoked Proxy", () => {
+      const r = Proxy.revocable([], {});
+      r.revoke();
+      return r.proxy;
+    }],
+  ];
+  const places = [
+    ["at the top", (v) => [v]],
+    ["in an object", (v) => [{ k: v }]],
+    ["in an array", (v) => [[0, v]]],
+    ["as a Map key", (v) => [new Map([[v, 1]])]],
+    ["as a Map value", (v) => [new Map([[1, v]])]],
+    ["in a Set", (v) => [new Set([1, v])]],
+    ["in the transfer list", (v) => [{}, { transfer: [v] }]],
+  ];
+  for (const [kind, make] of kinds) {
+    describe(kind, () => {
+      for (const [place, wrap] of places) {
+        test(place, () => {
+          let ran = 0;
+          const args = wrap(make(() => {
+            ran++;
+          }));
+          let error;
+          try {
+            structuredClone(...args);
+          } catch (e) {
+            error = e;
+          }
+          // a Symbol in the transfer list is not an object: Web IDL's sequence<object> conversion refuses it first
+          const transferredPrimitive = place === "in the transfer list" && typeof args[1].transfer[0] === "symbol";
+          expect(error instanceof (transferredPrimitive ? TypeError : DOMException)).toBe(true);
+          if (!transferredPrimitive) expect(error.name).toBe("DataCloneError");
+          expect(ran).toBe(0);
+        });
+      }
+    });
+  }
 });
 
 describe("values that still clone through the property walk", () => {

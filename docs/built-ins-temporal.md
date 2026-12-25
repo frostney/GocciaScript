@@ -203,6 +203,14 @@ Represents an absolute point in time (epoch-based), independent of calendar or t
 | `toLocaleString(locales?, options?)` | Locale-formatted string via `Intl.DateTimeFormat` |
 | `valueOf()` | Throws TypeError |
 
+`Date.prototype.toTemporalInstant()` gives the `Temporal.Instant` of a date's
+time value, and throws a `RangeError` for an invalid date. It makes the instant
+as the Temporal proposal's CreateTemporalInstant does, from what the Temporal
+prelude captured when it was built, so it reads no property of the global
+object, `Temporal` or `Temporal.Instant`: replacing, deleting or freezing them,
+or putting a getter in their place, does not change its result. Its first call
+builds Temporal when nothing has yet.
+
 ## Temporal.PlainYearMonth
 
 Represents a year and month without a day, time, or timezone.

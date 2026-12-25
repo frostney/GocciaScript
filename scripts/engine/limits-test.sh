@@ -184,10 +184,11 @@ if [ "$got" != 'ran 0' ] || [ $rc -ne 0 ]; then
   fails=$((fails + 1))
 fi
 # The stop is early, not only at the end of the compile. Each file below runs to its end with no limit, printing
-# "ran ...". Its time is measured on this machine: the median of three runs, less the median of three runs of a file
-# that does nothing (the process's start-up and exit). The limit is a quarter of that time, at least 50 ms (a few ticks
-# of any system timer). A pass that did not look at the deadline would run to its end, so the stopped run must end
-# before halfway between the limit and the whole run. No fixed time is held.
+# "ran ...". Its time is measured on this machine: the median of three runs, less what the limit's clock does not cover,
+# which is the median of three runs of a file that does nothing (the process's start-up and exit) and the engine's
+# "load" time for the file (GOCCIA_PHASES: it reads and decodes the file and sets the engine up). The limit is a quarter
+# of the time left, at least 50 ms (a few ticks of any system timer). A pass that did not look at the deadline would run
+# to its end, so the stopped run must end before halfway between the limit and the whole run. No fixed time is held.
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 median3() { printf '%s\n' "$@" | sort -n | sed -n 2p; }
 run_ms() {
@@ -198,20 +199,30 @@ run_ms() {
 printf '%s\n' 'console.log("ran");' > "$D/nothing.js"
 START_MS=$(median3 "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")")
 # early_stop NAME FILE [NUM DEN]: FILE prints "ran ..." with no limit, and under NUM/DEN of its time (a quarter
-# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early
+# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early.
+# A busy machine can hold up one run and not the others, so there are up to three attempts, each with its own times
+# (as scripts/test-cli-apps.ts's expectEarlyStop). A pass that does not look at the deadline runs to its end in each.
 early_stop() {
-  local name=$1 file=$2 num=${3:-1} den=${4:-4} whole limit bound got rc t0 t1 stopped
-  got=$(timeout 120 "$ENGINE" "$file" 2>&1); rc=$?
-  case $got in ran*) ;; *) echo "FAIL $name-unlimited: exit $rc, output: $got (want ran ...)"; fails=$((fails + 1)); return ;; esac
-  whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS ))
-  limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
-  bound=$((limit + (whole - limit) / 2))
-  t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
-  stopped=$((t1 - t0 - START_MS))
-  if [ "$got" != "Fatal error: file timed out after ${limit}ms" ] || [ $rc -ne 1 ] || [ "$stopped" -ge "$bound" ]; then
-    echo "FAIL $name: --timeout=$limit should stop within $bound ms (the whole run takes $whole ms), took $stopped ms, exit $rc, output: $got"
-    fails=$((fails + 1))
-  fi
+  local name=$1 file=$2 num=${3:-1} den=${4:-4} attempt missed="" whole load limit bound got rc t0 t1 stopped
+  # not one of the timed runs: under GOCCIA_PHASES the lexer reads the clock at each token
+  got=$(GOCCIA_PHASES=1 timeout 120 "$ENGINE" "$file" 2> "$D/phases"); rc=$?
+  load=$(sed -n 's/^phases ms: load \([0-9][0-9]*\) .*/\1/p' "$D/phases")
+  case "$got ${load:-none}" in
+    ran*[0-9]) ;;
+    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want ran ... and a load time)"; fails=$((fails + 1)); return ;;
+  esac
+  for attempt in 1 2 3; do
+    whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS - load ))
+    limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
+    bound=$((limit + (whole - limit) / 2))
+    t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
+    stopped=$((t1 - t0 - START_MS - load))
+    [ "$got" = "Fatal error: file timed out after ${limit}ms" ] && [ $rc -eq 1 ] && [ "$stopped" -lt "$bound" ] && return
+    missed="$missed
+  attempt $attempt: --timeout=$limit should stop within $bound ms (the whole run takes $whole ms), took $stopped ms, exit $rc, output: $got"
+  done
+  echo "FAIL $name:$missed"
+  fails=$((fails + 1))
 }
 # a module imported inside a try while the script runs: neither its catch nor its finally runs
 printf '%s\n' '(async () => {' '  try { await import("./compile-heavy.js"); console.log("imported"); }' \
@@ -228,9 +239,12 @@ early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
 early_stop scan-statements "$D/scan-statements.js"
 # one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
 # deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
-# a numeral of many digits: a hexadecimal one's conversion, and a legacy octal one's digit check and conversion
+# a numeral of many digits: the lexer's loop over a hexadecimal one and, later in the same run, its conversion, with no
+# pre-parse before them (GOCCIA_LAZY=0), whose own look would stop the run; and a legacy octal one's digit check and
+# conversion
 long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
-long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; early_stop hex "$D/hex.js" 7 10
+long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; GOCCIA_LAZY=0 early_stop hex "$D/hex.js"
+GOCCIA_LAZY=0 early_stop hex-conversion "$D/hex.js" 7 10
 long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy-octal "$D/legacy-octal.js"
 # a regular expression literal, compiled once to check it, and an array literal of holes
 long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
