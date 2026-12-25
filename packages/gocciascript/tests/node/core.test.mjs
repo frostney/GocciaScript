@@ -175,9 +175,9 @@ async function abortOnceAsked(path, code, afterMs) {
   const stopped = performance.now();
   controller.abort();
   const result = await running;
-  // the engine ended the run, not the host at the end of its 2 s of grace
-  assert.ok(performance.now() - stopped < 2000);
-  assert.equal(result.aborted, true);
+  // the engine ended the run, not the host at the end of its 2 s of grace (a timer can fire a little early)
+  assert.ok(performance.now() - stopped < 1900);
+  assert.equal(result.aborted, true, result.stderr);
   assert.equal(result.stderr, "");
   assert.deepEqual(text(result.files), { "/kept": "1" });
 }
@@ -206,7 +206,7 @@ test("a signal stops a script that is starting", async () => {
     controller.abort();
     const { aborted, stderr, files } = await running;
     // as above: the host's end would lose the file, too
-    assert.ok(performance.now() - stopped < 2000, `after ${afterMs} ms`);
+    assert.ok(performance.now() - stopped < 1900, `after ${afterMs} ms`);
     assert.equal(aborted, true);
     assert.equal(stderr, "");
     // the abort can come before the script wrote it
