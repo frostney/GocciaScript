@@ -63,14 +63,14 @@ begin
   for I := 0 to High(AParts) do
   begin
     if I > 0 then
-      Result := Result + ' +' + LineEnding;
+      Result := Result + ' +'#10;
     Result := Result + '    ' + AParts[I] + '#10';
   end;
 end;
 
 { The body PreludeConstantBody makes of "// URL Standard <U+00A7>4.5,
-  <U+1F600> and '" and "x", made a constant as build.pas makes one: what the
-  unit that includes a prelude compiles }
+  <U+1F600> and '" and "x", made a constant as PreludeIncludes makes one:
+  what the unit that includes a prelude compiles }
 const
   SECTION_SIGN_TEXT =
     '// URL Standard '#$00A7'4.5, '#$D83D#$DE00' and '''#10 +

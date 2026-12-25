@@ -52,7 +52,7 @@ files whose names start with `-` can still be run. On Windows the binary never r
 runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
 character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
 
-The `goccia` target turns each JS prelude into a Pascal include under `build/engine/gen`, then builds in two stages:
+The `goccia` target brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
 optimized (`-O4`); `--prod` strips the binary and a dev build keeps line information, in its own unit cache.
 On Linux x86-64 it fails when `scripts/engine/tlsscan.py` finds a native-TLS miscompile (a threadvar address with
