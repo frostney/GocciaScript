@@ -74,6 +74,15 @@ describe("a string result is reserved before it is made", () => {
     ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
     ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
     ["import.meta.resolve", plain, (s) => import.meta.resolve("./" + s)],
+    // the TypeError's message quotes the key; the limit's RangeError passes through
+    ["a TypeError that quotes a property key", plain, (s) => {
+      try {
+        return null[s];
+      } catch (error) {
+        if (error instanceof RangeError) throw error;
+        return error.message;
+      }
+    }],
   ])("%s", (_, input, make) => {
     const s = input();
     const { refused, afterwards, results } = keepUntilRefused(() => make(s));
@@ -99,6 +108,25 @@ describe("a string result is reserved before it is made", () => {
     expect(filled).toBe("RangeError");
     expect(made).toBe("none");
     expect(length).toBe(2000001);
+  });
+
+  test("a response without a body keeps its URL within the limit", async () => {
+    // a HEAD response's URL is the request's, as long as the script made it
+    const url = "data:," + plain();
+    const kept = [];
+    let refused = "none";
+    try {
+      for (const _ of Array.from({ length: 24 })) kept.push(await fetch(url, { method: "HEAD" }));
+    } catch (error) {
+      refused = error instanceof RangeError ? "RangeError" : String(error);
+    }
+    const afterwards = refusal(() => Goccia.gc());
+    const results = kept.length;
+    kept.length = 0;
+    Goccia.gc();
+    expect(refused).toBe("RangeError");
+    expect(afterwards).toBe("none");
+    expect(results > 0).toBe(true);
   });
 
   test("the program goes on after each refusal", () => {

@@ -266,7 +266,9 @@ throws it itself once `lastIndex` is set), the new buffer a concatenation of 256
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
 `toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
 `Object.prototype.toString`, and the host functions' results (`StrFromUnicodeChecked` in `Goccia.VM`, which
-throws its refusal). A string cell small enough to start in the nursery (no larger than a sixteenth of the
+throws its refusal), and an engine error's message of more than 4,096 code units, such as one that quotes a
+property key the script made, with the stack that repeats it (`ThrowError`, which throws the limit's `RangeError`
+in its place). A string cell small enough to start in the nursery (no larger than a sixteenth of the
 nursery's bound) needs no reservation: the nursery's own bound holds it, and the string reservations
 (`HeapReserveString`, `HeapReserveCell`) succeed for it at once. `HeapReserve` collects, so the caller's values must
 be rooted, as for any allocation.

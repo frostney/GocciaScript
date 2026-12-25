@@ -4262,6 +4262,9 @@ end;
 
 const
   STACK_TRACE_FRAME_LIMIT = 100;   { frames a stack trace renders; the rest are counted in a last line }
+  { ThrowError: a message longer than this is reserved with its stack, each frame line counted at the second }
+  LONG_ERROR_MESSAGE = 4096;
+  STACK_FRAME_RESERVE = 128;
 
 { a data property of O or its prototypes (False for an accessor or none: reading it never runs code) }
 function DataPropertyOf(O: PObj; Key: PStr; var V: TValue): Boolean;
@@ -4814,6 +4817,15 @@ end;
 function ThrowError(const Kind, Msg: UnicodeString): Boolean;
 var P: TValue;
 begin
+  { a message that quotes what the script named, such as a property key, is as long as the script made it: room for
+    its string and for the stack that repeats it is reserved first (the stack's frames counted at
+    STACK_FRAME_RESERVE code units for each of at most STACK_TRACE_FRAME_LIMIT), and when that does not fit the
+    limit's RangeError is thrown instead (ADR 0202). A message of LONG_ERROR_MESSAGE code units or fewer is not
+    reserved: the engine's own are shorter }
+  if (Length(Msg) > LONG_ERROR_MESSAGE) and not MemDelivering and
+     not HeapReserve(StringBytes(Length(Msg)) +
+       StringBytes(Length(Msg) + STACK_TRACE_FRAME_LIMIT * STACK_FRAME_RESERVE)) then
+    Exit(ThrowMemoryLimit);
   if Kind = 'TypeError' then P := TypeErrorProto
   else if Kind = 'RangeError' then P := RangeErrorProto
   else if Kind = 'SyntaxError' then P := SyntaxErrorProto
