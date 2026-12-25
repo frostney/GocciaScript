@@ -696,7 +696,7 @@ Warning: 'function' declarations are not supported in GocciaScript
   --> script.js:1:1
 ```
 
-In warning mode, function expressions in assignment position evaluate to `undefined`. Generator function declarations (`function*`) are also skipped. Unbalanced brackets in a skipped signature and an unclosed body are still a `SyntaxError`. Use `--compat-function` for real function syntax and binding semantics.
+In warning mode, function expressions in assignment position evaluate to `undefined`. Generator function declarations (`function*`) are also skipped. A skipped body, like the body of a skipped loop or `with` statement, is stepped over with the goal each token needs: a `/` after an operand divides, and one where an operand starts, as after an operator, a keyword such as `return`, the `}` of a block or the `)` of an `if` head, begins a regular expression. In the body of each function, method or arrow there, nested ones included, `await` and `yield` are operators or names by that function's own kind, as in a body that is parsed. Unbalanced brackets in a skipped signature and an unclosed body are still a `SyntaxError`. Use `--compat-function` for real function syntax and binding semantics.
 
 GocciaScript provides two function definition styles that cover most use cases without the `function` keyword's legacy pitfalls (`this` binding confusion and hoisting surprises):
 
