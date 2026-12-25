@@ -72,7 +72,7 @@ end.
 | Modules | `Resolver`, `ModuleContentCheck`, [`ModuleCacheLookup`, `ModuleCacheStore`](#module-compile-cache), `ProviderGraph`, [`DefineNativeModule`](#native-modules), [`DefineModuleProvider`](#provided-modules), [`ImportsWaiting`, `ResumeImports`, `PreloadModule`](#modules-that-arrive-later), `DefineInlineVirtualModule`, `DefineManifestVirtualModules`, `DefineConfigVirtualModules`, `DefineConfigVirtualModulesFromBytes`, `DefineModuleManifestVirtualModules`, `ModuleLoaded` |
 | Globals | `InjectInlineGlobal`, `InjectDataGlobals`, `InjectModuleGlobals` |
 | Capabilities | `Capabilities`, `ProjectRoot`, `AuditSink`, `Audit`, `FetchMaxResponseBytes` |
-| Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames` |
+| Limits | `TimeoutMs`, `MaxInstructions`, `MeasureInstructions`, `InstructionBudget`, `MaxMemory`, `MaxFrames`, `NativeStackReserve` |
 | Test and benchmark hosts | `RunTests`, `EndTests`, `LateError`, `LateRejection`, `RunBenchmarks`, `HeapSnapshotObserved`, `HeapSnapshotVerify` |
 | Profiling and coverage | `ProfileOpcodes`, `ProfileFunctions`, `Coverage` |
 
@@ -862,8 +862,8 @@ limits, a shared one included, without spending an instruction.
 
 ### Call Stack Depth Limit
 
-<!-- search: recursion limit, maximum depth, stack overflow -->
-`MaxFrames` bounds the nested calls of a run (`Goccia.VM` `SetMaxFrames`); past it a call throws `RangeError: Maximum call stack size exceeded`. With 0 the bound is the VM's frame stack, about 200,000 frames (`FRAME_MAX`). Calls in tail position (ES2026 §15.10.3 PrepareForTailCall) reuse their frame once the stack is past a depth floor, so tail recursion runs in bounded space and ends only at another limit ([ADR 0187](adr/0187-g2-reuses-a-frame-for-a-tail-call-only-past-a-depth-floor.md)). Independently of `MaxFrames`, native recursion (Proxy traps, bound function chains, re-entries from built-ins) throws the same `RangeError` once the thread's native stack is nearly used up ([Threading](#threading), [ADR 0182](adr/0182-linux-thread-stack-bounds-come-from-pthread-getattr-np.md)).
+<!-- search: recursion limit, maximum depth, stack overflow, recursive native, stack left for a host function -->
+`MaxFrames` bounds the nested calls of a run (`Goccia.VM` `SetMaxFrames`); past it a call throws `RangeError: Maximum call stack size exceeded`. With 0 the bound is the VM's frame stack, about 200,000 frames (`FRAME_MAX`). Calls in tail position (ES2026 §15.10.3 PrepareForTailCall) reuse their frame once the stack is past a depth floor, so tail recursion runs in bounded space and ends only at another limit ([ADR 0187](adr/0187-g2-reuses-a-frame-for-a-tail-call-only-past-a-depth-floor.md)). Independently of `MaxFrames`, native recursion (Proxy traps, bound function chains, re-entries from built-ins) throws the same `RangeError` once the thread's native stack is nearly used up ([Threading](#threading), [ADR 0182](adr/0182-linux-thread-stack-bounds-come-from-pthread-getattr-np.md)). A script can call a host's native at the bottom of such a recursion, where about 512 KiB of the stack is left. For natives that recurse on their own, such as one that walks a nested document, set `NativeStackReserve` on the engine's thread, for example to `16 * 1024 * 1024` on a 64 MiB stack: that many bytes stay free besides the 512 KiB, and a call from the script that would leave less throws the `RangeError`. It takes effect at once and lasts as long as the engine; one from a [template](#engine-templates) starts without it. The most is half the thread's stack, a stack of about 1 MiB or less keeps none, and the default is 0.
 
 ## Fetch Transport
 

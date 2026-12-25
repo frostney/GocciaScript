@@ -703,6 +703,10 @@ function InterruptPending: Boolean; inline;
 { records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
   error path); call it on the thread, before deep recursion is possible }
 procedure StackGuardInit;
+{ the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
+  call (Goccia.VM SetNativeStackReserve): at most half the stack, and nothing where the bounds are unknown or the
+  stack is small }
+procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
 function NativeStackLow: Boolean; noinline;
@@ -913,6 +917,11 @@ begin
 end;
 
 procedure StackGuardInit;
+begin
+  StackGuardReserve(0);
+end;
+
+procedure StackGuardReserve(Bytes: PtrUInt);
 var Low, Size: NativeUInt;
 begin
   NativeStackLimit := 0;
@@ -921,6 +930,9 @@ begin
   begin
     NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
     if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
+    if NativeStackMargin <> 0 then Bytes := 0
+    else if Bytes > Size div 2 then Bytes := Size div 2;
+    Low := Low + Bytes;
     NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
     { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
       Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested

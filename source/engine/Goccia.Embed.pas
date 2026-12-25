@@ -127,6 +127,7 @@ type
     FSetupAborted: TGocciaAbort;
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
+    FNativeStackReserve: PtrUInt;
     FHostReady: Boolean;
     { the template the engine came from (NewEngine), and whether it is a clone of its image whose per-engine host
       settings PrepareHost has still to apply }
@@ -236,6 +237,7 @@ type
     function HostSettings: TGocciaHostSettings;
     procedure SetHeapSnapshots(V: Boolean);
     procedure SetOnModuleWarning(const Value: TGocciaModuleWarningEvent);
+    procedure SetNativeStackReserve(Value: PtrUInt);
     function RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function RunEntered(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function RunTestsEntered(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
@@ -458,6 +460,9 @@ type
       environment) is charged to it too. }
     property InstructionBudget: IGocciaInstructionBudget read FInstructionBudget write FInstructionBudget;
     property MaxFrames: Integer read FMaxFrames write FMaxFrames;
+    { the native stack in bytes that stays free for the host's own natives, however deep the script that calls them is;
+      set on the engine's thread, in force at once. At most half the thread's stack; 0 for the engine's margin alone }
+    property NativeStackReserve: PtrUInt read FNativeStackReserve write SetNativeStackReserve;
     { the heap limit in bytes, set as the running thread's HeapCeiling when this engine runs (each thread has its
       own); 0 for the default (Goccia.HostAPI DefaultHeapCeiling) }
     property MaxMemory: Int64 read FMaxMemory write FMaxMemory;
@@ -1239,6 +1244,12 @@ begin
   ModuleWarningHook := Value;
 end;
 
+procedure TGocciaEngine.SetNativeStackReserve(Value: PtrUInt);
+begin
+  FNativeStackReserve := Value;
+  Goccia.VM.SetNativeStackReserve(Value);
+end;
+
 { the thread's engine and the host's state around it freed (Destroy's, and an engine image's capture teardown) }
 procedure HostEngineDone;
 begin
@@ -1259,6 +1270,7 @@ begin
   SetClockOverride(NaN, NaN);
   LimitsDisarm;
   SetMaxFrames(0);
+  Goccia.VM.SetNativeStackReserve(0);
   HostModulesDone;
   FetchDone;
   FFIDone;

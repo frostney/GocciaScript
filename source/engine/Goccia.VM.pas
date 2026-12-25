@@ -551,6 +551,10 @@ function CallRebased(F, This: TValue; var R: TValue): Boolean;
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
 { the most frames a run may have (0: FRAME_MAX); past it a call throws a RangeError }
 procedure SetMaxFrames(N: Integer);
+{ how much of this thread's native stack, in bytes, stays free for a host's natives however deep the script that calls
+  them is (0: Goccia.Core's NATIVE_STACK_MARGIN alone); a call or a re-entry below it throws a RangeError. Lasts until
+  the thread's engine is gone }
+procedure SetNativeStackReserve(Bytes: PtrUInt);
 function FrameAt(I: Integer): PFrame; inline;
 {$IFDEF CPUWASM}
 procedure GrowFrameChunk;
@@ -10885,6 +10889,14 @@ end;
 function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 {$I Goccia.Jit.inc}
+
+procedure SetNativeStackReserve(Bytes: PtrUInt);
+begin
+  StackGuardReserve(Bytes);
+  SetReentryFloor;
+  { the compiled code's own floor, which stands on the guard, is found again at its next entry }
+  {$IFDEF GOCCIA_JIT}JitDepthMax := 0;{$ENDIF}
+end;
 
 procedure JitTakeThread;
 begin
