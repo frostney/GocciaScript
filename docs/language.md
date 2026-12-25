@@ -442,7 +442,7 @@ The transformer generates an internal source map, which gives a `SyntaxError` it
 
 With `--source-map`, [`GocciaRunner`](build-system.md#execution-mode) and [`GocciaBundler`](build-system.md#gocciabundler-bundler) write a map from the code the JSX transform makes back to your file, for other tools to read (Source Map version 3). A file without JSX gets no map, because nothing else moves its lines.
 
-Runtime errors, stack frames, and profiler positions in a file with JSX are translated back to the file's own line and column when the file is compiled, including in compiled bytecode files. Coverage reports still give the positions in the transformed code ([Testing](testing.md#jsx-source-map-integration)).
+Runtime errors, stack frames, and profiler positions in a file with JSX are translated back to the file's own line and column when the file is compiled, including in compiled bytecode files. So are the lines and columns of a coverage report ([Testing](testing.md#jsx-source-map-integration)).
 
 ### Regular Expressions
 

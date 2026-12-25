@@ -8,6 +8,7 @@ uses
   TestingPascalLibrary,
 
   Goccia.Coverage,
+  Goccia.SourceMap,
   Goccia.TestSetup;
 
 type
@@ -32,6 +33,7 @@ type
     procedure TestEntryAndImportSpellingsShareOneRecord;
     procedure TestResolvedSourcePathSurvivesCanonicalization;
     procedure TestCanonicalPathIsRepoRelativeUnderARepository;
+    procedure TestLocationsTranslateThroughASourceMap;
   end;
 
 const
@@ -78,6 +80,8 @@ begin
     TestEntryAndImportSpellingsShareOneRecord);
   Test('resolved source path survives canonicalization',
     TestResolvedSourcePathSurvivesCanonicalization);
+  Test('a location translates through a source map, its start and its end each on its own',
+    TestLocationsTranslateThroughASourceMap);
   Test('canonical path is repo-relative under a repository',
     TestCanonicalPathIsRepoRelativeUnderARepository);
 end;
@@ -554,6 +558,37 @@ begin
     end;
   finally
     DeleteFile(SourceFile);
+  end;
+end;
+
+{ A JSX transform's map: generated line 2 starts where source line 2 does, and from column 30 of that line the
+  code goes on at source line 4, column 4 (the element's text took lines 2 to 4). }
+procedure TTestCoverage.TestLocationsTranslateThroughASourceMap;
+var
+  Map: TGocciaSourceMap;
+  Translated: TGocciaCoverageLoc;
+begin
+  Map := TGocciaSourceMap.Create;
+  try
+    Map.AddSource('');
+    Map.AddMapping(2, 0, 0, 1, 0);
+    Map.AddMapping(2, 30, 0, 3, 4);
+    { before the element: as written }
+    Translated := TranslateCoverageLoc(Map, Loc(2, 10, 2, 20));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:10-2:20');
+    { from before the element to after it: the end lies after the text's line breaks }
+    Translated := TranslateCoverageLoc(Map, Loc(2, 5, 2, 35));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:5-4:9');
+    { a later line with no mapping of its own: as far below the last mapping's line as it is in the code }
+    Translated := TranslateCoverageLoc(Map, Loc(3, 2, 3, 8));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('5:2-5:8');
+    { Istanbul's empty location, and no map at all, stay as they are }
+    Translated := TranslateCoverageLoc(Map, Loc(0, 0, 0, 0));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('0:0-0:0');
+    Translated := TranslateCoverageLoc(nil, Loc(3, 2, 3, 8));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('3:2-3:8');
+  finally
+    Map.Free;
   end;
 end;
 

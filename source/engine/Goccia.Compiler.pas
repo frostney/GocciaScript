@@ -823,6 +823,9 @@ type
     CovMute: Boolean;
     { coverage: the directives of function bodies (`"use strict"`), which Istanbul does not count as statements }
     CovDirectives: array of TGocciaASTNode;
+    { coverage: the JSX transform's map of the source (nil for a source nothing rewrote), through which each site is
+      registered at the file's own line and column, as TranslateTemplatePositions does for the code's positions }
+    CovSourceMap: TGocciaSourceMap;
     DeclaringLexical: Boolean;      { HoistBlock's lexical declarations: DeclareInScope marks them }
     { strict-types: the type a simple catch parameter takes from the first typed var of its name in its block
       (B.3.4: that var's initializer stores into the parameter), recorded by the typed var walk (CollectVarNames)
@@ -1724,10 +1727,21 @@ end;
 
 { a statement counter at Loc: the VM counts it each time execution reaches it }
 procedure TCompiler.CovCount(const Loc: TGocciaCoverageLoc; const OrderLine: Integer; const OrderColumn: Integer);
-var Idx: Integer;
+var Idx: Integer; Order: TGocciaCoverageLoc;
 begin
   if Loc.StartLine <= 0 then Exit;
-  Idx := TGocciaCoverageTracker.Instance.RegisterStatement(SourceName, Loc, OrderLine, OrderColumn);
+  if CovSourceMap <> nil then
+  begin
+    Order.StartLine := OrderLine;
+    Order.StartColumn := OrderColumn;
+    Order.EndLine := OrderLine;
+    Order.EndColumn := OrderColumn;
+    Order := TranslateCoverageLoc(CovSourceMap, Order);
+    Idx := TGocciaCoverageTracker.Instance.RegisterStatement(SourceName, TranslateCoverageLoc(CovSourceMap, Loc),
+      Order.StartLine, Order.StartColumn);
+  end
+  else
+    Idx := TGocciaCoverageTracker.Instance.RegisterStatement(SourceName, Loc, OrderLine, OrderColumn);
   if Idx <= $7FFFFF then Emit(Ins(opCovStmt, 0, 0, Idx));
 end;
 
@@ -1802,8 +1816,17 @@ end;
 
 function TCompiler.CovBranch(const BranchType: string; const Loc: TGocciaCoverageLoc;
   const Locs: TGocciaCoverageLocArray): Integer;
+var Paths: TGocciaCoverageLocArray; I: Integer;
 begin
-  Result := TGocciaCoverageTracker.Instance.RegisterBranch(SourceName, BranchType, Loc, Locs);
+  if CovSourceMap <> nil then
+  begin
+    SetLength(Paths, Length(Locs));
+    for I := 0 to High(Locs) do Paths[I] := TranslateCoverageLoc(CovSourceMap, Locs[I]);
+    Result := TGocciaCoverageTracker.Instance.RegisterBranch(SourceName, BranchType,
+      TranslateCoverageLoc(CovSourceMap, Loc), Paths);
+  end
+  else
+    Result := TGocciaCoverageTracker.Instance.RegisterBranch(SourceName, BranchType, Loc, Locs);
   if Result > $7FFFFF then Result := -1;
 end;
 
@@ -3316,6 +3339,11 @@ begin
         CovDecl := CoverageLocOfOffsets(PendingCovSpan, PendingCovStart, PendingCovStart);
         CovDecl.EndLine := CovDecl.StartLine;
         CovDecl.EndColumn := CovDecl.StartColumn + 1;
+      end;
+      if CovSourceMap <> nil then
+      begin
+        CovDecl := TranslateCoverageLoc(CovSourceMap, CovDecl);
+        CovLocBody := TranslateCoverageLoc(CovSourceMap, CovLocBody);
       end;
       CovFnIdx := TGocciaCoverageTracker.Instance.RegisterFunction(SourceName, PendingCovName, CovDecl, CovLocBody);
       if CovFnIdx > $7FFFFF then CovFnIdx := -1;
@@ -11622,6 +11650,7 @@ begin
   C.StackFloor := NativeStackWalkLimit;
   C.CurProg := Prog;
   C.SourceName := SourceName;
+  C.CovSourceMap := SourceMap;
   if ProfileSourceName <> '' then C.ProfName := ProfileSourceName else C.ProfName := SourceName;
   C.DeclarationLocations := DeclarationLocations;
   C.FS := nil;
