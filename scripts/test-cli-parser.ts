@@ -717,7 +717,8 @@ console.log("What a decorator may be...");
   // where it starts no computed member name. Babel's parser (decorators
   // 2023-11 with allowCallParenthesized off, its reading of the grammar)
   // refuses each row at the same token. Each row runs through stdin, `.js`
-  // and `.ts`, in every place a decorator stands.
+  // and `.ts`, on a class declaration, and two of them in every other place
+  // a decorator stands.
   const grammar = 'A decorator is a name, names joined by ".", one call of them, or an expression in parentheses';
   const after = 'console.log("after");\n';
   // The decorator after its `@`, and the offset of the refused token in it.
@@ -759,9 +760,17 @@ console.log("What a decorator may be...");
       refused(`@d[0] ${place.where}`, source, place.flags,
         { message: grammar, line: 2, column: place.before.length + 3 }, tmp);
     }
-    // In an async function `await` is no name.
+    // In an async function `await` is no name, and in a generator `yield` is
+    // none.
     refused("@await in an async method", `class A { async g() { @await class C {} } }\n${after}`, [],
       { message: grammar, line: 1, column: 24 }, tmp);
+    refused("@yield in a generator method", `class A { *g() { @yield class C {} } }\n${after}`, [],
+      { message: grammar, line: 1, column: 19 }, tmp);
+    // The report says what to do with any other expression.
+    const shown = runLoaderText(`const d = (c) => c;\n@d().e class C {}\n`, []);
+    if (shown.exitCode !== 1 || !normalizeLineEndings(shown.text).includes(
+          "Suggestion: Wrap any other expression in parentheses: @(expression)"))
+      throw new Error(`a refused decorator should suggest parentheses, got: ${shown.text}`);
     // A refused decorator stops the file before any of it runs.
     const runsNothing = runLoaderJson(`console.log("before");\nconst d = (c) => c;\n@1 class C {}\n`, []);
     if (runsNothing.json.output?.length)

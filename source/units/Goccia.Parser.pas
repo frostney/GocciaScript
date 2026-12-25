@@ -11607,7 +11607,7 @@ begin
       SourceSpanAtPosition(Line, Column));
 end;
 
-// tc39/ecma262#2417, Decorators:
+// TC39 Decorators §15.7 Decorator (tc39/ecma262#2417):
 //   Decorator : @ DecoratorMemberExpression | @ DecoratorParenthesizedExpression
 //     | @ DecoratorCallExpression
 //   DecoratorMemberExpression : IdentifierReference
