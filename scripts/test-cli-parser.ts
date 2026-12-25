@@ -3253,6 +3253,38 @@ console.log("Class member modifiers, declare fields and a field's definite assig
       writeFileSync(path, source);
       assertSyntaxError("", desc, [...flags, path], { messageIncludes, line, column });
     }
+
+    // Each suggestion these refusals give, once, from the runner's text output.
+    const suggestions: ReadonlyArray<readonly [string, string, readonly string[], string]> = [
+      ["a static field on the line after a typed field", "class C { x: number\nstatic y = 1\n}\n", [],
+        "The type ends here: add a ';' before the member, declaration or statement that follows it"],
+      ["two typed fields on two lines", "class C { x: number\ny: string }\n", [],
+        "The type ends here: add a ';' before the member, declaration or statement that follows it"],
+      ["a computed field on the line after a typed field", "class C { x: string\n[Symbol.iterator] = 1;\n}\n", [],
+        "A line break ends the type before '[': write T[] or T[K] on one line, or add a ';' before what follows the type"],
+      ["definite assignment on a static field", "class C { static x!: number; }\n", [],
+        "Remove the '!' \u2014 only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)"],
+      ["a declare method", "class C { declare m() {} }\n", [],
+        "Use 'declare' only on a field (e.g., declare x: number;); remove it from methods, accessors and private names"],
+      ["a declare field with an initializer", "class C { declare x = 1; }\n", [],
+        "Remove the initializer, or the 'declare': a declare field defines nothing, so its value would never be set"],
+      ["a decorated declare field", "const dec = (v) => v;\nclass C { @dec declare x: number; }\n", [],
+        "Remove the decorators, or the 'declare': a declare field defines nothing for them to decorate"],
+      ["a declare field with a called computed name", 'const f = () => "k";\nclass C { declare [f()]: number; }\n', [],
+        "Name a declare field with a literal or a dotted name (e.g., declare [Symbol.iterator]: () => Iterator<T>): its name is never evaluated"],
+      ["accessor before static", "class C { accessor static x = 1; }\n", [],
+        "Write 'static' before 'accessor': static accessor x = 1"],
+      ["accessor before get", "class C { accessor get x() { return 1; } }\n", [],
+        "Remove 'accessor': a getter or setter is an accessor already"],
+    ];
+    for (const [desc, source, flags, hint] of suggestions) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      const run = spawnSync([RUNNER, ...flags, path], { stdout: "pipe", stderr: "pipe" });
+      const out = normalizeLineEndings(run.stdout.toString() + run.stderr.toString());
+      if (run.exitCode === 0 || !out.includes(`Suggestion: ${hint}`))
+        throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
+    }
   } finally {
     clean(tmp);
   }

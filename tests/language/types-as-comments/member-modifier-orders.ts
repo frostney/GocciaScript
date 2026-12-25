@@ -6,6 +6,8 @@ features: [types-as-comments, class, class-fields-public, class-static-fields-pu
 // TypeScript 5.9.3 parseModifiers reads the modifiers before a member in any
 // order. Its checker reports the orders other than its own (an accessibility
 // modifier, static, override, readonly), and its output is the same for each.
+// The tests read private members from outside their class to check their
+// values, which the checker reports too (TS2341).
 
 describe("member modifier orders", () => {
   test("a visibility modifier, static and readonly on a field, in each order", () => {

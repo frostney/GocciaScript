@@ -5,15 +5,17 @@
 **Related:** [#2768](https://github.com/frostney/GocciaScript/issues/2768),
 [#2732](https://github.com/frostney/GocciaScript/issues/2732), [#2727](https://github.com/frostney/GocciaScript/issues/2727),
 [#2770](https://github.com/frostney/GocciaScript/issues/2770), [#2728](https://github.com/frostney/GocciaScript/issues/2728),
-[Type annotations — Class Members](../type-annotations.md#class-members)
+[Type annotations — Class Members](../type-annotations.md#class-members), relates to
+[ADR 0294](0294-an-ambient-class-enum-namespace-or-module-is-read-up-to-its-body.md) and
+[ADR 0345](0345-a-type-argument-list-is-decided-by-reading-it-as-types.md)
 
 ## Context
 
 A class member's head was read by a test for each word: `static` before and after TypeScript's modifiers, but only
 once after them, `async`, `get` and `set` each with a list of the tokens that make the word a name, and `declare` not
 at all. So `private static readonly x = 1`, `declare x: number` and a field's `x!: number` were `SyntaxError`s, a
-line break after `public` ended the modifier only under ASI, and `get` alone on a line before a decorator took the
-decorated member's name. TypeScript's parser has one rule for all of these, and its checker refuses some of what the
+line break after `public` ended the modifier only under ASI, and `get` alone on a line before a decorator was a
+`SyntaxError` under ASI. TypeScript's parser has one rule for all of these, and its checker refuses some of what the
 parser takes, while its output is still defined for most of it.
 
 ## Decision
@@ -29,10 +31,21 @@ parser takes, while its output is still defined for most of it.
   to the name, where JavaScript has them: TypeScript's output for `async static m() {}` does not run. In a TypeScript
   file `static` after `accessor`, which TypeScript reads as a modifier across a line break too, and `get` or `set`
   after it are refused (TS1029, TS1275), where a JavaScript file reads the word as the field's name.
-- **A checker error is taken when TypeScript's output for it is the source without the types,** and refused when that
-  output would drop code the source has or a name it relies on: a `declare` field's initializer (TS1039), decorators
-  (TS1206) or computed name that is not a literal or a dotted name (TS1166), and `declare` on a private name, a
-  method, an accessor or an `accessor` field (TS18019, TS1031, TS1243).
+- **In a class member, a checker error is taken when TypeScript's output for it is the source without the types,**
+  and refused when that output would drop code the source has or a name it relies on: a `declare` field's initializer
+  (TS1039), decorators (TS1206) or computed name that is not a literal, a dotted name or a negative number (TS1166),
+  and `declare` on a private name or an `accessor` field (TS18019, TS1243). The rule is for class members only: an
+  ambient class's head ([ADR 0294](0294-an-ambient-class-enum-namespace-or-module-is-read-up-to-its-body.md)) and a
+  type argument list ([ADR 0345](0345-a-type-argument-list-is-decided-by-reading-it-as-types.md)) refuse what
+  TypeScript's checker refuses. It has four exceptions:
+  - `declare` on a method or an accessor (TS1031, TS1183) is refused, though TypeScript's output keeps the member
+    without the `declare`: `declare` says the member has no run-time presence and its body says it has one.
+  - A field's `!` without a type, with an initializer or on a static field (TS1264, TS1263, TS1255) is refused, though
+    the output is the field without the `!`, as a variable's `!` already is.
+  - `async` before one of TypeScript's modifiers (TS1029) is refused, though the output drops the modifier: `async`
+    stays next to the name, where JavaScript has it.
+  - An abstract field with an initializer (TS1267) keeps it, though TypeScript's output drops the field: the engine
+    documents that an abstract member with a body or an initializer keeps it, and this record leaves that reading.
 - **A `declare` field defines nothing,** on an instance or on the class, as TypeScript emits nothing for it.
 - **A field's `!` follows the rules a variable's does,** all of TypeScript's (`checkGrammarProperty`): it needs a type,
   takes no initializer, and is not on a static, abstract or `declare` field. TypeScript's checker refuses each of
