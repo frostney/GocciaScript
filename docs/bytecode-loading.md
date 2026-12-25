@@ -41,7 +41,7 @@ A bytecode file is untrusted input. Before reading, a file over 64 MiB (`GOCCIA_
 - checks the `GBC\0` magic, the format version ([Bytecode VM, Binary Format](bytecode-vm.md#binary-format)), the runtime tag `goccia-engine` and the instruction-set fingerprint, so a file from the old engine or from a build with other opcodes is refused with a message telling you to recompile
 - bounds every length and count against the bytes left, nesting to 256 functions, and rejects unknown flags, constant kinds, opcodes and trailing bytes
 - rebuilds constants from explicit kinds, so a file cannot forge a pointer or a hole
-- verifies every template (`Goccia.ArtifactVerify.inc`): operands, jump targets, a terminator at the end, consistent exception handler depth, the prologues, and direct-eval descriptions
+- verifies every template (`Goccia.ArtifactVerify.inc`): operands, an inline cache for each instruction of its own (but for the pairs the compiler makes for one reference), jump targets, a terminator at the end, consistent exception handler depth, the prologues, and direct-eval descriptions
 
 Instructions whose safety depends on a register holding a particular kind of value are checked at run time in code read from a file. [Bytecode VM § Binary Format](bytecode-vm.md#binary-format) describes the layout and the checks.
 
