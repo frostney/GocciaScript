@@ -1037,7 +1037,7 @@ var
   Value: TValue;
   Op: UnicodeString;
   Equal: Boolean;
-  Order: Integer;
+  I, Order: Integer;
 begin
   CurrentAbort.Request;
   AResult := VUndefined;
@@ -1054,13 +1054,18 @@ begin
       Result := TryStrCompare(StrOf(AArgs[2]), StrOf(AArgs[3]), Order);
   end;
   StoppedInside := not Result;
+  if Result then Exit;
+  { a hash that was cut short is not the string's }
+  for I := 2 to AArgc do
+    if IsString(AArgs[I]) and (StrOf(AArgs[I])^.Len > STR_CMP_POLL_UNITS) then
+      Check(StrOf(AArgs[I])^.Hash = 0, 'a stopped call left a hash on its text');
 end;
 
 { A built-in that reads a whole string looks at the run's limits as it goes (#3433). The abort is requested before the
   call, so no clock decides: a short text is done before the first look, a long one stops at it. }
 procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
 const
-  Calls: array[0..19] of record
+  Calls: array[0..28] of record
     Text, Call: UnicodeString;
   end = (
     (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
@@ -1083,7 +1088,17 @@ const
     { texts shorter than the piece one comparison reads between two looks }
     (Text: '"a".repeat(20)'; Call: 'Array.prototype.includes, Array(COUNT).fill("a".repeat(19) + "b"), text'),
     (Text: '"a".repeat(20)'; Call: 'Array.prototype.indexOf, Array(COUNT).fill("a".repeat(19) + "b"), text'),
-    (Text: '"a".repeat(20)'; Call: 'Array.prototype.lastIndexOf, Array(COUNT).fill("a".repeat(19) + "b"), text')
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.lastIndexOf, Array(COUNT).fill("a".repeat(19) + "b"), text'),
+    { a key is hashed (#3476) }
+    (Text: '"a".repeat(COUNT)'; Call: 'Symbol, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Symbol.for, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Reflect.get, undefined, {}, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.get, new Map(), text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.set, new Map(), text, 1'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.has, new Map(), text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.delete, new Map(), text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Set.prototype.add, new Set(), text')
   );
 var
   I: Integer;
@@ -1107,8 +1122,9 @@ begin
     end;
   RunResult := AEngine.Run('string-builtins-reuse.js',
     '["e\u0301".normalize("NFC"), "\u00c9".toLowerCase(), encodeURIComponent("\u00e9"), parseInt("0042"), Number("0042"), ' +
-    'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007"))].join("|");');
-  Check(RunResult.Ok and (RunResult.ResultText = #$00E9'|'#$00E9'|%C3%A9|42|42|"hi"|A|1|7'),
+    'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007")), Symbol.keyFor(Symbol.for("k")), ' +
+    'new Map([["m", 3]]).get("m")].join("|");');
+  Check(RunResult.Ok and (RunResult.ResultText = #$00E9'|'#$00E9'|%C3%A9|42|42|"hi"|A|1|7|k|3'),
     'engine could not run string built-ins after abort: ' + RunResult.ResultText + RunResult.ErrorMessage);
 end;
 

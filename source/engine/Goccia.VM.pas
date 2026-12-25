@@ -596,6 +596,13 @@ function PollDeadlineLimits: Boolean; noinline;
 { copies N UTF-16 code units from a non-heap buffer into a new heap string, checking MAX_STRING_LENGTH,
   ReserveHeap and the run's deadline/abort limits on long strings without charging instruction units }
 function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
+{ makes S's hash ahead of StrHash, looking at the run's deadline and a host's abort inside a long string. False with
+  the abort pending }
+function StrHashChecked(S: PStr): Boolean; inline;
+{ Atomize, with StrHashChecked's look at the limits }
+function AtomizeChecked(S: PStr; var Key: PStr): Boolean; inline;
+{ AtomOf, with the same look }
+function AtomOfChecked(const S: UnicodeString; var Key: PStr): Boolean;
 const
   { the iterations of a native loop over a search's matches between two looks at the run's limits (PollMatchLoop) }
   MATCH_LOOP_POLL_STEPS = 1024;
@@ -2055,6 +2062,24 @@ function PollDeadlineLimits: Boolean;
 begin
   PollLimitTimer;
   Result := PollInstructionUnits(0);
+end;
+
+function StrHashChecked(S: PStr): Boolean; inline;
+begin
+  Result := (S^.Len <= STR_CMP_POLL_UNITS) or TryStrHash(S) or PollDeadlineLimits;
+end;
+
+function AtomizeChecked(S: PStr; var Key: PStr): Boolean; inline;
+begin
+  Result := (S^.Len <= STR_CMP_POLL_UNITS) or (S^.Atom <> nil) or StrHashChecked(S);
+  if Result then Key := Atomize(S);
+end;
+
+function AtomOfChecked(const S: UnicodeString; var Key: PStr): Boolean;
+begin
+  if (Length(S) > STR_CMP_POLL_UNITS) and TryAtomOf(S, Key) then Exit(True);
+  Result := (Length(S) <= STR_CMP_POLL_UNITS) or PollDeadlineLimits;
+  if Result then Key := AtomOf(S);
 end;
 
 function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
@@ -5973,7 +5998,7 @@ end;
 function ToPropKey(V: TValue; var Key: PStr): Boolean;
 var S: TValue;
 begin
-  if IsString(V) then begin Key := Atomize(StrOf(V)); Exit(True); end;
+  if IsString(V) then Exit(AtomizeChecked(StrOf(V), Key));
   if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
   begin
     Key := PStr(PPointer(PByte(PtrOf(V)) + 16)^);
@@ -5987,8 +6012,7 @@ begin
     Exit(ToPropKey(S, Key));
   end;
   if not ToStringV(V, S) then Exit(False);
-  Key := Atomize(StrOf(S));
-  Result := True;
+  Result := AtomizeChecked(StrOf(S), Key);
 end;
 
 { cold: the TypeError for a property access on undefined or null, naming the key when it is a primitive }
@@ -11049,7 +11073,7 @@ begin
     Exit(True);
   end;
   Steps := 0;
-  K := Atomize(StrOf(Key));
+  if not AtomizeChecked(StrOf(Key), K) then Exit(False);
   P := Obj;
   while IsObject(P) do
   begin

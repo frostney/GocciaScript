@@ -467,13 +467,17 @@ function StrFromUnicode(const S: UnicodeString): TValue;
 function StrToUnicode(S: PStr): UnicodeString;
 function StrHash(S: PStr): UInt32;
 const
-  { TryStrEquals and TryStrCompare look at the deadline and a host's abort after this many code units }
+  { TryStrEquals, TryStrCompare, TryStrHash and TryAtomOf look at the deadline and a host's abort after this many code units }
   STR_CMP_POLL_UNITS = 65536;
+{ makes S's hash ahead of StrHash and Atomize, which cannot stop. False: the run is to stop, and S has no hash }
+function TryStrHash(S: PStr): Boolean;
 function StrEquals(A, B: PStr): Boolean;
 { False: the run is to stop, and Eq is not the answer }
 function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 function Atomize(S: PStr): PStr;
 function AtomOf(const S: UnicodeString): PStr;
+{ AtomOf, which looks at the limits as TryStrHash does. False: the run is to stop }
+function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
 { AtomOfChars with the characters' FNV-1a hash already computed (HashChars' loop, before its 0 -> 1) }
@@ -502,6 +506,8 @@ const
   PREPEND_TOO_LONG = 1;
   PREPEND_NO_MEMORY = 2;
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
+{ NewKeyAtom of an atom's text, with the atom's hash }
+function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
 { a permanent cell allocated outside the atom tables (a Symbol, a BigInt a snapshot holds): HeapDone frees it with
   the engine's heap }
 procedure AddPermanentCell(P: Pointer);
@@ -2177,19 +2183,53 @@ begin
   if S^.Len > 0 then Move(StrChars(S)[0], Result[1], S^.Len * SizeOf(WideChar));
 end;
 
-function HashChars(P: PWideChar; Len: Integer): UInt32;
-var I: Integer; H: UInt32;
+const
+  FNV_OFFSET_BASIS = 2166136261;
+
+{ the hash H of the characters before P, taken over the Len at P }
+function HashMore(H: UInt32; P: PWideChar; Len: Integer): UInt32; inline;
+var I: Integer;
 begin
-  H := 2166136261;
   for I := 0 to Len - 1 do H := (H xor Ord(P[I])) * 16777619;
-  if H = 0 then H := 1;
   Result := H;
+end;
+
+function HashChars(P: PWideChar; Len: Integer): UInt32;
+begin
+  Result := HashMore(FNV_OFFSET_BASIS, P, Len);
+  if Result = 0 then Result := 1;
 end;
 
 function StrHash(S: PStr): UInt32;
 begin
   if S^.Hash = 0 then S^.Hash := HashChars(StrChars(S), S^.Len);
   Result := S^.Hash;
+end;
+
+{ HashChars, which looks at the limits between pieces. False: the run is to stop }
+function TryHashChars(P: PWideChar; Len: Integer; out H: UInt32): Boolean;
+var Done, Run: Integer;
+begin
+  H := FNV_OFFSET_BASIS;
+  Done := 0;
+  while Done < Len do
+  begin
+    Run := Len - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    H := HashMore(H, @P[Done], Run);
+    Inc(Done, Run);
+    if (Done < Len) and InterruptPending then Exit(False);
+  end;
+  if H = 0 then H := 1;
+  Result := True;
+end;
+
+function TryStrHash(S: PStr): Boolean;
+var H: UInt32;
+begin
+  if S^.Hash <> 0 then Exit(True);
+  Result := TryHashChars(StrChars(S), S^.Len, H);
+  if Result then S^.Hash := H;
 end;
 
 function TryStrEqualsLong(A, B: PStr; out Eq: Boolean): Boolean; noinline;
@@ -2388,10 +2428,11 @@ begin
   end;
 end;
 
-function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
+{ the key atom of Len characters at P, whose hash is Hash }
+function NewKeyAtomHashed(P: PWideChar; Len: Integer; Hash: UInt32; Flags: Word): PStr;
 var Size: SizeInt;
 begin
-  Size := KeyPayloadOffset(Length(Text)) + 8;
+  Size := KeyPayloadOffset(Len) + 8;
   if Size < 16 then Size := 16;
   Result := GetMem(Size);
   HeapNativeCharge(Size + NATIVE_BLOCK_OVERHEAD, True);
@@ -2399,12 +2440,11 @@ begin
   Result^.Hdr.Kind := ckString;
   Result^.Hdr.Flags := cfPermanent or cfOld;
   Result^.Hdr.Extra := Flags;
-  Result^.Len := Length(Text);
-  if Text <> '' then Move(Text[1], StrChars(Result)[0], Length(Text) * 2);
-  Result^.Hash := HashChars(StrChars(Result), Length(Text));
-  if Result^.Hash = 0 then Result^.Hash := 1;
+  Result^.Len := Len;
+  if Len > 0 then Move(P^, StrChars(Result)[0], Len * SizeOf(WideChar));
+  Result^.Hash := Hash;
   Result^.Atom := Result;
-  PValue(PByte(Result) + KeyPayloadOffset(Length(Text)))^ := VUndefined;
+  PValue(PByte(Result) + KeyPayloadOffset(Len))^ := VUndefined;
   if KeyAtomCount >= Length(KeyAtoms) then
   begin
     HeapNativeCharge(Int64(KeyAtomCount + 64) * SizeOf(PStr), True);
@@ -2412,6 +2452,18 @@ begin
   end;
   KeyAtoms[KeyAtomCount] := Result;
   Inc(KeyAtomCount);
+end;
+
+function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
+var P: PWideChar;
+begin
+  if Text = '' then P := nil else P := @Text[1];
+  Result := NewKeyAtomHashed(P, Length(Text), HashChars(P, Length(Text)), Flags);
+end;
+
+function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
+begin
+  Result := NewKeyAtomHashed(StrChars(Atom), Atom^.Len, StrHash(Atom), Flags);
 end;
 
 function KeyPayload(K: PStr): PValue; inline;
@@ -2452,6 +2504,15 @@ begin
   H := HashChars(P, Length(S));
   Result := AtomFind(P, Length(S), H);
   if Result = nil then Result := AtomInsert(P, Length(S), H);
+end;
+
+function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
+var H: UInt32; P: PWideChar;
+begin
+  if S = '' then P := nil else P := @S[1];
+  if not TryHashChars(P, Length(S), H) then Exit(False);
+  Atom := AtomOfCharsHashed(P, Length(S), H);
+  Result := True;
 end;
 
 type

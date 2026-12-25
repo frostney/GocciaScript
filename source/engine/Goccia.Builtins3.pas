@@ -152,10 +152,10 @@ function Symbol_For(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue; K: PStr; I: Integer;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
-  K := Atomize(StrOf(S));
+  if not AtomizeChecked(StrOf(S), K) then Exit(False);
   I := GetOwnSlot(ObjOf(SymbolRegistry), K);
   if I >= 0 then begin Res := GetSlot(ObjOf(SymbolRegistry), I); Exit(True); end;
-  S := NewSymbolValue(StrToUnicode(K));
+  S := NewSymbolOf(K);
   PushRoot(S);
   AddProperty(ObjOf(SymbolRegistry), K, S, pfDefault);
   Res := RootAt(TempTop - 1);

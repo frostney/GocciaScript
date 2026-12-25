@@ -203,7 +203,7 @@ begin
   NS := Arg(Args, Argc, 1);
   if not IsObject(NS) then Exit(ThrowTypeError('ShadowRealm.prototype.importValue: no module namespace'));
   PushRoot(NS);
-  K := AtomOf(StrToUnicode(StrOf(ObjOf(NativeSelf)^.Aux1)));
+  if not AtomizeChecked(StrOf(ObjOf(NativeSelf)^.Aux1), K) then begin PopRoots(1); Exit(False); end;
   if not GetOwnPropertyV(RootAt(TempTop - 1), K, D, Found) then begin PopRoots(1); Exit(False); end;
   if not Found then
   begin
