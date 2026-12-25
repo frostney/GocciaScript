@@ -61,6 +61,13 @@ begin
   if not ACondition then raise ECheckFailed.Create(string(AMessage));
 end;
 
+{ an engine whose scripts import the test's modules }
+function NewEngine: TGocciaEngine;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ProjectRoot := Dir;
+end;
+
 constructor TTestCache.Create;
 begin
   inherited Create;
@@ -179,7 +186,7 @@ begin
   Own := Engine = nil;
   if Own then
   begin
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     if WhileLoops then
     begin
       Profile := Engine.Profile;
@@ -280,7 +287,7 @@ end;
 function CompiledElsewhere(const Path, Source: UnicodeString): RawByteString;
 var Engine: TGocciaEngine; R: TGocciaRunResult; Bytes: TBytes;
 begin
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine;
   try
     Engine.SourceKind := gskModule;
     Check(Engine.CompileArtifact(string(Path), Source, Bytes, R), 'CompileArtifact: ' + R.ErrorMessage);
@@ -405,7 +412,7 @@ procedure TestReloadOnReusedEngine;
   begin
     Result := '';
     WriteProgram(LIB_V1);
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       for I := 1 to 6 do
       begin
@@ -539,7 +546,7 @@ begin
   try
     for I := 1 to 2 do
     begin
-      Engine := TGocciaEngine.Create;
+      Engine := NewEngine;
       try
         Profile := Engine.Profile;
         Profile.WarningUnsupported := True;
@@ -572,7 +579,7 @@ begin
   WriteFile('globals.mjs', 'export const fromGlobals = 1;');
   Cache := TTestCache.Create;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       RunMain(Cache, R, Engine);
       Check(not R.Ok and not R.Compiled, 'the entry compiled: ' + R.ErrorText);
@@ -612,7 +619,7 @@ begin
   Cache := TTestCache.Create;
   Thrower := TThrowingWarnings.Create;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Profile := Engine.Profile;
       Profile.WarningUnsupported := True;
@@ -664,7 +671,7 @@ begin
   WriteFile('main.mjs', 'import { big } from "./big.mjs";' + LineEnding + 'console.log(big.length);');
   Cache := TTestCache.Create;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskModule;
       { its own statement: the message below reads Bytes, and the compiler may evaluate a call's arguments in any
@@ -722,7 +729,7 @@ begin
   try
     for I := 1 to 2 do
     begin
-      Engine := TGocciaEngine.Create;
+      Engine := NewEngine;
       try
         Profile := Engine.Profile;
         Profile.WarningUnsupported := True;
@@ -781,7 +788,7 @@ begin
   { CompileArtifact: script, --source-type=module, .mjs, detected .js, and BOM .mjs each scan once }
   TGocciaCompileProfiler.Initialize;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskScript;
       Check(Engine.CompileArtifact(Dir + 'once.js', SCRIPT_SRC, Bytes, R) and not R.IsModule,
@@ -796,7 +803,7 @@ begin
 
   TGocciaCompileProfiler.Initialize;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskModule;
       Check(Engine.CompileArtifact(Dir + 'once.js', SCRIPT_SRC, Bytes, R) and R.IsModule,
@@ -813,7 +820,7 @@ begin
 
   TGocciaCompileProfiler.Initialize;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskDetect;
       Check(Engine.CompileArtifact(Dir + 'once.mjs', MODULE_SRC, Bytes, R) and R.IsModule,
@@ -828,7 +835,7 @@ begin
 
   TGocciaCompileProfiler.Initialize;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskDetect;
       Check(Engine.CompileArtifact(Dir + 'once-detect.js', MODULE_SRC, Bytes, R) and R.IsModule,
@@ -846,7 +853,7 @@ begin
   { Run with a leading BOM still parses once }
   TGocciaCompileProfiler.Initialize;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskModule;
       Engine.ResultForm := grfString;
@@ -866,7 +873,7 @@ begin
     hashbang after BOM accepted); Script entries keep their leading BOM; BOM-detected .js modules still run and
     compile cleanly via the fallback path }
   WriteFile('bom-dep.mjs', 'export const present = 1;');
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngine;
   try
     Engine.SourceKind := gskModule;
     Engine.ResultForm := grfString;
@@ -898,7 +905,7 @@ begin
     compilation such as CompileArtifact or ModuleCacheStore }
   Cache := TTestCache.Create;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Profile := Engine.Profile;
       Profile.Restricted := False;
@@ -921,7 +928,7 @@ begin
   { CompileArtifact reports restricted-profile module warnings through OnModuleWarning once }
   ModuleWarnings := TWarnings.Create;
   try
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Profile := Engine.Profile;
       Profile.WarningUnsupported := True;
@@ -946,7 +953,7 @@ begin
     WriteFile('cache-dep.mjs', 'export const dep = 2;');
     TGocciaCompileProfiler.Initialize;
     try
-      Engine := TGocciaEngine.Create;
+      Engine := NewEngine;
       try
         Engine.SourceKind := gskModule;
         Engine.ResultForm := grfString;
@@ -973,7 +980,7 @@ begin
       Format('reused engine scanned %d total tokens, expected %d', [ReusedTokens, CacheFillTokens + MjsTokens]));
 
     { Cache hit on a fresh engine with an import succeeds cleanly }
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskModule;
       Engine.ResultForm := grfString;
@@ -985,7 +992,7 @@ begin
       Engine.Free;
     end;
     Cache.ResetCounts;
-    Engine := TGocciaEngine.Create;
+    Engine := NewEngine;
     try
       Engine.SourceKind := gskModule;
       Engine.ResultForm := grfString;

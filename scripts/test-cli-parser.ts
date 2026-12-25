@@ -705,6 +705,113 @@ console.log("Decorators before and after export early errors...");
     assertSyntaxError(source, desc, args, { messageIncludes: message, line: 3 });
 }
 
+// -- What a decorator may be (#3471) --------------------------------------------
+
+console.log("What a decorator may be...");
+{
+  // tc39/ecma262#2417, Decorators: a decorator is `@` and an
+  // IdentifierReference, names and private names joined by `.`, one call of
+  // that, or `( Expression )`. A token after the `@` that starts none of these
+  // is refused where it stands, and so is a token that would go on with an
+  // expression past the end of one: `.`, `?.`, `(`, a template, and a `[`
+  // where it starts no computed member name. Babel's parser (decorators
+  // 2023-11 with allowCallParenthesized off, its reading of the grammar)
+  // refuses each row at the same token. Each row runs through stdin, `.js`
+  // and `.ts`, on a class declaration, and two of them in every other place
+  // a decorator stands.
+  const grammar = 'A decorator is a name, names joined by ".", one call of them, or an expression in parentheses';
+  const after = 'console.log("after");\n';
+  // The decorator after its `@`, and the offset of the refused token in it.
+  const decorators: [string, number][] = [
+    ["1", 0], ['"s"', 0], ["[d]", 0], ["/re/", 0], ["new d()", 0], ["this", 0], ["this.d", 0], ["super.d", 0],
+    ["import.meta", 0], ["d?.e", 1], ["d`x`", 1], ["d()()", 3], ["d().e", 3], ["d.e().f", 5], ["(d)()", 3],
+    ["(d).e", 3], ["(d)`x`", 3], ["(d)?.e", 3], ["d()`x`", 3],
+  ];
+  // Where a decorator stands: the text before its `@` on line 2 and after it.
+  const places: { where: string; before: string; after: string; flags: string[] }[] = [
+    { where: "on a class declaration", before: "", after: " class C {}", flags: [] },
+    { where: "on a class expression", before: "const K = ", after: " class {};", flags: [] },
+    { where: "before export", before: "", after: " export class C {}", flags: ["--source-type=module"] },
+    { where: "after export", before: "export ", after: " class C {}", flags: ["--source-type=module"] },
+    { where: "after export default", before: "export default ", after: " class {}", flags: ["--source-type=module"] },
+    { where: "on a method", before: "class C { ", after: " m() {} }", flags: [] },
+    { where: "on a static field", before: "class C { ", after: " static x = 1; }", flags: [] },
+    { where: "on an accessor", before: "class C { ", after: " accessor x = 1; }", flags: [] },
+    { where: "on a getter", before: "class C { ", after: " get g() { return 1; } }", flags: [] },
+    { where: "on a private method", before: "class C { ", after: " #p() {} }", flags: [] },
+  ];
+  const tmp = mkdtemp("goccia-decorator-grammar-");
+  try {
+    // Every place reads a decorator through one routine, so each row runs on a
+    // class declaration, and one row that is refused at its first token and
+    // one refused past its end run in every other place.
+    const everywhere = new Set(["1", "d().e"]);
+    for (const [decorator, offset] of decorators)
+      for (const place of places) {
+        if (place !== places[0] && !everywhere.has(decorator)) continue;
+        const source = `const d = (c) => c;\n${place.before}@${decorator}${place.after}\n${after}`;
+        refused(`@${decorator} ${place.where}`, source, place.flags,
+          { message: grammar, line: 2, column: place.before.length + 2 + offset }, tmp);
+      }
+    // A `[` after a decorator starts a computed member name in a class body,
+    // and nothing outside one.
+    for (const place of places.slice(0, 5)) {
+      const source = `const d = (c) => c;\n${place.before}@d[0]${place.after}\n${after}`;
+      refused(`@d[0] ${place.where}`, source, place.flags,
+        { message: grammar, line: 2, column: place.before.length + 3 }, tmp);
+    }
+    // In an async function `await` is no name, and in a generator `yield` is
+    // none.
+    refused("@await in an async method", `class A { async g() { @await class C {} } }\n${after}`, [],
+      { message: grammar, line: 1, column: 24 }, tmp);
+    refused("@yield in a generator method", `class A { *g() { @yield class C {} } }\n${after}`, [],
+      { message: grammar, line: 1, column: 19 }, tmp);
+    // The report says what to do with any other expression.
+    const shown = runLoaderText(`const d = (c) => c;\n@d().e class C {}\n`, []);
+    if (shown.exitCode !== 1 || !normalizeLineEndings(shown.text).includes(
+          "Suggestion: Wrap any other expression in parentheses: @(expression)"))
+      throw new Error(`a refused decorator should suggest parentheses, got: ${shown.text}`);
+    // A refused decorator stops the file before any of it runs.
+    const runsNothing = runLoaderJson(`console.log("before");\nconst d = (c) => c;\n@1 class C {}\n`, []);
+    if (runsNothing.json.output?.length)
+      throw new Error(`a refused decorator should stop the file before it runs, got ${JSON.stringify(runsNothing.json.output)}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A body that warning mode skips (#3477) -------------------------------------
+
+console.log("A body that warning mode skips...");
+{
+  // A body that --warning-unsupported-features skips is stepped over with the
+  // goal each token needs, which the tests under
+  // tests/language/statements/unsupported-features and
+  // tests/language/asi/unsupported-features check. The step stays linear: one
+  // parse of a body eight times as long takes about as long as eight of the
+  // shorter one, in one process (scripts/test-cli/growth.ts). Function()
+  // parses with the warning policy of the run and skips the body of a
+  // `for (;;)` loop there, through the same step as a function's body; a
+  // function declaration it reads instead. On x86_64 Linux one parse of
+  // 4,000 lines took 1.16 times as long as eight of 500, and with a copy
+  // that looks back over every earlier token at each `(` 7.85 times;
+  // neither was measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-skipped-body-");
+  try {
+    expectGrowsLinearly("a body that warning mode skips", tmp, {
+      source: `const prepare = (size) =>
+  "for (;;) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); function* g() { yield /{/ }\\n".repeat(size) + "}\\n";
+const work = (text) => Function("a", "b", text);`,
+      unit: "lines",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+    }, 500, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Strict-mode legacy octal literal rejection ---------------------------------
 
 console.log("Strict-mode legacy octal literal rejection...");

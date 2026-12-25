@@ -382,13 +382,14 @@ var
   Lines: TStringList;
   RunResult: TGocciaRunResult;
 begin
-  { an engine of its own, with the default capabilities, so it reads its module files }
+  { an engine of its own, whose scripts may import from Directory }
   AEngine := TGocciaEngine.Create;
   AEngine.ResultForm := grfString;
   InstallAbortNatives(AEngine);
   Directory := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-run-abort-module-' + IntToStr(GetProcessID) +
     '-' + IntToStr(GetTickCount64);
   Check(ForceDirectories(Directory), 'could not create ' + UnicodeString(Directory));
+  AEngine.ProjectRoot := Directory;
   Dependency := Directory + PathDelim + 'dependency.mjs';
   Lines := TStringList.Create;
   try

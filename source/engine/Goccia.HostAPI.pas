@@ -2955,8 +2955,9 @@ end;
 { ---- the read policy ---- }
 
 type
-  { rdUnresolved: the path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
-  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport, rdUnresolved);
+  { rdNoProject: a literal import, and the host named no project (ProjectRoot) it could be inside; rdUnresolved: the
+    path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
+  TReadDenial = (rdDenied, rdNoProject, rdOutsideProject, rdComputedImport, rdUnresolved);
 
   { a host candidate the policy refused while the resolver probed it }
   EReadRefused = class(Exception)
@@ -2968,7 +2969,9 @@ type
   TReadPolicy = class
   public
     Caps: TGocciaCapabilities;
+    { the project's canonical path ('' without a project, or when its real path is unknown) }
     Root: string;
+    ProjectNamed: Boolean;
     Audit: TGocciaReadAudit;
     { the request being resolved }
     Spec: string;
@@ -3023,6 +3026,7 @@ end;
 
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
+    'the host named no project directory and no read grant covers the path',
     'the path is outside the project and no read grant covers it', 'a computed import() or an importValue() needs a read grant',
     'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
@@ -3062,6 +3066,7 @@ begin
   { spelled as the paths it is compared with are (CanonicalCapabilityPath): a root from the working directory can be
     a Windows short name (C:\Users\RUNNER~1\...) that the canonical path of a file inside it spells out in full }
   if ProjectRoot <> '' then ReadPolicy.Root := CanonicalCapabilityPath(ProjectRoot) else ReadPolicy.Root := '';
+  ReadPolicy.ProjectNamed := ProjectRoot <> '';
   ReadPolicy.Audit := Audit;
 end;
 
@@ -3092,7 +3097,9 @@ begin
   if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
   if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
-  if Literal_ then Denial := rdOutsideProject else Denial := rdComputedImport;
+  if not Literal_ then Denial := rdComputedImport
+  else if not ProjectNamed then Denial := rdNoProject
+  else Denial := rdOutsideProject;
   Result := False;
 end;
 
@@ -3149,14 +3156,18 @@ begin
     Pending := VUndefined;
     Exit(-2);
   end;
-  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
+  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths). An engine without a project is a Pascal
+    host's: every command-line program names one }
   case Denial of
     rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
+    rdNoProject: Suggestion := Format(SSuggestReadNoProject, [ShownHostPath(Canonical),
+      ShownHostPath(ExtractFileDir(Canonical))]);
     rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
       ShownHostPath(ExtractFileDir(Canonical))]);
     rdUnresolved: Suggestion := Format(SSuggestReadUnresolved, [ShownHostPath(Canonical)]);
   else
-    Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
+    if ReadPolicy.ProjectNamed then Suggestion := SSuggestReadComputed else Suggestion := SSuggestReadComputedNoProject;
+    Suggestion := Format(Suggestion, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
