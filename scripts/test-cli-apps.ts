@@ -13555,6 +13555,45 @@ await section("Runner: a regular expression search or a loop of its matches unde
   }
 });
 
+// how long each takes depends on the machine; the built-ins too fast for a limit inside them are in
+// scripts/engine/host-run-abort-test.pas (CheckStringBuiltinsLook and CheckNumberConversionLooks)
+const STRING_BUILTIN_DEADLINE_CASES: { name: string; base: number; perUnit: number; text: (count: number) => string; call: string }[] = [
+  { name: "normalize", base: 2_000_000, perUnit: 4, text: (n) => `"\\u00e9".repeat(${n})`, call: 'text.normalize("NFC")' },
+  { name: "normalize, one run of marks", base: 1_000_000, perUnit: 8, text: (n) => `"a" + "\\u0301\\u0316".repeat(${n})`, call: 'text.normalize("NFC")' },
+  { name: 'toLocaleLowerCase("tr")', base: 4_000_000, perUnit: 4, text: (n) => `"\\u0130".repeat(${n})`, call: 'text.toLocaleLowerCase("tr")' },
+  { name: 'toLocaleLowerCase("lt") of sigmas', base: 4_000_000, perUnit: 4, text: (n) => `"\\u03a3".repeat(${n})`, call: 'text.toLocaleLowerCase("lt")' },
+  { name: 'toLocaleUpperCase("tr")', base: 4_000_000, perUnit: 4, text: (n) => `"i".repeat(${n})`, call: 'text.toLocaleUpperCase("tr")' },
+  { name: "encodeURIComponent", base: 4_000_000, perUnit: 10, text: (n) => `"\\u00e9".repeat(${n})`, call: "encodeURIComponent(text)" },
+  { name: "TextEncoder.prototype.encode", base: 16_000_000, perUnit: 5, text: (n) => `"\\u4e2d".repeat(${n})`, call: "new TextEncoder().encode(text)" },
+];
+
+await section("Runner: a string built-in under way when --timeout passes ends at the limit (#3433)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const budget = mostTextUnits();
+    for (const [index, { name, base, perUnit, text, call }] of STRING_BUILTIN_DEADLINE_CASES.entries()) {
+      const most = Math.min(Math.floor(budget / perUnit), 120_000_000);
+      expectParseEndsNearDeadline(name, (scale) => {
+        const count = Math.min(most, base * scale);
+        const script = join(tmp, `string-builtin-${index}.js`);
+        const control = join(tmp, `string-builtin-${index}-control.js`);
+        const before = `const text = ${text(count)};`;
+        writeFileSync(script, [
+          before,
+          'console.log("parsing");',
+          `try { console.log("finished " + ${call}.length); }`,
+          'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [before, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [], largest: count === most };
+      }, 120);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: a parse stopped inside a long span leaves the next file of the run to parse (#2999)...", async () => {
   const tmp = makeNativeTmp();
   try {

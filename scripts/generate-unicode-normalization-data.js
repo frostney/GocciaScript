@@ -161,6 +161,9 @@ function generatePascal(version, combiningClasses, decompositions,
   const combiningValues = combiningSources.map((source) => combiningClasses.get(source));
   const compositionFirst = compositions.map((entry) => entry[0]);
   const compositionSecond = compositions.map((entry) => entry[1]);
+  const compositionSecondValues = [...new Set(compositionSecond)].sort(
+    (left, right) => left - right,
+  );
   const compositionResults = compositions.map((entry) => entry[2]);
 
   const lines = [
@@ -182,6 +185,7 @@ function generatePascal(version, combiningClasses, decompositions,
     "function UnicodeDecompositionCodePoint(const AIndex: Integer): Cardinal;",
     "function TryGetUnicodeComposition(const AFirst, ASecond: Cardinal;",
     "  out AComposite: Cardinal): Boolean;",
+    "function UnicodeIsCompositionSecond(const ACodePoint: Cardinal): Boolean;",
     "",
     "implementation",
     "",
@@ -199,6 +203,8 @@ function generatePascal(version, combiningClasses, decompositions,
     decompositionCodePoints);
   emitArray(lines, "COMPOSITION_FIRST", "Cardinal", compositionFirst);
   emitArray(lines, "COMPOSITION_SECOND", "Cardinal", compositionSecond);
+  emitArray(lines, "COMPOSITION_SECOND_VALUES", "Cardinal",
+    compositionSecondValues);
   emitArray(lines, "COMPOSITION_RESULTS", "Cardinal", compositionResults);
 
   lines.push(`
@@ -289,6 +295,11 @@ begin
   end;
   AComposite := 0;
   Result := False;
+end;
+
+function UnicodeIsCompositionSecond(const ACodePoint: Cardinal): Boolean;
+begin
+  Result := FindCodePoint(ACodePoint, COMPOSITION_SECOND_VALUES) >= 0;
 end;
 
 end.`);

@@ -466,7 +466,12 @@ function NewString(Len: Integer): PStr;
 function StrFromUnicode(const S: UnicodeString): TValue;
 function StrToUnicode(S: PStr): UnicodeString;
 function StrHash(S: PStr): UInt32;
+const
+  { TryStrEquals and TryStrCompare look at the deadline and a host's abort after this many code units }
+  STR_CMP_POLL_UNITS = 65536;
 function StrEquals(A, B: PStr): Boolean;
+{ False: the run is to stop, and Eq is not the answer }
+function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 function Atomize(S: PStr): PStr;
 function AtomOf(const S: UnicodeString): PStr;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
@@ -519,6 +524,7 @@ function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
   safe point as any other). Collects }
 function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
+function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
 
 { ---- shapes ---- }
 function RootShapeFor(Proto: TValue): PShape;
@@ -2186,6 +2192,47 @@ begin
   Result := S^.Hash;
 end;
 
+function TryStrEqualsLong(A, B: PStr; out Eq: Boolean): Boolean; noinline;
+var Done, Run, N: Integer; PA, PB: PWideChar;
+begin
+  PA := StrChars(A);
+  PB := StrChars(B);
+  N := A^.Len;
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    if CompareByte(PA[Done], PB[Done], Run * SizeOf(WideChar)) <> 0 then
+    begin
+      Eq := False;
+      Exit(True);
+    end;
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then
+    begin
+      Eq := False;
+      Exit(False);
+    end;
+  end;
+  Eq := True;
+  Result := True;
+end;
+
+function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
+begin
+  if A = B then begin Eq := True; Exit(True); end;
+  if A^.Len <> B^.Len then begin Eq := False; Exit(True); end;
+  if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then begin Eq := True; Exit(True); end;
+  if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then begin Eq := False; Exit(True); end;
+  if A^.Len <= STR_CMP_POLL_UNITS then
+  begin
+    Eq := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
+    Exit(True);
+  end;
+  Result := TryStrEqualsLong(A, B, Eq);
+end;
+
 function StrEquals(A, B: PStr): Boolean;
 begin
   if A = B then Exit(True);
@@ -2193,6 +2240,52 @@ begin
   if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then Exit(True);
   if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then Exit(False);
   Result := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
+end;
+
+function TryStrCompareLong(A, B: PStr; out Cmp: Integer): Boolean; noinline;
+var Done, Run, I, N: Integer; PA, PB: PWideChar;
+begin
+  PA := StrChars(A);
+  PB := StrChars(B);
+  N := Min(A^.Len, B^.Len);
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    if CompareByte(PA[Done], PB[Done], Run * SizeOf(WideChar)) <> 0 then
+    begin
+      for I := Done to Done + Run - 1 do
+        if PA[I] <> PB[I] then
+        begin
+          Cmp := Ord(PA[I]) - Ord(PB[I]);
+          Exit(True);
+        end;
+    end;
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then
+    begin
+      Cmp := 0;
+      Exit(False);
+    end;
+  end;
+  Cmp := A^.Len - B^.Len;
+  Result := True;
+end;
+
+function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
+var I, N: Integer;
+begin
+  N := Min(A^.Len, B^.Len);
+  if N > STR_CMP_POLL_UNITS then Exit(TryStrCompareLong(A, B, Cmp));
+  for I := 0 to N - 1 do
+    if StrChars(A)[I] <> StrChars(B)[I] then
+    begin
+      Cmp := Ord(StrChars(A)[I]) - Ord(StrChars(B)[I]);
+      Exit(True);
+    end;
+  Cmp := A^.Len - B^.Len;
+  Result := True;
 end;
 
 function StrCompare(A, B: PStr): Integer;
@@ -4035,8 +4128,11 @@ end;
 
 { cold: the RTL string of the conversion stays out of PrimitiveToNumber's frame }
 function StringToNumberV(V: TValue): Double; noinline;
+var S: PStr;
 begin
-  Result := NumericText.StringToNumber(StrToUnicode(StrOf(V)));
+  S := StrOf(V);
+  if not NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
+    Result := NaN;
 end;
 
 function PrimitiveToNumber(V: TValue): Double;

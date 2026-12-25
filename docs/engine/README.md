@@ -274,6 +274,13 @@ after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A
 busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
+A built-in that reads a whole string looks at the deadline and a host's abort every 4,096 to 65,536 code units
+(`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings, `parseInt`,
+`parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through an array.
+`TextEncoder` looks every 262,144, and `BigInt` every 256 digits. None charges instruction units for it. `escape` and
+`unescape` are prelude JavaScript and stop as script code does. `normalize` hands the normalizer pieces that end before
+a character that neither reorders nor composes with what precedes it, so the result is the whole text's.
+
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
 which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has

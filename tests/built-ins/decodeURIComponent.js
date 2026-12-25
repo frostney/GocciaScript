@@ -102,4 +102,10 @@ describe("decodeURIComponent", () => {
       expect(decodeURIComponent(encodeURIComponent(input))).toBe(input);
     });
   });
+
+  test("decodes long strings", () => {
+    const encoded = "%41".repeat(25000) + "%F0%9F%98%80";
+    expect(decodeURIComponent(encoded)).toBe("A".repeat(25000) + "\u{1F600}");
+    expect(() => decodeURIComponent("%41".repeat(25000) + "%C0%80")).toThrow(URIError);
+  });
 });

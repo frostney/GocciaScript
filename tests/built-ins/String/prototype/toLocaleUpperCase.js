@@ -33,4 +33,22 @@ describe("String.prototype.toLocaleUpperCase", () => {
   test("preserves astral characters with an explicit locale", () => {
     expect("a\u{1F600}".toLocaleUpperCase("en")).toBe("A\u{1F600}");
   });
+
+  test("applies Turkish and Lithuanian rules at the end of a long string", () => {
+    const prefix = "a".repeat(5000);
+    expect((prefix + "i").toLocaleUpperCase("tr")).toBe("A".repeat(5000) + "\u0130");
+    expect((prefix + "i\u0307").toLocaleUpperCase("lt")).toBe("A".repeat(5000) + "I");
+  });
+
+  test("drops the dot above a Lithuanian soft-dotted letter, past a long run of marks", () => {
+    const marks = "\u0316".repeat(5000);
+    expect(("i" + marks + "\u0307").toLocaleUpperCase("lt")).toBe("I" + marks);
+    expect("j\u0307 \u012F\u0307 \u{1D422}\u0307".toLocaleUpperCase("lt")).toBe("J \u012E \u{1D422}");
+    expect("a\u0307 i\u0301\u0307".toLocaleUpperCase("lt")).toBe("A\u0307 I\u0301\u0307");
+  });
+
+  test("a lone surrogate does not switch off a locale's mapping", () => {
+    expect("i\ud800i".toLocaleUpperCase("tr")).toBe("\u0130\ud800\u0130");
+    expect("\udc00i\u0307".toLocaleUpperCase("lt")).toBe("\udc00I");
+  });
 });

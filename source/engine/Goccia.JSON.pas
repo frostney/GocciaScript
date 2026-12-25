@@ -882,24 +882,38 @@ begin
   PutC(O, HexDig[(C shr 4) and 15]); PutC(O, HexDig[C and 15]);
 end;
 
-{ 25.5.2.3 QuoteJSONString: lone surrogates escaped }
-procedure Quote(var O: TJOut; S: PWideChar; N: Integer);
-var I, Run: Integer; C: WideChar;
+const
+  JSON_STRING_POLL_UNITS = 65536;
+
+{ 25.5.2.3 QuoteJSONString: lone surrogates escaped; polls the deadline/abort limits every JSON_STRING_POLL_UNITS
+  code units on long strings without charging instruction units }
+function TryQuote(var O: TJOut; S: PWideChar; N: Integer): Boolean;
+var I, Run, RunLimit, PollLeft: Integer; C: WideChar;
 begin
   PutC(O, '"');
   I := 0;
+  PollLeft := JSON_STRING_POLL_UNITS;
   while I < N do
   begin
     Run := I;
-    while (Run < N) and (Ord(S[Run]) >= $20) and (S[Run] <> '"') and (S[Run] <> '\') and
+    RunLimit := I + PollLeft;
+    if RunLimit > N then RunLimit := N;
+    while (Run < RunLimit) and (Ord(S[Run]) >= $20) and (S[Run] <> '"') and (S[Run] <> '\') and
           ((Ord(S[Run]) < $D800) or (Ord(S[Run]) > $DFFF)) do Inc(Run);
     if Run > I then
     begin
       if O.Len + (Run - I) > Length(O.Buf) then SetLength(O.Buf, (O.Len + Run - I) * 2 + 64);
       Move(S[I], O.Buf[O.Len + 1], (Run - I) * SizeOf(WideChar));
       Inc(O.Len, Run - I);
+      Dec(PollLeft, Run - I);
       I := Run;
       if I >= N then Break;
+      if PollLeft <= 0 then
+      begin
+        PollLeft := JSON_STRING_POLL_UNITS;
+        if not PollDeadlineLimits then Exit(False);
+        Continue;
+      end;
     end;
     C := S[I];
     case C of
@@ -917,17 +931,25 @@ begin
         PutC(O, C);
         PutC(O, S[I + 1]);
         Inc(I);
+        Dec(PollLeft);
       end
       else PutU(O, Ord(C));   { a lone surrogate }
     end;
     Inc(I);
+    Dec(PollLeft);
+    if (PollLeft <= 0) and (I < N) then
+    begin
+      PollLeft := JSON_STRING_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
   end;
   PutC(O, '"');
+  Result := True;
 end;
 
-procedure QuoteStr(var O: TJOut; S: PStr);
+function TryQuoteStr(var O: TJOut; S: PStr): Boolean;
 begin
-  Quote(O, StrChars(S), S^.Len);
+  Result := TryQuote(O, StrChars(S), S^.Len);
 end;
 
 function SerializeProp(var O: TJOut; Key: PStr; Holder: TValue; var Skip: Boolean): Boolean; forward;
@@ -972,37 +994,47 @@ begin
   Result := True;
 end;
 
-{ the code units Quote writes for N code units at S }
-function QuotedLength(S: PWideChar; N: Integer): Int64;
-var I: Integer; C: Word;
+{ the code units TryQuote writes for N code units at S }
+function TryQuotedLength(S: PWideChar; N: Integer; out Len: Int64): Boolean;
+var I, Stop: Integer; C: Word; Total: Int64;
 begin
-  Result := 2;
+  Total := 2;
   I := 0;
   while I < N do
   begin
-    C := Ord(S[I]);
-    if (C = $22) or (C = $5C) or (C = 8) or (C = 9) or (C = 10) or (C = 12) or (C = 13) then Inc(Result, 2)
-    else if C < $20 then Inc(Result, 6)
-    else if (C < $D800) or (C > $DFFF) then Inc(Result)
-    else if (C <= $DBFF) and (I + 1 < N) and (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) then
+    Stop := N;
+    if N - I > JSON_STRING_POLL_UNITS then Stop := I + JSON_STRING_POLL_UNITS;
+    while I < Stop do
     begin
-      Inc(Result, 2);
+      C := Ord(S[I]);
+      if (C = $22) or (C = $5C) or (C = 8) or (C = 9) or (C = 10) or (C = 12) or (C = 13) then Inc(Total, 2)
+      else if C < $20 then Inc(Total, 6)
+      else if (C < $D800) or (C > $DFFF) then Inc(Total)
+      else if (C <= $DBFF) and (I + 1 < N) and (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) then
+      begin
+        Inc(Total, 2);
+        Inc(I);
+      end
+      else Inc(Total, 6);   { a lone surrogate }
       Inc(I);
-    end
-    else Inc(Result, 6);   { a lone surrogate }
-    Inc(I);
+    end;
+    if (I < N) and not PollDeadlineLimits then Exit(False);
   end;
+  Len := Total;
+  Result := True;
 end;
 
-{ QuoteStr with its escaped text reserved first (OutReserve); S is read again from a root after the reservation,
+{ TryQuoteStr with its escaped text reserved first (OutReserve); S is read again from a root after the reservation,
   which can collect }
 function QuoteChecked(var O: TJOut; S: PStr): Boolean;
+var EscLen: Int64;
 begin
+  if not TryQuotedLength(StrChars(S), S^.Len, EscLen) then Exit(False);
   PushRoot(MkPtr(S));
-  Result := OutReserve(O, QuotedLength(StrChars(S), S^.Len));
+  Result := OutReserve(O, EscLen);
   S := StrOf(RootAt(TempTop - 1));
   PopRoots(1);
-  if Result then QuoteStr(O, S);
+  if Result then Result := TryQuoteStr(O, S);
 end;
 
 { before each element or member: the text so far within MAX_STRING_LENGTH, the buffer's growth since the last one
@@ -1311,7 +1343,28 @@ begin
       Exit(ThrowMemoryLimit);
     end;
     P := NewString(O.Len);
-    if O.Len > 0 then Move(O.Buf[1], StrChars(P)[0], O.Len * SizeOf(WideChar));
+    if O.Len <= JSON_STRING_POLL_UNITS then
+    begin
+      if O.Len > 0 then Move(O.Buf[1], StrChars(P)[0], O.Len * SizeOf(WideChar));
+    end
+    else
+    begin
+      X := 0;
+      while X < O.Len do
+      begin
+        N := O.Len - X;
+        if N > JSON_STRING_POLL_UNITS then N := JSON_STRING_POLL_UNITS;
+        Move(O.Buf[X + 1], StrChars(P)[X], N * SizeOf(WideChar));
+        Inc(X, N);
+        if (X < O.Len) and not PollDeadlineLimits then
+        begin
+          O.Buf := '';
+          O.Charge.Clear;
+          O.Charged := 0;
+          Exit(False);
+        end;
+      end;
+    end;
     Res := MkPtr(P);
   end;
   Result := True;

@@ -1025,6 +1025,197 @@ begin
   end;
 end;
 
+var
+  { whether stopsInside's call stopped before its end }
+  StoppedInside: Boolean;
+
+{ stopsInside(f, this, argument): requests the run's abort and calls the native f itself, so that only f's own looks at
+  the limits can see the request. stopsInside(operator, a, b): the engine's own function for that operator. A script's
+  a === b cannot follow the request, which stops a run after any call }
+function StopsInside(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+var
+  Value: TValue;
+  Op: UnicodeString;
+  Equal: Boolean;
+  Order: Integer;
+begin
+  CurrentAbort.Request;
+  AResult := VUndefined;
+  if IsObject(AArgs[1]) then
+    Result := TNativeFn(ObjOf(AArgs[1])^.Native)(@AArgs[2], AArgc - 2, Value)
+  else
+  begin
+    Op := StrToUnicode(StrOf(AArgs[1]));
+    if Op = '===' then
+      Result := StrictEqualsStatus(AArgs[2], AArgs[3]) >= 0
+    else if Op = '==' then
+      Result := LooseEquals(AArgs[2], AArgs[3], Equal)
+    else
+      Result := TryStrCompare(StrOf(AArgs[2]), StrOf(AArgs[3]), Order);
+  end;
+  StoppedInside := not Result;
+end;
+
+{ A built-in that reads a whole string looks at the run's limits as it goes (#3433). The abort is requested before the
+  call, so no clock decides: a short text is done before the first look, a long one stops at it. }
+procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
+const
+  Calls: array[0..19] of record
+    Text, Call: UnicodeString;
+  end = (
+    (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
+    (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFD"'),
+    (Text: '"a" + "\u0301\u0316".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
+    (Text: '"\u03a3".repeat(COUNT)'; Call: 'String.prototype.toLowerCase, text'),
+    (Text: '"\u03c3".repeat(COUNT)'; Call: 'String.prototype.toUpperCase, text'),
+    (Text: '"\u00e9".repeat(COUNT)'; Call: 'encodeURIComponent, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'encodeURI, undefined, text'),
+    (Text: '"%41".repeat(COUNT)'; Call: 'decodeURIComponent, undefined, text'),
+    (Text: '"%41".repeat(COUNT)'; Call: 'decodeURI, undefined, text'),
+    (Text: '"0".repeat(COUNT) + "1"'; Call: 'parseInt, undefined, text'),
+    (Text: '"0".repeat(COUNT) + "1"'; Call: 'parseFloat, undefined, text'),
+    (Text: '"0".repeat(COUNT) + "1"'; Call: 'BigInt, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'JSON.stringify, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: '"===", text, "a".repeat(COUNT - 1) + "a"'),
+    (Text: '"a".repeat(COUNT)'; Call: '"==", text, "a".repeat(COUNT - 1) + "a"'),
+    (Text: '"a".repeat(COUNT)'; Call: '"<", text, "a".repeat(COUNT) + "b"'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Array.prototype.includes, ["a".repeat(COUNT - 1) + "b"], text'),
+    { texts shorter than the piece one comparison reads between two looks }
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.includes, Array(COUNT).fill("a".repeat(19) + "b"), text'),
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.indexOf, Array(COUNT).fill("a".repeat(19) + "b"), text'),
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.lastIndexOf, Array(COUNT).fill("a".repeat(19) + "b"), text')
+  );
+var
+  I: Integer;
+  Long: Boolean;
+  Count: UnicodeString;
+  RunResult: TGocciaRunResult;
+begin
+  Check(InjectGlobalBinding('stopsInside', NewNativeFunction(@StopsInside, 'stopsInside', 0)),
+    'could not install stopsInside');
+  for I := Low(Calls) to High(Calls) do
+    for Long := False to True do
+    begin
+      if Long then Count := '2000000' else Count := '8';
+      StoppedInside := not Long;
+      CurrentAbort := AEngine.CaptureAbortHandle;
+      RunResult := AEngine.Run('string-builtin.js', '{ const COUNT = ' + Count + '; const text = ' + Calls[I].Text +
+        '; stopsInside(' + Calls[I].Call + '); }');
+      CurrentAbort := nil;
+      Check(RunResult.Aborted = gaHostAbort, 'the run was not cancelled: ' + Calls[I].Call + ': ' + RunResult.ErrorMessage);
+      Check(StoppedInside = Long, 'a call with a text of ' + Count + ' did not go as far as it should: ' + Calls[I].Call);
+    end;
+  RunResult := AEngine.Run('string-builtins-reuse.js',
+    '["e\u0301".normalize("NFC"), "\u00c9".toLowerCase(), encodeURIComponent("\u00e9"), parseInt("0042"), Number("0042"), ' +
+    'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007"))].join("|");');
+  Check(RunResult.Ok and (RunResult.ResultText = #$00E9'|'#$00E9'|%C3%A9|42|42|"hi"|A|1|7'),
+    'engine could not run string built-ins after abort: ' + RunResult.ResultText + RunResult.ErrorMessage);
+end;
+
+var
+  { how long Number took without and with the run's abort requested }
+  NumberWhole, NumberStopped: QWord;
+
+{ timeNumber(text): converts text, requests the run's abort and converts it again }
+function TimeNumber(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+var
+  Started: QWord;
+  Value: Double;
+begin
+  AResult := VUndefined;
+  Started := GetTickCount64;
+  Result := ToNumberV(AArgs[1], Value) and (Value = 1);
+  NumberWhole := GetTickCount64 - Started;
+  if not Result then Exit;
+  CurrentAbort.Request;
+  Started := GetTickCount64;
+  Result := ToNumberV(AArgs[1], Value);
+  NumberStopped := GetTickCount64 - Started;
+end;
+
+{ Number and unary +, which convert a string with ToNumberV, look too (#3433). The conversion of any string ends a run
+  whose abort is requested, so only the time tells whether it stopped inside the text }
+procedure CheckNumberConversionLooks(AEngine: TGocciaEngine);
+var
+  Zeros: Integer;
+  RunResult: TGocciaRunResult;
+begin
+  Check(InjectGlobalBinding('timeNumber', NewNativeFunction(@TimeNumber, 'timeNumber', 0)),
+    'could not install timeNumber');
+  Zeros := 25000000;
+  repeat
+    NumberWhole := 0;
+    NumberStopped := High(QWord);
+    CurrentAbort := AEngine.CaptureAbortHandle;
+    RunResult := AEngine.Run('number.js', 'timeNumber("0".repeat(' + IntToStr(Zeros) + ') + "1");');
+    CurrentAbort := nil;
+    Check(RunResult.Aborted = gaHostAbort, 'the run was not cancelled in Number: ' + RunResult.ErrorMessage);
+    { long enough for the clock's steps, or the longest text tried }
+    if (NumberWhole >= 200) or (Zeros >= 200000000) then Break;
+    Zeros := Zeros * 2;
+  until False;
+  Check(NumberStopped * 2 <= NumberWhole, 'Number of ' + IntToStr(Zeros) + ' zeros and a one took ' +
+    IntToStr(NumberStopped) + ' ms with the abort requested, ' + IntToStr(NumberWhole) + ' ms without');
+end;
+
+{ Long-string built-ins charge zero extra instruction units for their deadline polls (#3433): the difference between
+  calling the built-in and just preparing its input is the same at length 8 and length 100,000. }
+procedure CheckStringBuiltinsChargeNoExtraInstructions(AEngine: TGocciaEngine);
+const
+  Calls: array[0..14] of record
+    Name: UnicodeString;
+    Make: UnicodeString;
+    Invoke: UnicodeString;
+  end = (
+    (Name: 'normalize NFC'; Make: '"\u00e9".repeat(N)'; Invoke: 's.normalize("NFC");'),
+    (Name: 'normalize NFD'; Make: '"\u00e9".repeat(N)'; Invoke: 's.normalize("NFD");'),
+    (Name: 'toLowerCase'; Make: '"\u00e9".repeat(N)'; Invoke: 's.toLowerCase();'),
+    (Name: 'toUpperCase'; Make: '"\u00e9".repeat(N)'; Invoke: 's.toUpperCase();'),
+    (Name: 'toLocaleLowerCase'; Make: '"\u00e9".repeat(N)'; Invoke: 's.toLocaleLowerCase();'),
+    (Name: 'toLocaleLowerCase tr'; Make: '"\u0130".repeat(N)'; Invoke: 's.toLocaleLowerCase("tr");'),
+    (Name: 'encodeURIComponent'; Make: '"\u00e9".repeat(N)'; Invoke: 'encodeURIComponent(s);'),
+    (Name: 'decodeURIComponent'; Make: '"%41".repeat(N)'; Invoke: 'decodeURIComponent(s);'),
+    (Name: 'parseInt'; Make: '"0".repeat(N) + "1"'; Invoke: 'parseInt(s);'),
+    (Name: 'parseFloat'; Make: '"0".repeat(N) + "1"'; Invoke: 'parseFloat(s);'),
+    (Name: 'Number'; Make: '"0".repeat(N) + "1"'; Invoke: 'Number(s);'),
+    (Name: 'unary +'; Make: '"0".repeat(N) + "1"'; Invoke: '+s;'),
+    (Name: 'JSON.stringify'; Make: '"a".repeat(N)'; Invoke: 'JSON.stringify(s);'),
+    (Name: 'TextEncoder.encode'; Make: '"\u00e9".repeat(N)'; Invoke: 'new TextEncoder().encode(s);'),
+    (Name: 'BigInt'; Make: '"0".repeat(N) + "1"'; Invoke: 'BigInt(s);')
+  );
+var
+  I: Integer;
+  ShortCost, LongCost, BaseCount, CallCount: QWord;
+  RunResult: TGocciaRunResult;
+
+  function Measure(const ASource: UnicodeString): QWord;
+  begin
+    RunResult := AEngine.Run('measure-str.js', ASource);
+    Check(RunResult.Ok and RunResult.HasInstructionCount, 'measure failed: ' + RunResult.ErrorMessage);
+    Result := RunResult.InstructionCount;
+  end;
+
+begin
+  AEngine.MeasureInstructions := True;
+  try
+    for I := Low(Calls) to High(Calls) do
+    begin
+      BaseCount := Measure('{ const N = 8; const s = ' + Calls[I].Make + '; s.length; }');
+      CallCount := Measure('{ const N = 8; const s = ' + Calls[I].Make + '; ' + Calls[I].Invoke + ' s.length; }');
+      ShortCost := CallCount - BaseCount;
+
+      BaseCount := Measure('{ const N = 100000; const s = ' + Calls[I].Make + '; s.length; }');
+      CallCount := Measure('{ const N = 100000; const s = ' + Calls[I].Make + '; ' + Calls[I].Invoke + ' s.length; }');
+      LongCost := CallCount - BaseCount;
+
+      Check(LongCost = ShortCost, Calls[I].Name + ' charged extra instructions on long input: short=' +
+        IntToStr(ShortCost) + ', long=' + IntToStr(LongCost));
+    end;
+  finally
+    AEngine.MeasureInstructions := False;
+  end;
+end;
+
 { a search stopped by the abort leaves the thread's matcher usable by the next engine on the thread (#3336) }
 procedure CheckRegexNextEngine;
 var
@@ -1108,6 +1299,9 @@ begin
     CheckAbortDuringJSONCopy(Engine);
     CheckAbortDuringDataSpan(Engine);
     CheckYAMLPlainScalarEndsWithItsScan(Engine);
+    CheckStringBuiltinsLook(Engine);
+    CheckNumberConversionLooks(Engine);
+    CheckStringBuiltinsChargeNoExtraInstructions(Engine);
     RunResult := Engine.Run('reuse-after-checks.js', '21 * 2;');
     Check(RunResult.Ok and (RunResult.ResultText = '42'), 'cancelled engine could not be reused');
   finally
