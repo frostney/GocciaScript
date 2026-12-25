@@ -1117,7 +1117,7 @@ begin
   if V = VUndefined then Exit(False);
   PushRoot(V);
   R.ErrorMessage := ThrownText(RootAt(TempTop - 1));
-  { a module that did not load (a globals module that does not parse) is located as an import that did not is }
+  { a module that did not load, such as a globals module that does not parse, is located as a run's failed import is }
   if not DescribeThrown(RootAt(TempTop - 1), R) and DescribeLoadFailure(RootAt(TempTop - 1), LoadFailed) then
     LocateLoadFailure(LoadFailed, '', '', R);
   PopRoots(1);
