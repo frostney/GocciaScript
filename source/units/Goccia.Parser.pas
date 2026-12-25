@@ -12982,7 +12982,7 @@ begin
       else if not IsAccessor and not IsAsync and not IsGenerator and
         CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-        not NextTokenFollowsClassMemberName then
+        CurrentWordIsModifier(False) then
       begin
         Advance;
         IsGetter := True;
@@ -13011,7 +13011,7 @@ begin
       else if not IsAccessor and not IsAsync and not IsGenerator and
         CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-        not NextTokenFollowsClassMemberName then
+        CurrentWordIsModifier(False) then
       begin
         Advance;
         IsSetter := True;
@@ -13303,9 +13303,12 @@ begin
             InstancePropertyTypes.Add(MemberName, FieldType);
         end;
       end
-      // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list.
+      // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list,
+      // nor, in TypeScript, the type parameter list before one: nothing ends
+      // before a `<` there (`foo` and `<T>() {}` on the next line are a
+      // generic method).
       else if (not IsGetter) and (not IsSetter) and not Check(gttLeftParen) and
-        CheckSemicolonOrASI then
+        not Check(gttLess) and CheckSemicolonOrASI then
       begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndField, IsStatic);

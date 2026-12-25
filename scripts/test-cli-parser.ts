@@ -3188,6 +3188,10 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["declare on a line of its own without ASI", "class C {\ndeclare\nx: number;\n}\n", [], MEMBER, 3, 1],
     ["a TypeScript modifier on a line of its own without ASI", "class C {\npublic\nx = 1;\n}\n", [], MEMBER, 3, 1],
     ["readonly on a line of its own before static without ASI", "class C {\nreadonly\nstatic x = 1;\n}\n", [], MEMBER, 3, 1],
+
+    // A line break before a decorator after `get` (#2728) ends nothing without ASI.
+    ["get on a line of its own before a decorated member without ASI",
+      "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected property name after "get"', 4, 1],
   ];
   for (const [desc, source, flags, messageIncludes, line, column] of cases)
     assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
