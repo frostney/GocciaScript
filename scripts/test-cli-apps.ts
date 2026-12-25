@@ -22927,7 +22927,10 @@ await section("Memory budget: a substring of a built string is reserved before i
 // cases and the HEAD response check the refusal and the peak only.
 // `import.meta.resolve` keeps no result before its refusal at 16 MiB, where
 // main keeps one. `import()` with a type attribute copies its request key, a
-// 9 MB copy of the specifier that does not fit beside it.
+// 9 MB copy of the specifier that does not fit beside it. A denied import's
+// error quotes the path in its message, its scope and the host's suggestion,
+// and a denied fetch's the host, at 32 MiB, where main passes the limit; they
+// too check the refusal and the peak only.
 await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
   const tmp = makeTmp();
   try {
@@ -22961,6 +22964,12 @@ await section("Memory budget: a string result is reserved before it is made (#28
         { module: true }],
       "a HEAD response's URL": ['"data:," + "a".repeat(2000000)', 'await fetch(s, { method: "HEAD" })', null,
         { module: true }],
+      "a denied import's error, which quotes the path": [plain,
+        'await (async () => { try { return await import("/zz/" + s + ".js"); } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()',
+        null, { module: true }],
+      "a denied fetch's error, which quotes the host": [plain,
+        'await (async () => { try { return await fetch("http://" + s + ".example/"); } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()',
+        null, { module: true, limit: "32MiB" }],
     };
     const failures: string[] = [];
     for (const [label, [input, expression, made, { module, limit = "16MiB", args = [] } = {}]] of Object.entries(cases)) {

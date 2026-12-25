@@ -83,6 +83,10 @@ describe("a string result is reserved before it is made", () => {
     ["replace with a RegExp", plain, (s) => s.replace(/a/, "b")],
     ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
     ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
+    ["String of a symbol", () => Symbol(plain()), (symbol) => String(symbol)],
+    ["a function's name from a computed key", plain, (s) => ({ [s]: () => 0 })[s].name],
+    ["join of a typed array", () => new Uint8Array(1000000), (array) => array.join("xx")],
+    ["an Error's stack", plain, (s) => new Error(s)],
     ["import.meta.resolve", plain, (s) => import.meta.resolve("./" + s)],
     // the TypeError's message quotes the key; the limit's RangeError passes through
     ["a TypeError that quotes a property key", plain, (s) => {
