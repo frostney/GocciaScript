@@ -208,6 +208,9 @@ type
     function NextRandom(Realm: Integer; out D: Double): Boolean;
     function AuditRead(Allow: Boolean; const Subject, Reason: string): Boolean;
     function HostReady(var Err: UnicodeString): Boolean;
+    { DefineConfigVirtualModules, from the file or (Held) from the config's bytes the host read already }
+    function DefineConfigVirtualModulesFrom(const ConfigPath: UnicodeString; Held: Boolean; const Bytes: RawByteString;
+      var Err: UnicodeString): Boolean;
     { Goccia.VM's AuditHook: the script's decisions, located at its call site }
     function AuditFromScript(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
     procedure SetCapabilities(const Value: TGocciaCapabilities);
@@ -302,6 +305,10 @@ type
     function InjectInlineGlobal(const Name, ValueText: UnicodeString; var Err: UnicodeString): Boolean;
     { virtual modules before Run (Goccia.HostAPI) }
     function DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
+    { the same for a config already read (a pipe, which cannot be read again): Bytes are its contents, ConfigPath
+      names its format and the directory its relative paths resolve from }
+    function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; const Bytes: RawByteString;
+      var Err: UnicodeString): Boolean;
     function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
     function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
     { Registers a native factory for an import, with the same lifetime as this engine. }
@@ -1385,6 +1392,18 @@ begin
 end;
 
 function TGocciaEngine.DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
+begin
+  Result := DefineConfigVirtualModulesFrom(ConfigPath, False, '', Err);
+end;
+
+function TGocciaEngine.DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString;
+  const Bytes: RawByteString; var Err: UnicodeString): Boolean;
+begin
+  Result := DefineConfigVirtualModulesFrom(ConfigPath, True, Bytes, Err);
+end;
+
+function TGocciaEngine.DefineConfigVirtualModulesFrom(const ConfigPath: UnicodeString; Held: Boolean;
+  const Bytes: RawByteString; var Err: UnicodeString): Boolean;
 var Previous: TArtifactCheck; PreviousSources: Boolean;
 begin
   TakeHostError;
@@ -1396,7 +1415,10 @@ begin
   SetArtifactCheck(CheckArtifact);
   SetJSModuleSources(FJSModuleSources);
   try
-    Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
+    if Held then
+      Result := Goccia.HostAPI.DefineConfigVirtualModulesFromBytes(ConfigPath, Bytes, Err)
+    else
+      Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
   finally
     SetArtifactCheck(Previous);
     SetJSModuleSources(PreviousSources);

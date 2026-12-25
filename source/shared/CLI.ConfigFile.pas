@@ -93,6 +93,11 @@ procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
   raise an exception. }
 function ParseConfigFile(const APath: string): TConfigEntryArray;
 
+{ As ParseConfigFile, for a config whose text AContent the caller has read
+  already: a pipe, which cannot be read a second time. APath names its format
+  and the directory its "extends" resolves from. }
+function ParseConfigText(const APath, AContent: string): TConfigEntryArray;
+
 { Read, parse (with extends resolution), and apply a config file
   to the given options.  Equivalent to ApplyConfigEntries +
   ParseConfigFile.  The file format is determined by its
@@ -686,7 +691,8 @@ const
   MAX_EXTENDS_DEPTH = 10;
 
 function DoParseConfigFile(const APath: string;
-  const ADepth: Integer): TConfigEntryArray;
+  const ADepth: Integer; const AHeld: Boolean = False;
+  const AHeldContent: string = ''): TConfigEntryArray;
 var
   Extension, Content, RawExtendsPath, ExtendsPath, BaseDir: string;
   PathRefusal: string;
@@ -700,7 +706,10 @@ begin
 
   Extension := LowerCase(ExtractFileExt(APath));
   Parser := ResolveParser(Extension);
-  Content := ReadFileContent(APath);
+  if AHeld then
+    Content := AHeldContent
+  else
+    Content := ReadFileContent(APath);
   OwnEntries := Parser(Content);
   for I := 0 to High(OwnEntries) do
     OwnEntries[I].SourcePath := APath;
@@ -736,6 +745,10 @@ begin
       ' (' + PathRefusal + ')');
   if not FileExists(ExtendsPath) then
     raise Exception.Create('Config extends target not found: ' + ExtendsPath);
+  { a pipe would be read here and again for the config's virtual modules }
+  if not HostPathNamesRegularFile(ExtendsPath) then
+    raise Exception.Create('Config extends target is not a regular file: ' +
+      ExtendsPath);
 
   BaseEntries := DoParseConfigFile(ExtendsPath, ADepth + 1);
 
@@ -769,6 +782,11 @@ end;
 function ParseConfigFile(const APath: string): TConfigEntryArray;
 begin
   Result := DoParseConfigFile(ExpandFileName(APath), 0);
+end;
+
+function ParseConfigText(const APath, AContent: string): TConfigEntryArray;
+begin
+  Result := DoParseConfigFile(ExpandFileName(APath), 0, True, AContent);
 end;
 
 procedure ApplyConfigFile(const APath: string;

@@ -179,4 +179,22 @@ describe("TextEncoder.prototype.encodeInto", () => {
     expect(() => enc.encodeInto("ok", new DataView(new ArrayBuffer(4)))).toThrow(TypeError);
     expect(() => enc.encodeInto("ok", new ArrayBuffer(4))).toThrow(TypeError);
   });
+
+  // the engine reads a text above 262,144 code units in pieces of that length
+  const PREFIXES = [262_142, 262_143, 262_144].map((length) => "a".repeat(length));
+
+  test("encodes a surrogate pair of a long string whole, also across two pieces", () => {
+    for (const prefix of PREFIXES) {
+      const target = new Uint8Array(prefix.length + 5);
+      expect(enc.encodeInto(prefix + "\uD83D\uDE00z", target)).toEqual({ read: prefix.length + 3, written: prefix.length + 5 });
+      expect(Array.from(target.subarray(prefix.length - 1))).toEqual([0x61, 0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+    }
+  });
+
+  test("leaves out a surrogate pair of a long string that does not fit whole", () => {
+    for (const prefix of PREFIXES) {
+      const target = new Uint8Array(prefix.length + 2);
+      expect(enc.encodeInto(prefix + "\uD83D\uDE00z", target)).toEqual({ read: prefix.length, written: prefix.length });
+    }
+  });
 });

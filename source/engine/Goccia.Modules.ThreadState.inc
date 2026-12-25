@@ -35,6 +35,7 @@ ThreadStateAdd(ContentRefused, SizeOf(ContentRefused), 'Goccia.Modules.ContentRe
 ThreadStateAdd(LoadingUnsupported, SizeOf(LoadingUnsupported), 'Goccia.Modules.LoadingUnsupported');
 ThreadStateAdd(CacheLookup, SizeOf(CacheLookup), 'Goccia.Modules.CacheLookup');
 ThreadStateAdd(CacheStore, SizeOf(CacheStore), 'Goccia.Modules.CacheStore');
+ThreadStateAdd(HeldReads, SizeOf(HeldReads), 'Goccia.Modules.HeldReads');
 ThreadStateAdd(HostModuleArtifact, SizeOf(HostModuleArtifact), 'Goccia.Modules.HostModuleArtifact');
 ThreadStateAdd(HostModuleArtifactRefusal, SizeOf(HostModuleArtifactRefusal), 'Goccia.Modules.HostModuleArtifactRefusal');
 ThreadStateAdd(TypedImportRequest, SizeOf(TypedImportRequest), 'Goccia.Modules.TypedImportRequest');

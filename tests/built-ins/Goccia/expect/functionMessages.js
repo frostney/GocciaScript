@@ -188,9 +188,9 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect({ p: proxy }).toEqual(1))).toBe("Expected { p: [Function] } to equal 1");
   });
 
-  // Vitest's traps differ: it reads the name and Symbol.toStringTag through get, and prints [AsyncFunction] for the
-  // proxied async function
-  test("a proxy's traps run only to read its own name, and its kind prints as Function", () => {
+  // Vitest reads the name and Symbol.toStringTag through the proxy's get trap; printing here reads the target's, and
+  // runs no trap (#2834)
+  test("a proxied function prints as its target, and no trap runs", () => {
     const traps = [];
     const log = (target) => new Proxy(target, {
       get(t, k, r) { traps.push("get:" + String(k)); return Reflect.get(t, k, r); },
@@ -201,12 +201,10 @@ describe("printing a function's name never raises an error nor calls a getter", 
     });
     const p = log(save);
     expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function save] to be 1");
-    expect(traps).toEqual(["gopd:name"]);
-    traps.length = 0;
+    expect(traps).toEqual([]);
     const g = log(async () => 1);
-    expect(messageOf(() => expect(g).toBe(1))).toBe("Expected [Function] to be 1");
-    expect(traps).toEqual(["gopd:name"]);
-    traps.length = 0;
+    expect(messageOf(() => expect(g).toBe(1))).toBe("Expected [AsyncFunction] to be 1");
+    expect(traps).toEqual([]);
     const inner = [() => 1][0];
     Object.setPrototypeOf(inner, log(Function.prototype));
     expect(messageOf(() => expect(inner).toBe(1))).toBe("Expected [Function] to be 1");
@@ -219,6 +217,6 @@ describe("printing a function's name never raises an error nor calls a getter", 
       getOwnPropertyDescriptor() { throw new Error("trap"); },
       getPrototypeOf() { throw new Error("trap"); },
     });
-    expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function save] to be 1");
   });
 });

@@ -16,6 +16,7 @@ function TryGetUnicodeDecomposition(const ACodePoint: Cardinal;
 function UnicodeDecompositionCodePoint(const AIndex: Integer): Cardinal;
 function TryGetUnicodeComposition(const AFirst, ASecond: Cardinal;
   out AComposite: Cardinal): Boolean;
+function UnicodeIsCompositionSecond(const ACodePoint: Cardinal): Boolean;
 
 implementation
 
@@ -3063,6 +3064,14 @@ const
     $115AF, $11930, $1611E, $1611F, $16120, $16129, $1611F, $16120, $1611F, $1611F, $16D67, $16D67,
     $16D67
   );
+  COMPOSITION_SECOND_VALUES: array[0..71] of Cardinal = (
+    $300, $301, $302, $303, $304, $306, $307, $308, $309, $30A, $30B, $30C,
+    $30F, $311, $313, $314, $31B, $323, $324, $325, $326, $327, $328, $32D,
+    $32E, $330, $331, $338, $342, $345, $653, $654, $655, $93C, $9BE, $9D7,
+    $B3E, $B56, $B57, $BBE, $BD7, $C56, $CC2, $CD5, $CD6, $D3E, $D57, $DCA,
+    $DCF, $DDF, $102E, $1B35, $3099, $309A, $110BA, $11127, $1133E, $11357, $113B8, $113BB,
+    $113C2, $113C9, $114B0, $114BA, $114BD, $115AF, $11930, $1611E, $1611F, $16120, $16129, $16D67
+  );
   COMPOSITION_RESULTS: array[0..960] of Cardinal = (
     $226E, $2260, $226F, $C0, $C1, $C2, $C3, $100, $102, $226, $C4, $1EA2,
     $C5, $1CD, $200, $202, $1EA0, $1E00, $104, $1E02, $1E04, $1E06, $106, $108,
@@ -3234,6 +3243,11 @@ begin
   end;
   AComposite := 0;
   Result := False;
+end;
+
+function UnicodeIsCompositionSecond(const ACodePoint: Cardinal): Boolean;
+begin
+  Result := FindCodePoint(ACodePoint, COMPOSITION_SECOND_VALUES) >= 0;
 end;
 
 end.

@@ -392,8 +392,23 @@ function ReadUTF8FileText(const APath: string): string;
 procedure WriteUTF8FileText(const APath, AText: string);
 
 { Read an entire file as raw bytes, preserving every byte exactly
-  (NUL bytes, non-UTF-8 sequences, and original newlines). }
+  (NUL bytes, non-UTF-8 sequences, and original newlines). Handles regular
+  files and unseekable streams such as pipes, FIFOs, and /dev/stdin. }
 function ReadFileBytes(const APath: string): TBytes;
+{ Reads every byte of the open handle AHandle from its current position.
+  When AMaxBytes >= 0, stops without buffering the rest as soon as the stream
+  would pass AMaxBytes, sets AExceededLimit to True, clears ABytes, and
+  returns False. Regular files whose size is known and positive are read in a
+  single sized allocation; unseekable handles (pipes, FIFOs, /dev/stdin,
+  character devices) and zero-sized pseudo-files are read in chunks to end of
+  file, waiting on EAGAIN/EWOULDBLOCK and retrying EINTR. Raises EReadError
+  naming APath and the OS reason on read failure or on a directory. When
+  AMaxBytes < 0 nothing bounds the read: a stream that never ends grows until
+  memory runs out, as standard input does, and a failed allocation raises
+  EOutOfMemory. }
+function ReadStreamHandleBytes(const AHandle: THandle; const APath: string;
+  const AMaxBytes: Int64; out ABytes: TBytes;
+  out AExceededLimit: Boolean): Boolean;
 { As ReadFileBytes, for a file other processes replace while it is read (the
   trust store). On Windows the file is opened sharing read, write, and
   delete, so a concurrent ReplaceHostFile can rename over it while it is open,
@@ -1545,9 +1560,9 @@ begin
             SubdirFiles.Free;
           end;
         end;
-      end;
-
-      if MatchesExtension(SearchRec.Name, AFileExtensions) then
+      end
+      else if MatchesExtension(SearchRec.Name, AFileExtensions) and
+              HostPathNamesRegularFile(Dir + PathDelim + SearchRec.Name) then
         Files.Add(Dir + PathDelim + SearchRec.Name);
     until FindNext(SearchRec) <> 0;
   end;
@@ -1831,67 +1846,253 @@ begin
     DEFAULT_FILE_PERMISSIONS, AError);
 end;
 
-{$IFDEF LAKON}
+const
+  STREAM_READ_CHUNK_BYTES = 65536;
+  { poll(2)'s POLLNVAL, the same bit on Linux and the BSDs }
+  POLL_INVALID_DESCRIPTOR = $0020;
+  MAX_SINGLE_READ_BYTES = $40000000;
+  MAX_FILE_READ_BYTES = Int64(High(SizeInt)) - STREAM_READ_CHUNK_BYTES;
 
-// The Lakon/WASI file lane ignores share flags on its single-process lane.
+function ReadHandleSlice(const AHandle: THandle; var ABuffer;
+  const ACount: Integer; const APath: string): Integer;
+var
+  ErrorCode: Integer;
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  PollDescriptor: TPollFd;
+  {$IFEND}
+begin
+  repeat
+    Result := FileRead(AHandle, ABuffer, ACount);
+    if Result >= 0 then
+      Exit;
+    ErrorCode := LastOSErrorCode;
+    {$IFDEF MSWINDOWS}
+    if (ErrorCode = ERROR_BROKEN_PIPE) or (ErrorCode = ERROR_HANDLE_EOF) then
+      Exit(0);
+    {$ENDIF}
+    {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+    if ErrorCode = ESysEINTR then
+      Continue;
+    if (ErrorCode = ESysEAGAIN) or (ErrorCode = ESysEWOULDBLOCK) then
+    begin
+      PollDescriptor.fd := cint(AHandle);
+      PollDescriptor.events := POLLIN;
+      PollDescriptor.revents := 0;
+      if FpPoll(@PollDescriptor, 1, -1) < 0 then
+      begin
+        ErrorCode := LastOSErrorCode;
+        if ErrorCode = ESysEINTR then
+          Continue;
+        raise EReadError.CreateFmt('Unable to read file "%s": %s',
+          [APath, OSErrorMessage(ErrorCode)]);
+      end;
+      { a descriptor poll cannot wait on would wake it again at once }
+      if (PollDescriptor.revents and POLL_INVALID_DESCRIPTOR) <> 0 then
+        raise EReadError.CreateFmt('Unable to read file "%s": %s',
+          [APath, OSErrorMessage(ESysEBADF)]);
+      Continue;
+    end;
+    {$IFEND}
+    raise EReadError.CreateFmt('Unable to read file "%s": %s',
+      [APath, OSErrorMessage(ErrorCode)]);
+  until False;
+end;
+
+function ReadHandleBytesChunked(const AHandle: THandle; const APath: string;
+  const AMaxBytes: Int64; out ABytes: TBytes;
+  out AExceededLimit: Boolean): Boolean;
+var
+  Chunk: array[0..STREAM_READ_CHUNK_BYTES - 1] of Byte;
+  Total, Capacity, NewCapacity: Int64;
+  Want, BytesRead: Integer;
+begin
+  ABytes := nil;
+  AExceededLimit := False;
+  Total := 0;
+  Capacity := 0;
+  repeat
+    if AMaxBytes >= 0 then
+    begin
+      if AMaxBytes - Total >= STREAM_READ_CHUNK_BYTES then
+        Want := STREAM_READ_CHUNK_BYTES
+      else
+        Want := Integer(AMaxBytes - Total) + 1;
+    end
+    else
+      Want := STREAM_READ_CHUNK_BYTES;
+
+    BytesRead := ReadHandleSlice(AHandle, Chunk[0], Want, APath);
+    if BytesRead = 0 then
+      Break;
+
+    if (AMaxBytes >= 0) and (BytesRead > AMaxBytes - Total) then
+    begin
+      ABytes := nil;
+      AExceededLimit := True;
+      Exit(False);
+    end;
+
+    if BytesRead > MAX_FILE_READ_BYTES - Total then
+    begin
+      ABytes := nil;
+      raise EReadError.CreateFmt('Unable to read file "%s": file is too large',
+        [APath]);
+    end;
+
+    if Total + BytesRead > Capacity then
+    begin
+      if Capacity = 0 then
+        NewCapacity := STREAM_READ_CHUNK_BYTES
+      else if Capacity > MAX_FILE_READ_BYTES div 2 then
+        NewCapacity := MAX_FILE_READ_BYTES
+      else
+        NewCapacity := Capacity * 2;
+      if NewCapacity < Total + BytesRead then
+        NewCapacity := Total + BytesRead;
+      if NewCapacity > MAX_FILE_READ_BYTES then
+        NewCapacity := MAX_FILE_READ_BYTES;
+      if (AMaxBytes >= 0) and (NewCapacity > AMaxBytes) then
+        NewCapacity := AMaxBytes;
+      SetLength(ABytes, SizeInt(NewCapacity));
+      Capacity := NewCapacity;
+    end;
+
+    Move(Chunk[0], ABytes[SizeInt(Total)], BytesRead);
+    Inc(Total, BytesRead);
+  until False;
+
+  SetLength(ABytes, SizeInt(Total));
+  Result := True;
+end;
+
+function ReadStreamHandleBytes(const AHandle: THandle; const APath: string;
+  const AMaxBytes: Int64; out ABytes: TBytes;
+  out AExceededLimit: Boolean): Boolean;
+var
+  KnownSize, Total, Remaining: Int64;
+  HasKnownSize: Boolean;
+  Want, BytesRead: Integer;
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Info: Stat;
+  CurrentPosition: Int64;
+  {$ELSE}
+  StartPosition, EndPosition: Int64;
+  {$IFEND}
+begin
+  ABytes := nil;
+  AExceededLimit := False;
+  HasKnownSize := False;
+  KnownSize := 0;
+
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  if fpFStat(cint(AHandle), Info) = 0 then
+  begin
+    if fpS_ISDIR(Info.st_mode) then
+      raise EReadError.CreateFmt('Unable to read file "%s": %s',
+        [APath, SysErrorMessage(ESysEISDIR)]);
+    if fpS_ISREG(Info.st_mode) and (Info.st_size > 0) then
+    begin
+      { what is left from the handle's position: a handle already read
+        from, or placed past the end, has less than the file's size to give,
+        and one at or past the end is read in chunks (to the end it has now) }
+      CurrentPosition := FileSeek(AHandle, Int64(0), fsFromCurrent);
+      if CurrentPosition < 0 then
+        KnownSize := Info.st_size
+      else
+        KnownSize := Info.st_size - CurrentPosition;
+      HasKnownSize := KnownSize > 0;
+    end;
+  end;
+  {$ELSE}
+  StartPosition := -1;
+  {$IFDEF MSWINDOWS}
+  { only a disk file has a size: SetFilePointer is not meant for a pipe or a
+    console, and may not fail on one }
+  if GetFileType(AHandle) = FILE_TYPE_DISK then
+  {$ENDIF}
+    StartPosition := FileSeek(AHandle, Int64(0), fsFromCurrent);
+  if StartPosition >= 0 then
+  begin
+    EndPosition := FileSeek(AHandle, Int64(0), fsFromEnd);
+    if FileSeek(AHandle, StartPosition, fsFromBeginning) <> StartPosition then
+      raise EReadError.CreateFmt('Unable to read file "%s": %s',
+        [APath, OSErrorMessage(LastOSErrorCode)]);
+    if EndPosition >= StartPosition then
+    begin
+      KnownSize := EndPosition - StartPosition;
+      if KnownSize = 0 then
+        Exit(True);
+      HasKnownSize := True;
+    end;
+  end;
+  {$IFEND}
+
+  if not HasKnownSize then
+    Exit(ReadHandleBytesChunked(AHandle, APath, AMaxBytes, ABytes,
+      AExceededLimit));
+
+  if (AMaxBytes >= 0) and (KnownSize > AMaxBytes) then
+  begin
+    AExceededLimit := True;
+    Exit(False);
+  end;
+  if KnownSize > MAX_FILE_READ_BYTES then
+    raise EReadError.CreateFmt('Unable to read file "%s": file is too large',
+      [APath]);
+
+  SetLength(ABytes, SizeInt(KnownSize));
+  Total := 0;
+  while Total < KnownSize do
+  begin
+    Remaining := KnownSize - Total;
+    if Remaining > MAX_SINGLE_READ_BYTES then
+      Want := MAX_SINGLE_READ_BYTES
+    else
+      Want := Integer(Remaining);
+    BytesRead := ReadHandleSlice(AHandle, ABytes[SizeInt(Total)], Want, APath);
+    if BytesRead = 0 then
+    begin
+      SetLength(ABytes, SizeInt(Total));
+      Exit(True);
+    end;
+    Inc(Total, BytesRead);
+  end;
+  Result := True;
+end;
 
 function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
+  ExceededLimit: Boolean;
 begin
   if HostPathHasNul(APath) then
     raise HostPathNulOpenError(APath);
+  if HostDirectoryExists(APath) then
+    raise EReadError.CreateFmt('Unable to read file "%s": Is a directory',
+      [APath]);
+  // The Lakon/WASI file lane ignores share flags on its single-process lane.
+  {$IFDEF LAKON}
   Stream := TFileStream.Create(APath, fmOpenRead);
-  try
-    SetLength(Result, Stream.Size);
-    if Length(Result) > 0 then
-      Stream.ReadBuffer(Result[0], Length(Result));
-  finally
-    Stream.Free;
-  end;
-end;
-
-function ReadUTF8FileText(const APath: string): string;
-var
-  Bytes: TBytes;
-  ErrorOffset: Integer;
-begin
-  Bytes := ReadFileBytes(APath);
-  if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
-    raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d in file "%s"',
-      [ErrorOffset, APath]);
-end;
-
-{$ELSE}
-
-function ReadUTF8FileText(const APath: string): string;
-var
-  Bytes: TBytes;
-  ErrorOffset: Integer;
-begin
-  Bytes := ReadFileBytes(APath);
-  if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
-    raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d in file "%s"',
-      [ErrorOffset, APath]);
-end;
-
-function ReadFileBytes(const APath: string): TBytes;
-var
-  Stream: TFileStream;
-begin
-  if HostPathHasNul(APath) then
-    raise HostPathNulOpenError(APath);
+  {$ELSE}
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
+  {$ENDIF}
   try
-    SetLength(Result, Stream.Size);
-    if Length(Result) > 0 then
-      Stream.ReadBuffer(Result[0], Length(Result));
+    ReadStreamHandleBytes(Stream.Handle, APath, -1, Result, ExceededLimit);
   finally
     Stream.Free;
   end;
 end;
 
-{$ENDIF}
+function ReadUTF8FileText(const APath: string): string;
+var
+  Bytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Bytes := ReadFileBytes(APath);
+  if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
+    raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d in file "%s"',
+      [ErrorOffset, APath]);
+end;
 
 procedure WriteUTF8FileText(const APath, AText: string);
 var

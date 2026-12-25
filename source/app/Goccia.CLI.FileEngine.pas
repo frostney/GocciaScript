@@ -107,7 +107,8 @@ function InjectGlobals(const AEngine: TGocciaEngine; const AConfigEntries: TConf
 { a file's virtual modules (GocciaRunner's ApplyConfiguredVirtualModules): the root config's, the file's own
   config's when it has another, then the command line's }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
-  const AEngineOptions: TGocciaEngineOptions; out AError: string): Boolean;
+  const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;
+  const ARootConfigText: string): Boolean;
 { the command line's --modules manifests and --module definitions, the user's own }
 function DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; const AEngineOptions: TGocciaEngineOptions;
   out AError: string): Boolean;
@@ -473,24 +474,30 @@ end;
 function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
   Lines: TStringList;
+  Bytes: TBytesStream;
 begin
   { A host call reads a name only up to an embedded NUL, so such a path would
     read the file named before it. }
   if HostPathHasNul(APath) then
     raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
+  Bytes := nil;
   try
     try
-      Lines.LoadFromFile(APath);
+      { read to the end, which a pipe has only once (TStrings.LoadFromFile
+        stops at a pipe's first short read) }
+      Bytes := TBytesStream.Create(ReadFileBytes(APath));
     except
-      on E: EFOpenError do
+      on E: EStreamError do
       begin
         E.Message := MessageNamingFileAs(E.Message, APath, HiddenDiagnosticPath(APath, ARoot));
         raise;
       end;
     end;
+    Lines.LoadFromStream(Bytes);
     Result := UTF8DecodeKeepingNoncharacters(Lines.Text);
   finally
+    Bytes.Free;
     Lines.Free;
   end;
 end;
@@ -573,11 +580,14 @@ end;
 
 { GocciaRunner's virtual modules (ApplyConfiguredVirtualModules): the root config's, the file's own config's when
   it has another, then the command line's --modules manifests and --module definitions. JavaScript and TypeScript
-  manifests are not supported yet. }
+  manifests are not supported yet. A root config the application holds the text of (ARootConfigHeld: a pipe, which
+  cannot be read again) is defined from that text. }
 function DefineVirtualModules(const AEngine: TGocciaEngine; const ARootConfigPath, AFileConfigPath: string;
-  const AEngineOptions: TGocciaEngineOptions; out AError: string): Boolean;
+  const AEngineOptions: TGocciaEngineOptions; out AError: string; const ARootConfigHeld: Boolean;
+  const ARootConfigText: string): Boolean;
 var
   Err: UnicodeString;
+  Defined: Boolean;
 begin
   Result := False;
   AError := '';
@@ -585,12 +595,21 @@ begin
   { a config's manifests are read as the script's, under its read capability }
   AEngine.BeginGuestLoads;
   try
-    if (ARootConfigPath <> '') and not AEngine.DefineConfigVirtualModules(ARootConfigPath, Err) then
+    if ARootConfigPath <> '' then
     begin
-      AError := ToWellFormedUTF16(Err);
-      Exit;
+      if ARootConfigHeld then
+        Defined := AEngine.DefineConfigVirtualModulesFromBytes(ARootConfigPath, RawByteString(ARootConfigText), Err)
+      else
+        Defined := AEngine.DefineConfigVirtualModules(ARootConfigPath, Err);
+      if not Defined then
+      begin
+        AError := ToWellFormedUTF16(Err);
+        Exit;
+      end;
     end;
-    if (AFileConfigPath <> '') and (ExpandFileName(AFileConfigPath) <> ExpandFileName(ARootConfigPath)) and
+    { a file's own config is found by discovery, which takes regular files only }
+    if (AFileConfigPath <> '') and
+       (ExpandFileName(AFileConfigPath) <> ExpandFileName(ARootConfigPath)) and
        not AEngine.DefineConfigVirtualModules(AFileConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
@@ -900,10 +919,11 @@ begin
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
-          { the file's text as UTF-8, as the module was read, not through the system code page }
+          { the file's text as UTF-8, as the module was read, not through the system code page;
+            skip non-regular host paths such as pipes so reporting an error never hangs waiting for a second writer }
           if Assigned(AFrameSource) then
             Loaded := CreateFileTextLines(AFrameSource.SnapshotReadAllText(FramePath))
-          else
+          else if HostPathNamesRegularFile(FramePath) then
             Loaded := CreateFileTextLines(ReadUTF8FileText(FramePath));
           Source := Loaded;
         except

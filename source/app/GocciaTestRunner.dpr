@@ -163,6 +163,8 @@ type
     function ShouldApplyRootConfig(const APaths: TStringList; const AConfigPath: string;
       const AExplicitConfig: Boolean): Boolean; override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
+    function FileRunMakesMoreEngines: Boolean; override;
   end;
 
   { one test file on a thread of its own: an engine's state is its thread's, so each file gets a fresh engine }
@@ -271,6 +273,20 @@ begin
 end;
 
 { a coverage format or output asks for coverage }
+{ the inputs each file's engine reads: the engine options', then --globals }
+procedure TGocciaTestRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+begin
+  AddEngineOptionInputs(AInputs);
+  AddOptionInputs(AInputs, FGlobalFiles);
+end;
+
+{ --heap-snapshots: each object a file's engine wrote is restored in an engine of its own, set up as the file's
+  (VerifyHeapRoot) }
+function TGocciaTestRunnerApp.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := FHeapSnapshots.Present;
+end;
+
 procedure TGocciaTestRunnerApp.Validate;
 begin
   inherited Validate;
@@ -641,7 +657,8 @@ begin
   if not AEngine.PrepareHost(Err) then
     raise Exception.Create('test host setup failed: ' + UTF8Encode(Err));
   { the file's virtual modules and globals, before its code runs (a failure fails the file) }
-  if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError) or
+  if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError, RootConfigHeld,
+       RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
     if LocatedSetupFailure(AEngine, SetupError, HostError) then
@@ -1264,8 +1281,11 @@ begin
           Source.Free;
         end;
       end
+      else if HostPathNamesRegularFile(AFiles[0]) then
+        PrintCoverageDetail(FCoverageMain, AFiles[0])
       else
-        PrintCoverageDetail(FCoverageMain, AFiles[0]);
+        WriteLn('No line listing for ', EngineOptions.ShownPath(AFiles[0]),
+          ': it is not a regular file, and it was read once.');
     end;
   end;
   if CoverageOptions.Format.Matches(cfLcov) and (CoverageOptions.OutputPath.ValueOr('') <> '') then
