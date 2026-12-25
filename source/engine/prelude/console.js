@@ -27,12 +27,12 @@
   const MapPrototypeGet = uncurryThis(Map.prototype.get), MapPrototypeSet = uncurryThis(Map.prototype.set);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeDelete = uncurryThis(Map.prototype.delete);
   const MapCtor = Map, MapPrototypeSize = uncurryThis(getOwnPropertyDescriptor(Map.prototype, 'size').get);
-  const StringPrototypeSlice = uncurryThis(String.prototype.slice);
+  const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeEndsWith = uncurryThis(String.prototype.endsWith);
+  const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   // what a Date, a RegExp or a boxed primitive holds, each read from its internal slot by a built-in
   const DatePrototypeGetTime = uncurryThis(Date.prototype.getTime), DatePrototypeToISOString = uncurryThis(Date.prototype.toISOString);
   const regexpSource = uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, 'source').get);
   const NumberPrototypeValueOf = uncurryThis(Number.prototype.valueOf), StringPrototypeValueOf = uncurryThis(String.prototype.valueOf);
-  const NumberPrototype = Number.prototype, StringPrototype = String.prototype, BooleanPrototype = Boolean.prototype;
   const BooleanPrototypeValueOf = uncurryThis(Boolean.prototype.valueOf), BigIntPrototypeValueOf = uncurryThis(BigInt.prototype.valueOf);
   const SymbolPrototypeValueOf = uncurryThis(Symbol.prototype.valueOf);
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -61,9 +61,16 @@
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const isSet = brand(getOwnPropertyDescriptor(Set.prototype, 'size').get);
+  const SetPrototypeSize = uncurryThis(getOwnPropertyDescriptor(Set.prototype, 'size').get);
+  // (a WeakMap's or a WeakSet's has with a key no weak collection can hold answers false, and throws for any other
+  // object)
+  const WeakMapHas = WeakMap.prototype.has, WeakSetHas = WeakSet.prototype.has;
+  const weakBrand = (has) => (v) => { try { apply(has, v, [0]); return true; } catch { return false; } };
+  const isWeakMapObject = weakBrand(WeakMapHas), isWeakSetObject = weakBrand(WeakSetHas);
   const Uint8ArrayCtor = Uint8Array;
   const TypedArrayProto = getPrototypeOf(Uint8Array.prototype);
-  const typedArrayTag = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, SymbolToStringTag).get);
+  const typedArrayTagGetter = getOwnPropertyDescriptor(TypedArrayProto, SymbolToStringTag).get;
+  const typedArrayTag = uncurryThis(typedArrayTagGetter);
   const typedArrayLength = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, 'length').get);
   const typedArrayByteLength = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, 'byteLength').get);
   const typedArrayByteOffset = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, 'byteOffset').get);
@@ -116,14 +123,21 @@
   // is not an index, SYMBOL_KEYS when it may have a symbol key, PROXY_KEYS for a proxy, ACCESSORS when an own property
   // may be an accessor, INDEX_KEYS when its shape holds an enumerable index (a String object's past its characters),
   // QUOTED_KEYS when a key util.inspect quotes may be there (any object but a plain one without elements whose keys
-  // are all ASCII identifiers other than __proto__); and from SLOT_SHIFT up the internal slot it has (its prototype does not count), so an object without one of the
-  // built-in kinds below is printed without trying each kind's brand
+  // are all ASCII identifiers other than __proto__); KEYED, asked for alone (KIND_AND_KEYED), when it has an own
+  // enumerable key util.inspect lists (an array's indices and a String object's characters aside, an arguments
+  // object's included); and from SLOT_SHIFT up the internal slot it has (its prototype does not count), so an object
+  // without one of the built-in kinds below is printed without trying each kind's brand
   const ownKeyKinds = n.ownKeyKinds, NAMED_KEYS = 1, SYMBOL_KEYS = 2, PROXY_KEYS = 4, ACCESSORS = 8, INDEX_KEYS = 16;
-  const QUOTED_KEYS = 32, SLOT_SHIFT = 6;
-  // (ownKeyKinds(v, KIND_ONLY) leaves the key bits out, at a cost that does not grow with v's keys)
-  const KIND_ONLY = true;
+  const QUOTED_KEYS = 32, KEYED = 64, SLOT_SHIFT = 7;
+  // (ownKeyKinds(v, KIND_ONLY) leaves the key bits out, at a cost that does not grow with v's keys, and
+  // ownKeyKinds(v, KIND_AND_KEYED) gives KEYED with them, looking no further than the first key it lists)
+  const KIND_ONLY = true, KIND_AND_KEYED = 2;
+  // (SLOT_PROMISE: a Promise; SLOT_MAP_ITERATOR and SLOT_SET_ITERATOR: the iterators a Map's or a Set's keys, values
+  // and entries give; SLOT_PRIVATE: an ordinary object with a private element or a built-in's slot, such as a WeakMap
+  // or a WeakSet, whose brand is then tried)
   const SLOT_DATE = 1, SLOT_REGEXP = 2, SLOT_NUMBER = 3, SLOT_STRING = 4, SLOT_BOOLEAN = 5, SLOT_BIGINT = 6,
-    SLOT_SYMBOL = 7, SLOT_MODULE_NAMESPACE = 8, SLOT_ARGUMENTS = 9, SLOT_MAP_OR_SET = 10, SLOT_BINARY = 11;
+    SLOT_SYMBOL = 7, SLOT_MODULE_NAMESPACE = 8, SLOT_ARGUMENTS = 9, SLOT_MAP_OR_SET = 10, SLOT_BINARY = 11,
+    SLOT_PROMISE = 12, SLOT_MAP_ITERATOR = 13, SLOT_SET_ITERATOR = 14, SLOT_PRIVATE = 15;
   const inspectTarget = n.inspectTarget, denseLength = n.denseLength, ReflectOwnKeys = Reflect.ownKeys;
 
   // the characters util.inspect escapes in a string it quotes (strEscape): a control character, the quote it uses
@@ -316,19 +330,29 @@
     const tag = chainData(f, SymbolToStringTag);
     return tag === 'AsyncFunction' || tag === 'GeneratorFunction' || tag === 'AsyncGeneratorFunction' ? tag : 'Function';
   }
-  function functionBase(f) {
+  // a function in the console form, as Node prints one (getFunctionBase, getClassBase): [Function: f], [class K extends
+  // B], with its kind, its constructor's name when that is not its kind's, a null prototype and its tag where Node
+  // puts them ([Function: g] Object, [Function (null prototype): f], [class Q extends [null prototype]])
+  function functionBase(f, ctor, tag) {
     let src = '';
     try { src = apply(fnToString, f, []); } catch {}
     if (StringPrototypeStartsWith(src, 'class')) {
       let name = ownName(f);
       if (name === '') name = '(anonymous)';
+      let base = 'class ' + name;
+      if (ctor !== 'Function' && ctor !== null) base += ' [' + ctor + ']';
+      if (tag !== '' && ctor !== tag) base += ' [' + tag + ']';
+      if (ctor === null) return '[' + base + ' extends [null prototype]]';
       let parent = getPrototypeOf(f);
       if (parent !== null && (ownKeyKinds(parent, KIND_ONLY) & PROXY_KEYS) !== 0) parent = inspectTarget(parent);
       const superName = parent !== null && typeof parent === 'function' ? ownName(parent) : '';
-      return '[class ' + name + (superName !== '' ? ' extends ' + superName : '') + ']';
+      return '[' + base + (superName !== '' ? ' extends ' + superName : '') + ']';
     }
     const kind = functionKind(f), name = ownName(f);
-    return name === '' ? '[' + kind + ' (anonymous)]' : '[' + kind + ': ' + name + ']';
+    let base = '[' + kind + (ctor === null ? ' (null prototype)' : '') + (name === '' ? ' (anonymous)]' : ': ' + name + ']');
+    if (ctor !== kind && ctor !== null) base += ' ' + ctor;
+    if (tag !== '' && ctor !== tag) base += ' [' + tag + ']';
+    return base;
   }
   // A function in the display form, as Vitest's failure message prints one: [Function save], [Function] without a
   // name, and AsyncFunction, GeneratorFunction or AsyncGeneratorFunction in place of Function for those kinds; a
@@ -351,22 +375,27 @@
     : shared.domExceptionPart !== undefined ? shared.domExceptionPart(e, d.get) : undefined;
   // the text of an error's property found on its prototype chain (errorPart), '' when it is not a string
   const errorText = (e, k) => { const v = errorPart(e, chainDescriptor(e, k)); return typeof v === 'string' ? v : ''; };
-  // An error in the console form, as Node prints one: its stack, or its name and message when it has none; in
-  // brackets when the stack lists no frames; then its own enumerable properties, an own name, message or stack the
-  // stack already shows left out, and a cause or an AggregateError's errors that is not enumerable. Each is read as a
-  // data property (errorPart), so no getter runs: an accessor cause, or an own accessor errors, prints as one, and an
-  // accessor name, message or stack counts as none, DOMException's own name and message aside
-  function renderError(e, depth, consoleForm, kinds) {
+  // An error in the console form, as Node prints one: its stack, or its name and message when it has none, its first
+  // line naming the error's class as improveStack does; in brackets when the stack lists no frames after its message;
+  // then its own enumerable properties, an own name, message or stack the stack already shows left out, and a cause or
+  // an AggregateError's errors that is not enumerable; past the depth, one with properties by its class's name in
+  // brackets (brief). Each is read as a data property (errorPart), so no getter runs: an accessor cause, or an own
+  // accessor errors, prints as one, and an accessor name, message or stack counts as none, DOMException's own name
+  // and message aside
+  function renderError(e, depth, kinds, ctor, tag, brief, owner) {
     let stack = errorText(e, 'stack');
+    const nameValue = errorPart(e, chainDescriptor(e, 'name')), message = errorText(e, 'message');
     if (stack === '') {
-      const nameValue = errorPart(e, chainDescriptor(e, 'name'));
       const name = nameValue === undefined ? 'Error' : typeof nameValue === 'string' ? nameValue : '';
-      const message = errorText(e, 'message');
       stack = name === '' ? message : message === '' ? name : name + ': ' + message;
     }
-    if (!StringPrototypeIncludes(stack, '\n    at')) stack = '[' + stack + ']';
+    if (nameValue === undefined || typeof nameValue === 'string') stack = improveStack(stack, ctor, nameValue === undefined ? 'Error' : nameValue, tag);
+    // (the frames are looked for after the message, as Node looks for them; one found at 0 counts as none there)
+    let at = message !== '' ? StringPrototypeIndexOf(stack, message) : -1;
+    if (at > 0) at += message.length;
+    else at = 0;
+    if (StringPrototypeIndexOf(stack, '\n    at', at) === -1) stack = '[' + stack + ']';
     let multi = StringPrototypeIncludes(stack, '\n');
-    if (depth >= DEPTH) return { text: stack, multi };
     const skip = [];
     // (%o lists them all, hidden ones in brackets)
     const own = HIDDEN ? [] : ['name', 'message', 'stack'];
@@ -375,11 +404,11 @@
       if (d !== undefined && isData(d) && typeof d.value === 'string' && d.value !== '' && StringPrototypeIncludes(stack, d.value))
         append(skip, own[i]);
     }
-    const p = properties(e, depth, consoleForm, skip, false, kinds, 0);
+    const p = properties(e, depth, true, skip, false, kinds, 0);
     multi = multi || p.multi;
     const cause = chainDescriptor(e, 'cause');
     if (cause !== undefined && !ObjectPrototypePropertyIsEnumerable(e, 'cause') && !(HIDDEN && ObjectPrototypeHasOwnProperty(e, 'cause'))) {
-      const r = isData(cause) ? render(cause.value, true, depth + 1, consoleForm) : { text: accessorText(cause), multi: false };
+      const r = isData(cause) ? render(cause.value, true, depth + 1, true) : { text: accessorText(cause), multi: false };
       multi = multi || r.multi;
       append(p.entries, '[cause]: ' + r.text);
     }
@@ -387,11 +416,51 @@
     // (an accessor only when it is the error's own, as Node lists one)
     if (errors !== undefined && (isData(errors) ? listOf(errors.value) : ObjectPrototypeHasOwnProperty(e, 'errors')) &&
         !ObjectPrototypePropertyIsEnumerable(e, 'errors') && !(HIDDEN && ObjectPrototypeHasOwnProperty(e, 'errors'))) {
-      const r = isData(errors) ? render(errors.value, true, depth + 1, consoleForm) : { text: accessorText(errors), multi: false };
+      const r = isData(errors) ? render(errors.value, true, depth + 1, true) : { text: accessorText(errors), multi: false };
       multi = multi || r.multi;
       append(p.entries, '[errors]: ' + r.text);
     }
-    return { text: p.entries.length > 0 ? join(stack, '{', '}', p.entries, multi) : stack, multi };
+    multi = protoEntries(e, ctor, owner, depth, p.entries) || multi;
+    if (p.entries.length === 0) return { text: stack, multi: StringPrototypeIncludes(stack, '\n') };
+    if (depth >= DEPTH) return brief();
+    return { text: join(stack, '{', '}', p.entries, multi), multi };
+  }
+  // Node's improveStack: the first line of an error's stack that names a plain error class (Error, TypeError) while
+  // the error's own class has another name says that one too, as the prefix of its constructor and tag gives it
+  // (MyErr [Error]: m, DOMException [AbortError]: m, [Error: null prototype]: m); any other stack is left as it is
+  function improveStack(stack, ctor, name, tag) {
+    let len = name.length;
+    if (ctor !== null && !(StringPrototypeEndsWith(name, 'Error') && StringPrototypeStartsWith(stack, name) &&
+        (stack.length === len || stack[len] === ':' || stack[len] === '\n'))) return stack;
+    let fallback = 'Error';
+    if (ctor === null) {
+      // (the name the stack starts with: a capital, then letters, digits, spaces, brackets, parentheses, _ and -, up
+      // to a colon or the first frame; or an ...Error that is the whole stack)
+      fallback = stackName(stack);
+      len = fallback.length;
+      if (fallback === '') fallback = 'Error';
+    }
+    const prefix = prefixOf(ctor, tag, fallback, '');
+    if (name === prefix) return stack;
+    if (StringPrototypeIncludes(prefix, name)) return len === 0 ? prefix + ': ' + stack : prefix + StringPrototypeSlice(stack, len);
+    return prefix + ' [' + name + ']' + StringPrototypeSlice(stack, len);
+  }
+  function stackName(stack) {
+    const c0 = StringPrototypeCharCodeAt(stack, 0);
+    if (c0 >= 65 && c0 <= 90) {
+      let i = 1;
+      for (; i < stack.length; i++) {
+        const c = StringPrototypeCharCodeAt(stack, i);
+        if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 32 || c === 91 ||
+            c === 93 || c === 40 || c === 41 || c === 45)) break;
+      }
+      if (i >= 2 && (stack[i] === ':' || StringPrototypeStartsWith(StringPrototypeSlice(stack, i), '\n    at'))) return StringPrototypeSlice(stack, 0, i);
+    }
+    for (let i = 0; i < stack.length; i++) {
+      const c = StringPrototypeCharCodeAt(stack, i);
+      if (!((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 45)) return '';
+    }
+    return StringPrototypeEndsWith(stack, 'Error') ? stack : '';
   }
   // whether v is an array, a proxy of one included; false for a revoked proxy, which Array.isArray throws on
   const listOf = (v) => { try { return isArray(v); } catch { return false; } };
@@ -450,8 +519,9 @@
     }
     return out + '>';
   }
-  function renderBuffer(v, kind, len, detached, depth, consoleForm, kinds) {
-    if (depth >= DEPTH) return { text: '[' + kind + ']', multi: false };
+  // (ctor and owner, given in the console form, add %o's prototype properties: protoEntries)
+  function renderBuffer(v, kind, len, detached, depth, consoleForm, kinds, brief, ctor, owner) {
+    if (depth >= DEPTH) return brief !== undefined ? brief() : { text: '[' + kind + ']', multi: false };
     const entries = [];
     if (detached) {
       append(entries, '(detached)');
@@ -462,7 +532,8 @@
     }
     const p = properties(v, depth, consoleForm, [], false, kinds, 0);
     for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
-    return { text: join(kind, '{', '}', entries, p.multi), multi: p.multi };
+    const multi = (owner !== undefined && protoEntries(v, ctor, owner, depth, entries)) || p.multi;
+    return { text: join(kind, '{', '}', entries, multi), multi };
   }
   // a list's own enumerable keys that are not indices (n.ownNamedKeys), and in the console form its symbol keys,
   // after its items (entries), as ownKeyKinds gave them (kinds); whether one is multi-line
@@ -548,19 +619,14 @@
   }
   const SLOT_NAMES = { __proto__: null, [SLOT_DATE]: 'Date', [SLOT_NUMBER]: 'Number', [SLOT_STRING]: 'String',
     [SLOT_BOOLEAN]: 'Boolean', [SLOT_BIGINT]: 'BigInt', [SLOT_SYMBOL]: 'Symbol' };
-  // a Date, a RegExp or a boxed primitive in the console form: its base, then its own enumerable properties in
-  // braces (a String object's indices are its characters, which the base shows); past the depth, the base when it
-  // has none, and [Date], [Number] and the like when it has some, but a RegExp's pattern always, as Node prints them
-  function renderSlot(v, slot, depth, kinds) {
-    const base = slotBase(v, slot);
-    const skipFirst = slot === SLOT_STRING ? StringPrototypeValueOf(v).length : 0;
-    // (a String object's own keys are its characters' indices, then those its shape holds)
-    const hasProps = HIDDEN ? getOwnPropertyNames(v).length > skipFirst || getOwnPropertySymbols(v).length > 0
-      : (kinds & (NAMED_KEYS | INDEX_KEYS)) !== 0 || ((kinds & SYMBOL_KEYS) !== 0 && enumerableSymbols(v).length > 0);
-    if (!hasProps) return { text: base, multi: false };
-    if (depth >= DEPTH) return { text: slot === SLOT_REGEXP ? base : '[' + SLOT_NAMES[slot] + ']', multi: false };
-    const p = properties(v, depth, true, [], false, kinds, skipFirst);
-    return { text: join(base, '{', '}', p.entries, p.multi), multi: p.multi };
+  // a boxed primitive's base as Node prints it (getBoxedBase): [Number: 1], with its constructor's name when that is
+  // not its kind's ([Number (MyNum): 1], [String (null prototype): 'a']) and its tag after it
+  function boxedBase(v, slot, ctor, tag) {
+    const type = SLOT_NAMES[slot], inner = slotBase(v, slot);
+    let base = '[' + type + (type === ctor ? '' : ctor === null ? ' (null prototype)' : ' (' + ctor + ')') +
+      StringPrototypeSlice(inner, type.length + 1);
+    if (tag !== '' && tag !== ctor) base += ' [' + tag + ']';
+    return base;
   }
   // the printing in progress in the console form: the objects it is inside (SEEN), so one met again inside itself
   // prints [Circular *N] (the check comes before the depth's, as in Node), and the numbers given to those (CIRCULAR,
@@ -577,14 +643,13 @@
     // past the depth an object prints by its kind alone, so its keys are not scanned; only a Date, a RegExp or a boxed
     // primitive in the console form asks which it has there (renderSlot)
     const past = depth >= DEPTH;
-    let kinds = ownKeyKinds(v, past);
+    let kinds = ownKeyKinds(v, past ? KIND_AND_KEYED : false);
     if ((kinds & PROXY_KEYS) !== 0) {
       if (HIDDEN) return renderProxy(v, depth);
       v = inspectTarget(v);
       if (v === null) return { text: !consoleForm && t === 'function' ? '[Function]' : '<Revoked Proxy>', multi: false };
-      kinds = ownKeyKinds(v, past);
+      kinds = ownKeyKinds(v, past ? KIND_AND_KEYED : false);
     }
-    if (past && consoleForm && (kinds >> SLOT_SHIFT) >= SLOT_DATE && (kinds >> SLOT_SHIFT) <= SLOT_SYMBOL) kinds = ownKeyKinds(v);
     if (!consoleForm) return renderObject(v, t, depth, false, kinds);
     for (let i = 0; i < SEEN.length; i++) {
       if (SEEN[i] !== v) continue;
@@ -595,7 +660,7 @@
     }
     append(SEEN, v);
     let r;
-    try { r = renderObject(v, t, depth, true, kinds); } finally { SEEN.length = SEEN.length - 1; }
+    try { r = renderConsole(v, t, depth, kinds); } finally { SEEN.length = SEEN.length - 1; }
     if (CIRCULAR !== undefined && depth < DEPTH) {
       const index = MapPrototypeGet(CIRCULAR, v);
       if (index !== undefined) return { text: '<ref *' + index + '> ' + r.text, multi: r.multi };
@@ -612,7 +677,409 @@
     const multi = a.multi || b.multi;
     return { text: join('Proxy', '[', ']', [a.text, b.text], multi), multi };
   }
-  // an object that is not a proxy (render looks through one), with what ownKeyKinds says of it
+  // An object in the console form that is not a proxy (render looks through one), as Node 24's util.inspect prints it
+  // (formatRaw), told apart by its internal slot: its constructor's name and its Symbol.toStringTag where Node puts
+  // them (prefixOf: A { x: 1 }, P(2) [ 1, 2 ], M(1) [Map] { 1 => 2 }, Object [Math] {}, [Object: null prototype] {}),
+  // what it holds, then its own enumerable properties (for %o all of them, and the prototype's that showHidden adds).
+  // Past the depth one with nothing to list prints whole, as Node prints it (E {}, [], Map(0) {}), and any other by
+  // its names in brackets ([A], [Object [Math]], [Object: null prototype]); kinds says whether it has a key to list
+  // there (KEYED)
+  function renderConsole(v, t, depth, kinds) {
+    const slot = kinds >> SLOT_SHIFT, past = depth >= DEPTH;
+    const ctor = constructorName(v, depth), owner = CTOR_AT, tag = tagOf(v);
+    const brief = () => {
+      const style = ctxStyle(v, ctor, tag, slot);
+      return { text: ctor === null ? style : '[' + style + ']', multi: false };
+    };
+    // whether it has a key to list past the depth (a String object's characters aside)
+    const keyed = (from) => (HIDDEN ? getOwnPropertyNames(v).length > from || getOwnPropertySymbols(v).length > 0 : (kinds & KEYED) !== 0);
+    // its own properties after those in entries, and for %o the prototype's; whether one is multi-line
+    const listed = (entries, from) => {
+      let multi = false;
+      if (HIDDEN || (kinds & (NAMED_KEYS | INDEX_KEYS | SYMBOL_KEYS)) !== 0) {
+        const p = properties(v, depth, true, [], false, kinds, from);
+        for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
+        multi = p.multi;
+      }
+      return protoEntries(v, ctor, owner, depth, entries) || multi;
+    };
+    const whole = (text) => ({ text, multi: false });
+    const braced = (prefix, entries, multi) => ({ text: join(prefix, '{', '}', entries, multi), multi });
+    // (Node tells the iterable kinds apart only for an object with Symbol.iterator or a null prototype)
+    if (ctor === null || chainLookup(v, SymbolIterator) !== undefined) {
+      if (isArray(v)) {
+        const len = v.length;
+        const prefix = ctor !== 'Array' || tag !== '' ? prefixOf(ctor, tag, 'Array', '(' + len + ')') : '';
+        const empty = prefix === '' ? '[]' : prefix + ' []';
+        if (past) return len === 0 && !keyed(0) ? whole(empty) : brief();
+        const a = arrayEntries(v, depth, true, kinds), entries = a.entries;
+        let multi = a.multi;
+        // (its other own keys after the elements)
+        if (HIDDEN || (kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0) multi = namedEntries(v, entries, depth, true, kinds) || multi;
+        multi = protoEntries(v, ctor, owner, depth, entries) || multi;
+        return entries.length === 0 ? whole(empty) : { text: join(prefix, '[', ']', entries, multi), multi };
+      }
+      if (slot === SLOT_MAP_OR_SET) {
+        const set = isSet(v), size = set ? SetPrototypeSize(v) : MapPrototypeSize(v);
+        const prefix = prefixOf(ctor, tag, set ? 'Set' : 'Map', '(' + size + ')');
+        if (past) return size === 0 && !keyed(0) ? whole(prefix + ' {}') : brief();
+        const items = [];
+        if (set) apply(setForEach, v, [(x) => append(items, x)]);
+        else apply(mapForEach, v, [(val, key) => append(items, [key, val])]);
+        let multi = false;
+        const entries = mapList(items, (x) => {
+          if (set) { const r = render(x, true, depth + 1, true); multi = multi || r.multi; return r.text; }
+          const a = render(x[0], true, depth + 1, true), b = render(x[1], true, depth + 1, true);
+          multi = multi || a.multi || b.multi;
+          return a.text + ' => ' + b.text;
+        });
+        multi = listed(entries, 0) || multi;
+        return entries.length === 0 ? whole(prefix + ' {}') : braced(prefix, entries, multi);
+      }
+      const taTag = slot === SLOT_BINARY ? typedArrayTag(v) : undefined;
+      if (taTag !== undefined) {
+        const len = typedArrayLength(v);
+        const prefix = prefixOf(ctor, tag, ctor === null ? taTag : '', '(' + len + ')');
+        if (past) return len === 0 && !keyed(0) && !HIDDEN ? whole(prefix + ' []') : brief();
+        const shown = len > MAX_BINARY_ITEMS ? MAX_BINARY_ITEMS : len;
+        let multi = false;
+        const entries = [];
+        for (let i = 0; i < shown; i++) {
+          const r = render(v[i], true, depth + 1, true);
+          multi = multi || r.multi;
+          append(entries, r.text);
+        }
+        if (len > MAX_BINARY_ITEMS) {
+          const rest = len - MAX_BINARY_ITEMS;
+          append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
+        }
+        if (HIDDEN) {
+          // (what util.inspect's showHidden adds after the elements: the array's getters, each answered from its
+          // internal slots, and its buffer by its byte length alone; a data property in a getter's place prints its
+          // value, and one missing from the chain, as on a typed array without a prototype, undefined)
+          const buf = typedArrayBuffer(v);
+          const extra = (k, slotValue) => {
+            const d = chainDescriptor(v, k);
+            append(entries, '[' + k + ']: ' + (d === undefined ? 'undefined' : isData(d) ? render(d.value, true, depth + 1, true).text : slotValue()));
+          };
+          append(entries, '[BYTES_PER_ELEMENT]: ' + render(chainData(v, 'BYTES_PER_ELEMENT'), true, depth + 1, true).text);
+          extra('length', () => len);
+          extra('byteLength', () => typedArrayByteLength(v));
+          extra('byteOffset', () => typedArrayByteOffset(v));
+          extra('buffer', () => (isArrayBuffer(buf) ? 'ArrayBuffer { [byteLength]: ' + abByteLength(buf)
+            : 'SharedArrayBuffer { [byteLength]: ' + sabByteLength(buf)) + ' }');
+        }
+        if (HIDDEN || (kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0) multi = namedEntries(v, entries, depth, true, kinds) || multi;
+        multi = protoEntries(v, ctor, owner, depth, entries) || multi;
+        return entries.length === 0 ? whole(prefix + ' []') : { text: join(prefix, '[', ']', entries, multi), multi };
+      }
+      if (slot === SLOT_MAP_ITERATOR || slot === SLOT_SET_ITERATOR) {
+        if (past) return brief();
+        // (what is left to iterate, read without stepping it: [entries?, how many, item...])
+        const preview = n.iteratorEntries(v, MAX_BINARY_ITEMS);
+        const pairs = preview[0], count = preview[1], own = (slot === SLOT_MAP_ITERATOR ? 'Map' : 'Set') + ' Iterator';
+        let name = '[' + (tag === own ? own : tag !== '' ? tag + '] [' + own : own) + ']';
+        if (pairs) name = StringPrototypeSlice(name, 0, -' Iterator]'.length) + ' Entries]';
+        let multi = false;
+        const entries = [];
+        for (let i = 2; i < preview.length; i += pairs ? 2 : 1) {
+          const a = render(preview[i], true, depth + 1, true);
+          if (!pairs) { multi = multi || a.multi; append(entries, a.text); continue; }
+          const b = render(preview[i + 1], true, depth + 1, true);
+          multi = multi || a.multi || b.multi;
+          append(entries, join('', '[', ']', [a.text, b.text], a.multi || b.multi));
+        }
+        if (count > MAX_BINARY_ITEMS) {
+          const rest = count - MAX_BINARY_ITEMS;
+          append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
+        }
+        multi = listed(entries, 0) || multi;
+        return entries.length === 0 ? whole(name + ' {  }') : braced(name, entries, multi);
+      }
+    }
+    if (t === 'function') {
+      const base = functionBase(v, ctor, tag);
+      if (past) return keyed(0) ? brief() : whole(base);
+      const entries = [], multi = listed(entries, 0);
+      return entries.length > 0 ? braced(base, entries, multi) : whole(base);
+    }
+    if (ctor === 'Object') {
+      // (Number.prototype and the other prototypes whose slot holds a value, among others, print as plain objects)
+      const prefix = slot === SLOT_ARGUMENTS ? '[Arguments]' : tag !== '' ? prefixOf(ctor, tag, 'Object', '') : '';
+      const empty = prefix === '' ? '{}' : prefix + ' {}';
+      if (past) return keyed(0) ? brief() : whole(empty);
+      const entries = [], multi = listed(entries, 0);
+      return entries.length === 0 ? whole(empty) : braced(prefix, entries, multi);
+    }
+    if (slot === SLOT_REGEXP || slot === SLOT_DATE) {
+      const kind = slot === SLOT_REGEXP ? 'RegExp' : 'Date', prefix = prefixOf(ctor, tag, kind, '');
+      const base = prefix === kind ? slotBase(v, slot) : prefix + ' ' + slotBase(v, slot);
+      // (a RegExp past the depth prints its pattern even with properties)
+      if (past) return slot === SLOT_REGEXP || !keyed(0) ? whole(base) : brief();
+      const entries = [], multi = listed(entries, 0);
+      return entries.length === 0 ? whole(base) : braced(base, entries, multi);
+    }
+    if (ErrorIsError(v)) return renderError(v, depth, kinds, ctor, tag, brief, owner);
+    if (slot === SLOT_BINARY && isArrayBuffer(v)) return renderBuffer(v, prefixOf(ctor, tag, 'ArrayBuffer', ''), abByteLength(v), abDetached(v), depth, true, kinds, brief, ctor, owner);
+    if (slot === SLOT_BINARY && isSharedArrayBuffer(v)) return renderBuffer(v, prefixOf(ctor, tag, 'SharedArrayBuffer', ''), sabByteLength(v), false, depth, true, kinds, brief, ctor, owner);
+    if (slot === SLOT_BINARY && isDataView(v)) {
+      if (past) return brief();
+      const buf = render(dvBuffer(v), true, depth + 1, true);
+      const entries = ['[byteLength]: ' + dvByteLength(v), '[byteOffset]: ' + dvByteOffset(v), '[buffer]: ' + buf.text];
+      const multi = listed(entries, 0) || buf.multi;
+      return braced(prefixOf(ctor, tag, 'DataView', ''), entries, multi);
+    }
+    if (slot === SLOT_PROMISE) {
+      if (past) return brief();
+      // (its state and result, read from its slots: n.promiseState gives [0 pending, 1 fulfilled or 2 rejected, the
+      // result])
+      const settled = n.promiseState(v), state = settled[0], result = settled[1];
+      let multi = false, entry = '<pending>';
+      if (state !== 0) {
+        const r = render(result, true, depth + 1, true);
+        multi = r.multi;
+        entry = state === 2 ? '<rejected> ' + r.text : r.text;
+      }
+      const entries = [entry];
+      multi = listed(entries, 0) || multi;
+      return braced(prefixOf(ctor, tag, 'Promise', ''), entries, multi);
+    }
+    if (slot === SLOT_PRIVATE && VIEWS.length > 0) {
+      const r = renderView(v, ctor, depth, kinds);
+      if (r !== undefined) return r;
+    }
+    if (slot === SLOT_PRIVATE && (isWeakSetObject(v) || isWeakMapObject(v))) {
+      if (past) return brief();
+      // (what a weak collection holds is not listed, as Node lists it only with showHidden)
+      const entries = ['<items unknown>'], multi = listed(entries, 0);
+      return braced(prefixOf(ctor, tag, isWeakSetObject(v) ? 'WeakSet' : 'WeakMap', ''), entries, multi);
+    }
+    if (slot === SLOT_MODULE_NAMESPACE) {
+      if (past) return brief();
+      const prefix = prefixOf(ctor, tag, 'Module', ''), entries = [], multi = listed(entries, 0);
+      return entries.length === 0 ? whole(prefix + ' {  }') : braced(prefix, entries, multi);
+    }
+    if (slot >= SLOT_NUMBER && slot <= SLOT_SYMBOL) {
+      const base = boxedBase(v, slot, ctor, tag), from = slot === SLOT_STRING ? StringPrototypeValueOf(v).length : 0;
+      if (past) return keyed(from) ? brief() : whole(base);
+      const entries = [], multi = listed(entries, from);
+      return entries.length === 0 ? whole(base) : braced(base, entries, multi);
+    }
+    const style = ctxStyle(v, ctor, tag, slot);
+    if (past) return keyed(0) ? brief() : whole(style + ' {}');
+    const entries = [], multi = listed(entries, 0);
+    return entries.length === 0 ? whole(style + ' {}') : braced(style, entries, multi);
+  }
+  // The host classes Node prints through a util.inspect.custom of their own: a URL by its parts, a URLSearchParams by
+  // its pairs and a Headers by its headers, each value joined with ', ' (a script's own properties are left out, as
+  // Node leaves them out). The prelude that builds each class adds its test and its view (shared.consoleView), which
+  // read the object's internal state, so printing runs none of the object's code. A view gives [kind, list]: VIEW_URL
+  // and VIEW_HEADERS a list of [name, value] printed as an object's are, VIEW_PARAMS one printed as a Map's are. Past
+  // the depth a URL prints as URL {} and a URLSearchParams as [Object], as Node's do; a Headers prints whole. A URL's
+  // parts print from depth 0 again, as Node's own util.inspect of them does
+  const VIEWS = [], VIEW_URL = 0, VIEW_PARAMS = 1, VIEW_HEADERS = 2;
+  shared.consoleView = (test, view) => append(VIEWS, [test, view]);
+  function renderView(v, ctor, depth, kinds) {
+    for (let i = 0; i < VIEWS.length; i++) {
+      if (!VIEWS[i][0](v)) continue;
+      const parts = VIEWS[i][1](v), kind = parts[0], list = parts[1];
+      const name = ctor !== null ? ctor : kind === VIEW_URL ? 'URL' : kind === VIEW_PARAMS ? 'URLSearchParams' : 'Headers';
+      if (depth >= DEPTH && kind !== VIEW_HEADERS) {
+        if (kind === VIEW_PARAMS) return { text: '[Object]', multi: false };
+        return { text: (kinds & KEYED) !== 0 ? '[' + name + ']' : name + ' {}', multi: false };
+      }
+      const entries = [];
+      let multi = false;
+      const at = kind === VIEW_URL ? 1 : depth + 1;
+      for (let j = 0; j < list.length; j++) {
+        const r = render(list[j][1], true, at, true);
+        multi = multi || r.multi;
+        append(entries, (kind === VIEW_PARAMS ? render(list[j][0], true, at, true).text + ' =>' : keyLabel(list[j][0]) + ':') + ' ' + r.text);
+      }
+      return entries.length === 0 ? { text: name + ' {}', multi: false } : { text: join(name, '{', '}', entries, multi), multi };
+    }
+    return undefined;
+  }
+  // Node's getPrefix: an object's constructor name and size (Map(1)), then its tag in brackets unless the name holds it
+  // as a word of its own ('Map' in MyMap but not in Mapper); with no constructor, [fallback: null prototype] and the tag
+  function prefixOf(ctor, tag, fallback, size) {
+    if (ctor === null) {
+      return tag !== '' && fallback !== tag ? '[' + fallback + size + ': null prototype] [' + tag + ']'
+        : '[' + fallback + size + ': null prototype]';
+    }
+    let prefix = ctor + size;
+    if (tag !== '') {
+      const at = StringPrototypeIndexOf(ctor, tag);
+      if (at === -1) prefix += ' [' + tag + ']';
+      else {
+        const end = at + tag.length;
+        if (end !== ctor.length && ctor[end] === StringPrototypeToLowerCase(ctor[end])) prefix += ' [' + tag + ']';
+      }
+    }
+    return prefix;
+  }
+  // Node's getCtxStyle: the prefix of an object util.inspect has no kind of its own for, and the name it prints past
+  // the depth: with no constructor, V8's own name for the object's kind
+  function ctxStyle(v, ctor, tag, slot) {
+    let fallback = '';
+    if (ctor === null) {
+      fallback = kindName(v, slot);
+      if (fallback === tag) fallback = 'Object';
+    }
+    return prefixOf(ctor, tag, fallback, '');
+  }
+  // the name V8 gives an object's kind (its map's constructor) as far as the slot tells it: Array, Function, Date,
+  // Map, Uint8Array and the like, Error, and Object for any other (a class instance whose prototype was replaced
+  // included, which V8 still names by its class)
+  const KIND_NAMES = { __proto__: null, [SLOT_DATE]: 'Date', [SLOT_REGEXP]: 'RegExp', [SLOT_NUMBER]: 'Number',
+    [SLOT_STRING]: 'String', [SLOT_BOOLEAN]: 'Boolean', [SLOT_BIGINT]: 'BigInt', [SLOT_SYMBOL]: 'Symbol',
+    [SLOT_PROMISE]: 'Promise' };
+  function kindName(v, slot) {
+    if (typeof v === 'function') return 'Function';
+    if (isArray(v)) return 'Array';
+    const name = KIND_NAMES[slot];
+    if (name !== undefined) return name;
+    if (slot === SLOT_MAP_OR_SET) return isSet(v) ? 'Set' : 'Map';
+    if (slot === SLOT_BINARY) {
+      const ta = typedArrayTag(v);
+      return ta !== undefined ? ta : isArrayBuffer(v) ? 'ArrayBuffer' : isSharedArrayBuffer(v) ? 'SharedArrayBuffer' : 'DataView';
+    }
+    if (ErrorIsError(v)) return 'Error';
+    // (an object V8 knows no kind for is named, as V8's GetConstructorName names it, by the first Symbol.toStringTag
+    // data property holding a string up its chain or, from its prototype on, constructor data property holding a
+    // function named other than Object; a proxy ends the walk)
+    for (let o = v; o !== null; o = getPrototypeOf(o)) {
+      const kinds = ownKeyKinds(o, KIND_ONLY);
+      if ((kinds & PROXY_KEYS) !== 0) break;
+      const t = getOwnPropertyDescriptor(o, SymbolToStringTag);
+      if (t !== undefined && isData(t) && typeof t.value === 'string') return t.value;
+      if (o !== v && (kinds >> SLOT_SHIFT) !== SLOT_MODULE_NAMESPACE) {
+        const d = getOwnPropertyDescriptor(o, 'constructor');
+        if (d !== undefined && isData(d) && typeof d.value === 'function') {
+          const C = proxyTarget(d.value), name = C !== undefined ? ownName(C) : '';
+          if (name !== '' && name !== 'Object') return name;
+        }
+      }
+    }
+    return 'Object';
+  }
+  // the prototypes Node names without asking their constructor property (wellKnownPrototypes), so a script that
+  // replaces that property does not rename what inherits from them
+  const WELL_KNOWN = new MapCtor();
+  for (const [p, name] of [[Array.prototype, 'Array'], [ArrayBuffer.prototype, 'ArrayBuffer'],
+    [Function.prototype, 'Function'], [Map.prototype, 'Map'], [Set.prototype, 'Set'], [Object.prototype, 'Object'],
+    [TypedArrayProto, 'TypedArray'], [RegExp.prototype, 'RegExp'], [Date.prototype, 'Date'],
+    [DataView.prototype, 'DataView'], [Error.prototype, 'Error'], [AggregateError.prototype, 'AggregateError'],
+    [RangeError.prototype, 'RangeError'], [TypeError.prototype, 'TypeError'], [Boolean.prototype, 'Boolean'],
+    [Number.prototype, 'Number'], [String.prototype, 'String'], [Promise.prototype, 'Promise'],
+    [WeakMap.prototype, 'WeakMap'], [WeakSet.prototype, 'WeakSet']]) MapPrototypeSet(WELL_KNOWN, p, name);
+  const SymbolIterator = Symbol.iterator, SymbolHasInstance = Symbol.hasInstance;
+  const FunctionPrototypeHasInstance = Function.prototype[SymbolHasInstance];
+  // The name util.inspect gives an object's class (getConstructorName), found without running code: on the object and
+  // then each prototype up its chain, a prototype Node knows by name (WELL_KNOWN) gives that name, and else an own
+  // constructor that is a data property holding a function with a name of its own, whose prototype is on the
+  // object's chain (isInstance). null when the chain ends in null without one; a proxy or a module namespace on the
+  // chain ends the walk at Object. When a prototype ends it without one, V8's name for the object's kind, then its
+  // prototype's name in angle brackets (Object <[Object: null prototype] {}>), as Node writes it. CTOR_AT is left
+  // holding the object the name was found on (for %o's prototype properties)
+  let CTOR_AT;
+  function constructorName(v, depth) {
+    let o = v, first;
+    CTOR_AT = undefined;
+    while (o !== null) {
+      const kinds = ownKeyKinds(o, KIND_ONLY), namespace = (kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE;
+      if ((kinds & PROXY_KEYS) !== 0 || (namespace && o !== v)) return 'Object';
+      if (o !== v) {
+        const known = MapPrototypeGet(WELL_KNOWN, o);
+        if (known !== undefined) { CTOR_AT = o; return known; }
+      }
+      // (a namespace's own constructor would be a binding, which may not be initialized)
+      const d = namespace ? undefined : getOwnPropertyDescriptor(o, 'constructor');
+      // (a constructor that is a proxy, such as the web platform's interface objects, is read as its target)
+      const C = d !== undefined && isData(d) && typeof d.value === 'function' ? proxyTarget(d.value) : undefined;
+      if (C !== undefined) {
+        const name = ownName(C);
+        if (name !== '' && isInstance(C, v)) { CTOR_AT = o; return name; }
+      }
+      o = getPrototypeOf(o);
+      if (first === undefined) first = o;
+    }
+    if (first === null) return null;
+    const own = kindName(v, ownKeyKinds(v, KIND_ONLY) >> SLOT_SHIFT);
+    if (depth >= DEPTH) return own + ' <Complex prototype>';
+    const above = constructorName(first, depth + 1);
+    CTOR_AT = undefined;
+    // (a prototype that has none is printed as util.inspect prints it at depth -1)
+    return own + ' <' + (above !== null ? above : inspectAs(first, 0, HIDDEN, true)) + '>';
+  }
+  // whether v's prototype chain holds C.prototype (OrdinaryHasInstance), read as data: false where instanceof would
+  // run code (a Symbol.hasInstance other than Function.prototype's, a proxy on the chain) or throw
+  function isInstance(C, v) {
+    const h = chainLookup(C, SymbolHasInstance);
+    if (h === BLOCKED || (h !== undefined && (!isData(h) || (h.value != null && h.value !== FunctionPrototypeHasInstance)))) return false;
+    const d = getOwnPropertyDescriptor(C, 'prototype');
+    if (d === undefined || !isData(d) || d.value === null || (typeof d.value !== 'object' && typeof d.value !== 'function')) return false;
+    for (let o = v; ;) {
+      if ((ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) return false;
+      o = getPrototypeOf(o);
+      if (o === null) return false;
+      if (o === d.value) return true;
+    }
+  }
+  // the Symbol.toStringTag util.inspect prints: a string found as a data property on the chain (an accessor counts as
+  // none, but for the built-in getter of typed arrays, which answers from the array's slot), '' when it is an own
+  // enumerable property (which is listed with the others) or, for %o, any own property
+  const IteratorPrototype = getPrototypeOf(getPrototypeOf([][SymbolIterator]()));
+  const iteratorTag = getOwnPropertyDescriptor(IteratorPrototype, SymbolToStringTag);
+  function tagOf(v) {
+    // (a module namespace's symbol keys are its own and read without touching a binding)
+    const d = (ownKeyKinds(v, KIND_ONLY) >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE
+      ? getOwnPropertyDescriptor(v, SymbolToStringTag) : chainLookup(v, SymbolToStringTag);
+    if (d === undefined || d === BLOCKED) return '';
+    const tag = isData(d) ? d.value : d.get === typedArrayTagGetter ? typedArrayTag(v)
+      // (Iterator.prototype's getter answers Iterator)
+      : iteratorTag !== undefined && d.get === iteratorTag.get ? 'Iterator' : undefined;
+    if (typeof tag !== 'string' || tag === '') return '';
+    return (HIDDEN ? ObjectPrototypeHasOwnProperty(v, SymbolToStringTag) : ObjectPrototypePropertyIsEnumerable(v, SymbolToStringTag)) ? '' : tag;
+  }
+  // whether Node counts a constructor of this name as built in (BUILT_IN_CTORS)
+  const builtInName = (name) => BUILT_IN_CTORS[name] === true;
+  // %o's prototype properties (util.inspect's showHidden, addPrototypeProperties): the properties other than methods
+  // that up to three prototypes of a class not built in define and v does not have, each labelled as an own one is
+  // (an accessor not enumerable as [x]: [Getter]); after entries, when owner (where its class was named) is not the
+  // first prototype or names no built-in. Whether one is multi-line
+  function protoEntries(v, ctor, owner, depth, entries) {
+    if (!HIDDEN || owner === undefined || depth >= DEPTH) return false;
+    // (Node's firstProto: undefined when the class was named by v's own constructor property)
+    const firstProto = owner === v ? undefined : getPrototypeOf(v);
+    if (firstProto === owner && (MapPrototypeGet(WELL_KNOWN, owner) !== undefined || builtInName(ctor))) return false;
+    let o = firstProto === undefined ? v : firstProto, keys = [], multi = false;
+    const above = [];
+    for (let layer = 0; layer < 3; layer++) {
+      if (layer !== 0 || o === v) {
+        if ((ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) return multi;
+        o = getPrototypeOf(o);
+        if (o === null || (ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) return multi;
+        const d = getOwnPropertyDescriptor(o, 'constructor');
+        if (d !== undefined && isData(d) && typeof d.value === 'function' && builtInName(ownName(d.value))) return multi;
+      }
+      for (let i = 0; i < keys.length; i++) append(above, keys[i]);
+      keys = ReflectOwnKeys(o);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k === 'constructor' || ObjectPrototypeHasOwnProperty(v, k) || (layer !== 0 && ArrayPrototypeIncludes(above, k))) continue;
+        const d = getOwnPropertyDescriptor(o, k);
+        if (isData(d) && typeof d.value === 'function') continue;
+        const r = isData(d) ? render(d.value, true, depth + 1, true) : { text: accessorText(d), multi: false };
+        multi = multi || r.multi;
+        const label = typeof k === 'symbol' ? symbolLabel(k) : keyLabel(k);
+        append(entries, (d.enumerable ? label : '[' + label + ']') + ': ' + r.text);
+      }
+    }
+    return multi;
+  }
+  // an object in the display form that is not a proxy (render looks through one), with what ownKeyKinds says of it;
+  // renderConsole prints the console form
   function renderObject(v, t, depth, consoleForm, kinds) {
     // (before any other test: a function in the display form prints by its name and kind alone)
     if (!consoleForm && t === 'function') return { text: displayFunction(v), multi: false };
@@ -620,8 +1087,6 @@
       if (depth >= DEPTH) return { text: '[Array]', multi: false };
       const a = arrayEntries(v, depth, consoleForm, kinds), entries = a.entries;
       let multi = a.multi;
-      // the console form lists the other own enumerable keys after the elements, as Node does
-      if (consoleForm && (HIDDEN || (kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0)) multi = namedEntries(v, entries, depth, true, kinds) || multi;
       if (entries.length === 0) return { text: '[]', multi: false };
       return { text: join('', '[', ']', entries, multi), multi };
     }
@@ -665,18 +1130,7 @@
         const rest = len - MAX_BINARY_ITEMS;
         append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
       }
-      if (HIDDEN) {
-        // (what util.inspect's showHidden adds after the elements: the array's getters, read by the built-ins, and its
-        // buffer by its byte length alone)
-        const buf = typedArrayBuffer(v);
-        append(entries, '[BYTES_PER_ELEMENT]: ' + render(chainData(v, 'BYTES_PER_ELEMENT'), true, depth + 1, true).text);
-        append(entries, '[length]: ' + len);
-        append(entries, '[byteLength]: ' + typedArrayByteLength(v));
-        append(entries, '[byteOffset]: ' + typedArrayByteOffset(v));
-        append(entries, '[buffer]: ' + (isArrayBuffer(buf) ? 'ArrayBuffer { [byteLength]: ' + abByteLength(buf)
-          : 'SharedArrayBuffer { [byteLength]: ' + sabByteLength(buf)) + ' }');
-      }
-      if (HIDDEN || (kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0) multi = namedEntries(v, entries, depth, consoleForm, kinds) || multi;
+      if ((kinds & (NAMED_KEYS | SYMBOL_KEYS)) !== 0) multi = namedEntries(v, entries, depth, consoleForm, kinds) || multi;
       const header = taTag + '(' + len + ')';
       return { text: entries.length === 0 ? header + ' []' : join(header, '[', ']', entries, multi), multi };
     }
@@ -703,11 +1157,7 @@
       const p = properties(v, depth, consoleForm, [], false, kinds, 0);
       return { text: p.entries.length > 0 ? join(base, '{', '}', p.entries, p.multi) : base, multi: p.multi };
     }
-    if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm, kinds) : displayError(v, depth, kinds);
-    // (Number.prototype, String.prototype and Boolean.prototype hold a primitive in their slot, but Node prints them as
-    // the plain objects they are)
-    if (consoleForm && slot >= SLOT_DATE && slot <= SLOT_SYMBOL &&
-        v !== NumberPrototype && v !== StringPrototype && v !== BooleanPrototype) return renderSlot(v, slot, depth, kinds);
+    if (ErrorIsError(v)) return displayError(v, depth, kinds);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
     if (!consoleForm && SHOWING.named !== undefined) {
       const name = SHOWING.named(v, depth, DEPTH);

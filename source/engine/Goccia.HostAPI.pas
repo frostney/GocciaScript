@@ -3676,15 +3676,19 @@ end;
 const
   { ownKeyKinds' answers, which console.js names alike }
   OWN_NAMED_KEYS = 1; OWN_SYMBOL_KEYS = 2; OWN_KEYS_OF_PROXY = 4; OWN_ACCESSORS = 8; OWN_INDEX_KEYS = 16;
-  OWN_QUOTED_KEYS = 32;
+  OWN_QUOTED_KEYS = 32; OWN_KEYED = 64;
   OWN_STRING_KEYS = OWN_NAMED_KEYS or OWN_SYMBOL_KEYS or OWN_INDEX_KEYS or OWN_QUOTED_KEYS;
-  { the internal slot ownKeyKinds reports in its bits from 6 up (SLOT_SHIFT), which console.js names alike: a Date, a
+  { the internal slot ownKeyKinds reports in its bits from 7 up (SLOT_SHIFT), which console.js names alike: a Date, a
     RegExp, a Number, String, Boolean, BigInt or Symbol wrapper, a module namespace, an arguments object, a Map or a
-    Set, a typed array, an ArrayBuffer, a SharedArrayBuffer or a DataView }
-  SLOT_SHIFT = 6;
+    Set, a typed array, an ArrayBuffer, a SharedArrayBuffer or a DataView, a Promise, the iterator a Map's or a Set's
+    keys, values or entries give, and SLOT_PRIVATE for an object of any other kind with a private element or a
+    built-in's slot (kfBuiltinSlot), such as a WeakMap or a WeakSet the builtins prelude defines }
+  SLOT_SHIFT = 7;
   SLOT_DATE = 1; SLOT_REGEXP = 2; SLOT_NUMBER = 3; SLOT_STRING = 4; SLOT_BOOLEAN = 5; SLOT_BIGINT = 6;
   SLOT_SYMBOL = 7; SLOT_MODULE_NAMESPACE = 8; SLOT_ARGUMENTS = 9; SLOT_MAP_OR_SET = 10; SLOT_BINARY = 11;
+  SLOT_PROMISE = 12; SLOT_MAP_ITERATOR = 13; SLOT_SET_ITERATOR = 14; SLOT_PRIVATE = 15;
   okDate = 18;   { Goccia.Date's }
+  okPromise = 20;   { Goccia.Promise's }
 
 { ownKeyKinds(obj): which own keys an object has beyond its elements, read from its shape without listing them:
   OWN_NAMED_KEYS when an enumerable string key that is not an array index is there (what ownNamedKeys lists),
@@ -3698,9 +3702,12 @@ const
   object has, which a script cannot add or fake (its prototype does not count): 0 for none of those named above.
   console.js asks it first, so printing an object or a list without such keys allocates nothing for them, and an
   object without an accessor is read without a descriptor for each property. With a second argument true it stops
-  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only }
+  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only. With a second argument
+  2 it gives those and OWN_KEYED when the object has an own enumerable key util.inspect lists, an array's or a typed
+  array's indices and a String object's characters aside (an arguments object's elements count), looking no further
+  than the first: console.js asks it for an object past the depth, which prints whole when it has none }
 function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64;
+var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64; E: PValueArray; Indexed: Boolean;
 
   { whether Key is an identifier util.inspect prints without quotes }
   function Unquoted(Key: PStr): Boolean;
@@ -3739,6 +3746,12 @@ begin
       okArguments, okArgumentsOrd: Kinds := SLOT_ARGUMENTS shl SLOT_SHIFT;
       okMap, okSet: Kinds := SLOT_MAP_OR_SET shl SLOT_SHIFT;
       okTypedArray, okArrayBuffer, okDataView: Kinds := SLOT_BINARY shl SLOT_SHIFT;
+      okPromise: Kinds := SLOT_PROMISE shl SLOT_SHIFT;
+      okIterator:
+        case KindFlags(O) of
+          5, 6, 7: Kinds := SLOT_MAP_ITERATOR shl SLOT_SHIFT;
+          ikSetValues, ikSetEntries: Kinds := SLOT_SET_ITERATOR shl SLOT_SHIFT;
+        end;
       okPlain: if IsBigInt(O^.Aux1) then Kinds := SLOT_BIGINT shl SLOT_SHIFT;   { ToObjectV's BigInt wrapper }
     end;
     if (O^.OKind <> okPlain) or ((O^.Elements <> nil) and (O^.Elements^.Len > 0)) then
@@ -3748,6 +3761,39 @@ begin
     { ownKeyKinds(obj, true): what the object is, without its keys, at a cost that does not grow with them }
     if (Argc >= 2) and (Args[2] = VTrue) then
     begin
+      Res := MkNumber(Kinds);
+      Exit;
+    end;
+    { (looking for a private element or a built-in's slot takes a look at each key) }
+    if (Kinds = 0) and HasBuiltinSlot(O) then Kinds := SLOT_PRIVATE shl SLOT_SHIFT;
+    if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) = 2) then
+    begin
+      if O^.OKind <> okProxy then
+      begin
+        { (an array's, a typed array's and a String object's elements print as elements, not keys) }
+        Indexed := O^.OKind in [okArray, okTypedArray, okStringObj];
+        E := O^.Elements;
+        if (E <> nil) and not Indexed and (O^.OKind <> okModuleNS) then
+          for I := 0 to E^.Len - 1 do
+          begin
+            if ((I and $FFFF) = $FFFF) and not PollInterrupt then Exit(False);
+            if E^.Data[I] <> VHole then
+            begin
+              Kinds := Kinds or OWN_KEYED;
+              Break;
+            end;
+          end;
+        if (Kinds and OWN_KEYED) = 0 then
+          for I := 0 to S^.Count - 1 do
+          begin
+            if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
+            Key := S^.Keys[I];
+            if ((S^.PFlags[I] and pfEnumerable) = 0) or ((Key^.Hdr.Extra and not kfSymbol) <> 0) then Continue;
+            if Indexed and ((Key^.Hdr.Extra and kfSymbol) = 0) and IndexFromString(Key, Idx) then Continue;
+            Kinds := Kinds or OWN_KEYED;
+            Break;
+          end;
+      end;
       Res := MkNumber(Kinds);
       Exit;
     end;
@@ -3808,6 +3854,92 @@ begin
   O := ObjOf(RootAt(TempTop - 1));
   A^.Elements^.Data[0] := O^.Aux1;
   A^.Elements^.Data[1] := O^.Aux2;
+  PopRoots(1);
+  Res := MkPtr(A);
+end;
+
+{ iteratorEntries(it, limit): what a Map's or a Set's keys, values or entries iterator has left to give, read without
+  stepping it, as util.inspect previews it: a new array [pairs, count, item ...], pairs true for an entries iterator,
+  whose items then come two by two (key and value; a Set's value twice), count the entries left and the items those of
+  the first limit of them; undefined for any other value }
+function Host_IteratorEntries(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj; E: PValueArray; I, J, Count, Shown, Limit, Per, At: Integer; K: Byte; Src: TValue; Pairs: Boolean;
+
+  { E and I: the list the iterator steps through next and its data index there, as Goccia.VM's MapIterAdvance finds
+    them, without moving the iterator }
+  procedure Locate;
+  begin
+    Src := O^.Aux1;
+    I := Integer(PtrUInt(O^.Native));
+    E := PValueArray(PtrOf(O^.Aux2));
+    if O^.Pad <> ObjOf(Src)^.Pad then
+    begin
+      I := 0;
+      E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
+    end
+    else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
+      MapListFollow(E, I);
+  end;
+
+begin
+  Result := True;
+  Res := VUndefined;
+  if (Argc < 1) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okIterator) then Exit;
+  O := ObjOf(Args[1]);
+  K := KindFlags(O);
+  if not (K in [5, 6, 7, ikSetValues, ikSetEntries]) then Exit;
+  Pairs := K in [7, ikSetEntries];
+  if Pairs then Per := 2 else Per := 1;
+  Limit := MaxInt;
+  if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) >= 0) and (NumOf(Args[2]) < MaxInt) then
+    Limit := Trunc(NumOf(Args[2]));
+  Count := 0;
+  if O^.Aux1 <> VUndefined then
+  begin
+    Locate;
+    J := I;
+    while J < Integer(E^.Len) do
+    begin
+      if ((J and $1FFFE) = $1FFFE) and not PollInterrupt then Exit(False);
+      if E^.Data[J] <> VHole then Inc(Count);
+      Inc(J, 2);
+    end;
+  end;
+  if Count < Limit then Shown := Count else Shown := Limit;
+  PushRoot(Args[1]);
+  A := NewArray(2 + Shown * Per, 2 + Shown * Per);
+  A^.Elements^.Data[0] := MkBool(Pairs);
+  A^.Elements^.Data[1] := MkInt(Count);
+  if Shown > 0 then
+  begin
+    { (the allocation may have moved the iterator and its lists) }
+    O := ObjOf(RootAt(TempTop - 1));
+    Locate;
+    At := 2;
+    J := I;
+    while (At < 2 + Shown * Per) and (J < Integer(E^.Len)) do
+    begin
+      if E^.Data[J] <> VHole then
+      begin
+        case K of
+          5, ikSetValues: A^.Elements^.Data[At] := E^.Data[J];
+          6: A^.Elements^.Data[At] := E^.Data[J + 1];
+          7:
+            begin
+              A^.Elements^.Data[At] := E^.Data[J];
+              A^.Elements^.Data[At + 1] := E^.Data[J + 1];
+            end;
+          ikSetEntries:
+            begin
+              A^.Elements^.Data[At] := E^.Data[J];
+              A^.Elements^.Data[At + 1] := E^.Data[J];
+            end;
+        end;
+        Inc(At, Per);
+      end;
+      Inc(J, 2);
+    end;
+  end;
   PopRoots(1);
   Res := MkPtr(A);
 end;
@@ -4057,6 +4189,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 2);
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
+  DefineNative(RootAt(TempTop - 1), 'iteratorEntries', Host_IteratorEntries, 2);
   DefineNative(RootAt(TempTop - 1), 'proxyDetails', Host_ProxyDetails, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);

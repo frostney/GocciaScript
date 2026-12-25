@@ -2524,8 +2524,9 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     }
     // Retrying with fresh keys after each refusal: the keys live as long as
     // the engine, so a later refusal can come inside a catch handler, even the
-    // first, and end the run, but the process stays bounded instead of growing
-    // each round (8 rounds reached 1.65 GB at 16 MiB before #1173).
+    // first, and end the run; or each round is refused and caught, and the run
+    // ends. Either way the process stays bounded instead of growing each round
+    // (8 rounds reached 1.65 GB at 16 MiB before #1173).
     writeFileSync(path, [
       "let base = 1e8; let r = 0;",
       "while (r < 8) {",
@@ -2536,8 +2537,11 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
       "",
     ].join("\n"));
     const retry = await runWithPeakRss([RUNNER, `--max-memory=${ceiling}`, "--compat-while-loops", "--timeout=60000", path]);
-    if (![0, 1].includes(retry.exitCode) ||
-        !retry.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
+    const everyRoundCaught = retry.exitCode === 0 && retry.output.includes("done") &&
+      [0, 1, 2, 3, 4, 5, 6, 7].every((r) => retry.output.includes(`round ${r} RangeError`));
+    const endedByRefusal = retry.exitCode === 1 &&
+      retry.output.includes("Allocation failed: GC heap size exceeds the configured memory limit");
+    if (!everyRoundCaught && !endedByRefusal)
       throw new Error(`Retries with fresh sparse keys should each be refused: exit ${retry.exitCode}, ${retry.output}`);
     assertPeakRssBelow(retry, "retry with fresh sparse keys, above an idle run", bound);
     // Freezing a wide object changes each attribute in turn, a new shape each
@@ -5085,8 +5089,9 @@ console.log("Assertion failure text...");
       'Test "named mock [Function Mock]" in suite "each": Expected 1 to be 2',
       'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
-    // console.log prints in util.inspect's shapes: an object by its own
-    // enumerable properties, of which an asymmetric matcher has none. Only the
+    // console.log prints in util.inspect's shapes: an object by its class's
+    // name (#3493) and its own enumerable properties, of which an asymmetric
+    // matcher has none. Only the
     // test library's display, which messages and titles use, names a matcher,
     // also while a getter of a matcher's sample, which the library reads to
     // name the matcher, calls console.log.
@@ -5110,9 +5115,10 @@ console.log("Assertion failure text...");
       stderr: "pipe",
     });
     const consoleMatcherOut = consoleMatcher.stdout.toString();
-    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]") ||
-        !containsLine(consoleMatcherOut, "{ s: {}, r: {}, a: {}, o: {}, b: {} }"))
-      throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: AsymmetricMatcher {} }") ||
+        !containsLine(consoleMatcherOut, "[ AsymmetricMatcher {} ]") ||
+        !containsLine(consoleMatcherOut, "{ s: AsymmetricMatcher {}, r: AsymmetricMatcher {}, a: AsymmetricMatcher {}, o: AsymmetricMatcher {}, b: AsymmetricMatcher {} }"))
+      throw new Error(`console.log should print a matcher as its class without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".
     const errorDepthSrc = join(tmp, "error-depth.test.js");
@@ -6301,9 +6307,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // An object's own enumerable symbol keys follow its string keys, as Node
     // 24 prints them (#3432), wherever its own properties are printed; an
     // array's other own keys follow its elements. The expected lines follow
-    // Node's, without the class name Node puts in front of an instance and of
-    // an object without a prototype, and on one line where Node breaks the long
-    // line of escaped descriptions over several. A proxy prints as its target,
+    // Node's, on one line where Node breaks the long line of escaped
+    // descriptions over several. A proxy prints as its target,
     // read without calling a trap, as Node prints it (#2834).
     const symbols = join(tmp, "symbol-keys.js");
     writeFileSync(
@@ -6342,12 +6347,12 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "[ 1, Symbol(s): 2 ]",
       "[ 1, 2, x: 3, Symbol(s): 4 ]",
       "[ Symbol(s): 1 ]",
-      "{ a: 2, Symbol(s): 1 }",
+      "P { a: 2, Symbol(s): 1 }",
       "[Function: f] { Symbol(s): 1 }",
       "Map(1) { { Symbol(s): 1 } => 2 } Map(1) { 1 => { Symbol(s): 1 } } Set(1) { { Symbol(s): 1 } }",
       "[Error: m] { Symbol(s): 1 }",
       "Uint8Array(2) [ 0, 0, Symbol(s): 1 ]",
-      "{ a: 2, Symbol(s): 1 }",
+      "[Object: null prototype] { a: 2, Symbol(s): 1 }",
       "{}",
       "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
       "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
@@ -6375,12 +6380,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // items>, a key that is not an identifier in quotes, and an object met
     // again inside itself as [Circular *N] with the outer one marked <ref *N>
     // (#3449); an accessor as [Getter], [Setter] or [Getter/Setter], and a
-    // proxy as its target, without calling a getter or a trap (#2834). The
-    // expected lines are Node's util.inspect output for the same script,
-    // without the class name Node puts in front of Object.create(Date.prototype)
-    // (Date {}), of Object.create(RegExp.prototype) (RegExp {}) and of a
-    // DOMException (DOMException [AbortError]), and each on
-    // one line where Node breaks a long one over several. The default depth
+    // proxy as its target, without calling a getter or a trap (#2834); an
+    // object by its class's name, as Date {} or DOMException [AbortError]
+    // (#3493). The expected lines are Node's util.inspect output for the same
+    // script, each on one line where Node breaks a long one over several. The default depth
     // here, 5, prints what Node prints at its depth 4.
     const forms = join(tmp, "node-forms.js");
     writeFileSync(
@@ -6417,7 +6420,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "1970-01-01T00:00:00.000Z Invalid Date /x/g [Number: 1] [Number: -0] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
       "{ d: 1970-01-01T00:00:00.000Z, r: /a/m, n: [Number: 1] }",
       "1970-01-01T00:00:00.000Z { x: 1 } /x/g { y: 1 } [String: 'ab'] { k: 1 }",
-      "{} {} {} {} {}",
+      "Date {} RegExp {} {} {} {}",
       "[ 1, <1 empty item>, 3 ]",
       "[ 1, <9 empty items>, 2 ]",
       "[ <1 empty item>, 1, <1 empty item>, k: 1 ] [ <1 empty item> ] { a: [ <1 empty item>, 1 ] }",
@@ -6434,7 +6437,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ a: 1 }",
       "<Revoked Proxy> { p: <Revoked Proxy> }",
       "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
-      "[AbortError: m] { dx: [AbortError: m] } [NotFoundError: n]",
+      "[DOMException [AbortError]: m] { dx: [DOMException [AbortError]: m] } [DOMException [NotFoundError]: n]",
       "[AggregateError: a] { [errors]: [Getter] }",
       "",
     ].join("\n");
@@ -6455,10 +6458,9 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
       throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
     // Format specifiers (#3494) print what Node 24's util.format prints for the same script, run at
-    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. Two lines
-    // differ from Node on purpose: %d of an object with a valueOf of its own prints NaN, as no specifier runs the
-    // value's code, where Node prints 4 (ADR 0342); and [ [Array] ], where Node prints an empty array past the depth
-    // whole.
+    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. The last line
+    // differs from Node on purpose: %d of an object with a valueOf of its own prints NaN, as no specifier runs the
+    // value's code, where Node prints 4 (ADR 0342).
     const specifiers = join(tmp, "specifiers.js");
     writeFileSync(
       specifiers,
@@ -6511,7 +6513,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "Ada is 36 years",
       "-0|5n|Symbol(s)|null|undefined|x",
       "{ a: [Object] } [ 1, [ 2, [ 3 ] ] ]",
-      "[ [Array] ]|1,2",
+      "[ [] ]|1,2",
       "1.5,0 BigInt64Array(2) [ 1n, -2n ]",
       "https://a.example/p?q=1|a=1&b=2",
       "f() { return 1; }|(x) => x + 1",
@@ -6575,6 +6577,81 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedReplaced = "a|42.9|12|1.5|1,2|NaN|[Function: f]|-0";
     if (replacedRun.exitCode !== 0 || replacedOut !== expectedReplaced)
       throw new Error(`Replaced globals should not change what a specifier prints (${expectedReplaced}), got (exit ${replacedRun.exitCode}): ${replacedOut}${replacedRun.stderr.toString()}`);
+    // An object prints after its class's name, as Node 24 names it (#3493): a class and a subclass, a null
+    // prototype, a Symbol.toStringTag, a promise and its state, weak collections, iterators with what is left in
+    // them, a proxy as its target, boxed values, binary data, subclasses of built-ins, namespaces such as Math,
+    // built-in prototypes, URL, URLSearchParams, Headers and Intl. The expected lines are Node's for the same script
+    // at --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. One part
+    // differs from Node: an instance whose prototype was set to null prints as [Object: null prototype], where V8
+    // still names it by the class that made it ([A: null prototype]), which nothing left on the object records.
+    // A constructor that is an accessor is not called.
+    const names = join(tmp, "class-names.js");
+    writeFileSync(
+      names,
+      [
+        "class A { constructor() { this.x = 1; } }",
+        "class B extends A {}",
+        "const Anon = (() => class {})();",
+        "console.log(new A(), new B(), new Anon(), [new A()], { b: new B() });",
+        "console.log(Object.create(null), Object.assign(Object.create(null), { a: 1 }), Object.create(Object.create(null)));",
+        "console.log(Object.defineProperty(Object.create(null), Symbol.toStringTag, { value: \"NP\" }));",
+        "class T {} Object.defineProperty(T.prototype, Symbol.toStringTag, { value: \"Tag\" });",
+        "console.log(new T(), { t: new T() }, Object.defineProperty({}, Symbol.toStringTag, { value: \"Own\", enumerable: false }));",
+        "console.log(Promise.resolve(1), Promise.reject(new Error(\"r\")).catch(() => {}) && Promise.resolve([1]), new Promise(() => {}));",
+        "const rej = Promise.reject(3); rej.catch(() => {}); console.log(rej);",
+        "console.log(new WeakMap(), new WeakSet(), new WeakRef({}));",
+        "const m = new Map([[1, \"a\"], [2, \"b\"]]); const st = new Set([1, 2]);",
+        "console.log(m.entries(), m.keys(), m.values(), st.values(), st.entries());",
+        "const it = m.keys(); it.next(); console.log(it);",
+        "console.log([1, 2][Symbol.iterator](), \"ab\"[Symbol.iterator](), ({ *g() { yield 1; } }).g());",
+        "console.log(new Proxy(new A(), {}), new Proxy([1, 2], {}), new Proxy(class K {}, {}));",
+        "console.log(Object(1), Object(\"ab\"), Object(true), Object(1n), Object(Symbol(\"s\")));",
+        "class MyNum extends Number {} console.log(new MyNum(3));",
+        "console.log(new ArrayBuffer(2), new DataView(new ArrayBuffer(2)), new Uint8Array(2), new Float64Array(1));",
+        "class MyArr extends Uint8Array {} class MyMap extends Map {} class MySet extends Set {}",
+        "console.log(new MyArr(1), new MyMap([[1, 2]]), new MySet([1]));",
+        "console.log(Math, JSON, Reflect, Atomics, globalThis.Intl === undefined ? \"\" : Intl);",
+        "console.log(Map.prototype, Object.getPrototypeOf([].values()), Object.getPrototypeOf(({ *g() {} }).g()));",
+        "console.log({ a: { b: { c: new A() } } }, { a: { b: { c: Object.create(null) } } }, { a: { b: { c: new T() } } });",
+        "const ctorGetter = Object.create(Object.defineProperty({}, \"constructor\", { get() { throw new Error(\"ran\"); } }));",
+        "console.log(ctorGetter);",
+        "console.log(Object.setPrototypeOf(new Map(), null), Object.setPrototypeOf([1], null), Object.setPrototypeOf(new A(), null));",
+        "console.log(new URL(\"https://a.example/p?q=1#h\"), new URLSearchParams(\"a=1&b=2\"), { u: { v: { w: new URL(\"https://b.example/\") } } });",
+        "console.log(new Headers([[\"a\", \"1\"], [\"b\", \"2\"]]));",
+        "console.log(new Intl.Locale(\"en-GB\"), { l: new Intl.Locale(\"en\") });",
+        "",
+      ].join("\n"),
+    );
+    const expectedNames = [
+      "A { x: 1 } B { x: 1 } {} [ A { x: 1 } ] { b: B { x: 1 } }",
+      "[Object: null prototype] {} [Object: null prototype] { a: 1 } Object <[Object: null prototype] {}> {}",
+      "[Object: null prototype] [NP] {}",
+      "T [Tag] {} { t: T [Tag] {} } Object [Own] {}",
+      "Promise { 1 } Promise { [ 1 ] } Promise { <pending> }",
+      "Promise { <rejected> 3 }",
+      "WeakMap { <items unknown> } WeakSet { <items unknown> } WeakRef {}",
+      "[Map Entries] { [ 1, 'a' ], [ 2, 'b' ] } [Map Iterator] { 1, 2 } [Map Iterator] { 'a', 'b' } [Set Iterator] { 1, 2 } [Set Entries] { [ 1, 1 ], [ 2, 2 ] }",
+      "[Map Iterator] { 2 }",
+      "Object [Array Iterator] {} Object [String Iterator] {} Object [Generator] {}",
+      "A { x: 1 } [ 1, 2 ] [class K]",
+      "[Number: 1] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
+      "[Number (MyNum): 3]",
+      "ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } } Uint8Array(2) [ 0, 0 ] Float64Array(1) [ 0 ]",
+      "MyArr(1) [Uint8Array] [ 0 ] MyMap(1) { 1 => 2 } MySet(1) { 1 }",
+      "Object [Math] {} Object [JSON] {} Object [Reflect] {} Object [Atomics] {} Object [Intl] {}",
+      "Object [Map] {} Object [Array Iterator] {} Object [Generator] {}",
+      "{ a: { b: { c: [A] } } } { a: { b: { c: [Object: null prototype] {} } } } { a: { b: { c: T [Tag] {} } } }",
+      "{}",
+      "[Map(0): null prototype] {} [Array(1): null prototype] [ 1 ] [Object: null prototype] { x: 1 }",
+      "URL { href: 'https://a.example/p?q=1#h', origin: 'https://a.example', protocol: 'https:', username: '', password: '', host: 'a.example', hostname: 'a.example', port: '', pathname: '/p', search: '?q=1', searchParams: URLSearchParams { 'q' => '1' }, hash: '#h' } URLSearchParams { 'a' => '1', 'b' => '2' } { u: { v: { w: URL {} } } }",
+      "Headers { a: '1', b: '2' }",
+      "Locale [Intl.Locale] {} { l: Locale [Intl.Locale] {} }",
+      "",
+    ].join("\n");
+    const namesRun = await $`${RUNNER} --inspect-depth=3 ${names}`.nothrow().quiet();
+    const namesOut = scriptStdout(namesRun.stdout.toString());
+    if (namesRun.exitCode !== 0 || namesOut !== expectedNames)
+      throw new Error(`Class names should print:\n${expectedNames}\ngot (exit ${namesRun.exitCode}):\n${namesOut}${namesRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

@@ -19,6 +19,12 @@ first `toString` or `Symbol.toPrimitive` function on the object's chain belongs 
 one of V8's own globals, in which case it prints the object as `util.inspect` does at depth 0. Since ADR 0331,
 printing a value runs none of its code.
 
+The printed forms also left out the class: `console.log(new A())` printed `{ x: 1 }` where Node prints `A { x: 1 }`,
+and a promise, a weak collection, an iterator, a `URL` or a `Headers` printed as a plain object. Node finds the name
+by reading `constructor` up the chain and calling `instanceof`, reads `Symbol.toStringTag` with a get, and prints a
+`URL`, `URLSearchParams` or `Headers` through a `util.inspect.custom` method of its own; each of those can run the
+value's code.
+
 ## Decision
 
 - **The specifiers are Node 24's**: `%s`, `%d`, `%i`, `%f`, `%o`, `%O`, `%c` and `%%`, applied by the methods that
@@ -40,6 +46,18 @@ printing a value runs none of its code.
   `util.inspect` for `%s` is made the same way, from data properties.
 - **A conversion that would throw does not raise**: `%d` of `Object.create(null)` prints `NaN` and `%s` of a boxed
   symbol its console form, where Node throws a `TypeError` out of `console.log`.
+- **An object prints after its class's name, as Node 24's `util.inspect` names it**, found from data properties
+  alone: the `name` of the first `constructor` data property up the chain that holds a function whose `prototype`
+  is on the object's chain, checked as `OrdinaryHasInstance` would check it, and stopped by a script's own
+  `Symbol.hasInstance` or a proxy; a `Symbol.toStringTag` data property, or a built-in getter answered from the
+  object's slot; and, for an object without a class, V8's own name for its kind (`[Map(0): null prototype] {}`,
+  `[Object: null prototype] [NP] {}`), with a prototype that has none printed in angle brackets. Web platform
+  interface objects, which are proxies here, are named by their target.
+- **The engine reports what the name needs from the object's internal slots** (`ownKeyKinds`): a promise, a Map
+  or Set iterator and an object of a host class have slots of their own, a promise is printed by its state and
+  result, and an iterator by what is left in it, read without stepping it (`iteratorEntries`). A `URL`,
+  `URLSearchParams` and `Headers` print as Node's own inspectors print them, from their internal state, through a
+  view their prelude registers with the console when it builds the class (`shared.consoleView`).
 - **`%j` is not supported** and prints as written: Node's `%j` is `JSON.stringify`, which calls `toJSON` and every
   getter.
 
@@ -50,6 +68,14 @@ Not chosen:
   its console form. A script that wants the text can pass `String(value)`.
 - **The standard's `parseInt` for `%d`.** Node's `Number` keeps a fraction (`%d` of `42.9` is `42.9`), and the other
   printed forms already follow Node.
+- **Calling a `Symbol.toStringTag` getter, a `constructor` accessor or a class's own `name` getter**, as Node does.
+  The tag a getter would give is left out (`Tagged {}` where Node prints `Tagged [Tg] {}`), and a class whose `name`
+  is an accessor prints by the name of the next class up the chain that has a data `name`.
+- **V8's name for an instance whose prototype was set to null.** V8 keeps the class that made an object in its map
+  (`[A: null prototype] { x: 1 }`); nothing left on the object records it here, so it prints as
+  `[Object: null prototype] { x: 1 }`.
+- **`Headers` names in the case they were first given in.** A `Headers` stores names lowercased; Node keeps the
+  first-given case for printing. It prints `{ 'b-x': '2' }` where Node prints `{ 'B-x': '2' }`.
 - **Calling `Intl.Locale`'s and Temporal's `toString` for `%s`, as Node's rule would.** Their classes are built on
   first use (ADR 0269) and give the console no hold on their original methods, so a script's replacement could not be
   told from them; `%s` prints them as the console does.
@@ -60,5 +86,12 @@ Not chosen:
   so do `%d`, `%i` and `%f` of an object with its own `valueOf`.
 - `console.assert(false, 5)` prints `Assertion failed 5`, where it printed `Assertion failed: 5`.
 - A first argument without a `%` costs one `indexOf`; the arguments print as before.
+- `console.log` of an object prints its class's name, so output that captured the old forms changes: `--log`,
+  `TGocciaEngine.OnConsole` and the test runner's captured console all receive the new text. Test-assertion
+  messages and snapshots keep their own forms.
+- `%o` lists a built-in prototype's or namespace's properties as this engine defines them, which differ from V8's
+  in places (for example `Math` and `Intl`), and a V8 error's `stack` accessor is a data property here.
+- `tests/built-ins/console/class-names.js` checks that naming a value runs no accessor, `Symbol.hasInstance` or
+  trap, and `scripts/test-cli.ts` pins the names against Node 24's.
 - `tests/built-ins/console/format-specifiers.js` checks that no specifier runs a getter, trap or conversion of the
   value's under any of the methods, and `scripts/test-cli.ts` pins what each prints against Node 24's.

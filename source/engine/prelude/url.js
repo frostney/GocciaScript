@@ -402,6 +402,20 @@
     const paramsToString = URLSearchParams.prototype.toString;
     // (the two toString methods, which console.js's %s calls for a URL or URLSearchParams, as Node's String does)
     shared.urlStrings = [URL.prototype.toString, paramsToString];
+    // what console.js prints for a URL (its parts, through the getters taken here) and a URLSearchParams (its pairs), as
+    // Node's util.inspect.custom of each prints them (console.js's VIEW_URL and VIEW_PARAMS)
+    if (shared.consoleView !== undefined) {
+      // (a script may have replaced Array.prototype's iterator before the build runs, so no for...of)
+      const names = ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search',
+        'searchParams', 'hash'], parts = [];
+      for (let i = 0; i < names.length; i++) append(parts, [names[i], getOwnPropertyDescriptor(URL.prototype, names[i]).get]);
+      shared.consoleView(shared.isURL, (u) => {
+        const list = [];
+        for (let i = 0; i < parts.length; i++) append(list, [parts[i][0], ReflectApply(parts[i][1], u, [])]);
+        return [0, list];
+      });
+      shared.consoleView(isParams, (p) => [1, listOf(p)]);
+    }
     return {
       __proto__: null, URL, isURLSearchParams: isParams,
       href: (u) => ReflectApply(hrefGet, u, []),
