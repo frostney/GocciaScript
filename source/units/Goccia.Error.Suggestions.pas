@@ -117,6 +117,7 @@ const
   SSuggestClassMemberSyntax = 'Class members can be methods, properties, or accessors. Type modifiers (public, private, readonly) are supported as comments';
   SSuggestClassMemberExpectedSyntax = 'Class members can be: methods name() {}, properties name = value, or typed declarations name: Type;';
   SSuggestDecoratorsOnlyClasses = 'Decorators can only be applied to class declarations, class expressions, or class elements';
+  SSuggestDecoratorParenthesized = 'Wrap any other expression in parentheses: @(expression)';
   SSuggestDecoratorsOneSideOfExport = 'Put all of the class''s decorators either before "export" or after it';
   SSuggestStaticBlockNoDecorators = 'Remove the decorator — static blocks cannot be decorated';
   SSuggestGetterNoParameters = 'Getters must have no parameters — remove the parameters';
@@ -474,6 +475,11 @@ const
   // Capability denials (ADR 0122). %s is the canonical host path; the
   // second %s the directory a grant would name.
   SSuggestReadNotGranted = 'the read capability does not cover %s; grant it with --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
+  // The two for a host that named no project, so a Pascal one: every command-line program names it.
+  SSuggestReadNoProject = 'the host named no project directory, so nothing covers %0:s; set the engine''s ProjectRoot to the ' +
+    'directory a script''s literal imports may read, or grant gcRead for %1:s in its Capabilities';
+  SSuggestReadComputedNoProject = 'the specifier of a computed import() or of ShadowRealm importValue() is not part of the module graph, so %s needs a read grant: ' +
+    'allow gcRead for %s in the engine''s Capabilities';
   SSuggestReadComputed = 'the specifier of a computed import() or of ShadowRealm importValue() is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadDenied = 'a read deny (--deny-read or "deny-read" in goccia.json) covers %s';
   SSuggestReadUnresolved = 'the real path of %s has no text form in this process, or the host could not resolve it, ' +

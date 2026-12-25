@@ -231,7 +231,7 @@ uses
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.Compiler;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -2129,7 +2129,10 @@ threadvar
   { a host's resolver, in place of HostResolver }
   ProvidedResolver: TModuleResolver;
   ResolveCandidate: UnicodeString;
-  ImportSpecifiers: TStringList;   { module key = the first specifier that resolved to it }
+  { each module key the resolver answered, and the first specifier that resolved to it. Looked up once for each
+    resolution, so by hash (#3016). Keys are compared exactly, as Goccia.Modules' records are: two keys that differ in
+    case are two modules }
+  ImportSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 
 procedure SetHostResolver(R: TModuleResolver);
 begin
@@ -2230,18 +2233,12 @@ begin
   PopRoots(1);
 end;
 
-{ the parse function of a data format: JSON.parse, or the parse of goccia:json5, goccia:toml or goccia:yaml }
+{ the parse function of a data format other than JSON: the parse of goccia:json5, goccia:toml or goccia:yaml }
 function DataParser(const Ext: UnicodeString; var F: TValue): Boolean;
 var Key: UnicodeString; Mods, Factory, M: TValue;
 begin
   Result := False;
   Key := LowerCase(Ext);
-  if Key = '.json' then
-  begin
-    if not GetV(GlobalObj, AtomOf('JSON'), M) or not IsObject(M) then Exit;
-    Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
-    Exit;
-  end;
   if (Key = '.json5') or (Key = '.jsonc') then Key := 'goccia:json5'
   else if Key = '.toml' then Key := 'goccia:toml'
   else if (Key = '.yaml') or (Key = '.yml') then Key := 'goccia:yaml'
@@ -2252,10 +2249,13 @@ begin
   Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
 end;
 
-{ Text parsed as a data file with extension Ext }
+{ Text parsed as a data file with extension Ext. JSON is parsed by the realm's own JSON.parse (Goccia.JSON, as a JSON
+  module is), never by what the global object's JSON holds now: a script of an earlier run may have replaced JSON or
+  its parse, or made either an accessor, and the host's data is still the text it passed (ADRs 0343 and 0352) }
 function DataValue(const Text, Ext: UnicodeString; var V: TValue): Boolean;
 var F, A: TValue;
 begin
+  if LowerCase(Ext) = '.json' then Exit(JSONTextHook(Text, V));
   if not DataParser(Ext, F) then
   begin
     Pending := VUndefined;
@@ -2607,12 +2607,24 @@ end;
 function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
   var Err: UnicodeString; Held: Boolean = False; const HeldBytes: RawByteString = ''): Boolean; forward;
 
+{ the own data property Name of an object a data file held (a config), undefined when it has none: never a value an
+  object the file did not hold gives it, such as one a script of an earlier run put on Object.prototype (ADR 0352) }
+function OwnDataValue(O: TValue; const Name: UnicodeString; var V: TValue): Boolean;
+var D: TPropDesc; Found: Boolean;
+begin
+  V := VUndefined;
+  Found := False;
+  D := Default(TPropDesc);
+  Result := GetOwnPropertyV(O, AtomOf(Name), D, Found);
+  if Result and Found and D.HasValue then V := D.Value;
+end;
+
 { the configs a config extends ("extends": a path or an array of paths, against its directory), first }
 function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; var Err: UnicodeString): Boolean;
 var X, E: TValue; I, N: Integer; P: UnicodeString;
 begin
   Result := True;
-  if not GetV(Cfg, AtomOf('extends'), X) then begin Pending := VUndefined; Exit; end;
+  if not OwnDataValue(Cfg, 'extends', X) then begin Pending := VUndefined; Exit; end;
   if IsString(X) then
   begin
     P := StrToUnicode(StrOf(X));
@@ -2671,8 +2683,8 @@ begin
     if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, Err) then Exit;
     { judged against the config that names them }
     GuestScopeDir := CanonicalCapabilityPath(UTF8Encode(Dir));
-    { "modules": a module map, a manifest path, or an array of manifest paths }
-    if GetV(RootAt(TempTop - 1), AtomOf('modules'), M) and (M <> VUndefined) then
+    { "modules": a module map, a manifest path, or an array of manifest paths; each key read as the config's own }
+    if OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -2700,7 +2712,7 @@ begin
     end
     else Pending := VUndefined;
     { "module": one definition string, or an array of them }
-    if GetV(RootAt(TempTop - 1), AtomOf('module'), M) and (M <> VUndefined) then
+    if OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -2883,8 +2895,9 @@ end;
 { ---- the read policy ---- }
 
 type
-  { rdUnresolved: the path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
-  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport, rdUnresolved);
+  { rdNoProject: a literal import, and the host named no project (ProjectRoot) it could be inside; rdUnresolved: the
+    path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
+  TReadDenial = (rdDenied, rdNoProject, rdOutsideProject, rdComputedImport, rdUnresolved);
 
   { a host candidate the policy refused while the resolver probed it }
   EReadRefused = class(Exception)
@@ -2896,7 +2909,9 @@ type
   TReadPolicy = class
   public
     Caps: TGocciaCapabilities;
+    { the project's canonical path ('' without a project, or when its real path is unknown) }
     Root: string;
+    ProjectNamed: Boolean;
     Audit: TGocciaReadAudit;
     { the request being resolved }
     Spec: string;
@@ -2951,6 +2966,7 @@ end;
 
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
+    'the host named no project directory and no read grant covers the path',
     'the path is outside the project and no read grant covers it', 'a computed import() or an importValue() needs a read grant',
     'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
@@ -2990,6 +3006,7 @@ begin
   { spelled as the paths it is compared with are (CanonicalCapabilityPath): a root from the working directory can be
     a Windows short name (C:\Users\RUNNER~1\...) that the canonical path of a file inside it spells out in full }
   if ProjectRoot <> '' then ReadPolicy.Root := CanonicalCapabilityPath(ProjectRoot) else ReadPolicy.Root := '';
+  ReadPolicy.ProjectNamed := ProjectRoot <> '';
   ReadPolicy.Audit := Audit;
 end;
 
@@ -3020,7 +3037,9 @@ begin
   if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
   if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
-  if Literal_ then Denial := rdOutsideProject else Denial := rdComputedImport;
+  if not Literal_ then Denial := rdComputedImport
+  else if not ProjectNamed then Denial := rdNoProject
+  else Denial := rdOutsideProject;
   Result := False;
 end;
 
@@ -3077,14 +3096,18 @@ begin
     Pending := VUndefined;
     Exit(-2);
   end;
-  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
+  { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths). An engine without a project is a Pascal
+    host's: every command-line program names one }
   case Denial of
     rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
+    rdNoProject: Suggestion := Format(SSuggestReadNoProject, [ShownHostPath(Canonical),
+      ShownHostPath(ExtractFileDir(Canonical))]);
     rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
       ShownHostPath(ExtractFileDir(Canonical))]);
     rdUnresolved: Suggestion := Format(SSuggestReadUnresolved, [ShownHostPath(Canonical)]);
   else
-    Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
+    if ReadPolicy.ProjectNamed then Suggestion := SSuggestReadComputed else Suggestion := SSuggestReadComputedNoProject;
+    Suggestion := Format(Suggestion, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
   Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
@@ -3275,9 +3298,9 @@ begin
         raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
     end;
     { the first specifier a module is imported by names it in its load errors (specifierOf) }
-    if ImportSpecifiers = nil then ImportSpecifiers := TStringList.Create;
-    if ImportSpecifiers.IndexOfName(UTF8Encode(Resolved)) < 0 then
-      ImportSpecifiers.Add(UTF8Encode(Resolved) + '=' + UTF8Encode(Spec));
+    if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
+    CountModuleRecordLookup(1);
+    ImportSpecifiers.TryAdd(Resolved, Spec);
     Result := 1;
   except
     on E: EReadRefused do
@@ -3999,11 +4022,10 @@ end;
 { the specifier the module at Key was first imported by (Key itself when none was recorded), as a load error's message
   shows it (ShownSpecifier) }
 function HostModuleSpecifier(const Key: UnicodeString): UnicodeString;
-var I: Integer;
+var First: UnicodeString;
 begin
-  I := -1;
-  if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(UTF8Encode(Key));
-  if I >= 0 then Result := ShownSpecifier(UTF8DecodeKeepingNoncharacters(ImportSpecifiers.ValueFromIndex[I]))
+  CountModuleRecordLookup(1);
+  if (ImportSpecifiers <> nil) and ImportSpecifiers.TryGetValue(Key, First) then Result := ShownSpecifier(First)
   else Result := ShownSpecifier(Key);
 end;
 
@@ -5420,8 +5442,7 @@ begin
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';
-  ImportSpecifiers.Free;
-  ImportSpecifiers := nil;
+  FreeAndNil(ImportSpecifiers);
   ShadowWarned.Free;
   ShadowWarned := nil;
   ManifestWritten := '';
