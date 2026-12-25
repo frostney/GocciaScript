@@ -5313,12 +5313,17 @@ console.log("Assertion failure text...");
     const titleSnapCi = titleSnapRun();
     if (titleSnapCi.exitCode !== 1)
       throw new Error(`a snapshot stored under the old title should fail under CI, got exit ${titleSnapCi.exitCode}: ${titleSnapCi.stdout}${titleSnapCi.stderr}`);
-    expectFailures(JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests, [
+    // the obsolete entries come in the order of the runner's key map, which
+    // differs between platforms, so they are compared sorted
+    const titleSnapFailed: string[] = JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests;
+    expectFailures([...titleSnapFailed.slice(0, 2), ...titleSnapFailed.slice(2).sort()], [
       'Test "row Error: boom": Snapshot `row Error: boom 1` is missing',
       'Test "zero -0": Snapshot `zero -0 1` is missing',
       "Obsolete snapshot: row {} 1",
       "Obsolete snapshot: zero 0 1",
     ]);
+    if (titleSnapFailed.length !== 4)
+      throw new Error(`TestRunner should report 4 failures, got: ${JSON.stringify(titleSnapFailed)}`);
     const titleSnapUpdate = titleSnapRun("--update-snapshots");
     const titleSnapUpdated = normalizeLineEndings(readFileSync(titleSnap, "utf-8"));
     if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n\nexports[\`zero -0 1\`] = \`true\`;\n`)
