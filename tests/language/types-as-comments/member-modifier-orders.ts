@@ -75,6 +75,18 @@ describe("member modifier orders", () => {
     expect(C.read()).toBe(1);
   });
 
+  test("a modifier written twice", () => {
+    // TypeScript's checker reports each repeat (TS1030), and reading the
+    // protected z from outside (TS2445); its output is the same as with one.
+    class C {
+      public public x = 1;
+      readonly private readonly y = 2;
+      static protected protected z = 3;
+    }
+    expect(Object.keys(new C())).toEqual(["x", "y"]);
+    expect(C.z).toBe(3);
+  });
+
   test("members named after a modifier stay so named", () => {
     class C {
       readonly = 1;

@@ -7,9 +7,8 @@
 - **Types as comments by default** — Supported annotations follow the [TC39 Type Annotations](https://tc39.es/proposal-type-annotations/) proposal's types-as-comments model and have no runtime effect
 - **Optional enforcement** — `--strict-types` checks supported annotations at runtime; it is a runtime contract, not a static structural checker such as `tsc`
 - **Extension decides `<`** — A leading `<` is read as JSX or as a type parameter list by file extension, modeled on TypeScript with GocciaScript-specific extension rules (JSX is also recognized in `.js` and `.mjs`, and never in `.ts` or `.mts`)
-- **Restricted `!` productions** — Definite assignment and non-null assertions must sit on the same line as their operand, so ASI code keeps its usual meaning
 - **Namespaces run as tsc emits them** — `namespace N { ... }` is not a type: it runs as the code TypeScript compiles it to, with a lexical binding ([Namespaces](#namespaces))
-- **Class members as TypeScript reads them** — Modifiers in any order, `declare` fields, and a field's `!`, each read where TypeScript's parser reads it ([Class Members](#class-members))
+- **Class members and `!` as TypeScript reads them** — Modifiers in any order, `declare` fields and a field's `!` are read where TypeScript's parser reads them ([Class Members](#class-members)); definite assignment and non-null assertions sit on the same line as their operand, so ASI code keeps its usual meaning
 - **Bounded surface** — Parameter properties and angle-bracket assertions are deliberately unsupported
 
 The annotation surface is part of GocciaScript's language profile; see
@@ -213,7 +212,8 @@ class Box<T> implements Container {
 // Abstract classes: `abstract` before `class` (on the same line) is erased,
 // so `new Shape()` is not refused at run time; that check is TypeScript's.
 // An abstract member without a body or initializer (method, field, accessor)
-// is erased whole, like an interface member; one with a body keeps it.
+// is erased whole, like an interface member; one with a body or an
+// initializer keeps it.
 export abstract class Shape {
   abstract area(): number;
   abstract name: string;
@@ -425,7 +425,7 @@ A word that can be a modifier is the member's own name where what follows can on
 
 A `declare` field (`declare x: number;`, `declare static y?: string`) defines nothing, on an instance or on the class, as TypeScript emits nothing for it; it can narrow an inherited property's type without replacing its value. What TypeScript's output would drop is a `SyntaxError` instead: an initializer (TS1039, and on a `declare readonly` field too, which TypeScript's checker allows a literal one and its output drops), a decorator (TS1206), and a computed name other than a literal, a template with no substitution, a negated literal or a dotted name such as `[Symbol.iterator]`, since the name is never evaluated (TS1166). `declare` on an `accessor` field or a private name is a `SyntaxError`, as in TypeScript's checker (TS1243, TS18019), and so is `declare` on a method or an accessor (TS1031, TS1183), though TypeScript's output keeps the member: the `declare` says it has no run-time presence and its body says it has one. Its name keeps a field's early errors: `declare constructor: Function` is a `SyntaxError`, as `constructor = 1` is.
 
-A field's definite assignment assertion (`x!: number`) is erased with its type, and the field is defined as without it. The rules are TypeScript's (`checkGrammarProperty`), as for a variable: the `!` is on the name's line, after no `?`, and needs a type (TS1264); a field with it takes no initializer (TS1263) and is not static, abstract or `declare` (TS1255). Each of these is a `SyntaxError`, as for a variable, though TypeScript's output would be the field without the `!`. The same holds for `async` before one of TypeScript's modifiers (TS1029, `async public m() {}`): `async` stays next to the name. [ADR 0354](adr/0354-class-member-modifiers-are-read-where-typescripts-parser-reads-them.md) records which checker errors are taken.
+A field's definite assignment assertion (`x!: number`) is erased with its type, and the field is defined as without it. The rules are TypeScript's (`checkGrammarProperty`), as for a variable: the `!` is on the name's line, after no `?`, and needs a type (TS1264); a field with it takes no initializer (TS1263) and is not static, abstract or `declare` (TS1255). Each of these is a `SyntaxError`, as for a variable, though TypeScript's output would have the field without the `!`, or no field for an abstract or `declare` one. The same holds for `async` before one of TypeScript's modifiers (TS1029, `async public m() {}`): `async` stays next to the name. The other way round, an abstract field with an initializer keeps it (TS1267), though TypeScript's output drops the field, as an abstract member with a body or an initializer always has here. [ADR 0354](adr/0354-class-member-modifiers-are-read-where-typescripts-parser-reads-them.md) records which checker errors are taken.
 
 ## Namespaces
 

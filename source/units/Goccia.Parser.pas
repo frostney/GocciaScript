@@ -12935,7 +12935,8 @@ begin
         // keyword, where JavaScript reads the word as the field's name
         // (`accessor static` and then `x = 1` on the next line). Its checker
         // refuses both (TS1029, TS1275), so a TypeScript file refuses them
-        // rather than read them another way.
+        // rather than read them another way. Before a `*` the word stays the
+        // field's name, as TypeScript's canFollowGetOrSetKeyword leaves it.
         if FAllowsTypeScriptOnlySyntax then
         begin
           if not IsStatic and IsStaticModifierStart then
@@ -12946,6 +12947,7 @@ begin
           if (CheckUnescapedIdentifierKeyword(KEYWORD_GET) or
               CheckUnescapedIdentifierKeyword(KEYWORD_SET)) and
              not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+             not CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) and
              CurrentWordIsModifier(False) then
             raise TGocciaSyntaxError.Create(
               '"accessor" can only be used on a field', Peek.StartLine,

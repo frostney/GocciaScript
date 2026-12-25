@@ -96,4 +96,12 @@ describe("class member line breaks under ASI", () => {
     expect(Object.keys(C)).toEqual(["x"]);
     expect(Object.keys(new C())).toEqual([]);
   });
+
+  test("accessor get, then a generator on the next line", () => {
+    class C { accessor get
+      *gen() { yield 1; } }
+    const c = new C();
+    expect(c.get).toBe(undefined);
+    expect([...c.gen()]).toEqual([1]);
+  });
 });
