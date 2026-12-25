@@ -1999,20 +1999,32 @@ begin
 end;
 {$IFEND}
 
+{ APrefix's bytes followed by ATail, each byte copied in place: a
+  concatenation of strings or AnsiChars can go through the string manager,
+  which writes a byte that is not UTF-8 as '?' under some locales }
+function RawBytes(const APrefix: RawByteString;
+  const ATail: array of Byte): RawByteString;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(APrefix) + Length(ATail));
+  if Length(APrefix) > 0 then
+    Move(APrefix[1], Result[1], Length(APrefix));
+  for I := 0 to High(ATail) do
+    Result[Length(APrefix) + 1 + I] := AnsiChar(ATail[I]);
+end;
+
 procedure TFileUtilsTests.TestHostPathFromBytes;
 var
-  Bytes: RawByteString;
   Path: string;
 begin
   { C3 A9, the UTF-8 of U+00E9, whatever the locale (ADR 0340) }
-  Bytes := '/d';
-  Bytes := Bytes + AnsiChar($C3) + AnsiChar($A9);
-  Expect<Boolean>(HostPathFromBytes(Bytes, Path)).ToBe(True);
+  Expect<Boolean>(HostPathFromBytes(RawBytes('', [Ord('/'), Ord('d'), $C3, $A9]),
+    Path)).ToBe(True);
   Expect<string>(Path).ToBe('/d' + Char($00E9));
   { E9, ISO-8859-1's byte for U+00E9, is not UTF-8: no text names it }
-  Bytes := '/d';
-  Bytes := Bytes + AnsiChar($E9);
-  Expect<Boolean>(HostPathFromBytes(Bytes, Path)).ToBe(False);
+  Expect<Boolean>(HostPathFromBytes(RawBytes('', [Ord('/'), Ord('d'), $E9]),
+    Path)).ToBe(False);
   Expect<string>(Path).ToBe('');
 end;
 
@@ -2026,8 +2038,7 @@ begin
   Expect<string>(HostWorkingDirectoryProblem).ToBe('');
   Expect<string>(HostWorkingDirectoryRefusal).ToBe('');
   Saved := HostCurrentDirectory;
-  Directory := UTF8Encode(FTempDir) + RawByteString('/c');
-  Directory := Directory + AnsiChar($E9);
+  Directory := RawBytes(UTF8Encode(FTempDir), [Ord('/'), Ord('c'), $E9]);
   Expect<Integer>(FpMkdir(PAnsiChar(Directory), &755)).ToBe(0);
   Expect<Integer>(FpChdir(PAnsiChar(Directory))).ToBe(0);
   try
