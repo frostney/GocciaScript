@@ -58,7 +58,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | After that minor collection, old space has grown since the last major one by more than 64 MiB or by its size after that collection, whichever is larger (`GOCCIA_MAJOR_FLOOR_MB` and `GOCCIA_MAJOR_GROWTH_PCT` override the two) | Major as well |
 | After that minor collection, old space and the external bytes are over the memory limit (`OverCeiling`) | Major as well |
 | After that minor collection, the shapes made since the last major collection outnumber those it left, and at least 65,536 (`ShapesDueMajor`) | Major as well |
-| A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part too) | Minor and major, before it is allocated |
+| A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part too) | Minor, then major when the test still holds after it, before the cell is allocated |
 | An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again |
 | `Goccia.gc()` | Minor and major |
 | The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`) | Minor |
@@ -201,7 +201,7 @@ structure charge. After each, on the thread that made it, `NurseryFitDown` lower
 below the cells the nursery holds; `HeapInit` fits it too, for a limit set before the heap. A cell allocated directly
 in old space runs the minor collection first when old space, the nursery's used part, the charged bytes and the cell
 together would pass the ceiling, and the major collection after it when they still would (an allocation that may not
-collect, `NewObjectNoGC`, only fits the bound, so the next allocation collects). So the minor collection, and the major
+collect, `NewObjectNoGC`, only fits the bound, so the next allocation that does not fit collects). So the minor collection, and the major
 collection that tests the limit after it, run before the heap can pass the ceiling. Within 64 KiB of the ceiling the bound stays at 64 KiB, or at the whole nursery when that is smaller
 (`GOCCIA_NURSERY_KB` below 64): there the nursery's used part can take the heap past the ceiling by less than that
 before the next minor collection tests it, since a bound fitted closer would collect at nearly every allocation and

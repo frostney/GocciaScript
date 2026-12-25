@@ -331,22 +331,30 @@ if [ "$got" != "$(setup_fatal 1000)" ] || [ $rc -ne 1 ]; then
   fails=$((fails + 1))
 fi
 # from below the set-up's need to above it (about 0.62 MB for a script, 1.33 MB with --test): each limit ends with the
-# set-up's fatal line, or the set-up fits and the file runs; a script whose own compile passes the limit is refused at
-# its first line, as any limit the script reaches is. Never an unhandled exception (exit 217) or --test's setup error
-# (exit 4), which main gave across these ranges
+# set-up's fatal line, or the set-up fits and the file runs, and once a limit runs the file no larger one is the
+# set-up's. A script whose own compile passes the limit is refused at its first line, and a test file whose run does
+# ends with the limit's suite error, as any limit a script reaches does; a suite error with no message, near 1.33 MB,
+# is #3557. Never an unhandled exception (exit 217) or --test's setup error (exit 4), which main gave across these
+# ranges
 echo 'console.log("ran");' > "$D/setup-sweep.js"
 echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-sweep.test.js"
+ran=
 for ((lim = 400000; lim <= 1300000; lim += 10000)); do
   got=$(timeout 20 "$ENGINE" --max-memory=$lim "$D/setup-sweep.js" 2>&1); rc=$?
   case "$rc $got" in
-    "0 ran" | "1 $(setup_fatal $lim)" | "1 Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit") ;;
+    "0 ran" | "1 Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit") ran=$lim ;;
+    "1 $(setup_fatal $lim)") [ -z "$ran" ] || { echo "FAIL mem-setup-sweep (--max-memory=$lim): the set-up's fatal line above $ran, which ran the script"; fails=$((fails + 1)); } ;;
     *) echo "FAIL mem-setup-sweep (--max-memory=$lim): exit $rc, output: $got"; fails=$((fails + 1)) ;;
   esac
 done
+ran=
 for ((lim = 600000; lim <= 1600000; lim += 5000)); do
   got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/setup-sweep.test.js" 2>&1); rc=$?
   case "$rc $got" in
-    '0 __GOCCIATEST__ {"'* | "1 $(setup_fatal $lim)") ;;
+    '0 __GOCCIATEST__ {"totalTests":1,"passed":1,"failed":0,'* | \
+    '0 __GOCCIATEST__ {"suiteError":"RangeError: Allocation failed: GC heap size exceeds the configured memory limit"}' | \
+    '0 __GOCCIATEST__ {"suiteError":""}') ran=$lim ;;
+    "1 $(setup_fatal $lim)") [ -z "$ran" ] || { echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): the set-up's fatal line above $ran, which ran the file"; fails=$((fails + 1)); } ;;
     *) echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
   esac
 done
