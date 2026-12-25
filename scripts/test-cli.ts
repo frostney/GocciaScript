@@ -4840,7 +4840,7 @@ console.log("Assertion failure text...");
         ],
         [
           // the runner's diff prints the error with pretty-format's ErrorPlugin, which reads its cause's getters
-          "an accessor inside a cause is read by the runner's diff",
+          "an accessor inside a cause is read by the diff the runner prints",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
           "Error: bad",
         ],
