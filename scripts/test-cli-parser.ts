@@ -3160,13 +3160,12 @@ console.log("Type alias skipping under ASI...");
 console.log("A type alias whose '=' starts the next line under ASI...");
 {
   // Under ASI a type alias continues at an '=' that starts the line after its
-  // head: its name, or its name and a type parameter list whose angle
-  // brackets pair up. TypeScript's alias takes the '=' there, so it is not a
-  // token the grammar refuses and no semicolon is inserted before it (ES2026
-  // §12.10.1). An '=' that starts a line after a complete type is the
-  // SyntaxError it was. After a head that is anything else the alias ends at
-  // the line break with no '=' of its own, and it is reported where its head
-  // goes wrong (#3071). More forms that run are in
+  // head: its name, or its name and its type parameter list. TypeScript's
+  // alias takes the '=' there, so it is not a token the grammar refuses and no
+  // semicolon is inserted before it (ES2026 §12.10.1). An '=' that starts a
+  // line after a complete type is the SyntaxError it was. After a head that
+  // is anything else the alias has no '=' of its own, and it is reported where
+  // its head goes wrong (#3071). More forms that run are in
   // tests/language/asi/type-alias-leading-equals.ts.
   const accepted = [
     {
@@ -3205,11 +3204,10 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       line: 2,
     },
   ];
-  // A head the '=' does not continue: the alias ends at the line break, and
-  // what its head lacks is reported on the head's own line, as it is with the
-  // '=' on the head's line (the next section). Under ASI a type parameter
-  // list that goes on after a line break with an '=' is refused, though
-  // TypeScript reads it: its '<' is reported as unclosed.
+  // A head the '=' does not continue: what the head lacks is reported on its
+  // own line, as it is with the '=' on the head's line (the next section).
+  // An '=' that starts a line inside the type parameter list is a default's,
+  // and the list goes on (the section after the next).
   const noAssign = 'Expected "=" after type alias name';
   const brokenHead = [
     {
@@ -3217,24 +3215,6 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       source: "type T><<U>\n= number\n",
       message: noAssign,
       column: 7,
-    },
-    {
-      desc: "an = that starts a line inside unfinished type parameters",
-      source: "type T<U\n= string> = U\n",
-      message: 'Unclosed "<" in type syntax',
-      column: 7,
-    },
-    {
-      desc: "an = that starts a line inside an exported alias's unfinished type parameters",
-      source: "export type T<U\n= string> = U\n",
-      message: 'Unclosed "<" in type syntax',
-      column: 14,
-    },
-    {
-      desc: "an = that starts a line inside a declared alias's unfinished type parameters",
-      source: "declare type T<U\n= string> = U\n",
-      message: 'Unclosed "<" in type syntax',
-      column: 15,
     },
   ];
   // Before a line break `declare type` and `export type` have named no alias,
@@ -3412,17 +3392,20 @@ console.log("A type alias with no '=' or no type...");
     { desc: "type parameters that never close, then ;", source: "type T<U;\n", message: unclosedList, line: 1, column: 7 },
     { desc: "type parameters that never close before a default", source: "type T<U = number;\n", message: unclosedList, line: 1, column: 7 },
     { desc: "type parameters that never close at the end of the source", source: "type T<U\n", message: unclosedList, line: 1, column: 7 },
+    // The list is read as a class's is (#3109): a '}' that closes the object
+    // type while its '<' is open is reported, and a '>' after the list's own
+    // is the token where the alias's '=' belongs, as TypeScript reports it.
     {
       desc: "type parameters with a < left open inside an object type",
       source: "type T<U extends { a: Array<number }> = U;\n",
-      message: unclosedList,
+      message: 'Unexpected "}" in type syntax',
       line: 1,
-      column: 7,
+      column: 36,
     },
-    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: 'Unexpected ">>" in type syntax', line: 1, column: 9 },
-    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: 'Unexpected ">>=" in type syntax', line: 1, column: 9 },
-    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: 'Unexpected ">>>" in type syntax', line: 1, column: 9 },
-    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: 'Unexpected ">>>=" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
     { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
   ];
@@ -3475,6 +3458,93 @@ console.log("A type alias with no '=' or no type...");
       throw new Error(`${JSON.stringify(source)}: expected the message ${JSON.stringify(message)}, got ${res.text}`);
     if (!containsLine(res.text, "  Suggestion: A type alias gives a name to a type: type Name = Type"))
       throw new Error(`${JSON.stringify(source)}: expected the type alias suggestion, got ${res.text}`);
+  }
+}
+
+// -- A type alias's type parameter list across line breaks (#3109) -----------
+
+console.log("A type alias's type parameter list across line breaks...");
+{
+  // A type alias reads its type parameter list as a class reads its own: from
+  // a '<' after the name, on the name's line or the next, to the '>' that
+  // closes it, so no line break in the list ends the alias, whatever token
+  // starts the next line, and a '>=' that closes it holds the alias's '='.
+  // TypeScript 5.9.3 reads each source here, and its emit prints "after".
+  // Under ASI the first three were `Unclosed "<" in type syntax` at the '<' and
+  // the fourth `Expected "=" after type alias name` at the '<'. More forms are
+  // in tests/language/asi/type-alias-parameter-list-line-breaks.ts.
+  const heads = [
+    { desc: "a default's = on the next line", head: "type T<A\n= number> = A;" },
+    { desc: "a default's = on the next line after a constraint", head: 'type T<A extends string\n= "x"> = A;' },
+    { desc: "a >= that closes the list on the next line", head: "type T<A = Array<number>\n>= A;" },
+    { desc: "the list's < on the line after the name", head: "type T\n<A> = A;" },
+  ];
+  const prefixes = ["", "export ", "declare ", "export declare "];
+  // The line ends of the whole source are those of the break.
+  const breaks = [
+    { name: "LF", text: "\n", end: "\n" },
+    { name: "CRLF", text: "\r\n", end: "\r\n" },
+    { name: "U+2028", text: " ", end: "\n" },
+    { name: "a comment that holds a line break", text: " /* c\n */ ", end: "\n" },
+    { name: "empty lines", text: "\n\n\n", end: "\n" },
+  ];
+  const modes = [
+    { name: "ASI", args: ["--compat-asi"] },
+    { name: "no ASI", args: [] },
+    { name: "ASI, script", args: ["--compat-asi", "--source-type=script"] },
+    { name: "no ASI, script", args: ["--source-type=script"] },
+  ];
+
+  const tmp = mkdtemp("goccia-alias-parameter-list-");
+  try {
+    const path = join(tmp, "case.ts");
+    const expectAfter = (label: string, source: string, args: string[], expected: string) => {
+      writeFileSync(path, source);
+      const res = runLoaderJson("", [...args, path]);
+      if (res.exitCode !== 0 || res.json.ok !== true)
+        throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== expected)
+        throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(res.json.output)}`);
+    };
+
+    for (const { desc, head } of heads)
+      for (const prefix of prefixes)
+        for (const brk of breaks)
+          for (const mode of modes) {
+            const source = `${prefix}${head.replace("\n", brk.text)}${brk.end}console.log("after");${brk.end}`;
+            expectAfter(`${prefix}${desc}, broken by ${brk.name} (${mode.name}): ${JSON.stringify(source)}`,
+              source, mode.args, "after\n");
+          }
+
+    // At the end of the source, with nothing after the alias.
+    for (const { desc, head } of heads)
+      for (const mode of modes) {
+        const source = `console.log("after");\n${head.replace(/;$/, "")}`;
+        expectAfter(`${desc} at the end of the source (${mode.name}): ${JSON.stringify(source)}`,
+          source, mode.args, "after\n");
+      }
+
+    // The line after the complete alias is a statement of its own under ASI.
+    for (const { desc, head } of heads) {
+      const source = `let ran = 0\n${head.replace(/;$/, "")}\nran = 1\nconsole.log("ran", ran)\n`;
+      expectAfter(`${desc}, then a statement (ASI): ${JSON.stringify(source)}`,
+        source, ["--compat-asi"], "ran 1\n");
+    }
+  } finally {
+    clean(tmp);
+  }
+
+  // One read of a list of 50,000 parameters, each on a line of its own, takes
+  // about as long as eight reads of 6,250: the list is read in one pass, as a
+  // class's is (scripts/test-cli/growth.ts).
+  const growthTmp = mkdtemp("goccia-alias-parameter-list-growth-");
+  try {
+    expectGrowsLinearly("a type alias's type parameter list across lines", growthTmp,
+      parseWork({ before: "type T<", open: "A,\n", inner: "Z", close: "", after: "\n> = Z\n" },
+        { fileName: "t.ts", compat: ["asi"] }),
+      6_250, { bound: 4, timeout: 180_000 });
+  } finally {
+    clean(growthTmp);
   }
 }
 
@@ -7490,6 +7560,13 @@ console.log("A generic function type as the first type argument...");
       message: 'Expected "{" before interface body',
       column: 34,
     },
+    // An alias reads its type parameters as a class does (#3109).
+    {
+      desc: "a type alias's type parameters",
+      source: `type Q<F extends ${nested(33)}> = F;\n`,
+      message: 'Expected "=" after type alias name or its type parameters',
+      column: 29,
+    },
     {
       desc: "an extended interface's type arguments",
       source: `interface J<F> { f?: F; } interface I extends J<${nested(33)}> { }\n`,
@@ -7519,7 +7596,7 @@ console.log("A generic function type as the first type argument...");
   // assertion report nothing for a '<<' they do not read, so 33 heads run
   // there, as they do on a build without the limit: these are guards.
   const runsBeyondTheLimit = [
-    `type Q<F extends ${nested(33)}> = F;`,
+    `type Q = ${nested(33)};`,
     `declare let z: ${nested(33)};`,
     `interface I { m: ${nested(33)} }`,
     `const v = [] as ${nested(33)};`,
