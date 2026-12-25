@@ -251,7 +251,10 @@ path the alias maps it to.
 
 A denial raises a `PermissionDenied`, an `Error` subclass registered with the
 core error constructors; a refused dynamic `import()` or `fetch` rejects its
-promise with it rather than throwing. It is always the realm's own constructor, the one the
+promise with it rather than throwing. A refused `ShadowRealm.prototype.importValue`
+rejects with a `TypeError` of the calling realm instead, since no object may cross
+from the other realm; the host-side report still has the suggestion. A
+`PermissionDenied` is always the realm's own constructor, the one the
 host installed before any script ran: a script that replaces or deletes
 `globalThis.PermissionDenied` does not change the error a denial raises, and
 none of its code runs during the check.

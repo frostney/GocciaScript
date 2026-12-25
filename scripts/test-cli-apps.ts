@@ -5930,6 +5930,18 @@ await section("Loader: ShadowRealm.importValue needs a read grant inside the pro
         !report.includes("TypeError: ShadowRealm.prototype.importValue: the module could not be loaded, or threw") ||
         !report.includes("needs a read grant: --allow-read=") || !report.includes("uncaught.mjs:1:"))
       throw new Error(`An uncaught importValue refusal should suggest the grant, got ${uncaught.exitCode}: ${report}`);
+
+    // the suggestion for an error the module itself throws stays out: the report does not show the message it is about
+    writeFileSync(join(tmp, "throws.js"), "const missing = undefined;\nmissing();\n");
+    writeFileSync(join(tmp, "imports.mjs"), 'import "./throws.js";\n');
+    writeFileSync(join(tmp, "realm.mjs"), 'await new ShadowRealm().importValue("./throws.js", "value");\n');
+    for (const [entry, suggests] of [["imports.mjs", true], ["realm.mjs", false]] as const) {
+      const threw = spawnSync([resolve(RUNNER), entry, "--unsafe-shadowrealm", "--allow-read=."],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const text = threw.stdout.toString() + threw.stderr.toString();
+      if (threw.exitCode === 0 || !text.includes("TypeError: ") || text.includes("Suggestion:") !== suggests)
+        throw new Error(`${entry} should report the module's error, got ${threw.exitCode}: ${text}`);
+    }
   } finally {
     clean(tmp);
   }

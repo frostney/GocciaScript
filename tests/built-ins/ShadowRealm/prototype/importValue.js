@@ -111,10 +111,15 @@ describe("ShadowRealm.prototype.importValue", () => {
   });
 
   test("needs a read grant for a file of the project that no grant covers", async () => {
-    // ../goccia.json grants ./helpers alone; the literal import below needs none
-    const { default: config } = await import("../goccia.json");
-    expect(config["unsafe-shadowrealm"]).toBe(true);
-    const imported = new ShadowRealm().importValue("../goccia.json", "default");
-    await expect(imported).rejects.toThrow(TypeError);
+    // ../goccia.json grants ./helpers alone; the literal import below needs no grant
+    const { default: number } = await import("../not-granted.json");
+    expect(number).toBe(7);
+    const refused = new ShadowRealm().importValue("../not-granted.json", "default");
+    const error = await refused.catch((reason) => reason);
+    expect(Object.getPrototypeOf(error)).toBe(TypeError.prototype);
+    expect(error.message).toBe(
+      "ShadowRealm.prototype.importValue: the module could not be loaded, or threw",
+    );
+    expect(Object.getOwnPropertyNames(error).includes("scope")).toBe(false);
   });
 });

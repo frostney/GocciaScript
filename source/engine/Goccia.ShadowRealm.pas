@@ -215,18 +215,22 @@ begin
   if Result then Result := WrapValue(CurRealm, V, Res);
 end;
 
-{ what the caller's %ThrowTypeError% is to ShadowRealmImportValue (step 9), with a message that says what failed, at
-  the importValue call whose frames are its data (Aux1). The reason, Args[1], stays in its realm; the host's suggestion
-  for it, which no script can read, goes with the error }
+{ 3.1.4.2 ImportValueError functions: the caller's TypeError (CreateTypeErrorCopy, whose message is the host's to
+  choose) says what failed, at the importValue call whose frames are its data (Aux1). The reason, Args[1], stays in
+  its realm; only the host's suggestion for a PermissionDenied, which no script can read, goes with the error }
 function SR_ImportFailed(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 const FAILED = 'ShadowRealm.prototype.importValue: the module could not be loaded, or threw';
 var Suggestion, Frames: UnicodeString;
 begin
   Frames := StrToUnicode(StrOf(ObjOf(NativeSelf)^.Aux1));
-  ErrorHostSuggestion(Arg(Args, Argc, 1), Suggestion);
+  Suggestion := '';
+  { a PermissionDenied is the error with a capability (NewPermissionDenied); another error's suggestion would be about
+    a message this report does not show }
+  if IsObject(Arg(Args, Argc, 1)) and (GetOwnSlot(ObjOf(Args[1]), AtomOf('capability')) >= 0) then
+    ErrorHostSuggestion(Args[1], Suggestion);
   Result := ThrowTypeError(FAILED);
   if Frames <> '' then SetEngineErrorStack(Pending, 'TypeError: ' + FAILED + Frames, ProfileStackTraces);
-  SetErrorHostSuggestion(Pending, Suggestion);
+  if Suggestion <> '' then SetErrorHostSuggestion(Pending, Suggestion);
 end;
 
 { 3.4.2 ShadowRealm.prototype.importValue ( specifier, exportName ): ShadowRealmImportValue }
