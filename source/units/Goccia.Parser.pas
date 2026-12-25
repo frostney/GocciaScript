@@ -1147,6 +1147,7 @@ uses
   Goccia.AST.BindingPatterns,
   Goccia.ClassMask,
   Goccia.Constants,
+  Goccia.Constants.PropertyNames,
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions,
@@ -12638,6 +12639,7 @@ var
   MemberStartLine, MemberStartColumn: Integer;
   DecoratorLine, DecoratorColumn, DeclareLine, DeclareColumn: Integer;
   ComputedLine, ComputedColumn, DefiniteLine, DefiniteColumn: Integer;
+  KeyLine, KeyColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
   SavedStrictModeActive: Boolean;
@@ -12717,18 +12719,22 @@ var
 
   // The name of a `declare` field is never evaluated, as TypeScript emits
   // nothing for the field: a computed name is accepted only when evaluating
-  // it would do nothing either, a literal or a dotted name
-  // (`[Symbol.iterator]`), which is what TypeScript's checker asks of it (a
-  // literal or `unique symbol` type, TS1166).
+  // it would do nothing either, which is what TypeScript's checker asks of
+  // it (a literal or `unique symbol` type, TS1166): a literal, a template
+  // with no substitution, a negative number, or a dotted name
+  // (`[Symbol.iterator]`, `[s?.k]`).
   function IsInertComputedName(const AExpression: TGocciaExpression): Boolean;
   begin
-    if AExpression is TGocciaLiteralExpression then
+    if (AExpression is TGocciaLiteralExpression) or
+       (AExpression is TGocciaTemplateLiteralExpression) or
+       (AExpression is TGocciaIdentifierExpression) then
       Exit(True);
-    if AExpression is TGocciaIdentifierExpression then
-      Exit(True);
+    if AExpression is TGocciaUnaryExpression then
+      Exit((TGocciaUnaryExpression(AExpression).Operator = gttMinus) and
+        (TGocciaUnaryExpression(AExpression).Operand is
+         TGocciaLiteralExpression));
     Result := (AExpression is TGocciaMemberExpression) and
       not TGocciaMemberExpression(AExpression).Computed and
-      not TGocciaMemberExpression(AExpression).Optional and
       IsInertComputedName(TGocciaMemberExpression(AExpression).ObjectExpr);
   end;
 begin
@@ -13079,7 +13085,11 @@ begin
       // The key is the token just consumed, with the `#` of a private name;
       // `static`, `async`, `get` and `*` before it are not part of it.
       if not IsComputed then
+      begin
         MemberKey := KeyRangeAtPrevious(IsPrivate);
+        KeyLine := Previous.StartLine;
+        KeyColumn := Previous.Column;
+      end;
 
       FieldType := '';
       HasDefiniteAssignment := False;
@@ -13180,6 +13190,16 @@ begin
             'The computed name of a "declare" field must be a literal or a dotted name',
             ComputedLine, ComputedColumn, FFileName, FSourceLines,
             SSuggestDeclareFieldComputedName);
+        // The field defines nothing, but its name keeps a field's early
+        // errors (ES2026 §15.7.1), as TypeScript's checker keeps them.
+        if not IsComputed and (MemberName = PROP_CONSTRUCTOR) then
+          raise TGocciaSyntaxError.Create(
+            'Classes may not have a field named ''constructor''', KeyLine,
+            KeyColumn, FFileName, FSourceLines);
+        if not IsComputed and IsStatic and (MemberName = PROP_PROTOTYPE) then
+          raise TGocciaSyntaxError.Create(
+            'Classes may not have a static property named ''prototype''',
+            KeyLine, KeyColumn, FFileName, FSourceLines);
         ConsumeSemicolonOrASI('Expected ";" after a "declare" field',
           SSuggestAddSemicolon);
         Continue;

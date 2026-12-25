@@ -85,10 +85,23 @@ describe("declare fields", () => {
     expect(Object.keys(new B())).toEqual(["y"]);
   });
 
+  test("a declare field named by a template, a negative number or an optional dotted name", () => {
+    const names = { k: "k" } as const;
+    class C {
+      declare [`a`]: number;
+      declare [-1]: string;
+      declare [names?.k]: string;
+      z = 1;
+    }
+    expect(Object.keys(new C())).toEqual(["z"]);
+  });
+
   test("an abstract declare field", () => {
     abstract class A {
       abstract declare x: number;
     }
+    // TypeScript's checker reports that B implements no x (TS2515); its
+    // output is the same.
     class B extends A {}
     expect(Object.keys(new B())).toEqual([]);
   });
@@ -116,8 +129,14 @@ describe("declare fields", () => {
         return value;
       }
     }
+    class H {
+      declare() {
+        return 4;
+      }
+    }
     expect(new C().declare).toBe(1);
     expect(C.declare()).toBe(2);
+    expect(new H().declare()).toBe(4);
     expect(Object.keys(new D())).toEqual(["declare", "declare2"]);
     expect(Object.keys(new E())).toEqual(["declare"]);
     expect(Object.keys(new F())).toEqual(["declare", "declare2"]);

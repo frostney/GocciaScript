@@ -3205,7 +3205,12 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a declare generator method", "class C { declare *g() {} }\n", [], DECLARE_KIND, 1, 11],
     ["a static declare method", "class C { static declare m() {} }\n", [], DECLARE_KIND, 1, 18],
     ["two declare fields with no semicolon between them", "class C { declare x: number y: string }\n", [],
-      "Unexpected", 1, 29],
+      'Unexpected "y" after the type "number"', 1, 29],
+    // A declare field defines nothing, but its name keeps a field's early errors.
+    ["a declare field named constructor", "class C { declare constructor: Function; }\n", [],
+      "Classes may not have a field named 'constructor'", 1, 19],
+    ["a static declare field named prototype", "class C { static declare prototype: any; }\n", [],
+      "Classes may not have a static property named 'prototype'", 1, 26],
 
     // Modifier orders (#2770): `async` and `accessor` stay next to the name,
     // and a second `static` is a name.
