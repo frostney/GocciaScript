@@ -137,12 +137,22 @@ type
   private
     FFs: TSandboxVirtualFileSystem;
     FOrigins: TSandboxHostOriginArray;
+    { The host directories one write-back has listed, so that writing many
+      files into one directory lists it once (THostSpellingCache). }
+    FSpellings: THostSpellingCache;
     procedure CopyFile(const AHostPath, ASandboxPath: string);
-    procedure CopyDirectoryContents(const AHostDirectory,
-      ASandboxDirectory: string);
+    procedure CopyDirectory(const AHostPath, ASandboxDirectory: string);
+    procedure CopyHeldDirectoryContents(const AHold: THostDirectoryHold;
+      const ASandboxDirectory: string);
     function BestOrigin(const ASandboxPath: string): Integer;
     function OriginRootUnchanged(const AOrigin: TSandboxHostOrigin): Boolean;
   protected
+    { Lists a held directory for the copy (ListHeldHostDirectory). Virtual
+      so that a test can make a listing fail part of the way, which no file
+      system does on request. }
+    function ListDirectory(const AHold: THostDirectoryHold;
+      out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+      virtual;
     { Taking and recording an origin are steps of CopyIn. They are
       protected so that a test can record an input no test can copy, such
       as a whole filesystem root, and check how it maps and pins. }
@@ -152,6 +162,7 @@ type
     procedure AddOrigin(const AOrigin: TSandboxHostOrigin);
   public
     constructor Create(const AFs: TSandboxVirtualFileSystem);
+    destructor Destroy; override;
 
     { Copies the host file or directory AHostPath into the sandbox and returns
       the sandbox path it landed at. A directory's contents are copied into
@@ -373,22 +384,47 @@ begin
     'Copy path is not a regular file (not supported): ' + APath);
 end;
 
-{ APath's bytes. The copy checked its type without opening it; on POSIX the
-  read checks again on what it opened, so a FIFO swapped in since is refused
-  the same way rather than waited on. }
-function ReadHostBytes(const APath: string): TBytes;
-var
-  ErrorMessage: string;
+procedure RefuseLink(const APath: string);
 begin
-  case ReadRegularHostFileBytes(APath, Result, ErrorMessage) of
+  raise ESandboxHostInputError.Create(
+    'Copy path is a symlink (not supported): ' + APath);
+end;
+
+{ A file or directory copy-in could not read: the copy ends with the
+  system's reason, as it does for a file, rather than copy less than it was
+  given. }
+procedure RefuseUnreadable(const APath, AReason: string);
+begin
+  raise ESandboxHostInputError.Create('Copy path could not be read: ' +
+    APath + ' (' + AReason + ')');
+end;
+
+{ The bytes a read gave, or the refusal for what it found at APath. The
+  copy checked the type without opening it; on POSIX the read checks again
+  on what it opened, so a FIFO swapped in since is refused the same way
+  rather than waited on, and a link is not followed. }
+function ReadBytesOrRefuse(const ARead: TRegularHostFileRead;
+  const ABytes: TBytes; const APath, AErrorMessage: string): TBytes;
+begin
+  case ARead of
     rhfRead:
-      ;
+      Result := ABytes;
     rhfNotRegularFile:
       RefuseSpecialFile(APath);
+    rhfLink:
+      RefuseLink(APath);
   else
-    raise ESandboxHostInputError.Create('Copy path could not be read: ' +
-      APath + ' (' + ErrorMessage + ')');
+    RefuseUnreadable(APath, AErrorMessage);
   end;
+end;
+
+function ReadHostBytes(const APath: string): TBytes;
+var
+  Bytes: TBytes;
+  ErrorMessage: string;
+begin
+  Result := ReadBytesOrRefuse(ReadRegularHostFileBytes(APath, Bytes,
+    ErrorMessage), Bytes, APath, ErrorMessage);
 end;
 
 { APath canonical where it exists, the missing rest appended, so a path
@@ -572,6 +608,12 @@ begin
   FOrigins := nil;
 end;
 
+destructor TSandboxHostInputs.Destroy;
+begin
+  FSpellings.Free;
+  inherited Destroy;
+end;
+
 { The canonical directory of an input as pinned: its WriteRoot, or for a
   config input the route's end below the config's directory. }
 function OriginWriteDirectory(const AOrigin: TSandboxHostOrigin): string;
@@ -710,42 +752,92 @@ begin
   FFs.WriteAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
 end;
 
+function TSandboxHostInputs.ListDirectory(const AHold: THostDirectoryHold;
+  out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+begin
+  Result := ListHeldHostDirectory(AHold, AEntries, AError);
+end;
+
+{ The directory AHostPath and everything below it, copied into
+  ASandboxDirectory. Each directory is opened without following a link and
+  held while it is listed and its entries are read, and each entry is opened
+  in the held directory it was listed in, never by its path again
+  (OpenHostDirectoryBeneath, ReadRegularHostFileBytesBeneath): a directory
+  swapped for a link at any time during the copy is refused, or not found,
+  instead of followed out of the tree
+  ([ADR 0071](../../docs/adr/0071-reject-symlinks-in-sandbox-seed-imports.md)).
+  A directory that cannot be opened or listed whole ends the copy with the
+  system's reason, as an unreadable file does; an empty one is copied empty. }
+procedure TSandboxHostInputs.CopyDirectory(const AHostPath,
+  ASandboxDirectory: string);
+var
+  Hold: THostDirectoryHold;
+  ErrorMessage: string;
+begin
+  FFs.MakeDirectory(ASandboxDirectory, True);
+  case OpenHostDirectory(AHostPath, Hold, ErrorMessage) of
+    hdoLink:
+      RefuseLink(AHostPath);
+    hdoFailed:
+      RefuseUnreadable(AHostPath, ErrorMessage);
+  end;
+  try
+    CopyHeldDirectoryContents(Hold, ASandboxDirectory);
+  finally
+    CloseHostDirectory(Hold);
+  end;
+end;
+
 { Each name is read as its UTF-8 bytes in every locale (ListHostDirectory),
   the bytes write-back writes it as, so a file written back is the file
   that was copied. A name whose bytes are not UTF-8 has no such text: it is
   refused, as a link is, rather than copied under a name write-back would
   spell differently. }
-procedure TSandboxHostInputs.CopyDirectoryContents(const AHostDirectory,
-  ASandboxDirectory: string);
+procedure TSandboxHostInputs.CopyHeldDirectoryContents(
+  const AHold: THostDirectoryHold; const ASandboxDirectory: string);
 var
   Entries: THostDirectoryEntries;
-  HostChild: string;
+  Child: THostDirectoryHold;
+  HostChild, SandboxChild, ErrorMessage: string;
+  Bytes: TBytes;
   I: Integer;
 begin
-  FFs.MakeDirectory(ASandboxDirectory, True);
-  if not ListHostDirectory(AHostDirectory, Entries) then
-    Exit;
+  if not ListDirectory(AHold, Entries, ErrorMessage) then
+    RefuseUnreadable(AHold.Path, ErrorMessage);
   for I := 0 to High(Entries) do
   begin
-    HostChild := IncludeTrailingPathDelimiter(AHostDirectory) +
-      Entries[I].Name;
+    HostChild := IncludeTrailingPathDelimiter(AHold.Path) + Entries[I].Name;
     if not Entries[I].HasText then
       raise ESandboxHostInputError.Create('Copy path has a name that is ' +
         'not UTF-8 (not supported): ' + HostChild);
-    case CopyEntryKind(HostChild) of
-      cekLink:
-        raise ESandboxHostInputError.Create(
-          'Copy path is a symlink (not supported): ' + HostChild);
-      cekDirectory:
-        CopyDirectoryContents(HostChild,
-          SandboxJoinPath(ASandboxDirectory, Entries[I].Name));
-      cekOther:
+    SandboxChild := SandboxJoinPath(ASandboxDirectory, Entries[I].Name);
+    case Entries[I].Kind of
+      hekLink:
+        RefuseLink(HostChild);
+      hekOther:
         RefuseSpecialFile(HostChild);
+      hekDirectory:
+      begin
+        FFs.MakeDirectory(SandboxChild, True);
+        case OpenHostDirectoryBeneath(AHold, Entries[I].Name, Child,
+           ErrorMessage) of
+          hdoLink:
+            RefuseLink(HostChild);
+          hdoFailed:
+            RefuseUnreadable(HostChild, ErrorMessage);
+        end;
+        try
+          CopyHeldDirectoryContents(Child, SandboxChild);
+        finally
+          CloseHostDirectory(Child);
+        end;
+      end;
     else
-      { A regular file, or one gone since the listing, which the read
-        reports. }
-      CopyFile(HostChild, SandboxJoinPath(ASandboxDirectory,
-        Entries[I].Name));
+      { A regular file, or one the listing could not judge or that is gone
+        since, which the read decides. }
+      FFs.WriteAllBytes(SandboxChild, ReadBytesOrRefuse(
+        ReadRegularHostFileBytesBeneath(AHold, Entries[I].Name, Bytes,
+        ErrorMessage), Bytes, HostChild, ErrorMessage));
     end;
   end;
 end;
@@ -785,7 +877,7 @@ begin
         'Cannot copy directory %s to %s: the sandbox already has a file ' +
         'there', [HostPath, Result]);
     Origin := TakeOrigin(HostPath, Result, True, AReadWrite, APin);
-    CopyDirectoryContents(HostPath, Result);
+    CopyDirectory(HostPath, Result);
     AddOrigin(Origin);
     Exit;
   end;
@@ -1051,6 +1143,33 @@ begin
   SetLength(Result, Count);
 end;
 
+{ Where the names the sandbox gave begin in the path a write goes to below
+  AOrigin's WriteRoot: after a config input's route, which the config named.
+  Those names are written only as the host directory spells them
+  (ReplaceHostFileBeneath's AFirstExactName), so a volume that folds letter
+  case or Unicode normalisation cannot turn a new file into another spelling
+  of a host file nothing wrote. A file input's own name is the one the user
+  named and copy-in read, so a file input has no such names. }
+function FirstNameBelowInput(const AOrigin: TSandboxHostOrigin): Integer;
+var
+  I: Integer;
+  InName: Boolean;
+begin
+  if not AOrigin.IsDirectory then
+    Exit(MaxInt);
+  Result := 0;
+  InName := False;
+  for I := 1 to Length(AOrigin.WriteRoute) do
+    if (AOrigin.WriteRoute[I] = PathDelim) or
+       (AOrigin.WriteRoute[I] = SANDBOX_SEPARATOR) then
+      InName := False
+    else if not InName then
+    begin
+      InName := True;
+      Inc(Result);
+    end;
+end;
+
 function TSandboxHostInputs.ApplyWriteBack(const APlan: TSandboxWriteBackPlan;
   const AReport: TStrings): Boolean;
 var
@@ -1062,6 +1181,9 @@ begin
   Result := True;
   Written := 0;
   Skipped := 0;
+  { each write-back lists afresh what the host directories hold }
+  FreeAndNil(FSpellings);
+  FSpellings := THostSpellingCache.Create;
   for I := 0 to High(APlan) do
     case APlan[I].Action of
       swaSkipNoOrigin:
@@ -1181,6 +1303,7 @@ begin
       else
         Ok := ReplaceHostFileBeneath(Origin.WriteRoot, Origin.WriteRootIdentity,
         APlan[I].RelativePath, WRITE_BACK_TEMPORARY_SUFFIX,
+        FirstNameBelowInput(Origin), FSpellings,
         FFs.SnapshotReadAllBytes(APlan[I].SandboxPath), ErrorMessage);
     except
       on E: Exception do

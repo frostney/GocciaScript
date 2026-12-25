@@ -127,6 +127,9 @@ type
     rhfRead,
     { APath names something that is not a regular file. }
     rhfNotRegularFile,
+    { APath names a symbolic link (on Windows a reparse point), which is
+      not followed. }
+    rhfLink,
     { APath could not be read, or the file shrank while it was. }
     rhfFailed
   );
@@ -141,8 +144,9 @@ type
   opened is read; one that ends sooner is a failure, not a shorter copy.
   Windows has no FIFOs in the filesystem; there a name that is not a
   regular file (a directory or a reparse point) is refused before it is
-  opened, and one that cannot be looked up is a failure. AError says why, without repeating the path, whenever the result
-  is not rhfRead. }
+  opened, and one that cannot be looked up is a failure. A symbolic link (a
+  reparse point on Windows) is rhfLink. AError says why, without repeating
+  the path, whenever the result is not rhfRead. }
 function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
   out AError: string): TRegularHostFileRead;
 
@@ -329,6 +333,20 @@ function HostPathNulCreateError(const AShown: string): EFCreateError;
 function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
 
 type
+  { What a name in a host directory is, as the listing found it: the name
+    itself, a link never followed. }
+  THostEntryKind = (
+    { The host would not say, or the name was gone when asked: whatever
+      opens it next decides. }
+    hekUnknown,
+    { A symbolic link; on Windows any reparse point, a junction included. }
+    hekLink,
+    hekDirectory,
+    hekRegularFile,
+    { A FIFO, a socket or a device. }
+    hekOther
+  );
+
   { One name in a host directory, as ListHostDirectory read it. }
   THostDirectoryEntry = record
     { The name's UTF-8 reading; when HasText is False, its bytes for a
@@ -338,8 +356,66 @@ type
     { False when the host's bytes for the name are not UTF-8: no text names
       the file for a call that sends a path's UTF-8 bytes. }
     HasText: Boolean;
+    Kind: THostEntryKind;
   end;
   THostDirectoryEntries = array of THostDirectoryEntry;
+
+  { A host directory held open, so that what is read below it is read from
+    this directory and nothing put in its place by name. On POSIX a
+    descriptor opened without following a link, and every name below it is
+    opened relative to it; on Windows a handle opened as the directory
+    itself (a reparse point as itself) and held without FILE_SHARE_DELETE,
+    so that neither it nor any directory on its path can be renamed or
+    replaced while it is held, and the names below it are reached by its
+    path. The WebAssembly builds have no links and reach everything by
+    path. Close it with CloseHostDirectory. }
+  THostDirectoryHold = record
+    { The path the directory was opened by, for messages. }
+    Path: string;
+    {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+    Descriptor: cint;
+    {$ELSEIF DEFINED(MSWINDOWS)}
+    Handle: THandle;
+    {$IFEND}
+  end;
+
+  THostDirectoryOpen = (
+    hdoOpened,
+    { The name is a symbolic link (a reparse point on Windows): refused,
+      not followed. }
+    hdoLink,
+    { Anything else that kept the directory from being opened, AError says
+      what. }
+    hdoFailed
+  );
+
+{ Opens the directory APath and holds it. A link as APath's last name is
+  refused (hdoLink); links among its ancestors are followed. }
+function OpenHostDirectory(const APath: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+
+{ Opens the directory named AName in AParent and holds it, without following
+  a link at AName. AName is one name, by its UTF-8 bytes on POSIX. }
+function OpenHostDirectoryBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+
+procedure CloseHostDirectory(var AHold: THostDirectoryHold);
+
+{ The names in the held directory, without `.` and `..`, in the order the
+  host lists them, each read as ListHostDirectory reads it, with its kind.
+  False, with AError giving the host's reason, when the listing failed,
+  also when it failed after some names had been read: a listing is whole or
+  it is not given. }
+function ListHeldHostDirectory(const AHold: THostDirectoryHold;
+  out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+
+{ ReadRegularHostFileBytes for the name AName in the held directory AParent:
+  the file read is the one AName names in that directory, whatever has been
+  put in place of the path AParent was opened by. }
+function ReadRegularHostFileBytesBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out ABytes: TBytes;
+  out AError: string): TRegularHostFileRead;
 
 { The names in the directory ADirectory, without `.` and `..`, in the
   order the host lists them. On POSIX the directory is opened by
@@ -348,8 +424,10 @@ type
   names the same file in every call here that sends UTF-8 bytes
   (ReplaceHostFileBeneath, ResolveHostRealPath). Windows, whose file calls
   take UTF-16, and the WebAssembly builds, whose code page is UTF-8, list
-  through FindFirst, and every name there has text. False when nothing could
-  be listed. }
+  through FindFirst, and every name there has text. The directory is opened
+  and listed as OpenHostDirectory and ListHeldHostDirectory do it, so a link
+  as its last name is not listed. False when the directory could not be
+  listed whole. }
 function ListHostDirectory(const ADirectory: string;
   out AEntries: THostDirectoryEntries): Boolean;
 
@@ -517,7 +595,56 @@ function TryHostDirectoryIdentityBeneath(const ARoot: string;
 function ReplaceHostFileBeneath(const ARoot: string;
   const ARootIdentity: THostDirectoryIdentity;
   const ARelativePath, ATemporarySuffix: string; const ABytes: TBytes;
-  out AError: string): Boolean;
+  out AError: string): Boolean; overload;
+
+type
+  { The names host directories held, as a run of ReplaceHostFileBeneath
+    calls listed them, so that writing many files into one directory lists
+    it once instead of once for each file. Only a name the directory held
+    spelled exactly so is answered from here, and the writes add the names
+    they create; any other answer lists the directory again at the write.
+    Used on POSIX, where a directory is listed to learn how it spells a
+    name; Windows asks for one name at a time. }
+  THostSpellingCache = class
+  private type
+    TDirectoryNames = record
+      Device, Inode: QWord;
+      { sorted byte-wise }
+      Names: array of RawByteString;
+    end;
+  private
+    FDirectories: array of TDirectoryNames;
+    FLast: Integer;
+    function Find(const ADevice, AInode: QWord): Integer;
+    function IndexOfName(const ADirectory: Integer;
+      const AName: RawByteString; out AIndex: Integer): Boolean;
+  public
+    { Whether the directory ADevice/AInode was listed and held AName. }
+    function Holds(const ADevice, AInode: QWord;
+      const AName: RawByteString): Boolean;
+    { Records a whole listing of the directory, replacing an older one. }
+    procedure Store(const ADevice, AInode: QWord;
+      const ANames: array of RawByteString);
+    { Records a name a write created in a directory already listed. }
+    procedure Add(const ADevice, AInode: QWord; const AName: RawByteString);
+  end;
+
+{ As ReplaceHostFileBeneath, where each name of ARelativePath from its
+  AFirstExactName-th on (counted from 0), the file's own name included, is
+  written only as itself: when the name already exists, the directory it is
+  in must list it spelled exactly so, byte for byte. A volume that folds
+  letter case or Unicode normalisation finds an existing file or directory
+  under another spelling of a name, and writing there would replace a host
+  file under a name nothing wrote; such a write is refused, and AError names
+  the spelling the directory holds. The directory itself is asked, at the
+  write, so the rule holds on every volume without asking what kind it is.
+  ASpellings, when given, keeps each directory's listing across the calls
+  of one run of writes (THostSpellingCache). }
+function ReplaceHostFileBeneath(const ARoot: string;
+  const ARootIdentity: THostDirectoryIdentity;
+  const ARelativePath, ATemporarySuffix: string;
+  const AFirstExactName: Integer; const ASpellings: THostSpellingCache;
+  const ABytes: TBytes; out AError: string): Boolean; overload;
 
 { Deletes ARelativePath under the directory ARoot and everything below it,
   following no symbolic link: a link met anywhere is removed itself, never
@@ -978,18 +1105,101 @@ begin
 end;
 {$ENDIF}
 
-function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
-  out AError: string): TRegularHostFileRead;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 const
   NOT_A_REGULAR_FILE = 'not a regular file';
+  SYMBOLIC_LINK = 'a symbolic link';
+
+{ Reads every byte of AHandle, opened for reading without waiting, when it
+  is a regular file: exactly the size the file had when it was opened, so a
+  file that grows meanwhile is copied as it was and one that ends sooner is
+  a failure. Closes AHandle. }
+function ReadOpenedRegularFile(const AHandle: cint; out ABytes: TBytes;
+  out AError: string): TRegularHostFileRead;
 var
-  Handle: cint;
   Info: Stat;
-  PathBytes: TBytes;
-  ErrorOffset: Integer;
   Offset: SizeInt;
   Count: TSsize;
+begin
+  ABytes := nil;
+  AError := '';
+  Result := rhfFailed;
+  try
+    if fpFStat(AHandle, Info) <> 0 then
+    begin
+      AError := SysErrorMessage(fpgeterrno);
+      Exit;
+    end;
+    if not fpS_ISREG(Info.st_mode) then
+    begin
+      AError := NOT_A_REGULAR_FILE;
+      Exit(rhfNotRegularFile);
+    end;
+    SetLength(ABytes, Info.st_size);
+    Offset := 0;
+    while Offset < Length(ABytes) do
+    begin
+      Count := fpRead(AHandle, ABytes[Offset], Length(ABytes) - Offset);
+      if (Count < 0) and (fpgeterrno = ESysEINTR) then
+        Continue;
+      if Count <= 0 then
+      begin
+        if Count < 0 then
+          AError := SysErrorMessage(fpgeterrno)
+        else
+          AError := 'the file shrank while it was read';
+        ABytes := nil;
+        Exit;
+      end;
+      Inc(Offset, Count);
+    end;
+    Result := rhfRead;
+  finally
+    fpClose(AHandle);
+  end;
+end;
+
+{ Why an open of a name without following a link failed, with AErrorNumber
+  the open's error. When the open looked up one name in a held directory
+  (AOneName), ELOOP, and EMLINK on FreeBSD, say that name is a link.
+  Otherwise APathBytes, the name's path, is looked at without opening it: a
+  socket does not open at all, and is still something that is not a regular
+  file. }
+function OpenFailure(const AErrorNumber: cint; const AOneName: Boolean;
+  const APathBytes: TBytes; out AError: string): TRegularHostFileRead;
+var
+  Info: Stat;
+begin
+  AError := SysErrorMessage(AErrorNumber);
+  Result := rhfFailed;
+  if AOneName and ((AErrorNumber = ESysELOOP) or
+     (AErrorNumber = ESysEMLINK)) then
+  begin
+    AError := SYMBOLIC_LINK;
+    Exit(rhfLink);
+  end;
+  if (Length(APathBytes) > 0) and
+     (fpLStat(PAnsiChar(@APathBytes[0]), Info) = 0) then
+    if fpS_ISLNK(Info.st_mode) then
+    begin
+      AError := SYMBOLIC_LINK;
+      Result := rhfLink;
+    end
+    else if not fpS_ISREG(Info.st_mode) then
+    begin
+      AError := NOT_A_REGULAR_FILE;
+      Result := rhfNotRegularFile;
+    end;
+end;
+{$IFEND}
+
+function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
+  out AError: string): TRegularHostFileRead;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Handle: cint;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
 begin
   ABytes := nil;
   AError := '';
@@ -1009,53 +1219,8 @@ begin
   Handle := fpOpen(PAnsiChar(@PathBytes[0]),
     O_RDONLY or O_NONBLOCK or HOST_O_NOFOLLOW or HOST_O_CLOEXEC);
   if Handle < 0 then
-  begin
-    AError := SysErrorMessage(fpgeterrno);
-    { A socket does not open at all, and a link is not followed: either is
-      still something that is not a regular file. }
-    if (fpLStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
-       not fpS_ISREG(Info.st_mode) then
-    begin
-      AError := NOT_A_REGULAR_FILE;
-      Result := rhfNotRegularFile;
-    end;
-    Exit;
-  end;
-  try
-    if fpFStat(Handle, Info) <> 0 then
-    begin
-      AError := SysErrorMessage(fpgeterrno);
-      Exit;
-    end;
-    if not fpS_ISREG(Info.st_mode) then
-    begin
-      AError := NOT_A_REGULAR_FILE;
-      Exit(rhfNotRegularFile);
-    end;
-    { Exactly the size the file had when it was opened: a file that grows
-      meanwhile is copied as it was, one that ends sooner is a failure. }
-    SetLength(ABytes, Info.st_size);
-    Offset := 0;
-    while Offset < Length(ABytes) do
-    begin
-      Count := fpRead(Handle, ABytes[Offset], Length(ABytes) - Offset);
-      if (Count < 0) and (fpgeterrno = ESysEINTR) then
-        Continue;
-      if Count <= 0 then
-      begin
-        if Count < 0 then
-          AError := SysErrorMessage(fpgeterrno)
-        else
-          AError := 'the file shrank while it was read';
-        ABytes := nil;
-        Exit;
-      end;
-      Inc(Offset, Count);
-    end;
-    Result := rhfRead;
-  finally
-    fpClose(Handle);
-  end;
+    Exit(OpenFailure(fpgeterrno, False, PathBytes, AError));
+  Result := ReadOpenedRegularFile(Handle, ABytes, AError);
 end;
 {$ELSE}
 {$IFDEF MSWINDOWS}
@@ -1078,7 +1243,12 @@ begin
     AError := SysErrorMessage(GetLastOSError);
     Exit;
   end;
-  if (Attributes and (faDirectory or faSymLink)) <> 0 then
+  if (Attributes and faSymLink) <> 0 then
+  begin
+    AError := 'a symbolic link';
+    Exit(rhfLink);
+  end;
+  if (Attributes and faDirectory) <> 0 then
   begin
     AError := 'not a regular file';
     Exit(rhfNotRegularFile);
@@ -1410,79 +1580,6 @@ begin
     Inc(Start, ErrorOffset + 1);
   end;
 end;
-
-function ListHostDirectory(const ADirectory: string;
-  out AEntries: THostDirectoryEntries): Boolean;
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-var
-  PathBytes, NameBytes: TBytes;
-  ErrorOffset, Count, NameLength: Integer;
-  Directory: pDir;
-  Entry: pDirent;
-  Name: PAnsiChar;
-begin
-  AEntries := nil;
-  if not TryEncodeUTF8NullTerminated(ADirectory, PathBytes, ErrorOffset) then
-    Exit(False);
-  Directory := fpOpenDir(PAnsiChar(@PathBytes[0]));
-  if Directory = nil then
-    Exit(False);
-  Count := 0;
-  try
-    repeat
-      Entry := fpReadDir(Directory^);
-      if Entry = nil then
-        Break;
-      Name := PAnsiChar(@Entry^.d_name[0]);
-      NameLength := StrLen(Name);
-      if (Name[0] = '.') and ((NameLength = 1) or
-         ((NameLength = 2) and (Name[1] = '.'))) then
-        Continue;
-      SetLength(NameBytes, NameLength);
-      Move(Name^, NameBytes[0], NameLength);
-      if Count = Length(AEntries) then
-        SetLength(AEntries, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
-      AEntries[Count].HasText := TryDecodeUTF8(NameBytes,
-        AEntries[Count].Name, ErrorOffset);
-      if not AEntries[Count].HasText then
-        AEntries[Count].Name := HostNameBytesForMessage(NameBytes);
-      Inc(Count);
-    until False;
-  finally
-    fpCloseDir(Directory^);
-  end;
-  SetLength(AEntries, Count);
-  Result := True;
-end;
-{$ELSE}
-var
-  SearchRec: TSearchRec;
-  Count: Integer;
-begin
-  AEntries := nil;
-  if HostPathHasNul(ADirectory) then
-    Exit(False);
-  if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile,
-     SearchRec) <> 0 then
-    Exit(False);
-  Count := 0;
-  try
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      if Count = Length(AEntries) then
-        SetLength(AEntries, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
-      AEntries[Count].Name := SearchRec.Name;
-      AEntries[Count].HasText := True;
-      Inc(Count);
-    until FindNext(SearchRec) <> 0;
-  finally
-    FindClose(SearchRec);
-  end;
-  SetLength(AEntries, Count);
-  Result := True;
-end;
-{$IFEND}
 
 function HostPathFromCodePageText(const AText: string;
   out APath: string): Boolean;
@@ -2137,6 +2234,905 @@ function HostUnlinkAt(ADirectory: cint; APath: PAnsiChar;
   AFlags: cint): cint; cdecl; external 'c' name 'unlinkat';
 {$ENDIF}
 
+{ ── Spellings a run of writes has listed ────────────────────────── }
+
+{ Byte order of two names, as the C library's strcmp orders them. }
+function CompareNameBytes(const A, B: RawByteString): Integer;
+var
+  Shorter: SizeInt;
+begin
+  Shorter := Length(A);
+  if Length(B) < Shorter then
+    Shorter := Length(B);
+  Result := 0;
+  if Shorter > 0 then
+    Result := CompareByte(A[1], B[1], Shorter);
+  if Result = 0 then
+    Result := Length(A) - Length(B);
+end;
+
+function THostSpellingCache.Find(const ADevice, AInode: QWord): Integer;
+var
+  I: Integer;
+begin
+  { a run of writes goes directory by directory, so the last one asked is
+    the likely one }
+  if (FLast < Length(FDirectories)) and
+     (FDirectories[FLast].Device = ADevice) and
+     (FDirectories[FLast].Inode = AInode) then
+    Exit(FLast);
+  for I := 0 to High(FDirectories) do
+    if (FDirectories[I].Device = ADevice) and
+       (FDirectories[I].Inode = AInode) then
+    begin
+      FLast := I;
+      Exit(I);
+    end;
+  Result := -1;
+end;
+
+function THostSpellingCache.IndexOfName(const ADirectory: Integer;
+  const AName: RawByteString; out AIndex: Integer): Boolean;
+var
+  Low, High, Middle, Order: Integer;
+begin
+  Low := 0;
+  High := Length(FDirectories[ADirectory].Names) - 1;
+  while Low <= High do
+  begin
+    Middle := Low + (High - Low) div 2;
+    Order := CompareNameBytes(FDirectories[ADirectory].Names[Middle], AName);
+    if Order = 0 then
+    begin
+      AIndex := Middle;
+      Exit(True);
+    end;
+    if Order < 0 then
+      Low := Middle + 1
+    else
+      High := Middle - 1;
+  end;
+  AIndex := Low;
+  Result := False;
+end;
+
+function THostSpellingCache.Holds(const ADevice, AInode: QWord;
+  const AName: RawByteString): Boolean;
+var
+  Directory, Index: Integer;
+begin
+  Directory := Find(ADevice, AInode);
+  Result := (Directory >= 0) and IndexOfName(Directory, AName, Index);
+end;
+
+procedure THostSpellingCache.Store(const ADevice, AInode: QWord;
+  const ANames: array of RawByteString);
+
+  procedure Sort(var ANames: array of RawByteString; ALow, AHigh: Integer);
+  var
+    I, J: Integer;
+    Pivot, Swap: RawByteString;
+  begin
+    while ALow < AHigh do
+    begin
+      Pivot := ANames[ALow + (AHigh - ALow) div 2];
+      I := ALow;
+      J := AHigh;
+      repeat
+        while CompareNameBytes(ANames[I], Pivot) < 0 do
+          Inc(I);
+        while CompareNameBytes(ANames[J], Pivot) > 0 do
+          Dec(J);
+        if I <= J then
+        begin
+          Swap := ANames[I];
+          ANames[I] := ANames[J];
+          ANames[J] := Swap;
+          Inc(I);
+          Dec(J);
+        end;
+      until I > J;
+      { the smaller side recursively, the larger in the loop }
+      if J - ALow < AHigh - I then
+      begin
+        Sort(ANames, ALow, J);
+        ALow := I;
+      end
+      else
+      begin
+        Sort(ANames, I, AHigh);
+        AHigh := J;
+      end;
+    end;
+  end;
+
+var
+  Directory, I: Integer;
+begin
+  Directory := Find(ADevice, AInode);
+  if Directory < 0 then
+  begin
+    Directory := Length(FDirectories);
+    SetLength(FDirectories, Directory + 1);
+    FDirectories[Directory].Device := ADevice;
+    FDirectories[Directory].Inode := AInode;
+    FLast := Directory;
+  end;
+  SetLength(FDirectories[Directory].Names, Length(ANames));
+  for I := 0 to High(ANames) do
+    FDirectories[Directory].Names[I] := ANames[I];
+  if Length(ANames) > 1 then
+    Sort(FDirectories[Directory].Names, 0, High(ANames));
+end;
+
+procedure THostSpellingCache.Add(const ADevice, AInode: QWord;
+  const AName: RawByteString);
+var
+  Directory, Index, I: Integer;
+begin
+  Directory := Find(ADevice, AInode);
+  if (Directory < 0) or IndexOfName(Directory, AName, Index) then
+    Exit;
+  SetLength(FDirectories[Directory].Names,
+    Length(FDirectories[Directory].Names) + 1);
+  for I := High(FDirectories[Directory].Names) downto Index + 1 do
+    FDirectories[Directory].Names[I] := FDirectories[Directory].Names[I - 1];
+  FDirectories[Directory].Names[Index] := AName;
+end;
+
+{ ── Directories held while they are read ────────────────────────── }
+
+{ True when AName is one name: not empty, not `.` or `..`, and without a
+  separator, so a lookup of it in a held directory stays in that
+  directory. }
+function IsSingleHostName(const AName: string): Boolean;
+var
+  I: Integer;
+begin
+  if (AName = '') or (AName = '.') or (AName = '..') then
+    Exit(False);
+  for I := 1 to Length(AName) do
+    if (AName[I] = '/') or (AName[I] = PathDelim) then
+      Exit(False);
+  Result := True;
+end;
+
+{ Why a write to the name AName is refused when the directory it goes to
+  holds it as AHeld, another spelling that the directory's volume does not
+  tell apart from it (different letter case, or another Unicode
+  normalisation). AHeld is '' when the spelling could not be read. }
+function HostSpellingProblem(const AName, AHeld: string): string;
+begin
+  if AHeld = '' then
+    Result := 'the host directory already has ' + AName +
+      ' under another spelling, which its volume does not tell apart'
+  else
+    Result := 'the host directory already has ' + AHeld +
+      ', which its volume does not tell apart from ' + AName;
+end;
+
+{ Why a directory could not be asked how it spells AName. }
+function SpellingUnreadable(const AName, AError: string): string;
+begin
+  Result := 'the host directory could not be listed to check how it ' +
+    'spells ' + AName + ' (' + AError + ')';
+end;
+
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+{ The C library's directory streams, opened on a descriptor the caller holds
+  (POSIX.1-2008 fdopendir), so a listing reads the directory that descriptor
+  is and looks no name up again. FPC's own directory stream has another
+  layout on each host, and on Linux it is not the C library's, so entries
+  are read at the offsets of each host's struct dirent: glibc's dirent64
+  (readdir64), and the 64-bit-inode structs of macOS (whose x86_64 symbols
+  carry $INODE64) and of FreeBSD 12 and later. Each starts with its 64-bit
+  inode number. }
+const
+  {$IF DEFINED(LINUX)}
+  DIRENT_TYPE_OFFSET = 18;
+  DIRENT_NAME_OFFSET = 19;
+  {$ELSEIF DEFINED(DARWIN)}
+  DIRENT_TYPE_OFFSET = 20;
+  DIRENT_NAME_OFFSET = 21;
+  {$ELSEIF DEFINED(FREEBSD)}
+  DIRENT_TYPE_OFFSET = 18;
+  DIRENT_NAME_OFFSET = 24;
+  {$ELSE}
+    {$ERROR Declare this host's struct dirent offsets in FileUtils}
+  {$IFEND}
+  { d_type, the same on all three hosts: DT_UNKNOWN, DT_DIR, DT_REG and
+    DT_LNK; every other value is a FIFO, a device, a socket or a whiteout. }
+  DIRENT_UNKNOWN = 0;
+  DIRENT_DIRECTORY = 4;
+  DIRENT_REGULAR_FILE = 8;
+  DIRENT_LINK = 10;
+
+function HostFdOpenDir(ADescriptor: cint): Pointer; cdecl;
+  external 'c' name
+  {$IF DEFINED(DARWIN) AND DEFINED(CPUX86_64)}'fdopendir$INODE64'
+  {$ELSE}'fdopendir'{$IFEND};
+function HostReadDir(AStream: Pointer): PByte; cdecl;
+  external 'c' name
+  {$IF DEFINED(LINUX)}'readdir64'
+  {$ELSEIF DEFINED(DARWIN) AND DEFINED(CPUX86_64)}'readdir$INODE64'
+  {$ELSE}'readdir'{$IFEND};
+procedure HostRewindDir(AStream: Pointer); cdecl;
+  external 'c' name
+  {$IF DEFINED(DARWIN) AND DEFINED(CPUX86_64)}'rewinddir$INODE64'
+  {$ELSE}'rewinddir'{$IFEND};
+function HostCloseDir(AStream: Pointer): cint; cdecl;
+  external 'c' name 'closedir';
+
+{ A stream over the directory ADescriptor is, from its start. ADescriptor
+  stays open, and is not moved: the stream reads a duplicate. False, with
+  AError, when no stream could be made. }
+function OpenHeldStream(const ADescriptor: cint; out AStream: Pointer;
+  out AError: string): Boolean;
+var
+  Duplicate: cint;
+begin
+  AStream := nil;
+  AError := '';
+  Duplicate := fpDup(ADescriptor);
+  if Duplicate < 0 then
+  begin
+    AError := SysErrorMessage(fpgeterrno);
+    Exit(False);
+  end;
+  AStream := HostFdOpenDir(Duplicate);
+  if AStream = nil then
+  begin
+    AError := SysErrorMessage(fpgetCerrno);
+    fpClose(Duplicate);
+    Exit(False);
+  end;
+  { the duplicate shares the held descriptor's offset, which an earlier
+    listing of it left at the end }
+  HostRewindDir(AStream);
+  Result := True;
+end;
+
+{ The stream's next entry other than `.` and `..`, nil at the end. False,
+  with AError, when the host failed to read further: readdir answers nil at
+  the end and on an error alike, and only errno tells them apart. The entry
+  is valid until the next call. }
+function NextHeldEntry(const AStream: Pointer; out AEntry: PByte;
+  out AError: string): Boolean;
+var
+  Name: PAnsiChar;
+  ErrorNumber: cint;
+begin
+  AError := '';
+  repeat
+    fpsetCerrno(0);
+    AEntry := HostReadDir(AStream);
+    if AEntry = nil then
+    begin
+      ErrorNumber := fpgetCerrno;
+      if ErrorNumber <> 0 then
+      begin
+        AError := SysErrorMessage(ErrorNumber);
+        Exit(False);
+      end;
+      Exit(True);
+    end;
+    Name := PAnsiChar(AEntry + DIRENT_NAME_OFFSET);
+  until not ((Name[0] = '.') and ((Name[1] = #0) or
+    ((Name[1] = '.') and (Name[2] = #0))));
+  Result := True;
+end;
+
+function HeldEntryName(const AEntry: PByte): PAnsiChar; inline;
+begin
+  Result := PAnsiChar(AEntry + DIRENT_NAME_OFFSET);
+end;
+
+function HeldEntryInode(const AEntry: PByte): QWord; inline;
+begin
+  Result := PQWord(AEntry)^;
+end;
+
+{ The bytes of the C string AName. }
+function NameBytesOf(const AName: PAnsiChar): TBytes;
+var
+  NameLength: Integer;
+begin
+  NameLength := StrLen(AName);
+  SetLength(Result, NameLength);
+  if NameLength > 0 then
+    Move(AName^, Result[0], NameLength);
+end;
+
+{ The kind of the entry AName of the held directory whose path is
+  ADirectoryPath, by its d_type, or for a host that gave none, by a look at
+  its path that does not follow a link at it. }
+function HeldEntryKind(const AType: Byte; const ADirectoryPath: string;
+  const AName: PAnsiChar): THostEntryKind;
+var
+  PathBytes: TBytes;
+  ErrorOffset, Length0, NameLength: Integer;
+  Info: Stat;
+begin
+  case AType of
+    DIRENT_DIRECTORY:
+      Exit(hekDirectory);
+    DIRENT_REGULAR_FILE:
+      Exit(hekRegularFile);
+    DIRENT_LINK:
+      Exit(hekLink);
+    DIRENT_UNKNOWN:
+      ;
+  else
+    Exit(hekOther);
+  end;
+  Result := hekUnknown;
+  if not TryEncodeUTF8NullTerminated(
+     IncludeTrailingPathDelimiter(ADirectoryPath), PathBytes, ErrorOffset) then
+    Exit;
+  Length0 := Length(PathBytes) - 1;
+  NameLength := StrLen(AName);
+  SetLength(PathBytes, Length0 + NameLength + 1);
+  Move(AName^, PathBytes[Length0], NameLength + 1);
+  if fpLStat(PAnsiChar(@PathBytes[0]), Info) <> 0 then
+    Exit;
+  if fpS_ISLNK(Info.st_mode) then
+    Result := hekLink
+  else if fpS_ISDIR(Info.st_mode) then
+    Result := hekDirectory
+  else if fpS_ISREG(Info.st_mode) then
+    Result := hekRegularFile
+  else
+    Result := hekOther;
+end;
+
+{ Opens the directory AName names relative to ADirectory (HOST_AT_FDCWD for
+  a path) without following a link at it. AOneName says AName is one name
+  in a held directory, where ELOOP (EMLINK on FreeBSD) can only mean a link
+  at it. macOS answers ENOTDIR for a link opened as a directory, and a
+  whole path's ELOOP can be a loop among its ancestors, so otherwise APath
+  is looked at without following its last name to tell a link apart. That
+  look only names the refusal: nothing is opened by it. }
+function OpenDirectoryAt(const ADirectory: cint; const AName, APath: string;
+  const AOneName: Boolean; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+var
+  NameBytes, PathBytes: TBytes;
+  ErrorOffset: Integer;
+  Descriptor, ErrorNumber: cint;
+  Info: Stat;
+begin
+  AHold.Path := APath;
+  AHold.Descriptor := -1;
+  AError := '';
+  if not TryEncodeUTF8NullTerminated(AName, NameBytes, ErrorOffset) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit(hdoFailed);
+  end;
+  Descriptor := HostOpenAt(ADirectory, PAnsiChar(@NameBytes[0]),
+    O_RDONLY or HOST_O_DIRECTORY or HOST_O_NOFOLLOW or HOST_O_CLOEXEC);
+  if Descriptor < 0 then
+  begin
+    ErrorNumber := fpgetCerrno;
+    AError := SysErrorMessage(ErrorNumber);
+    if AOneName and ((ErrorNumber = ESysELOOP) or
+       (ErrorNumber = ESysEMLINK)) then
+    begin
+      AError := SYMBOLIC_LINK;
+      Exit(hdoLink);
+    end;
+    if TryEncodeUTF8NullTerminated(ExcludeTrailingHostPathDelimiter(APath),
+       PathBytes, ErrorOffset) and
+       (fpLStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
+       fpS_ISLNK(Info.st_mode) then
+    begin
+      AError := SYMBOLIC_LINK;
+      Exit(hdoLink);
+    end;
+    Exit(hdoFailed);
+  end;
+  AHold.Descriptor := Descriptor;
+  Result := hdoOpened;
+end;
+
+function OpenHostDirectory(const APath: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+begin
+  Result := OpenDirectoryAt(HOST_AT_FDCWD,
+    ExcludeTrailingHostPathDelimiter(APath), APath, False, AHold, AError);
+end;
+
+function OpenHostDirectoryBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+begin
+  if not IsSingleHostName(AName) then
+  begin
+    AHold.Path := AParent.Path;
+    AHold.Descriptor := -1;
+    AError := 'not a single name';
+    Exit(hdoFailed);
+  end;
+  Result := OpenDirectoryAt(AParent.Descriptor, AName,
+    IncludeTrailingPathDelimiter(AParent.Path) + AName, True, AHold, AError);
+end;
+
+procedure CloseHostDirectory(var AHold: THostDirectoryHold);
+begin
+  if AHold.Descriptor >= 0 then
+    fpClose(AHold.Descriptor);
+  AHold.Descriptor := -1;
+end;
+
+function ListHeldHostDirectory(const AHold: THostDirectoryHold;
+  out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+var
+  Stream: Pointer;
+  Entry: PByte;
+  NameBytes: TBytes;
+  Count, ErrorOffset: Integer;
+begin
+  AEntries := nil;
+  if not OpenHeldStream(AHold.Descriptor, Stream, AError) then
+    Exit(False);
+  Count := 0;
+  try
+    repeat
+      if not NextHeldEntry(Stream, Entry, AError) then
+      begin
+        AEntries := nil;
+        Exit(False);
+      end;
+      if Entry = nil then
+        Break;
+      NameBytes := NameBytesOf(HeldEntryName(Entry));
+      if Count = Length(AEntries) then
+        SetLength(AEntries, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
+      AEntries[Count].HasText := TryDecodeUTF8(NameBytes, AEntries[Count].Name,
+        ErrorOffset);
+      if not AEntries[Count].HasText then
+        AEntries[Count].Name := HostNameBytesForMessage(NameBytes);
+      AEntries[Count].Kind := HeldEntryKind(Entry[DIRENT_TYPE_OFFSET],
+        AHold.Path, HeldEntryName(Entry));
+      Inc(Count);
+    until False;
+  finally
+    HostCloseDir(Stream);
+  end;
+  SetLength(AEntries, Count);
+  Result := True;
+end;
+
+function ReadRegularHostFileBytesBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out ABytes: TBytes;
+  out AError: string): TRegularHostFileRead;
+var
+  NameBytes, PathBytes: TBytes;
+  ErrorOffset: Integer;
+  Handle: cint;
+begin
+  ABytes := nil;
+  AError := '';
+  if not IsSingleHostName(AName) then
+  begin
+    AError := 'not a single name';
+    Exit(rhfFailed);
+  end;
+  if not TryEncodeUTF8NullTerminated(AName, NameBytes, ErrorOffset) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit(rhfFailed);
+  end;
+  Handle := HostOpenAt(AParent.Descriptor, PAnsiChar(@NameBytes[0]),
+    O_RDONLY or O_NONBLOCK or HOST_O_NOFOLLOW or HOST_O_CLOEXEC);
+  if Handle < 0 then
+  begin
+    if not TryEncodeUTF8NullTerminated(
+       IncludeTrailingPathDelimiter(AParent.Path) + AName, PathBytes,
+       ErrorOffset) then
+      PathBytes := nil;
+    Exit(OpenFailure(fpgetCerrno, True, PathBytes, AError));
+  end;
+  Result := ReadOpenedRegularFile(Handle, ABytes, AError);
+end;
+
+{ The device and inode of the open directory ADirectory, for
+  THostSpellingCache. }
+function HeldDirectoryKey(const ADirectory: cint; out ADevice,
+  AInode: QWord): Boolean;
+var
+  Info: Stat;
+begin
+  Result := fpFStat(ADirectory, Info) = 0;
+  ADevice := QWord(Info.st_dev);
+  AInode := QWord(Info.st_ino);
+end;
+
+{ Records in ASpellings that a write created the name ANameBytes (with its
+  terminating NUL) in the open directory ADirectory. }
+procedure SpellingCreated(const ASpellings: THostSpellingCache;
+  const ADirectory: cint; const ANameBytes: TBytes);
+var
+  Device, Inode: QWord;
+  Name: RawByteString;
+begin
+  if (ASpellings = nil) or not HeldDirectoryKey(ADirectory, Device, Inode) then
+    Exit;
+  SetString(Name, PAnsiChar(@ANameBytes[0]), Length(ANameBytes) - 1);
+  ASpellings.Add(Device, Inode, Name);
+end;
+
+{ '' when the held directory ADirectory lists AName spelled exactly so, byte
+  for byte; else why AName, which a lookup in ADirectory found as the entry
+  whose inode is AInode, is not written. ASpellings, when given, answers a
+  name an earlier listing of the directory held exactly, and keeps the
+  listing this makes otherwise. }
+function HeldSpellingProblem(const ADirectory: cint; const AName: string;
+  const AInode: QWord; const ASpellings: THostSpellingCache): string;
+var
+  NameBytes: TBytes;
+  ErrorOffset, Count: Integer;
+  Stream: Pointer;
+  Entry: PByte;
+  Held, Error: string;
+  Name: RawByteString;
+  Names: array of RawByteString;
+  Device, Inode: QWord;
+  Keyed, Found: Boolean;
+begin
+  if not TryEncodeUTF8NullTerminated(AName, NameBytes, ErrorOffset) then
+    Exit(HOST_PATH_MALFORMED_REASON);
+  Keyed := (ASpellings <> nil) and
+    HeldDirectoryKey(ADirectory, Device, Inode);
+  if Keyed then
+  begin
+    SetString(Name, PAnsiChar(@NameBytes[0]), Length(NameBytes) - 1);
+    if ASpellings.Holds(Device, Inode, Name) then
+      Exit('');
+  end;
+  if not OpenHeldStream(ADirectory, Stream, Error) then
+    Exit(SpellingUnreadable(AName, Error));
+  Held := '';
+  Found := False;
+  Names := nil;
+  Count := 0;
+  try
+    repeat
+      if not NextHeldEntry(Stream, Entry, Error) then
+        Exit(SpellingUnreadable(AName, Error));
+      if Entry = nil then
+        Break;
+      if StrComp(HeldEntryName(Entry), PAnsiChar(@NameBytes[0])) = 0 then
+      begin
+        Found := True;
+        { without a cache to fill, the rest of the listing is not needed }
+        if not Keyed then
+          Exit('');
+      end
+      else if (Held = '') and (HeldEntryInode(Entry) = AInode) and
+         not TryDecodeUTF8(NameBytesOf(HeldEntryName(Entry)), Held,
+         ErrorOffset) then
+        Held := HostNameBytesForMessage(NameBytesOf(HeldEntryName(Entry)));
+      if Keyed then
+      begin
+        if Count = Length(Names) then
+          SetLength(Names, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
+        Names[Count] := HeldEntryName(Entry);
+        Inc(Count);
+      end;
+    until False;
+  finally
+    HostCloseDir(Stream);
+  end;
+  if Keyed then
+  begin
+    SetLength(Names, Count);
+    ASpellings.Store(Device, Inode, Names);
+  end;
+  if Found then
+    Exit('');
+  Result := HostSpellingProblem(AName, Held);
+end;
+{$ELSEIF DEFINED(MSWINDOWS)}
+const
+  { CreateFileW flags (winbase.h), and FILE_LIST_DIRECTORY or
+    FILE_READ_ATTRIBUTES. }
+  HELD_INVALID_FILE_ATTRIBUTES = DWORD($FFFFFFFF);
+  HELD_OPEN_REPARSE_POINT = $00200000;
+  HELD_BACKUP_SEMANTICS = $02000000;
+  HELD_DIRECTORY_ACCESS = $00000001 or $00000080;
+
+function OpenHeldDirectoryPath(const APath: string;
+  out AHold: THostDirectoryHold; out AError: string): THostDirectoryOpen;
+var
+  Handle: THandle;
+  Information: BY_HANDLE_FILE_INFORMATION;
+begin
+  AHold.Path := APath;
+  AHold.Handle := INVALID_HANDLE_VALUE;
+  AError := '';
+  if HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit(hdoFailed);
+  end;
+  { Without FILE_SHARE_DELETE: while the handle is held, nobody can rename,
+    delete or replace the directory or any directory on its path. }
+  Handle := CreateFileW(PWideChar(UnicodeString(
+    ExcludeTrailingHostPathDelimiter(APath))), HELD_DIRECTORY_ACCESS,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING,
+    HELD_BACKUP_SEMANTICS or HELD_OPEN_REPARSE_POINT, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    AError := SysErrorMessage(GetLastError);
+    Exit(hdoFailed);
+  end;
+  if not GetFileInformationByHandle(Handle, Information) then
+  begin
+    AError := SysErrorMessage(GetLastError);
+    CloseHandle(Handle);
+    Exit(hdoFailed);
+  end;
+  if (Information.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+  begin
+    CloseHandle(Handle);
+    AError := 'a symbolic link';
+    Exit(hdoLink);
+  end;
+  if (Information.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+  begin
+    CloseHandle(Handle);
+    AError := 'not a directory';
+    Exit(hdoFailed);
+  end;
+  AHold.Handle := Handle;
+  Result := hdoOpened;
+end;
+
+function OpenHostDirectory(const APath: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+begin
+  Result := OpenHeldDirectoryPath(APath, AHold, AError);
+end;
+
+function OpenHostDirectoryBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+begin
+  if not IsSingleHostName(AName) then
+  begin
+    AHold.Path := AParent.Path;
+    AHold.Handle := INVALID_HANDLE_VALUE;
+    AError := 'not a single name';
+    Exit(hdoFailed);
+  end;
+  Result := OpenHeldDirectoryPath(IncludeTrailingPathDelimiter(AParent.Path) +
+    AName, AHold, AError);
+end;
+
+procedure CloseHostDirectory(var AHold: THostDirectoryHold);
+begin
+  if AHold.Handle <> INVALID_HANDLE_VALUE then
+    CloseHandle(AHold.Handle);
+  AHold.Handle := INVALID_HANDLE_VALUE;
+end;
+
+function ReadRegularHostFileBytesBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out ABytes: TBytes;
+  out AError: string): TRegularHostFileRead;
+var
+  Path: string;
+  Handle: THandle;
+  Information: BY_HANDLE_FILE_INFORMATION;
+  Attributes: DWORD;
+begin
+  ABytes := nil;
+  AError := '';
+  if not IsSingleHostName(AName) or HostPathHasNul(AName) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit(rhfFailed);
+  end;
+  Path := IncludeTrailingPathDelimiter(AParent.Path) + AName;
+  { The file object itself, a reparse point as itself: what is checked is
+    what is read. }
+  Handle := CreateFileW(PWideChar(UnicodeString(Path)), GENERIC_READ,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+    OPEN_EXISTING, HELD_OPEN_REPARSE_POINT, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    AError := SysErrorMessage(GetLastError);
+    Attributes := GetFileAttributesW(PWideChar(UnicodeString(Path)));
+    if Attributes = HELD_INVALID_FILE_ATTRIBUTES then
+      Exit(rhfFailed);
+    if (Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+    begin
+      AError := 'a symbolic link';
+      Exit(rhfLink);
+    end;
+    if (Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+    begin
+      AError := 'not a regular file';
+      Exit(rhfNotRegularFile);
+    end;
+    Exit(rhfFailed);
+  end;
+  try
+    if not GetFileInformationByHandle(Handle, Information) then
+    begin
+      AError := SysErrorMessage(GetLastError);
+      Exit(rhfFailed);
+    end;
+    if (Information.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+    begin
+      AError := 'a symbolic link';
+      Exit(rhfLink);
+    end;
+    if (Information.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+    begin
+      AError := 'not a regular file';
+      Exit(rhfNotRegularFile);
+    end;
+    if not ReadHostHandleBytes(Handle, ABytes, AError) then
+      Exit(rhfFailed);
+    Result := rhfRead;
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+{$ELSE}
+function OpenHostDirectory(const APath: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+begin
+  AHold.Path := APath;
+  AError := '';
+  if HostDirectoryExists(APath) then
+    Exit(hdoOpened);
+  AError := 'not a directory';
+  Result := hdoFailed;
+end;
+
+function OpenHostDirectoryBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out AHold: THostDirectoryHold;
+  out AError: string): THostDirectoryOpen;
+begin
+  if not IsSingleHostName(AName) then
+  begin
+    AHold.Path := AParent.Path;
+    AError := 'not a single name';
+    Exit(hdoFailed);
+  end;
+  Result := OpenHostDirectory(IncludeTrailingPathDelimiter(AParent.Path) +
+    AName, AHold, AError);
+end;
+
+procedure CloseHostDirectory(var AHold: THostDirectoryHold);
+begin
+end;
+
+function ReadRegularHostFileBytesBeneath(const AParent: THostDirectoryHold;
+  const AName: string; out ABytes: TBytes;
+  out AError: string): TRegularHostFileRead;
+begin
+  if not IsSingleHostName(AName) then
+  begin
+    ABytes := nil;
+    AError := 'not a single name';
+    Exit(rhfFailed);
+  end;
+  Result := ReadRegularHostFileBytes(IncludeTrailingPathDelimiter(
+    AParent.Path) + AName, ABytes, AError);
+end;
+{$IFEND}
+
+{$IF NOT DEFINED(UNIX) OR DEFINED(LAKON)}
+{ '' when APath does not exist, or exists spelled as AName, its last name:
+  FindFirst on a name without a wildcard answers the name as the directory
+  holds it, also when the lookup found it under another spelling (letter
+  case, a short 8.3 name, trailing dots or spaces Windows drops). Else why a
+  write to AName there is refused. }
+function FoundSpellingProblem(const APath, AName: string): string;
+var
+  SearchRec: TSearchRec;
+begin
+  Result := '';
+  if FindFirst(APath, faAnyFile, SearchRec) <> 0 then
+    Exit;
+  try
+    if SearchRec.Name <> AName then
+      Result := HostSpellingProblem(AName, SearchRec.Name);
+  finally
+    FindClose(SearchRec);
+  end;
+end;
+
+{ Windows and the WebAssembly builds list through FindFirst, by the held
+  directory's path, which cannot change while it is held on Windows and has
+  no links to change it on WebAssembly. FindFirst and FindNext answer the
+  system's error code, so the end of the listing (ERROR_NO_MORE_FILES) is
+  told apart from a failure; an empty directory with no `.` entry, such as
+  the root of some volumes, answers ERROR_FILE_NOT_FOUND at once. }
+function ListHeldHostDirectory(const AHold: THostDirectoryHold;
+  out AEntries: THostDirectoryEntries; out AError: string): Boolean;
+const
+  HELD_FILE_NOT_FOUND = 2;
+  HELD_NO_MORE_FILES = 18;
+var
+  SearchRec: TSearchRec;
+  Count, Code: Integer;
+begin
+  AEntries := nil;
+  AError := '';
+  if HostPathHasNul(AHold.Path) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit(False);
+  end;
+  Code := FindFirst(IncludeTrailingPathDelimiter(AHold.Path) + '*',
+    faAnyFile, SearchRec);
+  if Code <> 0 then
+  begin
+    {$IFDEF MSWINDOWS}
+    if Code = HELD_FILE_NOT_FOUND then
+      Exit(True);
+    AError := SysErrorMessage(Code);
+    Exit(False);
+    {$ELSE}
+    Exit(True);
+    {$ENDIF}
+  end;
+  Count := 0;
+  try
+    repeat
+      if (SearchRec.Name <> '.') and (SearchRec.Name <> '..') then
+      begin
+        if Count = Length(AEntries) then
+          SetLength(AEntries, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
+        AEntries[Count].Name := SearchRec.Name;
+        AEntries[Count].HasText := True;
+        if (SearchRec.Attr and faSymLink) <> 0 then
+          AEntries[Count].Kind := hekLink
+        else if (SearchRec.Attr and faDirectory) <> 0 then
+          AEntries[Count].Kind := hekDirectory
+        else
+          AEntries[Count].Kind := hekRegularFile;
+        Inc(Count);
+      end;
+      Code := FindNext(SearchRec);
+    until Code <> 0;
+  finally
+    FindClose(SearchRec);
+  end;
+  {$IFDEF MSWINDOWS}
+  if Code <> HELD_NO_MORE_FILES then
+  begin
+    AError := SysErrorMessage(Code);
+    AEntries := nil;
+    Exit(False);
+  end;
+  {$ENDIF}
+  SetLength(AEntries, Count);
+  Result := True;
+end;
+{$IFEND}
+
+function ListHostDirectory(const ADirectory: string;
+  out AEntries: THostDirectoryEntries): Boolean;
+var
+  Hold: THostDirectoryHold;
+  Error: string;
+begin
+  AEntries := nil;
+  if HostPathHasNul(ADirectory) or
+     (OpenHostDirectory(ADirectory, Hold, Error) <> hdoOpened) then
+    Exit(False);
+  try
+    Result := ListHeldHostDirectory(Hold, AEntries, Error);
+  finally
+    CloseHostDirectory(Hold);
+  end;
+end;
+
 {$IFDEF MSWINDOWS}
 type
   { FILE_ID_INFO: a 64-bit volume serial number and a 128-bit file ID. }
@@ -2371,6 +3367,16 @@ function ReplaceHostFileBeneath(const ARoot: string;
   const ARootIdentity: THostDirectoryIdentity;
   const ARelativePath, ATemporarySuffix: string; const ABytes: TBytes;
   out AError: string): Boolean;
+begin
+  Result := ReplaceHostFileBeneath(ARoot, ARootIdentity, ARelativePath,
+    ATemporarySuffix, MaxInt, nil, ABytes, AError);
+end;
+
+function ReplaceHostFileBeneath(const ARoot: string;
+  const ARootIdentity: THostDirectoryIdentity;
+  const ARelativePath, ATemporarySuffix: string;
+  const AFirstExactName: Integer; const ASpellings: THostSpellingCache;
+  const ABytes: TBytes; out AError: string): Boolean;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 var
   Parts: TStringList;
@@ -2444,8 +3450,9 @@ begin
         O_RDONLY or HOST_O_DIRECTORY or HOST_O_NOFOLLOW);
       if (Next < 0) and (fpgetCerrno = ESysENOENT) then
       begin
-        HostMkdirAt(Directory, PAnsiChar(@NameBytes[0]),
-          BENEATH_DIRECTORY_MODE);
+        if HostMkdirAt(Directory, PAnsiChar(@NameBytes[0]),
+           BENEATH_DIRECTORY_MODE) = 0 then
+          SpellingCreated(ASpellings, Directory, NameBytes);
         Next := HostOpenAt(Directory, PAnsiChar(@NameBytes[0]),
           O_RDONLY or HOST_O_DIRECTORY or HOST_O_NOFOLLOW);
       end;
@@ -2453,6 +3460,19 @@ begin
       begin
         AError := Parts[I] + ' is a symbolic link or not a directory';
         Exit;
+      end;
+      if I >= AFirstExactName then
+      begin
+        if fpFStat(Next, Info) <> 0 then
+          AError := SysErrorMessage(fpgeterrno)
+        else
+          AError := HeldSpellingProblem(Directory, Parts[I],
+            QWord(Info.st_ino), ASpellings);
+        if AError <> '' then
+        begin
+          fpClose(Next);
+          Exit;
+        end;
       end;
       fpClose(Directory);
       Directory := Next;
@@ -2466,13 +3486,16 @@ begin
       O_RDONLY or HOST_O_NOFOLLOW or O_NONBLOCK);
     if Handle >= 0 then
     begin
-      if (fpFStat(Handle, Info) = 0) and not fpS_ISREG(Info.st_mode) then
-      begin
-        fpClose(Handle);
-        AError := 'the target is not a regular file';
-        Exit;
-      end;
+      if fpFStat(Handle, Info) <> 0 then
+        AError := SysErrorMessage(fpgeterrno)
+      else if not fpS_ISREG(Info.st_mode) then
+        AError := 'the target is not a regular file'
+      else if Parts.Count - 1 >= AFirstExactName then
+        AError := HeldSpellingProblem(Directory, Leaf, QWord(Info.st_ino),
+          ASpellings);
       fpClose(Handle);
+      if AError <> '' then
+        Exit;
     end
     else if fpgetCerrno <> ESysENOENT then
     begin
@@ -2528,7 +3551,10 @@ begin
     begin
       if HostRenameAt(Directory, PAnsiChar(@TemporaryBytes[0]), Directory,
          PAnsiChar(@NameBytes[0])) = 0 then
-        Result := True
+      begin
+        Result := True;
+        SpellingCreated(ASpellings, Directory, NameBytes);
+      end
       else
         AError := SysErrorMessage(fpgetCerrno);
     end;
@@ -2597,6 +3623,12 @@ begin
       begin
         AError := Parts[I] + ' is a symbolic link';
         Exit;
+      end;
+      if I >= AFirstExactName then
+      begin
+        AError := FoundSpellingProblem(Path, Parts[I]);
+        if AError <> '' then
+          Exit;
       end;
       if I < Parts.Count - 1 then
       begin
