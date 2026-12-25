@@ -1050,8 +1050,16 @@ type
     procedure RefuseForHead(const AToken: TGocciaToken);
     function SkipUnsupportedLoop(const AMessage, ASuggestion: string;
       const ALine, AColumn, AHeadStart: Integer): TGocciaStatement;
+    function ReadsTraditionalForHeads: Boolean; inline;
+    function ReadsForInHeads: Boolean; inline;
+    function ReadsVarForHeads: Boolean; inline;
+    function SkipLoopReadWhole(const AKindEnabled: Boolean;
+      const AKindMessage, AKindSuggestion: string;
+      const ALine, AColumn, AVarLine, AVarColumn,
+      AWarningsBefore: Integer): TGocciaStatement;
     function LooksLikeForInInitializerHead(const AScanInitializer: Boolean): Boolean;
-    function ParseTraditionalForBody(const ALine, AColumn: Integer;
+    function ParseTraditionalForBody(const ALine, AColumn,
+      AWarningsBefore: Integer;
       const AForInOnly: Boolean = False): TGocciaStatement;
     function WhileStatement: TGocciaStatement;
     function DoWhileStatement: TGocciaStatement;
@@ -1235,6 +1243,9 @@ const
     '''for...in'' loops are not supported by default in GocciaScript';
   SSuggestForInLoops =
     'Use Object.keys()/Object.entries() with for...of, or enable --compat-for-in-loop';
+  SVarDeclarationsDisabled =
+    '''var'' declarations are not supported in GocciaScript';
+  SSuggestLetOrConst = 'Use ''let'' or ''const'' instead';
 
 type
   TGocciaTokenTypeSet = set of TGocciaTokenType;
@@ -9907,8 +9918,7 @@ begin
 
   if not FVarDeclarationsEnabled then
   begin
-    AddUnsupportedFeatureWarning('''var'' declarations are not supported in GocciaScript',
-      'Use ''let'' or ''const'' instead',
+    AddUnsupportedFeatureWarning(SVarDeclarationsDisabled, SSuggestLetOrConst,
       Line, Column);
     SkipUntilSemicolon(ssmVarDeclaration);
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
@@ -10003,9 +10013,14 @@ var
   AfterLeftParen: Integer;
   DroppedGoalSensitiveAfterAwait: Boolean;
   Token: TGocciaToken;
+  // The warnings before the head, and where its `var` is, if it has one.
+  WarningsBefore, VarLine, VarColumn: Integer;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
+  WarningsBefore := FWarningCount;
+  VarLine := 0;
+  VarColumn := 0;
 
   // Try to parse for...of / for-await-of
   SavedCurrent := FCurrent;
@@ -10169,12 +10184,18 @@ begin
       BindingNameOffset := 0;
     end;
 
-    // Check for const/let/var binding
+    // Check for const/let/var binding. Warning recovery reads a `var` head
+    // while `var` is off as well, and skips its loop (SkipLoopReadWhole).
     if IsForHeadLexicalDeclarationStart or
-       (FVarDeclarationsEnabled and Check(gttVar)) then
+       (ReadsVarForHeads and Check(gttVar)) then
     begin
       IsConst := Check(gttConst);
-      IsVar := FVarDeclarationsEnabled and Check(gttVar);
+      IsVar := ReadsVarForHeads and Check(gttVar);
+      if IsVar then
+      begin
+        VarLine := Peek.StartLine;
+        VarColumn := Peek.Column;
+      end;
       Advance; // consume const/let/var
       // A binding follows, and no expression starts there: a `/` is an
       // operator (AsksAsOperator), which the scan below reads on past.
@@ -10219,8 +10240,8 @@ begin
       else
       begin
         RewindTo(SavedCurrent);
-        if FTraditionalForLoopsEnabled then
-          Exit(ParseTraditionalForBody(Line, Column));
+        if ReadsTraditionalForHeads then
+          Exit(ParseTraditionalForBody(Line, Column, WarningsBefore));
         Exit(SkipUnsupportedLoop(STraditionalForLoopsDisabled,
           SSuggestTraditionalForLoops, Line, Column, SavedCurrent));
       end;
@@ -10262,7 +10283,7 @@ begin
             Line, Column, FFileName, FSourceLines,
             'Use ''for await...of'' for async iteration or ''for...in'' for property enumeration');
 
-        if not FForInLoopsEnabled then
+        if not ReadsForInHeads then
           Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
             Line, Column, SavedCurrent));
 
@@ -10270,6 +10291,15 @@ begin
         IterableExpr := Expression;
         Consume(gttRightParen, 'Expected ")" after for...in expression',
           SSuggestCloseParenForOf);
+
+        Result := SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
+          SSuggestForInLoops, Line, Column, VarLine, VarColumn, WarningsBefore);
+        if Assigned(Result) then
+        begin
+          BindingPattern.Free;
+          IterableExpr.Free;
+          Exit;
+        end;
 
         BodyStmt := IterationBodyStatement;
         RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -10288,6 +10318,17 @@ begin
         IterableExpr := Assignment;
         Consume(gttRightParen, 'Expected ")" after for...of expression',
           SSuggestCloseParenForOf);
+
+        // for...of loops are always on: only a `var` head may be off
+        Result := SkipLoopReadWhole(True, '', '', Line, Column, VarLine,
+          VarColumn, WarningsBefore);
+        if Assigned(Result) then
+        begin
+          BindingPattern.Free;
+          MatchPattern.Free;
+          IterableExpr.Free;
+          Exit;
+        end;
 
         BodyStmt := IterationBodyStatement;
         RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -10328,10 +10369,10 @@ begin
            not IsAwait and EffectiveNonStrictModeEnabled then
         begin
           RewindTo(SavedCurrent);
-          if not FForInLoopsEnabled and LooksLikeForInInitializerHead(True) then
+          if not ReadsForInHeads and LooksLikeForInInitializerHead(True) then
             Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
               Line, Column, SavedCurrent));
-          Exit(ParseTraditionalForBody(Line, Column, True));
+          Exit(ParseTraditionalForBody(Line, Column, WarningsBefore, True));
         end;
         RefuseForHead(Peek);
       end;
@@ -10351,7 +10392,7 @@ begin
          (ClassifyForHead(FCurrent, False, False) = fhkLoop) then
       begin
         RewindTo(SavedCurrent);
-        Exit(ParseTraditionalForBody(Line, Column));
+        Exit(ParseTraditionalForBody(Line, Column, WarningsBefore));
       end;
 
       TargetExpr := Call;
@@ -10369,7 +10410,7 @@ begin
             Line, Column, FFileName, FSourceLines,
             'Use ''for await...of'' for async iteration or ''for...in'' for property enumeration');
 
-        if not FForInLoopsEnabled then
+        if not ReadsForInHeads then
           Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
             Line, Column, SavedCurrent));
 
@@ -10378,6 +10419,15 @@ begin
         IterableExpr := Expression;
         Consume(gttRightParen, 'Expected ")" after for...in expression',
           SSuggestCloseParenForOf);
+
+        Result := SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
+          SSuggestForInLoops, Line, Column, 0, 0, WarningsBefore);
+        if Assigned(Result) then
+        begin
+          AssignmentTarget.Free;
+          IterableExpr.Free;
+          Exit;
+        end;
 
         BodyStmt := IterationBodyStatement;
         RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -10466,9 +10516,9 @@ begin
     RewindTo(SavedCurrent);
   end;
 
-  if FTraditionalForLoopsEnabled then
+  if ReadsTraditionalForHeads then
   begin
-    Result := ParseTraditionalForBody(Line, Column);
+    Result := ParseTraditionalForBody(Line, Column, WarningsBefore);
     Exit;
   end;
 
@@ -10484,7 +10534,7 @@ begin
      EffectiveNonStrictModeEnabled and
      LooksLikeForInInitializerHead(FWarningUnsupportedFeatures) then
   begin
-    Result := ParseTraditionalForBody(Line, Column, True);
+    Result := ParseTraditionalForBody(Line, Column, WarningsBefore, True);
     Exit;
   end;
 
@@ -10516,6 +10566,54 @@ begin
   AddUnsupportedFeatureWarning(AMessage, ASuggestion, ALine, AColumn);
   RewindTo(AHeadStart);
   SkipBalancedParens;
+  SkipStatementOrBlock;
+  Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn));
+end;
+
+// Warning recovery reads every for head as the loop options and --compat-var
+// would read it, so that the head's own grammar decides which loop it is and
+// whether it is well formed, the same for a loop that is skipped and one that
+// runs. Without it a head of a kind that is off is that kind's error at `for`.
+function TGocciaParser.ReadsTraditionalForHeads: Boolean;
+begin
+  Result := FTraditionalForLoopsEnabled or FWarningUnsupportedFeatures;
+end;
+
+function TGocciaParser.ReadsForInHeads: Boolean;
+begin
+  Result := FForInLoopsEnabled or FWarningUnsupportedFeatures;
+end;
+
+function TGocciaParser.ReadsVarForHeads: Boolean;
+begin
+  Result := FVarDeclarationsEnabled or FWarningUnsupportedFeatures;
+end;
+
+// A loop whose head has been read whole, up to its ')', and which runs: nil.
+// One of a kind that is off (AKindEnabled False), or whose head declares with
+// the `var` at AVarLine:AVarColumn while `var` is off (AVarLine is 0 for no
+// `var`), is reached under warning recovery only. The warnings its head added
+// since there were AWarningsBefore are dropped, so that the loop is reported
+// once, as one skipped unread is; then come its kind's warning, at `for`, and
+// the `var` warning. Its body is stepped over as SkipUnsupportedLoop steps over
+// one, and an empty statement stands for the loop.
+function TGocciaParser.SkipLoopReadWhole(const AKindEnabled: Boolean;
+  const AKindMessage, AKindSuggestion: string;
+  const ALine, AColumn, AVarLine, AVarColumn,
+  AWarningsBefore: Integer): TGocciaStatement;
+var
+  VarOff: Boolean;
+begin
+  VarOff := (AVarLine > 0) and not FVarDeclarationsEnabled;
+  if AKindEnabled and not VarOff then
+    Exit(nil);
+  FWarningCount := AWarningsBefore;
+  SetLength(FWarnings, FWarningCount);
+  if not AKindEnabled then
+    AddUnsupportedFeatureWarning(AKindMessage, AKindSuggestion, ALine, AColumn);
+  if VarOff then
+    AddUnsupportedFeatureWarning(SVarDeclarationsDisabled, SSuggestLetOrConst,
+      AVarLine, AVarColumn);
   SkipStatementOrBlock;
   Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn));
 end;
@@ -10937,7 +11035,8 @@ begin
 end;
 
 function TGocciaParser.ParseTraditionalForBody(
-  const ALine, AColumn: Integer; const AForInOnly: Boolean): TGocciaStatement;
+  const ALine, AColumn, AWarningsBefore: Integer;
+  const AForInOnly: Boolean): TGocciaStatement;
 var
   InitStmt: TGocciaStatement;
   InExpr: TGocciaExpression;
@@ -10953,10 +11052,14 @@ var
   HeadStart: Integer;
   // The token after the first declared name.
   AfterFirstName: Integer;
+  // Where the head's `var` is, if it declares with one.
+  VarLine, VarColumn: Integer;
 begin
   InitStmt := nil;
   CondExpr := nil;
   UpdateExpr := nil;
+  VarLine := 0;
+  VarColumn := 0;
 
   HeadStart := FCurrent;
   AfterFirstName := FCurrent;
@@ -10969,11 +11072,16 @@ begin
     InitStmt := nil;
   end
   else if IsForHeadLexicalDeclarationStart or
-          (FVarDeclarationsEnabled and Check(gttVar)) then
+          (ReadsVarForHeads and Check(gttVar)) then
   begin
     DeclLine := Peek.StartLine;
     DeclColumn := Peek.Column;
     IsVarKeyword := Check(gttVar);
+    if IsVarKeyword then
+    begin
+      VarLine := DeclLine;
+      VarColumn := DeclColumn;
+    end;
     IsConst := Check(gttConst);
     Advance; // consume let/const/var
 
@@ -11070,9 +11178,9 @@ begin
     if IsVarKeyword and (VarCount = 1) and not Variables[0].IsPattern and
        Variables[0].HasInitializer and Check(gttIn) and
        EffectiveNonStrictModeEnabled and
-       (FForInLoopsEnabled or AForInOnly) then
+       (ReadsForInHeads or AForInOnly) then
     begin
-      if not FForInLoopsEnabled then
+      if not ReadsForInHeads then
       begin
         // The skip reads the head again and uses nothing parsed so far.
         Variables[0].Initializer.Free;
@@ -11084,6 +11192,15 @@ begin
       InExpr := Expression;
       Consume(gttRightParen, 'Expected ")" after for...in expression',
         SSuggestCloseParenForOf);
+      Result := SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
+        SSuggestForInLoops, ALine, AColumn, VarLine, VarColumn,
+        AWarningsBefore);
+      if Assigned(Result) then
+      begin
+        Variables[0].Initializer.Free;
+        InExpr.Free;
+        Exit;
+      end;
       HeadExprs := TObjectList<TGocciaExpression>.Create(True);
       HeadExprs.Add(TGocciaAssignmentExpression.Create(Variables[0].Name,
         Variables[0].Initializer, SourceSpanAtPosition(DeclLine, DeclColumn)));
@@ -11108,13 +11225,14 @@ begin
     // this parse stands: after the initializer an `of` would end it before a
     // `/` that makes it unsure of the head. With a `;`, where the head cannot
     // be read, or where the scan is not sure of it, the head is left to that
-    // loop, which stays behind --compat-traditional-for-loop. Under warning
-    // recovery that loop is skipped with its warning from the head's '(', as
-    // ForStatement skips one; the tokens read so far keep their goals
-    if AForInOnly then
+    // loop, which stays behind --compat-traditional-for-loop: it is that
+    // loop's error at `for`. Warning recovery reads it on as that loop's head,
+    // as it reads every head (ReadsTraditionalForHeads), and skips the loop
+    // once it is read, while that loop is off.
+    if AForInOnly and (ClassifyForHead(AfterFirstName, True, True) = fhkInOrOf) then
+      RefuseForHead(FTokens[AfterFirstName]);
+    if AForInOnly and not FWarningUnsupportedFeatures then
     begin
-      if ClassifyForHead(AfterFirstName, True, True) = fhkInOrOf then
-        RefuseForHead(FTokens[AfterFirstName]);
       for I := 0 to High(Variables) do
       begin
         Variables[I].Pattern.Free;
@@ -11187,6 +11305,17 @@ begin
     UpdateExpr := Expression;
   Consume(gttRightParen, 'Expected '')'' after for-update',
     SSuggestCloseParenExpression);
+
+  Result := SkipLoopReadWhole(FTraditionalForLoopsEnabled,
+    STraditionalForLoopsDisabled, SSuggestTraditionalForLoops, ALine, AColumn,
+    VarLine, VarColumn, AWarningsBefore);
+  if Assigned(Result) then
+  begin
+    InitStmt.Free;
+    CondExpr.Free;
+    UpdateExpr.Free;
+    Exit;
+  end;
 
   // ---- BODY ----
   BodyStmt := IterationBodyStatement;
