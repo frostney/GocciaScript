@@ -3164,6 +3164,15 @@ console.log("Class member modifiers, declare fields and a field's definite assig
       'Unexpected "@" after the type "number"', 2, 21],
     ["a decorator after a variable's type under ASI", "const dec = (v) => v;\nlet y: number @dec\nclass D {}\n", ASI,
       'Unexpected "@" after the type "number"', 2, 15],
+    // A line break ends a type before a '[', as in TypeScript, which reads
+    // `T[]` and `T[K]` only on one line; the missing ';' would erase the next
+    // member as an indexed access type.
+    ["a computed field on the line after a typed field without ASI", "class C { x: string\n[Symbol.iterator] = 1;\n}\n", [],
+      'Unexpected "[" after the type "string"', 2, 1],
+    ["a computed field on the line after an object type without ASI", "const k = \"q\";\nclass C { x: { q: number }\n[k]: number = 3; }\n", [],
+      'Unexpected "[" after a type', 3, 1],
+    ["an array type's [] on the line after its element type under ASI", "let x: Array<string\n[]> = [];\n", ASI,
+      'Unexpected "[" after the type "string"', 2, 1],
 
     // `declare` (#2727): what TypeScript's output for it would drop, and the
     // members TypeScript's checker refuses it on (TS1031, TS1243, TS18019).

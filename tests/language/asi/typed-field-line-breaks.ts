@@ -40,6 +40,15 @@ describe("typed fields under ASI", () => {
     expect(C.z).toBe(1);
   });
 
+  test("a computed field on the line after a typed field", () => {
+    const key = "k";
+    class C { x: string
+      [key] = 1
+      y: string[] }
+    expect(Object.keys(new C())).toEqual(["x", "k", "y"]);
+    expect(new C().k).toBe(1);
+  });
+
   test("a definite assignment assertion before a line break", () => {
     class C { x!: number
       y = 1 }

@@ -17653,6 +17653,15 @@ begin
     if (Token.TokenType = gttLeftParen) and PreviousEndsType and
        (not BracketStack.InObjectType or BracketStack.InMemberType) then
       RaiseUnexpectedAfterType(SSuggestCallAfterType);
+    // TypeScript reads `T[]` and `T[K]` only on one line: a line break before
+    // a '[' ends the type. Without ASI the '[' then starts what the missing
+    // ';' would erase as an indexed access type, such as the class's next
+    // member: `x: string` and then `[Symbol.iterator] = f;` on the next line.
+    if (Token.TokenType = gttLeftBracket) and PreviousEndsType and
+       Assigned(PreviousMeaningful) and
+       HasLineTerminatorBetween(PreviousMeaningful, Token) and
+       not StartsNextMember then
+      RaiseUnexpectedAfterType(SSuggestBracketAfterTypeLineBreak);
 
     // Before a member's ':' inside an object type (`m<out T>(): T`), '<'
     // opens the signature's type parameter list rather than type arguments.

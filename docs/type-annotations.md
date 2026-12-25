@@ -407,6 +407,8 @@ The `.` of a qualified name continues it from either side of a line break, in an
 
 A line break ends a complete type before a `(`, so a parenthesized statement on the line after an annotation or an asserted type is a statement of its own: `let count: number` followed by `(() => start())();` declares `count` and calls the function. Without ASI that source is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type).
 
+A line break ends a complete type before a `[` too, as in TypeScript, which reads `T[]` and `T[K]` only on one line: in a class body `x: string` followed by `[key] = 1` on the next line is two fields. Without ASI, and inside a type's brackets with it (`Array<string` followed by `[]>`), the `[` is `Unexpected "[" after the type "string"`.
+
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
 `as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
