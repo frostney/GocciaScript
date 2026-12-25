@@ -384,6 +384,8 @@ begin
       Thrown(Pending, 'throw');
     end;
     if not (RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+    { a module that threw after it had waited at a top-level await }
+    if EntryEvaluationFailed(H) then Thrown(H, 'throw');
     Done('ok', '', '', '');
   end;
   if not ReadTest262Source(TestFile, Src) then Done('harness', '', 'cannot read test', UnicodeString(TestFile));

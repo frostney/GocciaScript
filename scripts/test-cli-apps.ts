@@ -968,17 +968,18 @@ await section("Bare Loader: .mjs module inference...", async () => {
   }
 });
 
-await section("Bare Loader: a module that throws after a top-level await fails, however long it waited...", async () => {
-  for (const wait of ["await null;", "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;"]) {
-    const proc = spawnSync([BARE, "--source-type=module"], {
-      stdin: new TextEncoder().encode(`print("before");\n${wait}\nthrow new RangeError("late failure");\n`),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const output = proc.stdout.toString() + proc.stderr.toString();
-    if (proc.exitCode !== 1 || !output.includes("RangeError: late failure") || !output.startsWith("before\n"))
-      throw new Error(`Bare module that throws after \`${wait}\` should exit 1 with its error, exited ${proc.exitCode}:\n${output}`);
-  }
+await section("Bare Loader and Test262 Runner: a module that throws after a top-level await fails, however long it waited...", async () => {
+  for (const command of [[BARE, "--source-type=module"], [TEST262RUNNER, "--eval-host", "--source-type=module"]])
+    for (const wait of ["await null;", "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;"]) {
+      const proc = spawnSync(command, {
+        stdin: new TextEncoder().encode(`print("before");\n${wait}\nthrow new RangeError("late failure");\n`),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const output = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+      if (proc.exitCode === 0 || !output.includes("RangeError: late failure") || !output.startsWith("before\n"))
+        throw new Error(`${command.join(" ")}: a module that throws after \`${wait}\` should fail with its error, exited ${proc.exitCode}:\n${output}`);
+    }
 });
 
 await section("Bare Loader: for-in scope survives Goccia.gc...", async () => {
@@ -7030,6 +7031,14 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
         exitCode: 0,
         stdout: "handled",
         error: null,
+        module: true,
+      },
+      {
+        name: "older rejection than a module's own error after it waited",
+        source: 'Promise.reject(new Error("older"));\nawait Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;\nconsole.log("end of wait");\nthrow new RangeError("late failure");\n',
+        exitCode: 1,
+        stdout: "end of wait",
+        error: "RangeError: late failure",
         module: true,
       },
       {
