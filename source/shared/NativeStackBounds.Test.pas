@@ -34,6 +34,7 @@ type
     FSize: NativeUInt;
     FRTLLow: NativeUInt;
     FFound: Boolean;
+    FLimit: NativeUInt;
     FUsed: NativeUInt;
   protected
     procedure Execute; override;
@@ -52,15 +53,23 @@ begin
     Result := DeepestPosition(ALimit);
   { read after the call, so that the frame is there while the call runs }
   if Frame[Result mod FRAME_BYTES] <> 1 then
-    Result := 0;
+    Result := High(NativeUInt);
 end;
 
 procedure TStackThread.Execute;
+var
+  Deepest: NativeUInt;
 begin
   FFound := TryGetThreadStackBounds(FLow, FSize);
   FRTLLow := NativeUInt(StackBottom);
-  if FFound then
-    FUsed := NativeStackPosition - DeepestPosition(NativeStackLimit);
+  FLimit := NativeStackLimit;
+  { 0 when the bounds do not hold this frame: nothing would end the recursion }
+  if FLimit <> 0 then
+  begin
+    Deepest := DeepestPosition(FLimit);
+    if Deepest < NativeStackPosition then
+      FUsed := NativeStackPosition - Deepest;
+  end;
 end;
 
 function RanStackThread: TStackThread;
@@ -70,8 +79,9 @@ begin
   JoinThread(Result);
 end;
 
-{ Without stack checking the bounds are the thread's whole stack. A development build of this program has it, and it
-  ends the process past the RTL's StackBottom, so the bounds never reach below that (they never use it on Darwin). }
+{ Without stack checking the bounds are the thread's whole stack. A development build of this program checks the stack
+  and raises EStackOverflow past the RTL's StackBottom, so its bounds never reach below that (they never use it on
+  Darwin). }
 procedure TNativeStackBoundsTests.TestAThreadsBoundsHoldItsWholeStack;
 var
   Thread: TStackThread;
@@ -96,6 +106,7 @@ var
 begin
   Thread := RanStackThread;
   try
+    Expect<Boolean>(Thread.FLimit <> 0).ToBe(True);
     Expect<Boolean>(Thread.FUsed + NATIVE_STACK_RESERVE + THREAD_STACK_TOLERANCE >= Thread.FSize).ToBe(True);
   finally
     Thread.Free;

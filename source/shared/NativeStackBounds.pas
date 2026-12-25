@@ -334,13 +334,13 @@ end;
 // thread.
 //
 // StackBottom can lie above the bottom of the stack the thread has. The RTL
-// records no more than RLIMIT_STACK for a thread on Linux, and the
+// records no more than RLIMIT_STACK for a thread on Linux, and always the
 // executable's stack reserve on Windows, and glibc can hand a thread a cached
 // stack larger than the one asked for. Code compiled with stack checking
 // ({$S+} in Shared.inc: a build without -dPRODUCTION, such as a development
-// build of the Pascal tests) ends the process with a fatal "Stack overflow"
-// past StackBottom, so there it is the bottom. The programs are built with
-// -dPRODUCTION in both modes and use the whole stack.
+// build of the Pascal tests) raises EStackOverflow past StackBottom, so there
+// it is the bottom. The engine's programs are built with -dPRODUCTION in both
+// modes and use the whole stack.
 function TryGetThreadStackBounds(out ALow, ASize: NativeUInt): Boolean;
 {$IF DEFINED(FPC) AND NOT DEFINED(DARWIN) AND NOT DEFINED(LAKON)}
 var
