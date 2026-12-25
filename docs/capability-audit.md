@@ -152,10 +152,10 @@ report to it too.
 An exception the sink raises ends the run: `Aborted` in its result is
 `gaHostAbort`, and `TGocciaEngine.AuditDeliveryFailed` tells it from a host's
 own abort. The command-line programs report such a failure as
-`EGocciaCapabilityAuditDeliveryError`. Script-level `try`/`catch` and promise rejection handlers cannot
-intercept delivery failures. Hosts must treat delivery as part of the security
-contract: serialize concurrent calls when engines run on multiple threads, and
-do not swallow storage or transport failures.
+`EGocciaCapabilityAuditDeliveryError`. Script-level `try`/`catch` and promise
+rejection handlers cannot intercept delivery failures. Hosts must treat delivery
+as part of the security contract: serialize concurrent calls when engines run on
+multiple threads, and do not swallow storage or transport failures.
 
 ## CLI
 
