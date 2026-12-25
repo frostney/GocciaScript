@@ -153,17 +153,27 @@ function UniqueTempFileName(const APrefix: string): string;
 function RemoveTempTree(const APath: string): Boolean;
 
 type
-  // The three code pages the applications set together from the locale
-  // (ProcessEncoding), as UseProcessCodePage found them.
+  // The code pages the applications set from the locale (ProcessEncoding), as
+  // UseProcessCodePage found them.
   TProcessCodePages = record
-    System, FileSystem, RTLFileSystem: TSystemCodePage;
+    System, FileSystem, RTLFileSystem, Locale: TSystemCodePage;
   end;
 
-// Sets the file-system code pages to ACodePage, as a process started under
-// that locale has them, and gives back the three code pages as they were; the
-// system code page stays UTF-8 (ADR 0280). A test sets them for its own
-// duration and puts them back with RestoreProcessCodePages in a finally.
+// Makes ACodePage the locale's code page (ProcessEncoding.LocaleCodePage), as a
+// process started under that locale has it, and gives back the code pages as
+// they were. The system code page stays UTF-8 (ADR 0280) and so do the
+// file-system ones (ADR 0340): the locale's code page is the console's, the
+// command line's and the environment's. A test sets it for its own duration
+// and puts it back with RestoreProcessCodePages in a finally.
 function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
+
+// Makes ACodePage the file-system code pages and gives back the code pages as
+// they were, for a test of a guard against a file-system code page other than
+// UTF-8: no locale gives a process one since ADR 0340, while a guard still
+// refuses what such a code page would mangle. Put them back with
+// RestoreProcessCodePages in a finally.
+function UseFileSystemCodePage(
+  const ACodePage: TSystemCodePage): TProcessCodePages;
 procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
 
 {$IFDEF UNIX}
@@ -191,7 +201,8 @@ uses
     the applications do (ADR 0280) }
   FileUtils,
   NumericText,
-  OSErrors;
+  OSErrors,
+  ProcessEncoding;
 
 var
   CurrentDescribeSuite: TTestSuite;
@@ -212,9 +223,20 @@ begin
   Result.System := DefaultSystemCodePage;
   Result.FileSystem := DefaultFileSystemCodePage;
   Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
-  { the process holds text as UTF-8 under every locale (ADR 0280); only file
-    names, and the command line and environment read through
-    ProcessEncoding.TextFromLocaleBytes, take the locale's code page }
+  Result.Locale := LocaleCodePage;
+  { the process holds text and file names as UTF-8 under every locale (ADR
+    0280, ADR 0340); only the console, and the command line and environment
+    read through ProcessEncoding.TextFromLocaleBytes, take the locale's }
+  SetLocaleCodePage(ACodePage);
+end;
+
+function UseFileSystemCodePage(
+  const ACodePage: TSystemCodePage): TProcessCodePages;
+begin
+  Result.System := DefaultSystemCodePage;
+  Result.FileSystem := DefaultFileSystemCodePage;
+  Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
+  Result.Locale := LocaleCodePage;
   DefaultFileSystemCodePage := ACodePage;
   DefaultRTLFileSystemCodePage := ACodePage;
 end;
@@ -224,6 +246,7 @@ begin
   DefaultSystemCodePage := ASaved.System;
   DefaultFileSystemCodePage := ASaved.FileSystem;
   DefaultRTLFileSystemCodePage := ASaved.RTLFileSystem;
+  SetLocaleCodePage(ASaved.Locale);
 end;
 
 function UniqueTempFileName(const APrefix: string): string;

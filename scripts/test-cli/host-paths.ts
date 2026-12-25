@@ -12,7 +12,3 @@ export const UTF8_LOCALE = { LC_ALL: "en_US.UTF-8" };
 
 /** The reason a refusal gives after the path, as FileUtils' HostPathRefusal and HostPathCodePageRefusal word it. */
 export const MALFORMED_PATH = "(the path has an embedded NUL or an unpaired surrogate)";
-export const PATH_NOT_IN_ENCODING =
-  "(a path with a non-ASCII character is not opened under this locale's single-byte encoding)";
-export const PATH_NOT_IN_CODE_PAGE =
-  "(the path has a character that this locale's encoding cannot spell)";

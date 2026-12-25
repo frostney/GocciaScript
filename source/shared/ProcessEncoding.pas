@@ -29,12 +29,15 @@
 
   On Linux and macOS this unit installs a string manager of its own that
   converts between UTF-16 and UTF-8 (or the locale's ASCII or Latin code page)
-  directly, without cwstring's setlocale and iconv. File names and the
-  standard text files use the locale's code page, and the command line and
-  environment variables arrive in it, so they are decoded with
-  TextFromLocaleBytes. On WASI, whose runtime library has no string manager
-  at all, it installs the same one, with UTF-8 as every code page and no
-  iconv. }
+  directly, without cwstring's setlocale and iconv. File names are UTF-8 in
+  every locale, so every file call of the RTL sends, and every name it reads
+  back is, the UTF-8 bytes of the path's text
+  (docs/adr/0340-a-file-name-is-utf-8-in-every-locale.md). The standard text
+  files use the locale's code page, and the command line and environment
+  variables arrive in it, so they are decoded with TextFromLocaleBytes; a path
+  among them is read from its own bytes instead (FileUtils). On WASI, whose
+  runtime library has no string manager at all, it installs the same one,
+  with UTF-8 as every code page and no iconv. }
 
 unit ProcessEncoding;
 
@@ -42,17 +45,49 @@ unit ProcessEncoding;
 
 interface
 
+{ The code page the system exchanges text in on Linux and macOS: the
+  console's, the command line's and the environment's, as the locale names
+  it (UTF-8, ASCII, ISO-8859-1 or ISO-8859-15). File names are UTF-8 whatever
+  it is. UTF-8 on Windows and WASI. }
+function LocaleCodePage: TSystemCodePage;
+
+{ Makes ACodePage the locale's code page for this process, as if it had been
+  started under such a locale; LocaleCodePage gives it back. For a test that
+  simulates a locale (TestingPascalLibrary.UseProcessCodePage): a program
+  takes the locale's code page from its environment when it starts. }
+procedure SetLocaleCodePage(const ACodePage: TSystemCodePage);
+
 { The text of ABytes, which the system gave in the locale's code page (a
-  command-line argument or an environment variable on Linux and macOS): the
-  locale's code page is DefaultFileSystemCodePage, which file names use too. A
+  command-line argument or an environment variable on Linux and macOS). A
   byte that code page does not define becomes U+FFFD. On Windows and WASI the
   bytes are UTF-8. }
 function TextFromLocaleBytes(const ABytes: RawByteString): string;
+
+{ AText as bytes in the locale's code page, for a child's environment (a
+  character the code page lacks becomes '?'). On Windows and WASI UTF-8. }
+function LocaleBytesOfText(const AText: string): RawByteString;
+
+{ The bytes of the environment variable AName ('' when it is not set), as
+  the system gave them: on Linux and macOS in the locale's code page, on
+  Windows the UTF-8 of its value. }
+function EnvironmentVariableBytes(const AName: string): RawByteString;
+
+{ The bytes of the command-line argument AIndex, as the system gave them:
+  on Linux and macOS in the locale's code page, on Windows the UTF-8 of the
+  argument. }
+function ParamBytes(const AIndex: Integer): RawByteString;
 
 { The environment variable AName's value as text ('' when it is not set): on
   Linux and macOS its bytes are in the locale's code page (TextFromLocaleBytes),
   where SysUtils.GetEnvironmentVariable would read them as UTF-8. }
 function LocaleEnvironmentVariable(const AName: string): string;
+
+{ The environment variable AName, which holds a path or a list of them
+  (HOME, PATH, TMPDIR), as text ('' when it is not set): on Linux and macOS
+  its bytes read as UTF-8 whatever the locale, as every file name is (ADR
+  0340), a byte outside a well-formed UTF-8 sequence as U+FFFD.
+  LocaleEnvironmentVariable reads a variable that holds text. }
+function EnvironmentHostPath(const AName: string): string;
 
 { ParamStr(AIndex) as text: on Linux and macOS the argument's bytes are in the
   locale's code page (TextFromLocaleBytes), where ParamStr would read them as
@@ -191,9 +226,38 @@ begin
   Result := SysUtils.GetEnvironmentVariable(AName);
 end;
 
+function EnvironmentHostPath(const AName: string): string;
+begin
+  Result := SysUtils.GetEnvironmentVariable(AName);
+end;
+
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   Result := ParamStr(AIndex);
+end;
+
+function LocaleCodePage: TSystemCodePage;
+begin
+  Result := CP_UTF8;
+end;
+
+procedure SetLocaleCodePage(const ACodePage: TSystemCodePage);
+begin
+end;
+
+function LocaleBytesOfText(const AText: string): RawByteString;
+begin
+  Result := UTF8Encode(AText);
+end;
+
+function EnvironmentVariableBytes(const AName: string): RawByteString;
+begin
+  Result := UTF8Encode(SysUtils.GetEnvironmentVariable(AName));
+end;
+
+function ParamBytes(const AIndex: Integer): RawByteString;
+begin
+  Result := UTF8Encode(ParamStr(AIndex));
 end;
 
 initialization
@@ -230,10 +294,10 @@ uses
   SetCodePage to one) goes through iconv, opened only for that conversion,
   as cwstring did for a code page other than the process's.
 
-  The locale's code page, which file names, the console and the command line
-  use, follows the locale environment as cwstring's process code page does,
-  without setlocale: the first of LC_ALL, LC_CTYPE and LANG that is set and
-  not empty names it. None set, a codeset of UTF-8, or one this unit does not
+  The locale's code page, which the console, the command line and the
+  environment use, follows the locale environment as cwstring's process
+  code page does, without setlocale: the first of LC_ALL, LC_CTYPE and LANG
+  that is set and not empty names it. None set, a codeset of UTF-8, or one this unit does not
   know: UTF-8. "C", "POSIX" or an ASCII codeset: ASCII. ISO-8859-1 and
   ISO-8859-15: those. A locale name without a codeset (en_US) is UTF-8 here,
   where cwstring would have taken the locale's legacy codeset.
@@ -815,39 +879,85 @@ begin
     Result := GLocaleCodePage;
 end;
 
+function LocaleCodePage: TSystemCodePage;
+begin
+  Result := GLocaleCodePage;
+end;
+
+procedure SetLocaleCodePage(const ACodePage: TSystemCodePage);
+begin
+  GLocaleCodePage := ACodePage;
+end;
+
 function TextFromLocaleBytes(const ABytes: RawByteString): string;
 var
   Bytes: RawByteString;
 begin
   Bytes := ABytes;
   {$IFDEF UNIX}
-  SetCodePage(Bytes, DefaultFileSystemCodePage, False);
+  SetCodePage(Bytes, GLocaleCodePage, False);
   {$ELSE}
   SetCodePage(Bytes, CP_UTF8, False);
   {$ENDIF}
   Result := string(Bytes);
 end;
 
-function LocaleEnvironmentVariable(const AName: string): string;
+function LocaleBytesOfText(const AText: string): RawByteString;
+begin
+  { an AnsiString made from text holds UTF-8 (CP_ACP) }
+  Result := AnsiString(AText);
+  {$IFDEF UNIX}
+  SetCodePage(Result, GLocaleCodePage, True);
+  {$ENDIF}
+end;
+
+function EnvironmentVariableBytes(const AName: string): RawByteString;
 {$IFDEF UNIX}
 var
   Name: RawByteString;
 begin
   Name := UTF8Encode(AName);
-  Result := TextFromLocaleBytes(RawByteString(fpGetEnv(PAnsiChar(Name))));
+  Result := RawByteString(fpGetEnv(PAnsiChar(Name)));
 end;
 {$ELSE}
 begin
-  Result := GetEnvironmentVariable(AName);
+  Result := UTF8Encode(GetEnvironmentVariable(AName));
 end;
 {$ENDIF}
+
+function LocaleEnvironmentVariable(const AName: string): string;
+begin
+  Result := TextFromLocaleBytes(EnvironmentVariableBytes(AName));
+end;
+
+function EnvironmentHostPath(const AName: string): string;
+var
+  Bytes: RawByteString;
+begin
+  Bytes := EnvironmentVariableBytes(AName);
+  SetCodePage(Bytes, CP_UTF8, False);
+  Result := string(Bytes);
+end;
+
+function ParamBytes(const AIndex: Integer): RawByteString;
+begin
+  {$IFDEF UNIX}
+  { argv holds an argument's bytes as the system gave them, where ParamStr
+    decodes them as UTF-8 and makes a byte outside a UTF-8 sequence U+FFFD.
+    Argument 0 is the program's own path, which ParamStr finds. }
+  if (AIndex >= 1) and (AIndex < argc) then
+    Result := RawByteString(argv[AIndex])
+  else
+    Result := RawByteString(ParamStr(AIndex));
+  {$ELSE}
+  Result := UTF8Encode(ParamStr(AIndex));
+  {$ENDIF}
+end;
 
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   {$IFDEF UNIX}
-  { ParamStr gives the argument's bytes as an AnsiString, which the cast
-    keeps as they are }
-  Result := TextFromLocaleBytes(RawByteString(ParamStr(AIndex)));
+  Result := TextFromLocaleBytes(ParamBytes(AIndex));
   {$ELSE}
   Result := ParamStr(AIndex);
   {$ENDIF}
@@ -880,8 +990,10 @@ begin
   Manager.GetStandardCodePageProc := @GetStandardCodePage;
   SetUnicodeStringManager(Manager);
   DefaultSystemCodePage := CP_UTF8;
-  DefaultFileSystemCodePage := GLocaleCodePage;
-  DefaultRTLFileSystemCodePage := GLocaleCodePage;
+  { a file name is the UTF-8 of its text in every locale (ADR 0340), as a
+    path is judged (FileUtils.CanonicalHostPath) }
+  DefaultFileSystemCodePage := CP_UTF8;
+  DefaultRTLFileSystemCodePage := CP_UTF8;
   SetStdIOCodePage(Input);
   SetStdIOCodePage(Output);
   SetStdIOCodePage(ErrOutput);
@@ -905,9 +1017,38 @@ begin
   Result := GetEnvironmentVariable(AName);
 end;
 
+function EnvironmentHostPath(const AName: string): string;
+begin
+  Result := GetEnvironmentVariable(AName);
+end;
+
 function LocaleParamStr(const AIndex: Integer): string;
 begin
   Result := ParamStr(AIndex);
+end;
+
+function LocaleCodePage: TSystemCodePage;
+begin
+  Result := CP_UTF8;
+end;
+
+procedure SetLocaleCodePage(const ACodePage: TSystemCodePage);
+begin
+end;
+
+function LocaleBytesOfText(const AText: string): RawByteString;
+begin
+  Result := UTF8Encode(AText);
+end;
+
+function EnvironmentVariableBytes(const AName: string): RawByteString;
+begin
+  Result := UTF8Encode(GetEnvironmentVariable(AName));
+end;
+
+function ParamBytes(const AIndex: Integer): RawByteString;
+begin
+  Result := UTF8Encode(ParamStr(AIndex));
 end;
 {$ENDIF}
 

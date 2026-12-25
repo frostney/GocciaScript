@@ -256,9 +256,9 @@ function HostPathLengthLimit: Integer;
 function PathLengthProblem(const APath: string; const ALimit: Integer): string;
 
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
-  for a path as written before canonicalization or expansion, where a
-  character the locale's code page lacks may disappear through a symbolic
-  link or `..` before anything reaches the host. }
+  for a path as written before canonicalization or expansion, where such a
+  character may disappear through a symbolic link or `..` before anything
+  reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
 { True when APath has an embedded NUL. No host name can hold one, and a host
@@ -269,28 +269,22 @@ function HostPathIsWellFormed(const APath: string): Boolean;
 function HostPathHasNul(const APath: string): Boolean;
 
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
-  the RTL's conversion to the locale's code page yields exactly APath's UTF-8
-  bytes. A path is judged by its UTF-8 bytes whatever the locale
-  (CanonicalHostPath), while the RTL's file and library calls send the
-  converted bytes, so only then is the file a call opens the one that was
-  judged. A single-byte code page writes '?' for a character it lacks and
-  one byte for a character it has, and UTF-8 may read those bytes as another
-  name: under Latin-1 U+00C3 U+00A9 becomes C3 A9, the UTF-8 of U+00E9. So
-  while the locale's code page is not UTF-8 (ProcessEncoding: an ASCII,
-  ISO-8859-1 or ISO-8859-15 locale) a path with any non-ASCII character is
-  refused. Windows and the Lakon lane make no such conversion, and there
-  this is HostPathIsWellFormed. }
+  the RTL's conversion to the file-system code page yields exactly APath's
+  UTF-8 bytes. A path is judged by its UTF-8 bytes (CanonicalHostPath), while
+  the RTL's file and library calls send the converted bytes, so only then is
+  the file a call opens the one that was judged. ProcessEncoding makes that
+  code page UTF-8 in every locale (ADR 0340), so every well-formed path
+  passes; the check guards that setting. Windows and the Lakon lane make no
+  such conversion, and there this is HostPathIsWellFormed. }
 function HostPathSurvivesEncoding(const APath: string): Boolean;
 
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
-  converting it to the process's file system code page and back gives
-  APath again: every character in it is one that code page has. RTL path
-  helpers and console output convert through that code page, turning any other
-  character into '?'. Under a UTF-8 code page every well-formed path passes;
-  under an ASCII locale only an ASCII one; under ISO-8859-1 or ISO-8859-15 one
-  whose characters that code page has. Unlike HostPathSurvivesEncoding this
-  does not ask for the converted bytes to be the UTF-8 ones. Windows and the
-  Lakon lane make no such conversion, and there this is HostPathIsWellFormed. }
+  converting it to the process's file-system code page and back gives APath
+  again: every character in it is one that code page has. RTL path helpers
+  convert through that code page. ProcessEncoding makes it UTF-8 in every
+  locale (ADR 0340), so every well-formed path passes; the check guards that
+  setting. Windows and the Lakon lane make no such conversion, and there this
+  is HostPathIsWellFormed. }
 function HostPathSurvivesCodePage(const APath: string): Boolean;
 
 const
@@ -306,11 +300,12 @@ const
 function HostPathRefusal(const APath, AResolvedPath: string): string;
 
 { Why APath, a path as written, and AResolvedPath, the path it resolved to,
-  cannot be written safely under this locale's file-system code page:
+  cannot be written safely through the file-system code page:
   HostPathIsWellFormed of both and HostPathSurvivesCodePage of the second.
   Keeps confined config outputs and sandbox.diff-file aligned with ADR 0265's
   write-back rule and guards any RTL path helper or fallback that converts
-  through DefaultFileSystemCodePage (ADR 0265, ADR 0292). }
+  through DefaultFileSystemCodePage (ADR 0265, ADR 0292). That code page is
+  UTF-8 in every locale (ADR 0340), so only a malformed path is refused. }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 
 { The error a read of a path with an embedded NUL raises: the class and the
@@ -352,18 +347,6 @@ type
   be listed. }
 function ListHostDirectory(const ADirectory: string;
   out AEntries: THostDirectoryEntries): Boolean;
-
-{ AText, text decoded from host bytes through the locale's code page (a
-  command-line argument, which CLI.Parser decodes, the working directory, a
-  path ExpandHostFileName gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
-  under a UTF-8 code page AText itself, under ISO-8859-1 or ISO-8859-15,
-  where each byte is one character, the UTF-8 reading of the bytes the
-  argument had. False, with APath '', when those bytes are not UTF-8. An
-  ASCII code page has already replaced each byte above 7F with U+FFFD, which
-  it sends as `?`. Windows and the WebAssembly builds make no such conversion, and
-  there APath is AText. }
-function HostPathFromCodePageText(const AText: string;
-  out APath: string): Boolean;
 
 { HostDirectoryExists and HostFileExists for a path whose UTF-8 bytes are
   its name (ListHostDirectory): a symbolic link is followed, and on POSIX
@@ -534,11 +517,32 @@ function RemoveHostTreeBeneath(const ARoot, ARelativePath: string;
   POSIX modes, or the file cannot be examined. }
 function TryHostFileMode(const APath: string; out AMode: Cardinal): Boolean;
 
-{ The system's temporary directory (SysUtils.GetTempDir(False)) as text: on
-  Linux and macOS TMPDIR's bytes are in the locale's code page
-  (ProcessEncoding.TextFromLocaleBytes), where GetTempDir's text would be read
-  as UTF-8. }
+{ The system's temporary directory (SysUtils.GetTempDir(False)) as text:
+  TMPDIR's bytes read as UTF-8 whatever the locale, as every file name is
+  (ADR 0340), a byte that is not UTF-8 as U+FFFD. }
 function HostTempDirectory: string;
+
+{ ABytes, a path the system gave as bytes outside a file call (a
+  command-line argument), as the text whose UTF-8 bytes they are, in APath:
+  every file call sends that text back as those bytes, in every locale (ADR
+  0340). False, with APath '', when they are not UTF-8: no text names that
+  file. }
+function HostPathFromBytes(const ABytes: RawByteString;
+  out APath: string): Boolean;
+
+{ The command-line argument AIndex, a path, in APath: on Linux and macOS
+  HostPathFromBytes of its bytes, whatever the locale (ADR 0340); on Windows
+  and WASI the argument's text, which a file call takes as it is. False, with
+  APath '', when its bytes are not UTF-8. }
+function ParamHostPath(const AIndex: Integer; out APath: string): Boolean;
+
+{ '' when the working directory's name is UTF-8, so HostCurrentDirectory and
+  ExpandFileName give text that names it; otherwise why a path relative to it
+  has no text: its name, each byte outside a well-formed UTF-8 sequence
+  written as \xHH. The RTL reads such a name with U+FFFD in place of those
+  bytes, which names another directory. Windows and the WebAssembly builds
+  read the directory's name as text, and there this is always ''. }
+function HostWorkingDirectoryProblem: string;
 
 implementation
 
@@ -1345,8 +1349,8 @@ end;
 
 function HostPathRefusal(const APath, AResolvedPath: string): string;
 const
-  NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
-    'this locale''s single-byte encoding';
+  NOT_IN_ENCODING = 'the host would be sent other bytes for the path than ' +
+    'its UTF-8';
 begin
   if not HostPathIsWellFormed(APath) or
      not HostPathIsWellFormed(AResolvedPath) then
@@ -1358,8 +1362,8 @@ end;
 
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 const
-  NOT_IN_CODE_PAGE = 'the path has a character that this locale''s ' +
-    'encoding cannot spell';
+  NOT_IN_CODE_PAGE = 'the path has a character that the file-system code ' +
+    'page cannot spell';
 begin
   if not HostPathIsWellFormed(APath) or
      not HostPathIsWellFormed(AResolvedPath) then
@@ -1480,29 +1484,6 @@ begin
     FindClose(SearchRec);
   end;
   SetLength(AEntries, Count);
-  Result := True;
-end;
-{$IFEND}
-
-function HostPathFromCodePageText(const AText: string;
-  out APath: string): Boolean;
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-var
-  Encoded: RawByteString;
-  Bytes: TBytes;
-  ErrorOffset: Integer;
-begin
-  Encoded := ToSingleByteFileSystemEncodedFileName(AText);
-  SetLength(Bytes, Length(Encoded));
-  if Length(Encoded) > 0 then
-    Move(Encoded[1], Bytes[0], Length(Encoded));
-  Result := TryDecodeUTF8(Bytes, APath, ErrorOffset);
-  if not Result then
-    APath := '';
-end;
-{$ELSE}
-begin
-  APath := AText;
   Result := True;
 end;
 {$IFEND}
@@ -3143,15 +3124,78 @@ begin
 end;
 {$IFEND}
 
+{ ABytes read as UTF-8, a malformed sequence as U+FFFD }
+function TextOfUTF8Bytes(const ABytes: RawByteString): string;
+var
+  Bytes: RawByteString;
+begin
+  Bytes := ABytes;
+  SetCodePage(Bytes, CP_UTF8, False);
+  Result := string(Bytes);
+end;
+
 function HostTempDirectory: string;
 begin
   {$IFDEF UNIX}
   { GetTempDir gives TMPDIR's bytes as an AnsiString, which the cast keeps as
     they are }
-  Result := TextFromLocaleBytes(RawByteString(GetTempDir(False)));
+  Result := TextOfUTF8Bytes(RawByteString(GetTempDir(False)));
   {$ELSE}
   Result := GetTempDir(False);
   {$ENDIF}
 end;
+
+function HostPathFromBytes(const ABytes: RawByteString;
+  out APath: string): Boolean;
+var
+  Bytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  SetLength(Bytes, Length(ABytes));
+  if Length(ABytes) > 0 then
+    Move(ABytes[1], Bytes[0], Length(ABytes));
+  Result := TryDecodeUTF8(Bytes, APath, ErrorOffset);
+  if not Result then
+    APath := '';
+end;
+
+function ParamHostPath(const AIndex: Integer; out APath: string): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := HostPathFromBytes(ParamBytes(AIndex), APath);
+  {$ELSE}
+  APath := LocaleParamStr(AIndex);
+  Result := True;
+  {$ENDIF}
+end;
+
+function HostWorkingDirectoryProblem: string;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+const
+  { PATH_MAX on Linux; a longer name makes getcwd fail, which the RTL
+    answers with the root as HostCurrentDirectory does }
+  WORKING_DIRECTORY_CAPACITY = 4096;
+var
+  Buffer: array[0..WORKING_DIRECTORY_CAPACITY] of AnsiChar;
+  Bytes: TBytes;
+  Text: string;
+  ErrorOffset, Count: Integer;
+begin
+  Result := '';
+  if fpGetCwd(@Buffer[0], SizeOf(Buffer)) = nil then
+    Exit;
+  Count := StrLen(PAnsiChar(@Buffer[0]));
+  SetLength(Bytes, Count);
+  if Count > 0 then
+    Move(Buffer[0], Bytes[0], Count);
+  if not TryDecodeUTF8(Bytes, Text, ErrorOffset) then
+    Result := 'the working directory''s name is not UTF-8: ' +
+      HostNameBytesForMessage(Bytes);
+end;
+{$ELSE}
+begin
+  Result := '';
+end;
+{$IFEND}
 
 end.

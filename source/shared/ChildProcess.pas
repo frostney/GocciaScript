@@ -41,8 +41,8 @@ type
   {$IFDEF UNIX}
   private
     FDescriptorsInUse: LongInt;
-    { What the child starts with, as the locale's bytes, made before the fork
-      since the child may not convert or allocate: the program's path, the
+    { What the child starts with, as bytes made before the fork since the
+      child may not convert or allocate: the program's path, the
       directory to start in ('' for the parent's), and argv and envp, each
       ending with nil, pointing into FChildStrings. An envp of length 0 is the
       parent's environment. }
@@ -74,9 +74,11 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     {$IFDEF UNIX}
-    { Starts the program with its executable, working directory, parameters
-      and environment in the locale's code page, as the system takes them;
-      their strings hold UTF-8, as all text the process keeps
+    { Starts the program with its executable, working directory and
+      parameters as UTF-8, as every file name and every path given on a
+      command line is in every locale
+      (docs/adr/0340-a-file-name-is-utf-8-in-every-locale.md), and its
+      environment in the locale's code page, as the system takes text
       (docs/adr/0280-process-text-is-utf-8-in-every-locale.md). TProcess
       passes the parameters and environment as the bytes the strings hold,
       and converts the directory's and the program's names in the forked
@@ -182,12 +184,13 @@ begin
 end;
 
 {$IFDEF UNIX}
-{ AText, which holds UTF-8 as an AnsiString made from text does, as the
-  locale's bytes (a character the locale lacks becomes '?') }
-function LocaleBytes(const AText: AnsiString): RawByteString;
+{ AText, which holds UTF-8 as an AnsiString made from text does, as UTF-8
+  bytes: a file name, or a parameter, which a program takes as the bytes of a
+  path when it names one }
+function UTF8Bytes(const AText: AnsiString): RawByteString;
 begin
   Result := AText;
-  SetCodePage(Result, DefaultFileSystemCodePage, True);
+  SetCodePage(Result, CP_UTF8, True);
 end;
 
 { The program to exec: Executable when it names a file, else the file of that
@@ -197,7 +200,7 @@ begin
   if FileExists(AExecutable) then
     Result := AExecutable
   else
-    Result := ExeSearch(AExecutable, LocaleEnvironmentVariable('PATH'));
+    Result := ExeSearch(AExecutable, EnvironmentHostPath('PATH'));
 end;
 
 { AProgram: the path the child execs }
@@ -205,15 +208,16 @@ procedure TChildProcess.PrepareChild(const AProgram: string);
 var
   I, Count: Integer;
 begin
-  FChildPath := LocaleBytes(AProgram);
-  FChildDirectory := LocaleBytes(CurrentDirectory);
+  FChildPath := UTF8Bytes(AProgram);
+  FChildDirectory := UTF8Bytes(CurrentDirectory);
   Count := 1 + Parameters.Count + Environment.Count;
   SetLength(FChildStrings, Count);
-  FChildStrings[0] := LocaleBytes(Executable);
+  FChildStrings[0] := UTF8Bytes(Executable);
   for I := 0 to Parameters.Count - 1 do
-    FChildStrings[1 + I] := LocaleBytes(Parameters[I]);
+    FChildStrings[1 + I] := UTF8Bytes(Parameters[I]);
   for I := 0 to Environment.Count - 1 do
-    FChildStrings[1 + Parameters.Count + I] := LocaleBytes(Environment[I]);
+    FChildStrings[1 + Parameters.Count + I] :=
+      LocaleBytesOfText(Environment[I]);
   SetLength(FChildArgv, Parameters.Count + 2);
   for I := 0 to Parameters.Count do
     FChildArgv[I] := PAnsiChar(FChildStrings[I]);

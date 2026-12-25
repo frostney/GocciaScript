@@ -32,8 +32,6 @@ import {
   LATIN1_LOCALE,
   UTF8_LOCALE,
   MALFORMED_PATH,
-  PATH_NOT_IN_ENCODING,
-  PATH_NOT_IN_CODE_PAGE,
 } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
@@ -520,9 +518,11 @@ if (process.platform !== "win32") {
     mkdirSync(join(proj, "acc"));
     writeFileSync(join(proj, "acc", "ext-é.json"), '{"compat-asi": true}\n');
     writeFileSync(join(proj, "bytes.json"), '{"extends": "./acc/ext-\\u00c3\\u00a9.json"}\n');
+    writeFileSync(join(proj, "accok.json"), '{"extends": "./acc/ext-\\u00e9.json"}\n');
     writeFileSync(join(proj, "app.js"), "const x = 7\nx\n");
 
     const args = (configFile: string): string[] => ["--print", `--config=${configFile}`, "app.js"];
+    const NOT_FOUND = "Config extends target not found:";
     // The message names the path and then the reason, since the path it shows may be that of a file that exists.
     const expectNotFound = (configFile: string, env: Record<string, string>, label: string, reason: string): void => {
       const res = runCwd(RUNNER, args(configFile), proj, { env, expectFail: true });
@@ -549,27 +549,31 @@ if (process.platform !== "win32") {
       MALFORMED_PATH,
     );
 
-    // A character the locale's encoding lacks must never be written as '?' and load the '?'-named file beside it.
+    // A file name is the UTF-8 of its text in every locale (ADR 0340): an accented base config loads under C and
+    // ISO-8859-1 as under UTF-8, and a name that is not there is never read as the '?'-named file beside it.
+    for (const env of [ASCII_LOCALE, LATIN1_LOCALE]) {
+      const accented = runCwd(RUNNER, args("accok.json"), proj, { env });
+      if (!containsLine(accented.stdout, "7"))
+        throw new Error(`extends naming acc/ext-é.json should load under LC_ALL=${env.LC_ALL}, got: ${accented.combined}`);
+    }
     expectNotFound(
       "accent.json",
       ASCII_LOCALE,
-      "extends with an accented name beside a ?-named config under LC_ALL=C",
-      PATH_NOT_IN_ENCODING,
+      "extends with an accented name that is not there, beside a ?-named config, under LC_ALL=C",
+      NOT_FOUND,
     );
 
-    // A single-byte locale also converts a character it has, to bytes that UTF-8 reads as another name: under
-    // ISO-8859-1 the characters U+00C3 U+00A9 become C3 A9, the UTF-8 of U+00E9, so a config that spells
-    // acc/ext-é.json as those two characters must not load it.
+    // The characters U+00C3 U+00A9 are the name C3 83 C2 A9, not C3 A9 (the UTF-8 of U+00E9), so a config that
+    // spells acc/ext-é.json as those two characters does not load it under ISO-8859-1.
     expectNotFound(
       "bytes.json",
       LATIN1_LOCALE,
       "extends naming an accented config by its bytes in Latin-1 under ISO-8859-1",
-      PATH_NOT_IN_ENCODING,
+      NOT_FOUND,
     );
 
-    // On Linux a file name is any byte string. Under a single-byte locale a non-ASCII path is refused whatever
-    // the bytes, so a base config named with the single byte E9, which is U+00E9 in ISO-8859-1, is not loaded
-    // there.
+    // On Linux a file name is any byte string. A base config named with the single byte E9, which is U+00E9 in
+    // ISO-8859-1, has no text, so ext-é.json does not name it under ISO-8859-1 either.
     if (process.platform === "linux") {
       const made = spawnSync(
         ["sh", "-c", 'cp "$1" "$(printf \'%s/ext-\\351.json\' "$2")"', "sh", join(proj, "ext-e.json"), proj],
@@ -581,7 +585,7 @@ if (process.platform !== "win32") {
         "accent.json",
         LATIN1_LOCALE,
         "extends naming a file by the byte E9 under ISO-8859-1",
-        PATH_NOT_IN_ENCODING,
+        NOT_FOUND,
       );
     }
   } finally {
@@ -963,13 +967,16 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       for (const name of ["?", "log-?.log", "out-?.gbc", "diff-?.json", "f-?.txt"])
         baselineProj.add(name);
 
-      const encodingCases: { label: string; config: string; bin: string; args: string[]; env: Record<string, string> }[] = [
+      const encodingCases: {
+        label: string; config: string; bin: string; args: string[]; env: Record<string, string>; expect: string;
+      }[] = [
         {
           label: "config log with accented directory beside '?' under LC_ALL=C",
           config: '{"log": "./\\u00e9/out.log"}\n',
           bin: RUNNER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "é",
         },
         {
           label: "config log with accented filename beside 'log-?.log' under LC_ALL=C",
@@ -977,6 +984,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "log-é.log",
         },
         {
           label: "config bundler output with accented directory beside '?' under LC_ALL=C",
@@ -984,6 +992,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: BUNDLER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "é",
         },
         {
           label: "config bundler output targeting accented directory beside '?' under LC_ALL=C",
@@ -991,6 +1000,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: BUNDLER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "é",
         },
         {
           label: "config bundler output with accented filename beside 'out-?.gbc' under LC_ALL=C",
@@ -998,6 +1008,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: BUNDLER,
           args: ["app.js"],
           env: ASCII_LOCALE,
+          expect: "out-é.gbc",
         },
         {
           label: "config sandbox.diff-file with accented directory beside '?' under LC_ALL=C",
@@ -1005,6 +1016,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
           env: ASCII_LOCALE,
+          expect: "é",
         },
         {
           label: "config sandbox.diff-file with accented filename beside 'diff-?.json' under LC_ALL=C",
@@ -1012,6 +1024,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
           env: ASCII_LOCALE,
+          expect: "diff-é.json",
         },
         {
           label: "config log with euro sign under ISO-8859-1",
@@ -1019,6 +1032,7 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["app.js"],
           env: LATIN1_LOCALE,
+          expect: "€.log",
         },
         {
           label: "config sandbox.diff-file with euro sign under ISO-8859-1",
@@ -1026,20 +1040,30 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
           env: LATIN1_LOCALE,
+          expect: "€.json",
         },
       ];
 
+      // A file name is the UTF-8 of its text in every locale (ADR 0340): each path is written under its own name,
+      // é and € alike, and never as the '?'-named file beside it.
+      const accentedDir = join(proj, "é");
+      mkdirSync(accentedDir);
+      baselineProj.add("é");
       for (const c of encodingCases) {
         writeFileSync(join(proj, "goccia.json"), c.config);
-        const res = runCwd(c.bin, c.args, proj, { env: c.env, expectFail: true });
-        if (res.exitCode !== 1)
-          throw new Error(`${c.label} should exit 1, got ${res.exitCode}: ${res.combined}`);
-        if (!res.combined.includes(PATH_NOT_IN_CODE_PAGE))
-          throw new Error(`${c.label} should fail with ${PATH_NOT_IN_CODE_PAGE}, got exit ${res.exitCode}: ${res.combined}`);
-        if (res.combined.includes("RAN"))
-          throw new Error(`${c.label} should refuse before running the script: ${res.combined}`);
+        const res = runCwd(c.bin, c.args, proj, { env: c.env });
+        if (res.exitCode !== 0)
+          throw new Error(`${c.label} should exit 0, got ${res.exitCode}: ${res.combined}`);
         assertOutsideUntouched(c.label, res.combined);
-        assertNoExtraProjEntries(c.label);
+        const extras = readdirSync(proj).filter((name) => !baselineProj.has(name));
+        const wrote = c.expect === "é" ? readdirSync(accentedDir).length > 0 : extras.includes(c.expect);
+        if (!wrote)
+          throw new Error(`${c.label} should write ${c.expect}, got proj/ ${JSON.stringify(extras)} and é/ ` +
+            `${JSON.stringify(readdirSync(accentedDir))}: ${res.combined}`);
+        if (extras.some((name) => name !== c.expect))
+          throw new Error(`${c.label} created unexpected entries in proj/: ${JSON.stringify(extras)}`);
+        for (const name of extras) rmSync(join(proj, name), { recursive: true, force: true });
+        for (const name of readdirSync(accentedDir)) rmSync(join(accentedDir, name), { recursive: true, force: true });
       }
 
       // sandbox.copy-rw looks up host names by UTF-8 bytes even under LC_ALL=C, so f-é.txt

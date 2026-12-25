@@ -44,7 +44,6 @@ import {
   LATIN9_LOCALE,
   UTF8_LOCALE,
   MALFORMED_PATH,
-  PATH_NOT_IN_ENCODING,
 } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { recordSpawned, spawnSync } from "./test-cli/spawn";
@@ -2488,25 +2487,28 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         MALFORMED_PATH,
       );
 
-      // A non-ASCII character outside the ASCII locale must never map to '?'
-      // and open a library whose name holds '?': not a denied one (named
-      // directly or through an ASCII symlink whose canonical target holds the
-      // non-ASCII character), and not an allowed one, which only the failed
-      // load stops.
-      expectFailsToLoad(
+      // A file name is the UTF-8 of its text in every locale (ADR 0340): a non-ASCII name opens the library it
+      // names under LC_ALL=C, never the '?'-named one beside it, so a deny of the '?'-named one does not stop it
+      // and a deny of its own name does.
+      const expectOpened = (result: RunResult, label: string): void => {
+        expectExit(result, 0, label);
+        expectIncludes(result.stdout, "OPENED", label);
+      };
+      expectOpened(
         run(RUNNER, ["accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-?${ext}`], { cwd: proj, env: ASCII_LOCALE }),
-        "FFI.open accented path against denied ?-named library under LC_ALL=C",
-        PATH_NOT_IN_ENCODING,
+        "FFI.open accented path beside a denied ?-named library under LC_ALL=C",
       );
-      expectFailsToLoad(
+      expectOpened(
         run(RUNNER, ["link-accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-?${ext}`], { cwd: proj, env: ASCII_LOCALE }),
-        "FFI.open ASCII symlink to accented target against denied ?-named library under LC_ALL=C",
-        PATH_NOT_IN_ENCODING,
+        "FFI.open ASCII symlink to accented target beside a denied ?-named library under LC_ALL=C",
       );
-      expectFailsToLoad(
+      expectDenied(
+        run(RUNNER, ["link-accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-é${ext}`], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open ASCII symlink to a denied accented library under LC_ALL=C",
+      );
+      expectOpened(
         run(RUNNER, ["accent-q.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE }),
         "FFI.open accented path beside an allowed ?-named library under LC_ALL=C",
-        PATH_NOT_IN_ENCODING,
       );
 
       // An embedded NUL must never truncate the path to open an existing library.
@@ -2518,26 +2520,21 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         );
       }
 
-      // A real non-ASCII library opens under a UTF-8 locale and fails under C and ISO-8859-15.
-      const accentUtf8 = run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: UTF8_LOCALE });
-      expectExit(accentUtf8, 0, "FFI.open accented real library under UTF-8");
-      expectIncludes(accentUtf8.stdout, "OPENED", "FFI.open accented real library under UTF-8");
-
-      for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
-        expectFailsToLoad(
+      // A real non-ASCII library opens under every locale.
+      for (const [label, env] of [["UTF-8", UTF8_LOCALE], ["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
+        expectOpened(
           run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env }),
           `FFI.open accented real library under ${label}`,
-          PATH_NOT_IN_ENCODING,
         );
       }
 
       // A bare library name is never resolved to a path, so only an unscoped grant covers it. One with a
-      // non-ASCII character is refused under these locales as such a path is.
+      // non-ASCII character that names no library fails to load as any missing library does.
       for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
         expectFailsToLoad(
           run(RUNNER, ["bare-accent.mjs", "--allow-ffi"], { cwd: proj, env }),
           `FFI.open bare accented name under ${label}`,
-          PATH_NOT_IN_ENCODING,
+          "Failed to load library:",
         );
       }
 
@@ -2553,16 +2550,10 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         "FFI.open library through accented symlink with --deny-ffi on real dir under LC_ALL=C",
       );
 
-      // A single-byte locale also converts a character it has, to bytes that UTF-8 reads as another name: under
-      // ISO-8859-1 the characters U+00C3 U+00A9 become C3 A9, the UTF-8 of U+00E9. The directory denied-é is
-      // denied by its name, and a script that spells its bytes as those two characters must not get in. The
-      // scope holds the raw byte E9, as a terminal in that locale passes the name, so sh writes the argument.
+      // The characters U+00C3 U+00A9 are the name C3 83 C2 A9, not C3 A9 (the UTF-8 of U+00E9): a script that
+      // spells denied-é that way names another directory, which is not there, and never gets into denied-é.
       const underDenyOnAccentedDir = (script: string): RunResult =>
-        run(
-          "/bin/sh",
-          ["-c", 'exec "$1" "$2" --allow-ffi=. "$(printf \'%s\\351\' --deny-ffi=./denied-)"', "sh", resolve(RUNNER), script],
-          { cwd: proj, env: LATIN1_LOCALE },
-        );
+        run(RUNNER, [script, "--allow-ffi=.", "--deny-ffi=./denied-é"], { cwd: proj, env: LATIN1_LOCALE });
       expectDenied(
         underDenyOnAccentedDir("denied-accent.mjs"),
         "FFI.open into a denied accented directory under ISO-8859-1",
@@ -2570,13 +2561,21 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
       expectFailsToLoad(
         underDenyOnAccentedDir("denied-bytes.mjs"),
         "FFI.open into a denied accented directory spelled as its bytes in Latin-1 under ISO-8859-1",
-        PATH_NOT_IN_ENCODING,
+        "Failed to load library:",
       );
+      // A scope whose bytes are not UTF-8 (é as a terminal in that locale types it, the byte E9) names no text, so
+      // the command line is refused before anything runs.
+      const rawScope = run(
+        "/bin/sh",
+        ["-c", 'exec "$1" "$2" --allow-ffi=. "$(printf \'%s\\351\' --deny-ffi=./denied-)"', "sh", resolve(RUNNER), "denied-accent.mjs"],
+        { cwd: proj, env: LATIN1_LOCALE },
+      );
+      expectExit(rawScope, 2, "--deny-ffi whose bytes are not UTF-8 under ISO-8859-1");
+      expectIncludes(rawScope.stderr, "the path's bytes are not UTF-8", "--deny-ffi whose bytes are not UTF-8 under ISO-8859-1");
 
       if (process.platform === "linux") {
         // On Linux a file name is any byte string. A library named with the single byte E9, which is U+00E9 in
-        // ISO-8859-1 and is not UTF-8, has no path that is judged and opened by the same bytes: it fails to load
-        // under that locale.
+        // ISO-8859-1 and is not UTF-8, has no text: lib-é names C3 A9, so it fails to load under that locale too.
         const latin1Dir = join(tmp, "latin1");
         mkdirSync(latin1Dir, { recursive: true });
         const made = spawnSync(
@@ -2590,12 +2589,13 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         expectFailsToLoad(
           run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: latin1Dir, env: LATIN1_LOCALE }),
           "FFI.open library named with the byte E9 under ISO-8859-1",
-          PATH_NOT_IN_ENCODING,
+          "Failed to load library:",
         );
 
         // An ASCII link leads into a directory named with the byte E9. The library's real path is not UTF-8 and
         // so compares with no scope: the ffi check refuses it before anything is opened, also under ISO-8859-1
-        // beside a granted directory named ok-é, which is how that locale would read the E9 directory's name.
+        // beside a granted directory named ok-é, which is how that locale used to read the E9 directory's name (a
+        // grant written as the byte E9 itself is refused before the run, since its bytes are not UTF-8).
         // (The path of a file that was opened is judged as UTF-8 too; only a link swapped between the check and
         // the open reaches that second refusal, and no check here does.)
         const twin = join(tmp, "twin");
@@ -2623,11 +2623,7 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
           "FFI.open through an ASCII link into a directory named with the byte E9 under UTF-8",
         );
         expectDenied(
-          run(
-            "/bin/sh",
-            ["-c", 'exec "$1" through-link.mjs --allow-ffi=./sub "$(printf \'%s\\351\' --allow-ffi=./ok-)"', "sh", resolve(RUNNER)],
-            { cwd: twin, env: LATIN1_LOCALE },
-          ),
+          run(RUNNER, ["through-link.mjs", "--allow-ffi=./sub", "--allow-ffi=./ok-é"], { cwd: twin, env: LATIN1_LOCALE }),
           "FFI.open through an ASCII link into the E9 directory beside a granted ok-é under ISO-8859-1",
         );
         // The refusal says that no scope can describe that path, not that the library changed after the check.

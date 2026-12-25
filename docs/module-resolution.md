@@ -64,6 +64,11 @@ module when it detects a newer version.
 
 Read permissions are checked for each import before the module cache is
 consulted. The check follows symlinks to the file being imported.
+A resolved path is looked up, checked and read by the UTF-8 bytes of its text
+in every locale, so under `C` or an ISO-8859-1 locale `./lib/é.js`, an import
+map's or an alias's target and the entry file name the same file as under a
+UTF-8 one, and a read deny covers the file that is read
+([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
 
 ## Enabling `node_modules`
 

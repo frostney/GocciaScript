@@ -644,6 +644,9 @@ begin
     'grants only', TRUST_GROUP);
   FTrustStore := TPathOption.Create(TRUST_STORE_FLAG,
     'Use this trust store file instead of the per-user default', TRUST_GROUP);
+  FTrust.NamesHostPath := True;
+  FUntrust.NamesHostPath := True;
+  FTrustStore.NamesHostPath := True;
   FTrust.CommandLineOnly := True;
   FUntrust.CommandLineOnly := True;
   FListTrusted.CommandLineOnly := True;
@@ -710,9 +713,11 @@ begin
       '--ignore-config-permissions', [ModeName]);
 end;
 
+{ the trust store's variables hold paths: their bytes are read as UTF-8, as
+  every file name is (ADR 0340) }
 function GetEnvironmentValue(const AName: string): string;
 begin
-  Result := LocaleEnvironmentVariable(AName);
+  Result := EnvironmentHostPath(AName);
 end;
 
 function TGocciaCLIApplication.ExclusiveModeName: string;
@@ -1244,9 +1249,10 @@ procedure TGocciaCLIApplication.ConfineConfigOutputPath(const ARawValue, APath,
 var
   PathRefusal, Problem: string;
 begin
-  { Refuse embedded NULs, unpaired surrogates, and resolved paths whose
-    characters the locale's code page cannot spell before confinement or
-    registration can drop or replace them. }
+  { Refuse embedded NULs and unpaired surrogates before confinement or
+    registration can drop or replace them. The file-system code page is
+    UTF-8 in every locale (ADR 0340), so every other path is written by the
+    UTF-8 bytes it was judged by. }
   PathRefusal := HostPathCodePageRefusal(ARawValue, APath);
   if PathRefusal <> '' then
     RaiseConfigPathRefused(APath, AConfigPath, AKey, PathRefusal);
@@ -2083,6 +2089,7 @@ begin
 
   FConfig := TStringOption.Create('config',
     'Path to a config file or a directory containing one (skips auto-discovery)');
+  FConfig.NamesHostPath := True;
 
   CreateTrustOptions;
 
@@ -2104,7 +2111,7 @@ begin
   FAllOptions := ConcatOptions([FAllOptions, TrustOptions]);
 
   { Parse CLI first so we know the entry file. }
-  Paths := ParseCommandLine(FAllOptions);
+  Paths := ParseCommandLine(FAllOptions, True);
   try
     if FHelp.Present then
     begin

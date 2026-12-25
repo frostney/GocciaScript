@@ -746,7 +746,7 @@ callback, and promise forms, `Stats`, and Node-shaped errors while keeping every
 path inside the sandbox namespace; it never reads from or writes to the host
 filesystem. This covers the listed `fs` surface, not the entire Node.js host or every Node `fs` method.
 A relative path starts at the sandbox's working directory: `/`, or the one `GocciaRunner --cwd` names, until a `cd` in `$` moves it for `fs`, `$` and the searches alike. A nested `runScript` sandbox starts at its own `/`.
-A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). What write-back does with a name the host's locale cannot spell is in [Permissions — Write-back](permissions.md#write-back).
+A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
 
 | Method / Property | Description |
 |-------------------|-------------|

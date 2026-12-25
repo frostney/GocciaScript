@@ -33,6 +33,7 @@ implementation
 
 uses
   CLI.Options,
+  FileUtils,
 
   Goccia.EngineFault,
   Goccia.Error,
@@ -68,12 +69,23 @@ begin
 end;
 
 function TGocciaApplication.Run: Integer;
+var
+  WorkingDirectoryProblem: string;
 begin
   Result := 0;
   try
     {$IFDEF GOCCIA_FAULT_INJECTION}
     InjectFaultAt('startup');
     {$ENDIF}
+    { A file name is the UTF-8 of its text (ADR 0340). A working directory
+      whose name is not UTF-8 has no text: a path relative to it, a config
+      found from it and a scope given as `.` would each name the directory
+      whose name has U+FFFD in place of those bytes, so the run ends here
+      with the reason. }
+    WorkingDirectoryProblem := HostWorkingDirectoryProblem;
+    if WorkingDirectoryProblem <> '' then
+      raise TCLIUsageError.Create(WorkingDirectoryProblem + '; run from a ' +
+        'directory whose name is UTF-8');
     Execute;
   except
     { An unusable invocation: the command did no work (CLI conventions). }

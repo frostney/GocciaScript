@@ -21,6 +21,7 @@ type
     procedure TestTextIsUTF8WhateverTheLocale;
     {$IFDEF UNIX}
     procedure TestAProgramUnderCHoldsTextAsUTF8;
+    procedure TestParamBytesAreTheArgumentsOwn;
     {$ENDIF}
     procedure TestLocaleBytesAreReadInTheLocalesCodePage;
   end;
@@ -28,8 +29,12 @@ type
 const
   CP_LATIN1 = 28591;
   // Run as `ProcessEncoding.Test CODE_PAGE_SWITCH`, the program prints its
-  // system code page and the bytes of a Format result, and exits.
+  // system, file-system, RTL file-system and locale code pages and the bytes
+  // of a Format result, and exits.
   CODE_PAGE_SWITCH = '--report-code-page';
+  // Run as `ProcessEncoding.Test PARAM_BYTES_SWITCH <argument>`, the program
+  // prints ParamBytes(2), the argument's bytes, and exits.
+  PARAM_BYTES_SWITCH = '--report-param-bytes';
 
 { 'd', U+00E9 and U+4E2D, made at run time: a constant expression would be
   converted by the compiler, not by the process's string manager }
@@ -59,7 +64,10 @@ var
   Text: AnsiString;
 begin
   Text := Format('%s', [MixedText]);
-  WriteLn(IntToStr(DefaultSystemCodePage), ' ', HexBytes(RawByteString(Text)));
+  WriteLn(IntToStr(DefaultSystemCodePage), ' ',
+    IntToStr(DefaultFileSystemCodePage), ' ',
+    IntToStr(DefaultRTLFileSystemCodePage), ' ', IntToStr(LocaleCodePage), ' ',
+    HexBytes(RawByteString(Text)));
 end;
 
 { ABytes as a byte string: a character literal here is UTF-16 text }
@@ -77,8 +85,10 @@ begin
   Test('An AnsiString made from text holds UTF-8 while a test simulates ASCII',
     TestTextIsUTF8WhateverTheLocale);
   {$IFDEF UNIX}
-  Test('A program started under LC_ALL=C holds text as UTF-8',
+  Test('A program started under LC_ALL=C or a Latin-1 locale holds text and file names as UTF-8',
     TestAProgramUnderCHoldsTextAsUTF8);
+  Test('ParamBytes gives an argument''s bytes as the system gave them, UTF-8 or not',
+    TestParamBytesAreTheArgumentsOwn);
   {$ENDIF}
   Test('TextFromLocaleBytes reads bytes in the locale''s code page',
     TestLocaleBytesAreReadInTheLocalesCodePage);
@@ -112,22 +122,24 @@ begin
 end;
 
 {$IFDEF UNIX}
-{ The child is this program again, under LC_ALL=C, so its code pages come from
-  that locale as a shipped program's do: an ASCII locale used to make the
-  system code page ASCII, and the Format result '64 3f 3f' }
-procedure TProcessEncodingTests.TestAProgramUnderCHoldsTextAsUTF8;
+{ What AExecutable, started with AParameters under ALocale (an LC_ALL value),
+  writes to standard output, or `exit <status>` when it fails }
+function ChildReport(const AExecutable: string;
+  const AParameters: array of string; const ALocale: string): string;
 var
   Child: TChildProcess;
   Buffer: array[0..255] of Byte;
   Count: LongInt;
   Output: RawByteString;
+  I: Integer;
 begin
   Output := '';
   Child := TChildProcess.Create(nil);
   try
-    Child.Executable := LocaleParamStr(0);
-    Child.Parameters.Add(CODE_PAGE_SWITCH);
-    Child.Environment.Add('LC_ALL=C');
+    Child.Executable := AExecutable;
+    for I := 0 to High(AParameters) do
+      Child.Parameters.Add(AParameters[I]);
+    Child.Environment.Add('LC_ALL=' + ALocale);
     Child.Options := [poUsePipes];
     Child.Execute;
     Child.CloseInput;
@@ -140,11 +152,47 @@ begin
       end;
     until Count <= 0;
     Child.WaitOnExit;
-    Expect<Integer>(Child.ExitStatus).ToBe(0);
+    if Child.ExitStatus <> 0 then
+      Output := 'exit ' + IntToStr(Child.ExitStatus);
   finally
     Child.Free;
   end;
-  Expect<string>(Trim(string(Output))).ToBe('65001 64 c3 a9 e4 b8 ad');
+  Result := Trim(string(Output));
+end;
+
+{ What this program, started again under ALocale, reports through
+  CODE_PAGE_SWITCH }
+function ReportUnderLocale(const ALocale: string): string;
+begin
+  Result := ChildReport(LocaleParamStr(0), [CODE_PAGE_SWITCH], ALocale);
+end;
+
+{ The child is this program again, under LC_ALL=C and then a Latin-1 locale,
+  so its code pages come from that locale as a shipped program's do: an ASCII
+  locale used to make the system code page ASCII, and the Format result
+  '64 3f 3f' (ADR 0280), and the file-system code pages the locale's (ADR
+  0340). Only the locale's code page, the console's, follows the locale. }
+procedure TProcessEncodingTests.TestAProgramUnderCHoldsTextAsUTF8;
+begin
+  Expect<string>(ReportUnderLocale('C')).ToBe(
+    '65001 65001 65001 20127 64 c3 a9 e4 b8 ad');
+  Expect<string>(ReportUnderLocale('de_DE.ISO-8859-1')).ToBe(
+    '65001 65001 65001 28591 64 c3 a9 e4 b8 ad');
+end;
+
+{ ParamStr decodes an argument as UTF-8, so the byte E9 would come back as
+  U+FFFD, whose UTF-8 is EF BF BD, and a path argument that is not UTF-8
+  would pass for one that is. The shell gives this program again the bytes
+  64 E9, then 64 C3 A9, under a Latin-1 locale and under C. }
+procedure TProcessEncodingTests.TestParamBytesAreTheArgumentsOwn;
+const
+  SCRIPT = 'exec "$0" ' + PARAM_BYTES_SWITCH + ' "$(printf ''d\351'')" ' +
+    '"$(printf ''d\303\251'')"';
+begin
+  Expect<string>(ChildReport('/bin/sh', ['-c', SCRIPT, LocaleParamStr(0)],
+    'de_DE.ISO-8859-1')).ToBe('64 e9|64 c3 a9');
+  Expect<string>(ChildReport('/bin/sh', ['-c', SCRIPT, LocaleParamStr(0)],
+    'C')).ToBe('64 e9|64 c3 a9');
 end;
 {$ENDIF}
 
@@ -182,6 +230,11 @@ begin
   if (ParamCount >= 1) and (ParamStr(1) = CODE_PAGE_SWITCH) then
   begin
     ReportCodePage;
+    Halt(0);
+  end;
+  if (ParamCount >= 3) and (ParamStr(1) = PARAM_BYTES_SWITCH) then
+  begin
+    WriteLn(HexBytes(ParamBytes(2)), '|', HexBytes(ParamBytes(3)));
     Halt(0);
   end;
   TestRunnerProgram.AddSuite(TProcessEncodingTests.Create('ProcessEncoding'));

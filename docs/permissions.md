@@ -89,9 +89,8 @@ unscoped and no layer has an `ffi` deny scope.
 
 A path the loader would receive as another name fails to load after the capability decision, and the `TypeError`
 says why (`Failed to load library: <path> (<reason>)`): one written with an embedded NUL or an unpaired surrogate,
-on every platform, and, on macOS, Linux and other Unix systems under an ASCII (`C`, `POSIX`), ISO-8859-1 or
-ISO-8859-15 locale, a bare name with a non-ASCII character or a path that has one once resolved, its working
-directory included (every other locale runs as UTF-8, where such a path loads). On Linux an opened file whose own
+on every platform. Every other path is sent as the UTF-8 bytes it was judged by, in every locale
+([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)). On Linux an opened file whose own
 path is not UTF-8, which a link swapped between the check and the open can lead to, is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
 
 ### `net` scopes and private ranges
@@ -481,9 +480,10 @@ allow-ffi = ["../fixtures/ffi"]
   and the `sandbox` section's `copy-rw` inputs and `diff-file` resolve against
   the declaring file and fail with status 1 if they lead outside it, through a
   symbolic link or otherwise, if they contain an embedded NUL or unpaired
-  surrogate, or (for confined outputs and `sandbox.diff-file`) if the resolved
-  path contains a character the locale's single-byte code page cannot spell
-  ([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md);
+  surrogate. A path is written as its UTF-8 bytes in every locale, so `lé.log`
+  or `d€.json` is that file under `C` and ISO-8859-1 too
+  ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md),
+  [ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md);
   see [Build System](build-system.md#configuration-file-gocciajson)). The check
   holds until the write: the file is opened from the config's directory, held
   to the identity it had when the config was read, one directory at a time
@@ -768,32 +768,21 @@ never reachable from the guest.
 - A host name is read as its UTF-8 bytes in every locale, so the file `é.txt`
   in a copied directory `tree` is `/tree/é.txt` in the sandbox under `C`,
   ISO-8859-1 and ISO-8859-15 as under a UTF-8 locale, and write-back writes an
-  edit to the file it came from or, in a locale that cannot spell the name,
-  skips it ([Write-back](#write-back),
-  [ADR 0268](adr/0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md)).
+  edit to the file it came from ([Write-back](#write-back),
+  [ADR 0268](adr/0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md),
+  [ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
   A name below a copied directory whose bytes are not UTF-8 stops the copy,
   each byte outside UTF-8 shown as `\xHH`:
   `Copy path has a name that is not UTF-8 (not supported): <path>` (exit 1).
 - A command-line path (the host and sandbox parts of `--copy` and `--copy-rw`,
-  `--entry`, the entry file, an `--alias` value) is read as the UTF-8 of the
-  bytes it was given as, and so is the working directory a relative one is
-  joined to. A path whose bytes are not UTF-8, in an argument or in the
-  working directory's own name, reaches sandbox mode as those bytes only under
-  ISO-8859-1 and ISO-8859-15, and is refused there: a host path with
-  `copy path is not UTF-8, which sandbox mode reads a host name as under every locale`
-  (exit 1), the entry file with
-  `the entry <path> is not UTF-8, which sandbox mode reads a host name as under every locale`
-  (exit 1), and a sandbox path or an alias with
-  `the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale`
-  (exit 2). Under a UTF-8 locale reading the command line has already turned
-  each such byte into U+FFFD, and under `C` or `POSIX` each non-ASCII byte too,
-  before sandbox mode reads the path, so the path is not found; name it in a
-  config or run under a UTF-8 locale.
-- A config path is read as written there. A relative entry of a config whose
-  own directory has a name that is not UTF-8 is refused under ISO-8859-1 and
-  ISO-8859-15 with `the config's directory has a name that is not UTF-8`
-  (exit 2), by the run that uses the entry: a run that ignores the config's
-  requests or has not accepted them is not stopped by the name.
+  `--entry`, `--cwd`, the entry file, an `--alias` value) is read as the UTF-8
+  of the bytes it was given as, in every locale, as every path option is
+  ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)). An argument
+  whose bytes are not UTF-8 is refused before the run with
+  `<option> <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`
+  (exit 2), and a program started in a working directory whose name is not
+  UTF-8 ends with `the working directory's name is not UTF-8: <path>` (exit 2).
+- A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
   `/x`, and `dir=/` into the root.
@@ -845,7 +834,7 @@ the host paths they were copied from, including new files created inside a
 - when any input was copied with `--copy-rw`, changes under a `--copy`
   input, or outside every input, are reported as skipped; a run with
   no `--copy-rw` input writes nothing and prints no `write-back:` report;
-- a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate, or a character the locale's encoding cannot spell (any non-ASCII one under `C` or `POSIX`), is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md)); the same holds for the part of an input's own path that the write has to spell: a file input whose own name has such a character is skipped with `has a character in its path that this locale's encoding cannot spell`, and a config input whose route from its config's directory has one cannot be pinned, so once the run changes a file under it nothing is written. A command-line directory input is opened by its UTF-8 bytes, so its own path may have such a character (`--copy-rw d€` under ISO-8859-1) and its files are still written;
+- a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes in every locale ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md), [ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md));
 - a symbolic link met at write-back, at the file or on its way, is refused
   and the run exits 1 (other files are still written): copy-in already
   refuses links, so one found then was planted during the run; so is a file below a path whose real path is unknown for a reason other than its length (a write goes one name at a time and has no path limit);
@@ -940,9 +929,8 @@ sandbox mode warn that they ignore the section instead of asking for trust.
 **Confinement.** The host paths a config can write — its `copy-rw` inputs and
 its `diff-file` — must lie inside the declaring config's own directory tree,
 judged canonically, so a symbolic link cannot lead out of it; paths with an
-embedded NUL or unpaired surrogate (`copy`, `copy-rw`, `diff-file`) and
-`diff-file` paths with characters the locale's single-byte code page cannot
-spell are also refused
+embedded NUL or unpaired surrogate (`copy`, `copy-rw`, `diff-file`) are also
+refused
 ([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md));
 otherwise the run fails with status 1, naming the key and the config. The same
 values on the command line may name any path.

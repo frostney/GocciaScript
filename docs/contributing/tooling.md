@@ -354,7 +354,8 @@ GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `Format`,
 `FindFirst` take and return AnsiString file names, and `WriteLn` converts text
 to the output's code page. The `ProcessEncoding` unit sets their code pages for
 the whole process, an embedding application's included ([ADR
-0280](../adr/0280-process-text-is-utf-8-in-every-locale.md)).
+0280](../adr/0280-process-text-is-utf-8-in-every-locale.md), [ADR
+0340](../adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
 
 Text is UTF-8 on every platform: the system code page, which `Format`, exception
 messages and `TStringList` convert through, is UTF-8 whatever the locale, so a
@@ -371,25 +372,24 @@ thread, so this covers the main thread, which writes what the workers capture. A
 unit that converts strings through the RTL before `FileUtils` or `ConsoleOutput`
 is initialized lists it in its uses.
 
-On Linux and macOS the unit installs a string manager of its own. File names and
-the standard text files use the locale's code page, taken from the first of
-`LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: ASCII for `C`,
-`POSIX` or an ASCII codeset, ISO-8859-1 or ISO-8859-15 for a codeset that names
-one, and UTF-8 for everything else, which covers no variable set, a codeset the
-unit does not know and a locale name without a codeset (`en_US`). The command
-line, the environment and `TMPDIR` are bytes in that code page too, which the
-RTL's `ParamStr`, `GetEnvironmentVariable` and `GetTempDir` would read as UTF-8:
-read them with `CLI.Parser`, `LocaleParamStr`, `LocaleEnvironmentVariable` and
-`HostTempDirectory`, and start a child process through `TChildProcess`, which
-gives it the locale's bytes. Under UTF-8, malformed bytes and a lone surrogate
-become U+FFFD. A single-byte code page loses text in both directions. Written
-out, a character it lacks becomes `?` and a lone surrogate is dropped. Read in
-under ASCII, a byte above 0x7F becomes U+FFFD, so under `LC_ALL=C` a file name
-or an argument with a non-ASCII character does not arrive as written; ISO-8859-1
-and ISO-8859-15 read every byte. `source/shared/ProcessEncoding.pas` has the
-mechanism: no `cwstring` and no `setlocale`, iconv only for a code page that
-code sets explicitly, and ASCII case mapping. On WASI every code page is UTF-8,
-whatever the locale variables say.
+On Linux and macOS the unit installs a string manager of its own. Every RTL file
+call sends a path's UTF-8, the bytes it was judged by, in every locale. The
+standard text files use the locale's code page (`LocaleCodePage`), from the
+first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: ASCII for
+`C`, `POSIX` or an ASCII codeset, ISO-8859-1 or ISO-8859-15 for those codesets,
+and UTF-8 otherwise. The command line and the environment are in that code page
+too, which `ParamStr` and `GetEnvironmentVariable` ignore: read text with
+`CLI.Parser`, `LocaleParamStr` and `LocaleEnvironmentVariable`, and a path from
+its own bytes as UTF-8 with an option's `NamesHostPath`, `CLI.Parser`'s
+positional paths, `FileUtils.ParamHostPath`, `EnvironmentHostPath` or
+`HostTempDirectory`. `TChildProcess` gives a child its program, directory and
+parameters as UTF-8 and its environment in the locale's bytes. Under UTF-8,
+malformed bytes and a lone surrogate become U+FFFD; a single-byte code page
+writes a character it lacks as `?`, drops a lone surrogate, and under ASCII
+reads a byte above 0x7F as U+FFFD. The programs refuse a working directory whose
+name is not UTF-8, which has no text (`HostWorkingDirectoryProblem`). The unit
+uses no `cwstring` or `setlocale`, iconv only for a code page code sets
+explicitly, and ASCII case mapping. On WASI every code page is UTF-8.
 
 A report written for another program to read is UTF-8 whatever the locale ([JSON
 Output](../json-output.md)), so it must not go through `WriteLn` to standard
