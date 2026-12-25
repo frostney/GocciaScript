@@ -363,12 +363,15 @@ type
   { A host directory held open, so that what is read below it is read from
     this directory and nothing put in its place by name. On POSIX a
     descriptor opened without following a link, and every name below it is
-    opened relative to it; on Windows a handle opened as the directory
+    opened relative to it. On Windows a handle opened as the directory
     itself (a reparse point as itself) and held without FILE_SHARE_DELETE,
-    so that neither it nor any directory on its path can be renamed or
-    replaced while it is held, and the names below it are reached by its
-    path. The WebAssembly builds have no links and reach everything by
-    path. Close it with CloseHostDirectory. }
+    so that it cannot be renamed or deleted while it is held; the names
+    below it are reached by its path, and what such a name opens is kept
+    only when the system places it directly in the held directory (its
+    final path's directory is the held directory's), so a junction put in
+    on the way is refused rather than followed. The WebAssembly builds have
+    no links and reach everything by path. Close it with
+    CloseHostDirectory. }
   THostDirectoryHold = record
     { The path the directory was opened by, for messages. }
     Path: string;
@@ -376,6 +379,9 @@ type
     Descriptor: cint;
     {$ELSEIF DEFINED(MSWINDOWS)}
     Handle: THandle;
+    { The held directory's path as its handle reports it
+      (GetFinalPathNameByHandleW), without a trailing delimiter. }
+    FinalPath: string;
     {$IFEND}
   end;
 
@@ -607,25 +613,32 @@ type
     name; Windows asks for one name at a time. }
   THostSpellingCache = class
   private type
+    { sorted byte-wise }
+    TNameList = array of RawByteString;
     TDirectoryNames = record
       Device, Inode: QWord;
-      { sorted byte-wise }
-      Names: array of RawByteString;
+      { the directory's last listing }
+      Names: TNameList;
+      { the names the writes created in it, as they sent them: a volume
+        may store a name in another form (HFS+ decomposes accents), and a
+        name a write created is that write's own whatever its stored
+        spelling }
+      Created: TNameList;
     end;
   private
     FDirectories: array of TDirectoryNames;
     FLast: Integer;
     function Find(const ADevice, AInode: QWord): Integer;
-    function IndexOfName(const ADirectory: Integer;
-      const AName: RawByteString; out AIndex: Integer): Boolean;
+    function Place(const ADevice, AInode: QWord): Integer;
   public
-    { Whether the directory ADevice/AInode was listed and held AName. }
+    { Whether the directory ADevice/AInode held AName when it was last
+      listed, or a write created AName in it. }
     function Holds(const ADevice, AInode: QWord;
       const AName: RawByteString): Boolean;
     { Records a whole listing of the directory, replacing an older one. }
     procedure Store(const ADevice, AInode: QWord;
       const ANames: array of RawByteString);
-    { Records a name a write created in a directory already listed. }
+    { Records that a write created AName in the directory. }
     procedure Add(const ADevice, AInode: QWord; const AName: RawByteString);
   end;
 
@@ -2271,17 +2284,19 @@ begin
   Result := -1;
 end;
 
-function THostSpellingCache.IndexOfName(const ADirectory: Integer;
+{ Whether the sorted list ANames holds AName; AIndex is where it is, or
+  where it would go. }
+function IndexOfName(const ANames: array of RawByteString;
   const AName: RawByteString; out AIndex: Integer): Boolean;
 var
   Low, High, Middle, Order: Integer;
 begin
   Low := 0;
-  High := Length(FDirectories[ADirectory].Names) - 1;
+  High := Length(ANames) - 1;
   while Low <= High do
   begin
     Middle := Low + (High - Low) div 2;
-    Order := CompareNameBytes(FDirectories[ADirectory].Names[Middle], AName);
+    Order := CompareNameBytes(ANames[Middle], AName);
     if Order = 0 then
     begin
       AIndex := Middle;
@@ -2296,19 +2311,33 @@ begin
   Result := False;
 end;
 
+function THostSpellingCache.Place(const ADevice, AInode: QWord): Integer;
+begin
+  Result := Find(ADevice, AInode);
+  if Result >= 0 then
+    Exit;
+  Result := Length(FDirectories);
+  SetLength(FDirectories, Result + 1);
+  FDirectories[Result].Device := ADevice;
+  FDirectories[Result].Inode := AInode;
+  FLast := Result;
+end;
+
 function THostSpellingCache.Holds(const ADevice, AInode: QWord;
   const AName: RawByteString): Boolean;
 var
   Directory, Index: Integer;
 begin
   Directory := Find(ADevice, AInode);
-  Result := (Directory >= 0) and IndexOfName(Directory, AName, Index);
+  Result := (Directory >= 0) and
+    (IndexOfName(FDirectories[Directory].Names, AName, Index) or
+     IndexOfName(FDirectories[Directory].Created, AName, Index));
 end;
 
 procedure THostSpellingCache.Store(const ADevice, AInode: QWord;
   const ANames: array of RawByteString);
 
-  procedure Sort(var ANames: array of RawByteString; ALow, AHigh: Integer);
+  procedure Sort(var ANames: TNameList; ALow, AHigh: Integer);
   var
     I, J: Integer;
     Pivot, Swap: RawByteString;
@@ -2349,15 +2378,7 @@ procedure THostSpellingCache.Store(const ADevice, AInode: QWord;
 var
   Directory, I: Integer;
 begin
-  Directory := Find(ADevice, AInode);
-  if Directory < 0 then
-  begin
-    Directory := Length(FDirectories);
-    SetLength(FDirectories, Directory + 1);
-    FDirectories[Directory].Device := ADevice;
-    FDirectories[Directory].Inode := AInode;
-    FLast := Directory;
-  end;
+  Directory := Place(ADevice, AInode);
   SetLength(FDirectories[Directory].Names, Length(ANames));
   for I := 0 to High(ANames) do
     FDirectories[Directory].Names[I] := ANames[I];
@@ -2368,16 +2389,23 @@ end;
 procedure THostSpellingCache.Add(const ADevice, AInode: QWord;
   const AName: RawByteString);
 var
-  Directory, Index, I: Integer;
+  Directory, Index, Count: Integer;
 begin
-  Directory := Find(ADevice, AInode);
-  if (Directory < 0) or IndexOfName(Directory, AName, Index) then
+  Directory := Place(ADevice, AInode);
+  if IndexOfName(FDirectories[Directory].Created, AName, Index) then
     Exit;
-  SetLength(FDirectories[Directory].Names,
-    Length(FDirectories[Directory].Names) + 1);
-  for I := High(FDirectories[Directory].Names) downto Index + 1 do
-    FDirectories[Directory].Names[I] := FDirectories[Directory].Names[I - 1];
-  FDirectories[Directory].Names[Index] := AName;
+  Count := Length(FDirectories[Directory].Created);
+  SetLength(FDirectories[Directory].Created, Count + 1);
+  { the references move up a slot as they are, without counting them again;
+    the slot left behind is cleared before it takes the new name }
+  if Index < Count then
+  begin
+    Move(FDirectories[Directory].Created[Index],
+      FDirectories[Directory].Created[Index + 1],
+      (Count - Index) * SizeOf(RawByteString));
+    Pointer(FDirectories[Directory].Created[Index]) := nil;
+  end;
+  FDirectories[Directory].Created[Index] := AName;
 end;
 
 { ── Directories held while they are read ────────────────────────── }
@@ -2709,7 +2737,7 @@ function ReadRegularHostFileBytesBeneath(const AParent: THostDirectoryHold;
 var
   NameBytes, PathBytes: TBytes;
   ErrorOffset: Integer;
-  Handle: cint;
+  Handle, ErrorNumber: cint;
 begin
   ABytes := nil;
   AError := '';
@@ -2727,11 +2755,12 @@ begin
     O_RDONLY or O_NONBLOCK or HOST_O_NOFOLLOW or HOST_O_CLOEXEC);
   if Handle < 0 then
   begin
+    ErrorNumber := fpgetCerrno;
     if not TryEncodeUTF8NullTerminated(
        IncludeTrailingPathDelimiter(AParent.Path) + AName, PathBytes,
        ErrorOffset) then
       PathBytes := nil;
-    Exit(OpenFailure(fpgetCerrno, True, PathBytes, AError));
+    Exit(OpenFailure(ErrorNumber, True, PathBytes, AError));
   end;
   Result := ReadOpenedRegularFile(Handle, ABytes, AError);
 end;
@@ -2842,22 +2871,37 @@ const
   HELD_BACKUP_SEMANTICS = $02000000;
   HELD_DIRECTORY_ACCESS = $00000001 or $00000080;
 
-function OpenHeldDirectoryPath(const APath: string;
+{ True when AFinalPath, a final path an open handle reported, names an
+  entry directly in the directory whose final path is AParentFinalPath. }
+function DirectlyInHeldDirectory(const AFinalPath,
+  AParentFinalPath: string): Boolean;
+begin
+  Result := (AFinalPath <> '') and (ExcludeTrailingPathDelimiter(
+    ExtractFileDir(AFinalPath)) = AParentFinalPath);
+end;
+
+{ Opens APath as a held directory. With AParentFinalPath given, the
+  directory opened must lie directly in that directory: one reached through
+  a junction or other reparse point on the way is refused as a link. }
+function OpenHeldDirectoryPath(const APath, AParentFinalPath: string;
   out AHold: THostDirectoryHold; out AError: string): THostDirectoryOpen;
 var
   Handle: THandle;
   Information: BY_HANDLE_FILE_INFORMATION;
+  FinalPath: string;
 begin
   AHold.Path := APath;
   AHold.Handle := INVALID_HANDLE_VALUE;
+  AHold.FinalPath := '';
   AError := '';
   if HostPathHasNul(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit(hdoFailed);
   end;
-  { Without FILE_SHARE_DELETE: while the handle is held, nobody can rename,
-    delete or replace the directory or any directory on its path. }
+  { Without FILE_SHARE_DELETE: while the handle is held, nobody can rename
+    or delete the directory. That does not stop its contents being changed,
+    so what is opened below it is checked against its final path. }
   Handle := CreateFileW(PWideChar(UnicodeString(
     ExcludeTrailingHostPathDelimiter(APath))), HELD_DIRECTORY_ACCESS,
     FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING,
@@ -2885,14 +2929,29 @@ begin
     AError := 'not a directory';
     Exit(hdoFailed);
   end;
+  FinalPath := ExcludeTrailingPathDelimiter(FinalPathOfHandle(Handle));
+  if FinalPath = '' then
+  begin
+    CloseHandle(Handle);
+    AError := 'the system did not report where the directory is';
+    Exit(hdoFailed);
+  end;
+  if (AParentFinalPath <> '') and
+     not DirectlyInHeldDirectory(FinalPath, AParentFinalPath) then
+  begin
+    CloseHandle(Handle);
+    AError := 'a symbolic link';
+    Exit(hdoLink);
+  end;
   AHold.Handle := Handle;
+  AHold.FinalPath := FinalPath;
   Result := hdoOpened;
 end;
 
 function OpenHostDirectory(const APath: string; out AHold: THostDirectoryHold;
   out AError: string): THostDirectoryOpen;
 begin
-  Result := OpenHeldDirectoryPath(APath, AHold, AError);
+  Result := OpenHeldDirectoryPath(APath, '', AHold, AError);
 end;
 
 function OpenHostDirectoryBeneath(const AParent: THostDirectoryHold;
@@ -2903,11 +2962,12 @@ begin
   begin
     AHold.Path := AParent.Path;
     AHold.Handle := INVALID_HANDLE_VALUE;
+    AHold.FinalPath := '';
     AError := 'not a single name';
     Exit(hdoFailed);
   end;
   Result := OpenHeldDirectoryPath(IncludeTrailingPathDelimiter(AParent.Path) +
-    AName, AHold, AError);
+    AName, AParent.FinalPath, AHold, AError);
 end;
 
 procedure CloseHostDirectory(var AHold: THostDirectoryHold);
@@ -2973,6 +3033,14 @@ begin
       AError := 'not a regular file';
       Exit(rhfNotRegularFile);
     end;
+    { The file must lie directly in the held directory: one reached through
+      a junction put in on the way is refused, not read. }
+    if not DirectlyInHeldDirectory(FinalPathOfHandle(Handle),
+       AParent.FinalPath) then
+    begin
+      AError := 'a symbolic link';
+      Exit(rhfLink);
+    end;
     if not ReadHostHandleBytes(Handle, ABytes, AError) then
       Exit(rhfFailed);
     Result := rhfRead;
@@ -3030,14 +3098,34 @@ end;
   FindFirst on a name without a wildcard answers the name as the directory
   holds it, also when the lookup found it under another spelling (letter
   case, a short 8.3 name, trailing dots or spaces Windows drops). Else why a
-  write to AName there is refused. }
+  write to AName there is refused, also when the directory could not be
+  asked: only "not found" means the name is free. }
 function FoundSpellingProblem(const APath, AName: string): string;
+{$IFDEF MSWINDOWS}
+const
+  SPELLING_FILE_NOT_FOUND = 2;
+  SPELLING_PATH_NOT_FOUND = 3;
+{$ENDIF}
 var
   SearchRec: TSearchRec;
+  Code: Integer;
 begin
   Result := '';
-  if FindFirst(APath, faAnyFile, SearchRec) <> 0 then
+  Code := FindFirst(APath, faAnyFile, SearchRec);
+  if Code <> 0 then
+  begin
+    {$IFDEF MSWINDOWS}
+    if (Code <> SPELLING_FILE_NOT_FOUND) and
+       (Code <> SPELLING_PATH_NOT_FOUND) then
+      Result := SpellingUnreadable(AName, SysErrorMessage(Code));
+    {$ELSE}
+    { FindFirst gives no reason here: a name that exists and could not be
+      asked about is refused. }
+    if FileExists(APath) or DirectoryExists(APath) then
+      Result := SpellingUnreadable(AName, 'the system gave no reason');
+    {$ENDIF}
     Exit;
+  end;
   try
     if SearchRec.Name <> AName then
       Result := HostSpellingProblem(AName, SearchRec.Name);
@@ -3047,8 +3135,10 @@ begin
 end;
 
 { Windows and the WebAssembly builds list through FindFirst, by the held
-  directory's path, which cannot change while it is held on Windows and has
-  no links to change it on WebAssembly. FindFirst and FindNext answer the
+  directory's path. On Windows every name listed is then opened through
+  OpenHostDirectoryBeneath or ReadRegularHostFileBytesBeneath, which refuse
+  what does not lie directly in the held directory; the WebAssembly builds
+  have no links. FindFirst and FindNext answer the
   system's error code, so the end of the listing (ERROR_NO_MORE_FILES) is
   told apart from a failure; an empty directory with no `.` entry, such as
   the root of some volumes, answers ERROR_FILE_NOT_FOUND at once. }
@@ -3387,7 +3477,7 @@ var
   Leaf: string;
   Offset: SizeInt;
   Written: TSsize;
-  Created: Boolean;
+  Created, DirectoryMade: Boolean;
 
   function Encode(const AText: string; out ABytes: TBytes): Boolean;
   begin
@@ -3448,10 +3538,12 @@ begin
         Exit;
       Next := HostOpenAt(Directory, PAnsiChar(@NameBytes[0]),
         O_RDONLY or HOST_O_DIRECTORY or HOST_O_NOFOLLOW);
+      DirectoryMade := False;
       if (Next < 0) and (fpgetCerrno = ESysENOENT) then
       begin
-        if HostMkdirAt(Directory, PAnsiChar(@NameBytes[0]),
-           BENEATH_DIRECTORY_MODE) = 0 then
+        DirectoryMade := HostMkdirAt(Directory, PAnsiChar(@NameBytes[0]),
+          BENEATH_DIRECTORY_MODE) = 0;
+        if DirectoryMade then
           SpellingCreated(ASpellings, Directory, NameBytes);
         Next := HostOpenAt(Directory, PAnsiChar(@NameBytes[0]),
           O_RDONLY or HOST_O_DIRECTORY or HOST_O_NOFOLLOW);
@@ -3461,7 +3553,9 @@ begin
         AError := Parts[I] + ' is a symbolic link or not a directory';
         Exit;
       end;
-      if I >= AFirstExactName then
+      { a directory this call made is spelled as it asked, whatever form
+        the volume stored the name in }
+      if (I >= AFirstExactName) and not DirectoryMade then
       begin
         if fpFStat(Next, Info) <> 0 then
           AError := SysErrorMessage(fpgeterrno)

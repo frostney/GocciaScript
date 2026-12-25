@@ -341,7 +341,7 @@ type
 
 { What APath is, judged from the name itself without following a link or
   opening anything, and looked up by its UTF-8 bytes, the bytes
-  ListHostDirectory read the name from. One judgement decides a link, a
+  ListHeldHostDirectory read the name from. One judgement decides a link, a
   directory, a regular file and anything else, so the refusals cannot
   disagree about a name. }
 function CopyEntryKind(const APath: string): TCopyEntryKind;
@@ -788,11 +788,11 @@ begin
   end;
 end;
 
-{ Each name is read as its UTF-8 bytes in every locale (ListHostDirectory),
-  the bytes write-back writes it as, so a file written back is the file
-  that was copied. A name whose bytes are not UTF-8 has no such text: it is
-  refused, as a link is, rather than copied under a name write-back would
-  spell differently. }
+{ Each name is read as its UTF-8 bytes in every locale
+  (ListHeldHostDirectory), the bytes write-back writes it as, so a file
+  written back is the file that was copied. A name whose bytes are not
+  UTF-8 has no such text: it is refused, as a link is, rather than copied
+  under a name write-back would spell differently. }
 procedure TSandboxHostInputs.CopyHeldDirectoryContents(
   const AHold: THostDirectoryHold; const ASandboxDirectory: string);
 var

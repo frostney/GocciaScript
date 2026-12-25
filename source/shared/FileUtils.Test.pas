@@ -1806,13 +1806,18 @@ begin
     Cache.Add(1, 2, 'c');
     Expect<Boolean>(Cache.Holds(1, 2, 'c')).ToBe(True);
     Expect<Boolean>(Cache.Holds(1, 2, 'b')).ToBe(True);
-    { not in one never listed }
+    { and in one never listed, without answering its other names }
     Cache.Add(5, 6, 'c');
-    Expect<Boolean>(Cache.Holds(5, 6, 'c')).ToBe(False);
-    { a new listing replaces the old one }
+    Expect<Boolean>(Cache.Holds(5, 6, 'c')).ToBe(True);
+    Expect<Boolean>(Cache.Holds(5, 6, 'd')).ToBe(False);
+    { a new listing replaces the old one and keeps the names written }
     Cache.Store(1, 2, ['x']);
     Expect<Boolean>(Cache.Holds(1, 2, 'a')).ToBe(False);
     Expect<Boolean>(Cache.Holds(1, 2, 'x')).ToBe(True);
+    Expect<Boolean>(Cache.Holds(1, 2, 'c')).ToBe(True);
+    Cache.Store(5, 6, ['e']);
+    Expect<Boolean>(Cache.Holds(5, 6, 'c')).ToBe(True);
+    Expect<Boolean>(Cache.Holds(5, 6, 'e')).ToBe(True);
   finally
     Cache.Free;
   end;

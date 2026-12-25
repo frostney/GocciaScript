@@ -160,6 +160,7 @@ type
     procedure TestWriteBackWritesOneOfTwoNamesTheVolumeHoldsForOne;
     procedure TestWriteBackRefusesAnotherCaseOfAHostDirectory;
     procedure TestWriteBackRefusesARenameThatOnlyChangesCase;
+    procedure TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy;
     procedure TestWriteBackRefusesAnotherNormalizationOfAHostFile;
     procedure TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase;
   protected
@@ -437,6 +438,9 @@ begin
       'another case', TestWriteBackRefusesAnotherCaseOfAHostDirectory);
     Test('Write-back refuses a rename that only changes the case of a name',
       TestWriteBackRefusesARenameThatOnlyChangesCase);
+    Test('Write-back writes a file input back under the name it was copied ' +
+      'by, whatever case the host holds it in',
+      TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy);
     Skip('Write-back writes both of two names that differ only in case ' +
       'where the volume keeps case',
       TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase, FOLDS_CASE);
@@ -454,6 +458,9 @@ begin
       KEEPS_CASE);
     Skip('Write-back refuses a rename that only changes the case of a name',
       TestWriteBackRefusesARenameThatOnlyChangesCase, KEEPS_CASE);
+    Skip('Write-back writes a file input back under the name it was copied ' +
+      'by, whatever case the host holds it in',
+      TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy, KEEPS_CASE);
     Test('Write-back writes both of two names that differ only in case ' +
       'where the volume keeps case',
       TestWriteBackWritesBothNamesWhereTheVolumeKeepsCase);
@@ -2796,6 +2803,35 @@ begin
       sLineBreak + 'write-back: 0 file(s) written, 1 skipped' + sLineBreak);
     Expect<string>(HostNames(HostPath('tree'))).ToBe('a.txt');
     Expect<string>(ReadHostText('tree/a.txt')).ToBe('before');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+{ A file input names its host file itself: the user chose that name, so
+  write-back asks no directory how it spells it. }
+procedure TSandboxHostInputsTests.TestWriteBackWritesAFileInputUnderTheNameItWasCopiedBy;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+  Names: string;
+begin
+  WriteHostFile('tree/README.md', 'before');
+  FInputs.CopyIn(HostPath('tree/readme.md'), '/readme.md', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    FFs.WriteAllText('/readme.md', 'after');
+    Expect<Boolean>(FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+      Report)).ToBe(True);
+    Expect<string>(Report.Text).ToBe(
+      'write-back: ' + HostPath('tree/readme.md') + sLineBreak +
+      'write-back: 1 file(s) written, 0 skipped' + sLineBreak);
+    { one file, under whichever case the volume keeps after the replace }
+    Names := HostNames(HostPath('tree'));
+    Expect<Boolean>(SameText(Names, 'readme.md')).ToBe(True);
+    Expect<string>(ReadHostText('tree/' + Names)).ToBe('after');
   finally
     Report.Free;
     Baseline.Free;
