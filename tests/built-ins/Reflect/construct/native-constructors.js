@@ -232,3 +232,48 @@ describe("normal new still works after newTarget plumbing", () => {
     expect(ab instanceof ArrayBuffer).toBe(true);
   });
 });
+
+describe("Reflect.construct when the arguments run other built-ins", () => {
+  // A bound class is a constructor without a prototype property of its own.
+  const countingTarget = (prototype) => {
+    const reads = [];
+    const newTarget = (class {}).bind(null);
+    Object.defineProperty(newTarget, "prototype", {
+      get() {
+        reads.push("prototype");
+        return prototype;
+      },
+    });
+    return { newTarget, reads };
+  };
+
+  test("a Promise's executor that constructs leaves newTarget.prototype read once", () => {
+    const { newTarget, reads } = countingTarget(Promise.prototype);
+
+    Reflect.construct(Promise, [() => { new Map(); }], newTarget);
+
+    expect(reads.length).toBe(1);
+  });
+
+  test("a Map's iterable that constructs leaves newTarget.prototype read once", () => {
+    const { newTarget, reads } = countingTarget(Map.prototype);
+    const entries = {
+      *[Symbol.iterator]() { yield [new Set(), 1]; },
+    };
+
+    const map = Reflect.construct(Map, [entries], newTarget);
+
+    expect(map.size).toBe(1);
+    expect(reads.length).toBe(1);
+  });
+
+  test("a String subclass keeps its prototype when toString calls Error", () => {
+    class Name extends String {}
+    const text = { toString() { Error("called, not constructed"); return "a"; } };
+
+    const name = new Name(text);
+
+    expect(name instanceof Name).toBe(true);
+    expect(name.length).toBe(1);
+  });
+});
