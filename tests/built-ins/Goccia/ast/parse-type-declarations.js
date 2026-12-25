@@ -231,10 +231,12 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
-  test("a default-exported interface with an empty type parameter list is a SyntaxError", () => {
-    // TypeScript reports an empty type parameter list (TS1098); the list is
-    // read by the type grammar, as an annotation's is (ADR 0356).
-    expect(() => topLevel("export default interface K<> {}\n")).toThrow(SyntaxError);
+  test("a default-exported interface with an empty type parameter list is an exported interface", () => {
+    const declaration = "export default interface K<> {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+    ]);
   });
 
   test("a default-exported interface spanning lines keeps the whole declaration", () => {

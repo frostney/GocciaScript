@@ -17,8 +17,9 @@ import interfaceValue from "./helpers/default-interface-named-value.ts";
 // TypeScript's parser takes every form here. Its checker merges the
 // default-exported interfaces of one module into one declaration, and so
 // reports the type parameter lists that differ between them (TS2428); it also
-// refuses `let` and `static` as names in a module (TS1214) and an empty type
-// argument list (TS1099), which GocciaScript, checking no types, erases.
+// refuses `let` and `static` as names in a module (TS1214), which
+// GocciaScript, checking no types, erases. An empty type argument list
+// (TS1099) is read by the type grammar and refused (ADR 0356).
 interface Base { value: number }
 
 export default interface EmptyBody {}
@@ -116,6 +117,12 @@ const afterNameLet = 20;
 export default interface static extends Base {}
 
 const afterNameStatic = 21;
+
+// TypeScript reports an interface's empty type parameter list nowhere, so it
+// is taken (ADR 0356).
+export default interface EmptyTypeParameters<> {}
+
+const afterEmptyTypeParameters = 16;
 
 // The head is read as after `export interface` (#3089): an entry of the
 // `extends` list is a name or a qualified name, whose parts after a `.` may be
@@ -226,6 +233,10 @@ describe("export default interface", () => {
 
   test("an interface named static, with an extends list", () => {
     expect(afterNameStatic).toBe(21);
+  });
+
+  test("an empty type parameter list", () => {
+    expect(afterEmptyTypeParameters).toBe(16);
   });
 
   test("an extends list of qualified names with type arguments and a reserved word after a dot", () => {

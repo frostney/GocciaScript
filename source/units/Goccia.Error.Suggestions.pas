@@ -153,6 +153,7 @@ const
   SSuggestAmbientImplementation = 'An ambient declaration has no body, so its code would never run: end the signature with '';'' and write the body in a declaration without ''declare''';
   SSuggestAmbientEnumValue = 'An ambient enum is erased, so a member''s value can only be a constant: numbers, strings, other members and the arithmetic and bitwise operators between them; write the value in an enum without ''declare''';
   SSuggestComputedNameInDeclaration = 'A declaration that is erased whole runs no code, so a computed name in it can only be a literal or a name and its members, such as [Symbol.iterator]: compute the key in code that runs';
+  SSuggestAmbientParameterDefault = 'An ambient declaration has no body, so a parameter''s default would never run: drop it, or mark the parameter optional with ''?''';
   SSuggestAmbientClassMember = 'An ambient class holds properties, methods, accessors and index signatures without bodies: write code in a class without ''declare''';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';

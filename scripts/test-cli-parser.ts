@@ -2489,7 +2489,7 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "interface I { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
     { decl: "interface I { m(a = 1 <|2|>): void }", message: 'Unexpected "2" in expression' },
     { decl: "interface I extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
-    { decl: "export default interface E<<|>|> { }", message: "A type parameter list cannot be empty" },
+    { decl: "class K<X = A << B> <|{|> }", message: 'Expected "(" to open a function type\'s parameters, found "{"' },
     // A declare declaration: variables, a function, a class, an enum.
     { decl: "declare const c: number <|f|>()", message: 'Unexpected "f" after the type "number"' },
     { decl: "declare const c = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
@@ -2500,13 +2500,15 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "declare function h(): void <|{|> n++ }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare function h<U = n<|++|>>(): void", message: 'Unexpected "++" after the type "n"' },
     { decl: "declare function h(): Foo<n <|=|> 5>", message: 'Unexpected "=" after the type "n"' },
-    { decl: "declare function h(a <|=|> n++): void", message: '"=" is not valid type syntax' },
+    { decl: "declare function h(a <|=|> n++): void", message: "A parameter of an ambient declaration takes no default" },
     { decl: "declare class D { m(): void <|{|> n++ } }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare class D { get p(): number <|{|> return n } }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare class D { a = <|n|>++ }", message: 'Unexpected "n" in an ambient initializer' },
     { decl: "declare class D { static a: number = <|f|>() }", message: 'Unexpected "f" in an ambient initializer' },
     { decl: "declare class D { <|@|>dec a: number }", message: 'Unexpected "@" in an ambient class' },
-    { decl: "declare class D { static <|{|> n++ } }", message: 'Unexpected "{" in an ambient class' },
+    { decl: "declare class D { static { <|n|>++ } }", message: 'Unexpected "n" in an ambient class' },
+    { decl: "declare class D { <|{|> } }", message: 'Unexpected "{" in an ambient class' },
+    { decl: "declare const { a = <|f|>() }: any", message: 'Unexpected "f" in an ambient initializer' },
     { decl: "declare class D { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
     { decl: "declare class D { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
     { decl: "declare class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
@@ -2514,6 +2516,7 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "declare class D extends class { m() <|{|> return n } } { }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare enum E { A = <|f|>() }", message: "An ambient enum member's value must be a constant" },
     { decl: "declare enum E { A = 1 + n<|++|> }", message: "An ambient enum member's value must be a constant" },
+    { decl: "declare enum E { <|[|>x] = 1 }", message: "Expected enum member name" },
     // The type parameters of a function, an arrow, a class and a method,
     // and a class's extends type arguments (#2828, #3519).
     { decl: "function h<U = n<|++|>>() { }", message: 'Unexpected "++" after the type "n"', flags: ["--compat-function"] },
@@ -2544,8 +2547,10 @@ console.log("Code inside or after a skipped declaration...");
   const prelude = "let n = 0; let x: any = 0; class Foo {} class Bar {}\n";
   const tmp = mkdtemp("goccia-skipped-declarations-");
   try {
+    // An across-lines layout that breaks no line is the one-line source
+    // again, which a line break could not end, so it is not run twice.
     for (const { decl, message, flags: extra = [] } of rows)
-      for (const layout of ["one line", "across lines"]) {
+      for (const layout of acrossLines(decl) === decl ? ["one line"] : ["one line", "across lines"]) {
         const marked = prelude + (layout === "one line" ? decl : acrossLines(decl)) + "\nconsole.log(n);\n";
         const offset = marked.indexOf("<|");
         const source = marked.slice(0, offset) + marked.slice(offset + 2).replace("|>", "");
@@ -2595,6 +2600,33 @@ console.log("Code inside or after a skipped declaration...");
           { message: 'An ambient declaration has no body, found "{"', line: 3, column: 1 });
     }
 
+    // A '<' on the line after a class field's type starts no member and is
+    // refused, as TypeScript refuses it (TS1068); after a field's name or its
+    // '?' it opens a method's type parameters (the rows in kept).
+    for (const field of ["p: number", "p?: number"]) {
+      const path = join(tmp, "field-next-line.ts");
+      writeFileSync(path, `class D { ${field}\n<U>(x: U) { return x } }\nconsole.log(1)\n`);
+      assertSyntaxError("", `a '<' on the line after ${JSON.stringify(field)} without ASI`, [path],
+        { message: 'Unexpected "<" after the type "number"', line: 2, column: 1 });
+      assertSyntaxError("", `a '<' on the line after ${JSON.stringify(field)} under ASI`, ["--compat-asi", path],
+        { message: "Expected method or property name", line: 2, column: 1 });
+    }
+
+    // A '[' that starts a line inside a type parameter list continues no
+    // type, as TypeScript reads it, so it is refused where it stands and the
+    // line is not taken into the list (#3519).
+    for (const { head, tail, flags: extra = [] } of [
+      { head: "class C<A = {}", tail: "[f(), 2] > {}" },
+      { head: "interface I<A = {}", tail: "[f(), 2] > {}" },
+      { head: "function h<A = {}", tail: "[f(), 2] >() {}", flags: ["--compat-function"] },
+    ]) {
+      const path = join(tmp, "bracket-next-line.ts");
+      writeFileSync(path, `${head}\n${tail}\nconsole.log(1)\n`);
+      for (const flags of [[], ["--compat-asi"]])
+        assertSyntaxError("", `a '[' on the line after ${JSON.stringify(head)} (${mode(flags)})`, [...extra, ...flags, path],
+          { message: 'Unexpected "[" after a type', line: 2, column: 1 });
+    }
+
     // What a skipped declaration still holds and erases (ADR 0356): in a
     // type, a computed name's and a default's expression, read as in an
     // annotation (ADR 0344); in an ambient declaration a computed name that
@@ -2616,6 +2648,12 @@ console.log("Code inside or after a skipped declaration...");
       { desc: "a block after an ambient function's ';'", source: "declare function h(): void;\n{ K.a++ }" },
       { desc: "a block after an ambient function's ';', under ASI", source: "declare function h(): void;\n{ K.a++ }", flags: ["--compat-asi"] },
       { desc: "a method's type parameters on the line after its name", source: "class M { m\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "a method's type parameters on the line after its '?'", source: "class M { m?\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "an interface's and a type alias's empty type parameter list", source: "interface I<> { } type T<> = 1;" },
+      { desc: "an empty static block in an ambient class", source: "declare class D { static {} }" },
+      { desc: "a negative number as an ambient computed name", source: "declare class D { [-1]: number }" },
+      { desc: "a string in brackets naming an ambient enum member", source: 'declare enum E { ["x"] = 1 }' },
+      { desc: "constant defaults in an ambient binding pattern", source: "declare const { a = 1, b: [c = -2] = K.a }: any;" },
     ];
     for (const { desc, source, flags = [] } of kept) {
       const path = join(tmp, "kept.ts");
@@ -2644,7 +2682,8 @@ console.log("Code inside or after a skipped declaration...");
 
     // A type nested 20,000 levels deep still parses in each place: past the
     // reader's depth limit the run is left to the token-level check, as
-    // ADR 0344 has it for an annotation.
+    // ADR 0344 has it for an annotation, so code after a type that deep is
+    // still erased (ADR 0356's consequences).
     const deep = 20_000;
     const nestedArray = "Array<".repeat(deep) + "number" + ">".repeat(deep);
     const nestedObject = "{ a: ".repeat(deep) + "number" + " }".repeat(deep);
@@ -8112,9 +8151,10 @@ console.log("A generic function type as the first type argument...");
   // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
   // look reads those as the head of that '<<' and the arrow's list stays open.
   // It reports `Expected expression` at its '<' (the rows below). A type that
-  // is erased whole is not checked: `type F = Array<<T>>;` and
-  // `declare let d: A << B;` run. The same holds for the type parameters of a
-  // class and an interface. A type alias's are checked (#3109).
+  // is erased whole, a type alias's, a `declare` declaration's and the type
+  // parameters of a class and an interface, is read by the type grammar
+  // (ADR 0356), so `type F = Array<<T>>;` and `declare let d: A << B;` are
+  // SyntaxErrors too (the rows in the section on skipped declarations).
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   // '<<' nested through the defaults of type parameters, none of them with a

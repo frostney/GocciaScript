@@ -1077,7 +1077,7 @@ type
     function ParseDecorators: TGocciaDecoratorList;
     function ParseDecoratorExpression: TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
-    function ParseEnumBody: TArray<TGocciaEnumMember>;
+    function ParseEnumBody(const AAmbient: Boolean = False): TArray<TGocciaEnumMember>;
     function ImportDeclaration: TGocciaStatement;
     function ImportClause(const ATypeOnly: Boolean): TGocciaStatement;
     function ParseImportAttributesIfPresent(const ATypeOnly: Boolean): string;
@@ -11348,9 +11348,11 @@ end;
 
 // An enum's body, from its '{' to its '}': its members, each with its
 // initializer, an expression.
-function TGocciaParser.ParseEnumBody: TArray<TGocciaEnumMember>;
+function TGocciaParser.ParseEnumBody(
+  const AAmbient: Boolean): TArray<TGocciaEnumMember>;
 var
   MemberName: string;
+  Computed: Boolean;
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
@@ -11369,6 +11371,12 @@ begin
   try
     while not Check(gttRightBrace) and not IsAtEnd do
     begin
+      // An ambient enum's member may be named by a string in brackets,
+      // `["x"] = 1`, which TypeScript takes (TS1164 refuses any other
+      // computed name). It is erased with the enum, so it names nothing.
+      Computed := AAmbient and Check(gttLeftBracket) and CheckNext(gttString);
+      if Computed then
+        Advance;
       // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
       // word or an escaped one included, or a StringLiteral.
       if not (Check(gttString) or IsIdentifierNameToken(AskedTokenType)) then
@@ -11389,6 +11397,9 @@ begin
       MemberNameOffset := Peek.Span.StartOffset;
       MemberName := ConsumeLiteralPropertyName('Expected enum member name',
         SSuggestEnumMemberName);
+      if Computed then
+        Consume(gttRightBracket, 'Expected "]" after an enum member''s name',
+          SSuggestEnumMemberName);
 
       // A member without an initializer is auto-initialized, as in
       // TypeScript (proposal-enum leaves auto-initializers to a future
@@ -13266,10 +13277,11 @@ begin
       end
       // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list.
       // Nor its type parameters: no class member starts with a '<', so one
-      // on the line after the name opens the method's list, as TypeScript
-      // reads it.
+      // on the line after the name, or after its '?', opens the method's
+      // list, as TypeScript reads it. After a field's type the line break
+      // ends the field, and the '<' starts no member (TS1068).
       else if (not IsGetter) and (not IsSetter) and not Check(gttLeftParen) and
-        not Check(gttLess) and CheckSemicolonOrASI then
+        ((FieldType <> '') or not Check(gttLess)) and CheckSemicolonOrASI then
       begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndField, IsStatic);
@@ -17959,13 +17971,22 @@ begin
        FTypeDefaults, ADefaultCount, FTypeGrammarScratch, Error) then
     Exit;
   // A type parameter or type argument list's run ends at the '>' its
-  // collector closed it with. A fault past that '>' is a list the collector
-  // ended before the grammar would, where a '<<' head nests past its limit
-  // and stays a shift, and what stands there is the caller's to report, as
-  // it reports what follows a list: `Expected "{" before class body`.
+  // collector closed it with. A fault past that '>', with a '(' after it, is
+  // a list the collector ended before the grammar would, where a '<<' head
+  // nests past its limit and stays a shift, `<<T>(x: T) => T`: what stands
+  // there is the caller's to report, as it reports what follows a list. Any
+  // other fault past it is the list's, `class K<X = A << B> {}`.
+  // The token there may not be scanned yet; a '(' scans alike under either
+  // goal.
   if (Error.TokenIndex >= AEndIndex) and
-     (AContext in [tgcTypeParameters, tgcTypeArguments]) then
-    Exit;
+     (AContext in [tgcTypeParameters, tgcDeclarationTypeParameters,
+       tgcTypeArguments]) then
+  begin
+    EnsureToken(AEndIndex, glgInputElementDiv);
+    if (AEndIndex < FTokens.Count) and
+       (FTokens[AEndIndex].TokenType = gttLeftParen) then
+      Exit;
+  end;
   Index := Error.TokenIndex;
   if Index >= FTokens.Count then
     Index := FTokens.Count - 1;
@@ -20590,7 +20611,8 @@ begin
   StartIndex := FCurrent;
 
   if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-    SkipDeclarationTypeList(BracketStack, StartIndex, tgcTypeParameters);
+    SkipDeclarationTypeList(BracketStack, StartIndex,
+      tgcDeclarationTypeParameters);
 
   if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
     SkipHeritageNameList(BracketStack, StartIndex,
@@ -21445,7 +21467,7 @@ begin
   // Its body is read as an enum's that runs (ADR 0356). A member's value is
   // erased with the declaration, so it can only be a constant: anything else
   // is a SyntaxError where it starts.
-  Members := ParseEnumBody;
+  Members := ParseEnumBody(True);
   try
     for I := 0 to High(Members) do
       if Assigned(Members[I].Initializer) then
@@ -21661,7 +21683,8 @@ begin
     ListIndex := FCurrent;
     CollectGenericParameters(True);
     ValidateTypeSyntaxTokens(ListIndex, FCurrent);
-    CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeParameters);
+    CheckSkippedTypeGrammar(ListIndex, FCurrent,
+      tgcDeclarationTypeParameters);
   end;
   if not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
   begin

@@ -589,8 +589,21 @@ describe("ast.parse with expressions: type syntax", () => {
   test("a `<<` with no generic function type's head after it is a SyntaxError in a type alias", () => {
     // A type alias's type is read by the type grammar (ADR 0356), and
     // TypeScript refuses both aliases.
-    expect(() => parseTypes("type Opened = Array<<T>>;\n")).toThrow(SyntaxError);
-    expect(() => parseTypes("type Shifted = A << B;\n")).toThrow(SyntaxError);
+    const errorOf = (source) => {
+      try {
+        parseTypes(source);
+      } catch (error) {
+        return error;
+      }
+      return null;
+    };
+    const opened = errorOf("type Opened = Array<<T>>;\n");
+    const shifted = errorOf("type Shifted = A << B;\n");
+
+    expect(opened instanceof SyntaxError).toBe(true);
+    expect(opened.message).toContain('Unexpected ">>" after the type "T"');
+    expect(shifted instanceof SyntaxError).toBe(true);
+    expect(shifted.message).toContain('Unexpected ";" after the type "B"');
   });
 
   test("array and indexed access chains apply left to right", () => {
