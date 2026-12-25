@@ -31,14 +31,15 @@ have turned types away, because many tokens, such as `new`, `-`, `?` and `as`, s
   corrected when its list closes, so one that ends in an expression, in a lexer error or past the nesting limit needs
   no record of its own. A chain of `<` stays linear where the parser reads it for the first time. Inside a group it has
   read ahead, such as a parameter's default, the record does not apply and the cost grows with the square, as before.
-- **Types nest as deep as the parser's own limit allows,** 1024 levels, not to a limit of the reader's.
+- **Types nest as deep as the parser's own limit allows,** `MAX_NESTING_DEPTH` (1024 levels, 256 in a WebAssembly
+  build), not to a limit of the reader's.
 - **A JSX element's type arguments keep their own rule:** after a tag name no comparison is possible, so only the
   brackets are paired.
 
 ## Consequences
 
-- When a chain of `<` nests past the limit, the lists in it compare without being read on their own. That takes about a
-  thousand of them.
+- When a list nests past the limit, the lists inside it compare without being read on their own. So a list that is
+  itself nested almost to the limit is not read inside another `<`.
 - `a < -1 > (c)` in a TypeScript file is a call, as in TypeScript, since `-1` is a literal type.
 - A new type form in TypeScript has to be added to the reader. Until then a list that holds it is read as an
   expression, which most often is a `SyntaxError`.
