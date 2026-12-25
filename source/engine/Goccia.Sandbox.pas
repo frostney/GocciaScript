@@ -457,7 +457,8 @@ begin
       Exit(ThrowOther(E));
     end;
   end;
-  if Recursive and (First <> '') then Res := StrFromUnicode(First) else Res := VUndefined;
+  if Recursive and (First <> '') then Exit(StrFromUnicodeChecked(First, Res));
+  Res := VUndefined;
   Result := True;
 end;
 
@@ -589,8 +590,7 @@ end;
 function SB_Cwd(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if Box = nil then Exit(NoSandbox);
-  Res := StrFromUnicode(Box.Shell.WorkingDirectory);
-  Result := True;
+  Result := StrFromUnicodeChecked(Box.Shell.WorkingDirectory, Res);
 end;
 
 { ---- glob and search ---- }
@@ -931,7 +931,9 @@ begin
   Append(Base, MkNumber(R.ExitCode));
   AppendStr(Base, R.Output, Ok);
   AppendStr(Base, R.ErrorOutput, Ok);
-  if R.HasResultEncoded then Append(Base, DecodeSandboxValue(R.ResultEncoded)) else Append(Base, VNull);
+  { the strings the result decodes to are no longer than its text, so room for the text is reserved first }
+  if R.HasResultEncoded and Ok then Ok := ReserveStringHeap(Length(R.ResultEncoded));
+  if R.HasResultEncoded and Ok then Append(Base, DecodeSandboxValue(R.ResultEncoded)) else Append(Base, VNull);
   if R.ErrorMessage <> '' then AppendStr(Base, R.ErrorMessage, Ok) else Append(Base, VNull);
   if R.DiffRequested then AppendStr(Base, R.Diff, Ok) else Append(Base, VNull);
   AppendStr(Base, SandboxFailureKindName(R.FailureKind), Ok);

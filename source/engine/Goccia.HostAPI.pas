@@ -3493,8 +3493,7 @@ begin
     if Directory = '' then Directory := ExtractFileDir(Path);
     Key := IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path);
   end;
-  Res := StrFromUnicode(Key);
-  Result := True;
+  Result := StrFromUnicodeChecked(Key, Res);
 end;
 
 function Host_FileSize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -3912,9 +3911,8 @@ end;
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   { a virtual module's address is its URL already }
-  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Res := StrFromUnicode(ArgStr(Args, Argc, 1))
-  else Res := StrFromUnicode(ModuleFileURL(ArgStr(Args, Argc, 1)));
-  Result := True;
+  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
+  else Result := StrFromUnicodeChecked(ModuleFileURL(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
@@ -3934,15 +3932,9 @@ begin
   Result := True;
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
   if FindHostModuleKey(UnicodeString(Spec), Registered) then
-  begin
-    Res := StrFromUnicode(Registered);
-    Exit;
-  end;
+    Exit(StrFromUnicodeChecked(Registered, Res));
   if IsVirtualKey(Ref) and IsRelativeSpecifier(Spec) then
-  begin
-    Res := StrFromUnicode(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref));
-    Exit;
-  end;
+    Exit(StrFromUnicodeChecked(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref), Res));
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
   { a sandbox's paths are its own, as HostResolveSpec has them }
   else if SandboxActive then RefPath := UTF8Encode(Ref)
@@ -3956,10 +3948,7 @@ begin
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
        ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
        Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
-    begin
-      Res := StrFromUnicode(Path);
-      Exit;
-    end;
+      Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
     on E: Exception do
       if IsEngineFault(E) then raise;
@@ -3970,9 +3959,8 @@ begin
   begin
     try
       Path := Resolver.Resolve(Spec, RefPath);
-      if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
-      else Res := StrFromUnicode(ModuleFileURL(Path));
-      Exit;
+      if IsVirtualModuleURI(UnicodeString(Path)) then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
+      Exit(StrFromUnicodeChecked(ModuleFileURL(Path), Res));
     except
       on E: Exception do
       begin
@@ -3988,7 +3976,7 @@ begin
     Path := ExpandFileName(Spec)
   else
     Path := ExpandFileName(ModuleDirOf(UTF8Encode(Ref)) + Spec);
-  Res := StrFromUnicode(ModuleFileURL(Path));
+  Result := StrFromUnicodeChecked(ModuleFileURL(Path), Res);
 end;
 
 { Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path, module) (modules.js) }
@@ -4022,8 +4010,7 @@ end;
 { specifierOf(key): HostModuleSpecifier }
 function Host_SpecifierOf(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(HostModuleSpecifier(ArgStr(Args, Argc, 1)));
-  Result := True;
+  Result := StrFromUnicodeChecked(HostModuleSpecifier(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { Goccia.Modules's JSON module exports hook: shared.jsonExports(value) (modules.js) }

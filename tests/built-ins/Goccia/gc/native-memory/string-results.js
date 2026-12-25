@@ -73,6 +73,7 @@ describe("a string result is reserved before it is made", () => {
     ["replace with a RegExp", plain, (s) => s.replace(/a/, "b")],
     ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
     ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
+    ["import.meta.resolve", plain, (s) => import.meta.resolve("./" + s)],
   ])("%s", (_, input, make) => {
     const s = input();
     const { refused, afterwards, results } = keepUntilRefused(() => make(s));
