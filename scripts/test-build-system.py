@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "not installed" not in output, output
     # Each unit directory records that command for the scripts that compile
     # against its units (scripts/engine/unit-fpc.sh).
-    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().splitlines()
+    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test-dev/compiler-command.txt").read_text().splitlines()
     assert recorded == [str(pinned), "-n", f"@{pinned_cfg}"], recorded
     # A pinned build that is not installed leaves the fpc on PATH building,
     # with a line that says how to install the pinned one.
@@ -143,10 +143,21 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "(fpc)" in output and traces(), output
     assert f"pins FPC 9.9.9+2, which is not installed in {toolchains}" in output, output
     assert "install.sh --lock toolchain.lock" in output, output
-    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test/compiler-command.txt").read_text().splitlines()
+    recorded = (root / "build/compiled/tests/source/shared/Alpha.Test-dev/compiler-command.txt").read_text().splitlines()
     assert recorded == ["fpc"], recorded
     lock.unlink()
     env["FPC_TOOLCHAIN_ROOT"] = str(root / "no-toolchains")
+
+    # A build in the other mode compiles the units again: FPC does not for new options, so a development build after a
+    # production one would test units without its checks.
+    (root / "source/shared/Mode.pas").write_text(
+        "unit Mode; interface const Name = {$IFOPT R+}'checked'{$ELSE}'unchecked'{$ENDIF}; implementation end.\n")
+    (root / "source/shared/Mode.Test.pas").write_text(
+        "program ModeTest; uses Mode; begin WriteLn('mode ', Name); end.\n")
+    for option, name in (("--prod", "unchecked"), ("--dev", "checked"), ("--prod", "unchecked"), ("--dev", "checked")):
+        output = run(option, "tests", "--test=Mode.Test", "--run-tests")
+        assert f"mode {name}\n" in output, (option, output)
+    (root / "source/shared/Mode.Test.pas").unlink()
 
     # Unselected targets, tests and legacy caches survive clean.
     sentinels = ["targets/runner", "targets/tomlcompliancerunner",
@@ -155,10 +166,14 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         cache = root / "build/compiled" / folder
         cache.mkdir(parents=True, exist_ok=True)
         (cache / "keep.ppu").write_text("sentinel")
-    selected = root / "build/compiled/tests/source/shared/Alpha.Test/remove.ppu"
-    selected.write_text("sentinel")
+    # Clean removes the units of both modes, whichever mode it builds.
+    selected = [root / f"build/compiled/{folder}/remove.ppu" for folder in (
+        "tests/source/shared/Alpha.Test", "tests/source/shared/Alpha.Test-dev")]
+    for unit in selected:
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("sentinel")
     run("--clean", "tests", "--test=Alpha")
-    assert not selected.exists()
+    assert not any(unit.exists() for unit in selected)
     assert all((root / "build/compiled" / folder / "keep.ppu").exists() for folder in sentinels)
     # The TOML compliance runner is the one application build.pas compiles as
     # a plain FPC program; the other apps need the engine's preludes and snapshot.
@@ -492,7 +507,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
                 launch.wait()
         for run_index, (launch, output) in enumerate(zip(launches, outputs)):
             assert launch.returncode == 0, (race_round, run_index, output)
-            assert (race_root / f"build/compiled/tests/source/shared/Race{run_index}.Test/compiler-identity.txt"
+            assert (race_root / f"build/compiled/tests/source/shared/Race{run_index}.Test-dev/compiler-identity.txt"
                     ).exists(), (race_round, run_index, output)
         shutil.rmtree(race_root)
     clear_trace()
