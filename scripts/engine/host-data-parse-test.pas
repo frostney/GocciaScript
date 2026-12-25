@@ -98,8 +98,8 @@ begin
   end;
 end;
 
-{ a descriptor whose type is no string is refused without converting it: the error does not call a join or a toString
-  a script of an earlier run put on a prototype }
+{ a descriptor whose type is no string (an array, an object, a function, a symbol) is refused without converting it:
+  the error calls no join, toString or Symbol.toPrimitive a script of an earlier run put on a prototype }
 procedure TypeIsNotConverted;
 var
   E: TGocciaEngine;
@@ -109,8 +109,12 @@ begin
   E := NewEngine;
   try
     R := E.Run(UnicodeString(Dir) + '/first.js', 'globalThis.ran = []; ' +
-      'Array.prototype.join = function () { ran.push("join"); return "the script''s text"; }; ' +
-      'Object.prototype.toString = function () { ran.push("toString"); return "the script''s text"; };');
+      'const replace = (proto, key, name) => Object.defineProperty(proto, key, { value: { [name]() { ' +
+      '  ran.push(name); return "the script''s text"; } }[name], writable: true, configurable: true }); ' +
+      'replace(Array.prototype, "join", "join"); replace(Object.prototype, "toString", "toString"); ' +
+      'replace(Function.prototype, "toString", "Function toString"); ' +
+      'replace(Symbol.prototype, "toString", "Symbol toString"); ' +
+      'replace(Symbol.prototype, Symbol.toPrimitive, "Symbol.toPrimitive");');
     Check(R.Ok, 'type: the first run: ' + R.ErrorMessage);
     Check(not E.DefineInlineVirtualModule('array-type={"type": ["json"], "content": 1}', UnicodeString(Dir), Err),
       'type: an array type was taken');
@@ -124,6 +128,13 @@ begin
     Check(not E.DefineInlineVirtualModule('null-type={"type": null, "content": 1}', UnicodeString(Dir), Err),
       'type: a null type was taken');
     Check(Err = 'Virtual module "null-type" has an unknown type "null"', 'type: the error: ' + Err);
+    { a function or a symbol type comes only from a JavaScript manifest }
+    Check(not E.DefineModuleManifestVirtualModules(UnicodeString(Dir) + '/function-type.js', Err),
+      'type: a function type was taken');
+    Check(Err = 'Virtual module "function-type" has a type that is not a string', 'type: the error: ' + Err);
+    Check(not E.DefineModuleManifestVirtualModules(UnicodeString(Dir) + '/symbol-type.js', Err),
+      'type: a symbol type was taken');
+    Check(Err = 'Virtual module "symbol-type" has a type that is not a string', 'type: the error: ' + Err);
     R := E.Run(UnicodeString(Dir) + '/second.js',
       'if (ran.length !== 0) throw new Error("the host ran " + ran.length + " of the script''s functions");');
     Check(R.Ok, 'type: ' + R.ErrorMessage);
@@ -140,6 +151,10 @@ begin
         '{"from-manifest": {"content": "export default \"the manifest''s module\";"}}');
       WriteTextFile(Dir + '/goccia.json',
         '{"modules": {"from-config": {"content": "export default \"the config''s module\";"}}}');
+      WriteTextFile(Dir + '/function-type.js',
+        'export default { "function-type": { type: () => "json", content: 1 } };' + LineEnding);
+      WriteTextFile(Dir + '/symbol-type.js',
+        'export default { "symbol-type": { type: Symbol("json"), content: 1 } };' + LineEnding);
       WriteTextFile(Dir + '/goccia-module.json',
         '{"module": "from-config-module=export default \"the config''s module definition\";"}');
       HostDataAfter('JSON.parse replaced',
