@@ -62,6 +62,7 @@ uses
   Goccia.Builtins5,
   Goccia.Date,
   Goccia.Disposal,
+  Goccia.EngineFault,
   Goccia.Eval,
   Goccia.HostEnvironment,
   Goccia.Intl,
@@ -120,33 +121,45 @@ begin
 end;
 
 procedure InitIntrinsics;
-var WasBlocked, WasInitializing: Boolean;
+var WasBlocked, WasInitializing: Boolean; Refusals: Int64;
 begin
+  Refusals := MemoryRefusalCount;
   WasBlocked := BeginJitSetup;
   WasInitializing := IntrinsicsInit;
   IntrinsicsInit := True;
   try
-    InitBuiltins;
-    InitBuiltins2;
-    InitRegExp;
-    InitEval;
-    InitPromise;
-    InitBuiltins3;
-    InitBuiltins4;
-    InitAtomics;
-    InitObjModel;
-    InitArrayProto;
-    InitIterHelpers;
-    InitTypedArrays;
-    InitDisposal;
-    InitModules;
-    InitBuiltins5;
-    InitTemporal;
-    InitJSON;
-    InitDate;
-    InitIntl;
-    InitShadowRealm;
-    RecordTypedArrayGuard;
+    try
+      InitBuiltins;
+      InitBuiltins2;
+      InitRegExp;
+      InitEval;
+      InitPromise;
+      InitBuiltins3;
+      InitBuiltins4;
+      InitAtomics;
+      InitObjModel;
+      InitArrayProto;
+      InitIterHelpers;
+      InitTypedArrays;
+      InitDisposal;
+      InitModules;
+      InitBuiltins5;
+      InitTemporal;
+      InitJSON;
+      InitDate;
+      InitIntl;
+      InitShadowRealm;
+      RecordTypedArrayGuard;
+    except
+      on E: Exception do
+      begin
+        { a prelude the memory limit refused ends its installer with a plain Exception: the limit is smaller than the
+          set-up, which the host reports as a spent limit (EMemoryLimitSetup) }
+        if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) and not IsEngineFault(E) then
+          raise EMemoryLimitSetup.Create(UTF8Encode(SetupMemoryLimitMessage));
+        raise;
+      end;
+    end;
   finally
     IntrinsicsInit := WasInitializing;
     EndJitSetup(WasBlocked);

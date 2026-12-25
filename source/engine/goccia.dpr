@@ -198,12 +198,24 @@ end;
   and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
   top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
   and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
+{ a memory limit the engine's set-up does not fit under, as a spent limit is reported (ExitOnSpentLimit): the fatal
+  line and exit 1 }
+procedure ExitOnSetupMemoryLimit;
+begin
+  WriteLn('Fatal error: ', UTF8Encode(SetupMemoryLimitMessage));
+  Halt(1);
+end;
+
 procedure RunTestFile(const FileName: string; const SrcText: UnicodeString);
 var Prof: TLangProfile; SourceType: string; Err, ConfigJson: UnicodeString; Engine: TGocciaEngine; R: TGocciaRunResult;
-  Caps: TGocciaCapabilities; ModuleSources: Boolean;
+  Caps: TGocciaCapabilities; ModuleSources: Boolean; Refusals: Int64;
 begin
   LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
-  Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
+  try
+    Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
+  except
+    on EMemoryLimitSetup do ExitOnSetupMemoryLimit;
+  end;
   Engine.Capabilities := Caps;
   { GOCCIA_COVERAGE=1: the file runs under coverage (its results must not change) }
   if GetEnvironmentVariable('GOCCIA_COVERAGE') = '1' then
@@ -221,8 +233,11 @@ begin
   if SourceType = 'module' then Engine.SourceKind := gskModule
   else if SourceType = 'script' then Engine.SourceKind := gskScript;
   Err := '';
+  Refusals := MemoryRefusalCount;
   if not (Engine.PrepareHost(Err) and InstallTestingAPI(Err)) then
   begin
+    { the host's set-up runs under the limit too }
+    if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) then ExitOnSetupMemoryLimit;
     WriteLn('__GOCCIATEST__ setup error: ', UTF8Encode(Err));
     Halt(4);
   end;
@@ -753,7 +768,11 @@ begin
     with TSampler.Create(False) do FreeOnTerminate := True;
   if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then
     with TWatchdog.Create(True) do begin Secs := StrToInt(GetEnvironmentVariable('GOCCIA_WATCHDOG')); FreeOnTerminate := True; Start; end;
-  InitIntrinsics;
+  try
+    InitIntrinsics;
+  except
+    on EMemoryLimitSetup do ExitOnSetupMemoryLimit;
+  end;
   { GOCCIA_HOST: the hidden GocciaHost object (GocciaHost.gc() collects now) for scripts/engine/regress, as test262 runs have it }
   if GetEnvironmentVariable('GOCCIA_HOST') <> '' then InstallHostHooks;
   { test262 hosts: $262agent (Goccia.Agent), and a main agent that may not block (flag CanBlockIsFalse) }

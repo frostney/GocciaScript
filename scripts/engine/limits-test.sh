@@ -300,6 +300,15 @@ check mem-reserve --max-memory=32MiB 'RangeError' \
 # script at the next key, where a native that did not poll ran a full collection for every nursery it filled
 check mem-own-entries --max-memory=32MiB 'RangeError' \
   'try { Object.entries("x".repeat(2000000)); console.log("returned"); } catch (e) { console.log(e.name); }'
+# a limit below what the engine's own set-up needs ends before the script as a spent limit does: the fatal line and
+# exit 1, in script mode and with --test (the set-up a test file adds runs under the limit too)
+for lim in 1 1000 100000 400000; do
+  check "mem-setup-$lim" "--max-memory=$lim" "Fatal error: The engine's set-up does not fit under the memory limit of $lim bytes" \
+    'console.log("ran");'
+  check "mem-setup-test-$lim" "--max-memory=$lim --test" \
+    "Fatal error: The engine's set-up does not fit under the memory limit of $lim bytes" \
+    'test("t", () => { expect(1).toBe(1); });'
+done
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 

@@ -464,6 +464,15 @@ procedure StopInstructionMeasurement;
 function LimitAbortKind: Integer;
 { the spent memory limit's message: the live bytes the collection left and the limit }
 function MemoryLimitMessage: UnicodeString;
+type
+  { the engine's own set-up (InitIntrinsics: the built-ins and their preludes) refused by the memory limit, which is
+    then smaller than the set-up needs; its message is SetupMemoryLimitMessage's }
+  EMemoryLimitSetup = class(Exception);
+{ the memory limit's refusals on this thread so far (a full collection that left the heap over it, a reservation it
+  refused): two counts tell whether a refusal came between them }
+function MemoryRefusalCount: Int64;
+{ a set-up the memory limit refused: 'The engine's set-up does not fit under the memory limit of N bytes' }
+function SetupMemoryLimitMessage: UnicodeString;
 { the error the spent limit or host abort throws (LimitAbortKind not 0): its name and its message }
 function AbortErrorName: UnicodeString;
 function AbortErrorMessage: UnicodeString;
@@ -1090,6 +1099,8 @@ threadvar
   {$ENDIF}
   { the heap and external bytes a full collection left over HeapCeiling (the memory limit's message) }
   LimitHeapBytes: Int64;
+  { MemoryRefusalCount's }
+  MemRefusals: Int64;
   { the reservation whose refusal ended the run (NoteReserveRefusal), 0 when a collection that left the heap over
     HeapCeiling did: the memory limit's message names it instead }
   LimitRefusedBytes: Int64;
@@ -2169,6 +2180,16 @@ begin
   Result := not RunAbortRequested;
 end;
 
+function MemoryRefusalCount: Int64;
+begin
+  Result := MemRefusals;
+end;
+
+function SetupMemoryLimitMessage: UnicodeString;
+begin
+  Result := 'The engine''s set-up does not fit under the memory limit of ' + IntToStr(HeapCeiling) + ' bytes';
+end;
+
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
@@ -2197,6 +2218,7 @@ procedure MemoryLimitHit;
 var Old, Ext: Int64;
 begin
   if MemDelivering then Exit;
+  Inc(MemRefusals);
   if AbortKind = 0 then
   begin
     Old := GCOldBytes;
@@ -2961,6 +2983,8 @@ begin
         NativeStackReturn(Loan);
         AbandonRealm(Old, NewR);
         Pending := VUndefined;
+        { the realm's set-up did not fit under the memory limit: the limit's refusal, not the stack's }
+        if E is EMemoryLimitSetup then Exit(ThrowMemoryLimit);
         Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
       end;
     end;
@@ -4491,6 +4515,7 @@ end;
 
 function ThrowMemoryLimit(const Msg: UnicodeString): Boolean;
 begin
+  Inc(MemRefusals);
   { the collection that refused this request found the heap over the limit too, and marked that refusal pending:
     this error is it, delivered here rather than again at the next safe point (its strike already counted) }
   if MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(False) then
