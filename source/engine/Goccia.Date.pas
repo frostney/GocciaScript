@@ -19,7 +19,7 @@ procedure InitDate;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Temporal.TimeZone, Goccia.Core, Goccia.VM,
+  SysUtils, Math, Goccia.Temporal, Goccia.Temporal.TimeZone, Goccia.Core, Goccia.VM,
   Goccia.ThreadState;
 
 {$IFDEF UNIX}{$linklib c}{$ENDIF}
@@ -1223,19 +1223,22 @@ begin
   Result := OrdinaryToPrimitive(Args[0], Hint = phString, Res);
 end;
 
-{ Temporal: Date.prototype.toTemporalInstant }
+{ Temporal: Date.prototype.toTemporalInstant. The time value as an instant (NumberToBigInt, a RangeError for an
+  invalid date, then CreateTemporalInstant), made by the Temporal prelude's own function from what its build captured
+  (Goccia.Temporal's TemporalInternals): no property of the global object, Temporal or Temporal.Instant is read, so
+  nothing a script replaced, deleted or froze there changes the result, and a script that never calls this builds
+  no Temporal for it }
 function D_ToTemporalInstant(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var T: Double; Temporal, Instant, F, A: TValue;
+var T: Double; F, A: TValue;
 begin
   if not ThisTime(Args, T) then Exit(False);
   if IsNaN(T) then Exit(ThrowError('RangeError', 'Invalid time value'));
-  if not GetV(GlobalObj, AtomOf('Temporal'), Temporal) or not IsObject(Temporal) then Exit(ThrowTypeError('Temporal is not available'));
-  if not GetV(Temporal, AtomOf('Instant'), Instant) then Exit(False);
-  PushRoot(Instant);
-  if not GetV(Instant, AtomOf('fromEpochMilliseconds'), F) then begin PopRoots(1); Exit(False); end;
+  { the prelude's handle, an object no script reaches: instantOfDate is its own data property }
+  F := TemporalInternals;
+  if not IsObject(F) or not GetV(F, AtomOf('instantOfDate'), F) or not IsCallable(F) then
+    Exit(ThrowTypeError('Temporal is not available'));
   A := MkNumber(T);
-  Result := CallValue(F, RootAt(TempTop - 1), @A, 1, Res);
-  PopRoots(1);
+  Result := CallValue(F, VUndefined, @A, 1, Res);
 end;
 
 procedure InitDate;
