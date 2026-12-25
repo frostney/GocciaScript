@@ -24876,6 +24876,559 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
   }
 });
 
+await section("Pipe script paths: process substitution, named pipes, /dev/stdin, imports, directory runs, and other CLI tools...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const mkfifo = (path: string) => {
+      const made = spawnSync(["mkfifo", path], { stdout: "pipe", stderr: "pipe", timeout: 5_000 });
+      if (made.exitCode !== 0)
+        throw new Error(`mkfifo ${path} failed: ${made.stderr.toString()}`);
+    };
+
+    const runWithFifoPayload = async (
+      fifoPath: string,
+      payload: string | Uint8Array,
+      command: string[],
+      cwd: string,
+      timeoutMs = 10_000,
+    ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> => {
+      const payloadFile = join(tmp, `payload-${Math.random().toString(36).slice(2)}.bin`);
+      writeFileSync(payloadFile, payload);
+      // exec: the writer is cat itself, so killing it leaves no child blocked opening the FIFO
+      const writerCmd = ["sh", "-c", 'exec cat "$2" > "$1"', "_", fifoPath, payloadFile];
+      const writer = Bun.spawn(writerCmd, { stdout: "pipe", stderr: "pipe" });
+      const startRunner = () => Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
+      let proc: ReturnType<typeof startRunner>;
+      try {
+        proc = startRunner();
+      } catch (error) {
+        // the writer would stay blocked opening the FIFO
+        writer.kill();
+        await writer.exited.catch(() => {});
+        rmSync(payloadFile, { force: true });
+        throw error;
+      }
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        proc.kill();
+        writer.kill();
+      }, timeoutMs);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        writer.kill();
+        const [writerOut, writerErr] = await Promise.all([
+          new Response(writer.stdout).text(),
+          new Response(writer.stderr).text(),
+        ]);
+        await writer.exited;
+        recordSpawned(writerCmd, writer, writerOut, writerErr);
+        recordSpawned(command, proc, stdout, stderr);
+        return { exitCode, stdout, stderr, timedOut };
+      } finally {
+        clearTimeout(timer);
+        proc.kill();
+        writer.kill();
+        await writer.exited.catch(() => {});
+        rmSync(payloadFile, { force: true });
+      }
+    };
+
+    // 1. Process substitution on GocciaRunner.
+    {
+      const proc = spawnSync(
+        ["bash", "-c", '"$1" <(printf "%s\\n" "console.log(1);")', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString());
+      const err = proc.stderr.toString();
+      if (proc.exitCode !== 0 || !containsLine(out, "1") || err.includes("Range check error"))
+        throw new Error(`Process substitution failed (exit ${proc.exitCode}): stdout=${out} stderr=${err}`);
+    }
+
+    // 2. Named pipe on GocciaRunner.
+    {
+      const fifo = join(tmp, "script.js");
+      mkfifo(fifo);
+      const res = await runWithFifoPayload(fifo, "console.log(1);\n", [resolve(RUNNER), fifo], tmp);
+      const out = normalizeLineEndings(res.stdout);
+      if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "1"))
+        throw new Error(`Named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+    }
+
+    // 3. /dev/stdin fed from a pipe on GocciaRunner.
+    {
+      const proc = spawnSync(
+        ["sh", "-c", 'printf "%s\\n" "console.log(1);" | "$1" /dev/stdin', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString());
+      const err = proc.stderr.toString();
+      if (proc.exitCode !== 0 || !containsLine(out, "1") || err.includes("Range check error"))
+        throw new Error(`/dev/stdin failed (exit ${proc.exitCode}): stdout=${out} stderr=${err}`);
+    }
+
+    // 3b. A script from a pipe that throws reports its code frame from the text read once.
+    {
+      const proc = spawnSync(
+        ["bash", "-c", '"$1" <(printf "%s\\n" "const x = 1;" "throw new Error(\\"boom\\");")', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+      if (proc.exitCode !== 1 || !out.includes("Error: boom") || !out.includes('2 | throw new Error("boom");'))
+        throw new Error(`A throw from a process substitution has no code frame (exit ${proc.exitCode}): ${out}`);
+    }
+
+    // 3c. --coverage of a pipe says why it has no line listing; the summary still counts the pipe's lines.
+    {
+      const proc = spawnSync(
+        ["bash", "-c", '"$1" --coverage <(printf "%s\\n" "console.log(1);")', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString());
+      if (proc.exitCode !== 0 || !out.includes("1/1 (100.0%)") ||
+          !/No line listing for \/dev\/fd\/\d+: it is not a regular file, and it was read once\./.test(out))
+        throw new Error(`--coverage of a pipe (exit ${proc.exitCode}): ${out}${proc.stderr.toString()}`);
+    }
+
+    // 3d. An input each file's engine reads again is refused as a pipe when two files run, and read once for one.
+    {
+      const one = join(tmp, "one.js");
+      const two = join(tmp, "two.js");
+      writeFileSync(one, "console.log(typeof answer);\n");
+      writeFileSync(two, "console.log(typeof answer);\n");
+      const globalsPipe = join(tmp, "globals-pipe.json");
+      mkfifo(globalsPipe);
+      const single = await runWithFifoPayload(globalsPipe, '{"answer": 42}\n',
+        [resolve(RUNNER), `--globals=${globalsPipe}`, one], tmp);
+      if (single.timedOut || single.exitCode !== 0 || !containsLine(normalizeLineEndings(single.stdout), "number"))
+        throw new Error(`--globals pipe with one file (exit ${single.exitCode}, timedOut=${single.timedOut}): ${single.stdout}${single.stderr}`);
+      // a globals module from a process substitution (no extension: read as a module)
+      const substituted = spawnSync(
+        ["bash", "-c", '"$1" --globals=<(printf "%s\n" "export const answer = 42;") "$2"', "_", resolve(RUNNER), one],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      if (substituted.exitCode !== 0 || !containsLine(normalizeLineEndings(substituted.stdout.toString()), "number"))
+        throw new Error(`--globals module from a process substitution (exit ${substituted.exitCode}): ${substituted.stdout.toString()}${substituted.stderr.toString()}`);
+      const oneDir = join(tmp, "one-file-dir");
+      mkdirSync(oneDir, { recursive: true });
+      writeFileSync(join(oneDir, "only.js"), "console.log(1);\n");
+      const refusals: [string, string[]][] = [
+        ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, one, two]],
+        ["--host-environment", [resolve(RUNNER), `--host-environment=${globalsPipe}`, one, two]],
+        ["--modules", [resolve(RUNNER), `--modules=${globalsPipe}`, one, two]],
+        ["--import-map", [resolve(TESTRUNNER), `--import-map=${globalsPipe}`, "--no-progress", one, two]],
+        // a directory or --multifile can run more than one file
+        ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, oneDir]],
+        ["--globals", [resolve(RUNNER), `--globals=${globalsPipe}`, "--multifile", one]],
+      ];
+      for (const [flag, command] of refusals) {
+        // nothing opens the pipe, so no writer is needed: a hang here is the failure
+        const proc = spawnSync(command, { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+        const out = proc.stdout.toString() + proc.stderr.toString();
+        if (proc.exitedDueToTimeout || proc.exitCode === 0 ||
+            !out.includes(`${flag}: "${globalsPipe}" is not a regular file`))
+          throw new Error(`${flag} pipe with two files was not refused by name (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): ${out}`);
+      }
+    }
+
+    // 3e. A config's globals path is checked where the engines read it, against the config's directory.
+    {
+      const proj = join(tmp, "proj");
+      mkdirSync(proj, { recursive: true });
+      writeFileSync(join(proj, "goccia.json"), '{"globals": ["g.json"]}\n');
+      writeFileSync(join(proj, "a.js"), "console.log(typeof answer);\n");
+      writeFileSync(join(proj, "b.js"), "console.log(typeof answer);\n");
+      const projGlobals = join(proj, "g.json");
+      mkfifo(projGlobals);
+      // nothing opens the pipe, so no writer is needed: a hang here is the failure
+      const refused = spawnSync([resolve(RUNNER), "proj"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      const refusedOut = refused.stdout.toString() + refused.stderr.toString();
+      if (refused.exitedDueToTimeout || refused.exitCode === 0 ||
+          !refusedOut.includes(`--globals: "${projGlobals}" is not a regular file`))
+        throw new Error(`A config's piped globals with two files was not refused (exit ${refused.exitCode}, timeout=${refused.exitedDueToTimeout}): ${refusedOut}`);
+      // a pipe of the same name in the working directory is not the config's file
+      rmSync(projGlobals, { force: true });
+      writeFileSync(projGlobals, '{"answer": 42}\n');
+      const cwdGlobals = join(tmp, "g.json");
+      mkfifo(cwdGlobals);
+      const ran = spawnSync([resolve(RUNNER), "proj"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      const ranOut = normalizeLineEndings(ran.stdout.toString());
+      rmSync(cwdGlobals, { force: true });
+      if (ran.exitedDueToTimeout || ran.exitCode !== 0 || ranOut.split("\n").filter((line) => line === "number").length !== 2)
+        throw new Error(`A config's regular globals was refused for a pipe in the working directory (exit ${ran.exitCode}, timeout=${ran.exitedDueToTimeout}): ${ranOut}${ran.stderr.toString()}`);
+    }
+
+    // 3f. A piped config reached through a linked directory, or named by its directory, is read once.
+    {
+      const real = join(tmp, "real-cfg");
+      mkdirSync(real, { recursive: true });
+      const viaLink = join(tmp, "link-cfg");
+      symlinkSync(real, viaLink, "dir");
+      writeFileSync(join(real, "asi.js"), "const x = 41\nconsole.log(x + 1)\n");
+      mkfifo(join(real, "goccia.json"));
+      const runs: [string, string[]][] = [
+        ["through a linked directory", [resolve(RUNNER), `--config=${join(viaLink, "goccia.json")}`, join(viaLink, "asi.js")]],
+        ["named by its directory", [resolve(RUNNER), `--config=${real}`, join(real, "asi.js")]],
+      ];
+      for (const [how, command] of runs) {
+        const res = await runWithFifoPayload(join(real, "goccia.json"), '{"compat-asi": true}\n', command, tmp);
+        if (res.timedOut || res.exitCode !== 0 || !containsLine(normalizeLineEndings(res.stdout), "42"))
+          throw new Error(`--config pipe ${how} failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${res.stdout} stderr=${res.stderr}`);
+      }
+    }
+
+    // 3g. A run that makes more than one engine refuses a pipe each engine would read again, and one engine reads a
+    // pipe once however often it is asked for it.
+    {
+      const many = join(tmp, "many-engines");
+      // a project whose root config names the pipe as its manifest, from a directory of its own
+      const project = join(many, "project");
+      mkdirSync(project, { recursive: true });
+      const manyPipe = join(project, "in-pipe.json");
+      mkfifo(manyPipe);
+      writeFileSync(join(project, "goccia.json"), '{"modules": "in-pipe.json"}\n');
+      writeFileSync(join(many, "regular.json"), '{"reg": {"content": "export const r = 2;"}}\n');
+      writeFileSync(join(project, "a.js"), 'import { v } from "virt"; console.log("a", v);\n');
+      writeFileSync(join(project, "b.js"), "console.log(2);\n");
+      writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
+      writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const refusals: [string, string, string, string[]][] = [
+        // the root config's manifest beside the command line's: each file's engine reads both
+        ["a root config's manifest beside --modules", "--modules", project,
+          [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],
+        // each object expect() was given is restored in an engine set up as the file's
+        ["--heap-snapshots", "--globals", many,
+          [resolve(TESTRUNNER), `--globals=${manyPipe}`, "--heap-snapshots", "--no-progress", "heap.test.js"]],
+        // each runScript child is an engine set up as the root's
+        ["a sandbox run's manifest", "--modules", many,
+          [resolve(RUNNER), "--sandbox", `--modules=${manyPipe}`, "nested.js"]],
+        ["a sandbox run's import map", "--import-map", many,
+          [resolve(RUNNER), "--sandbox", `--import-map=${manyPipe}`, "nested.js"]],
+      ];
+      for (const [what, flag, cwd, command] of refusals) {
+        // nothing opens the pipe, so no writer is needed: a hang here is the failure
+        const proc = spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+        const out = proc.stdout.toString() + proc.stderr.toString();
+        if (proc.exitedDueToTimeout || proc.exitCode !== 2 || !out.includes(`${flag}: "${manyPipe}" is not a regular file`) ||
+            !out.includes("can make more than one engine"))
+          throw new Error(`${what} as a pipe was not refused by name (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): ${out}`);
+      }
+      // one engine: the root config and the command line (through a linked directory) both name the pipe, which is
+      // read once
+      const projectLink = join(many, "project-link");
+      symlinkSync(project, projectLink, "dir");
+      const both = await runWithFifoPayload(manyPipe, '{"virt": {"content": "export const v = 7;"}}\n',
+        [resolve(RUNNER), `--modules=${join(projectLink, "in-pipe.json")}`, "a.js"], project);
+      if (both.timedOut || both.exitCode !== 0 || !containsLine(normalizeLineEndings(both.stdout), "a 7"))
+        throw new Error(`A pipe named by the root config and --modules (exit ${both.exitCode}, timedOut=${both.timedOut}): ${both.stdout}${both.stderr}`);
+      // two pipes whose names differ only by a linked directory's "..": each is a file of its own, read for itself
+      const lexical = join(many, "lexical");
+      const elsewhere = join(many, "elsewhere");
+      mkdirSync(lexical, { recursive: true });
+      mkdirSync(join(elsewhere, "nested"), { recursive: true });
+      symlinkSync(join(elsewhere, "nested"), join(lexical, "link"), "dir");
+      mkfifo(join(lexical, "map.json"));
+      mkfifo(join(elsewhere, "map.json"));
+      writeFileSync(join(lexical, "goccia.json"), '{"modules": ["map.json", "link/../map.json"]}\n');
+      writeFileSync(join(lexical, "two.js"), 'import { a } from "mod-a"; import { b } from "mod-b"; console.log(a, b);\n');
+      const elsewherePayload = join(many, "elsewhere-payload.json");
+      writeFileSync(elsewherePayload, '{"mod-b": {"content": "export const b = 2;"}}\n');
+      const elsewhereWriterCmd = ["sh", "-c", 'exec cat "$2" > "$1"', "_", join(elsewhere, "map.json"), elsewherePayload];
+      const elsewhereWriter = Bun.spawn(elsewhereWriterCmd, { stdout: "pipe", stderr: "pipe" });
+      let twoPipes: Awaited<ReturnType<typeof runWithFifoPayload>>;
+      try {
+        twoPipes = await runWithFifoPayload(join(lexical, "map.json"), '{"mod-a": {"content": "export const a = 1;"}}\n',
+          [resolve(RUNNER), `--allow-read=${elsewhere}`, "two.js"], lexical);
+      } finally {
+        // killed unread when the run never opened its pipe
+        elsewhereWriter.kill();
+        const [writerOut, writerErr] = await Promise.all([
+          new Response(elsewhereWriter.stdout).text(),
+          new Response(elsewhereWriter.stderr).text(),
+        ]);
+        await elsewhereWriter.exited.catch(() => {});
+        recordSpawned(elsewhereWriterCmd, elsewhereWriter, writerOut, writerErr);
+      }
+      if (twoPipes.timedOut || twoPipes.exitCode !== 0 || !containsLine(normalizeLineEndings(twoPipes.stdout), "1 2"))
+        throw new Error(`Two pipes named apart by a linked directory's ".." (exit ${twoPipes.exitCode}, timedOut=${twoPipes.timedOut}): ${twoPipes.stdout}${twoPipes.stderr}`);
+      // a sandbox run of a regular manifest still gives it to each runScript child
+      writeFileSync(join(many, "child.js"), [
+        'import { writeFileSync } from "fs";',
+        'import { runScript } from "goccia";',
+        'import { r } from "reg";',
+        'writeFileSync("/child.js", \'import { r } from "reg"; console.log("child", r);\');',
+        'console.log("root", r, runScript("/child.js").stdout.trim());',
+        "",
+      ].join("\n"));
+      const sandboxed = spawnSync([resolve(RUNNER), "--sandbox", "--modules=regular.json", "child.js"],
+        { cwd: many, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (sandboxed.exitedDueToTimeout || sandboxed.exitCode !== 0 ||
+          !containsLine(normalizeLineEndings(sandboxed.stdout.toString()), "root 2 child 2"))
+        throw new Error(`A sandbox run's regular manifest (exit ${sandboxed.exitCode}): ${sandboxed.stdout.toString()}${sandboxed.stderr.toString()}`);
+    }
+
+    // 4. Imported named pipe (ESM export) + imported named pipe that throws (must not hang re-opening for code frame).
+    {
+      const impDir = join(tmp, "imp");
+      mkdirSync(impDir, { recursive: true });
+      const mainJs = join(impDir, "main.js");
+      const pipeJs = join(impDir, "pipe.js");
+      writeFileSync(mainJs, 'import { v } from "./pipe.js"; console.log(v);\n');
+      mkfifo(pipeJs);
+      const res = await runWithFifoPayload(pipeJs, "export const v = 7;\n", [resolve(RUNNER), mainJs], impDir);
+      const out = normalizeLineEndings(res.stdout);
+      if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "7"))
+        throw new Error(`Imported named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+
+      const throwMain = join(impDir, "throw-main.js");
+      const throwPipe = join(impDir, "throw-pipe.js");
+      writeFileSync(throwMain, 'import { fail } from "./throw-pipe.js"; fail();\n');
+      mkfifo(throwPipe);
+      const throwRes = await runWithFifoPayload(
+        throwPipe,
+        'export const fail = () => { throw new Error("pipe-boom"); };\n',
+        [resolve(RUNNER), throwMain],
+        impDir,
+      );
+      const combined = throwRes.stdout + throwRes.stderr;
+      if (throwRes.timedOut || throwRes.exitCode !== 1 || !combined.includes("pipe-boom"))
+        throw new Error(`Throwing imported pipe failed (exit ${throwRes.exitCode}, timedOut=${throwRes.timedOut}): ${combined}`);
+    }
+
+    // 5. Directory run skips an unattended FIFO instead of hanging.
+    {
+      const dir = join(tmp, "dir-with-fifo");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "a.js"), 'console.log("from-regular");\n');
+      mkfifo(join(dir, "unattended.js"));
+      const proc = spawnSync([resolve(RUNNER), dir], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      const out = normalizeLineEndings(proc.stdout.toString());
+      if (proc.exitedDueToTimeout || proc.exitCode !== 0 || !containsLine(out, "from-regular"))
+        throw new Error(`Directory run with unattended FIFO failed (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): stdout=${out} stderr=${proc.stderr.toString()}`);
+    }
+
+    // 6. --config, --import-map, --modules, --multifile, --coverage, and .gbc bytecode from named pipes.
+    {
+      const regularJs = join(tmp, "asi.js");
+      writeFileSync(regularJs, "const x = 41\nconsole.log(x + 1)\n");
+
+      const cfgPipe = join(tmp, "cfg.json");
+      mkfifo(cfgPipe);
+      const cfgRes = await runWithFifoPayload(
+        cfgPipe,
+        '{"compat-asi": true}\n',
+        [resolve(RUNNER), `--config=${cfgPipe}`, regularJs],
+        tmp,
+      );
+      if (cfgRes.timedOut || cfgRes.exitCode !== 0 || !containsLine(normalizeLineEndings(cfgRes.stdout), "42"))
+        throw new Error(`--config pipe failed (exit ${cfgRes.exitCode}, timedOut=${cfgRes.timedOut}): stdout=${cfgRes.stdout} stderr=${cfgRes.stderr}`);
+
+      // A piped config's "modules" and "module" keys define their virtual modules from the text read once.
+      const useVm = join(tmp, "use-vm.js");
+      writeFileSync(useVm, 'import { hello } from "virtual:hello"; console.log(hello);\n');
+      const cfgKeys: [string, string][] = [
+        ['"modules"', '{"modules": {"virtual:hello": {"content": "export const hello = \\"from-map\\";"}}}\n'],
+        ['"module"', '{"module": "virtual:hello=export const hello = \\"from-map\\";"}\n'],
+      ];
+      for (const [key, payload] of cfgKeys) {
+        const keyRes = await runWithFifoPayload(cfgPipe, payload, [resolve(RUNNER), `--config=${cfgPipe}`, useVm], tmp);
+        if (keyRes.timedOut || keyRes.exitCode !== 0 || !containsLine(normalizeLineEndings(keyRes.stdout), "from-map"))
+          throw new Error(`--config pipe with ${key} failed (exit ${keyRes.exitCode}, timedOut=${keyRes.timedOut}): stdout=${keyRes.stdout} stderr=${keyRes.stderr}`);
+      }
+
+      // A config that extends a pipe is refused, naming the target: the pipe would be read twice.
+      const extendsCfg = join(tmp, "extends-pipe.json");
+      const basePipe = join(tmp, "base-pipe.json");
+      writeFileSync(extendsCfg, '{"extends": "./base-pipe.json"}\n');
+      mkfifo(basePipe);
+      const extRes = await runWithFifoPayload(basePipe, '{"compat-asi": true}\n',
+        [resolve(RUNNER), `--config=${extendsCfg}`, regularJs], tmp);
+      const extOut = extRes.stdout + extRes.stderr;
+      if (extRes.timedOut || extRes.exitCode === 0 ||
+          !extOut.includes(`Config extends target is not a regular file: ${basePipe}`))
+        throw new Error(`--config extending a pipe was not refused by name (exit ${extRes.exitCode}, timedOut=${extRes.timedOut}): stdout=${extRes.stdout} stderr=${extRes.stderr}`);
+
+      const targetMod = join(tmp, "target-mod.js");
+      writeFileSync(targetMod, "export const n = 19;\n");
+      const useAlias = join(tmp, "use-alias.js");
+      writeFileSync(useAlias, 'import { n } from "mapped"; console.log(n);\n');
+      const imapPipe = join(tmp, "imap.json");
+      mkfifo(imapPipe);
+      const imapRes = await runWithFifoPayload(
+        imapPipe,
+        JSON.stringify({ imports: { mapped: "./target-mod.js" } }) + "\n",
+        [resolve(RUNNER), `--import-map=${imapPipe}`, useAlias],
+        tmp,
+      );
+      if (imapRes.timedOut || imapRes.exitCode !== 0 || !containsLine(normalizeLineEndings(imapRes.stdout), "19"))
+        throw new Error(`--import-map pipe failed (exit ${imapRes.exitCode}, timedOut=${imapRes.timedOut}): stdout=${imapRes.stdout} stderr=${imapRes.stderr}`);
+
+      const useVirt = join(tmp, "use-virt.js");
+      writeFileSync(useVirt, 'import { k } from "virt"; console.log(k);\n');
+      const modPipe = join(tmp, "modules.json");
+      mkfifo(modPipe);
+      const modRes = await runWithFifoPayload(
+        modPipe,
+        '{"virt": {"content": "export const k = 23;"}}\n',
+        [resolve(RUNNER), `--modules=${modPipe}`, useVirt],
+        tmp,
+      );
+      if (modRes.timedOut || modRes.exitCode !== 0 || !containsLine(normalizeLineEndings(modRes.stdout), "23"))
+        throw new Error(`--modules pipe failed (exit ${modRes.exitCode}, timedOut=${modRes.timedOut}): stdout=${modRes.stdout} stderr=${modRes.stderr}`);
+
+      const multiPipe = join(tmp, "multi.js");
+      mkfifo(multiPipe);
+      const multiRes = await runWithFifoPayload(
+        multiPipe,
+        "console.log(31);\n",
+        [resolve(RUNNER), "--multifile", multiPipe],
+        tmp,
+      );
+      if (multiRes.timedOut || multiRes.exitCode !== 0 || !containsLine(normalizeLineEndings(multiRes.stdout), "31"))
+        throw new Error(`--multifile pipe (no separator) failed (exit ${multiRes.exitCode}, timedOut=${multiRes.timedOut}): stdout=${multiRes.stdout} stderr=${multiRes.stderr}`);
+
+      const covPipe = join(tmp, "cov.js");
+      mkfifo(covPipe);
+      const covRes = await runWithFifoPayload(
+        covPipe,
+        "console.log(37);\n",
+        [resolve(RUNNER), "--coverage", covPipe],
+        tmp,
+      );
+      if (covRes.timedOut || covRes.exitCode !== 0 || !containsLine(normalizeLineEndings(covRes.stdout), "37"))
+        throw new Error(`--coverage pipe failed (exit ${covRes.exitCode}, timedOut=${covRes.timedOut}): stdout=${covRes.stdout} stderr=${covRes.stderr}`);
+
+      // Precompiled .gbc entry and imported .gbc module from named pipes.
+      const gbcSrc = join(tmp, "entry.js");
+      const gbcOut = join(tmp, "entry.gbc");
+      writeFileSync(gbcSrc, "console.log(55);\n");
+      const bundled = spawnSync([resolve(BUNDLER), gbcSrc, `--output=${gbcOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (bundled.exitCode !== 0)
+        throw new Error(`Bundler failed for gbc pipe fixture: ${bundled.stderr.toString()}`);
+      const gbcPipe = join(tmp, "entry-pipe.gbc");
+      mkfifo(gbcPipe);
+      const gbcRes = await runWithFifoPayload(gbcPipe, readFileSync(gbcOut), [resolve(RUNNER), gbcPipe], tmp);
+      if (gbcRes.timedOut || gbcRes.exitCode !== 0 || !containsLine(normalizeLineEndings(gbcRes.stdout), "55"))
+        throw new Error(`.gbc entry pipe failed (exit ${gbcRes.exitCode}, timedOut=${gbcRes.timedOut}): stdout=${gbcRes.stdout} stderr=${gbcRes.stderr}`);
+
+      const gbcModSrc = join(tmp, "mod-gbc.js");
+      const gbcModOut = join(tmp, "mod-gbc.gbc");
+      writeFileSync(gbcModSrc, "export const ans = 61;\n");
+      const bundledMod = spawnSync([resolve(BUNDLER), gbcModSrc, "--source-type=module", `--output=${gbcModOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (bundledMod.exitCode !== 0)
+        throw new Error(`Bundler failed for gbc module fixture: ${bundledMod.stderr.toString()}`);
+      const gbcModPipe = join(tmp, "mod-pipe.gbc");
+      mkfifo(gbcModPipe);
+      const importGbcMain = join(tmp, "import-gbc.js");
+      writeFileSync(importGbcMain, 'import { ans } from "./mod-pipe.gbc"; console.log(ans);\n');
+      const gbcModRes = await runWithFifoPayload(gbcModPipe, readFileSync(gbcModOut), [resolve(RUNNER), importGbcMain], tmp);
+      if (gbcModRes.timedOut || gbcModRes.exitCode !== 0 || !containsLine(normalizeLineEndings(gbcModRes.stdout), "61"))
+        throw new Error(`Imported .gbc pipe failed (exit ${gbcModRes.exitCode}, timedOut=${gbcModRes.timedOut}): stdout=${gbcModRes.stdout} stderr=${gbcModRes.stderr}`);
+      // imported twice: the second import gets the bytes the one read gave instead of waiting on the pipe again
+      const twiceMain = join(tmp, "import-gbc-twice.js");
+      writeFileSync(twiceMain, 'const a = await import("./mod-pipe.gbc");\n' +
+        'const b = await import("./mod-pipe.gbc");\nconsole.log(a.ans, b.ans, a === b);\n');
+      const twice = await runWithFifoPayload(gbcModPipe, readFileSync(gbcModOut), [resolve(RUNNER), twiceMain], tmp);
+      if (twice.timedOut || twice.exitCode !== 0 || !containsLine(normalizeLineEndings(twice.stdout), "61 61 true"))
+        throw new Error(`.gbc pipe imported twice (exit ${twice.exitCode}, timedOut=${twice.timedOut}): stdout=${twice.stdout} stderr=${twice.stderr}`);
+    }
+
+    // 7. Other CLI tools reading pipe script paths: Bare, TestRunner, BenchmarkRunner, Bundler, FuzzHarness.
+    {
+      const bareProc = spawnSync(
+        ["sh", "-c", 'printf "%s\\n" "print(11);" | "$1" /dev/stdin', "_", resolve(BARE)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      if (bareProc.exitCode !== 0 || !containsLine(normalizeLineEndings(bareProc.stdout.toString()), "11"))
+        throw new Error(`GocciaScriptLoaderBare /dev/stdin failed (exit ${bareProc.exitCode}): ${bareProc.stdout.toString()}${bareProc.stderr.toString()}`);
+
+      const testPipe = join(tmp, "pipe.test.js");
+      mkfifo(testPipe);
+      const testRes = await runWithFifoPayload(
+        testPipe,
+        'test("from pipe", () => { expect(2 + 2).toBe(4); });\n',
+        [resolve(TESTRUNNER), testPipe, "--no-progress"],
+        tmp,
+      );
+      if (testRes.timedOut || testRes.exitCode !== 0 || !/Passed: 1\b/.test(testRes.stdout))
+        throw new Error(`GocciaTestRunner named pipe failed (exit ${testRes.exitCode}, timedOut=${testRes.timedOut}): ${testRes.stdout}${testRes.stderr}`);
+
+      const benchPipe = join(tmp, "pipe.bench.js");
+      mkfifo(benchPipe);
+      const benchRes = await runWithFifoPayload(
+        benchPipe,
+        'import { bench, group } from "goccia:microbench"; group("p", () => { bench("bench-from-pipe", () => 1 + 1); });\n',
+        [resolve(BENCHRUNNER), benchPipe, "--source-type=module", "--no-progress"],
+        tmp,
+      );
+      if (benchRes.timedOut || benchRes.exitCode !== 0 || !benchRes.stdout.includes("bench-from-pipe"))
+        throw new Error(`GocciaBenchmarkRunner named pipe failed (exit ${benchRes.exitCode}, timedOut=${benchRes.timedOut}): ${benchRes.stdout}${benchRes.stderr}`);
+
+      const bundlePipe = join(tmp, "bundle.js");
+      const bundleOut = join(tmp, "bundle-from-pipe.gbc");
+      mkfifo(bundlePipe);
+      const bundleRes = await runWithFifoPayload(
+        bundlePipe,
+        "console.log(73);\n",
+        [resolve(BUNDLER), bundlePipe, `--output=${bundleOut}`],
+        tmp,
+      );
+      if (bundleRes.timedOut || bundleRes.exitCode !== 0 || !existsSync(bundleOut))
+        throw new Error(`GocciaBundler named pipe failed (exit ${bundleRes.exitCode}, timedOut=${bundleRes.timedOut}): ${bundleRes.stdout}${bundleRes.stderr}`);
+      const bundledRun = spawnSync([resolve(RUNNER), bundleOut], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (bundledRun.exitCode !== 0 || !containsLine(normalizeLineEndings(bundledRun.stdout.toString()), "73"))
+        throw new Error(`The bundle of a named pipe does not run the pipe's program (exit ${bundledRun.exitCode}): ${bundledRun.stdout.toString()}${bundledRun.stderr.toString()}`);
+
+      const fuzzPipe = join(tmp, "fuzz.js");
+      mkfifo(fuzzPipe);
+      const fuzzRes = await runWithFifoPayload(
+        fuzzPipe,
+        'throw new Error("fuzz-from-pipe");\n',
+        [resolve(FUZZHARNESS), "--verbose", fuzzPipe],
+        tmp,
+      );
+      if (fuzzRes.timedOut || fuzzRes.exitCode !== 0 || !(fuzzRes.stdout + fuzzRes.stderr).includes("script-throw: Error: fuzz-from-pipe"))
+        throw new Error(`GocciaFuzzHarness named pipe failed (exit ${fuzzRes.exitCode}, timedOut=${fuzzRes.timedOut}): ${fuzzRes.stdout}${fuzzRes.stderr}`);
+
+      // Oversized pipe input into FuzzHarness stops at FUZZ_MAX_INPUT_BYTES (1 MiB).
+      const bigFuzzPipe = join(tmp, "fuzz-big.js");
+      mkfifo(bigFuzzPipe);
+      const bigPayload = "a".repeat(1024 * 1024 + 64);
+      const bigFuzzRes = await runWithFifoPayload(
+        bigFuzzPipe,
+        bigPayload,
+        [resolve(FUZZHARNESS), "--verbose", bigFuzzPipe],
+        tmp,
+      );
+      const bigOut = bigFuzzRes.stdout + bigFuzzRes.stderr;
+      if (bigFuzzRes.timedOut || bigFuzzRes.exitCode !== 0 || !bigOut.includes("input exceeds"))
+        throw new Error(`GocciaFuzzHarness oversized pipe should reject cleanly (exit ${bigFuzzRes.exitCode}, timedOut=${bigFuzzRes.timedOut}): ${bigOut}`);
+    }
+
+    // 8. Unreadable special file (Unix domain socket) names the path and reason, never Range check error.
+    {
+      const sockPath = join(tmp, "not-a-script.sock");
+      const server = Bun.listen({ unix: sockPath, socket: { data() {} } });
+      try {
+        const proc = spawnSync([resolve(RUNNER), sockPath], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+        const combined = proc.stdout.toString() + proc.stderr.toString();
+        if (proc.exitCode !== 1 || !combined.includes(sockPath) || combined.includes("Range check error"))
+          throw new Error(`Socket script path should name path and reason without Range check error (exit ${proc.exitCode}): ${combined}`);
+      } finally {
+        server.stop(true);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, stacks, profiles and bytecode (#3133)...", async () => {
   const tmp = makeNativeTmp();   // an imported file is reported by its real path, without 8.3 short names on Windows
   try {

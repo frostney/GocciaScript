@@ -255,6 +255,7 @@ var
   Bytes: TBytes;
   CanonicalIdentity: string;
   ErrorOffset: Integer;
+  ExceededLimit: Boolean;
 {$IFDEF UNIX}
   Information: Stat;
 {$ENDIF}
@@ -283,9 +284,7 @@ begin
         IntToStr(Int64(Information.nFileIndexHigh)) + ':' +
         IntToStr(Int64(Information.nFileIndexLow));
 {$ENDIF}
-    SetLength(Bytes, Stream.Size);
-    if Length(Bytes) > 0 then
-      Stream.ReadBuffer(Bytes[0], Length(Bytes));
+    ReadStreamHandleBytes(Stream.Handle, APath, -1, Bytes, ExceededLimit);
   finally
     Stream.Free;
   end;
@@ -311,8 +310,8 @@ end;
 function TGocciaFileSystemModuleContentProvider.LoadContentBytesBounded(
   const APath: string; const AMaxBytes: Int64): TBytes;
 var
+  ExceededLimit: Boolean;
   Stream: TFileStream;
-  ByteCount: Int64;
 begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
@@ -320,13 +319,9 @@ begin
     raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
-    ByteCount := Stream.Size;
-    if (ByteCount < 0) or (ByteCount > AMaxBytes) then
+    if not ReadStreamHandleBytes(Stream.Handle, APath, AMaxBytes, Result,
+       ExceededLimit) then
       raise EStreamError.Create('Module byte limit exceeded');
-    CheckedNativeByteSize(ByteCount, 1);
-    SetLength(Result, SizeInt(ByteCount));
-    if Length(Result) > 0 then
-      Stream.ReadBuffer(Result[0], Length(Result));
   finally
     Stream.Free;
   end;
