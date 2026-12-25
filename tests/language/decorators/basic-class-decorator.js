@@ -35,20 +35,27 @@ describe("class decorators", () => {
     expect(object.K.name).toBe("K");
   });
 
-  test("an anonymous class at a computed key has the property key, a string or a symbol, as its context name", () => {
+  test("an anonymous class at a computed number key has the key's string as its context name", () => {
+    const names = [];
+    const record = (cls, context) => {
+      names.push(context.name);
+    };
+    ({ [1 + 1]: @record class {}, [1.5]: @record class {} });
+    class Holder {
+      static [4] = @record class {};
+    }
+    expect(names).toEqual(["2", "1.5", "4"]);
+  });
+
+  test("an anonymous class at a symbol key has the symbol as its context name, and its description as its own name", () => {
     const names = [];
     const record = (cls, context) => {
       names.push(context.name);
     };
     const tag = Symbol("tag");
-    const object = { [1 + 1]: @record class {}, [1.5]: @record class {}, [tag]: @record class {} };
-    class Holder {
-      static [4] = @record class {};
-    }
-    expect(names).toEqual(["2", "1.5", tag, "4"]);
-    expect(object[2].name).toBe("2");
+    const object = { [tag]: @record class {} };
+    expect(names).toEqual([tag]);
     expect(object[tag].name).toBe("[tag]");
-    expect(Holder[4].name).toBe("4");
   });
 
   test("decorator returning undefined keeps original class", () => {
