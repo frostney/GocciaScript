@@ -3192,6 +3192,11 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // A line break before a decorator after `get` (#2728) ends nothing without ASI.
     ["get on a line of its own before a decorated member without ASI",
       "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected property name after "get"', 4, 1],
+
+    // `#get` and `#set` are names (#2744): no second name follows them.
+    ["a private name #get followed by a second name", "class C { #get x() { return 7; } }\n", [], MEMBER, 1, 16],
+    ["a static private name #get followed by a second name", "class C { static #get x() { return 7; } }\n", [], MEMBER, 1, 23],
+    ["a private name #set followed by a second name", "class C { #set x(v) {} }\n", [], MEMBER, 1, 16],
   ];
   for (const [desc, source, flags, messageIncludes, line, column] of cases)
     assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
