@@ -74,7 +74,7 @@ const
   // walk it after the parse: 695 bytes measured on arm64 and 451 on x86-64 in
   // a production build, about 900 in a development build. The tallest tree of
   // real code above fits a stack of 1 MiB; one of MAX_TREE_HEIGHT takes up to
-  // 2.9 MiB in a production build.
+  // 2.75 MiB in a production build.
   {$IF NOT DEFINED(PRODUCTION)}
   TREE_LEVEL_STACK = 1024;
   {$ELSEIF DEFINED(CPUX86_64) AND NOT DEFINED(MSWINDOWS)}

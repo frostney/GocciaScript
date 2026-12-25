@@ -362,7 +362,8 @@ var
   end;
 
 begin
-  if NativeStackPosition - NativeStackWalkLimit > STACK_LEFT then
+  if (NativeStackWalkLimit <> 0) and
+    (NativeStackPosition - NativeStackWalkLimit > STACK_LEFT) then
   begin
     Used[0] := 1;
     ParseWithLittleStackLeft;

@@ -337,7 +337,10 @@ for item in 'a?' 'a*' '(?:a)?' '[ab]?' 'a{0,1}' 'a??' 'ab|' '(?=a)?'; do
     "new RegExp('$item'.repeat(300000) + 'b'); console.log('compiled');"
 done
 # a stack of 1 MiB or less keeps a quarter of itself free (#3451); 128 KiB is the smallest the engine supports
-# the tallest tree known from real code, a chain of 658 method calls, fits a stack of 1 MiB
+# the tallest tree known from real code, a chain of 658 method calls, fits a stack of 1 MiB, and so does the deepest
+# nesting, 172 levels
+check_small_stack real-nesting-1024 'object' \
+  "const v = $(python3 -c 'print("{ a: " * 172 + "1" + " }" * 172)'); console.log(typeof v);" 1024
 check_small_stack real-chain-1024 'object' \
   "const set = { add() { return this; } }; console.log(typeof set$(python3 -c 'print(".add(1, 2)" * 670)'));" 1024
 check_small_stack bound-instanceof-128 'done' \

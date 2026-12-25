@@ -868,13 +868,16 @@ begin
 end;
 
 const
-  { what the native stack keeps for the error path and the runtime once the guard trips. A stack of 1 MiB or less keeps
-    a quarter of itself instead, and one of up to 1.25 MiB what lies past its first 768 KiB, so that a slightly larger
-    stack does not leave a script far less (NativeStackShare) }
+  { what the native stack keeps for the error path and the runtime once the guard trips }
   NATIVE_STACK_MARGIN = 512 * 1024;
-  { how far above the guard the shared nesting checks refuse: Goccia.VM's REENTRY_HEADROOM (128 KiB) and 64 KiB more for
-    the frames between a parse and the re-entry that runs it }
-  NESTING_CHECK_HEADROOM = 192 * 1024;
+  { what it keeps where the shared nesting checks refuse: above the guard by Goccia.VM's REENTRY_HEADROOM (128 KiB) and
+    64 KiB more for the frames between a parse and the re-entry that runs it }
+  NESTING_CHECK_MARGIN = NATIVE_STACK_MARGIN + 192 * 1024;
+  { a small stack keeps a part of itself instead (MarginOf), in 64ths: a quarter for the guard, and little more for the
+    nesting checks, so that the 172 levels of the deepest real code (Goccia.NestingLimit) fit a stack of 1 MiB }
+  SMALL_STACK = 1024 * 1024;
+  NATIVE_STACK_PART = 16;
+  NESTING_CHECK_PART = 17;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
@@ -884,6 +887,15 @@ threadvar
   EpochOverrideP1, MonoOverrideP1: Double;
   EpochOverridden, MonoOverridden: Boolean;
 
+{ what a stack of Size bytes keeps free: APart 64ths of one of SMALL_STACK or less. A larger one keeps all past what
+  SMALL_STACK leaves to use, up to AMost, so that no stack leaves a script less than a smaller one does }
+function MarginOf(Size: NativeUInt; APart: Integer; AMost: NativeUInt): NativeUInt;
+begin
+  Result := Size div 64 * NativeUInt(APart);
+  if Size > SMALL_STACK then Result := Size - SMALL_STACK div 64 * NativeUInt(64 - APart);
+  if Result > AMost then Result := AMost;
+end;
+
 procedure StackGuardInit;
 var Low, Size: NativeUInt;
 begin
@@ -891,13 +903,13 @@ begin
   NativeStackMargin := 0;
   if TryGetThreadStackBounds(Low, Size) then
   begin
-    if Size <= 2 * NATIVE_STACK_MARGIN then NativeStackMargin := Size div 4
-    else if Size < 5 * (NATIVE_STACK_MARGIN div 2) then NativeStackMargin := Size - 3 * (NATIVE_STACK_MARGIN div 2);
+    NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
+    if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
     NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
-    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): above Goccia.VM's re-entry floor
-      (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested too deep for the stack
-      left is a SyntaxError where it is parsed, not a RangeError when it runs }
-    SetNativeStackLimit(NativeStackLimit + NativeStackShare(NESTING_CHECK_HEADROOM), NativeStackMargin <> 0);
+    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
+      Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested
+      too deep for the stack left is a SyntaxError where it is parsed, not a RangeError when it runs }
+    SetNativeStackLimit(Low + MarginOf(Size, NESTING_CHECK_PART, NESTING_CHECK_MARGIN), NativeStackMargin <> 0);
   end;
 end;
 
