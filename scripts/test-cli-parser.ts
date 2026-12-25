@@ -807,6 +807,19 @@ const work = (text) => Function("a", "b", text);`,
       runs: "parses",
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
     }, 500, { bound: 2.5, timeout: 180_000 });
+    // A class expression's `extends` clause may hold another class, whose own
+    // clause holds another, and the step follows each from its `class` to the
+    // `}` of its body once (#3547): a nest of classes in `extends` clauses,
+    // each level one more class, after which a `/` divides.
+    expectGrowsLinearly("a nest of classes in extends clauses in a skipped body", tmp, {
+      source: `const prepare = (size) =>
+  "for (;;) { const C = " + "class extends ".repeat(size) + "Object" + " {}".repeat(size) + " / 2 }\\n";
+const work = (text) => Function(text);`,
+      unit: "classes",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+    }, 500, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

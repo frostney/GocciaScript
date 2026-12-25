@@ -9235,6 +9235,19 @@ type
     Place: TSkipDeclarationPlace;
     TypeStart, AngleDepth: Integer;
   end;
+  // Where a class that began with `class` is: after `class`, after its name or
+  // its type parameters, in them, in its `extends` or `implements` clause, and
+  // in its body.
+  TSkipClassPlace = (scpKeyword, scpName, scpTypeParameters, scpHeritage,
+    scpBody);
+  // A class at the bracket depth Level, where its `class` stands, and whether
+  // it is an expression, whose `}` ends an operand. BodyLevel is the depth
+  // inside its body.
+  TSkipClass = record
+    Level, BodyLevel, AngleDepth: Integer;
+    Place: TSkipClassPlace;
+    IsExpression: Boolean;
+  end;
 var
   Depth: Integer;
   CurrentType: TGocciaTokenType;
@@ -9251,6 +9264,12 @@ var
   BodyAfter: Boolean;
   // The declaration at each bracket depth.
   Declarations: array of TSkipDeclaration;
+  // The classes open around the cursor, the innermost last: a class in
+  // another's `extends` clause, or in its body, comes after it.
+  Classes: array of TSkipClass;
+  ClassCount: Integer;
+  // The `{` at the cursor opens the body of the innermost class.
+  ClassBodyAfter: Boolean;
 
   function TypeAt(const AIndex: Integer): TGocciaTokenType;
   begin
@@ -9516,10 +9535,13 @@ var
   end;
 
   // Whether the function whose head starts at AStart (its `async`, or its
-  // `function`) is an expression: it comes after a token that only an operand
-  // follows, so `x = function () {} / 2` divides after its `}`. A type's `>` or
-  // `void` may end a statement before a declaration under ASI, and so do a
-  // `return` or a `!` that ends its line, and a property named by a keyword.
+  // `function`), or the class at AStart, is an expression: it comes after a
+  // token that only an operand follows, so `x = function () {} / 2` and
+  // `x = class {} / 2` divide after their `}`. A type's `>` or `void` may end a
+  // statement before a declaration under ASI, and so do a `return` or a `!`
+  // that ends its line, and a property named by a keyword. A `:` is one such
+  // token only where the scan took it for a conditional's or a property's
+  // (ColonWasExpression), and not a label's or a `case`'s.
   function FunctionIsOperand(const AStart: Integer): Boolean;
   var
     Before: Integer;
@@ -9530,6 +9552,8 @@ var
     if (TypeAt(Before) in [gttReturn, gttNot]) and
        HasLineTerminatorBetween(FTokens[Before], FTokens[AStart]) then
       Exit(False);
+    if TypeAt(Before) = gttColon then
+      Exit(ScanState.ColonWasExpression);
     Result := TypeAt(Before) in [
       gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
       gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
@@ -9541,7 +9565,71 @@ var
       gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
       gttLooseNotEqual, gttLess, gttLessEqual, gttGreaterEqual, gttBitwiseAnd,
       gttBitwiseOr, gttBitwiseXor, gttBitwiseNot, gttLeftShift, gttTypeof,
-      gttIn, gttInstanceof, gttNew];
+      gttIn, gttInstanceof, gttNew, gttExtends, gttSpread, gttTemplateHead,
+      gttTemplateMiddle, gttCase, gttDelete];
+  end;
+
+  procedure PushClass(const AExpression: Boolean);
+  begin
+    if ClassCount >= Length(Classes) then
+      SetLength(Classes, ClassCount * 2 + 4);
+    Classes[ClassCount].Level := FScanBracketTop;
+    Classes[ClassCount].BodyLevel := -1;
+    Classes[ClassCount].AngleDepth := 0;
+    Classes[ClassCount].Place := scpKeyword;
+    Classes[ClassCount].IsExpression := AExpression;
+    Inc(ClassCount);
+  end;
+
+  // Follows the head of the innermost class up to its body, at the depth of
+  // its `class`. A head that goes another way, as `{ class: 1 }` or a method
+  // named `class` does, is no class's. The `extends` clause holds an
+  // expression, which may hold any bracket and further classes, each a level
+  // of its own (ES2026 §15.7 ClassHeritage); at the clause's own depth only a
+  // `{` where its operand starts (an object literal, after `extends` or `new`),
+  // the body of a function expression and one inside a type argument list
+  // come before the body's.
+  procedure FollowClassHead(const AType: TGocciaTokenType);
+  var
+    Top: Integer;
+  begin
+    Top := ClassCount - 1;
+    case Classes[Top].Place of
+      scpKeyword, scpName:
+        if AType = gttLeftBrace then
+          ClassBodyAfter := True
+        else if AType = gttExtends then
+          Classes[Top].Place := scpHeritage
+        // `implements` is reserved in a class, which is strict mode code, so
+        // it names no class: `class implements I {}` (TypeScript)
+        else if IsWordAt(FCurrent, KEYWORD_IMPLEMENTS) then
+          Classes[Top].Place := scpHeritage
+        else if AType = gttLess then
+        begin
+          Classes[Top].Place := scpTypeParameters;
+          Classes[Top].AngleDepth := 1;
+        end
+        else if (Classes[Top].Place = scpKeyword) and
+                IsIdentifierNameToken(AType) then
+          Classes[Top].Place := scpName
+        else
+          Dec(ClassCount);
+      scpTypeParameters:
+        begin
+          CountAngle(AType, Classes[Top].AngleDepth);
+          if Classes[Top].AngleDepth = 0 then
+            Classes[Top].Place := scpName;
+        end;
+      scpHeritage:
+        if Classes[Top].AngleDepth > 0 then
+          CountAngle(AType, Classes[Top].AngleDepth)
+        else if AType = gttLess then
+          Classes[Top].AngleDepth := 1
+        else if (AType = gttLeftBrace) and not BodyAfter and
+                not (TypeAt(FCurrent - 1) in [gttExtends, gttNew]) and
+                not IsWordAt(FCurrent - 1, KEYWORD_IMPLEMENTS) then
+          ClassBodyAfter := True;
+    end;
   end;
 
   // Before the scan state takes the token at the cursor.
@@ -9550,6 +9638,12 @@ var
     FollowDeclaration(AType);
     if (Head <> sfhNone) and (FScanBracketTop = HeadLevel) then
       FollowHead(AType);
+    if (ClassCount > 0) and (Classes[ClassCount - 1].Place <> scpBody) and
+       (FScanBracketTop = Classes[ClassCount - 1].Level) then
+      FollowClassHead(AType);
+    if (AType = gttClass) and
+       not (TypeAt(FCurrent - 1) in [gttDot, gttOptionalChaining, gttHash]) then
+      PushClass(FunctionIsOperand(FCurrent));
     if (AType = gttFunction) and
        not (TypeAt(FCurrent - 1) in [gttDot, gttOptionalChaining]) then
     begin
@@ -9611,6 +9705,28 @@ var
     if BodyAfter and (AType = gttLeftBrace) then
       PushFrame(FScanBracketTop, HeadAsync, HeadGenerator, HeadExpression);
     BodyAfter := False;
+    if ClassBodyAfter and (AType = gttLeftBrace) then
+    begin
+      Classes[ClassCount - 1].Place := scpBody;
+      Classes[ClassCount - 1].BodyLevel := FScanBracketTop;
+    end;
+    ClassBodyAfter := False;
+    // A class whose body closes, or whose head a closing bracket leaves. The
+    // `}` of a class expression's body ends an operand: a `/` after it divides.
+    while (ClassCount > 0) and
+          (((Classes[ClassCount - 1].Place = scpBody) and
+            (FScanBracketTop < Classes[ClassCount - 1].BodyLevel)) or
+           ((Classes[ClassCount - 1].Place <> scpBody) and
+            (FScanBracketTop < Classes[ClassCount - 1].Level))) do
+    begin
+      if (Classes[ClassCount - 1].Place = scpBody) and
+         Classes[ClassCount - 1].IsExpression then
+      begin
+        ScanState.NeedsOperand := False;
+        ScanState.PreviousWasCompleteOperand := True;
+      end;
+      Dec(ClassCount);
+    end;
     if (Head = sfhParameters) and (AType = gttRightParen) and
        (FScanBracketTop = HeadLevel) then
       Head := sfhAfterParameters;
@@ -9651,6 +9767,8 @@ begin
   HeadGenerator := False;
   HeadExpression := False;
   BodyAfter := False;
+  ClassCount := 0;
+  ClassBodyAfter := False;
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInGeneratorFunction := FInGeneratorFunction;
   InitScanLexicalState(ScanState);
