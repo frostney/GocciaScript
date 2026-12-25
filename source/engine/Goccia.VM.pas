@@ -688,11 +688,12 @@ threadvar
 function ThrowError(const Kind, Msg: UnicodeString): Boolean;
 function ThrowTypeError(const Msg: UnicodeString): Boolean;
 { the reservation an error needs before it is made when its message, MsgLen code units, quotes what the script made
-  (a property key, a path), with Extra bytes more for properties that repeat that text (ADR 0202): nothing for a
-  message of 4,096 code units or fewer, or while the limit's own error is being made; else the message and the stacks
-  AttachStackWithHeader makes for it (one when the profile has stack traces, two under hidden paths), each frame line
+  (a property key, a path), or its name, NameLen code units, is one the script gave its prototype, with Extra bytes
+  more for properties that repeat that text (ADR 0202): nothing when the two together are 4,096 code units or fewer,
+  or while the limit's own error is being made; else the message and the stacks AttachStackWithHeader makes for it
+  (one when the profile has stack traces, two under hidden paths), each its name, its message and its frame lines
   counted at 128 code units. False with the limit's RangeError pending when they do not fit. Collects }
-function ReserveErrorText(MsgLen: Int64; Extra: Int64 = 0): Boolean;
+function ReserveErrorText(MsgLen: Int64; Extra: Int64 = 0; NameLen: Int64 = 0): Boolean;
 function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at. Reserved, for an error the script makes (its
@@ -2332,9 +2333,10 @@ end;
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
 var C, M: TValue;
 begin
-  { the scope is the script's path or host, as long as it made it: the message, its stacks and the scope property
-    that repeat it are reserved first }
-  if not ReserveErrorText(Length(Capability) + 2 + Length(Scope), StringBytes(Length(Scope))) then Exit(False);
+  { the scope is the script's path or host, as long as it made it: the message, its stacks, the scope property and the
+    host's suggestion, which quotes the path too, are reserved first }
+  if not ReserveErrorText(Length(Capability) + 2 + Length(Scope),
+     StringBytes(Length(Scope)) + StringBytes(Length(Suggestion))) then Exit(False);
   C := PermissionDeniedCtor;
   if not IsCallable(C) then
   begin
@@ -4832,10 +4834,10 @@ begin
   PopRoots(1);
 end;
 
-function ReserveErrorText(MsgLen: Int64; Extra: Int64): Boolean;
+function ReserveErrorText(MsgLen: Int64; Extra: Int64; NameLen: Int64): Boolean;
 var Stacks: Integer;
 begin
-  if (MsgLen <= LONG_ERROR_MESSAGE) or MemDelivering then Exit(True);
+  if (MsgLen + NameLen <= LONG_ERROR_MESSAGE) or MemDelivering then Exit(True);
   Stacks := 0;
   if ProfileStackTraces then
   begin
@@ -4843,15 +4845,13 @@ begin
     if StackPathRoot <> '' then Stacks := 2;
   end;
   Result := HeapReserve(StringBytes(MsgLen) +
-    Stacks * StringBytes(MsgLen + STACK_TRACE_FRAME_LIMIT * STACK_FRAME_RESERVE) + Extra) or ThrowMemoryLimit;
+    Stacks * StringBytes(NameLen + 2 + MsgLen + STACK_TRACE_FRAME_LIMIT * STACK_FRAME_RESERVE) + Extra) or
+    ThrowMemoryLimit;
 end;
 
 function ThrowError(const Kind, Msg: UnicodeString): Boolean;
-var P: TValue;
+var P, N: TValue; NameLen: Int64;
 begin
-  { a message that quotes what the script named, such as a property key, is as long as the script made it: it and its
-    stacks are reserved first, and when they do not fit the limit's RangeError is thrown instead }
-  if not ReserveErrorText(Length(Msg)) then Exit(False);
   if Kind = 'TypeError' then P := TypeErrorProto
   else if Kind = 'RangeError' then P := RangeErrorProto
   else if Kind = 'SyntaxError' then P := SyntaxErrorProto
@@ -4859,6 +4859,12 @@ begin
   else if Kind = 'URIError' then P := URIErrorProto
   else if Kind = 'EvalError' then P := EvalErrorProto
   else P := ErrorProto;
+  { a message that quotes what the script named, such as a property key, is as long as the script made it, and so is
+    the name the stack's first line reads from the prototype when the script set one (AttachStack): the message and
+    its stacks are reserved first, and when they do not fit the limit's RangeError is thrown instead }
+  NameLen := 0;
+  if IsObject(P) and DataPropertyOf(ObjOf(P), AtomName, N) and IsString(N) then NameLen := StrOf(N)^.Len;
+  if not ReserveErrorText(Length(Msg), 0, NameLen) then Exit(False);
   NativeRaising := True;
   try
     Pending := MakeError(P, Msg);

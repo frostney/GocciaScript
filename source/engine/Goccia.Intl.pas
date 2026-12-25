@@ -95,10 +95,15 @@ begin
 end;
 
 function StrArray(var Refused: Boolean; const A: IntlTypes.TStringArray): TValue;
-var I: Integer;
+var I: Integer; V: TValue;
 begin
   PushRoot(MkPtr(NewArray(0, Length(A) + 1)));
-  for I := 0 to High(A) do ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, A[I]));
+  { the string first, then the array from its root: UStr can collect }
+  for I := 0 to High(A) do
+  begin
+    V := UStr(Refused, A[I]);
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+  end;
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
@@ -138,16 +143,27 @@ begin
 end;
 
 function PartsArray(var Refused: Boolean; const P: TIntlFormatPartArray): TValue;
-var I: Integer;
+var I: Integer; V: TValue;
 begin
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin
     PushRoot(MkPtr(NewArray(0, 2)));
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, P[I].PartType));
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, P[I].Value));
-    if (P[I].Source <> '') or (P[I].UnitIdentifier <> '') then ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, P[I].Source));
-    if P[I].UnitIdentifier <> '' then ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, P[I].UnitIdentifier));
+    { each string first, then the array from its root: UStr can collect }
+    V := UStr(Refused, P[I].PartType);
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    V := UStr(Refused, P[I].Value);
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    if (P[I].Source <> '') or (P[I].UnitIdentifier <> '') then
+    begin
+      V := UStr(Refused, P[I].Source);
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    end;
+    if P[I].UnitIdentifier <> '' then
+    begin
+      V := UStr(Refused, P[I].UnitIdentifier);
+      ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+    end;
     ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
     PopRoots(1);
   end;
@@ -382,7 +398,7 @@ end;
 function Intl_Op(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; RP: TIntlRelativeTimePattern; BI: TIntlBreakIterator;
   G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
-  Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer; Refused: Boolean;
+  Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer; Refused: Boolean; V: TValue;
   procedure Add(const C: string);
   begin
     SetLength(A, N + 1);
@@ -519,8 +535,11 @@ begin
       if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then
       begin
         PushRoot(MkPtr(NewArray(0, 2)));
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, RP.Future));
-        ArrayPush(ObjOf(RootAt(TempTop - 1)), UStr(Refused, RP.Past));
+        { each string first, then the array from its root: UStr can collect }
+        V := UStr(Refused, RP.Future);
+        ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
+        V := UStr(Refused, RP.Past);
+        ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
         Res := RootAt(TempTop - 1);
         PopRoots(1);
       end;

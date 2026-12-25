@@ -1406,7 +1406,12 @@ begin
     begin
       if AScope <> '' then
       begin
-        if not NewPermissionDenied('net', AScope, '', E) then Exit(False);
+        { a PermissionDenied that does not fit rejects the fetch with the limit's RangeError, as any other error }
+        if not NewPermissionDenied('net', AScope, '', E) then
+        begin
+          E := Pending;
+          Pending := VUndefined;
+        end;
       end
       else
         E := MakeError(TypeErrorProto, AError);

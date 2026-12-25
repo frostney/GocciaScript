@@ -486,7 +486,11 @@ begin
   Base := TempTop;
   Ok := True;
   PushArray(Length(Entries));
-  for I := 0 to High(Entries) do AppendStr(Base, Entries[I].Name, Ok);
+  for I := 0 to High(Entries) do
+  begin
+    AppendStr(Base, Entries[I].Name, Ok);
+    if not Ok then Break;
+  end;
   if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
   PopRoots(1);
@@ -740,6 +744,8 @@ begin
     end;
     Append(Base, RootAt(M));
     PopRoots(1);
+    { once a string is refused, its RangeError pending, the rest are not made }
+    if not Ok then Break;
   end;
   if not Ok then
   begin
@@ -792,6 +798,8 @@ begin
     PopRoots(1);
     Append(Base, RootAt(M));
     PopRoots(1);
+    { once a string is refused, its RangeError pending, the rest are not made }
+    if not Ok then Break;
   end;
   if not Ok then begin PopRoots(TempTop - Base); Exit(False); end;
   Res := RootAt(Base);
