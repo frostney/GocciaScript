@@ -109,4 +109,12 @@ describe("ShadowRealm.prototype.importValue", () => {
     expect(await a.importValue("../helpers/import-value.js", "x")).toBe(1);
     expect(await b.importValue("../helpers/import-value.js", "x")).toBe(1);
   });
+
+  test("needs a read grant for a file of the project that no grant covers", async () => {
+    // ../goccia.json grants ./helpers alone; the literal import below needs none
+    const { default: config } = await import("../goccia.json");
+    expect(config["unsafe-shadowrealm"]).toBe(true);
+    const imported = new ShadowRealm().importValue("../goccia.json", "default");
+    await expect(imported).rejects.toThrow(TypeError);
+  });
 });

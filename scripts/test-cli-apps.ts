@@ -5886,6 +5886,55 @@ await section("Loader: ShadowRealm.importValue inherits the host module aliases.
   }
 });
 
+await section("Loader: ShadowRealm.importValue needs a read grant inside the project too...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "value.js"), "export const value = 7;\n");
+    writeFileSync(join(tmp, "entry.mjs"), [
+      'import { value } from "./value.js";',
+      'console.log("static: " + value);',
+      'const computed = ["./value", "js"].join(".");',
+      'for (const specifier of ["./value.js", computed]) {',
+      '  await new ShadowRealm().importValue(specifier, "value").then(',
+      '    (v) => console.log("importValue: " + v),',
+      '    (e) => console.log("importValue: " + (e instanceof TypeError)),',
+      "  );",
+      "}",
+      "",
+    ].join("\n"));
+    const audit = join(tmp, "audit.jsonl");
+    const runs: [string[], string, string][] = [
+      [[], "true", "deny"],
+      [["--allow-read=value.js"], "7", "allow"],
+      [["--allow-read=.", "--deny-read=other.js"], "7", "allow"],
+    ];
+    for (const [grants, answer, decision] of runs) {
+      const proc = spawnSync(
+        [resolve(RUNNER), "entry.mjs", "--unsafe-shadowrealm", `--audit-log=${audit}`, ...grants],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      const lines = proc.stdout.toString().split(/\r?\n/).filter((line) => /^(static|importValue): /.test(line));
+      const reads = readCapabilityEvents(audit).events
+        .filter((event) => event.kind === "read.file" && event.subject.endsWith("value.js"))
+        .map((event) => event.decision);
+      if (proc.exitCode !== 0 ||
+          lines.join() !== `static: 7,importValue: ${answer},importValue: ${answer}` ||
+          reads.join() !== `${decision},${decision}`)
+        throw new Error(`importValue with [${grants}]: ${lines.join()} and reads ${reads.join()}: ${proc.stderr.toString()}`);
+    }
+    writeFileSync(join(tmp, "uncaught.mjs"), 'await new ShadowRealm().importValue("./value.js", "value");\n');
+    const uncaught = spawnSync([resolve(RUNNER), "uncaught.mjs", "--unsafe-shadowrealm"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const report = uncaught.stdout.toString() + uncaught.stderr.toString();
+    if (uncaught.exitCode === 0 ||
+        !report.includes("TypeError: ShadowRealm.prototype.importValue: the module could not be loaded, or threw") ||
+        !report.includes("needs a read grant: --allow-read=") || !report.includes("uncaught.mjs:1:"))
+      throw new Error(`An uncaught importValue refusal should suggest the grant, got ${uncaught.exitCode}: ${report}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: relative aliases use the invocation or config directory...", async () => {
   const tmp = makeTmp();
   try {
