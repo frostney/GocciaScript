@@ -184,11 +184,11 @@ if [ "$got" != 'ran 0' ] || [ $rc -ne 0 ]; then
   fails=$((fails + 1))
 fi
 # The stop is early, not only at the end of the compile. Each file below runs to its end with no limit, printing
-# "ran ...". Its time is measured on this machine: the median of three runs, less what the limit does not count, which
-# is the median of three runs of a file that does nothing (the process's start-up and exit) and the median time those
-# three runs took to read the file (32 MB takes tens of milliseconds). The limit is a quarter of that time, at least 50
-# ms (a few ticks of any system timer). A pass that did not look at the deadline would run to its end, so the stopped
-# run must end before halfway between the limit and the whole run. No fixed time is held.
+# "ran ...". Its time is measured on this machine: the median of three runs, less what the limit's clock does not cover,
+# which is the median of three runs of a file that does nothing (the process's start-up and exit) and the engine's
+# "load" time for the file (GOCCIA_PHASES: it reads and decodes the file and sets the engine up). The limit is a quarter
+# of the time left, at least 50 ms (a few ticks of any system timer). A pass that did not look at the deadline would run
+# to its end, so the stopped run must end before halfway between the limit and the whole run. No fixed time is held.
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 median3() { printf '%s\n' "$@" | sort -n | sed -n 2p; }
 run_ms() {
@@ -198,31 +198,21 @@ run_ms() {
 }
 printf '%s\n' 'console.log("ran");' > "$D/nothing.js"
 START_MS=$(median3 "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")")
-# whole_and_load_ms FILE: the time of a run with no limit, and how much of it went before the limit's clock starts, which
-# GOCCIA_PHASES reports as "load"
-whole_and_load_ms() {
-  local t0 t1 load
-  t0=$(now_ms)
-  load=$(GOCCIA_PHASES=1 timeout 120 "$ENGINE" "$1" 2>&1 > /dev/null | sed -n 's/^phases ms: load \([0-9][0-9]*\) .*/\1/p')
-  t1=$(now_ms)
-  echo "$((t1 - t0)) ${load:-none}"
-}
 # early_stop NAME FILE [NUM DEN]: FILE prints "ran ..." with no limit, and under NUM/DEN of its time (a quarter
 # when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early.
 # A busy machine can hold up one run and not the others, so there are up to three attempts, each with its own times
 # (as scripts/test-cli-apps.ts's expectEarlyStop). A pass that does not look at the deadline runs to its end in each.
 early_stop() {
   local name=$1 file=$2 num=${3:-1} den=${4:-4} attempt missed="" whole load limit bound got rc t0 t1 stopped
-  local w1 w2 w3 l1 l2 l3
-  got=$(timeout 120 "$ENGINE" "$file" 2>&1); rc=$?
-  case $got in ran*) ;; *) echo "FAIL $name-unlimited: exit $rc, output: $got (want ran ...)"; fails=$((fails + 1)); return ;; esac
+  # not one of the timed runs: under GOCCIA_PHASES the lexer reads the clock at each token
+  got=$(GOCCIA_PHASES=1 timeout 120 "$ENGINE" "$file" 2> "$D/phases"); rc=$?
+  load=$(sed -n 's/^phases ms: load \([0-9][0-9]*\) .*/\1/p' "$D/phases")
+  case "$got ${load:-none}" in
+    ran*[0-9]) ;;
+    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want ran ... and a load time)"; fails=$((fails + 1)); return ;;
+  esac
   for attempt in 1 2 3; do
-    read -r w1 l1 <<< "$(whole_and_load_ms "$file")"
-    read -r w2 l2 <<< "$(whole_and_load_ms "$file")"
-    read -r w3 l3 <<< "$(whole_and_load_ms "$file")"
-    case "$l1 $l2 $l3" in *none*) echo "FAIL $name: GOCCIA_PHASES reported no load time"; fails=$((fails + 1)); return ;; esac
-    load=$(median3 "$l1" "$l2" "$l3")
-    whole=$(( $(median3 "$w1" "$w2" "$w3") - START_MS - load ))
+    whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS - load ))
     limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
     bound=$((limit + (whole - limit) / 2))
     t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
