@@ -256,9 +256,17 @@ describe("the equals an expect.extend matcher is given", () => {
 
     // A documented difference: Vitest's toBeOneOf compares with no testers, so
     // it takes any two Sets as equal here.
-    test("toBeOneOf compares its candidates as toEqual does", () => {
+    test("toBeOneOf still compares a Set's members", () => {
       expect(equals(new Set([2]), expect.toBeOneOf([new Set([1])]))).toBe(false);
       expect(equals(new Set([1]), expect.toBeOneOf([new Set([1])]))).toBe(true);
+    });
+
+    // Vitest's toBeOneOf compares with no testers, so without iterableEquality
+    test("toBeOneOf does not compare what another iterable yields", () => {
+      const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
+      const text = (extra) => Object.assign(new String("a"), extra);
+      expect(equals(iterable([1]), expect.toBeOneOf([iterable([2])]))).toBe(true);
+      expect(text({ x: 1 })).toBeOneOf([text({ x: 2 })]);
     });
 
     test("objectContaining and arrayContaining compare with the testers given", () => {

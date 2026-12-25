@@ -4717,7 +4717,8 @@ console.log("Assertion failure text...");
     // compares of it. A string name or message that is an own enumerable
     // property stays in the heading alone, so the commonest custom error is not
     // named twice; only a failed toEqual or toStrictEqual whose two sides would
-    // print alike lists it. A property that cannot be read or printed while the
+    // print alike lists it, and texts still alike end with "(the difference is
+    // not printed)". A property that cannot be read or printed while the
     // message is built (a getter that throws, a revoked proxy) is left out, so
     // the failure stays the assertion's. Each case is one failing test and the
     // whole message it reports.

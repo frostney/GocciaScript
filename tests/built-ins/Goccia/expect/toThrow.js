@@ -304,3 +304,12 @@ describe("toThrow with an error holding a Set", () => {
     expect(second).toEqual([a, b]);
   });
 });
+
+describe("toThrow with an asymmetric matcher", () => {
+  // Vitest asks the matcher directly, after checking that something truthy was thrown
+  test("a falsy thrown value never matches", () => {
+    expect(() => {
+      throw 0;
+    }).not.toThrow(expect.any(Number));
+  });
+});
