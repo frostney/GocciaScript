@@ -14194,6 +14194,9 @@ var
   // Whether the tokens since a `new` outside every bracket can still be its
   // callee, whose type arguments are a constructor's.
   InNewCallee: Boolean;
+  // Whether the operand just stepped over is an asserted type, after which a
+  // '<' is a comparison: no call follows an assertion.
+  AfterAssertion: Boolean;
   Starts: TGocciaTypeArgumentStarts;
 
   // Whether a token on a new line can follow a complete operand within the
@@ -14278,6 +14281,7 @@ begin
   Depth := 0;
   QuestionDepth := 0;
   InNewCallee := False;
+  AfterAssertion := False;
   Starts := nil;
   InitScanLexicalState(ScanState);
   ScanState.RecordsGroups := True;
@@ -14319,7 +14323,12 @@ begin
         end;
         if not ScanState.NeedsOperand then
         begin
-          if (CurrentType = gttLess) and SkipTypeArguments then
+          // After an asserted type or a postfix `++` or `--` a '<' stays a
+          // comparison here, as it did before this scan read type arguments:
+          // `x as any < b, c > (d)` and `x++ < b, c > (d)` end at the ','.
+          if (CurrentType = gttLess) and not AfterAssertion and
+             not (Previous.TokenType in [gttIncrement, gttDecrement]) and
+             SkipTypeArguments then
           begin
             // A template after a constructor's type arguments is still its
             // callee's, `new A<B>`t`()`.
@@ -14338,11 +14347,13 @@ begin
             if not SkipAssertedType then
               Exit;
             InNewCallee := False;
+            AfterAssertion := True;
             ScanState.NeedsOperand := False;
             ScanState.PreviousWasCompleteOperand := True;
             Continue;
           end;
         end;
+        AfterAssertion := False;
 
         // `new`, then the name or the group it constructs, members and
         // templates, until its arguments or anything else. A '.' right after

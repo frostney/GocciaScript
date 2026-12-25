@@ -273,4 +273,29 @@ describe("type syntax with a comma in the body of a return-typed arrow in a cond
     expect((pick(1) as (x: number) => unknown)(2)).toBe(2);
     expect(((pick(2) as (x: number) => Box<string, number>)(3)).value).toBe(3);
   });
+
+  test("after an asserted type, a '<' in a case label is a comparison, as it was", () => {
+    const seen: string[] = [];
+    const c = 0, x = 5, b = 2, d = 3;
+    switch (false) {
+      case c ? (x): T => x as any < b, c > (d) : seen.push("as");
+    }
+    switch (false) {
+      case c ? (x): T => x satisfies number < b, c > (d) : seen.push("satisfies");
+    }
+
+    expect(seen).toEqual(["as", "satisfies"]);
+  });
+
+  test("after a postfix update, a '<' in a case label keeps the reading it had", () => {
+    const seen: string[] = [];
+    let c = 0, x = 5, b = 2, d = 3;
+    switch (true) {
+      case c ? (x): T => x++ < b, c > (d) : seen.push("case");
+      default:
+        seen.push("default");
+    }
+
+    expect(seen).toEqual(["default"]);
+  });
 });

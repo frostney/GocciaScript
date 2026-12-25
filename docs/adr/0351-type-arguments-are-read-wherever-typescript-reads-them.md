@@ -37,8 +37,10 @@ list with a comma ended the body at the comma, so `c ? (x): T => f<string, numbe
   no call takes none, as the issue asks, though TypeScript's parser also reads `@d<T>` before a line break.
 - **The probe that finds the end of a return-typed arrow's body reads type syntax with the parse's own readers:** a
   call's, a value's and a `new` expression's type arguments, the type of an `as` or `satisfies` assertion, and a generic
-  arrow's type parameters, each only outside every bracket. It keeps counting brackets for the rest, so a chain of such
-  conditionals is read once, as before. Its type argument reads share one record of what each `<` opens.
+  arrow's type parameters, each only outside every bracket. After an asserted type or a postfix update a `<` stays a
+  comparison, as the parse reads it after an assertion and as the probe read it before. It keeps counting brackets for
+  the rest, so a chain of such conditionals is read once, as before. Its type argument reads share one record of what
+  each `<` opens.
 
 ## Consequences
 
