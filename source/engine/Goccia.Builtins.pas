@@ -15,9 +15,6 @@ procedure InitBuiltins;
 { Math.random's own stream from Seed (the engine's is fixed until a host seeds it: the conformance and benchmark
   host keeps runs repeatable) }
 procedure SeedMathRandom(Seed: QWord);
-var
-  { Goccia.Intl's full Unicode case mapping (Locale '' the root's) and normalization (Form NFC, NFD, NFKC or NFKD) }
-  CaseMapHook: function(const S: UnicodeString; const Locale: string; Upper: Boolean; var R: UnicodeString): Boolean = nil;
 function NewSymbolValue(const Desc: UnicodeString): TValue;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);

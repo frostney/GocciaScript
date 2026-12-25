@@ -41,4 +41,9 @@ describe("String.prototype.toLocaleUpperCase", () => {
       expect((prefix + "i\u0307").toLocaleUpperCase("lt")).toBe("A".repeat(prefixLen) + "I");
     }
   });
+
+  test("a lone surrogate does not switch off a locale's mapping", () => {
+    expect("i\ud800i".toLocaleUpperCase("tr")).toBe("\u0130\ud800\u0130");
+    expect("\udc00i\u0307".toLocaleUpperCase("lt")).toBe("\udc00I");
+  });
 });

@@ -270,13 +270,15 @@ after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A
 busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
-Long-string built-ins (`normalize`, `toLowerCase`, `toUpperCase`, `toLocaleLowerCase`, `toLocaleUpperCase`,
-`encodeURIComponent`, `encodeURI`, `decodeURIComponent`, `decodeURI`, `parseInt`, `parseFloat`, `Number`, unary `+`,
-`JSON.stringify`, `TextEncoder.prototype.encode` and `encodeInto`, `BigInt`, and long string comparisons) also poll
-the deadline and host abort as they go (`PollDeadlineLimits` in `Goccia.VM`, charging no instruction units): every
-4,096 to 65,536 code units, with `normalize` cutting only before a starter whose first decomposed code point has
-canonical combining class 0 and cannot compose backward, and locale case mapping (`az`, `lt`, `tr`) cutting only at
-context-safe starter boundaries.
+A built-in that reads a whole string (`normalize`, the case mappings, `encodeURIComponent` and its siblings, `escape`,
+`parseInt`, `parseFloat`, `Number`, `BigInt`, `JSON.stringify`, `TextEncoder`, and the comparison of two long strings)
+looks at the deadline and a host's abort every 4,096 to 65,536 code units (`PollDeadlineLimits` in `Goccia.VM`). It
+charges no instruction units, so an instruction limit does not count that work.
+
+Where one library call maps or normalizes text, the text is handed over in pieces, and a piece ends only where no rule
+looks across. `normalize` cuts before a character that neither reorders nor composes with what precedes it. The locale
+mappings (`az`, `lt`, `tr`) cut between two characters that no context rule passes over, and on both sides of a lone
+surrogate.
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,

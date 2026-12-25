@@ -50,4 +50,12 @@ describe("String.prototype.toLocaleLowerCase", () => {
       expect((prefix + "A\u03A3b").toLocaleLowerCase("tr")).toBe(prefix + "a\u03C3b");
     }
   });
+
+  test("a lone surrogate does not switch off a locale's mapping", () => {
+    expect("I\ud800".toLocaleLowerCase("tr")).toBe("\u0131\ud800");
+    expect("\udc00I\u0307I".toLocaleLowerCase("az")).toBe("\udc00i\u0131");
+    expect("I\ud800\u0307".toLocaleLowerCase("tr")).toBe("\u0131\ud800\u0307");
+    expect("A\u03a3\ud800\u03a3".toLocaleLowerCase("tr")).toBe("a\u03c2\ud800\u03c3");
+    expect("\ud800\ud800".toLocaleLowerCase("lt")).toBe("\ud800\ud800");
+  });
 });

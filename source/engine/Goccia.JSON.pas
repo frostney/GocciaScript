@@ -996,32 +996,31 @@ end;
 
 { the code units TryQuote writes for N code units at S }
 function TryQuotedLength(S: PWideChar; N: Integer; out Len: Int64): Boolean;
-var I, PollLeft: Integer; C: Word;
+var I, Stop: Integer; C: Word; Total: Int64;
 begin
-  Len := 2;
+  Total := 2;
   I := 0;
-  PollLeft := JSON_STRING_POLL_UNITS;
   while I < N do
   begin
-    C := Ord(S[I]);
-    if (C = $22) or (C = $5C) or (C = 8) or (C = 9) or (C = 10) or (C = 12) or (C = 13) then Inc(Len, 2)
-    else if C < $20 then Inc(Len, 6)
-    else if (C < $D800) or (C > $DFFF) then Inc(Len)
-    else if (C <= $DBFF) and (I + 1 < N) and (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) then
+    Stop := N;
+    if N - I > JSON_STRING_POLL_UNITS then Stop := I + JSON_STRING_POLL_UNITS;
+    while I < Stop do
     begin
-      Inc(Len, 2);
+      C := Ord(S[I]);
+      if (C = $22) or (C = $5C) or (C = 8) or (C = 9) or (C = 10) or (C = 12) or (C = 13) then Inc(Total, 2)
+      else if C < $20 then Inc(Total, 6)
+      else if (C < $D800) or (C > $DFFF) then Inc(Total)
+      else if (C <= $DBFF) and (I + 1 < N) and (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) then
+      begin
+        Inc(Total, 2);
+        Inc(I);
+      end
+      else Inc(Total, 6);   { a lone surrogate }
       Inc(I);
-      Dec(PollLeft);
-    end
-    else Inc(Len, 6);   { a lone surrogate }
-    Inc(I);
-    Dec(PollLeft);
-    if (PollLeft <= 0) and (I < N) then
-    begin
-      PollLeft := JSON_STRING_POLL_UNITS;
-      if not PollDeadlineLimits then Exit(False);
     end;
+    if (I < N) and not PollDeadlineLimits then Exit(False);
   end;
+  Len := Total;
   Result := True;
 end;
 

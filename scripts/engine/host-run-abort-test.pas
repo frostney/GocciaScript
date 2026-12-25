@@ -1025,54 +1025,71 @@ begin
   end;
 end;
 
-{ A host abort ends long-string built-ins promptly without running catch or finally, and leaves the engine reusable
-  (#3433). Each case runs in a loop over a long string so the call stays busy long enough for the 25 ms abort request
-  to land inside the native work (rather than finishing before the timer fires). }
-procedure CheckAbortDuringStringBuiltins(AEngine: TGocciaEngine);
+var
+  { whether stopsInside's call stopped before its end }
+  StoppedInside: Boolean;
+
+{ stopsInside(f, this, argument): requests the run's abort and calls the native f itself, so that only f's own looks at
+  the limits can see the request. Without f, the engine's comparisons of two strings: a === b, then a < b }
+function StopsInside(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+var
+  Value: TValue;
+  Equal: Boolean;
+  Order: Integer;
+begin
+  CurrentAbort.Request;
+  AResult := VUndefined;
+  if IsObject(AArgs[1]) then
+    Result := TNativeFn(ObjOf(AArgs[1])^.Native)(@AArgs[2], AArgc - 2, Value)
+  else
+    Result := TryStrEquals(StrOf(AArgs[2]), StrOf(AArgs[3]), Equal) and
+      TryStrCompare(StrOf(AArgs[2]), StrOf(AArgs[3]), Order);
+  StoppedInside := not Result;
+end;
+
+{ A built-in that reads a whole string looks at the run's limits as it goes (#3433). The abort is requested before the
+  call, so no clock decides: a short text is done before the first look, a long one stops at it. }
+procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
 const
-  Cases: array[0..16] of record
-    Name: UnicodeString;
-    Setup: UnicodeString;
-    Call: UnicodeString;
+  Calls: array[0..14] of record
+    Text, Call: UnicodeString;
   end = (
-    (Name: 'normalize NFC'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 's.normalize("NFC");'),
-    (Name: 'normalize NFD'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 's.normalize("NFD");'),
-    (Name: 'normalize long marks'; Setup: 'const s = "a" + "\u0301\u0316".repeat(1e7);'; Call: 's.normalize("NFC");'),
-    (Name: 'toLowerCase'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 'for (const _ of Array.from({ length: 40 })) s.toLowerCase();'),
-    (Name: 'toUpperCase'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 'for (const _ of Array.from({ length: 40 })) s.toUpperCase();'),
-    (Name: 'toLocaleLowerCase'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 'for (const _ of Array.from({ length: 40 })) s.toLocaleLowerCase();'),
-    (Name: 'toLocaleLowerCase tr'; Setup: 'const s = "\u0130".repeat(2e7);'; Call: 's.toLocaleLowerCase("tr");'),
-    (Name: 'toLocaleUpperCase tr'; Setup: 'const s = "i".repeat(2e7);'; Call: 's.toLocaleUpperCase("tr");'),
-    (Name: 'encodeURIComponent'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 'encodeURIComponent(s);'),
-    (Name: 'encodeURI'; Setup: 'const s = "\u00e9".repeat(5e7);'; Call: 'encodeURI(s);'),
-    (Name: 'decodeURIComponent'; Setup: 'const s = "%41".repeat(3e7);'; Call: 'for (const _ of Array.from({ length: 10 })) decodeURIComponent(s);'),
-    (Name: 'decodeURI'; Setup: 'const s = "%41".repeat(3e7);'; Call: 'for (const _ of Array.from({ length: 10 })) decodeURI(s);'),
-    (Name: 'parseInt'; Setup: 'const s = "0".repeat(1e8) + "1";'; Call: 'for (const _ of Array.from({ length: 20 })) parseInt(s);'),
-    (Name: 'parseFloat'; Setup: 'const s = "0".repeat(1e8) + "1";'; Call: 'for (const _ of Array.from({ length: 20 })) parseFloat(s);'),
-    (Name: 'Number'; Setup: 'const s = "0".repeat(1e8) + "1";'; Call: 'for (const _ of Array.from({ length: 20 })) Number(s);'),
-    (Name: 'JSON.stringify'; Setup: 'const s = "a".repeat(1e8);'; Call: 'for (const _ of Array.from({ length: 5 })) JSON.stringify(s);'),
-    (Name: 'TextEncoder.encode'; Setup: 'const s = "\u00e9".repeat(5e7); const enc = new TextEncoder();'; Call: 'for (const _ of Array.from({ length: 15 })) enc.encode(s);')
+    (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
+    (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFD"'),
+    (Text: '"a" + "\u0301\u0316".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
+    (Text: '"\u03a3".repeat(COUNT)'; Call: 'String.prototype.toLowerCase, text'),
+    (Text: '"\u03c3".repeat(COUNT)'; Call: 'String.prototype.toUpperCase, text'),
+    (Text: '"\u00e9".repeat(COUNT)'; Call: 'encodeURIComponent, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'encodeURI, undefined, text'),
+    (Text: '"%41".repeat(COUNT)'; Call: 'decodeURIComponent, undefined, text'),
+    (Text: '"%41".repeat(COUNT)'; Call: 'decodeURI, undefined, text'),
+    (Text: '"0".repeat(COUNT) + "1"'; Call: 'parseInt, undefined, text'),
+    (Text: '"0".repeat(COUNT) + "1"'; Call: 'parseFloat, undefined, text'),
+    (Text: '"0".repeat(COUNT) + "1"'; Call: 'BigInt, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'JSON.stringify, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'undefined, text, "a".repeat(COUNT - 1) + "a"'),
+    (Text: '"a".repeat(COUNT)'; Call: 'undefined, text, "a".repeat(COUNT) + "b"')
   );
 var
   I: Integer;
+  Long: Boolean;
+  Count: UnicodeString;
   RunResult: TGocciaRunResult;
 begin
-  for I := Low(Cases) to High(Cases) do
-  begin
-    CheckActiveAbort(AEngine,
-      '{ ' + Cases[I].Setup + ' console.log("ready"); ' +
-      'try { ' + Cases[I].Call + ' console.log("finished"); } ' +
-      'catch { console.log("caught"); } finally { console.log("finally"); } }');
-  end;
-  { BigInt and long string comparisons }
-  CheckActiveAbort(AEngine,
-    '{ const s = "0".repeat(1e8) + "1"; console.log("ready"); ' +
-    'try { for (const _ of Array.from({ length: 10 })) BigInt(s); console.log("finished"); } ' +
-    'catch { console.log("caught"); } finally { console.log("finally"); } }');
-  CheckActiveAbort(AEngine,
-    '{ const a = "a".repeat(1e8); const b = "a".repeat(1e8 - 1) + "a"; console.log("ready"); ' +
-    'try { for (const _ of Array.from({ length: 40 })) if (a === b && !(a < b)) {} console.log("finished"); } ' +
-    'catch { console.log("caught"); } finally { console.log("finally"); } }');
+  Check(InjectGlobalBinding('stopsInside', NewNativeFunction(@StopsInside, 'stopsInside', 0)),
+    'could not install stopsInside');
+  for I := Low(Calls) to High(Calls) do
+    for Long := False to True do
+    begin
+      if Long then Count := '2000000' else Count := '8';
+      StoppedInside := not Long;
+      CurrentAbort := AEngine.CaptureAbortHandle;
+      RunResult := AEngine.Run('string-builtin.js', '{ const COUNT = ' + Count + '; const text = ' + Calls[I].Text +
+        '; stopsInside(' + Calls[I].Call + '); }');
+      CurrentAbort := nil;
+      Check(RunResult.Aborted = gaHostAbort, 'the run was not cancelled: ' + Calls[I].Call + ': ' + RunResult.ErrorMessage);
+      Check(StoppedInside = Long, 'a call with a text of ' + Count + ' did not go as far as it should: ' + Calls[I].Call);
+    end;
   RunResult := AEngine.Run('string-builtins-reuse.js',
     '["e\u0301".normalize("NFC"), "\u00c9".toLowerCase(), encodeURIComponent("\u00e9"), parseInt("0042"), Number("0042"), ' +
     'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007"))].join("|");');
@@ -1221,7 +1238,7 @@ begin
     CheckAbortDuringJSONCopy(Engine);
     CheckAbortDuringDataSpan(Engine);
     CheckYAMLPlainScalarEndsWithItsScan(Engine);
-    CheckAbortDuringStringBuiltins(Engine);
+    CheckStringBuiltinsLook(Engine);
     CheckStringBuiltinsChargeNoExtraInstructions(Engine);
     RunResult := Engine.Run('reuse-after-checks.js', '21 * 2;');
     Check(RunResult.Ok and (RunResult.ResultText = '42'), 'cancelled engine could not be reused');
