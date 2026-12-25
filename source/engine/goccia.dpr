@@ -529,11 +529,12 @@ var
   I, OptIdx: Integer;
   Strict, IsModule, EndOfOptions, HasFile, HasEq: Boolean;
   Harness: array of string;
-  TestFile, Arg, OptName, OptVal, WorkingDirectoryRefusal: string;
+  TestFile, Arg, OptName, OptVal, WorkingDirectoryRefusal, PathRefusal: string;
   OptId: TTest262OptionId;
   O: TGocciaT262Outcome;
 begin
   Strict := False; IsModule := False; EndOfOptions := False; HasFile := False; TestFile := '';
+  PathRefusal := '';
   I := 2;
   while I <= ParamCount do
   begin
@@ -569,8 +570,8 @@ begin
           t262Harness:
           begin
             SetLength(Harness, Length(Harness) + 1);
-            if not ParamHostPath(I, Harness[High(Harness)]) then
-              UsageError(HostPathNotUTF8Message('--harness', ParamBytes(I)), TEST262_USAGE_LINE);
+            if (not ParamHostPath(I, Harness[High(Harness)])) and (PathRefusal = '') then
+              PathRefusal := HostPathNotUTF8Message('--harness', ParamBytes(I));
           end;
         else
           UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
@@ -584,8 +585,9 @@ begin
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + TestFile + ')', TEST262_USAGE_LINE);
       HasFile := True;
-      if not ParamHostPath(I, TestFile) then
-        UsageError(HostPathNotUTF8Message('', ParamBytes(I)), TEST262_USAGE_LINE);
+      { a path that is not UTF-8 is refused once the options are read, so --help after it still answers }
+      if (not ParamHostPath(I, TestFile)) and (PathRefusal = '') then
+        PathRefusal := HostPathNotUTF8Message('', ParamBytes(I));
     end;
     Inc(I);
   end;
@@ -594,6 +596,8 @@ begin
     WriteLn(ErrOutput, TEST262_USAGE_LINE);
     Halt(EXIT_CODE_USAGE);
   end;
+  if PathRefusal <> '' then
+    UsageError(PathRefusal, TEST262_USAGE_LINE);
   { as the main path below: a working directory whose name is not UTF-8 has no text (ADR 0340) }
   WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
   if WorkingDirectoryRefusal <> '' then

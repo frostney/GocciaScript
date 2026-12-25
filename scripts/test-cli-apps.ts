@@ -17260,7 +17260,8 @@ await section("A path names the same file in every locale: imports, config outpu
       rmSync(join(mods, "é-lib.gbc"), { force: true });
       const mapped = run(REPL, mods, ["--import-map=map.json", "--allow-read=."], env,
         'import("x").then((m) => console.log(m.v));\n');
-      check(`GocciaREPL --import-map=map.json with ${label}`, mapped.stdout.includes("found"),
+      // a whole line: the REPL prints a failed import as `Module not found`
+      check(`GocciaREPL --import-map=map.json with ${label}`, /^found$/m.test(mapped.stdout),
         `expected found, got exit=${mapped.exitCode} stdout=${mapped.stdout} stderr=${mapped.stderr}`);
       const denied = run(RUNNER, mods, ["deny.js", "--allow-read=.", "--deny-read=./deny/é.js"], env);
       check(`--deny-read=./deny/é.js with ${label}`, denied.exitCode === 1 && denied.stdout.includes("PermissionDenied"),
@@ -17312,7 +17313,9 @@ await section("A path names the same file in every locale: imports, config outpu
       check(`GocciaBundler --output=out/é.gbc with ${label}`,
         bundled.exitCode === 0 && JSON.stringify(hexNames(join(cli, "out"), () => true)) === JSON.stringify([hex("é.gbc")]),
         `expected out/é.gbc and exit 0, got exit=${bundled.exitCode} files=${hexNames(join(cli, "out"), () => true)} stderr=${bundled.stderr}`);
-      // a path variable is read as the UTF-8 of its bytes: --trust writes the store under HOME=<hé>
+      // a path variable is read as the UTF-8 of its bytes: --trust writes the store under HOME=<hé> (on Unix: Windows
+      // keeps the store under APPDATA)
+      if (process.platform === "win32") return;
       const home = join(outputs, "hé");
       const project = join(outputs, "trusted");
       mkdirSync(home);

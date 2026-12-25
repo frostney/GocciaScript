@@ -104,9 +104,9 @@ This is the outcome #2910, #2907 and #2915 preferred and ADR 0099 asks of Unix b
 - A config trusted under ISO-8859-1 from a directory with a non-ASCII name was stored under the path the locale's
   code page read (`dÃ©` for `dé`). It is now looked up by its UTF-8 path, so it is asked about once more.
 - What worked before and is now refused or not found:
-  - in a directory whose name is not UTF-8, every program stops with exit 2, in every locale; the REPL, GocciaBundler
-    and `goccia` ran there before under UTF-8 and ISO-8859-1, though a relative path named the right file only under
-    ISO-8859-1 and only when the name was Latin-1;
+  - in a directory whose name is not UTF-8, every program stops with exit 2, in every locale; the REPL ran there
+    before in every locale, and GocciaBundler and `goccia` under UTF-8 and ISO-8859-1, reading a relative path from
+    that directory, though a path joined to the directory's name reached another directory;
   - under ISO-8859-1, a path argument typed in that locale's bytes (`E9` for `é`) is a usage error, a test or benchmark
     file whose name is in Latin-1 bytes is no longer discovered, and a path variable in those bytes
     (`HOME=/home/jos\xE9`) names another directory.
