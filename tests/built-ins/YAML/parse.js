@@ -1268,6 +1268,13 @@ database:
       expectTooLong(comment + aliases(20) + "? *a20\n: 1\n", 23, 3);
     });
 
+    test("does not count scalar keys, whose tags can be long too", () => {
+      const lines = Array.from({ length: 1000 }, (_, i) => `!e!t k${i}: 1\n`);
+      const source = `%TAG !e! tag:example.com,2000:${"p".repeat(2000)}\n---\n${lines.join("")}`;
+
+      expect(Object.keys(YAML.parse(source)).length).toBe(1000);
+    });
+
     test("of a long key written out stays below the bound", () => {
       const items = Array.from({ length: 100000 }, (_, i) => (i % 2 === 0 ? "~" : "'\"\\'"));
       const long = YAML.parse("? [" + items.join(",") + "]\n: 1\n");

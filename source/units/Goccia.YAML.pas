@@ -40,9 +40,11 @@ type
     FKeyIdentities: TObjectDictionary<TGocciaDataNode, TOrderedStringMap<string>>;
     FEvents: TGocciaYAMLEventParser;
     FTree: TGocciaDataTree;
-    { how much more text the stream's collection keys may take, and where the
-      key that is being turned into text starts }
+    { how much more text the stream's collection keys may take, and of the key
+      that is being turned into text whether it is a collection and where it
+      starts }
     FKeyTextLeft: Integer;
+    FKeyIsCollection: Boolean;
     FKeyMark: TGocciaYAMLMarker;
 
     procedure RaiseError(const AMark: TGocciaYAMLMarker; const AMessage: string);
@@ -685,11 +687,12 @@ begin
         MergeMappingValue(Mapping, ComposeNode(NextEvent), KeyEvent.StartMark);
         Continue;
       end;
+      FKeyIsCollection := Key.IsContainer or
+        ((Key.Kind = dnkTagged) and Key.TaggedValue.IsContainer);
       FKeyMark := KeyEvent.StartMark;
       Name := KeyName(KeyEvent, Key);
       // a null or collection key can equal a key of another property name
-      KeyIsValue := (Key.Kind = dnkNull) or Key.IsContainer or
-        ((Key.Kind = dnkTagged) and Key.TaggedValue.IsContainer);
+      KeyIsValue := (Key.Kind = dnkNull) or FKeyIsCollection;
       if KeyIsValue then
         StartSeen;
       if Assigned(Seen) then
@@ -798,10 +801,13 @@ begin
   MergeMapping(Source);
 end;
 
-{ takes text off what the keys of the stream may still have: each piece as it
-  is made and once, whatever the depth it is made at }
+{ takes text off what the collection keys of the stream may still have: each
+  piece as it is made and once, whatever the depth it is made at. The text of
+  a scalar key cannot double, so it is free. }
 procedure TGocciaYAMLParser.TakeKeyText(const ALength: Integer);
 begin
+  if not FKeyIsCollection then
+    Exit;
   if ALength > FKeyTextLeft then
     RaiseError(FKeyMark, 'The text of the collection keys is too long.');
   Dec(FKeyTextLeft, ALength);
