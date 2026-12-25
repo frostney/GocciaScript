@@ -21,11 +21,16 @@ const
     '  const ReflectApply = Reflect.apply, defineProperty = Object.defineProperty;'#10 +
     '  const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);'#10 +
     '  const MapPrototypeSet = uncurryThis(Map.prototype.set), MapPrototypeDelete = uncurryThis(Map.prototype.delete);'#10 +
+    '  const MapPrototypeGet = uncurryThis(Map.prototype.get);'#10 +
     '  const MapPrototypeClear = uncurryThis(Map.prototype.clear), MapPrototypeForEach = uncurryThis(Map.prototype.forEach);'#10 +
     '  const MapPrototypeGetSize = uncurryThis(Object.getOwnPropertyDescriptor(Map.prototype, ''size'').get);'#10 +
     '  const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);'#10 +
+    '  // an own element past the end, whatever a script put on Array.prototype'#10 +
+    '  function append(list, value) { defineProperty(list, list.length, { __proto__: null, value, writable: true, enumerable: true, configurable: true }); }'#10 +
     '  const webGlobal = shared.webGlobal;'#10 +
     '  const LOOP_LIMIT = 10000;'#10 +
+    '  // how often the drain after a test body waits for fetch tasks, which a response''s own handlers can queue for good'#10 +
+    '  const FETCH_WAITS = 10000;'#10 +
     '  // one advance may fire a great many timers (a 10ms interval over an hour fires 360000); the bound only stops a'#10 +
     '  // zero-period interval, which re-arms at the instant it ran so the clock cannot move past it'#10 +
     '  const ADVANCE_LIMIT = 1000000;'#10 +
@@ -42,7 +47,7 @@ const
     '  const NOT_MOCKED = ''A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.'';'#10 +
     ''#10 +
     '  // ---------------- the queue ----------------'#10 +
-    '  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting }. A host timer (AbortSignal.timeout''s) is'#10 +
+    '  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting, armed }. A host timer (AbortSignal.timeout''s) is'#10 +
     '  // not one of the timers fake timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)'#10 +
     '  const queue = new Map();'#10 +
     '  let nextId = 1;'#10 +
@@ -52,9 +57,63 @@ const
     '  let nextOrder = 1;'#10 +
     '  const rearmed = [];'#10 +
     '  function settle() {'#10 +
-    '    for (let i = 0; i < rearmed.length; i++) rearmed[i].order = nextOrder++;'#10 +
+    '    for (let i = 0; i < rearmed.length; i++) {'#10 +
+    '      const t = rearmed[i];'#10 +
+    '      t.order = nextOrder++;'#10 +
+    '      t.armed = true;'#10 +
+    '      if (heaped && MapPrototypeGet(queue, t.id) === t) place(t);'#10 +
+    '    }'#10 +
     '    rearmed.length = 0;'#10 +
     '  }'#10 +
+    '  // real timers: the armed timers of the queue, the intervals apart from the others, each a binary heap by due time and'#10 +
+    '  // then the order they were started in, so finding the next timer does not look at all that wait. A cleared timer'#10 +
+    '  // stays until it comes up, or until the heaps, once most of what they hold is cleared, are built again. Fake timers'#10 +
+    '  // are ordered and moved in ways of their own and are looked for in the queue'#10 +
+    '  const oneShots = [], intervals = [];'#10 +
+    '  let heaped = true;         // false: to be built from the queue, after fake timers'#10 +
+    '  function before(a, b) { return a.callAt < b.callAt || (a.callAt === b.callAt && a.order < b.order); }'#10 +
+    '  function place(t) {'#10 +
+    '    const heap = t.interval < 0 ? oneShots : intervals;'#10 +
+    '    let i = heap.length;'#10 +
+    '    append(heap, t);'#10 +
+    '    for (; i > 0;) {'#10 +
+    '      const parent = (i - 1) >> 1;'#10 +
+    '      if (!before(t, heap[parent])) break;'#10 +
+    '      heap[i] = heap[parent];'#10 +
+    '      i = parent;'#10 +
+    '    }'#10 +
+    '    heap[i] = t;'#10 +
+    '  }'#10 +
+    '  function removeFirst(heap) {'#10 +
+    '    const size = heap.length - 1, t = heap[size];'#10 +
+    '    heap.length = size;'#10 +
+    '    if (size === 0) return;'#10 +
+    '    let i = 0;'#10 +
+    '    for (;;) {'#10 +
+    '      let child = 2 * i + 1;'#10 +
+    '      if (child >= size) break;'#10 +
+    '      if (child + 1 < size && before(heap[child + 1], heap[child])) child++;'#10 +
+    '      if (!before(heap[child], t)) break;'#10 +
+    '      heap[i] = heap[child];'#10 +
+    '      i = child;'#10 +
+    '    }'#10 +
+    '    heap[i] = t;'#10 +
+    '  }'#10 +
+    '  function first(heap) {'#10 +
+    '    for (; heap.length > 0;) {'#10 +
+    '      if (MapPrototypeGet(queue, heap[0].id) === heap[0]) return heap[0];'#10 +
+    '      removeFirst(heap);'#10 +
+    '    }'#10 +
+    '    return undefined;'#10 +
+    '  }'#10 +
+    '  function emptyHeaps() { oneShots.length = 0; intervals.length = 0; }'#10 +
+    '  function buildHeaps() {'#10 +
+    '    if (heaped && oneShots.length + intervals.length <= 2 * MapPrototypeGetSize(queue)) return;'#10 +
+    '    emptyHeaps();'#10 +
+    '    MapPrototypeForEach(queue, (t) => { if (t.armed) place(t); });'#10 +
+    '    heaped = true;'#10 +
+    '  }'#10 +
+    '  function dropAll() { MapPrototypeClear(queue); emptyHeaps(); }'#10 +
     '  let fake = false;'#10 +
     '  let now = 0;               // the clock: virtual ms under real timers, epoch ms under fake timers'#10 +
     '  let realNow = 0;           // fake timers: the real timers'' virtual clock, which the host timers keep'#10 +
@@ -66,6 +125,7 @@ const
     '  // timer''s callback. It ends when the callback returns: HTML''s microtask checkpoint runs each microtask as the'#10 +
     '  // running task, so a microtask the callback queued, like a host task, is not a timer''s task'#10 +
     '  let taskNesting = 0;'#10 +
+    '  const active = [];         // real timers: those whose callbacks run now, an outer one first'#10 +
     '  let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it'#10 +
     '  let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved'#10 +
     '  const hostTasks = [];      // resolvers of the async advances'' yields, run once the microtasks drain'#10 +
@@ -94,8 +154,10 @@ const
     '    let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);'#10 +
     '    const at = host && fake ? realNow : now;'#10 +
     '    if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;'#10 +
-    '    MapPrototypeSet(queue, id, { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,'#10 +
-    '      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1 });'#10 +
+    '    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,'#10 +
+    '      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true };'#10 +
+    '    MapPrototypeSet(queue, id, t);'#10 +
+    '    if (!fake && heaped) place(t);'#10 +
     '    return id;'#10 +
     '  }'#10 +
     '  // the timers fake timers replace: all of them under real timers'#10 +
@@ -113,30 +175,42 @@ const
     '      const v = id.valueOf();'#10 +
     '      if (typeof v === ''number'') MapPrototypeDelete(queue, v);'#10 +
     '    }'#10 +
+    '    if (!fake) buildHeaps();'#10 +
     '  }'#10 +
     '  // the earliest timer due at or before limit (all of them without one), by due time and then: under real timers the'#10 +
     '  // order they were started in (HTML''s "run steps after a timeout"); under fake timers creation time and id, as'#10 +
     '  // Vitest''s fake timers order them (ADR 0113)'#10 +
     '  // hostOnly: under fake timers, the host timers on the real clock (the fake members see only the faked ones)'#10 +
-    '  function earliest(limit = Infinity, intervals = true, hostOnly = false) {'#10 +
+    '  function earliest(limit = Infinity, repeating = true, hostOnly = false) {'#10 +
     '    settle();'#10 +
     '    let best;'#10 +
+    '    if (!fake) {'#10 +
+    '      buildHeaps();'#10 +
+    '      best = first(oneShots);'#10 +
+    '      const interval = repeating ? first(intervals) : undefined;'#10 +
+    '      if (best === undefined || (interval !== undefined && before(interval, best))) best = interval;'#10 +
+    '      return best !== undefined && best.callAt <= limit ? best : undefined;'#10 +
+    '    }'#10 +
     '    MapPrototypeForEach(queue, (t) => {'#10 +
-    '      if (t.callAt > limit || (!intervals && t.interval >= 0)) return;'#10 +
-    '      if (fake && (hostOnly ? faked(t) : !faked(t))) return;'#10 +
-    '      if (best === undefined || t.callAt < best.callAt || (t.callAt === best.callAt && (fake'#10 +
-    '        ? t.createdAt < best.createdAt || (t.createdAt === best.createdAt && t.id < best.id)'#10 +
-    '        : t.order < best.order))) best = t;'#10 +
+    '      if (t.callAt > limit || (!repeating && t.interval >= 0)) return;'#10 +
+    '      if (hostOnly ? faked(t) : !faked(t)) return;'#10 +
+    '      if (best === undefined || t.callAt < best.callAt || (t.callAt === best.callAt &&'#10 +
+    '        (t.createdAt < best.createdAt || (t.createdAt === best.createdAt && t.id < best.id)))) best = t;'#10 +
     '    });'#10 +
     '    return best;'#10 +
     '  }'#10 +
-    '  // runs timer t at its due time; an interval is rescheduled first, so it does not drift'#10 +
+    '  // runs timer t, which earliest just found, at its due time; an interval is rescheduled first, so it does not drift'#10 +
     '  function run(t) {'#10 +
     '    if (fake && !faked(t)) { if (t.callAt > realNow) realNow = t.callAt; }'#10 +
     '    else if (t.callAt > now) now = t.callAt;'#10 +
     '    // the level of the code that ran it (0, unless a callback advanced fake timers), back when the callback returns'#10 +
-    '    const outer = taskNesting;'#10 +
-    '    if (!fake) taskNesting = t.nesting;'#10 +
+    '    const outer = taskNesting, depth = active.length;'#10 +
+    '    if (!fake) {'#10 +
+    '      append(active, t);'#10 +
+    '      taskNesting = t.nesting;'#10 +
+    '      removeFirst(t.interval < 0 ? oneShots : intervals);'#10 +
+    '      t.armed = false;'#10 +
+    '    }'#10 +
     '    // an interval is started again from its own task, one level deeper'#10 +
     '    if (t.interval >= 0) { t.callAt += clamped(t.interval, t.nesting); t.nesting++; }'#10 +
     '    else MapPrototypeDelete(queue, t.id);'#10 +
@@ -152,7 +226,8 @@ const
     '    } finally {'#10 +
     '      n.asyncSet(saved);'#10 +
     '      taskNesting = outer;'#10 +
-    '      if (t.interval >= 0 && !fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });'#10 +
+    '      active.length = depth;'#10 +
+    '      if (t.interval >= 0 && !fake) append(rearmed, t);'#10 +
     '    }'#10 +
     '  }'#10 +
     ''#10 +
@@ -160,24 +235,39 @@ const
     '  // whether a timer that is not an interval is pending: until none is, the drains run the intervals too, in due order'#10 +
     '  // with the other timers, so an uncleared interval cannot keep a drain going once nothing else is left'#10 +
     '  function oneShotPending() {'#10 +
-    '    let found = false;'#10 +
-    '    MapPrototypeForEach(queue, (t) => { if (t.interval < 0) found = true; });'#10 +
-    '    return found;'#10 +
+    '    buildHeaps();'#10 +
+    '    return first(oneShots) !== undefined;'#10 +
+    '  }'#10 +
+    '  // No time passes between virtual timers, so timers that keep starting timers would never let a run end: a run may fire'#10 +
+    '  // LOOP_LIMIT of the timers started, or intervals started again, since its first one fired. What already waited then is'#10 +
+    '  // finite and costs nothing, however many timers a script left (an AbortSignal.timeout for each request, say)'#10 +
+    '  let budget = LOOP_LIMIT;'#10 +
+    '  let budgetFrom = 0;        // the first order that costs, 0 until a run''s first timer fires'#10 +
+    '  function refill() { budget = LOOP_LIMIT; budgetFrom = 0; }'#10 +
+    '  function spend(t) {'#10 +
+    '    if (budgetFrom === 0) budgetFrom = nextOrder;'#10 +
+    '    if (t.order < budgetFrom) return true;'#10 +
+    '    if (budget === 0) return false;'#10 +
+    '    budget--;'#10 +
+    '    return true;'#10 +
     '  }'#10 +
     '  // the next host task, else under real timers the next timer (intervals too when asked, or while a timer that is not'#10 +
-    '  // an interval is pending); false when neither runs.'#10 +
+    '  // an interval is pending); false when neither runs, and LOOP_LIMIT when the run''s budget does not cover that timer,'#10 +
+    '  // which stays queued: Goccia.HostAPI''s TimerBudgetSpent decides what follows.'#10 +
     '  // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.'#10 +
     '  // park: a test runner attributes the work''s errors to the unit that left it (Goccia.Promise''s JobErrorsToHost), so'#10 +
     '  // a callback''s exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as'#10 +
     '  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.'#10 +
     '  // final: the test report is done, so the intervals wait while other timers run (ADR 0259)'#10 +
-    '  let budget = LOOP_LIMIT;'#10 +
-    '  function fireNext(intervals, dueOnly, park, final = false) {'#10 +
+    '  // starts: the first call of a run, which has its whole budget'#10 +
+    '  function fireNext(repeating, dueOnly, park, final = false, starts = false) {'#10 +
+    '    if (starts) { refill(); active.length = 0; }   // (a run that was stopped in a callback left it there)'#10 +
     '    if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }'#10 +
+    '    if (MapPrototypeGetSize(queue) === 0) return false;'#10 +
     '    // under fake timers only the host timers run here, on the real clock'#10 +
-    '    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals || (!final && oneShotPending()), fake);'#10 +
-    '    if (t === undefined || budget <= 0) return false;'#10 +
-    '    budget--;'#10 +
+    '    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, repeating || fake || (!final && oneShotPending()), fake);'#10 +
+    '    if (t === undefined) return false;'#10 +
+    '    if (!spend(t)) return LOOP_LIMIT;'#10 +
     '    if (!park) { run(t); return true; }'#10 +
     '    try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }'#10 +
     '    return true;'#10 +
@@ -185,24 +275,28 @@ const
     '  // the test runner, after a test body: its fetch tasks (a data: URL''s response, ADR 0284) and timers, the fetch tasks'#10 +
     '  // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers'#10 +
     '  // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,'#10 +
-    '  // which the fake members do not reach: the faked ones are the fake timers'' API''s to run'#10 +
+    '  // which the fake members do not reach: the faked ones are the fake timers'' API''s to run. It has a budget of its'#10 +
+    '  // own, and so have the hooks that run after it'#10 +
     '  async function drainTest() {'#10 +
-    '    budget = LOOP_LIMIT;'#10 +
-    '    for (let i = 0; i < LOOP_LIMIT; i++) {'#10 +
+    '    refill();'#10 +
+    '    for (let waits = 0; ;) {'#10 +
     '      const tasks = shared.fetchTasks;'#10 +
-    '      if (tasks !== undefined && tasks.pending()) { await tasks.settled(); continue; }'#10 +
+    '      if (tasks !== undefined && tasks.pending()) {'#10 +
+    '        if (++waits > FETCH_WAITS) break;'#10 +
+    '        await tasks.settled();'#10 +
+    '        continue;'#10 +
+    '      }'#10 +
     '      const t = earliest(Infinity, fake || oneShotPending(), fake);'#10 +
-    '      if (t === undefined) break;'#10 +
+    '      if (t === undefined || !spend(t)) break;'#10 +
     '      try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }'#10 +
     '      await yieldTask();'#10 +
     '    }'#10 +
-    '    if (!fake) MapPrototypeClear(queue);'#10 +
-    '    else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });'#10 +
     '    const p = parked;'#10 +
-    '    parked = null;'#10 +
+    '    discard();'#10 +
+    '    refill();'#10 +
     '    return p;'#10 +
     '  }'#10 +
-    '  function yieldTask() { return new Promise((resolve) => { defineProperty(hostTasks, hostTasks.length, { __proto__: null, value: resolve, writable: true, enumerable: true, configurable: true }); }); }'#10 +
+    '  function yieldTask() { return new Promise((resolve) => { append(hostTasks, resolve); }); }'#10 +
     ''#10 +
     '  // ---------------- fake timers ----------------'#10 +
     '  function requireFake() { if (!fake) throw new Error(NOT_MOCKED); }'#10 +
@@ -215,7 +309,7 @@ const
     '    requireFinite(at);'#10 +
     '    requireInRange(at);'#10 +
     '    dropFaked();'#10 +
-    '    if (!fake) realNow = now;'#10 +
+    '    if (!fake) { realNow = now; emptyHeaps(); heaped = false; }'#10 +
     '    banked = 0;'#10 +
     '    fake = true;'#10 +
     '    now = at;'#10 +
@@ -380,14 +474,40 @@ const
     '    clearAllTimers() {'#10 +
     '      // the fake clock''s reset: nothing pending, and the clock back at the instant fake timers were installed'#10 +
     '      if (fake) { dropFaked(); now = installOrigin; installedAt = installOrigin; banked = 0; syncClocks(); }'#10 +
-    '      else MapPrototypeClear(queue);'#10 +
+    '      else dropAll();'#10 +
     '    },'#10 +
     '    getTimerCount() { requireFake(); return fakedCount(); }'#10 +
     '  };'#10 +
     '  if (exposed) shared.hostModules[''goccia:timers''] = () => timersModule;'#10 +
-    '  // the test runner, after a unit failed: what it left on the real timers does not run (fake timers are the suite''s)'#10 +
-    '  function discard() { if (!fake) MapPrototypeClear(queue); else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); }); }'#10 +
-    '  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, hostTasks,'#10 +
-    '    rearmed, settle };'#10 +
+    '  // the test runner, after a unit: what it left on the real timers does not run (fake timers are the suite''s), and the'#10 +
+    '  // exception kept for it is no other unit''s'#10 +
+    '  function discard() {'#10 +
+    '    parked = null;'#10 +
+    '    if (!fake) dropAll();'#10 +
+    '    else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });'#10 +
+    '  }'#10 +
+    '  // the test runner, after a test whose own deadline ended it: with its timers goes what waited for a turn of the event'#10 +
+    '  // loop, its drain say, which would go on inside the next test'#10 +
+    '  function abandon() {'#10 +
+    '    discard();'#10 +
+    '    hostTasks.length = 0;'#10 +
+    '  }'#10 +
+    '  // a test''s or a describe''s own deadline stopped its code wherever it was, a callback''s or the queue''s here: what that'#10 +
+    '  // left half done is put right, with the timers that wait kept. outer: what running() gave before that code ran, since'#10 +
+    '  // a callback or an advance that called describe goes on'#10 +
+    '  function running() { return { nesting: taskNesting, ticks: ticking, depth: active.length }; }'#10 +
+    '  function interrupted(outer) {'#10 +
+    '    taskNesting = outer.nesting;'#10 +
+    '    ticking = outer.ticks;'#10 +
+    '    active.length = outer.depth;'#10 +
+    '    emptyHeaps();'#10 +
+    '    heaped = false;'#10 +
+    '    settle();'#10 +
+    '    // an interval waits for its callback''s end only while that callback goes on'#10 +
+    '    MapPrototypeForEach(queue, (t) => { t.armed = true; });'#10 +
+    '    for (let i = 0; i < active.length; i++) active[i].armed = false;'#10 +
+    '  }'#10 +
+    '  shared.timers = { fireNext, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;
