@@ -718,6 +718,31 @@ begin
   Pending := VUndefined;
 end;
 
+{ the place of an error a module load failed with: a module that did not parse, where its SyntaxError stands; a static
+  import that did not load, at its declaration (GocciaScript's RuntimeError). An entry module, keyed EntryKey, keeps
+  the name it was run under, EntryName, as parser errors do; a load with no entry passes '' for both. }
+procedure LocateLoadFailure(const LoadFailed: TModuleLoadFailure; const EntryKey, EntryName: UnicodeString;
+  var R: TGocciaRunResult);
+begin
+  R.ErrorIsError := True;
+  R.ErrorFile := LoadFailed.Path;
+  R.ErrorLine := LoadFailed.Line;
+  R.ErrorColumn := LoadFailed.Column;
+  if LoadFailed.Parse then
+  begin
+    R.ErrorName := LoadFailed.Name;
+    if (EntryKey <> '') and (LoadFailed.Path = EntryKey) then R.ErrorFile := EntryName;
+    R.ErrorSuggestion := LoadFailed.Suggestion;
+  end
+  else
+  begin
+    { a refused read stays the PermissionDenied it is, and a limit the load met (a refused allocation, an exhausted
+      stack) the RangeError it is, located at the declaration }
+    if (R.ErrorName <> 'PermissionDenied') and (R.ErrorName <> 'RangeError') then R.ErrorName := 'RuntimeError';
+    R.ErrorResolvedPath := LoadFailed.Resolved;
+  end;
+end;
+
 function RecommendedProfile: TLangProfile;
 begin
   Result := Default(TLangProfile);
@@ -1085,14 +1110,16 @@ begin
 end;
 
 function TGocciaEngine.DescribeHostError(var R: TGocciaRunResult): Boolean;
-var V: TValue;
+var V: TValue; LoadFailed: TModuleLoadFailure;
 begin
   R := Default(TGocciaRunResult);
   V := TakeHostError;
   if V = VUndefined then Exit(False);
   PushRoot(V);
   R.ErrorMessage := ThrownText(RootAt(TempTop - 1));
-  DescribeThrown(RootAt(TempTop - 1), R);
+  { a module that did not load (a globals module that does not parse) is located as an import that did not is }
+  if not DescribeThrown(RootAt(TempTop - 1), R) and DescribeLoadFailure(RootAt(TempTop - 1), LoadFailed) then
+    LocateLoadFailure(LoadFailed, '', '', R);
   PopRoots(1);
   Pending := VUndefined;
   Result := True;
@@ -1891,7 +1918,8 @@ begin
       Result.ErrorMessage := ThrownText(RootAt(TempTop - 1));
       if Result.ErrorMessage = '' then Result.ErrorMessage := 'uncaught exception';
       Pending := VUndefined;
-      DescribeThrown(RootAt(TempTop - 1), Result);
+      if not DescribeThrown(RootAt(TempTop - 1), Result) and DescribeLoadFailure(RootAt(TempTop - 1), LoadFailed) then
+        LocateLoadFailure(LoadFailed, '', '', Result);
     end;
     { a host environment the abort handle cancelled reads as any cancelled run }
     if (EnvAbort = 4) and (HostAbortMessage = SHostRunCancelled) then ReportHostCancellation(Result);
@@ -2077,35 +2105,8 @@ begin
       TempRoots[TempTop - 2] := RootAt(TempTop - 1);
       PopRoots(1);
       Pending := VUndefined;
-      { a static import that did not load: GocciaScript's RuntimeError at the declaration }
       if not HasErrorLocation and FailedToLoad then
-      begin
-        Result.ErrorIsError := True;
-        if LoadFailed.Parse then
-        begin
-          { an imported module that did not parse: its SyntaxError where it is, as GocciaRunner reports it;
-            an entry module keeps the name it was run under, as parser errors do }
-          Result.ErrorName := LoadFailed.Name;
-          if LoadFailed.Path = EntryKey then
-            Result.ErrorFile := UnicodeString(FileName)
-          else
-            Result.ErrorFile := LoadFailed.Path;
-          Result.ErrorLine := LoadFailed.Line;
-          Result.ErrorColumn := LoadFailed.Column;
-          Result.ErrorSuggestion := LoadFailed.Suggestion;
-        end
-        else
-        begin
-          { a refused read stays the PermissionDenied it is, and a limit the load met (a refused allocation, an
-            exhausted stack) the RangeError it is, located at the declaration }
-          if (Result.ErrorName <> 'PermissionDenied') and (Result.ErrorName <> 'RangeError') then
-            Result.ErrorName := 'RuntimeError';
-          Result.ErrorFile := LoadFailed.Path;
-          Result.ErrorLine := LoadFailed.Line;
-          Result.ErrorColumn := LoadFailed.Column;
-          Result.ErrorResolvedPath := LoadFailed.Resolved;
-        end;
-      end;
+        LocateLoadFailure(LoadFailed, EntryKey, UnicodeString(FileName), Result);
     end;
     Result.HasInstructionCount := ReadInstructionCount(Result.InstructionCount);
     case AbortKind of

@@ -213,7 +213,11 @@ begin
     { the configs' and the command line's virtual modules, as GocciaREPL's CreateEngine applies them }
     if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError) then
     begin
-      WriteLn('Error: ', SetupError);
+      if LocatedSetupFailure(Engine, SetupError, RunResult) then
+        WriteLn(FailureText(REPL_FILE_NAME, RunResult, nil, Engine, '', nil, False, True, IsColorTerminal,
+          Engine.TimeoutMs, Engine.MaxInstructions))
+      else
+        WriteLn('Error: ', SetupError);
       ExitCode := 1;
       Exit;
     end;

@@ -141,6 +141,25 @@ function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
   by GocciaRunner and GocciaTestRunner so both report the same error fields }
 function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
   const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+{ after InjectGlobals or DefineVirtualModules failed: whether what the module threw says where it stands, AFailure then
+  what FailureText (without frames: the module is host-owned) and ErrorInfoOf report as they report a run's. AError
+  becomes the error's name and message when it has one (a refused read's PermissionDenied) and stays as it is
+  otherwise. }
+function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;
+
+type
+  { a setup failure that says where it stands, for a runner whose file fails with it: the report FailureText gives and
+    the error object of a JSON report }
+  ELocatedSetupFailure = class(Exception)
+  private
+    FReport: string;
+    FErrorInfo: TCLIJSONErrorInfo;
+  public
+    constructor CreateFor(const AEngine: TGocciaEngine; const AFileName, AError: string;
+      const AFailure: TGocciaRunResult);
+    property Report: string read FReport;
+    property ErrorInfo: TCLIJSONErrorInfo read FErrorInfo;
+  end;
 
 implementation
 
@@ -970,6 +989,24 @@ begin
   Result.FileName := HiddenDiagnosticPath(Result.FileName, AEngine.DiagnosticPathRoot);
   Result.Line := AResult.ErrorLine;
   Result.Column := AResult.ErrorColumn;
+end;
+
+function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;
+begin
+  if not AEngine.DescribeHostError(AFailure) or not AFailure.ErrorIsError then
+    Exit(False);
+  if AFailure.ErrorName <> '' then
+    AError := ToWellFormedUTF16(AFailure.ErrorName) + ': ' + ToWellFormedUTF16(AFailure.ErrorText);
+  Result := AFailure.ErrorLine > 0;
+end;
+
+constructor ELocatedSetupFailure.CreateFor(const AEngine: TGocciaEngine; const AFileName, AError: string;
+  const AFailure: TGocciaRunResult);
+begin
+  inherited Create(AError);
+  FReport := FailureText(AFileName, AFailure, nil, AEngine, '', nil, False, True, False, AEngine.TimeoutMs,
+    AEngine.MaxInstructions);
+  FErrorInfo := ErrorInfoOf(AFileName, AFailure, AEngine);
 end;
 
 end.

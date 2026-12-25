@@ -41,6 +41,7 @@ import {
 } from "fs";
 import { dirname, join, resolve, sep } from "path";
 import { fileURLToPath } from "url";
+import { isDeepStrictEqual } from "util";
 import {
   RUNNER,
   BARE,
@@ -25151,6 +25152,96 @@ await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, st
     ) {
       throw new Error(`new-fn.jsx: expected caller frame at ${newFnFile}:6:7, got:\n${newFnRes.combined}`);
     }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globals, manifest or host environment module names its own place (#3422)...", async () => {
+  const tmp = makeNativeTmp();   // a module is reported by its real path, without 8.3 short names on Windows
+  try {
+    const files: Record<string, string> = {
+      "main.js": "console.log('ENTRY RAN');\n",
+      "main.test.js": "test(\"t\", () => { expect(1).toBe(1); });\n",
+      "main.bench.js": "suite(\"s\", () => { bench(\"b\", { run: () => 1 }); });\n",
+      "syntax.js": "export const answer = 1;\nexport const other = ;\n",
+      "syntax.mjs": "export const answer = 1;\nexport const other = ;\n",
+      "importer.js": "import { answer } from \"./syntax.js\";\nexport const copy = answer;\n",
+      "throws.js": "export const answer = 1;\nthrow new Error(\"from the module\");\n",
+      "missing.js": "export const first = 1;\nimport { answer } from \"./nowhere.js\";\nexport const copy = answer;\n",
+      "thrown-value.js": "throw \"only text\";\n",
+      "manifest.js": "export default {\n  \"virtual:a\": ;\n};\n",
+      "config/goccia.json": JSON.stringify({ globals: "./named.js" }),
+      "config/named.js": "export const answer = ;\n",
+      "config/main.js": "console.log('ENTRY RAN');\n",
+    };
+    mkdirSync(join(tmp, "config"));
+    for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
+
+    const run = (args: string[], cwd = tmp) => {
+      const proc = spawnSync([resolve(args[0]), ...args.slice(1)], {
+        cwd, stdin: Buffer.from(""), stdout: "pipe", stderr: "pipe", timeout: 60000,
+      });
+      const stdout = normalizeLineEndings(proc.stdout.toString());
+      return { exitCode: proc.exitCode, stdout, all: stdout + normalizeLineEndings(proc.stderr.toString()) };
+    };
+    const expectReport = (label: string, args: string[], parts: string[], cwd = tmp) => {
+      const { exitCode, all } = run(args, cwd);
+      if (exitCode !== 1) throw new Error(`${label}: expected exit 1, got ${exitCode}:\n${all}`);
+      for (const part of parts)
+        if (!all.includes(part)) throw new Error(`${label}: expected ${JSON.stringify(part)} in:\n${all}`);
+      // the host's own modules: their source is never shown
+      if (/^ *\d+ \| /m.test(all)) throw new Error(`${label}: a line of the module's source:\n${all}`);
+      if (all.includes(":0:0") || all.includes("ENTRY RAN")) throw new Error(`${label}: a wrong place or a run entry:\n${all}`);
+    };
+    const at = (name: string, place: string) => `  --> ${join(tmp, name)}:${place}\n`;
+    const suggestion = "  Suggestion: Expected a value, variable, or expression here\n";
+    const syntax = ["SyntaxError: Expected expression\n", suggestion];
+    const thrown = ["Error: from the module\n", at("throws.js", "2:7")];
+    const notFound = ["RuntimeError: Module not found: \"./nowhere.js\"\n", at("missing.js", "2:1")];
+    const manifest = ["SyntaxError: Expected expression\n", at("manifest.js", "2:16")];
+
+    for (const [app, entry] of [[RUNNER, "main.js"], [TESTRUNNER, "main.test.js"]] as const) {
+      const quiet = app === TESTRUNNER ? ["--no-progress"] : [];
+      expectReport(`${app} --globals, a syntax error`, [app, entry, "--globals=syntax.js", ...quiet], [...syntax, at("syntax.js", "2:22")]);
+      expectReport(`${app} --globals, a syntax error in .mjs`, [app, entry, "--globals=syntax.mjs", ...quiet], [...syntax, at("syntax.mjs", "2:22")]);
+      expectReport(`${app} --globals, a syntax error in its import`, [app, entry, "--globals=importer.js", ...quiet], [...syntax, at("syntax.js", "2:22")]);
+      expectReport(`${app} --globals, a throw`, [app, entry, "--globals=throws.js", ...quiet], thrown);
+      expectReport(`${app} --globals, an import that is not there`, [app, entry, "--globals=missing.js", ...quiet], notFound);
+      expectReport(`${app} --modules, a syntax error`, [app, entry, "--modules=manifest.js", ...quiet], manifest);
+    }
+    expectReport("BenchmarkRunner --modules, a syntax error", [BENCHRUNNER, "main.bench.js", "--modules=manifest.js"], manifest);
+    expectReport("REPL --modules, a syntax error", [REPL, "--modules=manifest.js"], manifest);
+    expectReport("Runner, a config's globals module", [RUNNER, "main.js"],
+      ["SyntaxError: Expected expression\n", at("config/named.js", "1:23")], join(tmp, "config"));
+    expectReport("Runner --host-environment, a syntax error", [RUNNER, "main.js", "--host-environment=syntax.js"],
+      [...syntax, at("syntax.js", "2:22")]);
+    expectReport("Runner --hide-paths", [RUNNER, "main.js", "--globals=syntax.js", "--hide-paths"], [...syntax, "  --> syntax.js:2:22\n"]);
+
+    // The JSON reports carry the same place.
+    const error = (args: string[]) => {
+      const { stdout } = run(args);
+      return JSON.parse(stdout).files[0].error;
+    };
+    const place = (name: string, type: string, message: string, line: number | null, column: number | null) =>
+      ({ type, message, line, column, fileName: join(tmp, name) });
+    const wanted: Array<[string, unknown]> = [
+      ["--globals=syntax.js", place("syntax.js", "SyntaxError", "Expected expression", 2, 22)],
+      ["--globals=throws.js", place("throws.js", "Error", "from the module", 2, 7)],
+      ["--globals=missing.js", place("missing.js", "RuntimeError", "Module not found: \"./nowhere.js\"", 2, 1)],
+      ["--modules=manifest.js", place("manifest.js", "SyntaxError", "Expected expression", 2, 16)],
+    ];
+    for (const [option, expected] of wanted) {
+      for (const args of [[RUNNER, "main.js"], [TESTRUNNER, "main.test.js", "--no-progress"]]) {
+        const got = error([...args, option, "--output=json"]);
+        if (!isDeepStrictEqual(got, expected))
+          throw new Error(`${args[0]} ${option} --output=json: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+      }
+    }
+    // A thrown value that is no error has no place: the entry's report says what it is.
+    const value = error([RUNNER, "main.js", "--globals=thrown-value.js", "--output=json"]);
+    if (value.message !== "only text" || value.line !== null || value.fileName !== "main.js")
+      throw new Error(`a thrown string should be reported at the entry without a line, got ${JSON.stringify(value)}`);
   } finally {
     clean(tmp);
   }

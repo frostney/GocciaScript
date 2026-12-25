@@ -644,9 +644,8 @@ begin
   if not DefineVirtualModules(AEngine, RootConfigPath, C.FileConfigPath, EngineOptions, SetupError) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
-    { an error the host threw keeps its name (a refused read's PermissionDenied) }
-    if AEngine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-      SetupError := ToWellFormedUTF16(HostError.ErrorName) + ': ' + ToWellFormedUTF16(HostError.ErrorText);
+    if LocatedSetupFailure(AEngine, SetupError, HostError) then
+      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, SetupError, HostError);
     raise Exception.Create(SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }
@@ -933,8 +932,20 @@ begin
       { an engine fault is no verdict on the file: it stops the run (ADR 0201) }
       if IsEngineFault(E) then
         AbortOnEngineFault(FileName, E);
-      { a file the host could not set up is one failed file (GocciaTestRunner RunScriptFromFile) }
+      { a file the host could not set up is one failed file (GocciaTestRunner RunScriptFromFile), reported as a file
+        that threw when the error says where it stands }
       Res.ErrorMessage := E.Message;
+      if E is ELocatedSetupFailure then
+      begin
+        Res.ErrorInfo := ELocatedSetupFailure(E).ErrorInfo;
+        Res.ErrorInfoMessage := E.Message;
+        Res.HasErrorInfo := True;
+        if not IsJsonOutput then
+        begin
+          WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
+          Res.Reported := True;
+        end;
+      end;
       Res.Failed := 1;
       Res.TotalRunTests := 1;
       Res.TotalNanoseconds := GetNanoseconds - Start;
