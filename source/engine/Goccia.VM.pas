@@ -5348,20 +5348,20 @@ end;
 function StringToBigIntV(S: PStr; var B: TValue): Boolean;
 const
   DIGITS_PER_POLL = 256;
-  WS_CHARS_PER_POLL = 16384;
+  SKIPPED_CHARS_PER_POLL = 16384;
 var P: PWideChar; I, Radix, D, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger; C: WideChar;
 begin
   P := StrChars(S);
   L := 0;
   H := S^.Len - 1;
-  PollLeft := WS_CHARS_PER_POLL;
+  PollLeft := SKIPPED_CHARS_PER_POLL;
   while (L <= H) and IsStrWhiteSpace(P[L]) do
   begin
     Inc(L);
     Dec(PollLeft);
     if PollLeft = 0 then
     begin
-      PollLeft := WS_CHARS_PER_POLL;
+      PollLeft := SKIPPED_CHARS_PER_POLL;
       if InterruptPending then Exit(False);
     end;
   end;
@@ -5371,7 +5371,7 @@ begin
     Dec(PollLeft);
     if PollLeft = 0 then
     begin
-      PollLeft := WS_CHARS_PER_POLL;
+      PollLeft := SKIPPED_CHARS_PER_POLL;
       if InterruptPending then Exit(False);
     end;
   end;
@@ -5395,6 +5395,17 @@ begin
     I := L + 1;
   end;
   if I > H then Exit;
+  { leading zeros make no value to multiply }
+  while (I <= H) and (P[I] = '0') do
+  begin
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := SKIPPED_CHARS_PER_POLL;
+      if InterruptPending then Exit;
+    end;
+  end;
   R := TBigInteger.Zero;
   PollLeft := DIGITS_PER_POLL;
   while I <= H do
@@ -5407,8 +5418,7 @@ begin
     else Exit;
     end;
     if D >= Radix then Exit;
-    if not R.IsZero or (D <> 0) then
-      R := R.Multiply(TBigInteger.FromInt64(Radix)).Add(TBigInteger.FromInt64(D));
+    R := R.Multiply(TBigInteger.FromInt64(Radix)).Add(TBigInteger.FromInt64(D));
     Inc(I);
     { each digit costs the length of the value so far: a long string stops at a spent limit, False as for no
       literal, and the caller polls before it reads False as one. A countdown, not `if (I and 255) = 0`: FPC 3.3.1
