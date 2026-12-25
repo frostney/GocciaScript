@@ -220,7 +220,7 @@ describe("comparisons with templates and calls", () => {
     expect(a < `${tag`x`}` > (c)).toBe(false);
   });
 
-  test("a template without substitutions is scanned as before", () => {
+  test("a template without substitutions is a type", () => {
     const read = { read: () => "ready" };
 
     expect(identity<`plain`>(9)).toBe(9);

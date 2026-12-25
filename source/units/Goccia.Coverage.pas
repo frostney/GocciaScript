@@ -153,8 +153,8 @@ type
     function FunctionOrder: TGocciaCoverageIndexArray;
 
     { FileCoverage.getLineCoverage: for each line a statement starts on, the most hits among the statements that
-      start on it, in line order. ASourceMap, when given, translates each statement's start first. }
-    function LineCoverage(const ASourceMap: TGocciaSourceMap = nil): TGocciaCoverageLineArray;
+      start on it, in line order }
+    function LineCoverage: TGocciaCoverageLineArray;
 
     function StatementsFound: Integer;
     function StatementsHit: Integer;
@@ -177,8 +177,6 @@ type
 
   TGocciaCoverageFileMap = TOrderedStringMap<TGocciaFileCoverage>;
 
-  TGocciaSourceMapMap = TOrderedStringMap<TGocciaSourceMap>;
-
   { Specialized here rather than reusing OrderedStringMap's TStringStringMap
     so the protected sequential-iteration API is reachable from this unit,
     exactly as it is for the two maps above. }
@@ -187,7 +185,6 @@ type
   TGocciaCoverageTracker = class
   private
     FFiles: TGocciaCoverageFileMap;
-    FSourceMaps: TGocciaSourceMapMap;
     { Raw spelling as it reaches the tracker -> canonical report key.
       Canonicalization stats the filesystem and walks up to the repository
       root, so it runs once per distinct spelling and is memoized here. }
@@ -222,8 +219,6 @@ type
       every report: its hits are recorded nowhere. For engine code that runs
       as bytecode, such as a bootstrap shim. }
     procedure ExcludeFile(const AFilePath: string);
-    procedure RegisterSourceMap(const AFilePath: string;
-      const ASourceMap: TGocciaSourceMap);
 
     { Canonicalize AFilePath, then resolve it to its coverage record, creating it. The record is the handle the
       hot path keeps: the VM looks a source up once and counts through the record. }
@@ -243,7 +238,6 @@ type
     procedure RecordFunctionHit(const AFilePath: string; const AIndex: Integer);
 
     function GetFileCoverage(const AFilePath: string): TGocciaFileCoverage;
-    function GetSourceMap(const AFilePath: string): TGocciaSourceMap;
 
     { Native on-disk path behind a canonical report key.  Reporters must
       read source text through this and never through the key itself: a
@@ -260,11 +254,17 @@ type
     procedure MergeFrom(const ASource: TGocciaCoverageTracker);
 
     property Files: TGocciaCoverageFileMap read FFiles;
-    property SourceMaps: TGocciaSourceMapMap read FSourceMaps;
     property Enabled: Boolean read FEnabled write FEnabled;
     { unique among the trackers of the process: a cache of a tracker's records tells it from a later one at its address }
     property Serial: Integer read FSerial;
   end;
+
+{ ALoc at the position in the file as written, for a source a preprocessor rewrote (the JSX transform): the start
+  and the end each go through the preprocessor's map on their own (the map's columns are 1-based, a location's
+  0-based). A location with no start line, or a position the map does not cover, stays as it is. The compiler
+  registers each site of such a source through it, so every report names the file's own lines. }
+function TranslateCoverageLoc(const ASourceMap: TGocciaSourceMap;
+  const ALoc: TGocciaCoverageLoc): TGocciaCoverageLoc;
 
 { A site's location as a string key, as the registration and merge match locations by. }
 function CoverageLocKey(const ALoc: TGocciaCoverageLoc): string;
@@ -597,6 +597,25 @@ begin
 end;
 
 
+function TranslateCoverageLoc(const ASourceMap: TGocciaSourceMap;
+  const ALoc: TGocciaCoverageLoc): TGocciaCoverageLoc;
+var
+  OrigLine, OrigCol: Integer;
+begin
+  Result := ALoc;
+  if (ASourceMap = nil) or (ALoc.StartLine <= 0) then Exit;
+  if ASourceMap.Translate(ALoc.StartLine, ALoc.StartColumn + 1, OrigLine, OrigCol) then
+  begin
+    Result.StartLine := OrigLine;
+    Result.StartColumn := OrigCol - 1;
+  end;
+  if ASourceMap.Translate(ALoc.EndLine, ALoc.EndColumn + 1, OrigLine, OrigCol) then
+  begin
+    Result.EndLine := OrigLine;
+    Result.EndColumn := OrigCol - 1;
+  end;
+end;
+
 function CoverageLocKey(const ALoc: TGocciaCoverageLoc): string;
 begin
   Result := IntToStr(ALoc.StartLine) + ':' + IntToStr(ALoc.StartColumn) + '-' +
@@ -861,13 +880,13 @@ begin
   Result := OrderOf(Keys);
 end;
 
-function TGocciaFileCoverage.LineCoverage(const ASourceMap: TGocciaSourceMap): TGocciaCoverageLineArray;
+function TGocciaFileCoverage.LineCoverage: TGocciaCoverageLineArray;
 var
   HitCounts: array of Int64;
   Sorted: TSiteKeyArray;
-  Count, I, J, Line, OrigLine, OrigColumn, Last: Integer;
+  Count, I, J, Line, Last: Integer;
 begin
-  { each statement at its start line (through the source map, when there is one) }
+  { each statement at its start line }
   SetLength(Sorted, FStatementCount);
   SetLength(HitCounts, FStatementCount);
   Count := 0;
@@ -875,9 +894,6 @@ begin
   begin
     Line := FStatements[I].Loc.StartLine;
     if Line <= 0 then Continue;
-    if Assigned(ASourceMap) and
-       ASourceMap.Translate(Line, FStatements[I].Loc.StartColumn + 1, OrigLine, OrigColumn) then
-      Line := OrigLine;
     Sorted[Count].StartLine := Line;
     Sorted[Count].StartColumn := 0;
     Sorted[Count].EndLine := 0;
@@ -1004,7 +1020,6 @@ constructor TGocciaCoverageTracker.Create;
 begin
   inherited Create;
   FFiles := TGocciaCoverageFileMap.Create;
-  FSourceMaps := TGocciaSourceMapMap.Create;
   FPathCache := TGocciaCoveragePathMap.Create;
   FResolvedPaths := TGocciaCoveragePathMap.Create;
   FExcludedFiles := TGocciaCoveragePathMap.Create;
@@ -1018,15 +1033,7 @@ var
   IterState: Integer;
   Key: string;
   FileCov: TGocciaFileCoverage;
-  SrcMap: TGocciaSourceMap;
 begin
-  if Assigned(FSourceMaps) then
-  begin
-    IterState := 0;
-    while FSourceMaps.GetNextEntry(IterState, Key, SrcMap) do
-      SrcMap.Free;
-    FSourceMaps.Free;
-  end;
   if Assigned(FFiles) then
   begin
     IterState := 0;
@@ -1104,29 +1111,6 @@ begin
   FileFor(AFilePath);
 end;
 
-procedure TGocciaCoverageTracker.RegisterSourceMap(const AFilePath: string;
-  const ASourceMap: TGocciaSourceMap);
-var
-  OldMap: TGocciaSourceMap;
-  Key: string;
-begin
-  Key := CanonicalizePath(AFilePath);
-  if FSourceMaps.TryGetValue(Key, OldMap) then
-  begin
-    OldMap.Free;
-    FSourceMaps.Remove(Key);
-  end;
-  FSourceMaps.Add(Key, ASourceMap);
-end;
-
-function TGocciaCoverageTracker.GetSourceMap(
-  const AFilePath: string): TGocciaSourceMap;
-begin
-  if not FSourceMaps.TryGetValue(AFilePath, Result) then
-    if not FSourceMaps.TryGetValue(CanonicalizePath(AFilePath), Result) then
-      Result := nil;
-end;
-
 function TGocciaCoverageTracker.RegisterStatement(const AFilePath: string;
   const ALoc: TGocciaCoverageLoc; const AOrderLine: Integer;
   const AOrderColumn: Integer): Integer;
@@ -1180,7 +1164,6 @@ var
   Stmt: TGocciaCoverageStatement;
   Branch: TGocciaCoverageBranch;
   Func: TGocciaCoverageFunction;
-  SrcMap: TGocciaSourceMap;
   ResolvedPath: string;
 begin
   if (ASource = nil) or (ASource.Files = nil) then Exit;
@@ -1213,17 +1196,6 @@ begin
       Func := SrcFile.Functions[I];
       Index := DstFile.RegisterFunction(Func.Name, Func.Decl, Func.Loc);
       Inc(DstFile.FFunctions[Index].HitCount, Func.HitCount);
-    end;
-  end;
-
-  { Merge source maps — adopt from source if not already present. }
-  if Assigned(ASource.SourceMaps) then
-  begin
-    IterState := 0;
-    while ASource.SourceMaps.GetNextEntry(IterState, Key, SrcMap) do
-    begin
-      if not FSourceMaps.ContainsKey(Key) then
-        FSourceMaps.Add(Key, SrcMap.Clone);
     end;
   end;
 

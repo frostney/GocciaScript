@@ -202,6 +202,30 @@ describe("type arguments after new", () => {
     }>().value).toBe(42);
   });
 
+  test("lists of types in brackets", () => {
+    const v = 3;
+
+    expect(new Box<(typeof v)[]>().value).toBe(42);
+    expect(new Box<new () => Box>().value).toBe(42);
+    expect(new Box<[first: string, second?: number]>().value).toBe(42);
+  });
+
+  test("an object type with methods, accessors and signatures", () => {
+    expect(new Box<{ read(key: string): number; get size(): number; (x: number): string; [key: string]: unknown }>().value).toBe(42);
+  });
+
+  test("a function type with a destructured parameter", () => {
+    expect(new Box<({ a, b: [c] }: Pair, ...rest: string[]) => void>().value).toBe(42);
+  });
+
+  test("a predicate on a parameter named asserts", () => {
+    expect(new Box<{ check(asserts: unknown): asserts is string }>().value).toBe(42);
+  });
+
+  test("a constrained infer", () => {
+    expect(new Box<string[] extends (infer U extends string)[] ? U : never>().value).toBe(42);
+  });
+
   test("the void type", () => {
     expect(new Box<void>().value).toBe(42);
   });
