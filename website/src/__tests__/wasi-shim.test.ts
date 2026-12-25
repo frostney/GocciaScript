@@ -296,8 +296,14 @@ describe("clocks, sleep, randomness and exit", () => {
     const real = time(0);
     const early = time(1);
     Atomics.store(stop, 0, 1);
-    expect(time(1) - early > year).toBe(true);
-    expect(time(0) - real < year).toBe(true);
+    const month = BigInt(31 * 86_400) * BigInt(1_000_000_000);
+    const stopped = time(1);
+    expect(stopped - early > month).toBe(true);
+    expect(time(0) - real < month).toBe(true);
+    // an engine that starts only now passes its time limit too
+    expect(time(1) - stopped > month).toBe(true);
+    for (let i = 0; i < 2000; i++) time(1);
+    expect(time(1) < BigInt(2) ** BigInt(63)).toBe(true);
 
     const sub = 2048;
     t.view().setUint8(sub + 8, 0); // clock

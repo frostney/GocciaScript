@@ -4219,7 +4219,7 @@ console.log("--max-stack (a refused generator resume leaves the generator suspen
   ].join("\n");
   const descents: Record<string, [string, string]> = {
     "call limit": [`const descend = () => { try { descend(); } catch (e) { ${atLimit} } }; descend();`, "--max-stack=50"],
-    "native stack": [nativeDescent, "--max-stack=100000"],
+    "native stack": [nativeDescent, "--max-stack=200000"],
   };
   for (const [label, [descend, limit]] of Object.entries(descents)) {
     const src = [
@@ -4260,13 +4260,14 @@ console.log("--max-stack (a refused generator resume leaves the generator suspen
 
 console.log("--max-stack (native re-entry never overflows the native stack)...");
 {
-  // A limit far above what the native stack holds ends every shape in a
-  // RangeError once the stack runs low, not in a crash.
+  // 200,000 is the most calls the engine holds. Most shapes run the native
+  // stack low before that, and the ones with the smallest frames reach it.
+  // Either way they end in a RangeError, not in a crash.
   for (const shape of Object.keys(nativeReentryShapes)) {
-    const { exitCode, out } = runNativeReentry(shape, ["--max-stack=100000"]);
+    const { exitCode, out } = runNativeReentry(shape, ["--max-stack=200000"]);
     const count = /^RangeError (\d+)$/m.exec(out);
     if (exitCode !== 0 || !count || Number(count[1]) < 1000)
-      throw new Error(`--max-stack=100000 should end ${shape} recursion in a RangeError, got exit ${exitCode}: ${out}`);
+      throw new Error(`--max-stack=200000 should end ${shape} recursion in a RangeError, got exit ${exitCode}: ${out}`);
   }
 
   // The test runner runs files on worker threads, whose stacks it sizes
@@ -4286,10 +4287,10 @@ console.log("--max-stack (native re-entry never overflows the native stack)...")
       ].join("\n") + "\n",
     };
     for (const [name, src] of Object.entries(endless)) writeFileSync(join(tmp, name), src);
-    const res = await $`${TESTRUNNER} ${tmp} --max-stack=100000 --max-memory=256MiB --jobs=2 --no-progress`.nothrow().quiet();
+    const res = await $`${TESTRUNNER} ${tmp} --max-stack=200000 --max-memory=256MiB --jobs=2 --no-progress`.nothrow().quiet();
     const out = res.text();
     if (res.exitCode !== 0 || !out.includes("Passed: 6"))
-      throw new Error(`TestRunner --max-stack=100000 should end native re-entry recursion in a RangeError on worker threads, got exit ${res.exitCode}: ${out}`);
+      throw new Error(`TestRunner --max-stack=200000 should end native re-entry recursion in a RangeError on worker threads, got exit ${res.exitCode}: ${out}`);
   } finally {
     clean(tmp);
   }
