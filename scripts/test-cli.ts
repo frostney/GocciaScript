@@ -5021,7 +5021,7 @@ console.log("Assertion failure text...");
         "  test.each([[{ n: expect.any(Number) }]])('matcher %s', () => { expect(1).toBe(2); });",
         "  test.each([[new Set([expect.closeTo(1)])]])('matcher %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: { n: expect.anything() } }])('named matcher $m', () => { expect(1).toBe(2); });",
-        // a title prints a matcher with a sample by its name, as a snapshot does, so its snapshot key stays
+        // a title prints a matcher's sample, as Vitest's title does
         "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
         "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
@@ -5032,13 +5032,19 @@ console.log("Assertion failure text...");
         "  test.each([[{ a: save }]])('fn %O', () => { expect(1).toBe(2); });",
         "  test.each([[Object.assign({ wp() {} }.wp, { x: 1 })]])('fn %o', () => { expect(1).toBe(2); });",
         "  test.each([[save]])('fn %j', () => { expect(1).toBe(2); });",
-        // Function.prototype.toString answers for a revoked proxy, where Vitest's String() throws
-        "  const revocable = Proxy.revocable(save, {}); revocable.revoke();",
-        "  test.each([[revocable.proxy]])('revoked %s', () => { expect(1).toBe(2); });",
         "  test.each([{ v: [() => 1][0] }])('named fn $v', () => { expect(1).toBe(2); });",
         "  test.each([[mock()]])('mock %s', () => { expect(1).toBe(2); });",
         "  test.each([{ m: mock() }])('named mock $m', () => { expect(1).toBe(2); });",
-        "});",
+        // as Vitest's title: %s joins an array and prints -0 and 12n, a placeholder past the last value prints
+        // undefined, a value past the last placeholder is dropped, and %% takes a value, printed after the % (#3450)
+        "  test.each([[[1, [2, 3]]]])('array %s', () => { expect(1).toBe(2); });",
+        "  test.each([[new Map([[1, { a: 2 }]])]])('map %s', () => { expect(1).toBe(2); });",
+        "  test.each([[{ get g() { return 7; } }]])('getter %o', () => { expect(1).toBe(2); });",
+        "  test.each([[-0, 12n]])('zero %s %s', () => { expect(1).toBe(2); });",
+        "  test.each([[1]])('fewer %s %s', () => { expect(1).toBe(2); });",
+        "  test.each([[1, 2]])('more %s', () => { expect(1).toBe(2); });",
+        "  test.each([[1]])('pct %% %c%s', () => { expect(1).toBe(2); });",
+        "});
         "describe.each([[{ save() {} }.save]])('suite %o', () => { test('in it', () => { expect(1).toBe(2); }); });",
         "",
       ].join("\n"),
@@ -5066,20 +5072,26 @@ console.log("Assertion failure text...");
       'Test "row Error: boom" in suite "each": Expected 1 to be 2',
       'Test "named TypeError: bad" in suite "each": Expected 1 to be 2',
       'Test "matcher { n: Any<Number> }" in suite "each": Expected 1 to be 2',
-      'Test "matcher Set(1) { NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
+      'Test "matcher Set{ NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
       'Test "named matcher { n: Anything }" in suite "each": Expected 1 to be 2',
-      'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
-      'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
-      'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
+      'Test "sample { s: StringContaining \"x\" }" in suite "each": Expected 1 to be 2',
+      'Test "sample [ ArrayContaining [1] ]" in suite "each": Expected 1 to be 2',
+      'Test "named sample toBeOneOf<Array [\n  1,\n]>" in suite "each": Expected 1 to be 2',
       'Test "fn save() {}" in suite "each": Expected 1 to be 2',
       'Test "fn [Function Foo]" in suite "each": Expected 1 to be 2',
       'Test "fn { a: [Function save] }" in suite "each": Expected 1 to be 2',
       'Test "fn [Function wp]" in suite "each": Expected 1 to be 2',
       'Test "fn undefined" in suite "each": Expected 1 to be 2',
-      'Test "revoked function () { [native code] }" in suite "each": Expected 1 to be 2',
       'Test "named fn [Function]" in suite "each": Expected 1 to be 2',
       'Test "mock function Mock() { [native code] }" in suite "each": Expected 1 to be 2',
       'Test "named mock [Function Mock]" in suite "each": Expected 1 to be 2',
+      'Test "array 1,2,3" in suite "each": Expected 1 to be 2',
+      'Test "map Map{ 1 => { a: 2 } }" in suite "each": Expected 1 to be 2',
+      'Test "getter { g: 7 }" in suite "each": Expected 1 to be 2',
+      'Test "zero -0 12n" in suite "each": Expected 1 to be 2',
+      'Test "fewer 1 undefined" in suite "each": Expected 1 to be 2',
+      'Test "more 1" in suite "each": Expected 1 to be 2',
+      'Test "pct % 1 undefined" in suite "each": Expected 1 to be 2',
       'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
@@ -5234,13 +5246,18 @@ console.log("Assertion failure text...");
     // under, so a title that printed an error as "{}" stored its snapshot under
     // that text. The title now names the error: under CI, which writes no
     // snapshot, the stored entry is obsolete and the new key is missing, and
-    // --update-snapshots moves the file to the new key.
+    // --update-snapshots moves the file to the new key. A title that printed -0
+    // as 0 moves the same way (#3450).
     const titleSnapSrc = join(tmp, "error-title-snapshot.test.js");
     const titleSnap = join(tmp, "__snapshots__", "error-title-snapshot.test.js.snap");
     const snapHeader = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
-    writeFileSync(titleSnapSrc, "test.each([[new Error('boom')]])('row %s', (e) => { expect(e.message).toMatchSnapshot(); });\n");
+    writeFileSync(
+      titleSnapSrc,
+      "test.each([[new Error('boom')]])('row %s', (e) => { expect(e.message).toMatchSnapshot(); });\n" +
+        "test.each([[-0]])('zero %s', (z) => { expect(Object.is(z, -0)).toMatchSnapshot(); });\n",
+    );
     mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
-    writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n`);
+    writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n\nexports[\`zero 0 1\`] = \`true\`;\n`);
     const titleSnapRun = (...flags: string[]) =>
       spawnSync([resolve(TESTRUNNER), "-P", titleSnapSrc, "--no-progress", "--output=compact-json", ...flags], {
         stdout: "pipe",
@@ -5252,12 +5269,67 @@ console.log("Assertion failure text...");
       throw new Error(`a snapshot stored under the old title should fail under CI, got exit ${titleSnapCi.exitCode}: ${titleSnapCi.stdout}${titleSnapCi.stderr}`);
     expectFailures(JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests, [
       'Test "row Error: boom": Snapshot `row Error: boom 1` is missing',
+      'Test "zero -0": Snapshot `zero -0 1` is missing',
       "Obsolete snapshot: row {} 1",
+      "Obsolete snapshot: zero 0 1",
     ]);
     const titleSnapUpdate = titleSnapRun("--update-snapshots");
     const titleSnapUpdated = normalizeLineEndings(readFileSync(titleSnap, "utf-8"));
-    if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n`)
+    if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n\nexports[\`zero -0 1\`] = \`true\`;\n`)
       throw new Error(`--update-snapshots should move the snapshot to the new title, got exit ${titleSnapUpdate.exitCode} and: ${titleSnapUpdated}`);
+    // A title's %s prints a function with String(), which throws on a revoked
+    // proxy, so registering the test fails the file, as in Vitest (#3450).
+    const revokedTitleSrc = join(tmp, "revoked-title.test.js");
+    writeFileSync(
+      revokedTitleSrc,
+      [
+        "const revocable = Proxy.revocable({ save() {} }.save, {}); revocable.revoke();",
+        "test.each([[revocable.proxy]])('revoked %s', () => {});",
+        "test('after', () => {});",
+        "",
+      ].join("\n"),
+    );
+    const revokedTitle = failedTestsOf(revokedTitleSrc);
+    if (revokedTitle.length !== 1 || !revokedTitle[0].endsWith(": TypeError: Cannot perform 'get' on a proxy that has been revoked"))
+      throw new Error(`a title that cannot print a revoked proxy should fail the file, got: ${JSON.stringify(revokedTitle)}`);
+    // The runner reads a failed assertion's values to report it, as Vitest's
+    // runner does to print its diff, so a getter that throws on one of those
+    // reads makes the test report that error, as in Vitest. A getter that
+    // throws inside the diff toHaveBeenCalledWith prints for each call is
+    // caught there, as Vitest's diff catches it (#3263). afterEach runs after
+    // each test; under Vitest the error a runner's read throws escapes its
+    // handler and skips afterEach for that test.
+    const replacedSrc = join(tmp, "replaced-failure.test.js");
+    writeFileSync(
+      replacedSrc,
+      [
+        "const counted = (at, label) => {",
+        "  let n = 0;",
+        "  return { get v() { n += 1; if (n === at) throw new Error(label); return 1; } };",
+        "};",
+        "let afterEachRan = 0;",
+        "afterEach(() => { afterEachRan += 1; });",
+        "test('fourth read', () => { expect(counted(4, 'fourth read')).toEqual({ v: 2 }); });",
+        "test('thrown getter', () => {",
+        "  expect(() => { throw { get message() { throw new Error('getter boom'); } }; }).toThrow(TypeError);",
+        "});",
+        "test('rejects', async () => { await expect(Promise.reject(counted(4, 'async boom'))).rejects.toEqual({ v: 2 }); });",
+        "test('second read', () => { expect(counted(2, 'second read')).toEqual({ v: 2 }); });",
+        "test('called with', () => { const fn = mock(); fn(counted(3, 'call boom')); expect(fn).toHaveBeenCalledWith({ v: 2 }); });",
+        "test('after each ran', () => { expect(afterEachRan).toBe(5); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(
+      failedTestsOf(replacedSrc).map((failure) => failure.split("\n")[0]),
+      [
+        'Test "fourth read": Error: fourth read',
+        'Test "thrown getter": Error: getter boom',
+        'Test "rejects": Promise rejected: Error: async boom',
+        'Test "second read": Error: second read',
+        'Test "called with": Expected mock to have been called with the specified arguments (1 call(s) recorded)',
+      ],
+    );
 
     // The reason a returned Promise rejected with is the whole failure report,
     // and an Error keeps "name" on its prototype and "message" non-enumerable,
