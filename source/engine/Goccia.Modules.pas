@@ -2369,13 +2369,27 @@ begin
   CountModuleNameLookup(Probes);
 end;
 
+type
+  { the work a resolution table has cost so far (Done), as ResolutionTableOf counts it, and the most it may cost
+    (Budget): the making stops once Done passes Budget }
+  TTableWork = record
+    Done, Budget: Int64;
+  end;
+
+function OverBudget(const W: TTableWork): Boolean; inline;
+begin
+  Result := W.Done > W.Budget;
+end;
+
 { the modules M's export * declarations reach, M's own among them, each after those its export * declarations name
   (Order), and how many export * declarations of these modules name each (Named). False when they form a cycle, or one
-  names no loaded module }
+  names no loaded module, or when the walk passes W's budget (each module costs one and its export * declarations) }
 function WalkStarExports(M: TModRec; State: THashMap<TModRec, Integer>; Named: THashMap<TModRec, Integer>;
-  Order: TRecordList): Boolean;
+  Order: TRecordList; var W: TTableWork): Boolean;
 var I, S: Integer; D: TModRec;
 begin
+  Inc(W.Done, 1 + Length(M.Info.StarExports));
+  if OverBudget(W) then Exit(False);
   State.Add(M, 1);   { 1 while its declarations are walked, 2 after }
   for I := 0 to High(M.Info.StarExports) do
   begin
@@ -2387,7 +2401,7 @@ begin
       if S = 1 then Exit(False);
       Continue;
     end;
-    if not WalkStarExports(D, State, Named, Order) then Exit(False);
+    if not WalkStarExports(D, State, Named, Order, W) then Exit(False);
   end;
   State.AddOrSetValue(M, 2);
   Order.Add(M);
@@ -2396,13 +2410,15 @@ end;
 
 { Into, from what an export * declaration of the module Owner brings: each name of From but "default" and the names
   Owner's own exports have, and where two of them resolve a name differently, the name is ambiguous (16.2.1.7.2.2
-  ResolveExport steps 9 to 12) }
-procedure MergeStarNames(Owner: TModRec; From, Into: TResolutionTable);
+  ResolveExport steps 9 to 12). Each name of From costs W one; the merge stops once W passes its budget }
+procedure MergeStarNames(Owner: TModRec; From, Into: TResolutionTable; var W: TTableWork);
 var Pair: TResolutionTable.TKeyValuePair; Held, Amb: TResolution;
 begin
   Amb.Kind := rkAmbiguous; Amb.Module := nil; Amb.Slot := -1;
   for Pair in From do
   begin
+    Inc(W.Done);
+    if OverBudget(W) then Exit;
     if (Pair.Key = 'default') or OwnsExport(Owner, Pair.Key) then Continue;
     if not Into.TryGetValue(Pair.Key, Held) then Into.Add(Pair.Key, Pair.Value)
     else if (Held.Kind <> rkAmbiguous) and ((Pair.Value.Kind = rkAmbiguous) or not SameResolution(Held, Pair.Value)) then
@@ -2416,28 +2432,40 @@ end;
   asks it started (one resolveSet visits each (module, name) pair reachable from the start once, so the start's answer
   is decided by the bindings reachable from it, which an export * passes up as they are). The last module whose
   export * names a module takes that module's table, the others copy what it brings. nil when the export *
-  declarations M reaches form a cycle: the caller then resolves each name on its own }
-function ResolutionTableOf(M: TModRec): TResolutionTable;
+  declarations M reaches form a cycle: the caller then resolves each name on its own.
+  Budget bounds the work: each module reached costs one and its export * declarations, each name a module's table
+  takes or merges from another one, and each own export the (module, name) pairs its resolution asks. nil, with Over
+  True, once the work passes Budget (an own export's resolution is finished first) }
+function ResolutionTableOf(M: TModRec; Budget: Int64; out Over: Boolean): TResolutionTable;
 var State, Named: THashMap<TModRec, Integer>; Order: TRecordList; Tables: THashMap<TModRec, TResolutionTable>;
-  X, D: TModRec; T, DT: TResolutionTable; I, J, Left: Integer;
+  X, D: TModRec; T, DT: TResolutionTable; I, J, Left: Integer; W: TTableWork;
 
   { X's own export Name resolved into T, once }
   procedure AddOwn(const Name: UnicodeString);
-  var R: TResolution;
+  var R: TResolution; Asked: Integer;
   begin
+    Inc(W.Done);
     if T.ContainsKey(Name) then Exit;
-    R := Resolve(X, Name);
+    R := ResolveCounting(X, Name, Asked);
+    Inc(W.Done, Asked);
     if R.Kind <> rkNull then T.Add(Name, R);
   end;
 
 begin
   Result := nil;
+  Over := False;
+  W.Done := 0;
+  W.Budget := Budget;
   State := THashMap<TModRec, Integer>.Create;
   Named := THashMap<TModRec, Integer>.Create;
   Order := TRecordList.Create;
   Tables := THashMap<TModRec, TResolutionTable>.Create;
   try
-    if not WalkStarExports(M, State, Named, Order) then Exit;
+    if not WalkStarExports(M, State, Named, Order, W) then
+    begin
+      Over := OverBudget(W);
+      Exit;
+    end;
     for X in Order do
     begin
       T := nil;
@@ -2454,6 +2482,7 @@ begin
             { taken: without "default" and the names X's own exports have }
             T := DT;
             Tables.AddOrSetValue(D, nil);
+            Inc(W.Done, 1 + Length(X.Info.LocalExports) + Length(X.Info.IndirectExports));
             T.Remove('default');
             for J := 0 to High(X.Info.LocalExports) do T.Remove(X.Info.LocalExports[J].ExportName);
             for J := 0 to High(X.Info.IndirectExports) do T.Remove(X.Info.IndirectExports[J].ExportName);
@@ -2461,7 +2490,7 @@ begin
           else
           begin
             if T = nil then T := TResolutionTable.Create;
-            MergeStarNames(X, DT, T);
+            MergeStarNames(X, DT, T, W);
             if Left = 0 then
             begin
               DT.Free;
@@ -2470,8 +2499,21 @@ begin
           end;
         end;
         if T = nil then T := TResolutionTable.Create;
-        for I := 0 to High(X.Info.LocalExports) do AddOwn(X.Info.LocalExports[I].ExportName);
-        for I := 0 to High(X.Info.IndirectExports) do AddOwn(X.Info.IndirectExports[I].ExportName);
+        for I := 0 to High(X.Info.LocalExports) do
+        begin
+          if OverBudget(W) then Break;
+          AddOwn(X.Info.LocalExports[I].ExportName);
+        end;
+        for I := 0 to High(X.Info.IndirectExports) do
+        begin
+          if OverBudget(W) then Break;
+          AddOwn(X.Info.IndirectExports[I].ExportName);
+        end;
+        if OverBudget(W) then
+        begin
+          Over := True;
+          Exit;   { T is freed below, and the tables made so far after }
+        end;
         Tables.AddOrSetValue(X, T);
         T := nil;
       finally
@@ -2493,7 +2535,7 @@ end;
 // ES2026 §16.2.1.13 GetModuleNamespace / §10.4.6.12 ModuleNamespaceCreate
 function GetNamespace(M: TModRec): TValue;
 var Names: TUnicodeStringList; Seen: TRecordSet; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
-  Table: TResolutionTable;
+  Table: TResolutionTable; Over: Boolean;
 begin
   Result := GetRoot(M, rNS);
   if IsObject(Result) then Exit;
@@ -2503,7 +2545,7 @@ begin
   Base := TempTop;
   try
     ExportedNames(M, Seen, Names);
-    Table := ResolutionTableOf(M);
+    Table := ResolutionTableOf(M, High(Int64), Over);
     O := NewObject(RootShapeFor(VNull), 0, okModuleNS);
     PushRoot(MkPtr(O));
     { the tag string made before the object is read from its root (whatever order the arguments take) }
@@ -2640,11 +2682,11 @@ end;
 
 type
   { what one link knows of a module it resolves names in: what resolving them on their own has cost so far (Spent),
-    what its resolution table costs to make as far as it was walked (Cost, all of it once Costed), and the table once
-    made (Made; Table stays nil when the export * declarations form a cycle) }
+    the budget the last try at its resolution table passed (Tried), and the table once made (Made; Table stays nil
+    when the export * declarations form a cycle) }
   TLinkTarget = class
-    Spent, Cost: Int64;
-    Costed, Made: Boolean;
+    Spent, Tried: Int64;
+    Made: Boolean;
     Table: TResolutionTable;
     destructor Destroy; override;
   end;
@@ -2655,48 +2697,15 @@ begin
   inherited Destroy;
 end;
 
-{ about what ResolutionTableOf(M) costs: for each module M's export * declarations reach, M's own among them, one,
-  its own exports and its export * declarations. The walk stops once the sum passes Limit, with Complete False: a
-  module asked only for names it exports itself then reads no more of the graph than its resolutions did. Each
-  module is counted once, and walked without recursion, as a chain may be long }
-function ResolutionTableCost(M: TModRec; Limit: Int64; out Complete: Boolean): Int64;
-var Seen: TRecordSet; Stack: TRecordList; X, D: TModRec; I: Integer;
-begin
-  Result := 0;
-  Complete := False;
-  Seen := TRecordSet.Create;
-  Stack := TRecordList.Create;
-  try
-    Seen.Append(M);
-    Stack.Add(M);
-    while Stack.Count > 0 do
-    begin
-      if Result > Limit then Exit;
-      X := Stack[Stack.Count - 1];
-      Stack.Delete(Stack.Count - 1);
-      Inc(Result, 1 + Length(X.Info.LocalExports) + Length(X.Info.IndirectExports) + Length(X.Info.StarExports));
-      for I := 0 to High(X.Info.StarExports) do
-      begin
-        D := DepOf(X, X.Info.StarExports[I]);
-        if (D <> nil) and Seen.Add(D) then Stack.Add(D);
-      end;
-    end;
-    Complete := True;
-  finally
-    Stack.Free;
-    Seen.Free;
-  end;
-end;
-
 { ResolveExport(D, Name) with a fresh resolveSet, as Resolve answers it. A module with export * declarations is
-  resolved name by name, as ResolveExport does, until those resolutions have cost what its resolution table
-  (ResolutionTableOf) costs to make; the table is made then, kept in Targets for the rest of the link, and answers
-  the names asked after. The table's cost is walked only as far as the resolutions have cost, and again once they
-  cost twice that. So n names imported through n export * cost the n names and the n modules, not their product,
-  and one name imported from each of k modules that export * one module of n names costs the k modules, not k tables
-  of n names (ADR 0338) }
+  resolved name by name, as ResolveExport does, and its resolution table (ResolutionTableOf) is tried with what those
+  resolutions have cost as its budget, again each time that cost has doubled since the last try passed its budget.
+  Once made, the table answers the rest of the link. So the tries cost at most twice the resolutions, and a table
+  costs no more than they did: n names imported through n export * cost the n names and the n modules, not their
+  product, and one name from each of k modules that export * one library of n names, or from a module whose k
+  export * each name that library, costs a few steps each, as on main, not tables of n names (ADR 0338) }
 function ResolveForLink(D: TModRec; const Name: UnicodeString; Targets: THashMap<TModRec, TLinkTarget>): TResolution;
-var T: TLinkTarget; Asked: Integer;
+var T: TLinkTarget; Asked: Integer; Over: Boolean;
 begin
   if Length(D.Info.StarExports) = 0 then Exit(Resolve(D, Name));
   if not Targets.TryGetValue(D, T) then
@@ -2704,14 +2713,10 @@ begin
     T := TLinkTarget.Create;
     Targets.Add(D, T);
   end;
-  if not T.Made and (T.Spent > 0) then
+  if not T.Made and (T.Spent > 0) and (T.Spent >= 2 * T.Tried) then
   begin
-    if not T.Costed and (T.Spent >= 2 * T.Cost) then T.Cost := ResolutionTableCost(D, T.Spent, T.Costed);
-    if T.Costed and (T.Spent >= T.Cost) then
-    begin
-      T.Table := ResolutionTableOf(D);
-      T.Made := True;
-    end;
+    T.Table := ResolutionTableOf(D, T.Spent, Over);
+    if Over then T.Tried := T.Spent else T.Made := True;
   end;
   if T.Table = nil then
   begin
