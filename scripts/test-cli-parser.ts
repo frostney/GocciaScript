@@ -5083,6 +5083,20 @@ console.log("A slash where only a punctuator can follow...");
       }
     }
 
+    // The hint fits every annotation: a return type and a `catch` binding have
+    // no `=` to compute a value after.
+    const annotationHint = "Suggestion: An annotation holds only a type: move the computation out of it";
+    for (const source of ["let a: number + 2;", "const f = (a): number + 2 => a;", "try {} catch (e: unknown + 2) {}"]) {
+      const text = spawnSync([RUNNER, "-"], {
+        stdin: new TextEncoder().encode(`${source}\n`),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const out = text.stdout.toString() + text.stderr.toString();
+      if (!out.includes(annotationHint))
+        throw new Error(`${JSON.stringify(source)} should show "${annotationHint}", got: ${out}`);
+    }
+
     // Issue #3438 second table
     const heads: { desc: string; source: string; message: string; line: number; column: number; flags: string[] }[] = [
       { desc: "a type alias's list closed twice", source: `type T<U>> = number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
