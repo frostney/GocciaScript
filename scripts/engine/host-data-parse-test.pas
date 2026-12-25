@@ -121,6 +121,9 @@ begin
     Check(not E.DefineInlineVirtualModule('number-type={"type": 7, "content": 1}', UnicodeString(Dir), Err),
       'type: a number type was taken');
     Check(Err = 'Virtual module "number-type" has an unknown type "7"', 'type: the error: ' + Err);
+    Check(not E.DefineInlineVirtualModule('null-type={"type": null, "content": 1}', UnicodeString(Dir), Err),
+      'type: a null type was taken');
+    Check(Err = 'Virtual module "null-type" has an unknown type "null"', 'type: the error: ' + Err);
     R := E.Run(UnicodeString(Dir) + '/second.js',
       'if (ran.length !== 0) throw new Error("the host ran " + ran.length + " of the script''s functions");');
     Check(R.Ok, 'type: ' + R.ErrorMessage);

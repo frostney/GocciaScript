@@ -52,8 +52,9 @@ Not chosen:
   injections and module definitions give the next run, and runs none of the script's code.
 - A JavaScript or TypeScript manifest whose descriptor inherits `type` from its prototype, rather than holding it,
   now defines a JavaScript module.
-- After a script deleted `JSON`, `InjectInlineGlobal('retries', '3', Err)` injects the number 3, where it injected
-  the string `"3"`.
+- After a script deleted `JSON`, a `.json` globals file, manifest, config or inline descriptor loads, where it failed
+  with `Cannot read globals from a .json file`, and `InjectInlineGlobal('retries', '3', Err)` injects the number 3,
+  where it injected the string `"3"`.
 - `Virtual module "<address>" has a type that is not a string` replaces the converted text for a `type` that is an
   object, a function or a symbol.
 - `scripts/engine/host-data-parse-test.pas` replaces `JSON.parse`, makes `JSON` an accessor that counts its reads,
