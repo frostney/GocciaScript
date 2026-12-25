@@ -50,7 +50,7 @@ implementation
 uses
   SysUtils, Math, SandboxVirtualFileSystem, SandboxGlob, SandboxFuzzy, SandboxShell, Goccia.Base64,
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
-  Goccia.ObjModel,
+  Goccia.ObjModel, Goccia.TypedArrays,
   Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, TextEncoding;
 
 const
@@ -282,17 +282,12 @@ begin
 end;
 
 
-{ an ArrayBuffer holding Bytes (the memory limit refuses one too large, with a RangeError) }
+{ an ArrayBuffer holding Bytes (the memory limit refuses one too large, with a RangeError), with the realm's own
+  ArrayBuffer.prototype: nothing a script did to the global ArrayBuffer is read }
 function BufferOf(const Bytes: TBytes; var Res: TValue): Boolean;
 var B: PObj; Proto: TValue;
 begin
-  if GetV(GlobalObj, AtomOf('ArrayBuffer'), Proto) and GetV(Proto, AtomPrototype, Proto) then
-  else
-  begin
-    Pending := VUndefined;
-    Proto := ObjectProto;
-  end;
-  PushRoot(Proto);
+  PushRoot(RealmArrayBufferProto);
   RootShapeFor(RootAt(TempTop - 1));
   if not HeapReserve(BufferBytes(Length(Bytes)), Length(Bytes)) then
   begin

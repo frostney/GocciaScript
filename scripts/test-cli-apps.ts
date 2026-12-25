@@ -16443,6 +16443,35 @@ await section("Runner sandbox mode: readFileSync is refused at the memory limit 
   }
 });
 
+await section("Runner sandbox mode: fs reads and writes bytes without reading the global ArrayBuffer...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          "const proto = ArrayBuffer.prototype;",
+          "let reads = 0;",
+          'Object.defineProperty(globalThis, "ArrayBuffer", { get() { reads++; throw new Error("read"); }, configurable: true });',
+          'fs.writeFileSync("/out.bin", new Uint8Array([1, 2, 3]));',
+          'const bytes = fs.readFileSync("/out.bin");',
+          'console.log(reads, Object.getPrototypeOf(bytes.buffer) === proto, bytes.join(","));',
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const stdout = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || stdout !== "0 true 1,2,3")
+      throw new Error(`Sandbox mode fs should make its buffers with the realm's ArrayBuffer.prototype and read no global, expected "0 true 1,2,3", got ${proc.exitCode}: ${stdout} ${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: aliases and import maps resolve sandbox module paths...", async () => {
   const tmp = makeNativeTmp();
   try {
