@@ -17695,6 +17695,13 @@ begin
     if PreviousEndsType and IsStatementKeywordToken(Token.TokenType) and
        not StartsNextMember then
       RaiseUnexpectedAfterType(SSuggestStatementAfterType);
+    // `static` and a decorator's `@` neither continue a type nor start one:
+    // after a complete type they start the class's next member or a decorated
+    // declaration, which a missing ';' would erase with the type (`x: number`
+    // and then `static { init(); }` on the next line).
+    if PreviousEndsType and (Token.TokenType in [gttStatic, gttAt]) and
+       not StartsNextMember then
+      RaiseUnexpectedAfterType(SSuggestMemberAfterType);
 
     PreviousMeaningful := Token;
     Inc(I);

@@ -3152,6 +3152,18 @@ console.log("Class member modifiers, declare fields and a field's definite assig
       "Unexpected", 1, 21],
     ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
       "Unexpected", 2, 1],
+    // `static` or a decorator after a typed field starts the next member,
+    // which a missing ';' would erase with the type.
+    ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],
+      'Unexpected "static" after the type "number"', 3, 1],
+    ["a static field on the line after a typed field without ASI", "class C { x: number\nstatic y = 1\n}\n", [],
+      'Unexpected "static" after the type "number"', 2, 1],
+    ["static after a variable's type", "let x: number static = 1;\n", [],
+      'Unexpected "static" after the type "number"', 1, 15],
+    ["a decorator after a typed field under ASI", "const dec = (v) => v;\nclass C { x: number @dec\nm() {} }\n", ASI,
+      'Unexpected "@" after the type "number"', 2, 21],
+    ["a decorator after a variable's type under ASI", "const dec = (v) => v;\nlet y: number @dec\nclass D {}\n", ASI,
+      'Unexpected "@" after the type "number"', 2, 15],
 
     // `declare` (#2727): what TypeScript's output for it would drop, and the
     // members TypeScript's checker refuses it on (TS1031, TS1243, TS18019).

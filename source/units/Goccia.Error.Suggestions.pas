@@ -138,6 +138,7 @@ const
   SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
+  SSuggestMemberAfterType = 'The type ends here: add a '';'' before the member or declaration that follows it';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';

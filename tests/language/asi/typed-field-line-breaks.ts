@@ -29,6 +29,17 @@ describe("typed fields under ASI", () => {
     expect(Object.keys(new C())).toEqual(["x"])
   });
 
+  test("a static block and a static field on the lines after typed fields", () => {
+    const log: string[] = [];
+    class C { x: number
+      static { log.push("block"); }
+      y: string
+      static z = 1 }
+    expect(log).toEqual(["block"]);
+    expect(Object.keys(new C())).toEqual(["x", "y"]);
+    expect(C.z).toBe(1);
+  });
+
   test("a definite assignment assertion before a line break", () => {
     class C { x!: number
       y = 1 }
