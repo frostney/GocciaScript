@@ -2133,7 +2133,7 @@ begin
 end;
 
 function JH_GetElem(Fr: PFrame; I: QWord): Boolean;
-var R: PValue; A, CI: Integer; VA, VB, V: TValue; O: PObj; E: PValueArray; Done: Boolean;
+var R: PValue; A, CI: Integer; VA, VB, V: TValue; O: PObj; E: PValueArray; Key: PStr; Done: Boolean;
 begin
   R := @VStack[Fr^.Base];
   A := (I shr 8) and $FFFF;
@@ -2158,7 +2158,8 @@ begin
   else if IsString(VB) and IsObject(VA) then
   begin
     { a name as the key (babel's t.ALIAS_KEYS[type]): the megamorphic get cache }
-    Result := KeyedMegaGet(ObjOf(VA), VA, Atomize(StrOf(VB)), V, Done);
+    if not AtomizeChecked(StrOf(VB), Key) then Exit(False);
+    Result := KeyedMegaGet(ObjOf(VA), VA, Key, V, Done);
     if Done then
     begin
       if Result then VStack[Fr^.Base + A] := V;
