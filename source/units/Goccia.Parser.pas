@@ -13649,6 +13649,7 @@ var
   LexError: Boolean;
   HasReturnType: Boolean;
   TypeStart, TypeEnd: Integer;
+  ParameterStarts, HasTypeSyntax: Boolean;
 begin
   // Probe the parenthesized group for an arrow, then rewind the parser cursor.
   // The tokens scanned here are kept for the real parse to reuse instead of
@@ -13690,6 +13691,11 @@ begin
 
       // Look for parameter list patterns. Check the depth before peeking so a
       // failed arrow probe does not lex the following expression token.
+      // After `(a: T` or `(a? =`, which start no expression, a default that
+      // cannot be skipped is still read as one, so that its own error is
+      // reported where it stands.
+      ParameterStarts := True;
+      HasTypeSyntax := False;
       while ParenCount > 0 do
       begin
         CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -13712,15 +13718,17 @@ begin
               if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
               begin
                 Advance;
+                HasTypeSyntax := HasTypeSyntax or ParameterStarts;
                 CollectTypeAnnotation([gttAssign, gttRightParen, gttComma]);
               end;
               if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
               begin
                 Advance;
                 if not SkipArrowDefaultExpression then
-                  Exit;
+                  Exit(HasTypeSyntax);
               end;
-              if CheckWithLexicalGoal(gttComma, glgInputElementDiv) then
+              ParameterStarts := CheckWithLexicalGoal(gttComma, glgInputElementDiv);
+              if ParameterStarts then
                 Advance;
             end;
           gttSpread:
@@ -13741,19 +13749,25 @@ begin
             begin
               Advance;
               if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) then
+              begin
                 Advance;
+                HasTypeSyntax := HasTypeSyntax or (ParameterStarts and
+                  CheckWithLexicalGoal(gttAssign, glgInputElementDiv));
+              end;
               if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
               begin
                 Advance;
+                HasTypeSyntax := HasTypeSyntax or ParameterStarts;
                 CollectTypeAnnotation([gttAssign, gttRightParen, gttComma]);
               end;
               if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
               begin
                 Advance;
                 if not SkipArrowDefaultExpression then
-                  Exit;
+                  Exit(HasTypeSyntax);
               end;
-              if CheckWithLexicalGoal(gttComma, glgInputElementDiv) then
+              ParameterStarts := CheckWithLexicalGoal(gttComma, glgInputElementDiv);
+              if ParameterStarts then
                 Advance;
             end;
           gttComma:
@@ -15358,6 +15372,20 @@ var
       Inc(UnitCount);
     end;
 
+    // Called right after the scan passed an opening bracket. Nothing between
+    // the brackets of a recorded group adds a unit or ends the scan, so the
+    // bracket that closes it comes next.
+    procedure StepToRecordedClose;
+    var
+      CloseIndex: Integer;
+    begin
+      if not AUseLexer then
+        Exit;
+      CloseIndex := FTokens.GroupClose(ScanIndex - 1);
+      if CloseIndex > ScanIndex then
+        ScanIndex := CloseIndex;
+    end;
+
     function CanBeArrowParameterRange(const AFirstUnit,
       ALastUnit: Integer): Boolean;
     const
@@ -15431,6 +15459,8 @@ var
             ProbeToken := FTokens[ScanIndex];
           end;
           ProbeType := ProbeToken.TokenType;
+          if AArrowProbe then
+            CountArrowProbeToken;
 
           if Depth = 0 then
           begin
@@ -15507,6 +15537,8 @@ var
             PreviousProbeToken := ProbeToken;
             PreviousProbeType := ProbeType;
             Inc(ScanIndex);
+            if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+              StepToRecordedClose;
             Continue;
           end;
 
@@ -15849,6 +15881,8 @@ var
           PreviousProbeToken := ProbeToken;
           PreviousProbeType := ProbeType;
           Inc(ScanIndex);
+          if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+            StepToRecordedClose;
         end;
       except
         on E: TGocciaLexerError do
@@ -16492,7 +16526,7 @@ begin
         // Every stop test and type-state transition runs at LocalStack.Count = 0
         // (or OpenAngleRun > 0), and a recorded group's brackets pair up inside
         // it, so stepping straight to its closer leaves both stacks and all
-        // outer state unchanged (ADR 0264).
+        // outer state unchanged (ADR 0333).
         if AUseLexer and AArrowProbe and
            (TokenType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
         begin
@@ -22750,7 +22784,7 @@ end;
 
 // Whether an operator or punctuator requires an expression operand immediately
 // after it. Shared by TokenExpectsFollowingOperand, ClassifyForHead and
-// SkipAssignmentExpressionForProbe.
+// SkipTypeExpression.
 function TGocciaParser.TokenRequiresFollowingOperand(
   const ATokenType: TGocciaTokenType): Boolean;
 begin

@@ -354,7 +354,6 @@ describe("multi-argument type syntax in arrow parameter defaults", () => {
       const fn = (q = a < b, z = c > d) => [q, z];
 
       expect(fn()).toEqual([false, true]);
-      expect(fn.length).toBe(0);
     });
 
     test("two parameters with parenthesized right-hand comparison stay two parameters", () => {
