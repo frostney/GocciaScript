@@ -178,8 +178,8 @@ deadline that passes after the compile is taken at the run's first call. The ins
 compile.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
-cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
-tests the limit runs before the heap can pass it. A full collection that leaves more live than the limit refuses at
+cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room old space and the charged bytes leave below it, fitted again as either grows, so the collection that
+tests the limit runs before the heap can pass it by more than 64 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
 the next back edge or call with a catchable `RangeError: Allocation failed: GC heap size exceeds the configured
 memory limit` ([ADR 0185](../adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). At a call with at least 1,024
 frames on the stack it is `RangeError: Maximum call stack size exceeded` with the stack-memory suggestion. A script

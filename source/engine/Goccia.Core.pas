@@ -337,6 +337,10 @@ procedure CollectMajor;
   NURSERY_MIN_ROOM), so that the collection that tests the limit runs before the heap can pass it. Never below the
   cells allocated already (IsYoung tests against the bound); a minor collection applies it to the emptied nursery }
 procedure NurseryFitCeiling;
+{ NurseryFitCeiling's bound after old space or the charged bytes grew without a minor collection (a cell born old, a
+  charge): lowered to the room they leave, never raised and never below the cells allocated already, so the nursery's
+  used part does not take the heap past HeapCeiling before the next collection tests it }
+procedure NurseryFitDown;
 const
   NURSERY_MIN_ROOM = 64 * 1024;
 threadvar
@@ -1359,6 +1363,8 @@ begin
   TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
   TempTop := 0;
+  { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
+  NurseryFitDown;
 end;
 
 
@@ -1445,16 +1451,19 @@ begin
     end;
     { direct old-space allocation still counts toward the major trigger, with the bytes AllocOld charges for it: a
       small cell's size class (2,064 bytes take 4,096), so that a cell the test let through does not find the heap
-      over the limit once it is made, and refuse with no collection before it }
+      over the limit once it is made, and refuse with no collection before it. The limit's test counts the nursery's
+      used part as well: the cell joins old space while those bytes are still held }
     OldSize := Size;
     if OldSize <= LARGE_LIMIT then OldSize := ClassSizes[ClassOf[OldSize shr 3]];
     if (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
-       OverCeiling(OldSize) then
+       OverCeiling(OldSize + (NurseryTop - NurseryStart)) then
     begin
       CollectMinor;
       CollectMajor;
     end;
     Result := AllocOld(Size, Kind);
+    { the room the nursery's bound was fitted to is smaller by the cell }
+    NurseryFitDown;
     { born old: the stores that fill it (a rest parameter's or an arguments array's elements, copied without a
       write barrier as into a young cell) may put young values in it, so it starts remembered }
     if (Kind = ckValueArray) or (Kind = ckObject) then Remember(Result);
@@ -1778,6 +1787,20 @@ begin
   NurseryLimit := Lim;
 end;
 
+procedure NurseryFitDown;
+var Room: Int64; Lim, Top: PByte;
+begin
+  if (HeapCeiling <= 0) or InMinor then Exit;
+  Room := HeapCeiling - GCOldBytes;
+  Room := Room - HeapChargedExternalBytes;
+  if Room < NURSERY_MIN_ROOM then Room := NURSERY_MIN_ROOM;
+  if Room >= NurseryLimit - NurseryStart then Exit;
+  Lim := NurseryStart + Room;
+  Top := NurseryTop;
+  if Lim < Top then Lim := Top;
+  NurseryLimit := Lim;
+end;
+
 procedure CollectMinor;
 var I: Integer; C: PCell; Used: Int64;
 begin
@@ -1964,6 +1987,7 @@ begin
   if Permanent then Inc(PermBytes, Delta);
   Ceiling := HeapCeiling;
   if (Delta <= 0) or (Ceiling <= 0) or (AbortKind = 3) then Exit;
+  NurseryFitDown;
   Now := HeapUsedBytes + HeapChargedExternalBytes;
   if (Now > Ceiling) and (Now > ChargeCheckAt) and not ChargePending then
   begin
@@ -2032,6 +2056,7 @@ begin
   ReserveRefusedBytes := 0;   { (a smaller retry that fits: the native recovered, so no refusal reached the script) }
   Inc(EngineExternalBytes, ABytes);
   Inc(FBytes, ABytes);
+  NurseryFitDown;
 end;
 
 procedure THeapExternalCharge.Release(const ABytes: Int64);
@@ -2048,6 +2073,7 @@ end;
 procedure HeapExternalAdd(Delta: Int64);
 begin
   InterLockedExchangeAdd64(HeapExternalBytes, Delta);
+  if Delta > 0 then NurseryFitDown;
 end;
 
 { whether Size more bytes of old space take the heap past HeapCeiling: then a full collection runs first, and the
@@ -3698,6 +3724,7 @@ begin
     { (remembered as AllocCell's old-born cells are: what fills it may be young) }
     C := AllocOld(Size, ckObject);
     Remember(C);
+    NurseryFitDown;
     Inc(GCAllocatedBytes, C^.Size);
     if HeapUsedBytes > GCPeakBytes then GCPeakBytes := HeapUsedBytes;
   end;
