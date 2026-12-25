@@ -8,9 +8,9 @@
 
 ## Context
 
-A script may use the native stack of its thread down to a margin of 512 KiB before its calls throw a `RangeError`. That
+A script may use the native stack of its thread down to a margin of up to 512 KiB before its calls throw a `RangeError`. That
 margin is sized for the engine's own built-ins. A script can catch the error and call a native of the host's from there,
-with about 600 KiB of the stack left. A native that recurses on its own, such as one that walks a nested document, can
+with about 600 KiB of a larger stack left. A native that recurses on its own, such as one that walks a nested document, can
 need more than that and then ends the process. The host cannot prevent it: `MaxFrames` counts frames, and how much of the
 stack a frame takes depends on how the call was made.
 
