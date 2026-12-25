@@ -684,13 +684,13 @@ begin
           (TransitionCount < ICU_MAX_TRANSITION_COUNT) do
     begin
       Status := ICU_SUCCESS;
-      Goccia.ICU.SetMillis(Calendar, EpochSecondsToICUMilliseconds(CurrentEpochSeconds), Status);
+      ICU.SetMillis(Calendar, EpochSecondsToICUMilliseconds(CurrentEpochSeconds), Status);
       if not ICUSucceeded(Status) then
         Exit;
 
       Status := ICU_SUCCESS;
       TransitionMilliseconds := 0;
-      if not Goccia.ICU.GetTimeZoneTransitionDate(Calendar, ICU_TZ_TRANSITION_NEXT,
+      if not ICU.GetTimeZoneTransitionDate(Calendar, ICU_TZ_TRANSITION_NEXT,
         TransitionMilliseconds, Status) then
         Break;
 
@@ -713,7 +713,7 @@ begin
 
     Result := True;
   finally
-    Goccia.ICU.CloseCalendar(Calendar);
+    ICU.CloseCalendar(Calendar);
   end;
 end;
 
@@ -732,7 +732,7 @@ begin
 
   FillChar(Buffer, SizeOf(Buffer), 0);
   Status := ICU_SUCCESS;
-  ResultLength := Goccia.ICU.GetDefaultTimeZone(@Buffer[0], ICU_TIMEZONE_ID_CAPACITY, Status);
+  ResultLength := ICU.GetDefaultTimeZone(@Buffer[0], ICU_TIMEZONE_ID_CAPACITY, Status);
   if (not ICUSucceeded(Status)) or (ResultLength <= 0) or
      (ResultLength >= ICU_TIMEZONE_ID_CAPACITY) then
     Exit;
