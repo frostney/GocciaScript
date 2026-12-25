@@ -69,6 +69,13 @@ describe("a '<' after new that stays relational in JavaScript", () => {
     expect(new Comparable < class extends Comparable {} ? u : v > (v)).toBe(false);
   });
 
+  test("unless what is in the brackets is a type too", () => {
+    // prettier-ignore
+    expect(new Comparable < (b) > (v)).toBeInstanceOf(Comparable);
+    // prettier-ignore
+    expect((new Comparable < (b)) > (v)).toBe(false);
+  });
+
   test("with a comparison in parentheses", () => {
     // prettier-ignore
     expect(new Comparable < (b < u) > (v)).toBe(false);

@@ -338,13 +338,15 @@ function compileCounters(tmp: string, base: string, extension: string, text: str
  *
  * A chain with a closing part nests: every `<` has a `>` and an argument
  * list, and only the innermost is a type argument list. Each outer one holds
- * the construction or call around the next, which is no type. */
+ * the construction or call around the next, which is no type. Without a `>`
+ * the brackets hold the next `<`. */
 export function verifyTypeArgumentProbeBound(): void {
   const tmp = mkdtemp("goccia-type-argument-probes-");
   try {
-    // The file extension, one link of the chain, what ends the chain, and
-    // what closes each link.
-    const chains: [string, string, string, string?][] = [
+    // The file extension, one link of the chain, what ends the chain, what
+    // closes each link, and the shorter length, which is less for links that
+    // nest in the parser and so count towards its nesting limit.
+    const chains: [string, string, string, string?, number?][] = [
       ["js", "new A < ", "0"],
       ["js", "new A < ", "b + 1"],
       ["js", "new A < ", "b ? 1 : 2"],
@@ -365,14 +367,17 @@ export function verifyTypeArgumentProbeBound(): void {
       ["js", "new A < ", "1", " > (0), y - 1"],
       ["ts", "new A < ", "1", " > (0), y ? 1 : 2"],
       ["ts", "a < ", "1", " > (0), y ? 1 : 2"],
+      ["js", "new A < (", "b", ")", 250],
+      ["ts", "a < (", "b - 1", ")", 250],
+      ["ts", "a < { x: [", "b - 1", "] }", 250],
     ];
-    for (const [extension, link, tail, closing = ""] of chains) {
-      const [short, long] = [1000, 2000].map((length) =>
+    for (const [extension, link, tail, closing = "", shorter = 1000] of chains) {
+      const [short, long] = [shorter, shorter * 2].map((length) =>
         compileCounters(tmp, `chain-${length}`, extension,
           `const chain = () => (${link.repeat(length)}${tail}${closing.repeat(length)});\n`,
           `a chain of "${link}" ending in "${tail}${closing}" (.${extension})`).typeArgumentProbeTokens);
       if (!(short > 0) || long > short * 2.5)
-        throw new Error(`a chain of "${link}" ending in "${tail}${closing}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at 1000 links, ${long} at 2000`);
+        throw new Error(`a chain of "${link}" ending in "${tail}${closing}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at ${shorter} links, ${long} at ${shorter * 2}`);
     }
   } finally {
     clean(tmp);

@@ -82,6 +82,11 @@ describe("a '<' after a name that stays relational", () => {
     expect(results).toEqual([false, false, false, true, true]);
   });
 
+  test("with an arrow function that has a default, which no function type has", () => {
+    // prettier-ignore
+    expect(a < ((x = 1) => b) > (v)).toBe(false);
+  });
+
   test("with a class expression in a conditional", () => {
     // prettier-ignore
     expect(1 < class extends Comparable {} ? u : v > (v)).toBe(false);

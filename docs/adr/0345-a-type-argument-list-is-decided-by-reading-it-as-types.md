@@ -21,18 +21,24 @@ have turned types away, because many tokens, such as `new`, `-`, `?` and `as`, s
 - **The reader knows the type forms TypeScript accepts in a list,** apart from those that
   [Type annotations](../type-annotations.md#angle-brackets-and-jsx) names. A form that only TypeScript's parser takes
   and its checker always reports is not read.
-- **Every list that is read goes through the same reader:** a call's in a TypeScript file, and a `new` expression's in
+- **Every list in an expression goes through the same reader:** a call's in a TypeScript file, and a `new` expression's in
   a JavaScript file too. Two things differ: which tokens may follow the list, and that a template literal type with
   substitutions is a type in TypeScript files alone.
-- **All that the reader reads a second time is a name or a destructuring pattern,** neither of which holds a type, so a
-  list costs tokens in proportion to its length.
+- **The reader never reads a type twice.** Where it has to look ahead and go back, it goes back over a word or two, or
+  over a destructuring pattern, whose computed keys are a name or a literal for that reason. So a list costs tokens in
+  proportion to its length.
 - **What each `<` opens is remembered by its offset.** It is recorded as nothing when the reader reaches it and
   corrected when its list closes, so one that ends in an expression, in a lexer error or past the nesting limit needs
-  no record of its own. A chain of `<` stays linear.
-- **Types nest as deep as the parser's own limit allows,** not to a limit of the reader's.
+  no record of its own. A chain of `<` stays linear where the parser reads it for the first time. Inside a group it has
+  read ahead, such as a parameter's default, the record does not apply and the cost grows with the square, as before.
+- **Types nest as deep as the parser's own limit allows,** 1024 levels, not to a limit of the reader's.
+- **A JSX element's type arguments keep their own rule:** after a tag name no comparison is possible, so only the
+  brackets are paired.
 
 ## Consequences
 
+- When a chain of `<` nests past the limit, the lists in it compare without being read on their own. That takes about a
+  thousand of them.
 - `a < -1 > (c)` in a TypeScript file is a call, as in TypeScript, since `-1` is a literal type.
 - A new type form in TypeScript has to be added to the reader. Until then a list that holds it is read as an
   expression, which most often is a `SyntaxError`.

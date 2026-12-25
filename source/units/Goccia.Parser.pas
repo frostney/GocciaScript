@@ -18924,8 +18924,11 @@ var
           AdvanceType;
         Exit;
       end;
-      Result := PeekIsName or
-        (PeekType in [gttString, gttNumber, gttBigInt, gttTemplate]);
+      if SkipToken(gttMinus) then
+        Result := PeekType in [gttNumber, gttBigInt]
+      else
+        Result := PeekIsName or
+          (PeekType in [gttString, gttNumber, gttBigInt, gttTemplate]);
       if not Result then
         Exit;
       AdvanceType;

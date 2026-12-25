@@ -485,7 +485,7 @@ describe("type arguments of each type form", () => {
   });
 
   test("a destructured parameter with a computed key", () => {
-    expect(id<({ [key]: a, ["b"]: [c], [Symbol.iterator]: d }: Pair) => void>(1)).toBe(1);
+    expect(id<({ [key]: a, ["b"]: [c], [Symbol.iterator]: d, [-1]: e }: Pair) => void>(1)).toBe(1);
   });
 
   test("a predicate on a parameter named asserts", () => {
