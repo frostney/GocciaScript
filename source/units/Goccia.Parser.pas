@@ -953,7 +953,7 @@ type
     procedure RaiseSlashNotTypeSyntax;
     procedure RaiseOperatorAfterType(const AStartIndex, APreviousIndex: Integer);
     procedure SkipDeclarationTypeList(var ABracketStack: TTypeBracketStack;
-      const AStartIndex: Integer);
+      const AStartIndex: Integer; const AContext: TGocciaTypeGrammarContext);
     procedure SkipHeritageNameList(var ABracketStack: TTypeBracketStack;
       const AStartIndex: Integer; const AAfterKeywordMessage,
       ANameSuggestion, AEndMessage, AEndSuggestion,
@@ -6021,6 +6021,8 @@ begin
     parameter list and never revisits the list, so this is the only place it
     can be checked. }
   ValidateTypeSyntaxTokens(SavedCurrent, GenericParametersEnd);
+  CheckSkippedTypeGrammar(SavedCurrent, GenericParametersEnd,
+    tgcTypeParameters);
 
   if Assigned(AAsyncToken) then
   begin
@@ -9291,8 +9293,14 @@ begin
      Check(gttLet) then
     Advance;
 
+  // The list is a function's, which the head has committed to, as a
+  // function that is not skipped has (ADR 0356).
   if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+  begin
+    StartIndex := FCurrent;
     CollectGenericParameters;
+    CheckSkippedTypeGrammar(StartIndex, FCurrent, tgcTypeParameters);
+  end;
 
   // The head reads as a function's head that is not skipped does: no
   // expression starts after the name or the type parameters, and a token there
@@ -12751,6 +12759,7 @@ begin
       begin
         TypeStart := FCurrent;
         CollectGenericParameters;
+        CheckSkippedTypeGrammar(TypeStart, FCurrent, tgcTypeArguments);
         AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
           TypeStart, FCurrent));
       end;
@@ -18765,6 +18774,9 @@ begin
   ATypeRanges := TypeRangesBetween(tsAnnotation, StartIndex, FCurrent);
 end;
 
+// The type parameter list of a class, a function or a method at the cursor,
+// if it has one, held to the type grammar (ADR 0356): every caller has
+// committed to the declaration, and the list is erased with its types.
 function TGocciaParser.CollectGenericParameters(
   out ATypeRanges: TGocciaTypeRangeArray): string;
 var
@@ -18772,6 +18784,8 @@ var
 begin
   StartIndex := FCurrent;
   Result := CollectGenericParameters;
+  if FCurrent > StartIndex then
+    CheckSkippedTypeGrammar(StartIndex, FCurrent, tgcTypeParameters);
   ATypeRanges := TypeRangesBetween(tsTypeParameters, StartIndex, FCurrent);
 end;
 
@@ -20466,11 +20480,12 @@ end;
 // list there (see DeclarationHeadLeftShiftReading).
 //
 // A type parameter list or a type argument list is stepped as the type
-// scanners step one, from its '<' to the '>' that closes it, and what it holds
-// is not checked. An object type in a type parameter's default or constraint,
-// `interface Box<T = {}>`, or in a type argument,
-// `interface Box extends Base<{ id: string }>`, is therefore not taken for the
-// body. Template literal types are skipped whole: the '}' that closes a
+// scanners step one, from its '<' to the '>' that closes it, and then read by
+// the type grammar (ADR 0356), as the body is from its '{'. An object type in
+// a type parameter's default or constraint, `interface Box<T = {}>`, or in a
+// type argument, `interface Box extends Base<{ id: string }>`, is therefore
+// not taken for the body, and code inside either, `Base<f()>`, is a
+// SyntaxError where it stands (#2828). Template literal types are skipped whole: the '}' that closes a
 // substitution would otherwise count as a brace (see SkipTemplateLiteral).
 // The head is read in one pass, so the skip takes time in proportion to the
 // declaration's length.
@@ -20482,8 +20497,7 @@ end;
 //
 // Two other readers walk a heritage list. CollectImplementsClause reads a
 // class's `implements` list with the same grammar and messages, but keeps the
-// clause's text, checks its type arguments (`implements A<>` is refused there
-// and erased here, #2828) and checks each first name as strict code's binding,
+// clause's text and checks each first name as strict code's binding,
 // since a class is strict code; an interface's name binds nothing, so only
 // `debugger` and escaped reserved words are refused here, as in an ambient
 // declaration's name. An ambient class's `implements` list
@@ -20503,7 +20517,7 @@ begin
   StartIndex := FCurrent;
 
   if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-    SkipDeclarationTypeList(BracketStack, StartIndex);
+    SkipDeclarationTypeList(BracketStack, StartIndex, tgcTypeParameters);
 
   if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
     SkipHeritageNameList(BracketStack, StartIndex,
@@ -20541,14 +20555,16 @@ begin
 end;
 
 // Steps over the type parameter or type argument list whose '<' is at the
-// cursor, to the token after the '>' that closes it, without checking what it
-// holds (#2828). ABracketStack and AStartIndex are the head's, as
-// StepTypeScannerToken takes them.
+// cursor, to the token after the '>' that closes it, and reads what it holds
+// by the type grammar in AContext (ADR 0356, #2828). ABracketStack and
+// AStartIndex are the head's, as StepTypeScannerToken takes them.
 procedure TGocciaParser.SkipDeclarationTypeList(
-  var ABracketStack: TTypeBracketStack; const AStartIndex: Integer);
+  var ABracketStack: TTypeBracketStack; const AStartIndex: Integer;
+  const AContext: TGocciaTypeGrammarContext);
 var
-  SkippedStart: Integer;
+  SkippedStart, ListIndex: Integer;
 begin
+  ListIndex := FCurrent;
   repeat
     // Excess `>` in `interface I<T>>= 2 {}` or `interface I<T>> {}` closes
     // the list so the head reports the leftover token (#3137).
@@ -20561,6 +20577,7 @@ begin
       Advance;
   until ABracketStack.Count = 0;
   CheckUnclosedTypeBracket(ABracketStack);
+  CheckSkippedTypeGrammar(ListIndex, FCurrent, AContext);
 end;
 
 // Reads a heritage list that is erased, from the token after its keyword to
@@ -20605,7 +20622,7 @@ begin
       Advance;
     end;
     if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-      SkipDeclarationTypeList(ABracketStack, AStartIndex);
+      SkipDeclarationTypeList(ABracketStack, AStartIndex, tgcTypeArguments);
     AfterComma := MatchWithLexicalGoal(gttComma, glgInputElementDiv);
   until not AfterComma;
   if Check(gttExtends) then
@@ -20815,6 +20832,7 @@ end;
 // class that is not ambient: `extends A<B>.C` stops at the `.` (#3115).
 procedure TGocciaParser.SkipAmbientClassExtendsExpression;
 var
+  ListIndex: Integer;
   HasPrimary: Boolean;
   CurrentType: TGocciaTokenType;
   OpenToken: TGocciaToken;
@@ -20948,7 +20966,9 @@ begin
           SkipTemplateLiteral;
         gttLess:
           begin
+            ListIndex := FCurrent;
             CollectGenericParameters;
+            CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeArguments);
             // Type arguments end the expression unless a call or a tagged
             // template follows them, which is where a class that is not
             // ambient reads them as part of its `extends` expression
@@ -21046,7 +21066,11 @@ begin
       Advance;
 
     if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    begin
+      ListIndex := FCurrent;
       CollectGenericParameters;
+      CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeParameters);
+    end;
 
     if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
       SkipAmbientClassExtendsExpression;
@@ -21556,6 +21580,7 @@ begin
     ListIndex := FCurrent;
     CollectGenericParameters(True);
     ValidateTypeSyntaxTokens(ListIndex, FCurrent);
+    CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeParameters);
   end;
   if not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
   begin
