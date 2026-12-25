@@ -3765,7 +3765,7 @@ begin
       Exit;
     end;
     { (looking for a private element or a built-in's slot takes a look at each key) }
-    if (Kinds = 0) and HasBuiltinSlot(O) then Kinds := SLOT_PRIVATE shl SLOT_SHIFT;
+    if ((Kinds shr SLOT_SHIFT) = 0) and HasBuiltinSlot(O) then Kinds := Kinds or (SLOT_PRIVATE shl SLOT_SHIFT);
     if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) = 2) then
     begin
       if O^.OKind <> okProxy then
@@ -3789,7 +3789,9 @@ begin
             if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
             Key := S^.Keys[I];
             if ((S^.PFlags[I] and pfEnumerable) = 0) or ((Key^.Hdr.Extra and not kfSymbol) <> 0) then Continue;
-            if Indexed and ((Key^.Hdr.Extra and kfSymbol) = 0) and IndexFromString(Key, Idx) then Continue;
+            { (a String object's shape holds only the indices past its characters, which are keys) }
+            if (O^.OKind in [okArray, okTypedArray]) and ((Key^.Hdr.Extra and kfSymbol) = 0) and
+              IndexFromString(Key, Idx) then Continue;
             Kinds := Kinds or OWN_KEYED;
             Break;
           end;

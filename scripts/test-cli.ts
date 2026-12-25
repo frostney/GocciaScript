@@ -2530,7 +2530,7 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     writeFileSync(path, [
       "let base = 1e8; let r = 0;",
       "while (r < 8) {",
-      "  try { const a = []; a.length = 4e9; let i = 0; while (i < 5e7) { a[base + i] = 0; i++; } } catch (e) { console.log('round', r, e.name); }",
+      "  try { const a = []; a.length = 4e9; let i = 0; while (i < 5e7) { a[base + i] = 0; i++; } } catch (e) { console.log('round', r, e.message); }",
       "  base += 5e7; r++;",
       "}",
       "console.log('done');",
@@ -2538,7 +2538,8 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     ].join("\n"));
     const retry = await runWithPeakRss([RUNNER, `--max-memory=${ceiling}`, "--compat-while-loops", "--timeout=60000", path]);
     const everyRoundCaught = retry.exitCode === 0 && retry.output.includes("done") &&
-      [0, 1, 2, 3, 4, 5, 6, 7].every((r) => retry.output.includes(`round ${r} RangeError`));
+      [0, 1, 2, 3, 4, 5, 6, 7].every((r) =>
+        retry.output.includes(`round ${r} Allocation failed: GC heap size exceeds the configured memory limit`));
     const endedByRefusal = retry.exitCode === 1 &&
       retry.output.includes("Allocation failed: GC heap size exceeds the configured memory limit");
     if (!everyRoundCaught && !endedByRefusal)
@@ -6559,7 +6560,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       throw new Error(`Format specifiers should print:\n${expectedSpecifiers}\ngot (exit ${specifiersRun.exitCode}):\n${specifiersOut}${specifiersRun.stderr.toString()}`);
     // a script that replaces the globals and the prototype methods the formatting would use changes nothing about
     // how it formats, and a replaced method is the script's code, so it is not called: %d of an array whose join was
-    // replaced prints NaN and %s of a function whose toString was replaced prints it as the console does
+    // replaced prints NaN and %s of a function whose toString was replaced prints it as the console does, where
+    // Node calls the replaced toString and prints replaced
     const replaced = join(tmp, "specifiers-replaced.js");
     writeFileSync(
       replaced,
@@ -6580,7 +6582,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // An object prints after its class's name, as Node 24 names it (#3493): a class and a subclass, a null
     // prototype, a Symbol.toStringTag, a promise and its state, weak collections, iterators with what is left in
     // them, a proxy as its target, boxed values, binary data, subclasses of built-ins, namespaces such as Math,
-    // built-in prototypes, URL, URLSearchParams, Headers and Intl. The expected lines are Node's for the same script
+    // built-in prototypes, URL, URLSearchParams, Headers and Intl, an array whose prototype has no Symbol.iterator,
+    // and a class that extends a proxy. The expected lines are Node's for the same script
     // at --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. One part
     // differs from Node: an instance whose prototype was set to null prints as [Object: null prototype], where V8
     // still names it by the class that made it ([A: null prototype]), which nothing left on the object records.
@@ -6619,6 +6622,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "console.log(new URL(\"https://a.example/p?q=1#h\"), new URLSearchParams(\"a=1&b=2\"), { u: { v: { w: new URL(\"https://b.example/\") } } });",
         "console.log(new Headers([[\"a\", \"1\"], [\"b\", \"2\"]]));",
         "console.log(new Intl.Locale(\"en-GB\"), { l: new Intl.Locale(\"en\") });",
+        "class K {} const ka = Object.setPrototypeOf([3, , 5], K.prototype); console.log(ka, Object.setPrototypeOf(new Float32Array([1]), K.prototype), { a: { b: { ka } } });",
+        "console.log(Object.defineProperty(new WeakMap(), \"x\", { get() { return 1; }, enumerable: true }));",
+        "const s5 = new String(\"ab\"); s5[5] = 1; console.log({ a: { b: { s5 } } }, s5);",
+        "class PB extends new Proxy(class Base {}, {}) {} class MyH extends Headers {} console.log(new PB(), new MyH([[\"a\", \"1\"]]));",
         "",
       ].join("\n"),
     );
@@ -6646,6 +6653,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "URL { href: 'https://a.example/p?q=1#h', origin: 'https://a.example', protocol: 'https:', username: '', password: '', host: 'a.example', hostname: 'a.example', port: '', pathname: '/p', search: '?q=1', searchParams: URLSearchParams { 'q' => '1' }, hash: '#h' } URLSearchParams { 'a' => '1', 'b' => '2' } { u: { v: { w: URL {} } } }",
       "Headers { a: '1', b: '2' }",
       "Locale [Intl.Locale] {} { l: Locale [Intl.Locale] {} }",
+      "K { '0': 3, '2': 5 } K { '0': 1 } { a: { b: { ka: [K] } } }",
+      "WeakMap { <items unknown>, x: [Getter] }",
+      "{ a: { b: { s5: [String] } } } [String: 'ab'] { '5': 1 }",
+      "PB {} Headers { a: '1' }",
       "",
     ].join("\n");
     const namesRun = await $`${RUNNER} --inspect-depth=3 ${names}`.nothrow().quiet();

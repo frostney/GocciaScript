@@ -44,15 +44,17 @@ value's code.
   need no internal slot of the receiver. Wherever the conversion would call anything else, `%s` prints the object as
   the console prints it one level deep, and `%d`, `%i` and `%f` print `NaN`. Node's choice between `String` and
   `util.inspect` for `%s` is made the same way, from data properties.
-- **A conversion that would throw does not raise**: `%d` of `Object.create(null)` prints `NaN` and `%s` of a boxed
-  symbol its console form, where Node throws a `TypeError` out of `console.log`.
+- **A conversion that would throw does not raise**: `%d` of `Object.create(null)` and `%d`, `%i` and `%f` of a
+  boxed symbol print `NaN`, where Node throws a `TypeError` out of `console.log`. An array nested deeper than the
+  stack allows still raises a `RangeError` under `%s`, `%d`, `%i` and `%f`, as in Node.
 - **An object prints after its class's name, as Node 24's `util.inspect` names it**, found from data properties
   alone: the `name` of the first `constructor` data property up the chain that holds a function whose `prototype`
   is on the object's chain, checked as `OrdinaryHasInstance` would check it, and stopped by a script's own
   `Symbol.hasInstance` or a proxy; a `Symbol.toStringTag` data property, or a built-in getter answered from the
   object's slot; and, for an object without a class, V8's own name for its kind (`[Map(0): null prototype] {}`,
   `[Object: null prototype] [NP] {}`), with a prototype that has none printed in angle brackets. Web platform
-  interface objects, which are proxies here, are named by their target.
+  interface objects, which are proxies here, are read as their targets, so `File` and a class that extends one keep
+  their own names.
 - **The engine reports what the name needs from the object's internal slots** (`ownKeyKinds`): a promise, a Map
   or Set iterator and an object of a host class have slots of their own, a promise is printed by its state and
   result, and an iterator by what is left in it, read without stepping it (`iteratorEntries`). A `URL`,
@@ -71,11 +73,20 @@ Not chosen:
 - **Calling a `Symbol.toStringTag` getter, a `constructor` accessor or a class's own `name` getter**, as Node does.
   The tag a getter would give is left out (`Tagged {}` where Node prints `Tagged [Tg] {}`), and a class whose `name`
   is an accessor prints by the name of the next class up the chain that has a data `name`.
+- **A script's own `Symbol.hasInstance`, which Node's `instanceof` calls.** A class whose `Symbol.hasInstance` is
+  its own does not name its instances: `class O { static [Symbol.hasInstance]() { return true; } }` gives `O {}` in
+  Node and `{}` here.
+- **A class `name` that is not a string.** Node prints `String(name)` (`5 {}` for `class A { static name = 5 }`);
+  here such a class names nothing, and the next class up the chain names the object.
 - **V8's name for an instance whose prototype was set to null.** V8 keeps the class that made an object in its map
   (`[A: null prototype] { x: 1 }`); nothing left on the object records it here, so it prints as
   `[Object: null prototype] { x: 1 }`.
 - **`Headers` names in the case they were first given in.** A `Headers` stores names lowercased; Node keeps the
   first-given case for printing. It prints `{ 'b-x': '2' }` where Node prints `{ 'B-x': '2' }`.
+- **Node's other inspectors.** A `Blob` or `File` prints its name without the `size`, `type`, `name` and
+  `lastModified` Node's own inspector lists, and `%o` of a `WeakMap` or `WeakSet` prints `<items unknown>` where V8
+  previews the entries. `Object.create(Error.prototype)`, which has no error data, prints as an object (`Error {}`),
+  where Node prints `[Error]`.
 - **Calling `Intl.Locale`'s and Temporal's `toString` for `%s`, as Node's rule would.** Their classes are built on
   first use (ADR 0269) and give the console no hold on their original methods, so a script's replacement could not be
   told from them; `%s` prints them as the console does.
@@ -88,7 +99,8 @@ Not chosen:
 - A first argument without a `%` costs one `indexOf`; the arguments print as before.
 - `console.log` of an object prints its class's name, so output that captured the old forms changes: `--log`,
   `TGocciaEngine.OnConsole` and the test runner's captured console all receive the new text. Test-assertion
-  messages and snapshots keep their own forms.
+  messages and snapshots keep their own forms. `console.log(expect.any(Number))` prints the test library's class,
+  `AsymmetricMatcher {}`; under Node, Vitest's matchers print their own classes and fields.
 - `%o` lists a built-in prototype's or namespace's properties as this engine defines them, which differ from V8's
   in places (for example `Math` and `Intl`), and a V8 error's `stack` accessor is a data property here.
 - `tests/built-ins/console/class-names.js` checks that naming a value runs no accessor, `Symbol.hasInstance` or

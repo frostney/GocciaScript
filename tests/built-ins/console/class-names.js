@@ -48,6 +48,22 @@ const namedValues = (ran) => {
   const nullTagGetter = Object.defineProperty(Object.create(null), Symbol.toStringTag, getter("null-prototype tag", "G"));
   const nullChain = Object.create(Object.create(null, { constructor: getter("null chain constructor", Plain) }));
   const classless = Object.setPrototypeOf(new Plain(), null);
+  // an array and a typed array that print as plain objects, their elements among their keys
+  const plainArray = Object.setPrototypeOf(Object.defineProperty([1, 2], 0, getter("element getter", 1)), Plain.prototype);
+  const plainTyped = Object.setPrototypeOf(new Uint8Array(2), Plain.prototype);
+  // a class that extends a proxy, as one that extends a web platform interface does: its traps forward, and record
+  // once the values are made (making the class and its instance asks the proxy)
+  let armed = false;
+  const forwarding = {};
+  for (const trap of ["get", "has", "ownKeys", "getOwnPropertyDescriptor", "getPrototypeOf", "construct", "apply"]) {
+    forwarding[trap] = (...args) => {
+      if (armed) ran.push("superclass proxy." + trap);
+      return Reflect[trap](...args);
+    };
+  }
+  class OverProxy extends new Proxy(Plain, forwarding) {}
+  const overProxy = new OverProxy();
+  const branded = Object.defineProperty(new WeakMap(), "x", { ...getter("weak map accessor", 1), enumerable: true });
 
   const promise = Object.defineProperty(Promise.resolve(1), "then", getter("promise.then", () => {}));
   const map = new Map([[1, 2]]);
@@ -56,7 +72,7 @@ const namedValues = (ran) => {
     "ab"[Symbol.iterator](), generator];
   for (const it of iterators) Object.defineProperty(it, "next", getter("iterator.next", () => ({ done: true })));
 
-  return [
+  const values = [
     new Plain(), new Sub(), new Anonymous(), new NamedByGetter(), new OwnInstanceOf(), new TaggedByGetter(),
     new TaggedByData(), constructorAccessor, constructorProxy, prototypeProxy, nullPrototype, nullTagged, nullTagGetter,
     nullChain, classless, promise, new WeakMap([[{}, 1]]), new WeakSet([{}]), new WeakRef({}), ...iterators,
@@ -65,7 +81,10 @@ const namedValues = (ran) => {
     new DataView(new ArrayBuffer(2)), new Uint8Array(2), new Float64Array(1), namespace,
     Object.setPrototypeOf(new Map(), new Proxy(Map.prototype, traps("map prototype proxy"))),
     Object.setPrototypeOf(new Uint8Array(1), null), Object.setPrototypeOf(new Date(0), null),
+    plainArray, plainTyped, overProxy, branded, new File([], "f"),
   ];
+  armed = true;
+  return values;
 };
 
 describe("class names run none of the value's code", () => {

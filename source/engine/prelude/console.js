@@ -691,12 +691,17 @@
       const style = ctxStyle(v, ctor, tag, slot);
       return { text: ctor === null ? style : '[' + style + ']', multi: false };
     };
-    // whether it has a key to list past the depth (a String object's characters aside)
-    const keyed = (from) => (HIDDEN ? getOwnPropertyNames(v).length > from || getOwnPropertySymbols(v).length > 0 : (kinds & KEYED) !== 0);
+    // (an array or a typed array whose chain holds no Symbol.iterator prints in a plain object's form, its elements
+    // among its keys, as util.inspect prints it: K { '0': 3 }; asked by that form alone)
+    const elements = () => (isArray(v) && ObjectKeys(v).length > 0) || (slot === SLOT_BINARY && typedArrayTag(v) !== undefined && typedArrayLength(v) > 0);
+    // whether it has a key to list past the depth (a String object's characters aside); plain when it prints in a
+    // plain object's form
+    const keyed = (from, plain) => (HIDDEN ? getOwnPropertyNames(v).length > from || getOwnPropertySymbols(v).length > 0
+      : (kinds & KEYED) !== 0 || (plain === true && elements()));
     // its own properties after those in entries, and for %o the prototype's; whether one is multi-line
-    const listed = (entries, from) => {
+    const listed = (entries, from, plain) => {
       let multi = false;
-      if (HIDDEN || (kinds & (NAMED_KEYS | INDEX_KEYS | SYMBOL_KEYS)) !== 0) {
+      if (HIDDEN || (kinds & (NAMED_KEYS | INDEX_KEYS | SYMBOL_KEYS)) !== 0 || (plain === true && elements())) {
         const p = properties(v, depth, true, [], false, kinds, from);
         for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
         multi = p.multi;
@@ -807,8 +812,8 @@
       // (Number.prototype and the other prototypes whose slot holds a value, among others, print as plain objects)
       const prefix = slot === SLOT_ARGUMENTS ? '[Arguments]' : tag !== '' ? prefixOf(ctor, tag, 'Object', '') : '';
       const empty = prefix === '' ? '{}' : prefix + ' {}';
-      if (past) return keyed(0) ? brief() : whole(empty);
-      const entries = [], multi = listed(entries, 0);
+      if (past) return keyed(0, true) ? brief() : whole(empty);
+      const entries = [], multi = listed(entries, 0, true);
       return entries.length === 0 ? whole(empty) : braced(prefix, entries, multi);
     }
     if (slot === SLOT_REGEXP || slot === SLOT_DATE) {
@@ -866,8 +871,8 @@
       return entries.length === 0 ? whole(base) : braced(base, entries, multi);
     }
     const style = ctxStyle(v, ctor, tag, slot);
-    if (past) return keyed(0) ? brief() : whole(style + ' {}');
-    const entries = [], multi = listed(entries, 0);
+    if (past) return keyed(0, true) ? brief() : whole(style + ' {}');
+    const entries = [], multi = listed(entries, 0, true);
     return entries.length === 0 ? whole(style + ' {}') : braced(style, entries, multi);
   }
   // The host classes Node prints through a util.inspect.custom of their own: a URL by its parts, a URLSearchParams by
@@ -883,7 +888,8 @@
     for (let i = 0; i < VIEWS.length; i++) {
       if (!VIEWS[i][0](v)) continue;
       const parts = VIEWS[i][1](v), kind = parts[0], list = parts[1];
-      const name = ctor !== null ? ctor : kind === VIEW_URL ? 'URL' : kind === VIEW_PARAMS ? 'URLSearchParams' : 'Headers';
+      // (Node names a Headers so whatever its class, and the others by their class)
+      const name = kind === VIEW_HEADERS ? 'Headers' : ctor !== null ? ctor : kind === VIEW_URL ? 'URL' : 'URLSearchParams';
       if (depth >= DEPTH && kind !== VIEW_HEADERS) {
         if (kind === VIEW_PARAMS) return { text: '[Object]', multi: false };
         return { text: (kinds & KEYED) !== 0 ? '[' + name + ']' : name + ' {}', multi: false };
@@ -1013,10 +1019,24 @@
     return own + ' <' + (above !== null ? above : inspectAs(first, 0, HIDDEN, true)) + '>';
   }
   // whether v's prototype chain holds C.prototype (OrdinaryHasInstance), read as data: false where instanceof would
-  // run code (a Symbol.hasInstance other than Function.prototype's, a proxy on the chain) or throw
+  // run code (a Symbol.hasInstance other than Function.prototype's, a proxy on v's chain) or throw. A proxy on C's
+  // chain, as a web platform interface object is, is read as its target, so File and a class that extends such an
+  // interface keep their own names
   function isInstance(C, v) {
-    const h = chainLookup(C, SymbolHasInstance);
-    if (h === BLOCKED || (h !== undefined && (!isData(h) || (h.value != null && h.value !== FunctionPrototypeHasInstance)))) return false;
+    let h;
+    for (let o = C; o !== null;) {
+      const kinds = ownKeyKinds(o, KIND_ONLY);
+      if ((kinds & PROXY_KEYS) !== 0) {
+        o = proxyTarget(o);
+        if (o === undefined) return false;
+        continue;
+      }
+      if ((kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return false;
+      h = getOwnPropertyDescriptor(o, SymbolHasInstance);
+      if (h !== undefined) break;
+      o = getPrototypeOf(o);
+    }
+    if (h !== undefined && (!isData(h) || (h.value != null && h.value !== FunctionPrototypeHasInstance))) return false;
     const d = getOwnPropertyDescriptor(C, 'prototype');
     if (d === undefined || !isData(d) || d.value === null || (typeof d.value !== 'object' && typeof d.value !== 'function')) return false;
     for (let o = v; ;) {
@@ -1276,7 +1296,7 @@
     else if (!builtInToString(v)) {
       // (Node's String(v), where the built-ins alone give it: a typed array's elements joined, a URL's href)
       EXACT = true;
-      const p = primitiveOf(v, HINT_STRING, []);
+      const p = primitiveOf(v, HINT_STRING, undefined);
       EXACT = false;
       if (p !== NO_PRIMITIVE && typeof p !== 'symbol') return StringCtor(p);
     }
@@ -1349,14 +1369,15 @@
     if (t === 'symbol') return 'NaN';
     let p = v;
     if ((t === 'object' && v !== null) || t === 'function') {
-      p = primitiveOf(v, kind === NUMBER_D ? HINT_NUMBER : HINT_STRING, []);
+      p = primitiveOf(v, kind === NUMBER_D ? HINT_NUMBER : HINT_STRING, undefined);
       if (p === NO_PRIMITIVE || typeof p === 'symbol') return 'NaN';
     }
     return numberText(kind === NUMBER_D ? NumberCtor(p) : kind === NUMBER_I ? NumberParseInt(p) : NumberParseFloat(p));
   }
   // ToPrimitive(v, hint) (ECMA-262 7.1.1) as far as it calls built-in methods only, which each answer from the
   // object's internal slot: NO_PRIMITIVE when it would call script code (a method, getter or Proxy trap of the
-  // value's own) or throw. seen holds the arrays whose elements are being joined, as V8 joins a cycle to ''
+  // value's own) or throw. seen, made by the first array joined, holds the arrays whose elements are being joined, as
+  // V8 joins a cycle to ''
   const NO_PRIMITIVE = { __proto__: null }, AN_OBJECT = { __proto__: null }, HINT_NUMBER = 0, HINT_STRING = 1;
   // whether the conversion in progress is %s's, which needs the text itself: a built-in whose text is no number
   // (NOT_A_NUMBER) then answers NO_PRIMITIVE
@@ -1453,11 +1474,12 @@
       try { return apply(TypedArrayPrototypeJoinFn, v, []); } catch { return NO_PRIMITIVE; }
     }
     if (join.value !== ArrayPrototypeJoinFn || !isArray(v) || (ownKeyKinds(v, KIND_ONLY) & ACCESSORS) !== 0) return NO_PRIMITIVE;
-    if (ArrayPrototypeIncludes(seen, v)) return '';
+    if (seen === undefined) seen = new MapCtor();
+    else if (MapPrototypeHas(seen, v)) return '';
     const len = v.length;
     // (a text that long is no number)
     if (len > 65536 && !EXACT) return NOT_A_NUMBER;
-    append(seen, v);
+    MapPrototypeSet(seen, v, true);
     let s = '';
     for (let i = 0; i < len; i++) {
       if (i > 0) s += ',';
@@ -1465,10 +1487,10 @@
       if (e === undefined || e === null) continue;
       const p = typeof e === 'object' || typeof e === 'function' ? primitiveOf(e, HINT_STRING, seen) : e;
       const text = p === NO_PRIMITIVE ? p : primitiveText(p);
-      if (text === NO_PRIMITIVE) { seen.length = seen.length - 1; return NO_PRIMITIVE; }
+      if (text === NO_PRIMITIVE) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }
       s += text;
     }
-    seen.length = seen.length - 1;
+    MapPrototypeDelete(seen, v);
     return s;
   }
   const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? StringCtor(args[0]) : 'default');
