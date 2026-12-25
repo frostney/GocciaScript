@@ -341,12 +341,12 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.Grants`, `.Allows`, `.AllowsPath`, `.AllowsUnscoped`, `.AllowsNetHost`, `.AllowsNetAddress`, `.NodeModulesCeiling`, `.DeniesAll`, `.DeniesPath`, `.DeniesNodeModules`, `.AllowsProviderPackage`, `.ProviderPackageDenyScope` | Queries |
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
-| `TGocciaEngine.Capabilities` | The run's set; set it before the host is prepared. With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
-| `Engine.ProjectRoot` | The exemption's project directory; override before running |
+| `TGocciaEngine.Capabilities` | The engine's set; set it before the host is prepared (later, it reaches module reads only). With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
-| `Engine.AuditSink` | Receives each capability decision of the run ([Capability Audit](capability-audit.md)) |
+| `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 
-The `import` capability's `node_modules` scope is answered by the run's resolver
+The `import` capability's `node_modules` scope is answered by the engine's resolver
 (`TGocciaEngine.Resolver`), which the CLI tools build with the set; see
 [Embedding — Bare Specifiers and node_modules](embedding.md#bare-specifiers-and-node_modules).
 
@@ -808,12 +808,14 @@ never reachable from the guest.
 - Symbolic links are refused rather than followed, anywhere in a copied tree:
   `Copy path is a symlink (not supported): <path>` (exit 1, see
   [ADR 0071](adr/0071-reject-symlinks-in-sandbox-seed-imports.md)).
+- Each copied directory is opened without following a link and held open while it is listed and read, and everything below it is opened from that open directory, never by its path again, so a directory or file another process swaps for a link during the copy is refused or not found, never read through (POSIX directory descriptors with `O_NOFOLLOW`). Windows reaches each name by its directory's path instead: the directory is held without delete sharing, so it cannot be renamed or deleted meanwhile, and a file or directory opened below it is kept only when the system reports it directly in that directory, so a junction put in on the way is refused. The WebAssembly build has no links and reaches everything by path. Links among the ancestors of the input itself are still followed. Each directory level holds one open descriptor (a handle on Windows) until its copy ends, so a tree deeper than the process's open-file limit fails with that reason.
+- A directory copy-in cannot open or list, the input itself included, ends the copy before the script runs, as an unreadable file does: `Copy path could not be read: <path> (<reason>)` (exit 1). So does a listing that fails part of the way. An empty directory is copied as an empty directory. The WebAssembly build cannot tell a listing that failed from an empty directory, so there an unlistable directory is copied empty.
 - Anything else that is neither a regular file nor a directory, such as a
   FIFO, a socket or a device, is refused without being read, so copy-in never
   waits on it: `Copy path is not a regular file (not supported): <path>`
-  (exit 1). Its type is judged from its name before anything is opened; on
-  POSIX the read checks the opened file again, so one swapped in after that
-  check is refused the same way.
+  (exit 1). Its type is judged before anything is opened; on POSIX the read
+  checks the opened file again, so one swapped in after that check is refused
+  the same way.
 
 The positional entry file is copied, without write-back, to `/<basename>` — unless it lies
 inside a copied input, in which case it runs at that input's sandbox path and is
@@ -846,6 +848,7 @@ the host paths they were copied from, including new files created inside a
   input, or outside every input, are reported as skipped; a run with
   no `--copy-rw` input writes nothing and prints no `write-back:` report;
 - a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate, or a character the locale's encoding cannot spell (any non-ASCII one under `C` or `POSIX`), is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md)); the same holds for the part of an input's own path that the write has to spell: a file input whose own name has such a character is skipped with `has a character in its path that this locale's encoding cannot spell`, and a config input whose route from its config's directory has one cannot be pinned, so once the run changes a file under it nothing is written. A command-line directory input is opened by its UTF-8 bytes, so its own path may have such a character (`--copy-rw d€` under ISO-8859-1) and its files are still written;
+- a file is written only under its own name. macOS's default volume and Windows fold letter case, macOS also treats a composed `é` and `e` with a combining accent as one name, and Windows also finds a file by its short 8.3 name or with trailing dots or spaces. When the host directory a write goes to already holds the name, or a directory on the way, under another spelling, the file is skipped with `the host directory already has README.md, which its volume does not tell apart from readme.md` (`… already has readme.md under another spelling …` when the held name could not be read, and `the host directory could not be listed to check how it spells …` with the system's reason when the directory could not be asked) and the run exits 1; other files are still written ([ADR 0341](adr/0341-write-back-writes-a-file-only-under-the-spelling-the-host-directory-holds.md)). So a new `readme.md` cannot replace a host `README.md`, and of two new names the volume holds for one, the first in the report's order is written; a rename that only changes case is skipped too. The directory is asked, not the volume, so where names keep their case both files are written; on POSIX one write-back lists each directory once, and again for any name not in that listing exactly as written. The input's own path is the one the user named and is not checked;
 - a symbolic link met at write-back, at the file or on its way, is refused
   and the run exits 1 (other files are still written): copy-in already
   refuses links, so one found then was planted during the run; so is a file below a path whose real path is unknown for a reason other than its length (a write goes one name at a time and has no path limit);

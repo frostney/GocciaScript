@@ -232,7 +232,12 @@ built, so no call counts different instructions in the two modes. A brand check 
 nothing. structuredClone refuses an instance of a class a deferred build defines as it refuses any other built-in's,
 by the private fields the class added ([ADR 0270](adr/0270-structured-clone-recognizes-a-prelude-class-instance-by-its-private-fields.md)),
 so it reads no prototype and a build registers nothing for it
-(`tests/built-ins/structuredClone/unsupported-built-first.js`).
+(`tests/built-ins/structuredClone/unsupported-built-first.js`). Native code that needs a prelude's function reaches it
+through the handle the prelude returned to the engine, never through the global object, where a script can have
+replaced it: `Date.prototype.toTemporalInstant` calls the Temporal handle's `instantOfDate`, which forces the build
+([ADR 0343](adr/0343-a-built-in-runs-only-the-code-its-specification-names.md)). A native function that needs a
+built-in's prototype takes the one captured for its realm (`RealmArrayBufferProto`), not one read from the global
+object when it is called.
 
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,

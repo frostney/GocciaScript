@@ -16443,6 +16443,35 @@ await section("Runner sandbox mode: readFileSync is refused at the memory limit 
   }
 });
 
+await section("Runner sandbox mode: fs reads and writes bytes without reading the global ArrayBuffer...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          "const proto = ArrayBuffer.prototype;",
+          "let reads = 0;",
+          'Object.defineProperty(globalThis, "ArrayBuffer", { get() { reads++; throw new Error("read"); }, configurable: true });',
+          'fs.writeFileSync("/out.bin", new Uint8Array([1, 2, 3]));',
+          'const bytes = fs.readFileSync("/out.bin");',
+          'console.log(reads, Object.getPrototypeOf(bytes.buffer) === proto, bytes.join(","));',
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const stdout = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || stdout !== "0 true 1,2,3")
+      throw new Error(`Sandbox mode fs should make its buffers with the realm's ArrayBuffer.prototype and read no global, expected "0 true 1,2,3", got ${proc.exitCode}: ${stdout} ${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: aliases and import maps resolve sandbox module paths...", async () => {
   const tmp = makeNativeTmp();
   try {
@@ -18545,6 +18574,213 @@ const expectSandboxUsageError = (label: string, run: SandboxRun, needle: string)
   if (run.exitCode !== 2 || !run.stderr.includes(`Error: ${needle}`))
     throw new Error(`${label} should exit 2 with ${JSON.stringify(needle)} on stderr, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
 };
+
+await section("Runner sandbox mode: a directory copy-in cannot read ends the copy, and an empty one is copied empty (#2911)...", async () => {
+  const tmp = makeNativeTmp();
+  const SCRIPT = [
+    'import { readdirSync, writeFileSync } from "fs";',
+    'console.log(JSON.stringify({ tree: readdirSync("/tree"), sub: readdirSync("/tree/sub"), empty: readdirSync("/tree/empty") }));',
+    'writeFileSync("/tree/sub/new.txt", "new");',
+  ].join("\n");
+  // A project directory holding the tree and the script, and for the config route its goccia.json.
+  const makeProject = (name: string, config?: object): { tree: string; entry: string } => {
+    const tree = join(tmp, name, "tree");
+    mkdirSync(join(tree, "ok"), { recursive: true });
+    mkdirSync(join(tree, "sub"));
+    mkdirSync(join(tree, "empty"));
+    writeFileSync(join(tree, "c.txt"), "c");
+    writeFileSync(join(tree, "ok", "b.txt"), "b");
+    writeFileSync(join(tree, "sub", "a.txt"), "a");
+    writeFileSync(join(tmp, name, "ls.js"), SCRIPT);
+    if (config) writeFileSync(join(tmp, name, "goccia.json"), JSON.stringify(config));
+    return { tree, entry: join(tmp, name, "ls.js") };
+  };
+  const locked: string[] = [];
+  try {
+    const plain = makeProject("plain");
+    const configured = makeProject("configured", { sandbox: { "copy-rw": ["tree"] } });
+    const readable = runSandboxCli([plain.entry, "--copy", plain.tree]);
+    if (readable.exitCode !== 0 || !containsLine(readable.stdout, '{"tree":["c.txt","empty","ok","sub"],"sub":["a.txt"],"empty":[]}'))
+      throw new Error(`A readable tree with an empty directory should copy whole, got (exit ${readable.exitCode}):\n${readable.stdout}${readable.stderr}`);
+
+    // chmod takes read permission away only on POSIX, and never from root: there the rows below cannot be set up.
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      console.log("  skipped the unreadable directories: chmod does not take read permission away here");
+      return;
+    }
+    const routes: [string, { tree: string; entry: string }, string[]][] = [
+      ["--copy", plain, [plain.entry, "--copy", plain.tree, "--diff"]],
+      ["--copy-rw", plain, [plain.entry, "--copy-rw", plain.tree, "--diff"]],
+      ["the config's sandbox section", configured, [configured.entry, "-P", "--diff"]],
+    ];
+    for (const [label, project, args] of routes) {
+      for (const unreadable of [join(project.tree, "sub"), project.tree]) {
+        chmodSync(unreadable, 0o000);
+        locked.push(unreadable);
+        try {
+          const run = runSandboxCli(args, { cwd: tmp });
+          const what = `${label} with ${unreadable === project.tree ? "the input" : "a directory in it"} unreadable`;
+          if (run.exitCode !== 1 || !run.stderr.includes(`Error: Copy path could not be read: ${unreadable} (Permission denied)`))
+            throw new Error(`${what} should exit 1 naming the directory and the reason, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+          // The script never ran, so there is no listing, no diff and no write-back.
+          if (run.stdout !== "" || run.stderr.includes("write-back:"))
+            throw new Error(`${what} should stop before the script runs, got:\n${run.stdout}${run.stderr}`);
+        } finally {
+          chmodSync(unreadable, 0o755);
+          locked.pop();
+        }
+      }
+      if (existsSync(join(project.tree, "sub", "new.txt")))
+        throw new Error(`${label}: a run whose copy failed wrote a file back`);
+    }
+  } finally {
+    for (const path of locked) chmodSync(path, 0o755);
+    clean(tmp);
+  }
+});
+
+/** Whether the volume of `dir` finds a file created as `created` under the name `lookedUp`. */
+const volumeFinds = (dir: string, created: string, lookedUp: string): boolean => {
+  const probe = join(dir, "spelling-probe");
+  mkdirSync(probe);
+  try {
+    writeFileSync(join(probe, created), "probe");
+    return existsSync(join(probe, lookedUp));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+};
+
+// é composed (U+00E9) and as e followed by a combining acute accent (U+0301).
+const COMPOSED = "caf\u00e9.txt";
+const DECOMPOSED = "cafe\u0301.txt";
+
+await section("Runner sandbox mode: write-back writes a file only under its own spelling, never over another a volume folds to it (#2887)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const foldsCase = volumeFinds(tmp, "Probe.txt", "probe.txt");
+    const foldsNormalization = volumeFinds(tmp, DECOMPOSED, COMPOSED);
+    const tree = join(tmp, "tree");
+    const entry = join(tmp, "main.js");
+    // Runs `lines` as the script over a fresh tree holding `files`, with tree copied by --copy-rw.
+    const runOver = (files: Record<string, string>, lines: string[], extra: string[] = []): SandboxRun => {
+      rmSync(tree, { recursive: true, force: true });
+      mkdirSync(tree);
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(tree, name)), { recursive: true });
+        writeFileSync(join(tree, name), text);
+      }
+      writeFileSync(entry, ['import fs from "fs";', ...lines].join("\n"));
+      return runSandboxCli([entry, "--copy-rw", tree, ...extra], { cwd: tmp });
+    };
+    const refusal = (path: string, held: string, name: string): string =>
+      `write-back: ${path}: the host directory already has ${held}, which its volume does not tell apart from ${name}`;
+    const names = (dir: string): string => readdirSync(dir).sort().join("|");
+    const expectLines = (what: string, run: SandboxRun, exitCode: number, lines: string[]): void => {
+      for (const line of lines)
+        if (!containsLine(run.stderr, line))
+          throw new Error(`${what}: stderr should include ${JSON.stringify(line)}, got (exit ${run.exitCode}):\n${run.stderr}`);
+      if (run.exitCode !== exitCode)
+        throw new Error(`${what}: should exit ${exitCode}, got ${run.exitCode}:\n${run.stdout}${run.stderr}`);
+    };
+
+    if (foldsCase) {
+      // A new file whose name the host holds in another case.
+      const readme = runOver({ "README.md": "the host file the script never wrote" }, [
+        'fs.writeFileSync("/tree/readme.md", "new file written by the script");',
+      ], ["--diff=json"]);
+      expectLines("readme.md beside README.md", readme, 1, [
+        refusal(join(tree, "readme.md"), "README.md", "readme.md"),
+        "write-back: 0 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "README.md" || readFileSync(join(tree, "README.md"), "utf8") !== "the host file the script never wrote")
+        throw new Error(`readme.md beside README.md changed the host file: ${names(tree)}`);
+      // The diff still lists what the script did.
+      if (!JSON.parse(readme.stdout).changes.some((c: any) => c.kind === "create" && c.path === "/tree/readme.md"))
+        throw new Error(`readme.md beside README.md: the diff should list the created file, got: ${readme.stdout}`);
+
+      // Two new names the volume holds for one: the first in the report's order is written.
+      const notes = runOver({}, [
+        'fs.writeFileSync("/tree/Notes.txt", "from Notes.txt");',
+        'fs.writeFileSync("/tree/notes.txt", "from notes.txt");',
+      ]);
+      expectLines("Notes.txt and notes.txt", notes, 1, [
+        `write-back: ${join(tree, "Notes.txt")}`,
+        refusal(join(tree, "notes.txt"), "Notes.txt", "notes.txt"),
+        "write-back: 1 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "Notes.txt" || readFileSync(join(tree, "Notes.txt"), "utf8") !== "from Notes.txt")
+        throw new Error(`Notes.txt and notes.txt left ${names(tree)}`);
+
+      // A directory whose name differs only in case.
+      const docs = runOver({ "Docs/a.txt": "a" }, [
+        'fs.mkdirSync("/tree/docs");',
+        'fs.writeFileSync("/tree/docs/b.txt", "b");',
+      ]);
+      expectLines("docs/b.txt beside Docs", docs, 1, [
+        refusal(join(tree, "docs", "b.txt"), "Docs", "docs"),
+        "write-back: 0 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "Docs" || names(join(tree, "Docs")) !== "a.txt")
+        throw new Error(`docs/b.txt beside Docs left ${names(tree)} and ${names(join(tree, "Docs"))}`);
+
+      // A rename that only changes the case, beside an edit and a delete: the edit is written, the delete and the
+      // rename are not.
+      const renamed = runOver({ "a.txt": "a before", "kept.txt": "kept before", "gone.txt": "gone" }, [
+        'fs.renameSync("/tree/a.txt", "/tree/A.txt");',
+        'fs.writeFileSync("/tree/kept.txt", "kept after");',
+        'fs.rmSync("/tree/gone.txt");',
+      ]);
+      expectLines("a rename from a.txt to A.txt", renamed, 1, [
+        refusal(join(tree, "A.txt"), "a.txt", "A.txt"),
+        `write-back: ${join(tree, "kept.txt")}`,
+        "write-back: 1 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== "a.txt|gone.txt|kept.txt" || readFileSync(join(tree, "a.txt"), "utf8") !== "a before" ||
+          readFileSync(join(tree, "kept.txt"), "utf8") !== "kept after")
+        throw new Error(`a rename from a.txt to A.txt left ${names(tree)}`);
+
+      // The input's own name is the user's: a config that names it in another case still writes under it.
+      const project = join(tmp, "project");
+      mkdirSync(join(project, "tree"), { recursive: true });
+      writeFileSync(join(project, "tree", "a.txt"), "before");
+      writeFileSync(join(project, "main.js"), 'import fs from "fs";\nfs.writeFileSync("/Tree/a.txt", "after");\n');
+      writeFileSync(join(project, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["Tree"] } }));
+      const configured = runSandboxCli([join(project, "main.js"), "-P"], { cwd: project });
+      if (configured.exitCode !== 0 || readFileSync(join(project, "tree", "a.txt"), "utf8") !== "after")
+        throw new Error(`A config input named in another case should be written back, got (exit ${configured.exitCode}):\n${configured.stderr}`);
+    } else {
+      // Where names keep their case, both files are written, as before.
+      const both = runOver({ "README.md": "host" }, [
+        'fs.writeFileSync("/tree/readme.md", "new");',
+        'fs.writeFileSync("/tree/Notes.txt", "from Notes.txt");',
+        'fs.writeFileSync("/tree/notes.txt", "from notes.txt");',
+      ]);
+      expectLines("names that differ only in case on a volume that keeps case", both, 0, [
+        "write-back: 3 file(s) written, 0 skipped",
+      ]);
+      if (names(tree) !== "Notes.txt|README.md|notes.txt|readme.md" || readFileSync(join(tree, "README.md"), "utf8") !== "host")
+        throw new Error(`names that differ only in case left ${names(tree)}`);
+      console.log("  skipped the folded-case rows: this host's temporary directory keeps letter case");
+    }
+
+    if (foldsNormalization) {
+      const accents = runOver({ [DECOMPOSED]: "decomposed on the host" }, [
+        `fs.writeFileSync("/tree/${COMPOSED}", "composed");`,
+      ]);
+      expectLines("a composed name beside a decomposed one", accents, 1, [
+        refusal(join(tree, COMPOSED), DECOMPOSED, COMPOSED),
+        "write-back: 0 file(s) written, 1 skipped",
+      ]);
+      if (names(tree) !== DECOMPOSED || readFileSync(join(tree, DECOMPOSED), "utf8") !== "decomposed on the host")
+        throw new Error(`a composed name beside a decomposed one changed the host file`);
+    } else {
+      console.log("  skipped the normalisation row: this host's temporary directory keeps composed and decomposed names apart");
+    }
+  } finally {
+    clean(tmp);
+  }
+});
 
 await section("Runner: host mode provides neither fs nor goccia...", async () => {
   const tmp = makeNativeTmp();
