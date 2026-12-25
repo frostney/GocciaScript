@@ -2,7 +2,7 @@
 
 GocciaScript can report structured events when source reaches a
 host-controlled capability boundary. Embedders install a sink on
-the `CapabilityAuditSink` property of `TGocciaEngine`; CLI hosts use
+the `AuditSink` property of `TGocciaEngine`; CLI hosts use
 `--audit-log=<path>` to write the same events as UTF-8 JSON Lines.
 
 ## Event Contract
@@ -135,7 +135,7 @@ The sink is a Pascal method callback:
 ```pascal
 uses
   Goccia.CapabilityAudit,
-  Goccia.Engine;
+  Goccia.Embed;
 
 procedure TMyHost.HandleCapabilityAudit(
   const AEvent: TGocciaCapabilityAuditEvent);
@@ -143,14 +143,16 @@ begin
   WriteLn(AEvent.ToJSON);
 end;
 
-Engine.CapabilityAuditSink := HandleCapabilityAudit;
+Engine.AuditSink := HandleCapabilityAudit;
 ```
 
-Install the sink before executing source or attaching runtime capabilities.
-ShadowRealm child engines inherit the parent engine's sink.
+Install the sink before the first run. The realms of a run's ShadowRealms
+report to it too.
 
-Sink exceptions propagate as `EGocciaCapabilityAuditDeliveryError` and stop
-execution. Script-level `try`/`catch` and promise rejection handlers cannot
+An exception the sink raises ends the run: `Aborted` in its result is
+`gaHostAbort`, and `TGocciaEngine.AuditDeliveryFailed` tells it from a host's
+own abort. The command-line programs raise `EGocciaCapabilityAuditDeliveryError`
+from it. Script-level `try`/`catch` and promise rejection handlers cannot
 intercept delivery failures. Hosts must treat delivery as part of the security
 contract: serialize concurrent calls when engines run on multiple threads, and
 do not swallow storage or transport failures.
