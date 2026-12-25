@@ -25,6 +25,7 @@ describe("semver.validRange", () => {
     ["1.2.3 - x", ">=1.2.3"],
     ["x - *", "*"],
     ["0.0.0 - 2.3.4", "<=2.3.4"],
+    ["1.2.3 - 2.3.9007199254740991", ">=1.2.3 <=2.3.9007199254740991"],
     ["1.2.3-beta.2 - 2.3.4-rc.1", ">=1.2.3-beta.2 <=2.3.4-rc.1"],
     ["1.2.x-beta - 2.3.x-beta", ">=1.2.0 <2.4.0-0"],
     ["1.2.3+build - 2.3.4+build", ">=1.2.3 <=2.3.4"],
@@ -46,16 +47,13 @@ describe("semver.validRange", () => {
     expect(semver.validRange(range, { includePrerelease: true })).toBe(expected);
   });
 
-  test("a hyphen range whose widened end has no next patch is invalid", () => {
-    const range = "1.2.3 - 2.3.9007199254740991";
-    expect(semver.validRange(range)).toBe(">=1.2.3 <=2.3.9007199254740991");
-    expect(semver.validRange(range, { includePrerelease: true })).toBe(null);
+  test("includePrerelease refuses a hyphen range whose right end has no next patch", () => {
+    expect(semver.validRange("1.2.3 - 2.3.9007199254740991", { includePrerelease: true })).toBe(null);
   });
 
   test("a loose hyphen range accepts a prerelease without its hyphen", () => {
     expect(semver.validRange("1.2.3beta - 2.3.4rc1", { loose: true }))
       .toBe(">=1.2.3-beta <=2.3.4-rc1");
-    expect(semver.validRange("1.2.3beta - 2.3.4rc1")).toBe(null);
   });
 
   test.each([
@@ -66,6 +64,7 @@ describe("semver.validRange", () => {
     "1.2.3 - 2.3.4 <3",
     "1 - 2 - 3",
     "foo - 2",
+    "1.2.3beta - 2",
     "1 - 9007199254740991",
   ])("the hyphen range %j is invalid", (range) => {
     expect(semver.validRange(range)).toBe(null);

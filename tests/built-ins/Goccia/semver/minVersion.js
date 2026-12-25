@@ -6,11 +6,16 @@ features: [semver.minVersion]
 import * as semver from "goccia:semver";
 
 describe("semver.minVersion", () => {
-  test("the lowest version of a hyphen range is its left end", () => {
-    const options = { includePrerelease: true };
-    expect(semver.minVersion("1.2.3 - 2.3.4").version).toBe("1.2.3");
-    expect(semver.minVersion("1.2 - 2").version).toBe("1.2.0");
-    expect(semver.minVersion("x - 2").version).toBe("0.0.0");
-    expect(semver.minVersion("1.2.3 - 2.3.4", options).version).toBe("1.2.3-0");
+  test.each([
+    ["1.2.3 - 2.3.4", "1.2.3"],
+    ["1.2 - 2", "1.2.0"],
+    ["x - 2", "0.0.0"],
+  ])("the lowest version of the hyphen range %j is its left end", (range, expected) => {
+    expect(semver.minVersion(range).version).toBe(expected);
+  });
+
+  test("includePrerelease starts a hyphen range at the first prerelease of its left end", () => {
+    const lowest = semver.minVersion("1.2.3 - 2.3.4", { includePrerelease: true });
+    expect(lowest.version).toBe("1.2.3-0");
   });
 });
