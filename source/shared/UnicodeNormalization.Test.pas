@@ -16,6 +16,7 @@ type
     procedure TestLongNonStarterRun;
     procedure TestHangul;
     procedure TestSurrogates;
+    procedure TestPieceBoundariesAndCancel;
   public
     procedure SetupTests; override;
   end;
@@ -33,6 +34,8 @@ begin
     TestLongNonStarterRun);
   Test('Hangul syllables decompose and compose algorithmically', TestHangul);
   Test('unpaired UTF-16 surrogates remain unchanged', TestSurrogates);
+  Test('piece boundaries preserve semantics and cancel stops normalization',
+    TestPieceBoundariesAndCancel);
 end;
 
 procedure TUnicodeNormalizationTests.TestCanonicalDecomposition;
@@ -107,6 +110,59 @@ procedure TUnicodeNormalizationTests.TestSurrogates;
 begin
   Expect<string>(NormalizeUnicode(#$D800 + 'a' + #$DC00, unfNFKC)).ToBe(
     #$D800 + 'a' + #$DC00);
+end;
+
+var
+  GNormalizeCancelAfter: Integer;
+  GNormalizeCancelCalls: Integer;
+
+function NormalizeCancelCallback: Boolean;
+begin
+  Inc(GNormalizeCancelCalls);
+  Result := GNormalizeCancelCalls >= GNormalizeCancelAfter;
+end;
+
+procedure TUnicodeNormalizationTests.TestPieceBoundariesAndCancel;
+var
+  Prefix, Input, Output: string;
+  I: Integer;
+begin
+  Prefix := StringOfChar('e', 4095);
+  // Combining acute right after code point 4096 must stay with its starter.
+  Expect<string>(NormalizeUnicode(Prefix + 'e' + #$0301 + 'x', unfNFC)).ToBe(
+    Prefix + #$00E9 + 'x');
+  // Hangul L+V+T straddling the 4096 piece boundary must compose to U+AC01.
+  Expect<string>(NormalizeUnicode(Prefix + #$1100 + #$1161 + #$11A8 + 'x',
+    unfNFC)).ToBe(Prefix + #$AC01 + 'x');
+  Expect<string>(NormalizeUnicode(Prefix + #$AC00 + #$11A8 + 'x',
+    unfNFC)).ToBe(Prefix + #$AC01 + 'x');
+  // Bengali vowel sign AA (ccc=0, starter in COMPOSITION_SECOND) across 4096.
+  Expect<string>(NormalizeUnicode(Prefix + #$09C7 + #$09BE + 'x',
+    unfNFC)).ToBe(Prefix + #$09CB + 'x');
+
+  // A long run of combining marks stays one piece and still cancels promptly.
+  SetLength(Input, 1 + 20000);
+  Input[1] := 'a';
+  for I := 0 to 9999 do
+  begin
+    Input[2 + I * 2] := #$0301;
+    Input[3 + I * 2] := #$0316;
+  end;
+  GNormalizeCancelCalls := 0;
+  GNormalizeCancelAfter := 2;
+  Expect<Boolean>(TryNormalizeUnicodeChars(PWideChar(Input), Length(Input),
+    unfNFC, @NormalizeCancelCallback, Output)).ToBe(False);
+  Expect<string>(Output).ToBe('');
+  Expect<Integer>(GNormalizeCancelCalls).ToBe(2);
+
+  // Multi-piece input cancels cleanly and returns empty output.
+  Input := StringOfChar(#$00E9, 20000);
+  GNormalizeCancelCalls := 0;
+  GNormalizeCancelAfter := 1;
+  Expect<Boolean>(TryNormalizeUnicodeChars(PWideChar(Input), Length(Input),
+    unfNFC, @NormalizeCancelCallback, Output)).ToBe(False);
+  Expect<string>(Output).ToBe('');
+  Expect<Integer>(GNormalizeCancelCalls).ToBe(1);
 end;
 
 begin

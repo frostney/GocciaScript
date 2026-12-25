@@ -129,9 +129,10 @@ export type WasiHostOptions = {
   stdoutOverflow?: "stop" | "drop";
   /** A cell of shared memory. Once another thread stores a value other than
    *  0 in it and wakes it (`Atomics.store`, `Atomics.notify`), the monotonic
-   *  clock reads far ahead and a sleep ends, so an engine that runs with a
-   *  `--timeout` ends the run as at its time limit, with what it does then:
-   *  sandbox mode still writes its diff. */
+   *  clock is far ahead at each reading and a sleep ends, so an engine that
+   *  runs with a `--timeout` ends the run as at its time limit, with what it
+   *  does then: sandbox mode still writes its diff. The cell may be set
+   *  before the engine starts. */
   stop?: Int32Array<SharedArrayBuffer>;
   /** The most a file in the preopened directory may grow to. */
   fileSizeLimit: number;
@@ -211,9 +212,13 @@ class OutputSink {
   }
 }
 
-/** How far the monotonic clock jumps ahead once a run is told to stop: 100
- *  years, past any time limit. */
-const STOP_JUMP_NS = BigInt(100 * 366 * 86_400) * BigInt(1_000_000_000);
+/** How far each reading of the monotonic clock is ahead of the one before
+ *  once a run is told to stop: 100 days, past any time limit a host can set
+ *  a timer for. */
+const STOP_STEP_NS = BigInt(100 * 86_400) * BigInt(1_000_000_000);
+/** The readings that step ahead: 1000 make 274 years, and nanoseconds in 64
+ *  signed bits end at 292. */
+const STOP_STEPS = 1000;
 
 function sleepUntil(
   deadline: () => boolean,
@@ -253,10 +258,18 @@ export function createWasiHost(options: WasiHostOptions) {
   let hostWaitNs = BigInt(0);
   const stopped = () =>
     options.stop !== undefined && Atomics.load(options.stop, 0) !== 0;
-  const monotonic = () =>
-    BigInt(Math.round(performance.now() * 1_000_000)) -
-    hostWaitNs +
-    (stopped() ? STOP_JUMP_NS : BigInt(0));
+  // An engine that is told to stop while it starts reads its start time after
+  // that. One jump would move this start with the clock and leave the whole
+  // time limit to run, so each reading is a step ahead of the last.
+  let stopSteps = 0;
+  const monotonic = () => {
+    if (stopSteps < STOP_STEPS && stopped()) stopSteps++;
+    return (
+      BigInt(Math.round(performance.now() * 1_000_000)) -
+      hostWaitNs +
+      BigInt(stopSteps) * STOP_STEP_NS
+    );
+  };
   const startedAt = now();
 
   const root: DirNode = { kind: "dir", ino: nextIno++, entries: new Map() };

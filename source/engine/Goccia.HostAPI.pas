@@ -21,8 +21,8 @@ type
 { the read capability over this thread's module graph (ADR 0122), as GocciaScript's loader judges it: a request's
   every host candidate, and the file it resolves to, is readable when no deny covers it and it is a literal import
   inside ProjectRoot (outside its .goccia cache), inside the package a literal bare import resolved in, or covered
-  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment (a sandbox's own files,
-  the old behaviour). Modules the host loads before the entry are its own. }
+  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are
+  never judged, nor are the loads a host makes for itself (Goccia.Modules TLoadRules). }
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 { while On, what the host loads for a config (its module manifests, globals and host-environment modules) is read
@@ -216,7 +216,8 @@ threadvar
   { Goccia.Embed's description of a benchmark's thrown value (set by RunBenchmarks) }
   BenchDescribeThrown: procedure(V: TValue; var E: TGocciaBenchEntry);
 
-{ the run's module resolver (an import map, aliases, node_modules, provider packages), else the plain one }
+{ the engine's module resolver (an import map, aliases, node_modules, provider packages), else the plain one, which
+  the host's set-up loads use (Goccia.Modules TLoadRules) }
 function CurrentResolver: TModuleResolver;
 
 implementation
@@ -717,13 +718,39 @@ begin
   Result := True;
 end;
 
+const
+  { the code units UTF-8 encoding reads between two looks at the run's deadline/abort limits }
+  UTF8_ENCODE_CHUNK = 262144;
+
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr;
+var S: PStr; P: PWideChar; N, Pos, Chunk: Integer; Total: Int64;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
+  N := S^.Len;
+  if N <= UTF8_ENCODE_CHUNK then
+  begin
+    Res := MkNumber(UTF8CharsLength(StrChars(S), N));
+    Exit(True);
+  end;
+  P := StrChars(S);
+  Pos := 0;
+  Total := 0;
+  while Pos < N do
+  begin
+    Chunk := N - Pos;
+    if Chunk > UTF8_ENCODE_CHUNK then
+    begin
+      Chunk := UTF8_ENCODE_CHUNK;
+      { do not split a surrogate pair across a chunk boundary }
+      if (Ord(P[Pos + Chunk - 1]) >= $D800) and (Ord(P[Pos + Chunk - 1]) <= $DBFF) then Dec(Chunk);
+    end;
+    Inc(Total, UTF8CharsLength(P + Pos, Chunk));
+    Inc(Pos, Chunk);
+    if (Pos < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  Res := MkNumber(Total);
   Result := True;
 end;
 
@@ -736,7 +763,8 @@ end;
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; O: PObj; I, W, Room, At: Int64; Read: SizeInt;
+var S: PStr; O: PObj; P: PWideChar; Dest: PByte; I, W, Room, At: Int64;
+  N, Pos, Chunk: Integer; Read, WChunk: SizeInt;
 begin
   if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
@@ -748,10 +776,36 @@ begin
   if TAOutOfBounds(O) or (At < 0) or (At > TALength(O)) then Room := 0 else Room := TALength(O) - At;
   I := 0;
   W := 0;
-  if Room > 0 then
+  N := S^.Len;
+  if (Room > 0) and (N > 0) then
   begin
-    W := WriteUTF8Chars(StrChars(S), S^.Len, TAData(O) + At, SizeInt(Room), Read);
-    I := Read;
+    P := StrChars(S);
+    Dest := TAData(O) + At;
+    if N <= UTF8_ENCODE_CHUNK then
+    begin
+      W := WriteUTF8Chars(P, N, Dest, SizeInt(Room), Read);
+      I := Read;
+    end
+    else
+    begin
+      Pos := 0;
+      while (Pos < N) and (W < Room) do
+      begin
+        Chunk := N - Pos;
+        if Chunk > UTF8_ENCODE_CHUNK then
+        begin
+          Chunk := UTF8_ENCODE_CHUNK;
+          { do not split a surrogate pair across a chunk boundary }
+          if (Ord(P[Pos + Chunk - 1]) >= $D800) and (Ord(P[Pos + Chunk - 1]) <= $DBFF) then Dec(Chunk);
+        end;
+        WChunk := WriteUTF8Chars(P + Pos, Chunk, Dest + W, SizeInt(Room - W), Read);
+        Inc(W, WChunk);
+        Inc(Pos, Integer(Read));
+        if Integer(Read) < Chunk then Break;
+        if (Pos < N) and (W < Room) and not PollDeadlineLimits then Exit(False);
+      end;
+      I := Pos;
+    end;
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, MkNumber(I));
@@ -2284,7 +2338,12 @@ function InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: Unicod
 var Obj, Keys, V: TValue; I, N: Integer; Name: UnicodeString;
 begin
   Result := False;
-  if not DataValue(Text, Ext, Obj) then begin Err := TakePendingText; Exit; end;
+  if not DataValue(Text, Ext, Obj) then
+  begin
+    DataParseFailed('the globals file "' + ShownSpecifier(Path) + '"');
+    Err := TakePendingText;
+    Exit;
+  end;
   if not IsObject(Obj) or (ObjOf(Obj)^.OKind = okArray) then
   begin
     Err := 'Globals file ' + ShownSpecifier(Path) + ' must contain an object';
@@ -2368,20 +2427,22 @@ begin
 end;
 
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
-var Text: UnicodeString; V: TValue;
+var Text, Path: UnicodeString; V: TValue;
 begin
   Result := False;
+  Path := UnicodeString(ExpandFileName(UTF8Encode(ManifestPath)));
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
-    Err := 'Cannot read the module manifest ' + ShownSpecifier(ManifestPath);
+    Err := 'Cannot read the module manifest ' + ShownSpecifier(Path);
     Exit;
   end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
   begin
+    DataParseFailed('the module manifest "' + ShownSpecifier(Path) + '"');
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(ExpandFileName(UTF8Encode(ManifestPath)))), Err);
+  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(UTF8Encode(Path))), Err);
 end;
 
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
@@ -2854,9 +2915,9 @@ begin
   Result := True;
 end;
 
-function CurrentResolver: TModuleResolver;
+function ResolverUnder(Rules: TLoadRules): TModuleResolver;
 begin
-  Result := ProvidedResolver;
+  if ReachesHostSettings(Rules) then Result := ProvidedResolver else Result := nil;
   if Result = nil then
   begin
     if HostResolver = nil then
@@ -2866,6 +2927,11 @@ begin
     end;
     Result := HostResolver;
   end;
+end;
+
+function CurrentResolver: TModuleResolver;
+begin
+  Result := ResolverUnder(CurrentLoadRules);
 end;
 
 { a module's key that is a virtual module's address (a URI such as host:pkg/main or https://...), not a path }
@@ -2900,7 +2966,8 @@ type
     Importer: string;
     Resolver: TModuleResolver;
     function IsProjectGraph(const Canonical: string): Boolean;
-    function Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
+    { Guest: a config's own load asks, which may read the config's tree (SetGuestScope) }
+    function Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
     procedure Probe(const ACandidatePath: string);
   end;
 
@@ -2909,12 +2976,26 @@ threadvar
   GuestLoads: Boolean;
   ProviderGraph: TProviderGraphCheck;
 
-{ called through a local copy, as the other procedural threadvars (see CallBenchProgress) }
-function CallProviderGraph(const Path, ImportingFile, PackageRoot: string): Boolean;
+{ the host's check of a provider package's file, which its set-up loads do not reach; called through a local copy, as
+  the other procedural threadvars (see CallBenchProgress) }
+function InProviderPackage(const Path, ImportingFile, PackageRoot: string): Boolean;
 var H: TProviderGraphCheck;
 begin
   H := ProviderGraph;
-  Result := H(Path, ImportingFile, PackageRoot);
+  Result := Assigned(H) and ReachesHostSettings(CurrentLoadRules) and H(Path, ImportingFile, PackageRoot);
+end;
+
+{ whether the load under way is one a config names (SetGuestLoads), not one of a script whose job runs meanwhile }
+function IsConfigLoad: Boolean;
+begin
+  Result := GuestLoads and (CurrentLoadRules <> lrEngine);
+end;
+
+{ whether the read policy judges the load under way: a script's, whenever it runs (a function a host module left behind
+  imports as the guest it runs for), and a config's. The host's own loads are not judged }
+function LoadIsJudged: Boolean;
+begin
+  Result := (CurrentLoadRules = lrEngine) or IsConfigLoad;
 end;
 
 procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
@@ -2944,10 +3025,10 @@ function GuestReadAllowed(const Path: UnicodeString; var Err: UnicodeString): Bo
 var Canonical: string; Denial: TReadDenial;
 begin
   Result := True;
-  if not GuestLoads or (ReadPolicy = nil) then Exit;
+  if not GuestLoads or (ReadPolicy = nil) or SandboxActive then Exit;
   Canonical := CanonicalCapabilityPath(UTF8Encode(Path));
   ReadPolicy.PackageDir := '';
-  if ReadPolicy.Verdict(Canonical, True, Denial) then Exit;
+  if ReadPolicy.Verdict(Canonical, True, True, Denial) then Exit;
   if Assigned(ReadPolicy.Audit) then
     ReadPolicy.Audit(False, ReadSubject(Canonical, UTF8Encode(Path)), READ_DENIAL_REASONS[Denial]);
   Pending := VUndefined;
@@ -2958,9 +3039,13 @@ end;
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 begin
-  FreeAndNil(ReadPolicy);
-  if not On then Exit;
-  ReadPolicy := TReadPolicy.Create;
+  if not On then
+  begin
+    FreeAndNil(ReadPolicy);
+    Exit;
+  end;
+  { changed in place: a host can set it from a callback of a resolution that the policy is judging }
+  if ReadPolicy = nil then ReadPolicy := TReadPolicy.Create;
   ReadPolicy.Caps := Caps;
   { spelled as the paths it is compared with are (CanonicalCapabilityPath): a root from the working directory can be
     a Windows short name (C:\Users\RUNNER~1\...) that the canonical path of a file inside it spells out in full }
@@ -2984,7 +3069,7 @@ begin
   Result := True;
 end;
 
-function TReadPolicy.Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
+function TReadPolicy.Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
 begin
   { no scope, project or package can be compared with a path whose real path is unknown }
   Denial := rdUnresolved;
@@ -2992,7 +3077,7 @@ begin
   Denial := rdDenied;
   if Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit(False);
   if Literal_ and IsProjectGraph(Canonical) then Exit(True);
-  if Literal_ and GuestLoads and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
+  if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
   if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
   if Literal_ then Denial := rdOutsideProject else Denial := rdComputedImport;
@@ -3006,10 +3091,9 @@ var Canonical: string; Denial: TReadDenial; E: EReadRefused;
 begin
   Canonical := CanonicalCapabilityPath(ACandidatePath);
   { a provider package's own file: confined and verified, the import grant covers it }
-  if Assigned(ProviderGraph) and Assigned(Resolver) and
-     CallProviderGraph(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
+  if Assigned(Resolver) and InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
-  if Verdict(Canonical, Literal, Denial) then Exit;
+  if Verdict(Canonical, Literal, IsConfigLoad, Denial) then Exit;
   E := EReadRefused.Create(Spec);
   E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
@@ -3174,12 +3258,11 @@ begin
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
   else if SandboxActive then Ref := UTF8Encode(Referrer)
   else Ref := ExpandFileName(UTF8Encode(Referrer));
-  { the read policy judges every request while it is on: the run's (a function a host module left behind imports as
-    the guest it runs for) and a config's loads; the host's own loads before the run are not judged }
+  { a sandbox's files are its own, and never judged }
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
     capability set (docs/virtual-modules.md), so it reaches no host file the script could not }
-  Guard := Policy <> nil;
+  Guard := (Policy <> nil) and not SandboxActive and LoadIsJudged;
   if Guard then
   begin
     Policy.Spec := UTF8Encode(Spec);
@@ -3226,10 +3309,9 @@ begin
       Policy.PackageDir := '';
       if Literal and (Resolver.ProbePackageDirectory <> '') then
         Policy.PackageDir := CanonicalCapabilityPath(Resolver.ProbePackageDirectory);
-      ProviderAllowed := Assigned(ProviderGraph) and
-        CallProviderGraph(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
+      ProviderAllowed := InProviderPackage(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
-      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, Denial) then
+      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad, Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
           Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
@@ -3882,17 +3964,20 @@ begin
   Result := True;
 end;
 
-{ metaResolve(modulePath, argc, specifier): import.meta.resolve(specifier) of the module at modulePath, as
-  GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
+{ metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
+  modulePath, as GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
   URL (the file need not exist) }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString;
+var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
 begin
   if (Argc < 2) or (PrimitiveToNumber(Args[2]) < 1) then
     Exit(ThrowTypeError('import.meta.resolve requires a specifier argument'));
   if (Argc < 3) or not ToStringV(Args[3], S) then Exit(False);
   Spec := UTF8Encode(StrToUnicode(StrOf(S)));
   Ref := ArgStr(Args, Argc, 1);
+  { as an import of this module resolves }
+  if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
+  else Resolver := ResolverUnder(lrEngine);
   Result := True;
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
   if FindHostModuleKey(UnicodeString(Spec), Registered) then
@@ -3917,7 +4002,7 @@ begin
     if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
        ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
-       CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+       Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
     begin
       Res := StrFromUnicode(Path);
       Exit;
@@ -3926,12 +4011,12 @@ begin
     on E: Exception do
       if IsEngineFault(E) then raise;
   end;
-  { a bare specifier through the run's resolver (its aliases and import map); the file need not exist }
+  { a bare specifier through the engine's resolver (its aliases and import map); the file need not exist }
   if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
      not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
   begin
     try
-      Path := CurrentResolver.Resolve(Spec, RefPath);
+      Path := Resolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
       else Res := StrFromUnicode(ModuleFileURL(Path));
       Exit;
@@ -3953,9 +4038,9 @@ begin
   Res := StrFromUnicode(ModuleFileURL(Path));
 end;
 
-{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path) (modules.js) }
-function HostInitImportMeta(Meta: TValue; const Path: UnicodeString): Boolean;
-var A: array[0..1] of TValue; F, R: TValue;
+{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path, module) (modules.js) }
+function HostInitImportMeta(Meta: TValue; const Path: UnicodeString; ModuleId: Integer): Boolean;
+var A: array[0..2] of TValue; F, R: TValue;
 begin
   Result := True;
   if not IsObject(SharedV) then Exit;
@@ -3965,7 +4050,8 @@ begin
   if not GetV(SharedV, AtomOf('initImportMeta'), F) or not IsCallable(F) then begin PopRoots(2); Exit; end;
   A[0] := RootAt(TempTop - 2);
   A[1] := RootAt(TempTop - 1);
-  Result := CallValue(F, SharedV, @A[0], 2, R);
+  A[2] := MkInt(ModuleId);
+  Result := CallValue(F, SharedV, @A[0], 3, R);
   PopRoots(2);
 end;
 
@@ -4097,7 +4183,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
-  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
+  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 4);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
   DefineNative(RootAt(TempTop - 1), 'fileSize', Host_FileSize, 1);
   DefineNative(RootAt(TempTop - 1), 'isAbsolutePath', Host_IsAbsolutePath, 1);

@@ -158,40 +158,61 @@ test("the time limit stops a script, which keeps its files", async () => {
   assert.deepEqual(text(result.files), { "/kept": "1" });
 });
 
-for (const [what, code] of [
-  ["computes", ENDLESS],
-  ["sleeps", `${SLEEP}60_000).value;`],
-]) {
-  test(`a signal stops a script that ${what}, which keeps its files`, async () => {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 100);
-    const started = performance.now();
-    const result = await run(
-      `import fs from 'fs'; fs.writeFileSync('kept', '1'); ${code}`,
-      { signal: controller.signal, timeoutMs: 30_000 },
-    );
-    assert.ok(performance.now() - started < 2000);
-    assert.equal(result.aborted, true);
-    assert.equal(result.stderr, "");
-    assert.deepEqual(text(result.files), { "/kept": "1" });
-  });
-}
-
-test("a signal stops a script that waits for the network", async () => {
+/** Runs `code` after it wrote a file and asked the site for `path`, and aborts it `afterMs` later. */
+async function abortOnceAsked(path, code, afterMs) {
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), 100);
-  const started = performance.now();
-  const result = await run(
-    `import fs from 'fs'; fs.writeFileSync('kept', '1'); await fetch("${site.url}/slow");`,
+  const asked = site.asked(path);
+  const running = run(
+    `import fs from 'fs'; fs.writeFileSync('kept', '1'); await fetch("${site.url}${path}"); ${code}`,
     {
       allowNet: [site.host],
       signal: controller.signal,
       timeoutMs: 30_000,
     },
   );
-  assert.ok(performance.now() - started < 1500);
-  assert.equal(result.aborted, true);
+  await Promise.race([asked, running]);
+  await new Promise((resolve) => setTimeout(resolve, afterMs));
+  const stopped = performance.now();
+  controller.abort();
+  const result = await running;
+  // the engine ended the run, not the host at the end of its 2 s of grace (a timer can fire a little early)
+  assert.ok(performance.now() - stopped < 1900);
+  assert.equal(result.aborted, true, result.stderr);
+  assert.equal(result.stderr, "");
   assert.deepEqual(text(result.files), { "/kept": "1" });
+}
+
+for (const [what, code] of [
+  ["computes", ENDLESS],
+  ["sleeps", `${SLEEP}60_000).value;`],
+]) {
+  test(`a signal stops a script that ${what}, which keeps its files`, () =>
+    abortOnceAsked(`/${what}`, code, 100));
+}
+
+test("a signal stops a script that waits for the network", () =>
+  abortOnceAsked("/slow", "", 0));
+
+test("a signal stops a script that is starting", async () => {
+  await run("0;"); // the module is loaded, and a worker is there
+  for (const afterMs of [0, 2, 5, 10]) {
+    const controller = new AbortController();
+    const running = run(
+      `import fs from 'fs'; fs.writeFileSync('kept', '1'); ${ENDLESS}`,
+      { signal: controller.signal, timeoutMs: 30_000 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, afterMs));
+    const stopped = performance.now();
+    controller.abort();
+    const { aborted, stderr, files } = await running;
+    // as above: the host's end would lose the file, too
+    assert.ok(performance.now() - stopped < 1900, `after ${afterMs} ms`);
+    assert.equal(aborted, true);
+    assert.equal(stderr, "");
+    // the abort can come before the script wrote it
+    if ("/kept" in files) assert.deepEqual(text(files), { "/kept": "1" });
+    else assert.deepEqual(files, {});
+  }
 });
 
 test("a signal stops a run that waits for its turn", async () => {

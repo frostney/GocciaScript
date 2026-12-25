@@ -14,8 +14,10 @@ uses
   Goccia.Core;
 
 procedure InitTemporal;
-{ what the Temporal prelude returns, for the Intl prelude (undefined before InitTemporal): its deferred build's group
-  (Goccia.LazySetup), whose result is the internals Intl formats Temporal values with, and whenBuilt }
+{ what the Temporal prelude returns, for the Intl prelude and Goccia.Date (undefined before InitTemporal): its
+  deferred build's group (Goccia.LazySetup), whose result is the internals Intl formats Temporal values with,
+  whenBuilt, and instantOfDate, Date.prototype.toTemporalInstant's instant of a time value, which runs the build first
+  when nothing has }
 function TemporalInternals: TValue;
 
 implementation

@@ -17,7 +17,8 @@ export type CompatName = (typeof COMPAT_NAMES)[number];
 
 /** What a host lets a script do. Every entry point takes these. */
 export type Limits = {
-  /** The most time a script may run, in milliseconds. Default 5000. */
+  /** The most time a script may run, in milliseconds: at most 2,147,481,647.
+   *  Default 5000. */
   timeoutMs?: number;
   /** The engine's heap limit in bytes. Default 64 MiB. */
   maxMemory?: number;

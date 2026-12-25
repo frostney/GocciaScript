@@ -906,8 +906,8 @@ begin
   CA[0] := P; CA[1] := F; CA[2] := NT;
   Result := CallJS(JSF_Construct, VUndefined, @CA[0], 3, Res);
   { constructed: the prelude took new.target's prototype at RegExpAlloc's step (GetPrototypeFromConstructor reads it
-    once), after the pattern's own reads, and a construct inside it cleared the flag. A plain call leaves the flag
-    alone: it belongs to whatever native construct is running around it }
+    once), after the pattern's own reads. A plain call leaves the flag alone: it belongs to whatever native construct
+    is running around it }
   if NT <> VUndefined then ConstructProtoTaken := True;
 end;
 

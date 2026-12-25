@@ -20,6 +20,43 @@ test("clones a plain Error as an Error", () => {
   expect(typeof clone.stack).toBe("string");
 });
 
+// HTML gives the clone "an implementation-defined string that represents
+// value.[[Stack]]": the error's own stack data property when it holds a
+// string, where the engine writes it, and the empty string otherwise, as
+// Error.prototype's stack getter answers then. A getter a script put in its
+// place is not called
+describe("the stack a clone carries", () => {
+  test("an own string stack is copied", () => {
+    const original = new Error("boom");
+    original.stack = "the stack";
+    expect(structuredClone(original).stack).toBe("the stack");
+  });
+
+  test("a stack getter is not called, and the clone's stack is empty", () => {
+    const original = new Error("boom");
+    let calls = 0;
+    Object.defineProperty(original, "stack", { get() { calls++; throw new Error("the getter ran"); }, configurable: true });
+    const clone = structuredClone(original);
+    expect(calls).toBe(0);
+    expect(clone.message).toBe("boom");
+    expect(clone.stack).toBe("");
+  });
+
+  test("a deleted stack clones as the empty string, not the clone call's stack", () => {
+    const original = new TypeError("boom");
+    delete original.stack;
+    const clone = structuredClone(original);
+    expect(clone instanceof TypeError).toBe(true);
+    expect(clone.stack).toBe("");
+  });
+
+  test("a stack that is not a string clones as the empty string", () => {
+    const original = new Error("boom");
+    original.stack = 5;
+    expect(structuredClone(original).stack).toBe("");
+  });
+});
+
 test("keeps the constructor of a standard error type", () => {
   expect(structuredClone(new TypeError("t")) instanceof TypeError).toBe(true);
   expect(structuredClone(new RangeError("r")) instanceof RangeError).toBe(true);

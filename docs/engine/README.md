@@ -274,6 +274,14 @@ after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A
 busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
+A built-in that reads a whole string looks at the deadline and a host's abort every 4,096 to 65,536 code units
+(`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings,
+`parseInt`, `parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through
+an array. So does the hash of a long string that becomes a key: a property's, a `Map`'s, a `Set`'s or a `Symbol`'s.
+`TextEncoder` looks every 262,144, and `BigInt` every 256 digits. None charges instruction units for it. `escape` and
+`unescape` are prelude JavaScript and stop as script code does. `normalize` hands the normalizer pieces that end
+before a character that neither reorders nor composes with what precedes it, so the result is the whole text's.
+
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
 which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has
@@ -405,8 +413,8 @@ The read capability judges the run's module graph as GocciaScript's loader does 
 `import()` specifier included, needs a read grant. `Goccia.HostAPI` sets the resolver's probe guard, so every candidate
 path is judged before the host is asked whether it exists, then judges the file the request resolved to. A refusal
 throws `PermissionDenied` naming the specifier as written, with the host path and the grant in the host's
-suggestion, and both kinds of decision are audited. The host's own loads before the run (the command line's
-manifests, globals and host environment) are not judged. What a config names is read as the script's: judged
+suggestion, and both kinds of decision are audited. The host's own loads (the command line's
+manifests, globals and host environment), before a run, between two or as one starts, are not judged. What a config names is read as the script's: judged
 against the directory of the config that names it, its JavaScript manifests and globals modules evaluated in a realm
 of their own, and a globals module may export data only.
 
@@ -437,8 +445,7 @@ reported, so `--output` and `--print` do not change the code profiled.
 
 The compile profile's parse side is the shared parser's. `Goccia.Compiler` reports each function's compile at the
 position the parser recorded it at, and counts its own work under the old compiler's counter names, with
-`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the
-module-record and module-request counters ([ADR 0338](../adr/0338-a-programs-modules-and-requests-are-found-through-tables.md)):
+`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the module-record and module-request counters that [Profiling](../profiling.md) describes ([ADR 0338](../adr/0338-a-programs-modules-and-requests-are-found-through-tables.md)):
 
 | Counter | What the engine counts |
 |---------|------------------------|
@@ -453,8 +460,6 @@ module-record and module-request counters ([ADR 0338](../adr/0338-a-programs-mod
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
 | `directEvalRecordProbes` | each entry of a direct eval's scope description |
 | `moduleNameLookups`, `moduleNameProbes` | each search among a module's import names, export names or exported locals, and the names it compared (1 once the list is searched through a table, at 16 names or more). The searches made where code uses an imported name, or a name no scope declares, are in the record of the function that holds that code; the loader's searches (`ResolveExport`, `ExportedNames`) are in the totals only |
-| `moduleRecordLookups`, `moduleRecordProbes` | each search the loader makes for a module record (a loaded module by its address or load name, the host's record of a file, the specifier a module was first imported by, a record a graph walk met, a resolution already asked), and the records it compared (through a table, those kept under its key, usually one). In the totals only |
-| `moduleRequestLookups`, `moduleRequestProbes` | each search among one module's requests, and the requests it compared (1 once the list is searched through a table, at 16 requests or more). The compiler's are in the module's `<module>` record, the loader's in the totals only |
 | `parameterInitializerVisits` | each parameter the closure check visits |
 | `parameterInitializerSourceChecks` | each initializer or pattern checked for a closure |
 
@@ -591,7 +596,8 @@ The artifact carries the compile profile, source path and module link informatio
 reader bounds every length and count (64 MiB, 256 nested functions). The verifier (`Goccia.ArtifactVerify.inc`)
 checks every operand of every instruction, the jump targets, a terminator at the end, the exception handler
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
-emits, and makes every suspension keep all its registers. What the code cannot show, a register holding the
+emits and an inline cache two instructions share, but for the compiler's two pairs, and makes every suspension keep
+all its registers. What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
@@ -605,13 +611,12 @@ receiver guard deoptimizes, so field initializers keep the fast tiers and the in
 (`opDefEnumMember`) is checked wherever it runs: inline in FastLoop and in `JH_DefField`, which is the baseline JIT's
 code for it; the optimizing tier does not take the instruction. In a template read from a file it is always the
 uncached define (FastLoop hands it to `Execute`), which neither takes nor fills the inline cache, so a function with
-the cached shape in the register, or a class field's define pointed at the same cache, changes no member's
-attributes. The compiler's own code keeps its fast paths.
+the cached shape in the register changes no member's attributes. The compiler's own code keeps its fast paths.
 `GOCCIA_ARTIFACT_SCRAMBLE=<seed>` (tests only) rewrites register operands after reading, so code that passes the
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
 TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
-function, and points an enum member's and a class field's define at one cache, and expects each define's own result.
+function, points instructions at others' inline caches, which the verifier must refuse, and runs the compiler's pairs.
 
 Code for a file names no global lexical binding by its index in the compiling engine's table: another engine
 numbers them differently, so such a binding is found by name at run time. `Goccia.Modules` loads a `.gbc` file as

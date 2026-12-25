@@ -2133,7 +2133,7 @@ begin
 end;
 
 function JH_GetElem(Fr: PFrame; I: QWord): Boolean;
-var R: PValue; A, CI: Integer; VA, VB, V: TValue; O: PObj; E: PValueArray; Done: Boolean;
+var R: PValue; A, CI: Integer; VA, VB, V: TValue; O: PObj; E: PValueArray; Key: PStr; Done: Boolean;
 begin
   R := @VStack[Fr^.Base];
   A := (I shr 8) and $FFFF;
@@ -2158,7 +2158,8 @@ begin
   else if IsString(VB) and IsObject(VA) then
   begin
     { a name as the key (babel's t.ALIAS_KEYS[type]): the megamorphic get cache }
-    Result := KeyedMegaGet(ObjOf(VA), VA, Atomize(StrOf(VB)), V, Done);
+    if not AtomizeChecked(StrOf(VB), Key) then Exit(False);
+    Result := KeyedMegaGet(ObjOf(VA), VA, Key, V, Done);
     if Done then
     begin
       if Result then VStack[Fr^.Base + A] := V;
@@ -2323,8 +2324,20 @@ begin
   VA := R[(I shr 24) and $FFFF];
   VB := R[I shr 40];
   case TOp(I and $FF) of
-    opSEq: begin R[A] := MkBool(SEqFast(VA, VB)); Exit(True); end;
-    opSNe: begin R[A] := MkBool(not SEqFast(VA, VB)); Exit(True); end;
+    opSEq:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then Exit(PollDeadlineLimits);
+        R[A] := MkBool(Cmp <> 0);
+        Exit(True);
+      end;
+    opSNe:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then Exit(PollDeadlineLimits);
+        R[A] := MkBool(Cmp = 0);
+        Exit(True);
+      end;
     opEq, opNe:
       begin
         if not LooseEquals(VA, VB, Bool) then Exit(False);
@@ -3033,8 +3046,18 @@ begin
   VA := R[(I shr 8) and $FFFF];
   VB := R[(I shr 24) and $FFFF];
   case TOp(I and $FF) of
-    opJSEq: Exit(Ord(SEqFast(VA, VB)));
-    opJNSEq: Exit(Ord(not SEqFast(VA, VB)));
+    opJSEq:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then if not PollDeadlineLimits then Exit(-1);
+        Exit(Cmp);
+      end;
+    opJNSEq:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then if not PollDeadlineLimits then Exit(-1);
+        Exit(Ord(Cmp = 0));
+      end;
   end;
   if IsNumber(VA) and IsNumber(VB) then
     case TOp(I and $FF) of

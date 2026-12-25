@@ -165,7 +165,9 @@ type
     { a file that failed before it ran, in a JSON report: not ok, with the error's type and message }
     { the file named as the run's output names it (--hide-paths) }
     procedure ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType, AMessage: string;
-      AStart: Int64);
+      AStart: Int64); overload;
+    procedure ReportSetupFailure(AReportIndex: Integer; const AFileName: string; const AErrorInfo: TCLIJSONErrorInfo;
+      AStart: Int64); overload;
     procedure ReportLoadFailure(AReportIndex: Integer; const AFileName: string; const E: Exception;
       AStart: Int64);
     procedure RunOnWorker(const AFileName: string; const ASource: TStringList);
@@ -1014,6 +1016,7 @@ var
   Effective: TGocciaCapabilityAuditEvent;
   HostError, SetupAbort: TGocciaRunResult;
   SetupInfo: TCLIJSONErrorInfo;
+  Located: Boolean;
   { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
   ShownName: string;
   HidePaths: Boolean;
@@ -1160,18 +1163,16 @@ begin
       { a module definition that cannot apply is a configuration error, as GocciaRunner's }
       if not DefineVirtualModules(Engine, FileConfigPath, GlobalsError) then
       begin
-        { an error a manifest threw, by its name (a refused read's PermissionDenied); in a JSON report the
-          file's entry carries it, so nothing is printed ahead of the envelope }
-        if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-        begin
-          if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start)
-          else
-            WriteLn('Fatal error: ', ToWellFormedUTF16(HostError.ErrorName), ': ', ToWellFormedUTF16(HostError.ErrorText));
-        end
+        { an error a manifest threw is reported as the run's would be, located where it threw; one without a location
+          (a refused read's PermissionDenied) by its name. In a JSON report the file's entry carries it, so nothing
+          is printed ahead of the envelope }
+        Located := LocatedSetupFailure(Engine, GlobalsError, HostError);
+        if IsJsonOutput and HostError.ErrorIsError and (HostError.ErrorName <> '') then
+          ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, HostError, Engine), Start)
         else if IsJsonOutput then
           ReportSetupFailure(AReportIndex, AFileName, 'Exception', GlobalsError, Start)
+        else if Located then
+          WriteLn(FailureText(AFileName, HostError, nil, Engine, '', nil, False, True, IsColorTerminal))
         else
           WriteLn('Fatal error: ', GlobalsError);
         ExitCode := 1;
@@ -1187,33 +1188,33 @@ begin
           SetupAbort.ErrorText := UnicodeString(GlobalsError);
           SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
           if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, SetupInfo.ErrorType, SetupInfo.Message, Start)
+            ReportSetupFailure(AReportIndex, AFileName, SetupInfo, Start)
           else
             WriteLn('Fatal error: ', SetupInfo.Message);
           ExitCode := 1;
           Exit;
         end;
+        Located := LocatedSetupFailure(Engine, GlobalsError, HostError);
         if IsJsonOutput then
         begin
-          { the file's entry in the JSON report carries the error, by its name when it has one }
-          if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then
-            ReportSetupFailure(AReportIndex, AFileName, ToWellFormedUTF16(HostError.ErrorName),
-              ToWellFormedUTF16(HostError.ErrorText), Start)
+          { the file's entry in the JSON report carries the error, by its name and place when it has them }
+          if HostError.ErrorIsError and (HostError.ErrorName <> '') then
+            ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, HostError, Engine), Start)
           else
             ReportSetupFailure(AReportIndex, AFileName, 'RuntimeError', GlobalsError, Start);
           Exit;
         end;
-        { a globals module that threw is reported as the run's error would be, located where it threw }
-        if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorLine > 0) then
-          WriteLn(FailureText(UTF8Encode(HostError.ErrorFile), HostError, nil, Engine, '', nil, True, True,
-            IsColorTerminal))
-        { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
+        { a globals module that threw or did not load is reported as the run's error would be, without its source: a
+          host-owned module's is not shown (docs/module-resolution.md, Runtime code frames) }
+        if Located then
+          WriteLn(FailureText(AFileName, HostError, nil, Engine, '', nil, False, True, IsColorTerminal))
+        { an error without a location of its own (a data file that does not parse, a file that is not there or may not
+          be read) keeps its name, and its message says which file it is: no place in the entry is at fault }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
-          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
-            ShownName, 0, 0, ASource, IsColorTerminal, ''))
+          WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName),
+            ToWellFormedUTF16(HostError.ErrorText), '', 0, 0, nil, IsColorTerminal))
         else
-          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError,
-            ShownName, 0, 0, ASource, IsColorTerminal, ''));
+          WriteLn(FormatErrorWithSourceContext('RuntimeError', GlobalsError, '', 0, 0, nil, IsColorTerminal));
         ExitCode := 1;
         Exit;
       end;
@@ -1417,15 +1418,24 @@ end;
 procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName, AErrorType,
   AMessage: string; AStart: Int64);
 var
+  Info: TCLIJSONErrorInfo;
+begin
+  Info := DefaultCLIJSONErrorInfo;
+  Info.ErrorType := AErrorType;
+  Info.Message := AMessage;
+  Info.FileName := ShownPathFor(AFileName);
+  ReportSetupFailure(AReportIndex, AFileName, Info, AStart);
+end;
+
+procedure TGocciaRunnerApp.ReportSetupFailure(AReportIndex: Integer; const AFileName: string;
+  const AErrorInfo: TCLIJSONErrorInfo; AStart: Int64);
+var
   Report: TGocciaFileReport;
 begin
   Report := Default(TGocciaFileReport);
   Report.FileName := ShownPathFor(AFileName);
   Report.Ok := False;
-  Report.ErrorInfo := DefaultCLIJSONErrorInfo;
-  Report.ErrorInfo.ErrorType := AErrorType;
-  Report.ErrorInfo.Message := AMessage;
-  Report.ErrorInfo.FileName := Report.FileName;
+  Report.ErrorInfo := AErrorInfo;
   Report.Timing.TotalTimeNanoseconds := GetNanoseconds - AStart;
   Report.Timing.ExecuteTimeNanoseconds := Report.Timing.TotalTimeNanoseconds;
   { one after another, the reports are appended }

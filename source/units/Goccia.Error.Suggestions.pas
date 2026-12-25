@@ -139,6 +139,7 @@ const
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
+  SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';
@@ -150,6 +151,7 @@ const
   SSuggestStringImportAs = 'Use: import { "name" as localName } from "module"';
   SSuggestImportReservedWordAs = 'Rename it with "as": import { name as localName } from "module"';
   SSuggestStringExportAs = 'Use: export { localName as "export-name" }';
+  SSuggestExportNameSurrogatePair = 'A surrogate (U+D800 to U+DFFF) in an export name needs the other half of its pair, e.g., "\ud83d\ude00"';
   SSuggestDestructuringExportDeclareFirst = 'Declare first, then export: const x = ...; export { x };';
 
   // Destructuring
