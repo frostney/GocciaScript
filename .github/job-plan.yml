@@ -79,6 +79,7 @@ workflows:
       reads: ["@engine"]
       checks:
         - format.pas
+        - scripts/generate-preludes.pas
         - scripts/test-build-system.py
         - scripts/test-format.py
         - scripts/test-yaml-compliance-runner.py

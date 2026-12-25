@@ -325,6 +325,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     env["GOCCIA_BUILD_CHECK_FPC_VERSION"] = "3.3.1"
     prelude_dir = root / "source/engine/prelude"
     shutil.copytree(REPO / "source/engine/prelude", prelude_dir)
+    (root / "source/generated").mkdir()
     text = "// URL Standard \u00a74.5\r\nG.p = '\u00a7\u00e9\u20ac\U0001F600\\'';\n\n"
     (prelude_dir / "url.js").write_bytes(text.encode("utf-8"))
     clear_trace()
@@ -333,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert "Building build/engine/goccia" in output and traces(), output
     probe = root / "PreludeProbe.pas"
     probe.write_text("program PreludeProbe;\n{$mode delphiunicode}{$H+}\n"
-                     "{$I build/engine/gen/Goccia.UrlPrelude.inc}\n"
+                     "{$I source/generated/Goccia.UrlPrelude.inc}\n"
                      "var I: Integer;\nbegin\n"
                      "  for I := 1 to Length(UrlSrc) do Write(Ord(UrlSrc[I]), ' ');\n"
                      "end.\n")
