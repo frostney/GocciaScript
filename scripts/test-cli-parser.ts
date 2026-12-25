@@ -3261,6 +3261,7 @@ console.log("A type alias with no '=' or no type...");
   const noListAssign = 'Expected "=" after type alias name or its type parameters';
   const noType = 'Expected a type after "="';
   const unclosedList = 'Unclosed "<" in type syntax';
+  const listAssign = 'Expected "=" after type alias name or its type parameters';
   const rejected = [
     // A name and nothing.
     { desc: "a name, then ;", source: "type T;\n", message: noAssign, line: 1, column: 7 },
@@ -3388,10 +3389,12 @@ console.log("A type alias with no '=' or no type...");
       line: 1,
       column: 7,
     },
-    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: 'Unexpected ">>" in type syntax', line: 1, column: 9 },
-    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: 'Unexpected ">>=" in type syntax', line: 1, column: 9 },
-    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: 'Unexpected ">>>" in type syntax', line: 1, column: 9 },
-    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: 'Unexpected ">>>=" in type syntax', line: 1, column: 9 },
+    // The list closes at its own `>` and the alias reports what is left of
+    // the token, as a declaration head does (ADR 0329, #3438).
+    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: listAssign, line: 1, column: 10 },
+    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: listAssign, line: 1, column: 10 },
+    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: listAssign, line: 1, column: 10 },
+    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: listAssign, line: 1, column: 10 },
     { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
     { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
   ];
@@ -4012,19 +4015,19 @@ console.log("declare global with no body...");
         refused(desc, source, flags, { message: noBody, line, column }, tmp);
       for (const { desc, source, output } of endOfSource) runs(desc, source, flags, output);
 
-      // A `/` after `global` is scanned as before: it begins a regular
-      // expression, which the lexer refuses where it has no end. The message
-      // and the column pin that, so the new error cannot stand in for it.
+      // A `/` after `global` is read as an operator and refused where it
+      // stands, as a `+` is (#3438). Under ASI a line break before it ends
+      // the declaration, and the `/` begins a regular expression on the next
+      // line, which the lexer refuses where it has no end.
       refused("a slash after declare global on its line", `declare global / 2;\n${after}`, flags, {
-        message: "Unterminated regular expression literal",
+        message: noBody,
         line: 1,
-        column: 20,
+        column: 16,
       }, tmp);
-      refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, {
-        message: "Unterminated regular expression literal",
-        line: 2,
-        column: 5,
-      }, tmp);
+      refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags,
+        flags.length > 0
+          ? { message: "Unterminated regular expression literal", line: 2, column: 5 }
+          : { message: noBody, line: 2, column: 1 }, tmp);
     }
     for (const { desc, source, line, column } of laterLine)
       refused(desc, source, [], { message: noBody, line, column }, tmp);
@@ -4938,6 +4941,104 @@ console.log('Excess ">" closing a declaration head\'s type list...');
         assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
       }
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A slash where only a punctuator can follow (#3438) -------------------------
+
+console.log("A slash where only a punctuator can follow...");
+{
+  // Where the parser asks for one particular token or for a name, and no
+  // expression starts there, it reads the next token as an operator first, so
+  // a `/` or `/=` there is refused at its own position with the message a `+`
+  // gets, not as the start of an unterminated regular expression. Each row also holds for `/=`
+  // and `+`, in `.js`, `.ts`, `.tsx` and stdin, with and without
+  // `--compat-asi`.
+  const objectEnd = 'Expected "}" after object properties';
+  const propertyName = "Expected property name";
+  const functionParen = 'Expected "(" before function parameters';
+  const aliasListAssign = 'Expected "=" after type alias name or its type parameters';
+  const after = 'console.log("after");\n';
+  const module = ["--source-type=module"];
+
+  // `@` stands for the operator: `/`, `/=` and `+` in turn.
+  const rows: { desc: string; source: string; message: string | ((op: string) => string); line: number; column: number; extraFlags?: string[] }[] = [
+    // Issue #3438 first table
+    { desc: "row 1: after an object literal's shorthand property", source: `const o = { m @ 2 };\n${after}`, message: objectEnd, line: 1, column: 15 },
+    { desc: "row 2: where an object literal's member name belongs", source: `const o = { @ 2 () {} };\n${after}`, message: propertyName, line: 1, column: 13 },
+    { desc: "row 3: where an object literal getter's name belongs", source: `const o = { get @ 2 () {} };\n${after}`, message: propertyName, line: 1, column: 17 },
+    { desc: "row 4: after a let binding", source: `let a @ 2;\n${after}`, message: 'Expected ";" after variable declaration', line: 1, column: 7 },
+    { desc: "row 5: inside an object pattern", source: `const { a @ 2 } = {};\n${after}`, message: 'Expected "}" after object pattern', line: 1, column: 11 },
+    { desc: "row 6: inside named imports", source: `import { a @ 2 } from "x";\n${after}`, message: 'Expected "}" after imports', line: 1, column: 12, extraFlags: module },
+    { desc: "row 7: after a default import binding", source: `import a @ 2;\n${after}`, message: 'Expected "from" after import binding', line: 1, column: 10, extraFlags: module },
+    { desc: "row 8: after catch", source: `try {} catch @ 2 {}\n${after}`, message: 'Expected "{" after catch clause', line: 1, column: 14 },
+    { desc: "row 9: after a for loop's binding", source: `for (const a @ 2) {}\n${after}`, message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 1, column: 14 },
+    { desc: "row 10: after if", source: `if @ 2\n${after}`, message: 'Expected "(" after "if"', line: 1, column: 4 },
+    { desc: "row 11: after a class field's type", source: `class C { x: number @ 2 }\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 21 },
+    { desc: "after an ambient function's name", source: `declare function f @ 2 (): void;\n${after}`, message: functionParen, line: 1, column: 20 },
+
+    // Neighbours of the rows
+    { desc: "after an array pattern's element", source: `const [a @ 2] = [];\n${after}`, message: 'Expected "]" after array pattern', line: 1, column: 10 },
+    { desc: "after a let binding's type", source: `let a: number @ 2;\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 15 },
+    { desc: "after a function's return type", source: `function f(): number @ 2 {}\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "after a method's return type", source: `class C { m(): number @ 2 {} }\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 23 },
+    { desc: "after an ambient function's type parameters", source: `declare function f<T> @ 2 (): void;\n${after}`, message: functionParen, line: 1, column: 23 },
+    { desc: "after a function's parameters", source: `function f() @ 2 {}\n${after}`, message: 'Expected "{" before function body', line: 1, column: 14, extraFlags: ["--compat-function"] },
+
+    // Where a name goes
+    { desc: "where a let binding's name goes", source: `let @ 2;\n${after}`, message: "Expected variable name", line: 1, column: 5 },
+    { desc: "where a second binding's name goes", source: `let a: number, @ 2;\n${after}`, message: "Expected variable name", line: 1, column: 16 },
+    { desc: "where a for-of binding's name goes", source: `for (const @ 2 of []) {}\n${after}`, message: "Expected variable name", line: 1, column: 12 },
+    { desc: "where a property's name goes after a dot", source: `const a = {};\na.@ 2;\n${after}`, message: 'Expected property name after "."', line: 2, column: 3 },
+    { desc: "where a property's name goes after an optional chain", source: `const a = {};\na?.@ 2;\n${after}`, message: 'Expected property name after "."', line: 2, column: 4 },
+    { desc: "where an enum member's name goes", source: `enum E { @ }\n${after}`, message: "Expected enum member name", line: 1, column: 10 },
+    { desc: "where an array pattern's element goes", source: `const [@ 2] = [];\n${after}`, message: "Expected destructuring pattern", line: 1, column: 8 },
+    { desc: "where an object pattern's key goes", source: `const { @ } = {};\n${after}`, message: "Expected property name in object pattern", line: 1, column: 9 },
+    { desc: "where an object pattern's binding goes", source: `const { a: @ } = {};\n${after}`, message: "Expected destructuring pattern", line: 1, column: 12 },
+    { desc: "where a parameter's name goes", source: `function f(@) {}\n${after}`, message: "Expected parameter name", line: 1, column: 12, extraFlags: ["--compat-function"] },
+    { desc: "after a computed key", source: `const a = "k";\nconst o = { [a] @ 2 };\n${after}`, message: "Computed property names require a value", line: 2, column: 17 },
+    { desc: "after continue", source: `for (const x of []) { continue @ 2; }\n${after}`, message: 'Expected ";" after continue statement', line: 1, column: 32, extraFlags: ["--compat-label"] },
+    { desc: "after import", source: `import @ 2;\n${after}`, message: 'Expected "{" after "import"', line: 1, column: 8, extraFlags: module },
+    { desc: "where an import's name goes", source: `import { @ } from "x";\n${after}`, message: "Expected import name", line: 1, column: 10, extraFlags: module },
+    { desc: "where an import's local name goes", source: `import { a as @ } from "x";\n${after}`, message: 'Expected local name after "as"', line: 1, column: 15, extraFlags: module },
+    { desc: "where an export's name goes", source: `export { @ };\n${after}`, message: "Expected export name", line: 1, column: 10, extraFlags: module },
+    { desc: "where an export's exported name goes", source: `const a = 1;\nexport { a as @ };\n${after}`, message: 'Expected exported name after "as"', line: 2, column: 15, extraFlags: module },
+
+    // The operator on the line after the token it follows
+    { desc: "on the line after an object literal's shorthand property", source: `const o = { m\n@ 2 };\n${after}`, message: objectEnd, line: 2, column: 1 },
+    { desc: "on the line after catch", source: `try {} catch\n@ 2 {}\n${after}`, message: 'Expected "{" after catch clause', line: 2, column: 1 },
+    { desc: "on the line after a binding in an object pattern", source: `const { a\n@ 2 } = {};\n${after}`, message: 'Expected "}" after object pattern', line: 2, column: 1 },
+  ];
+
+  const tmp = mkdtemp("goccia-punctuator-slash-");
+  try {
+    for (const asi of [[], ["--compat-asi"]]) {
+      for (const op of ["/", "/=", "+"]) {
+        for (const { desc, source: template, message: expected, line, column, extraFlags } of rows) {
+          const source = template.replace("@", op);
+          const flags = [...(extraFlags ?? []), ...asi];
+          const message = typeof expected === "function" ? expected(op) : expected;
+          refused(`${desc} (${op})`, source, flags, { message, line, column }, tmp);
+          const tsxPath = join(tmp, "case.tsx");
+          writeFileSync(tsxPath, source);
+          assertSyntaxError("", `${desc} (${op}): ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+        }
+      }
+    }
+
+    // Issue #3438 second table
+    const heads: { desc: string; source: string; message: string; line: number; column: number; flags: string[] }[] = [
+      { desc: "a type alias's list closed twice", source: `type T<U>> = number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
+      { desc: "a type alias's list closed by >>=", source: `type T<U>>= number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
+      { desc: "an ambient function's list closed by >>=", source: `declare function f<T>>= 2 (): void;\n${after}`, message: functionParen, line: 1, column: 22, flags: [] },
+      { desc: "slash after a function's name in warning mode", source: `function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, flags: ["--warning-unsupported-features"] },
+      { desc: "slash after a function's type parameters in warning mode", source: `function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, flags: ["--warning-unsupported-features"] },
+      { desc: "plus after a function's name in warning mode", source: `function f + 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, flags: ["--warning-unsupported-features"] },
+    ];
+    for (const asi of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column, flags } of heads) refused(desc, source, [...flags, ...asi], { message, line, column }, tmp);
   } finally {
     clean(tmp);
   }
