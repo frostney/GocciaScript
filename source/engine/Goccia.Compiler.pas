@@ -11,7 +11,7 @@ interface
 uses
   SysUtils, Classes, Math, Generics.Collections,
   Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Token, BigInteger,
-  Goccia.ClassMask, Goccia.Modules.Phases, OrderedStringMap, Goccia.Core, Goccia.Instructions, Goccia.BigIntV;
+  Goccia.ClassMask, Goccia.Modules.Phases, Goccia.SourceMap, OrderedStringMap, Goccia.Core, Goccia.Instructions, Goccia.BigIntV;
 
 type
   ECompileError = class(Exception);
@@ -35,7 +35,7 @@ procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode); overl
   code is goal 0) }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean = False;
   Goal: Integer = 0; const DeclarationLocations: TModuleDeclarationLocations = nil;
-  const ProfileSourceName: UnicodeString = ''): PFuncTemplate;
+  const ProfileSourceName: UnicodeString = ''; SourceMap: TGocciaSourceMap = nil): PFuncTemplate;
 
 threadvar
   { the eval code starts with a "use strict" directive the caller inserted to make it strict: not its value }
@@ -6679,6 +6679,15 @@ const
     TGocciaClassDeclaration, TGocciaSwitchStatement, TGocciaBreakStatement, TGocciaContinueStatement,
     TGocciaEmptyStatement, TGocciaASTNode);
 
+threadvar
+  ModuleDeclKinds: TKindCache;
+const
+  { the import and export declarations, which only a module may contain }
+  ModuleDeclClasses: array[0..9] of TClass = (TGocciaImportDeclaration, TGocciaReExportDeclaration,
+    TGocciaExportDeclaration, TGocciaExportVariableDeclaration, TGocciaExportDestructuringDeclaration,
+    TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
+    TGocciaExportNamespaceDeclaration, TGocciaExportDefaultDeclaration);
+
 procedure TCompiler.StmtCore(S: TGocciaASTNode);
 var R, K: Integer; T: TGocciaThrowStatement;
 begin
@@ -6781,6 +6790,10 @@ begin
           MarkInitialized(LocalName);
         end;
     end
+    { Not a complete check: the parser is what refuses an import or export below the top level. This stands behind it
+      for the kinds not compiled above (export default and export namespace are) and only in code that is compiled }
+    else if KindOf(ModuleDeclKinds, ModuleDeclClasses, S) < Length(ModuleDeclClasses) then
+      RaiseEarlyError('An import or export declaration may only appear at the top level of a module', S)
     else RaiseUnsupported('statement', S);
   end;
 end;
@@ -11175,44 +11188,6 @@ begin
   ANode.ForEachChild(Self);
 end;
 
-type
-  { 16.2.1.1: an import or export declaration below a module's top level (one the parser let through) }
-  TModDeclScan = class(TGocciaASTChildVisitor)
-  public
-    Found: Boolean;
-    FoundNode: TGocciaASTNode;
-    procedure VisitChild(const ANode: TGocciaASTNode); override;
-    procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
-      const AFlags: TGocciaASTPartFlags); override;
-    procedure LeavePart; override;
-  end;
-
-procedure TModDeclScan.VisitChild(const ANode: TGocciaASTNode);
-begin
-  if (ANode = nil) or Found then Exit;
-  CountStep;
-  if (ANode is TGocciaImportDeclaration) or (ANode is TGocciaExportDeclaration) or
-     (ANode is TGocciaExportDefaultDeclaration) or (ANode is TGocciaExportVariableDeclaration) or
-     (ANode is TGocciaExportDestructuringDeclaration) or (ANode is TGocciaExportFunctionDeclaration) or
-     (ANode is TGocciaExportClassDeclaration) or (ANode is TGocciaExportEnumDeclaration) or
-     (ANode is TGocciaExportNamespaceDeclaration) then
-  begin
-    Found := True;
-    FoundNode := ANode;
-    Exit;
-  end;
-  ANode.ForEachChild(Self);
-end;
-
-procedure TModDeclScan.EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
-  const AFlags: TGocciaASTPartFlags);
-begin
-end;
-
-procedure TModDeclScan.LeavePart;
-begin
-end;
-
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList);
 var I, Steps: Integer;
 begin
@@ -11249,8 +11224,9 @@ end;
 procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGocciaASTNode>; C: TCompiler);
 var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
-  E: TModEntry; Scan: TTLAScan; MScan: TModDeclScan; ReqKey: UnicodeString;
+  E: TModEntry; Scan: TTLAScan; ReqKey: UnicodeString;
   ExpIndex, PublishIndex: TNameIndex; Probes: Integer;
+  ImportCount, IndirectCount, LocalCount, StarCount: Integer;
   { AddImport, AddExport and AddIndirect run once for each name, one statement's names included: each looks at the
     run's limits first (CheckCompileLimitsNow), so one statement of many names stops within one name of its
     deadline }
@@ -11263,12 +11239,14 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if (Local = 'eval') or (Local = 'arguments') then
       RaiseNameEarlyError('Unexpected eval or arguments in strict mode', Local, Decl);
     C.ModImportNames.Add(Local);
-    SetLength(MI.Imports, Length(MI.Imports) + 1);
-    with MI.Imports[High(MI.Imports)] do
+    if ImportCount >= Length(MI.Imports) then
+      SetLength(MI.Imports, ImportCount * 2 + 8);
+    with MI.Imports[ImportCount] do
     begin
       LocalName := Local; Request := Req; ImportName := Imported; ExportName := ''; Slot := C.ModImportNames.Count - 1;
       SourceLine := DeclLine; SourceColumn := DeclColumn;
     end;
+    Inc(ImportCount);
   end;
   procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
   var P: Integer; Found: Boolean;
@@ -11279,6 +11257,19 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
+  end;
+  procedure AddExportPattern(P: TGocciaDestructuringPattern);
+  var M: Integer;
+  begin
+    if Names = nil then
+    begin
+      Names := TStringList.Create;
+      Names.UseLocale := False;
+      Names.CaseSensitive := True;
+    end
+    else Names.Clear;
+    PatternNames(P, Names);
+    for M := 0 to Names.Count - 1 do AddExport(Names[M], Names[M], TGocciaASTNode(Names.Objects[M]));
   end;
   { Exp is exported already as the declaration of its own name a namespace merges with (an exported namespace,
     function, class or enum); an export list's or a default's export of it is a duplicate AddExport reports }
@@ -11297,137 +11288,140 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     ExpNames.Add(Exp);
     ExpLocals.Add(#0);   { not a local }
-    SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
-    with MI.IndirectExports[High(MI.IndirectExports)] do
+    if IndirectCount >= Length(MI.IndirectExports) then
+      SetLength(MI.IndirectExports, IndirectCount * 2 + 8);
+    with MI.IndirectExports[IndirectCount] do
     begin
       ExportName := Exp; Request := Req; ImportName := Imported; LocalName := ''; Slot := -1;
       SourceLine := DeclLine; SourceColumn := DeclColumn;
     end;
+    Inc(IndirectCount);
   end;
 begin
-  Names := TStringList.Create; ExpNames := TStringList.Create; ExpLocals := TStringList.Create;
-  Names.UseLocale := False; ExpNames.UseLocale := False; ExpLocals.UseLocale := False;
-  Names.CaseSensitive := True; ExpNames.CaseSensitive := True; ExpLocals.CaseSensitive := True;
+  Names := nil;
+  ExpNames := TStringList.Create; ExpLocals := TStringList.Create;
+  ExpNames.UseLocale := False; ExpLocals.UseLocale := False;
+  ExpNames.CaseSensitive := True; ExpLocals.CaseSensitive := True;
   ExpIndex := TNameIndex.Create(ExpNames);
   PublishIndex := TNameIndex.Create(C.ModPublish);
+  ImportCount := 0; IndirectCount := 0; LocalCount := 0; StarCount := 0;
+  if Nodes.Capacity < Prog.Body.Count then Nodes.Capacity := Prog.Body.Count;
   try
     for I := 0 to Prog.Body.Count - 1 do
     begin
-      { MI.AddRequest reads a list as long as the source: a look at the limits at every statement }
-      CheckCompileLimitsNow;
+      C.CountStep;
       N := Prog.Body[I];
-      if (N is TGocciaImportDeclaration) or (N is TGocciaReExportDeclaration) then
-      begin
-        DeclLine := N.Line;
-        DeclColumn := N.Column;
-        if (I < Length(C.DeclarationLocations)) and (C.DeclarationLocations[I].Line > 0) then
-        begin
-          DeclLine := C.DeclarationLocations[I].Line;
-          DeclColumn := C.DeclarationLocations[I].Column;
-        end;
-      end;
-      if N is TGocciaImportDeclaration then
-      begin
-        with TGocciaImportDeclaration(N) do
-        begin
-          if DuplicateBinding <> '' then
-            RaiseOffsetEarlyError('Identifier ''' + DuplicateBinding + ''' has already been declared',
-              Span.Coordinates, SpecifierOffset(DuplicateBinding, 2), N);
-          ReqKey := ModuleRequestKey(ModulePath, AttributeType);
-          MI.AddRequest(ReqKey, DeclLine, DeclColumn);
-          if Phase = icpSource then
-          begin
-            { the source phase loads the module, never evaluates it }
-            for Pair in Imports do AddImport(Pair.Key, ReqKey, ModSource, TGocciaImportDeclaration(N));
-            Continue;
-          end;
-          if Phase = icpDefer then
-          begin
-            MI.AddDeferred(ReqKey);
-            AddImport(NamespaceName, ReqKey, ModDeferNamespace, TGocciaImportDeclaration(N));
-          end
-          else
-          begin
-            MI.AddEager(ReqKey);
-            if NamespaceName <> '' then AddImport(NamespaceName, ReqKey, ModNamespace, TGocciaImportDeclaration(N));
-          end;
-          for Pair in Imports do AddImport(Pair.Key, ReqKey, Pair.Value, TGocciaImportDeclaration(N));
-        end;
-        Continue;
-      end;
-      if N is TGocciaReExportDeclaration then
-      begin
-        with TGocciaReExportDeclaration(N) do
-        begin
-          ReqKey := ModuleRequestKey(ModulePath, AttributeType);
-          MI.AddRequest(ReqKey, DeclLine, DeclColumn);
-          MI.AddEager(ReqKey);
-          if IsStarExport and (NamespaceName = '') then
-          begin
-            SetLength(MI.StarExports, Length(MI.StarExports) + 1);
-            MI.StarExports[High(MI.StarExports)] := ReqKey;
-          end
-          else if IsStarExport then AddIndirect(NamespaceName, ReqKey, ModNamespace, TGocciaReExportDeclaration(N))
-          else for Pair in ExportsTable do AddIndirect(Pair.Key, ReqKey, Pair.Value, TGocciaReExportDeclaration(N));
-        end;
-        Continue;
-      end;
-      if N is TGocciaExportDeclaration then
-      begin
-        for Pair in TGocciaExportDeclaration(N).ExportsTable do AddExport(Pair.Key, Pair.Value, N);
-        Continue;
-      end;
-      Names.Clear;
-      if N is TGocciaExportVariableDeclaration then
-      begin
-        with TGocciaExportVariableDeclaration(N).Declaration do
-          for J := 0 to High(Variables) do
-            if Variables[J].IsPattern then PatternNames(Variables[J].Pattern, Names)
-            else Names.AddObject(Variables[J].Name, TGocciaExportVariableDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportVariableDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportDestructuringDeclaration then
-      begin
-        PatternNames(TGocciaExportDestructuringDeclaration(N).Declaration.Pattern, Names);
-        Nodes.Add(TGocciaExportDestructuringDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportFunctionDeclaration then
-      begin
-        Names.AddObject(TGocciaExportFunctionDeclaration(N).Declaration.Name,
-          TGocciaExportFunctionDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportFunctionDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportClassDeclaration then
-      begin
-        Names.AddObject(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
-          TGocciaExportClassDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportClassDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportEnumDeclaration then
-      begin
-        Names.AddObject(TGocciaExportEnumDeclaration(N).Declaration.Name,
-          TGocciaExportEnumDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportEnumDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportNamespaceDeclaration then
-      begin
-        { exported once: a later namespace of the name, or one after the exported function, class or enum it
-          merges with, adds to the same binding }
-        with TGocciaExportNamespaceDeclaration(N) do
-          if Declaration.IsInstantiated and not ExportedAlready(Declaration.Name) then
-            Names.AddObject(Declaration.Name, Declaration);
-        Nodes.Add(TGocciaExportNamespaceDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportDefaultDeclaration then
-      begin
-        if Assigned(C.ModDefault) then RaiseEarlyError('Duplicate export of ''default''', N);
-        C.ModDefault := TGocciaExportDefaultDeclaration(N);
-        AddExport('default', TGocciaExportDefaultDeclaration(N).LocalName, N);
+      case KindOf(ModuleDeclKinds, ModuleDeclClasses, N) of
+        0: begin
+             { MI.AddRequest reads a list as long as the source: a look at the limits for each import }
+             CheckCompileLimitsNow;
+             DeclLine := N.Line; DeclColumn := N.Column;
+             if (I < Length(C.DeclarationLocations)) and (C.DeclarationLocations[I].Line > 0) then
+             begin
+               DeclLine := C.DeclarationLocations[I].Line;
+               DeclColumn := C.DeclarationLocations[I].Column;
+             end;
+             with TGocciaImportDeclaration(N) do
+             begin
+               if DuplicateBinding <> '' then
+                 RaiseOffsetEarlyError('Identifier ''' + DuplicateBinding + ''' has already been declared',
+                   Span.Coordinates, SpecifierOffset(DuplicateBinding, 2), N);
+               ReqKey := ModuleRequestKey(ModulePath, AttributeType);
+               MI.AddRequest(ReqKey, DeclLine, DeclColumn);
+               if Phase = icpSource then
+               begin
+                 { the source phase loads the module, never evaluates it }
+                 for Pair in Imports do AddImport(Pair.Key, ReqKey, ModSource, TGocciaImportDeclaration(N));
+                 Continue;
+               end;
+               if Phase = icpDefer then
+               begin
+                 MI.AddDeferred(ReqKey);
+                 AddImport(NamespaceName, ReqKey, ModDeferNamespace, TGocciaImportDeclaration(N));
+               end
+               else
+               begin
+                 MI.AddEager(ReqKey);
+                 if NamespaceName <> '' then AddImport(NamespaceName, ReqKey, ModNamespace, TGocciaImportDeclaration(N));
+               end;
+               for Pair in Imports do AddImport(Pair.Key, ReqKey, Pair.Value, TGocciaImportDeclaration(N));
+             end;
+           end;
+        1: begin
+             { MI.AddRequest reads a list as long as the source: a look at the limits for each re-export }
+             CheckCompileLimitsNow;
+             DeclLine := N.Line; DeclColumn := N.Column;
+             if (I < Length(C.DeclarationLocations)) and (C.DeclarationLocations[I].Line > 0) then
+             begin
+               DeclLine := C.DeclarationLocations[I].Line;
+               DeclColumn := C.DeclarationLocations[I].Column;
+             end;
+             with TGocciaReExportDeclaration(N) do
+             begin
+               ReqKey := ModuleRequestKey(ModulePath, AttributeType);
+               MI.AddRequest(ReqKey, DeclLine, DeclColumn);
+               MI.AddEager(ReqKey);
+               if IsStarExport and (NamespaceName = '') then
+               begin
+                 if StarCount >= Length(MI.StarExports) then
+                   SetLength(MI.StarExports, StarCount * 2 + 4);
+                 MI.StarExports[StarCount] := ReqKey;
+                 Inc(StarCount);
+               end
+               else if IsStarExport then AddIndirect(NamespaceName, ReqKey, ModNamespace, TGocciaReExportDeclaration(N))
+               else for Pair in ExportsTable do AddIndirect(Pair.Key, ReqKey, Pair.Value, TGocciaReExportDeclaration(N));
+             end;
+           end;
+        2: for Pair in TGocciaExportDeclaration(N).ExportsTable do AddExport(Pair.Key, Pair.Value, N);
+        3: begin
+             with TGocciaExportVariableDeclaration(N).Declaration do
+               for J := 0 to High(Variables) do
+                 if Variables[J].IsPattern then AddExportPattern(Variables[J].Pattern)
+                 else AddExport(Variables[J].Name, Variables[J].Name, TGocciaExportVariableDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportVariableDeclaration(N).Declaration);
+           end;
+        4: begin
+             AddExportPattern(TGocciaExportDestructuringDeclaration(N).Declaration.Pattern);
+             Nodes.Add(TGocciaExportDestructuringDeclaration(N).Declaration);
+           end;
+        5: begin
+             AddExport(TGocciaExportFunctionDeclaration(N).Declaration.Name,
+               TGocciaExportFunctionDeclaration(N).Declaration.Name,
+               TGocciaExportFunctionDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportFunctionDeclaration(N).Declaration);
+           end;
+        6: begin
+             AddExport(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
+               TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
+               TGocciaExportClassDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportClassDeclaration(N).Declaration);
+           end;
+        7: begin
+             AddExport(TGocciaExportEnumDeclaration(N).Declaration.Name,
+               TGocciaExportEnumDeclaration(N).Declaration.Name,
+               TGocciaExportEnumDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportEnumDeclaration(N).Declaration);
+           end;
+        8: begin
+             { exported once: a later namespace of the name, or one after the exported function, class or enum it
+               merges with, adds to the same binding }
+             with TGocciaExportNamespaceDeclaration(N) do
+               if Declaration.IsInstantiated and not ExportedAlready(Declaration.Name) then
+                 AddExport(Declaration.Name, Declaration.Name, Declaration);
+             Nodes.Add(TGocciaExportNamespaceDeclaration(N).Declaration);
+           end;
+        9: begin
+             if Assigned(C.ModDefault) then RaiseEarlyError('Duplicate export of ''default''', N);
+             C.ModDefault := TGocciaExportDefaultDeclaration(N);
+             AddExport('default', TGocciaExportDefaultDeclaration(N).LocalName, N);
+             Nodes.Add(N);
+           end;
+      else
         Nodes.Add(N);
-      end
-      else Nodes.Add(N);
-      for J := 0 to Names.Count - 1 do AddExport(Names[J], Names[J], TGocciaASTNode(Names.Objects[J]));
+      end;
     end;
+    SetLength(MI.Imports, ImportCount);
+    SetLength(MI.StarExports, StarCount);
     { 16.2.1.7.1 step 10: a local export of an imported binding becomes an indirect export; a namespace import's
       resolves to the imported module's namespace (two of them through export * are the same binding) }
     for I := 0 to ExpNames.Count - 1 do
@@ -11437,48 +11431,54 @@ begin
       K := C.ModImportIndexOf(ExpLocals[I]);
       if K >= 0 then
       begin
-        SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
-        with MI.IndirectExports[High(MI.IndirectExports)] do
+        if IndirectCount >= Length(MI.IndirectExports) then
+          SetLength(MI.IndirectExports, IndirectCount * 2 + 8);
+        with MI.IndirectExports[IndirectCount] do
         begin
           ExportName := ExpNames[I]; Request := MI.Imports[K].Request; ImportName := MI.Imports[K].ImportName;
           LocalName := ''; Slot := -1;
           SourceLine := MI.Imports[K].SourceLine; SourceColumn := MI.Imports[K].SourceColumn;
         end;
+        Inc(IndirectCount);
         Continue;
       end;
       E := Default(TModEntry);
       E.ExportName := ExpNames[I]; E.LocalName := ExpLocals[I];
-      if K >= 0 then E.Slot := K
-      else
-      begin
-        J := PublishIndex.IndexOf(ExpLocals[I], Probes);
-        C.CountModuleName(Probes);
-        if J < 0 then J := C.ModPublish.Add(ExpLocals[I]);
-        E.Slot := -1 - J;   { fixed below, once the import count is known }
-      end;
-      SetLength(MI.LocalExports, Length(MI.LocalExports) + 1);
-      MI.LocalExports[High(MI.LocalExports)] := E;
+      J := PublishIndex.IndexOf(ExpLocals[I], Probes);
+      C.CountModuleName(Probes);
+      if J < 0 then J := C.ModPublish.Add(ExpLocals[I]);
+      E.Slot := -1 - J;   { fixed below, once the import count is known }
+      if LocalCount >= Length(MI.LocalExports) then
+        SetLength(MI.LocalExports, LocalCount * 2 + 8);
+      MI.LocalExports[LocalCount] := E;
+      Inc(LocalCount);
     end;
-    for I := 0 to High(MI.LocalExports) do
+    SetLength(MI.IndirectExports, IndirectCount);
+    SetLength(MI.LocalExports, LocalCount);
+    for I := 0 to LocalCount - 1 do
     begin
       C.CountStep;
       if MI.LocalExports[I].Slot < 0 then MI.LocalExports[I].Slot := C.ModImportNames.Count - 1 - MI.LocalExports[I].Slot;
     end;
     MI.SlotCount := C.ModImportNames.Count + C.ModPublish.Count;
-    MScan := TModDeclScan.Create;
-    try
-      for I := 0 to Prog.Body.Count - 1 do Prog.Body[I].ForEachChild(MScan);
-      if MScan.Found then
-        RaiseEarlyError('An import or export declaration may only appear at the top level of a module', MScan.FoundNode);
-    finally
-      MScan.Free;
-    end;
-    Scan := TTLAScan.Create;
-    try
-      for I := 0 to Nodes.Count - 1 do Scan.VisitChild(Nodes[I]);
-      MI.HasTLA := Scan.Found;
-    finally
-      Scan.Free;
+    { The parser refuses a nested import or export declaration (RefuseNestedModuleDeclaration). It also notes every
+      await outside all functions, those in code it then drops included (a loop skipped with a warning, an abstract
+      member), so a module it noted one in is looked through once more; most modules have none. }
+    MI.HasTLA := Prog.HasTopLevelAwait;
+    if MI.HasTLA then
+    begin
+      Scan := TTLAScan.Create;
+      try
+        I := 0;
+        while (I < Nodes.Count) and not Scan.Found do
+        begin
+          Scan.VisitChild(Nodes[I]);
+          Inc(I);
+        end;
+        MI.HasTLA := Scan.Found;
+      finally
+        Scan.Free;
+      end;
     end;
   finally
     ExpIndex.Free; PublishIndex.Free;
@@ -11556,18 +11556,48 @@ begin
   end;
 end;
 
-threadvar
-  ModuleDeclKinds: TKindCache;
-const
-  { the import and export declarations, which only a module may contain }
-  ModuleDeclClasses: array[0..8] of TClass = (TGocciaImportDeclaration, TGocciaExportDeclaration,
-    TGocciaExportDefaultDeclaration, TGocciaExportVariableDeclaration, TGocciaExportDestructuringDeclaration,
-    TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
-    TGocciaExportNamespaceDeclaration);
+{ maps every instruction and function-declaration position in a compiled template tree from preprocessor-generated
+  coordinates back to the original source file. Called once at the end of CompileProgram only when a preprocessor
+  rewrote the source (SourceMap <> nil), so non-JSX files pay no compile-time cost and emit identical bytecode. }
+procedure TranslateTemplatePositions(T: PFuncTemplate; Map: TGocciaSourceMap);
+var I, L, C, LastL, LastC, OrigL, OrigC: Integer;
+begin
+  if T = nil then Exit;
+  if (T^.DeclLine > 0) and Map.Translate(T^.DeclLine, T^.DeclCol, OrigL, OrigC) then
+  begin
+    T^.DeclLine := OrigL;
+    T^.DeclCol := OrigC;
+  end;
+  LastL := -1;
+  LastC := -1;
+  OrigL := 0;
+  OrigC := 0;
+  for I := 0 to T^.CodeLen - 1 do
+  begin
+    if I > High(T^.Lines) then Break;
+    L := T^.Lines[I];
+    if L <= 0 then Continue;
+    if I <= High(T^.Cols) then C := T^.Cols[I] else C := 0;
+    if (L <> LastL) or (C <> LastC) then
+    begin
+      LastL := L;
+      LastC := C;
+      if not Map.Translate(L, C, OrigL, OrigC) then
+      begin
+        OrigL := L;
+        OrigC := C;
+      end;
+    end;
+    T^.Lines[I] := OrigL;
+    if I <= High(T^.Cols) then T^.Cols[I] := OrigC;
+  end;
+  for I := 0 to High(T^.Children) do
+    TranslateTemplatePositions(T^.Children[I], Map);
+end;
 
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
-  const ProfileSourceName: UnicodeString): PFuncTemplate;
+  const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
 var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocciaASTNode>; Strict: Boolean;
   MI: TModuleInfo; Outer: TFuncState; OT: PFuncTemplate; Desc, Entry: UnicodeString; Fields: TUnicodeStringArray;
   K, P1, D, Ser: Integer; Done: Boolean;
@@ -11600,6 +11630,7 @@ begin
   Nodes := TList<TGocciaASTNode>.Create;
   SetLength(Params, 0);
   MI := nil;
+  if (C.Prof <> nil) and (SourceMap <> nil) then C.Prof.PushSourceMap(C.ProfName, SourceMap);
   try
     { 16.1.1 / 19.2.1.1: import and export declarations belong to modules only }
     if Goal <> 3 then
@@ -11722,20 +11753,27 @@ begin
     begin
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       Result := C.CompileFunction('<script>', Params, nil, False, False, False, False, False, False, nil, Nodes);
-      if GetEnvironmentVariable('GOCCIA_DUMP') <> '' then DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     end;
+    if SourceMap <> nil then TranslateTemplatePositions(Result, SourceMap);
+    if (Goal <> 3) and (Goal <> 4) and (GetEnvironmentVariable('GOCCIA_DUMP') <> '') then
+      DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     Done := True;
   finally
     if C.Prof <> nil then
     begin
-      { the functions' final names (a binding names a function after its body compiled) }
-      if Done then
-      begin
-        C.Prof.EndCompile('<module>', Result^.CodeLen);
-        C.ProfNameAll(Result);
-      end
-      else
-        C.Prof.EndCompile('', -1);
+      { the functions' final names (a binding names a function after its body compiled); the names' positions are
+        read through the map }
+      try
+        if Done then
+        begin
+          C.Prof.EndCompile('<module>', Result^.CodeLen);
+          C.ProfNameAll(Result);
+        end
+        else
+          C.Prof.EndCompile('', -1);
+      finally
+        if SourceMap <> nil then C.Prof.PopSourceMap;
+      end;
       C.ProfPositions.Free;
     end;
     MI.Free;

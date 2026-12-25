@@ -1321,53 +1321,72 @@ begin
   Result := True;
 end;
 
-{ 23.1.3.13.1 FlattenIntoArray: Target, Source, the mapper's this and the mapper are roots at Base .. Base + 3 }
-function FlattenInto(Base: Integer; SourceLen, Start: Int64; Depth: Double; var TargetIdx: Int64): Boolean;
-var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue; CB: array[0..2] of TValue; SB: Integer;
-  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Nesting: Integer; Ok: Boolean;{$ENDIF}
+{ 23.1.3.13.1 FlattenIntoArray: the array rooted at SourceRoot into F's target, from F.TargetIdx on. Each level roots
+  its array right above the one it is in, so SourceRoot says how deep the level is; what every level shares is in F,
+  which keeps a level's stack frame small }
+type
+  TFlatten = record
+    Target: Integer;       { the root index of the target array }
+    FirstSource: Integer;  { the root index of the array flattened at level 0 }
+    Mapper: Integer;       { the root index of flatMap's mapper, its this value one below; -1 for flat }
+    Depth: Double;
+    TargetIdx: Int64;
+    CallArgs: array[0..2] of TValue;
+  end;
+
+function FlattenInto(var F: TFlatten; SourceRoot: Integer; SourceLen: Int64): Boolean;
+var SI, ELen: Int64; Has, IsArr: Boolean; V: TValue;
+  LevelRoot: Integer;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}SavedNesting: Integer; Ok: Boolean;{$ENDIF}
 begin
-  TargetIdx := Start;
   SI := 0;
   while SI < SourceLen do
   begin
-    if not HasIdx(RootAt(Base + 1), SI, Has) then Exit(False);
+    if not HasIdx(RootAt(SourceRoot), SI, Has) then Exit(False);
     if Has then
     begin
-      if not GetIdx(RootAt(Base + 1), SI, V) then Exit(False);
-      if RootAt(Base + 3) <> VUndefined then
+      if not GetIdx(RootAt(SourceRoot), SI, V) then Exit(False);
+      if (F.Mapper >= 0) and (SourceRoot = F.FirstSource) then
       begin
-        CB[0] := V; CB[1] := IdxVal(SI); CB[2] := RootAt(Base + 1);
-        if not CallValue(RootAt(Base + 3), RootAt(Base + 2), @CB[0], 3, V) then Exit(False);
+        F.CallArgs[0] := V; F.CallArgs[1] := IdxVal(SI); F.CallArgs[2] := RootAt(SourceRoot);
+        if not CallValue(RootAt(F.Mapper), RootAt(F.Mapper - 1), @F.CallArgs[0], 3, V) then Exit(False);
       end;
       IsArr := False;
-      if Depth > 0 then
+      if SourceRoot - F.FirstSource < F.Depth then
         if not IsArrayV(V, IsArr) then Exit(False);
       if IsArr then
       begin
-        SB := TempTop;
-        PushRoot(RootAt(Base)); PushRoot(V); PushRoot(VUndefined); PushRoot(VUndefined);
-        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-        Nesting := FlattenNesting;
-        if Nesting >= FLATTEN_NESTING_MAX then
-        begin
-          PopRoots(4);
+        { check the native stack every 16 levels (~2 KiB against the 512 KiB margin), keeping shallow flat() free of
+          the noinline NativeStackLow call while catching deep or cyclic arrays well before the stack ends }
+        if ((SourceRoot - F.FirstSource) and 15 = 15) and (NativeStackLow or (TempTop >= TEMP_ROOTS_MAX - 64)) then
           Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
-        end;
-        FlattenNesting := Nesting + 1;
-        Ok := LengthOfArrayLike(RootAt(SB + 1), ELen) and FlattenInto(SB, ELen, TargetIdx, Depth - 1, TargetIdx);
-        FlattenNesting := Nesting;
-        if not Ok then begin PopRoots(4); Exit(False); end;
+        {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+        SavedNesting := FlattenNesting;
+        if SavedNesting >= FLATTEN_NESTING_MAX then
+          Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        LevelRoot := TempTop;
+        PushRoot(V);
+        FlattenNesting := SavedNesting + 1;
+        Ok := LengthOfArrayLike(V, ELen) and FlattenInto(F, LevelRoot, ELen);
+        FlattenNesting := SavedNesting;
+        PopRoots(1);
+        if not Ok then Exit(False);
         {$ELSE}
-        if not LengthOfArrayLike(RootAt(SB + 1), ELen) or
-           not FlattenInto(SB, ELen, TargetIdx, Depth - 1, TargetIdx) then begin PopRoots(4); Exit(False); end;
+        LevelRoot := TempTop;
+        PushRoot(V);
+        if not LengthOfArrayLike(V, ELen) or not FlattenInto(F, LevelRoot, ELen) then
+        begin
+          PopRoots(1);
+          Exit(False);
+        end;
+        PopRoots(1);
         {$ENDIF}
-        PopRoots(4);
       end
       else
       begin
-        if TargetIdx >= MAX_SAFE then Exit(ThrowTypeError('Flattened array exceeds the maximum array-like length'));
-        if not CreateIdx(RootAt(Base), TargetIdx, V) then Exit(False);
-        Inc(TargetIdx);
+        if F.TargetIdx >= MAX_SAFE then Exit(ThrowTypeError('Flattened array exceeds the maximum array-like length'));
+        if not CreateIdx(RootAt(F.Target), F.TargetIdx, V) then Exit(False);
+        Inc(F.TargetIdx);
       end;
     end;
     Inc(SI);
@@ -1377,7 +1396,7 @@ end;
 
 { 23.1.3.13 flat }
 function AP_Flat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Len, T: Int64; D: Double; A: TValue; Base: Integer;
+var Len: Int64; D: Double; A: TValue; F: TFlatten;
 begin
   if not ToObj(Args) then Exit(False);
   if not LengthOfArrayLike(Args[0], Len) then Exit(False);
@@ -1388,26 +1407,26 @@ begin
     if D < 0 then D := 0;
   end;
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
-  Base := TempTop;
-  PushRoot(A); PushRoot(Args[0]); PushRoot(VUndefined); PushRoot(VUndefined);
-  if not FlattenInto(Base, Len, 0, D, T) then begin PopRoots(4); Exit(False); end;
-  Res := RootAt(Base);
-  PopRoots(4);
+  F.Target := TempTop; F.FirstSource := TempTop + 1; F.Mapper := -1; F.Depth := D; F.TargetIdx := 0;
+  PushRoot(A); PushRoot(Args[0]);
+  if not FlattenInto(F, F.FirstSource, Len) then begin PopRoots(2); Exit(False); end;
+  Res := RootAt(F.Target);
+  PopRoots(2);
   Result := True;
 end;
 
 { 23.1.3.14 flatMap }
 function AP_FlatMap(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Len, T: Int64; A: TValue; Base: Integer;
+var Len: Int64; A: TValue; F: TFlatten;
 begin
   if not ToObj(Args) then Exit(False);
   if not LengthOfArrayLike(Args[0], Len) then Exit(False);
   if not IsCallable(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('flatMap mapper is not a function'));
   if not ArraySpeciesCreate(Args[0], 0, A) then Exit(False);
-  Base := TempTop;
-  PushRoot(A); PushRoot(Args[0]); PushRoot(Arg(Args, Argc, 2)); PushRoot(Args[1]);
-  if not FlattenInto(Base, Len, 0, 1, T) then begin PopRoots(4); Exit(False); end;
-  Res := RootAt(Base);
+  F.Mapper := TempTop + 1; F.Target := TempTop + 2; F.FirstSource := TempTop + 3; F.Depth := 1; F.TargetIdx := 0;
+  PushRoot(Arg(Args, Argc, 2)); PushRoot(Args[1]); PushRoot(A); PushRoot(Args[0]);
+  if not FlattenInto(F, F.FirstSource, Len) then begin PopRoots(4); Exit(False); end;
+  Res := RootAt(F.Target);
   PopRoots(4);
   Result := True;
 end;

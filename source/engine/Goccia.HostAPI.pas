@@ -3622,10 +3622,11 @@ begin
   Result := True;
 end;
 
-{ ownNamedKeys(obj): own enumerable non-symbol string keys stored in an object's shape (console.js uses it for
-  typed arrays so large buffers do not materialize every index as an atom) }
+{ ownNamedKeys(obj): own enumerable non-symbol string keys stored in an object's shape that are not array indices
+  (console.js uses it for arrays and typed arrays, so large buffers do not materialize every index as an atom; an index
+  a frozen, sealed or redefined array keeps in its shape is printed as an element) }
 function Host_OwnNamedKeys(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O, A: PObj; S: PShape; Key: PStr; I: Integer;
+var O, A: PObj; S: PShape; Key: PStr; I: Integer; Idx: Int64;
 begin
   Result := True;
   if (Argc < 1) or not IsObject(Args[1]) then
@@ -3643,12 +3644,46 @@ begin
     Key := S^.Keys[I];
     if Key^.Hdr.Extra <> 0 then Continue;
     if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
+    if IndexFromString(Key, Idx) then Continue;
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
   end;
   Res := RootAt(TempTop - 1);
   PopRoots(2);
+end;
+
+const
+  { ownKeyKinds' answers, which console.js names alike }
+  OWN_NAMED_KEYS = 1; OWN_SYMBOL_KEYS = 2; OWN_KEYS_OF_PROXY = 4;
+
+{ ownKeyKinds(obj): which own keys an object has beyond its elements, read from its shape without listing them:
+  OWN_NAMED_KEYS when an enumerable string key that is not an array index is there (what ownNamedKeys lists),
+  OWN_SYMBOL_KEYS when it may have a symbol key (one in its shape, or any for a module namespace, whose keys are not
+  in its shape), and for a proxy OWN_KEYS_OF_PROXY with OWN_SYMBOL_KEYS, since only its traps know its keys.
+  console.js asks it first, so printing an object or a list without such keys allocates nothing for them }
+function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64;
+begin
+  Result := True;
+  Kinds := 0;
+  if (Argc >= 1) and IsObject(Args[1]) then
+  begin
+    O := ObjOf(Args[1]);
+    if O^.OKind = okProxy then Kinds := OWN_KEYS_OF_PROXY or OWN_SYMBOL_KEYS
+    else if O^.OKind = okModuleNS then Kinds := OWN_SYMBOL_KEYS;
+    S := O^.Shape;
+    for I := 0 to S^.Count - 1 do
+    begin
+      if not PollInterrupt then Exit(False);
+      Key := S^.Keys[I];
+      if (Key^.Hdr.Extra and kfSymbol) <> 0 then Kinds := Kinds or OWN_SYMBOL_KEYS
+      else if (Key^.Hdr.Extra = 0) and ((S^.PFlags[I] and pfEnumerable) <> 0) and not IndexFromString(Key, Idx) then
+        Kinds := Kinds or OWN_NAMED_KEYS;
+      if (Kinds and (OWN_NAMED_KEYS or OWN_SYMBOL_KEYS)) = (OWN_NAMED_KEYS or OWN_SYMBOL_KEYS) then Break;
+    end;
+  end;
+  Res := MkNumber(Kinds);
 end;
 
 { fileURL(path): the file: URL of a module's path }
@@ -3871,6 +3906,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
   DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
+  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);

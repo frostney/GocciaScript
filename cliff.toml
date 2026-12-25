@@ -121,6 +121,8 @@ Code, tests or output that worked in 0.20.0 can behave differently:
 - **Command line:** the `goccia` engine binary exits with status 2 on an unknown option, a value on a flag or a second file, and a file whose name starts with `-` needs `--` before it (#2854). `--timeout` counts from the moment the file is handed to the engine, its compile included (#3011).
 - **Paths and output:** a permission scope on an existing path whose real path is not UTF-8 or cannot be resolved ends the run at start-up (#2881); `FFI.open` refuses a library path the locale's encoding would turn into another file (#2865); with a structured `GocciaBenchmarkRunner` format (`json`, `compact-json` or `csv`) on stdout, the script's console lines go to stderr (#3008).
 - **Release archives:** they ship `fixtures/`, and the native ones their FFI fixture library, so the bundled test suite runs from an unpacked native archive (#3090).""" },
+  # 0.22.0: #3455 was squash-merged with the two names missing from its subject.
+  { pattern = '(?m)^(- fix\(engine\): ) on a deeply nested array and ( up a long prototype chain no longer end the process \(#2788, #2789\) \(#3455\))$', replace = "$1`flat` on a deeply nested array and `Reflect.set`$2" },
 ]
 
 [git]

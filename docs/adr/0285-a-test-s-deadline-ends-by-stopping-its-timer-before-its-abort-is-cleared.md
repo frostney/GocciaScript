@@ -169,3 +169,7 @@ later collection over the limit asks for nothing.
   ([#3024](https://github.com/frostney/GocciaScript/issues/3024), from reading the code; not reproduced): the thread
   now reads the deadline again with the lock held, where the engine's thread does not write it, and is woken after
   every move.
+
+**Superseded in part by [ADR 0327](0327-a-deadlines-timer-waits-for-the-next-run.md):** the timer of a
+file with no deadline is not joined; its deadline is taken from it under its lock before the abort is cleared. It is
+still joined on macOS, when 32 timers wait already, and on a thread that captures an engine image.

@@ -181,6 +181,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/expect/functionMessages.js",
+    {
+      reason:
+        "one display contract that a failure message prints a function by its own name and kind, across every assertion that prints a value",
+    },
+  ],
+  [
     "tests/built-ins/Temporal/removed-methods.js",
     {
       reason:

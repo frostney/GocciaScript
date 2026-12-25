@@ -1744,6 +1744,20 @@ console.log("An import or export declaration inside a statement...");
       ["an import in an arrow body", 'const f = () => {\n  import "./x.js";\n};\n', "import", 2, 3],
       ["an export in an if body", "if (true) { export const a = 1; }\n", "export", 1, 13],
       ["a decorated export in a block", "const d = (c) => c;\n{ @d export class C {} }\n", "export", 2, 6],
+      ["a re-export in a block", '{ export { a } from "./x.js"; }\n', "export", 1, 3],
+      ["a star re-export in a block", '{ export * from "./x.js"; }\n', "export", 1, 3],
+      ["a default export in a block", "{ export default 1; }\n", "export", 1, 3],
+      ["an import in a try block", 'try {\n  import "./x.js";\n} catch {}\n', "import", 2, 3],
+      ["an export in a catch block", "try {} catch {\n  export const a = 1;\n}\n", "export", 2, 3],
+      ["an export in a finally block", "try {} finally {\n  export default 1;\n}\n", "export", 2, 3],
+      ["an export in a switch case", "switch (1) {\n  case 1:\n    export const a = 1;\n}\n", "export", 3, 5],
+      ["an import in a for-of body", 'for (const x of [1]) {\n  import "./x.js";\n}\n', "import", 2, 3],
+      ["an import in a class method", 'class C {\n  m() {\n    import "./x.js";\n  }\n}\n', "import", 3, 5],
+      ["an export in a class method", "class C {\n  m() {\n    export const a = 1;\n  }\n}\n", "export", 3, 5],
+      ["an export in a class getter", "class C {\n  get x() {\n    export { a };\n  }\n}\n", "export", 3, 5],
+      ["an import in a class static block", 'class C {\n  static {\n    import "./x.js";\n  }\n}\n', "import", 3, 5],
+      ["an export in a class static block", "class C {\n  static {\n    export const a = 1;\n  }\n}\n", "export", 3, 5],
+      ["an export in an object method", "const o = {\n  m() {\n    export const a = 1;\n  }\n};\n", "export", 3, 5],
       ["an import type in a block", '{ import type { T } from "./x.js"; }\n', "import", 1, 3],
       ["a default import type in a block", '{ import type T from "./x.js"; }\n', "import", 1, 3],
       ["a namespace import type in a block", '{ import type * as ns from "./x.js"; }\n', "import", 1, 3],
@@ -1756,6 +1770,23 @@ console.log("An import or export declaration inside a statement...");
       ["an exported ambient declaration in a block", "{ export declare const d: number; }\n", "export", 1, 3],
     ] as const) {
       const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`]);
+      const message = `An ${keyword} declaration may only appear at the top level of a module`;
+      if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+          json.error?.line !== line || json.error?.column !== column)
+        throw new Error(`${desc} (${sourceType}) should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+    }
+    for (const [desc, source, keyword, line, column, extraFlags] of [
+      ["an import in a function body", 'function f() {\n  import "./x.js";\n}\n', "import", 2, 3, ["--compat-function"]],
+      ["an export in a function body", "function f() {\n  export const a = 1;\n}\n", "export", 2, 3, ["--compat-function"]],
+      ["an export in an async function body", "async function f() {\n  export default 1;\n}\n", "export", 2, 3, ["--compat-function"]],
+      ["an import in a generator body", 'function* g() {\n  import { x } from "./x.js";\n}\n', "import", 2, 3, ["--compat-function"]],
+      ["an export in a large lazy-parsed function body", `function f() {\n${"  const x = 1;\n".repeat(400)}  export const a = 1;\n}\n`, "export", 402, 3, ["--compat-function"]],
+      ["an export in a while body", 'while (false) {\n  export * from "./x.js";\n}\n', "export", 2, 3, ["--compat-while-loops"]],
+      ["an import in a do-while body", 'do {\n  import "./x.js";\n} while (false);\n', "import", 2, 3, ["--compat-while-loops"]],
+      ["an export in a traditional for body", "for (let i = 0; i < 1; i += 1) {\n  export const a = 1;\n}\n", "export", 2, 3, ["--compat-traditional-for-loop"]],
+      ["an import in a for-in body", 'for (const k in {}) {\n  import "./x.js";\n}\n', "import", 2, 3, ["--compat-for-in-loop"]],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`, ...extraFlags]);
       const message = `An ${keyword} declaration may only appear at the top level of a module`;
       if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
           json.error?.line !== line || json.error?.column !== column)
@@ -14259,6 +14290,37 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 5,
       column: 3,
       fileName: jsxUndefExportPath,
+    });
+
+    // An error on the line where an element ends names its own token (#2753).
+    const jsxSameLine: Array<[string, string, number, number]> = [
+      ["an element with attributes", 'const e = <p a="1" b="2">x</p>; let 1 = 2;\n', 1, 37],
+      ["an element without attributes", "const e = <p>x</p>; let 1 = 2;\n", 1, 25],
+      ["a fragment", "const e = <><b>x</b></>; let 1 = 2;\n", 1, 30],
+      ["two elements", "const e = <p>x</p>; const g = <i>y</i>; let 1 = 2;\n", 1, 45],
+      ["an element over three lines", 'const e = (\n  <p a="1"\n     b="2">x</p>); let 1 = 2;\n', 3, 24],
+      ["an attribute text over two lines", 'const e = <p\n  d="a\nb">x</p>; let 1 = 2;\n', 3, 15],
+      ["an element on the line before", 'const e = <p a="1">x</p>;\nconst f = 1; let 1 = 2;\n', 2, 18],
+    ];
+    for (const [index, [desc, source, line, column]] of jsxSameLine.entries()) {
+      for (const ext of ["jsx", "tsx"]) {
+        const path = join(dir, `same-line-${index}.${ext}`);
+        writeFileSync(path, source);
+        assertSyntaxError("", `error after ${desc} (.${ext})`, [path], {
+          message: "Expected variable name",
+          line,
+          column,
+          fileName: path,
+        });
+      }
+    }
+    const jsxEarlyPath = join(dir, "same-line-early.jsx");
+    writeFileSync(jsxEarlyPath, "const e = <p c={<b>x</b>}>x</p>; const f = 1; const f = 2;\n");
+    assertSyntaxError("", "early error after an element inside an attribute", [jsxEarlyPath], {
+      messageIncludes: "Identifier 'f' has already been declared",
+      line: 1,
+      column: 47,
+      fileName: jsxEarlyPath,
     });
 
     const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });

@@ -21,6 +21,7 @@
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const ObjectPrototypePropertyIsEnumerable = uncurryThis(Object.prototype.propertyIsEnumerable);
+  const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   const getOwnPropertySymbols = Object.getOwnPropertySymbols;
   const MapPrototypeGet = uncurryThis(Map.prototype.get), MapPrototypeSet = uncurryThis(Map.prototype.set);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeDelete = uncurryThis(Map.prototype.delete);
@@ -59,7 +60,7 @@
   const dvByteOffset = uncurryThis(getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get);
   const isDataView = brand(dvBufferGetter);
   const MAX_BINARY_ITEMS = 100;
-  const HEX = '0123456789abcdef';
+  const HEX = '0123456789abcdef', HEX_UPPER = '0123456789ABCDEF';
   const mapForEach = Map.prototype.forEach, setForEach = Set.prototype.forEach;
   const fnToString = Function.prototype.toString;
   const symToString = Symbol.prototype.toString;
@@ -79,11 +80,70 @@
   const quote = (s) => (!StringPrototypeIncludes(s, "'") ? "'" + s + "'" : !StringPrototypeIncludes(s, '"') ? '"' + s + '"' : '`' + s + '`');
   const stringProp = (o, k) => { const v = o[k]; return typeof v === 'string' ? v : ''; };
 
-  // { text, multi }
+  // a symbol key's label in the console form, as Node writes it: Symbol(description) with a control character, a
+  // single quote, a backslash or half of a surrogate pair in the description escaped, so the label stays on its line
+  const ESCAPED = { __proto__: null, 8: '\\b', 9: '\\t', 10: '\\n', 12: '\\f', 13: '\\r', 39: "\\'", 92: '\\\\' };
+  const isLead = (c) => c >= 0xd800 && c <= 0xdbff, isTrail = (c) => c >= 0xdc00 && c <= 0xdfff;
+  function symbolLabel(sym) {
+    const text = apply(symToString, sym, []);
+    let out = '';
+    for (let i = 0; i < text.length; i++) {
+      const c = StringPrototypeCharCodeAt(text, i);
+      if (isLead(c) && i + 1 < text.length && isTrail(StringPrototypeCharCodeAt(text, i + 1))) {
+        out += text[i] + text[i + 1];
+        i++;
+        continue;
+      }
+      if (c >= 32 && c !== 39 && c !== 92 && (c < 127 || c > 159) && !isLead(c) && !isTrail(c)) {
+        out += text[i];
+        continue;
+      }
+      const e = ESCAPED[c];
+      out += e !== undefined ? e : c > 0xff
+        ? '\\u' + HEX[c >> 12] + HEX[(c >> 8) & 15] + HEX[(c >> 4) & 15] + HEX[c & 15]
+        : '\\x' + HEX_UPPER[c >> 4] + HEX_UPPER[c & 15];
+    }
+    return out;
+  }
+  // which own keys an object has beyond its elements, told without listing them (n.ownKeyKinds), so an object or a
+  // list without such keys costs no list: NAMED_KEYS when it has an enumerable string key that is not an index,
+  // SYMBOL_KEYS when it may have a symbol key, and PROXY_KEYS for a proxy, whose keys only its traps know
+  const ownKeyKinds = n.ownKeyKinds, NAMED_KEYS = 1, SYMBOL_KEYS = 2, PROXY_KEYS = 4;
+  const ReflectOwnKeys = Reflect.ownKeys;
+  // an object's own enumerable symbol keys, in the order they were made (not for a proxy: see ownEnumerableKeys)
+  function enumerableSymbols(o) {
+    const all = getOwnPropertySymbols(o), syms = [];
+    for (let i = 0; i < all.length; i++) if (ObjectPrototypePropertyIsEnumerable(o, all[i])) append(syms, all[i]);
+    return syms;
+  }
+  // an object's own enumerable string keys and, when symbols is set, its own enumerable symbol keys, in the order its
+  // own keys come: a proxy's from one call of its ownKeys trap, as Object.keys makes for its string keys alone
+  function ownEnumerableKeys(o, symbols) {
+    const kinds = symbols ? ownKeyKinds(o) : 0;
+    if ((kinds & PROXY_KEYS) === 0)
+      return { strings: ObjectKeys(o), syms: (kinds & SYMBOL_KEYS) !== 0 ? enumerableSymbols(o) : [] };
+    const strings = [], syms = [], all = ReflectOwnKeys(o);
+    for (let i = 0; i < all.length; i++)
+      if (ObjectPrototypePropertyIsEnumerable(o, all[i])) append(typeof all[i] === 'string' ? strings : syms, all[i]);
+    return { strings, syms };
+  }
+  // an object's own enumerable symbol keys (syms) after its string keys (out): the console form labels them as Node
+  // does (Symbol(s): 1), the display form as Vitest does ([Symbol(s)]: 1)
+  function symbolEntries(o, syms, out, depth, consoleForm) {
+    let multi = false;
+    for (let i = 0; i < syms.length; i++) {
+      const r = render(o[syms[i]], true, depth + 1, consoleForm);
+      multi = multi || r.multi;
+      append(out, (consoleForm ? symbolLabel(syms[i]) : '[' + apply(symToString, syms[i], []) + ']') + ': ' + r.text);
+    }
+    return multi;
+  }
+  // { text, multi }: the own enumerable string keys, then the symbol keys in the console form, and in the display
+  // form when symbols says so
   function properties(o, depth, consoleForm, skip, symbols) {
     const out = [];
     let multi = false;
-    const keys = ObjectKeys(o);
+    const own = ownEnumerableKeys(o, consoleForm || symbols), keys = own.strings;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (ArrayPrototypeIncludes(skip, k)) continue;
@@ -91,15 +151,7 @@
       multi = multi || r.multi;
       append(out, k + ': ' + r.text);
     }
-    if (symbols) {
-      const all = getOwnPropertySymbols(o);
-      for (let i = 0; i < all.length; i++) {
-        if (!ObjectPrototypePropertyIsEnumerable(o, all[i])) continue;
-        const r = render(o[all[i]], true, depth + 1, consoleForm);
-        multi = multi || r.multi;
-        append(out, '[' + apply(symToString, all[i], []) + ']: ' + r.text);
-      }
-    }
+    if (own.syms.length > 0) multi = symbolEntries(o, own.syms, out, depth, consoleForm) || multi;
     return { entries: out, multi };
   }
   // the display form also prints an object's own enumerable symbols, after its string keys and labelled as Vitest
@@ -137,6 +189,34 @@
     const name = stringProp(f, 'name');
     return name === '' ? '[' + kind + ' (anonymous)]' : '[' + kind + ': ' + name + ']';
   }
+  // an own data property's value: undefined for an accessor, which is not called, a missing property, and when
+  // asking throws (a revoked proxy)
+  function ownData(o, k) {
+    let d;
+    try { d = getOwnPropertyDescriptor(o, k); } catch { return undefined; }
+    return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') ? d.value : undefined;
+  }
+  // A function in the display form, as Vitest's failure message prints one: [Function save], [Function] without a
+  // name, and AsyncFunction, GeneratorFunction or AsyncGeneratorFunction in place of Function for those kinds; a
+  // class reads as a function (Vitest's [Function Foo]). Its own properties are left out, as equality compares a
+  // function by identity. The name is an own name that holds a string, and the kind the first Symbol.toStringTag
+  // on its prototype chain; neither getter is called, and a proxy that cannot be asked reads [Function]. The walk
+  // stops at a proxy, so a proxied function prints as Function and only its name trap runs, as before (#2834)
+  function displayFunction(f) {
+    const name = ownData(f, 'name');
+    let kind = 'Function', o = f;
+    for (let i = 0; i < 32 && o !== null && (ownKeyKinds(o) & PROXY_KEYS) === 0; i++) {
+      let d;
+      try { d = getOwnPropertyDescriptor(o, SymbolToStringTag); } catch { break; }
+      if (d !== undefined) {
+        const tag = ObjectPrototypeHasOwnProperty(d, 'value') ? d.value : undefined;
+        if (tag === 'AsyncFunction' || tag === 'GeneratorFunction' || tag === 'AsyncGeneratorFunction') kind = tag;
+        break;
+      }
+      try { o = getPrototypeOf(o); } catch { break; }
+    }
+    return typeof name === 'string' && name !== '' ? '[' + kind + ' ' + name + ']' : '[' + kind + ']';
+  }
   function renderError(e, depth, consoleForm) {
     let stack = stringProp(e, 'stack');
     if (stack === '') {
@@ -156,7 +236,7 @@
         if (v !== '' && StringPrototypeIncludes(stack, v)) append(skip, k);
       }
     }
-    const p = properties(e, depth, consoleForm, skip);
+    const p = properties(e, depth, consoleForm, skip, false);
     multi = multi || p.multi;
     if ('cause' in e && !ObjectPrototypePropertyIsEnumerable(e, 'cause')) {
       const r = render(e.cause, true, depth + 1, consoleForm);
@@ -242,9 +322,23 @@
       append(entries, '[Uint8Contents]: ' + formatBufferBytes(v, len));
       append(entries, '[byteLength]: ' + len);
     }
-    const p = properties(v, depth, consoleForm, []);
+    const p = properties(v, depth, consoleForm, [], false);
     for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
     return { text: join(kind, '{', '}', entries, p.multi), multi: p.multi };
+  }
+  // a list's own enumerable keys that are not indices (n.ownNamedKeys), and in the console form its symbol keys,
+  // after its items (entries), as ownKeyKinds gave them (kinds; never a proxy's); whether one is multi-line
+  function namedEntries(v, entries, depth, consoleForm, kinds) {
+    let multi = false;
+    const keys = (kinds & NAMED_KEYS) !== 0 ? n.ownNamedKeys(v) : [];
+    for (let i = 0; i < keys.length; i++) {
+      const r = render(v[keys[i]], true, depth + 1, consoleForm);
+      multi = multi || r.multi;
+      append(entries, keys[i] + ': ' + r.text);
+    }
+    if (consoleForm && (kinds & SYMBOL_KEYS) !== 0)
+      multi = symbolEntries(v, enumerableSymbols(v), entries, depth, true) || multi;
+    return multi;
   }
   function render(v, nested, depth, consoleForm) {
     const t = typeof v;
@@ -253,12 +347,20 @@
     if (t === 'number') return { text: consoleForm && ObjectIs(v, -0) ? '-0' : StringCtor(v), multi: false };
     if (t === 'bigint') return { text: StringCtor(v) + 'n', multi: false };
     if (v === null || (t !== 'object' && t !== 'function')) return { text: StringCtor(v), multi: false };
+    // (before any other test: a revoked proxy of a function is still a function, and Array.isArray throws on it)
+    if (!consoleForm && t === 'function') return { text: displayFunction(v), multi: false };
     if (isArray(v)) {
       if (depth >= DEPTH) return { text: '[Array]', multi: false };
-      if (v.length === 0) return { text: '[]', multi: false };
       let multi = false;
       const entries = [];
       for (let i = 0; i < v.length; i++) { const r = render(v[i], true, depth + 1, consoleForm); multi = multi || r.multi; append(entries, r.text); }
+      // the console form lists the other own enumerable keys after the elements, as Node does; a proxy's, which only
+      // its ownKeys trap could list, are left out, so printing one calls no trap it did not call before
+      if (consoleForm) {
+        const kinds = ownKeyKinds(v);
+        if (kinds !== 0 && (kinds & PROXY_KEYS) === 0) multi = namedEntries(v, entries, depth, true, kinds) || multi;
+      }
+      if (entries.length === 0) return { text: '[]', multi: false };
       return { text: join('', '[', ']', entries, multi), multi };
     }
     if (isSet(v)) {
@@ -300,13 +402,8 @@
         const rest = len - MAX_BINARY_ITEMS;
         append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
       }
-      const extraKeys = n.ownNamedKeys(v);
-      for (let i = 0; i < extraKeys.length; i++) {
-        const k = extraKeys[i];
-        const r = render(v[k], true, depth + 1, consoleForm);
-        multi = multi || r.multi;
-        append(entries, k + ': ' + r.text);
-      }
+      const kinds = ownKeyKinds(v);
+      if (kinds !== 0) multi = namedEntries(v, entries, depth, consoleForm, kinds) || multi;
       const header = taTag + '(' + len + ')';
       return { text: entries.length === 0 ? header + ' []' : join(header, '[', ']', entries, multi), multi };
     }
@@ -322,15 +419,15 @@
         '[byteOffset]: ' + byteOffset,
         '[buffer]: ' + buf.text,
       ];
-      const p = properties(v, depth, consoleForm, []);
+      const p = properties(v, depth, consoleForm, [], false);
       const multi = buf.multi || p.multi;
       for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
       return { text: join('DataView', '{', '}', entries, multi), multi };
     }
-    if (consoleForm && t === 'function') {
+    if (t === 'function') {
       const base = functionBase(v);
       if (depth >= DEPTH) return { text: base, multi: false };
-      const p = properties(v, depth, consoleForm, []);
+      const p = properties(v, depth, consoleForm, [], false);
       return { text: p.entries.length > 0 ? join(base, '{', '}', p.entries, p.multi) : base, multi: p.multi };
     }
     if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm) : displayError(v, depth);
@@ -339,7 +436,7 @@
       const name = SHOWING.named(v, depth, DEPTH);
       if (name !== undefined) return { text: name, multi: false };
     }
-    const p = properties(v, depth, consoleForm, [], !consoleForm && t === 'object' && showsSymbols(v));
+    const p = properties(v, depth, consoleForm, [], !consoleForm && showsSymbols(v));
     return { text: p.entries.length === 0 ? '{}' : join('', '{', '}', p.entries, p.multi), multi: p.multi };
   }
   const inspect = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, true).text; };
@@ -354,6 +451,8 @@
   };
   shared.display = (v, seen, named) => displayAs(v, false, seen, named);
   shared.displayFull = (v, named) => displayAs(v, true, undefined, named);
+  // a function as a failure message prints it, for the test library's text of a matcher's sample
+  shared.displayFunction = displayFunction;
 
   // ---------------- console ----------------
   let groupDepth = 0;
