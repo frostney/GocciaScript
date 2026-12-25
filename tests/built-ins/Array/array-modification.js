@@ -287,8 +287,7 @@ describe("storing to an existing index", () => {
     arr.label = "tagged";
     const index = 2;
     arr[index] = "three";
-    expect(arr).toEqual([1, 2, "three"]);
-    expect(arr.label).toBe("tagged");
+    expect(arr).toEqual(Object.assign([1, 2, "three"], { label: "tagged" }));
   });
 
   test("a hole is filled by a store to its index", () => {
