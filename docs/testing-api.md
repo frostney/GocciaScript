@@ -175,8 +175,7 @@ This holds for plain objects, class instances, arrays and errors. A failure mess
 Only an array's own enumerable keys count. A named key takes part, so `Object.assign([1], { x: 1 })` does not equal `[1]` and `"a".match(/a/)` does not equal `["a"]` (`.toStrictEqual()` also needs the keys in the same order, as Vitest's `sparseArrayEquality` compares both key lists), and an index that is not enumerable or that only the prototype holds is no element, so a hole stays a hole:
 
 ```javascript
-const proto = Object.assign(Object.create(Array.prototype), { 0: 1 });
-expect(Object.setPrototypeOf([, 2], proto)).not.toEqual([1, 2]);
+expect(Object.setPrototypeOf([, 2], Object.assign(Object.create(Array.prototype), { 0: 1 }))).not.toEqual([1, 2]);
 expect(Object.defineProperty([1, 2], "0", { enumerable: false })).toEqual([, 2]);
 ```
 
