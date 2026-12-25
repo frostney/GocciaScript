@@ -1700,13 +1700,25 @@ end;
 // parseParameterWorker, without the initializer it would erase. Whether the
 // parameter ends with its type.
 function TTypeGrammarReader.ReadParameter: Boolean;
+var
+  Start: TTypeGrammarMark;
+  First: Integer;
 begin
   Result := False;
   if TypeAt = gttAt then
     FailNotType(SSuggestDecoratorInType);
+  Start := Mark;
+  First := CurrentIndex;
   SkipModifiers;
   if TypeAt = gttThis then
   begin
+    // TS1433, which TypeScript's parser reports at the first modifier.
+    if CurrentIndex <> First then
+    begin
+      Reset(Start);
+      Fail(Format('A modifier cannot be applied to a "this" parameter, ' +
+        'found %s', [Describe(CurrentIndex)]), SSuggestModifierOnThisParameter);
+    end;
     Next;
     if TypeAt = gttColon then
     begin

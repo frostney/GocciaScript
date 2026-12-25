@@ -17527,6 +17527,10 @@ begin
      (Error.TokenIndex >= AEndIndex) then
     Exit;
   Token := FTokens[Error.TokenIndex];
+  // A default the check refused inside was never recorded, so the grammar
+  // stops at its '='; the check's error stands where the expression fails.
+  if Token.TokenType = gttAssign then
+    Exit;
   if (Token.StartLine > ALine) or
      ((Token.StartLine = ALine) and (Token.Column >= AColumn)) then
     Exit;

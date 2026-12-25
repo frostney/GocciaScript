@@ -2817,16 +2817,20 @@ console.log("Malformed type annotations...");
     {
       desc: "in followed by a name in a type argument list",
       source: "let v: Array<in T> = [];\nconsole.log(v);\n",
-      messageIncludes: 'Unexpected "T" after the type "in"',
+      // No type starts with the reserved word, as TypeScript's isStartOfType
+      // says, so the type argument list stops being one at it.
+      messageIncludes: '"in" is not valid type syntax',
       line: 1,
-      column: 17,
+      column: 14,
     },
     {
       desc: "const followed by a name in a type argument list",
       source: "let v: Array<const T> = [];\nconsole.log(v);\n",
-      messageIncludes: 'Unexpected "T" after the type "const"',
+      // No type starts with the reserved word, as TypeScript's isStartOfType
+      // says, so the type argument list stops being one at it.
+      messageIncludes: '"const" is not valid type syntax',
       line: 1,
-      column: 20,
+      column: 14,
     },
     {
       desc: "a call after a standalone in type",
@@ -3021,16 +3025,20 @@ console.log("Malformed type annotations...");
       {
         desc: "in followed by a name on the next line in a type parameter list",
         source: "let f: <in\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
-        messageIncludes: 'Unexpected "T" after the type "in"',
-        line: 2,
-        column: 3,
+        // A modifier only on the same line, so the reserved word is the
+        // parameter's name, which it cannot be: TypeScript reports it there.
+        messageIncludes: 'Expected a type parameter\'s name here, found "in"',
+        line: 1,
+        column: 9,
       },
       {
         desc: "const followed by a name on the next line in a type parameter list",
         source: "let f: <const\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
-        messageIncludes: 'Unexpected "T" after the type "const"',
-        line: 2,
-        column: 3,
+        // A modifier only on the same line, so the reserved word is the
+        // parameter's name, which it cannot be: TypeScript reports it there.
+        messageIncludes: 'Expected a type parameter\'s name here, found "const"',
+        line: 1,
+        column: 9,
       },
       {
         desc: "in followed by a name inside a type parameter constraint",
@@ -7002,18 +7010,24 @@ console.log("Arrow return types that are function or constructor types...");
       column: 12,
     },
     {
-      desc: "type predicate with a line break before 'is' is rejected at '(' after 'is'",
+      // A predicate's `is` stands on the line of its target, so the type
+      // ends at the line break and `is` cannot follow it, where TypeScript
+      // reports '=>' expected.
+      desc: "type predicate with a line break before 'is' is rejected at 'is'",
       source: "const f = (x: any): x\nis (y: number) => void => true;\n",
-      message: 'Unexpected "(" after the type "is"',
+      message: 'Unexpected "is" after the type "x"',
       line: 2,
-      column: 4,
+      column: 1,
     },
     {
-      desc: "this type predicate with a line break before 'is' is rejected at '(' after 'is'",
+      // A predicate's `is` stands on the line of its target, so the type
+      // ends at the line break and `is` cannot follow it, where TypeScript
+      // reports '=>' expected.
+      desc: "this type predicate with a line break before 'is' is rejected at 'is'",
       source: "const f = (): this\nis (y: number) => void => true;\n",
-      message: 'Unexpected "(" after the type "is"',
+      message: 'Unexpected "is" after the type "this"',
       line: 2,
-      column: 4,
+      column: 1,
     },
     {
       desc: "call inside a mapped type in an ordinary annotation",
@@ -7050,37 +7064,41 @@ console.log("Arrow return types that are function or constructor types...");
       line: 1,
       column: 19,
     },
+    // TypeScript reads these as function types and rejects each at the token
+    // given here; main read them as parenthesized types and ran them.
+    {
+      desc: "rest 'this' parameter",
+      source: "const f = (): (...this) => number => (x) => x;\n",
+      message: 'Expected a parameter name here, found "this"',
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "modified 'this' parameter",
+      source: "const f = (): (readonly this: unknown) => number => (x) => x;\n",
+      message: 'A modifier cannot be applied to a "this" parameter, found "readonly"',
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "optional 'this' parameter",
+      source: "const f = (): (this?: unknown) => number => (x) => x;\n",
+      message: 'Expected "," after a parameter, found "?"',
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "initialized 'this' parameter",
+      source: "const f = (): (this = 1) => number => (x) => x;\n",
+      message: 'Expected "," after a parameter, found "="',
+      line: 1,
+      column: 21,
+    },
   ] as const;
 
-  // The first four are forms TypeScript reads as function types and rejects,
-  // which GocciaScript reads as parenthesized return types, matching main.
-  // The last entry is valid TypeScript that needs `--compat-asi` to verify
-  // that `asserts x` followed by `is` on the next line continues under ASI.
+  // Valid TypeScript that needs `--compat-asi` to verify that `asserts x`
+  // followed by `is` on the next line continues under ASI.
   const runningForms = [
-    {
-      desc: "rest 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
-      source: "const f = (): (...this) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
-      output: "function\n",
-      args: [] as string[],
-    },
-    {
-      desc: "modified 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
-      source: "const f = (): (readonly this: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
-      output: "function\n",
-      args: [] as string[],
-    },
-    {
-      desc: "optional 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
-      source: "const f = (): (this?: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
-      output: "function\n",
-      args: [] as string[],
-    },
-    {
-      desc: "initialized 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
-      source: "const f = (): (this = 1) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
-      output: "function\n",
-      args: [] as string[],
-    },
     {
       desc: "assertion predicate with 'is' on the next line under ASI (valid TypeScript)",
       source: "const f = (x: unknown): asserts x\nis (y: number) => void => {};\nf(1);\nconsole.log('ok');\n",
