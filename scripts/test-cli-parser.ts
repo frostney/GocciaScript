@@ -2563,10 +2563,10 @@ console.log("Code inside or after a skipped declaration...");
   const tmp = mkdtemp("goccia-skipped-declarations-");
   try {
     // An across-lines layout that breaks no line is the one-line source
-    // again, which a line break could not end, so it is not run twice.
+    // again, so that source is run with --compat-asi instead.
     for (const { decl, message, flags: extra = [] } of rows)
-      for (const layout of acrossLines(decl) === decl ? ["one line"] : ["one line", "across lines"]) {
-        const marked = prelude + (layout === "one line" ? decl : acrossLines(decl)) + "\nconsole.log(n);\n";
+      for (const layout of acrossLines(decl) === decl ? ["one line", "one line, ASI"] : ["one line", "across lines"]) {
+        const marked = prelude + (layout === "across lines" ? acrossLines(decl) : decl) + "\nconsole.log(n);\n";
         const offset = marked.indexOf("<|");
         const source = marked.slice(0, offset) + marked.slice(offset + 2).replace("|>", "");
         const before = source.slice(0, offset);
