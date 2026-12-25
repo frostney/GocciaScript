@@ -2927,7 +2927,7 @@ end;
 
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
-    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant',
+    'the path is outside the project and no read grant covers it', 'a computed import() or an importValue() needs a read grant',
     'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
 { what a read event names: the canonical path, or, when that is unknown, the path as requested made absolute (its

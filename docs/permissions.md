@@ -206,8 +206,9 @@ Everything else needs a `read` grant covering the canonical path:
   inside the project (`ShadowRealm.prototype.importValue` counts as computed);
 - a `bytes` or data import outside the project.
 
-A computed specifier is detected at compile time: the bytecode compiler emits
-`OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode.
+A computed `import()` specifier is detected at compile time: the bytecode
+compiler emits `OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode. An
+`importValue` call is marked when it runs, whatever its specifier.
 
 A **deny** removes the exemption too. A deny scope covering a project file
 refuses even its static imports, and an unscoped `read` deny refuses every host
@@ -280,17 +281,17 @@ settings resolve it, or an engine's `DiagnosticPathRoot`, relative to the root
 or as `<external>/<name>`:
 [Errors — Hidden paths](errors.md#hidden-paths)) and how to grant it: `--allow-read=<dir>`
 or `"allow-read"` in a `permissions` block for a read the capability does not
-cover (with a note that a computed `import()` is outside the module graph),
+cover (with a note that a computed `import()` and `importValue` are outside the module graph),
 `--allow-ffi[=<dir>]` for a library, `--allow-net=<host>` or `private` for a
 host. When a deny refused the request it names the deny instead: the read or
 ffi deny covering the path, or the net deny scope that matched the host
 (`refused by the net deny example.com`, `127.0.0.0/8`, or `private`), since
 no allow can override it.
 The suggestion also travels on the error object (never as a guest-visible
-property), so a denial that surfaces through a rejected `import()` or
-`fetch()` promise still reports it. A denial is located at the
+property), so a denial that surfaces through a rejected `import()`,
+`importValue` or `fetch()` promise still reports it. A denial is located at the
 guest request that caused it: the `import` or `export … from` declaration, the
-`import()` expression, or the `fetch()`/`FFI.open()` call — each at the
+`import()` expression, or the `importValue()`/`fetch()`/`FFI.open()` call — each at the
 position the parser records for that expression.
 
 ## Audit events

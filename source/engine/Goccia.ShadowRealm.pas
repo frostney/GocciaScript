@@ -224,10 +224,8 @@ var Suggestion, Frames: UnicodeString;
 begin
   Frames := StrToUnicode(StrOf(ObjOf(NativeSelf)^.Aux1));
   Suggestion := '';
-  { a PermissionDenied is the error with a capability (NewPermissionDenied); another error's suggestion would be about
-    a message this report does not show }
-  if IsObject(Arg(Args, Argc, 1)) and (GetOwnSlot(ObjOf(Args[1]), AtomOf('capability')) >= 0) then
-    ErrorHostSuggestion(Args[1], Suggestion);
+  { another error's suggestion would be about a message this report does not show }
+  if IsPermissionDenied(Arg(Args, Argc, 1)) then ErrorHostSuggestion(Args[1], Suggestion);
   Result := ThrowTypeError(FAILED);
   if Frames <> '' then SetEngineErrorStack(Pending, 'TypeError: ' + FAILED + Frames, ProfileStackTraces);
   if Suggestion <> '' then SetErrorHostSuggestion(Pending, Suggestion);
