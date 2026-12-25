@@ -551,6 +551,10 @@ function CallRebased(F, This: TValue; var R: TValue): Boolean;
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
 { the most frames a run may have (0: FRAME_MAX); past it a call throws a RangeError }
 procedure SetMaxFrames(N: Integer);
+{ how much of this thread's native stack, in bytes, stays free for a host's natives however deep the script that calls
+  them is (0: Goccia.Core's NATIVE_STACK_MARGIN alone); a call or a re-entry below it throws a RangeError. Lasts until
+  it is set again or the thread starts another engine, which begins without one }
+procedure SetNativeStackReserve(Bytes: PtrUInt);
 function FrameAt(I: Integer): PFrame; inline;
 {$IFDEF CPUWASM}
 procedure GrowFrameChunk;
@@ -10886,6 +10890,20 @@ function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 {$I Goccia.Jit.inc}
 
+{ the floors that stand on the stack guard, after it changed: the re-entry floor, and the compiled code's own, which its
+  next entry finds again }
+procedure FollowStackGuard;
+begin
+  if ReentryFloorSet then SetReentryFloor;
+  {$IFDEF GOCCIA_JIT}JitDepthMax := 0;{$ENDIF}
+end;
+
+procedure SetNativeStackReserve(Bytes: PtrUInt);
+begin
+  StackGuardReserve(Bytes);
+  FollowStackGuard;
+end;
+
 procedure JitTakeThread;
 begin
   {$IFDEF GOCCIA_JIT}
@@ -13822,10 +13840,10 @@ begin
   Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
   if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   JitBlocked := JitBlockedNow;
-  { the re-entry floor from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had it }
+  { the floors from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had them }
   ReentryFloor := 0;
   ReentryBackstop := 0;
-  if ReentryFloorSet then SetReentryFloor;
+  FollowStackGuard;
   {$ENDIF}
 end;
 
@@ -13842,6 +13860,7 @@ procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
+  FollowStackGuard;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
   NativeDepth := 0;
