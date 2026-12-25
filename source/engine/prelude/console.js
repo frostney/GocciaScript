@@ -32,6 +32,7 @@
   const DatePrototypeGetTime = uncurryThis(Date.prototype.getTime), DatePrototypeToISOString = uncurryThis(Date.prototype.toISOString);
   const regexpSource = uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, 'source').get);
   const NumberPrototypeValueOf = uncurryThis(Number.prototype.valueOf), StringPrototypeValueOf = uncurryThis(String.prototype.valueOf);
+  const NumberPrototype = Number.prototype, StringPrototype = String.prototype, BooleanPrototype = Boolean.prototype;
   const BooleanPrototypeValueOf = uncurryThis(Boolean.prototype.valueOf), BigIntPrototypeValueOf = uncurryThis(BigInt.prototype.valueOf);
   const SymbolPrototypeValueOf = uncurryThis(Symbol.prototype.valueOf);
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -639,7 +640,10 @@
       return { text: p.entries.length > 0 ? join(base, '{', '}', p.entries, p.multi) : base, multi: p.multi };
     }
     if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm, kinds) : displayError(v, depth, kinds);
-    if (consoleForm && slot >= SLOT_DATE && slot <= SLOT_SYMBOL) return renderSlot(v, slot, depth, kinds);
+    // (Number.prototype, String.prototype and Boolean.prototype hold a primitive in their slot, but Node prints them as
+    // the plain objects they are)
+    if (consoleForm && slot >= SLOT_DATE && slot <= SLOT_SYMBOL &&
+        v !== NumberPrototype && v !== StringPrototype && v !== BooleanPrototype) return renderSlot(v, slot, depth, kinds);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
     if (!consoleForm && SHOWING.named !== undefined) {
       const name = SHOWING.named(v, depth, DEPTH);
