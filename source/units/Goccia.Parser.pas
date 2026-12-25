@@ -3273,21 +3273,7 @@ end;
 function TGocciaParser.ConsumeModuleExportName(
   const AMessage: string): TGocciaToken;
 begin
-  if Check(gttString) then
-  begin
-    if not IsWellFormedModuleExportName(Peek.Lexeme) then
-      raise TGocciaSyntaxError.Create(
-        'String-literal module export names must be well-formed Unicode',
-        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
-        SSuggestUnicodeCodePointRange);
-    Exit(AdvanceStringLiteral);
-  end;
-
-  if IsIdentifierNameToken(Peek.TokenType) then
-    Exit(Advance);
-
-  raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-    FFileName, FSourceLines);
+  Result := ConsumeModuleExportName(AMessage, '');
 end;
 
 function TGocciaParser.ConsumeModuleExportName(
@@ -3301,7 +3287,7 @@ begin
       raise TGocciaSyntaxError.Create(
         'String-literal module export names must be well-formed Unicode',
         Peek.StartLine, Peek.Column, FFileName, FSourceLines,
-        SSuggestUnicodeCodePointRange);
+        SSuggestExportNameSurrogatePair);
     Exit(AdvanceStringLiteral);
   end;
 
