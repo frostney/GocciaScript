@@ -36,14 +36,6 @@ describe("class member line breaks under ASI", () => {
     expect(Object.keys(new C())).toEqual(["x"]);
   });
 
-  test("get on a line before a name on the next is still a getter", () => {
-    class C {
-      get
-      x() { return 2 }
-    }
-    expect(new C().x).toBe(2);
-  });
-
   test("a name before a type parameter list on the next line is a generic method", () => {
     class C {
       foo

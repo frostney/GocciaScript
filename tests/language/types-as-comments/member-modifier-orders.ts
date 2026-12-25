@@ -76,8 +76,9 @@ describe("member modifier orders", () => {
   });
 
   test("a modifier written twice", () => {
-    // TypeScript's checker reports each repeat (TS1030), and reading the
-    // protected z from outside (TS2445); its output is the same as with one.
+    // TypeScript's checker reports the first repeated or misplaced modifier
+    // of each (TS1028, TS1029), and reading the protected z from outside
+    // (TS2445); its output is the same as with one.
     class C {
       public public x = 1;
       readonly private readonly y = 2;

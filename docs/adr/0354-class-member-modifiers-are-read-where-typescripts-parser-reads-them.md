@@ -33,17 +33,22 @@ parser takes, while its output is still defined for most of it.
   after it are refused (TS1029, TS1275), where a JavaScript file reads the word as the field's name.
 - **In a class member, a checker error is taken when TypeScript's output for it is the source without the types,**
   and refused when that output would drop code the source has or a name it relies on: a `declare` field's initializer
-  (TS1039), decorators (TS1206) or computed name that is not a literal, a template with no substitution, a negated
-  literal or a dotted name (TS1166),
-  and `declare` on a private name or an `accessor` field (TS18019, TS1243). The rule is for class members only: an
+  (TS1039, and a `declare readonly` field's literal one too, which TypeScript's checker allows but its output drops),
+  decorators (TS1206) or computed name, and `declare` on a private name or an `accessor` field (TS18019, TS1243). A
+  `declare` field's computed name is judged by its form, not by its type as TS1166 is: a literal, a template with no
+  substitution, a negated literal or a dotted name is taken, the dotted one because the engine does not evaluate a
+  `declare` field's name either, so a getter it names runs in neither. The rule is for class members only: an
   ambient class's head ([ADR 0294](0294-an-ambient-class-enum-namespace-or-module-is-read-up-to-its-body.md)) refuses
   what TypeScript's checker refuses, and a type argument list
   ([ADR 0345](0345-a-type-argument-list-is-decided-by-reading-it-as-types.md)) does not read a form the checker always
-  reports. It has four exceptions:
-  - `declare` on a method or an accessor (TS1031, TS1183) is refused, though TypeScript's output keeps the member
-    without the `declare`: `declare` says the member has no run-time presence and its body says it has one.
-  - A field's `!` without a type, with an initializer or on a static field (TS1264, TS1263, TS1255) is refused, though
-    the output is the field without the `!`, as a variable's `!` already is.
+  reports. It has these exceptions:
+  - `declare` on a method or an accessor with a body (TS1031, TS1183) is refused, though TypeScript's output keeps the
+    member without the `declare`: `declare` says the member has no run-time presence and its body says it has one.
+  - `declare` on a method signature with no body (TS1031) is refused, though TypeScript's output drops the signature
+    as it drops an overload: the engine takes `declare` on a field only, so that one test decides what it may start.
+  - A field's `!` without a type, with an initializer, or on a static, abstract or `declare` field (TS1264, TS1263,
+    TS1255) is refused, though the output is the field without the `!`, or no field for an abstract or `declare` one:
+    a field's `!` follows a variable's rules, below.
   - `async` before one of TypeScript's modifiers (TS1029) is refused, though the output drops the modifier: `async`
     stays next to the name, where JavaScript has it.
   - An abstract field with an initializer (TS1267) keeps it, though TypeScript's output drops the field: the engine
