@@ -39,12 +39,14 @@ const keepUntilRefused = (make) => {
 };
 
 // On main, the five concatenations, toWellFormed, Error.prototype.toString,
-// Object.prototype.toString and the test of a result made at its own size
-// fail. The other cases pass on main too, so they guard the change rather than
-// prove it: the case conversions, normalize, the URI functions, btoa, the
+// Object.prototype.toString, join of a typed array, an Error's stack, the
+// test of a result made when twice its size does not fit, import() with a
+// type attribute, String of a symbol and a function's name from a computed
+// key fail. The other cases pass on main too, so they guard the change rather
+// than prove it: the case conversions, normalize, the URI functions, btoa, the
 // RegExp replace, import.meta.resolve, the TypeError and a HEAD response.
-// scripts/test-cli-apps.ts checks the peak, which main passes, for the last
-// three and for import() with a type attribute.
+// scripts/test-cli-apps.ts catches main on the last three: by the count for
+// import.meta.resolve, by the peak for the other two.
 describe("a string result is reserved before it is made", () => {
   // each input is made in its own test, so that only one is alive at a time
   const plain = () => "a".repeat(2000000);
@@ -83,8 +85,6 @@ describe("a string result is reserved before it is made", () => {
     ["replace with a RegExp", plain, (s) => s.replace(/a/, "b")],
     ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
     ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
-    ["String of a symbol", () => Symbol(plain()), (symbol) => String(symbol)],
-    ["a function's name from a computed key", plain, (s) => ({ [s]: () => 0 })[s].name],
     ["join of a typed array", () => new Uint8Array(1000000), (array) => array.join("xx")],
     ["an Error's stack", plain, (s) => new Error(s)],
     ["import.meta.resolve", plain, (s) => import.meta.resolve("./" + s)],
@@ -161,5 +161,18 @@ describe("a string result is reserved before it is made", () => {
     const s = plain();
     expect(s.length).toBe(2000000);
     expect(("x" + s.slice(0, 300)).length).toBe(301);
+  });
+
+  // last, as each keeps memory to the end of the file: a computed key is
+  // interned as a property key, and the tests after it had less room
+  test.each([
+    ["String of a symbol", () => Symbol(plain()), (symbol) => String(symbol)],
+    ["a function's name from a computed key", plain, (s) => ({ [s]: () => 0 })[s].name],
+  ])("%s", (_, input, make) => {
+    const s = input();
+    const { refused, afterwards, results } = keepUntilRefused(() => make(s));
+    expect(refused).toBe("RangeError");
+    expect(afterwards).toBe("none");
+    expect(results > 0).toBe(true);
   });
 });
