@@ -183,6 +183,13 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     run("--clean", "tomlcompliancerunner")
     assert not (root / "build/compiled/targets/tomlcompliancerunner/keep.ppu").exists()
     assert (root / "build/compiled/targets/runner/keep.ppu").exists()
+    # It, too, compiles its units again in the other mode.
+    shutil.copy(root / "source/shared/Mode.pas", compliance.parent)
+    compliance.write_text("program App; uses Mode; begin WriteLn('mode ', Name); end.\n")
+    for option, name in (("--prod", "unchecked"), ("--dev", "checked")):
+        run(option, "tomlcompliancerunner")
+        output = subprocess.check_output([root / "build/GocciaTOMLComplianceRunner"], text=True)
+        assert output == f"mode {name}\n", (option, output)
     # The old engine's stress and layout builds are gone with it.
     for option in ("--gc-stress", "--layout-probe"):
         output = run(option, "tomlcompliancerunner", success=False)
