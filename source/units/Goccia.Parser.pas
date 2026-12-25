@@ -12924,6 +12924,28 @@ begin
       begin
         Advance;
         IsAccessor := True;
+        // TypeScript's parser reads `static` after `accessor` as a modifier,
+        // across a line break too, and `get` or `set` as an accessor's
+        // keyword, where JavaScript reads the word as the field's name
+        // (`accessor static` and then `x = 1` on the next line). Its checker
+        // refuses both (TS1029, TS1275), so a TypeScript file refuses them
+        // rather than read them another way.
+        if FAllowsTypeScriptOnlySyntax then
+        begin
+          if not IsStatic and IsStaticModifierStart then
+            raise TGocciaSyntaxError.Create(
+              '"static" must come before "accessor"', Peek.StartLine,
+              Peek.Column, FFileName, FSourceLines,
+              SSuggestStaticBeforeAccessor);
+          if (CheckUnescapedIdentifierKeyword(KEYWORD_GET) or
+              CheckUnescapedIdentifierKeyword(KEYWORD_SET)) and
+             not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+             CurrentWordIsModifier(False) then
+            raise TGocciaSyntaxError.Create(
+              '"accessor" can only be used on a field', Peek.StartLine,
+              Peek.Column, FFileName, FSourceLines,
+              SSuggestAccessorOnlyOnField);
+        end;
       end;
 
       IsAsync := False;

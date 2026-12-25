@@ -3193,7 +3193,6 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // Modifier orders (#2770): `async` and `accessor` stay next to the name,
     // and a second `static` is a name.
     ["async before static", "class C { async static m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
-    ["accessor before static", "class C { accessor static x = 1; }\n", [], 'Expected ";" after accessor declaration', 1, 27],
     ["async before a TypeScript modifier", "class C { async public m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
     ["static twice before a name", "class C { static static x = 1; }\n", [], MEMBER, 1, 25],
     ["static twice around a TypeScript modifier", "class C { static public static x = 1; }\n", [], MEMBER, 1, 32],
@@ -3212,6 +3211,29 @@ console.log("Class member modifiers, declare fields and a field's definite assig
   ];
   for (const [desc, source, flags, messageIncludes, line, column] of cases)
     assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
+
+  // In a TypeScript file `static` after `accessor`, across a line break too,
+  // and `get` or `set` after it are read as TypeScript reads them, and
+  // refused as its checker refuses them (TS1029, TS1275). A JavaScript file
+  // reads each as the field's name.
+  const STATIC_FIRST = '"static" must come before "accessor"';
+  const FIELD_ONLY = '"accessor" can only be used on a field';
+  const tsCases: ReadonlyArray<readonly [string, string, readonly string[], string, number, number]> = [
+    ["accessor before static", "class C { accessor static x = 1; }\n", [], STATIC_FIRST, 1, 20],
+    ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
+    ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
+    ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+  ];
+  const tmp = mkdtemp("goccia-accessor-order-");
+  try {
+    for (const [desc, source, flags, messageIncludes, line, column] of tsCases) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [...flags, path], { messageIncludes, line, column });
+    }
+  } finally {
+    clean(tmp);
+  }
 }
 
 // -- Type alias skipping across line breaks under ASI ---------------------------
