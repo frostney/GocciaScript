@@ -735,6 +735,9 @@ function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
+{ Goccia.Core's NewStringReserved, else ThrowMemoryLimit: a new heap string of Len code units whose length the script
+  chose, reserved before it is made. Collects }
+function NewStringChecked(Len: Integer; out S: PStr): Boolean; inline;
 { StrFromWideCharsChecked of S: a heap string whose length the script chose, made from a native one }
 function StrFromUnicodeChecked(const S: UnicodeString; var Res: TValue): Boolean;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
@@ -2125,8 +2128,7 @@ begin
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   if N <= COPY_CHUNK_UNITS then
   begin
-    if not ReserveStringHeap(N) then Exit(False);
-    R := NewString(N);
+    if not NewStringChecked(N, R) then Exit(False);
     Move(P^, StrChars(R)[0], N * SizeOf(WideChar));
     Res := MkPtr(R);
     Exit(True);
@@ -4575,6 +4577,11 @@ end;
 function ReserveStringHeap(Len: Int64): Boolean; inline;
 begin
   Result := HeapReserveString(Len) or ThrowMemoryLimit;
+end;
+
+function NewStringChecked(Len: Integer; out S: PStr): Boolean; inline;
+begin
+  Result := NewStringReserved(Len, S) or ThrowMemoryLimit;
 end;
 
 function StrFromUnicodeChecked(const S: UnicodeString; var Res: TValue): Boolean;

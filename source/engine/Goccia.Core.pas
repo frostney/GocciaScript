@@ -361,6 +361,10 @@ function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 function HeapReserveCell(Size: Int64): Boolean;
 { HeapReserveCell for a flat string of Len code units (NewString) }
 function HeapReserveString(Len: Int64): Boolean;
+{ NewString(Len) after HeapReserveString(Len), in one call: False when the string does not fit under HeapCeiling after
+  a full collection, with nothing made, S nil and the refusal recorded for the caller's RangeError (Goccia.VM's
+  NewStringChecked throws it). Collects }
+function NewStringReserved(Len: Integer; out S: PStr): Boolean;
 { Native storage owned by one engine. Charge growth before allocating and release it when the owner frees it.
   A match holding an unrooted heap pointer can ask for a check that never collects. }
 type
@@ -2198,6 +2202,20 @@ begin
   Result^.Len := Len;
   Result^.Hash := 0;
   Result^.Atom := nil;
+end;
+
+function NewStringReserved(Len: Integer; out S: PStr): Boolean;
+var Size: Int64;
+begin
+  Size := SizeOf(TStr) - SizeOf(WideChar) + Int64(Len) * SizeOf(WideChar);
+  { (HeapReserveString's test: a string that starts in the nursery is made at once) }
+  if ((Size + 7) and not 7 > (NurseryLimit - NurseryStart) div 16) and not HeapReserve(CellBytes(Size)) then
+  begin
+    S := nil;
+    Exit(False);
+  end;
+  S := NewString(Len);
+  Result := True;
 end;
 
 function StrFromUnicode(const S: UnicodeString): TValue;

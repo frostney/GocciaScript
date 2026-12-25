@@ -1646,8 +1646,7 @@ begin
     Codes[I - 1] := Word(DoubleToUint32Mod(D) and $FFFF);
   end;
   { a code unit for each argument, which a spread can make millions of: reserved }
-  if not ReserveStringHeap(Argc) then Exit(False);
-  S := NewString(Argc);
+  if not NewStringChecked(Argc, S) then Exit(False);
   for I := 1 to Argc do StrChars(S)[I - 1] := WideChar(Codes[I - 1]);
   Res := MkPtr(S);
   Result := True;
@@ -2226,8 +2225,7 @@ begin
   begin
     if not Change then begin Res := V; Exit(True); end;
     PushRoot(V);
-    if not ReserveStringHeap(N) then begin PopRoots(1); Exit(False); end;
-    OutS := NewString(N);
+    if not NewStringChecked(N, OutS) then begin PopRoots(1); Exit(False); end;
     S := StrOf(RootAt(TempTop - 1));
     PopRoots(1);
     P := StrChars(S);
