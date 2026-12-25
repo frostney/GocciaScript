@@ -271,9 +271,9 @@ busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 A built-in that reads a whole string (`normalize`, the case mappings, `encodeURIComponent` and its siblings, `parseInt`,
-`parseFloat`, `Number`, `JSON.stringify`, `TextEncoder`, and the comparison of two long strings) looks at the deadline
-and a host's abort every 4,096 to 65,536 code units (`PollDeadlineLimits` in `Goccia.VM`), and `BigInt` every 256
-digits. It charges no instruction units, so an instruction limit does not count that work. `escape` and `unescape` are
+`parseFloat`, `Number`, `JSON.stringify`, `TextEncoder`, and the comparison of two long strings, also in a search
+through an array) looks at the deadline and a host's abort every 4,096 to 65,536 code units (`PollDeadlineLimits` in
+`Goccia.VM`), `TextEncoder` every 262,144, and `BigInt` every 256 digits. It charges no instruction units, so an instruction limit does not count that work. `escape` and `unescape` are
 prelude JavaScript and stop as script code does.
 
 `normalize` hands the normalizer its text in pieces, and a piece ends only before a character that neither reorders nor

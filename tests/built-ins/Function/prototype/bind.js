@@ -85,24 +85,29 @@ describe("Function.prototype.bind", () => {
     expect(infinite.bind(null, 1).length).toBe(Infinity);
   });
 
-  test("bound length keeps a target length past 2^63 and truncates a fraction", () => {
-    const cases = [
-      [2 ** 53, 2 ** 53, 2 ** 53 - 1],
-      [2 ** 63, 2 ** 63, 2 ** 63],
-      [2 ** 64, 2 ** 64, 2 ** 64],
-      [1e300, 1e300, 1e300],
-      [2.9, 2, 1],
-      [0.5, 0, 0],
-      [-(2 ** 64), 0, 0],
-      [-Infinity, 0, 0],
-      [NaN, 0, 0],
-    ];
-    for (const [length, bound, boundWithOne] of cases) {
-      const fn = () => {};
-      Object.defineProperty(fn, "length", { value: length });
-      expect(fn.bind(null).length).toBe(bound);
-      expect(fn.bind(null, 1).length).toBe(boundWithOne);
-    }
+  // the bound length without and with one bound argument
+  const boundLengths = (length) => {
+    const fn = () => {};
+    Object.defineProperty(fn, "length", { value: length });
+    return [fn.bind(null).length, fn.bind(null, 1).length];
+  };
+
+  test("bound length keeps a target length past 2^63", () => {
+    expect(boundLengths(2 ** 53)).toEqual([2 ** 53, 2 ** 53 - 1]);
+    expect(boundLengths(2 ** 63)).toEqual([2 ** 63, 2 ** 63]);
+    expect(boundLengths(2 ** 64)).toEqual([2 ** 64, 2 ** 64]);
+    expect(boundLengths(1e300)).toEqual([1e300, 1e300]);
+  });
+
+  test("bound length truncates a fractional target length", () => {
+    expect(boundLengths(2.9)).toEqual([2, 1]);
+    expect(boundLengths(0.5)).toEqual([0, 0]);
+  });
+
+  test("bound length is 0 for a negative or NaN target length", () => {
+    expect(boundLengths(-(2 ** 64))).toEqual([0, 0]);
+    expect(boundLengths(-Infinity)).toEqual([0, 0]);
+    expect(boundLengths(NaN)).toEqual([0, 0]);
   });
 
   test("bound length normalizes negative zero", () => {

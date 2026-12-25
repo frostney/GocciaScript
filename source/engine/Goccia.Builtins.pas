@@ -26,7 +26,8 @@ threadvar
 
 { the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
 function AggregateErrorPrototype: TValue; noinline;
-{ 22.1.3.28 / 22.1.3.30 default Unicode case mapping with deadline polling (shared by Goccia.Intl root locale) }
+{ 22.1.3.28 / 22.1.3.30 Unicode's case mapping, looking at the limits; Rules adds those of az and tr or of lt
+  (Goccia.Intl's toLocaleLowerCase and toLocaleUpperCase) }
 function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules = cmrDefault): Boolean;
 
 implementation

@@ -13199,7 +13199,7 @@ await section("Runner: a regular expression search or a loop of its matches unde
 });
 
 // how long each takes depends on the machine; the built-ins too fast for a limit inside them are in
-// scripts/engine/host-run-abort-test.pas (CheckStringBuiltinsLook), which needs no clock
+// scripts/engine/host-run-abort-test.pas (CheckStringBuiltinsLook and CheckNumberConversionLooks)
 const STRING_BUILTIN_DEADLINE_CASES: { name: string; base: number; perUnit: number; text: (count: number) => string; call: string }[] = [
   { name: "normalize", base: 2_000_000, perUnit: 4, text: (n) => `"\\u00e9".repeat(${n})`, call: 'text.normalize("NFC")' },
   { name: "normalize, one run of marks", base: 1_000_000, perUnit: 8, text: (n) => `"a" + "\\u0301\\u0316".repeat(${n})`, call: 'text.normalize("NFC")' },
@@ -13207,7 +13207,7 @@ const STRING_BUILTIN_DEADLINE_CASES: { name: string; base: number; perUnit: numb
   { name: 'toLocaleLowerCase("lt") of sigmas', base: 4_000_000, perUnit: 4, text: (n) => `"\\u03a3".repeat(${n})`, call: 'text.toLocaleLowerCase("lt")' },
   { name: 'toLocaleUpperCase("tr")', base: 4_000_000, perUnit: 4, text: (n) => `"i".repeat(${n})`, call: 'text.toLocaleUpperCase("tr")' },
   { name: "encodeURIComponent", base: 4_000_000, perUnit: 10, text: (n) => `"\\u00e9".repeat(${n})`, call: "encodeURIComponent(text)" },
-  { name: "TextEncoder.prototype.encode", base: 16_000_000, perUnit: 4, text: (n) => `"\\u00e9".repeat(${n})`, call: "new TextEncoder().encode(text)" },
+  { name: "TextEncoder.prototype.encode", base: 16_000_000, perUnit: 5, text: (n) => `"\\u4e2d".repeat(${n})`, call: "new TextEncoder().encode(text)" },
 ];
 
 await section("Runner: a string built-in under way when --timeout passes ends at the limit (#3433)...", async () => {

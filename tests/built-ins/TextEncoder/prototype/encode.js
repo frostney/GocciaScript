@@ -140,14 +140,22 @@ describe("TextEncoder.prototype.encode", () => {
     expect(() => TextEncoder.prototype.encode.call({}, "x")).toThrow(TypeError);
   });
 
-  test("encodes surrogate pairs and lone surrogates at the end of a long string", () => {
-    const prefix = "a".repeat(65535);
-    const pairBytes = enc.encode(prefix + "\uD83D\uDE00z");
-    expect(pairBytes.length).toBe(65535 + 4 + 1);
-    expect(Array.from(pairBytes.subarray(65535))).toEqual([0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+  // the engine reads a text above 262,144 code units in pieces of that length
+  const PREFIXES = [262_142, 262_143, 262_144].map((length) => "a".repeat(length));
 
-    const loneBytes = enc.encode(prefix + "\uD800z");
-    expect(loneBytes.length).toBe(65535 + 3 + 1);
-    expect(Array.from(loneBytes.subarray(65535))).toEqual([0xEF, 0xBF, 0xBD, 0x7A]);
+  test("encodes a surrogate pair of a long string whole, also across two pieces", () => {
+    for (const prefix of PREFIXES) {
+      const bytes = enc.encode(prefix + "\uD83D\uDE00z");
+      expect(bytes.length).toBe(prefix.length + 5);
+      expect(Array.from(bytes.subarray(prefix.length - 1))).toEqual([0x61, 0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+    }
+  });
+
+  test("encodes a lone surrogate of a long string as U+FFFD, also at the end of a piece", () => {
+    for (const prefix of PREFIXES) {
+      const bytes = enc.encode(prefix + "\uD800z");
+      expect(bytes.length).toBe(prefix.length + 4);
+      expect(Array.from(bytes.subarray(prefix.length - 1))).toEqual([0x61, 0xEF, 0xBF, 0xBD, 0x7A]);
+    }
   });
 });

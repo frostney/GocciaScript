@@ -180,14 +180,21 @@ describe("TextEncoder.prototype.encodeInto", () => {
     expect(() => enc.encodeInto("ok", new ArrayBuffer(4))).toThrow(TypeError);
   });
 
-  test("encodes a surrogate pair at the end of a long string whole or not at all", () => {
-    const prefix = "a".repeat(65535);
-    const full = new Uint8Array(65540);
-    expect(enc.encodeInto(prefix + "\uD83D\uDE00z", full)).toEqual({ read: 65538, written: 65540 });
-    expect(Array.from(full.subarray(65535))).toEqual([0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+  // the engine reads a text above 262,144 code units in pieces of that length
+  const PREFIXES = [262_142, 262_143, 262_144].map((length) => "a".repeat(length));
 
-    // Room for 2 bytes after the prefix cannot fit a 4-byte pair.
-    const shortDst = new Uint8Array(65537);
-    expect(enc.encodeInto(prefix + "\uD83D\uDE00z", shortDst)).toEqual({ read: 65535, written: 65535 });
+  test("encodes a surrogate pair of a long string whole, also across two pieces", () => {
+    for (const prefix of PREFIXES) {
+      const target = new Uint8Array(prefix.length + 5);
+      expect(enc.encodeInto(prefix + "\uD83D\uDE00z", target)).toEqual({ read: prefix.length + 3, written: prefix.length + 5 });
+      expect(Array.from(target.subarray(prefix.length - 1))).toEqual([0x61, 0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+    }
+  });
+
+  test("leaves out a surrogate pair of a long string that does not fit whole", () => {
+    for (const prefix of PREFIXES) {
+      const target = new Uint8Array(prefix.length + 2);
+      expect(enc.encodeInto(prefix + "\uD83D\uDE00z", target)).toEqual({ read: prefix.length, written: prefix.length });
+    }
   });
 });

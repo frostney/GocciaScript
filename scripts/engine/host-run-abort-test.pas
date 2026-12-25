@@ -1060,7 +1060,7 @@ end;
   call, so no clock decides: a short text is done before the first look, a long one stops at it. }
 procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
 const
-  Calls: array[0..15] of record
+  Calls: array[0..19] of record
     Text, Call: UnicodeString;
   end = (
     (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
@@ -1078,7 +1078,12 @@ const
     (Text: '"a".repeat(COUNT)'; Call: 'JSON.stringify, undefined, text'),
     (Text: '"a".repeat(COUNT)'; Call: '"===", text, "a".repeat(COUNT - 1) + "a"'),
     (Text: '"a".repeat(COUNT)'; Call: '"==", text, "a".repeat(COUNT - 1) + "a"'),
-    (Text: '"a".repeat(COUNT)'; Call: '"<", text, "a".repeat(COUNT) + "b"')
+    (Text: '"a".repeat(COUNT)'; Call: '"<", text, "a".repeat(COUNT) + "b"'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Array.prototype.includes, ["a".repeat(COUNT - 1) + "b"], text'),
+    { texts shorter than the piece one comparison reads between two looks }
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.includes, Array(COUNT).fill("a".repeat(19) + "b"), text'),
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.indexOf, Array(COUNT).fill("a".repeat(19) + "b"), text'),
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.lastIndexOf, Array(COUNT).fill("a".repeat(19) + "b"), text')
   );
 var
   I: Integer;
@@ -1105,6 +1110,52 @@ begin
     'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007"))].join("|");');
   Check(RunResult.Ok and (RunResult.ResultText = #$00E9'|'#$00E9'|%C3%A9|42|42|"hi"|A|1|7'),
     'engine could not run string built-ins after abort: ' + RunResult.ResultText + RunResult.ErrorMessage);
+end;
+
+var
+  { how long Number took without and with the run's abort requested }
+  NumberWhole, NumberStopped: QWord;
+
+{ timeNumber(text): converts text, requests the run's abort and converts it again }
+function TimeNumber(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+var
+  Started: QWord;
+  Value: Double;
+begin
+  AResult := VUndefined;
+  Started := GetTickCount64;
+  Result := ToNumberV(AArgs[1], Value) and (Value = 1);
+  NumberWhole := GetTickCount64 - Started;
+  if not Result then Exit;
+  CurrentAbort.Request;
+  Started := GetTickCount64;
+  Result := ToNumberV(AArgs[1], Value);
+  NumberStopped := GetTickCount64 - Started;
+end;
+
+{ Number and unary +, which convert a string with ToNumberV, look too (#3433). The conversion of any string ends a run
+  whose abort is requested, so only the time tells whether it stopped inside the text }
+procedure CheckNumberConversionLooks(AEngine: TGocciaEngine);
+var
+  Zeros: Integer;
+  RunResult: TGocciaRunResult;
+begin
+  Check(InjectGlobalBinding('timeNumber', NewNativeFunction(@TimeNumber, 'timeNumber', 0)),
+    'could not install timeNumber');
+  Zeros := 25000000;
+  repeat
+    NumberWhole := 0;
+    NumberStopped := High(QWord);
+    CurrentAbort := AEngine.CaptureAbortHandle;
+    RunResult := AEngine.Run('number.js', 'timeNumber("0".repeat(' + IntToStr(Zeros) + ') + "1");');
+    CurrentAbort := nil;
+    Check(RunResult.Aborted = gaHostAbort, 'the run was not cancelled in Number: ' + RunResult.ErrorMessage);
+    { long enough for the clock's steps, or the longest text tried }
+    if (NumberWhole >= 200) or (Zeros >= 200000000) then Break;
+    Zeros := Zeros * 2;
+  until False;
+  Check(NumberStopped * 2 <= NumberWhole, 'Number of ' + IntToStr(Zeros) + ' zeros and a one took ' +
+    IntToStr(NumberStopped) + ' ms with the abort requested, ' + IntToStr(NumberWhole) + ' ms without');
 end;
 
 { Long-string built-ins charge zero extra instruction units for their deadline polls (#3433): the difference between
@@ -1249,6 +1300,7 @@ begin
     CheckAbortDuringDataSpan(Engine);
     CheckYAMLPlainScalarEndsWithItsScan(Engine);
     CheckStringBuiltinsLook(Engine);
+    CheckNumberConversionLooks(Engine);
     CheckStringBuiltinsChargeNoExtraInstructions(Engine);
     RunResult := Engine.Run('reuse-after-checks.js', '21 * 2;');
     Check(RunResult.Ok and (RunResult.ResultText = '42'), 'cancelled engine could not be reused');

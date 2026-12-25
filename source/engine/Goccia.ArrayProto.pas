@@ -566,9 +566,34 @@ asm
 end;
 {$ENDIF}
 
+{ SearchEqualsStatus for a string. The comparison looks at the limits only inside a text longer than STR_CMP_POLL_UNITS,
+  so Units adds up the code units of the texts compared, for a look after each STR_CMP_POLL_UNITS of them }
+function SearchStringStatus(Element: TValue; Text: PStr; var Units: Int64): Integer;
+var Equal: Boolean;
+begin
+  if not IsString(Element) or (StrOf(Element)^.Len <> Text^.Len) then Exit(0);
+  if not TryStrEquals(StrOf(Element), Text, Equal) then Exit(-1);
+  if Equal then Exit(1);
+  Inc(Units, Text^.Len);
+  if Units >= STR_CMP_POLL_UNITS then
+  begin
+    Units := 0;
+    if InterruptPending then Exit(-1);
+  end;
+  Result := 0;
+end;
+
+{ whether an element equals a search's value (7.2.13 IsStrictlyEqual): 1 it does, 0 it does not, -1 the run is to
+  stop. Units is the search's own, 0 at its start }
+function SearchEqualsStatus(Element, Value: TValue; var Units: Int64): Integer; inline;
+begin
+  if IsString(Value) then Exit(SearchStringStatus(Element, StrOf(Value), Units));
+  Result := Ord(StrictEquals(Element, Value));
+end;
+
 { 23.1.3.17 indexOf }
 function AP_IndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Len, K, N, J: Int64; D: Double; Has: Boolean; V, X: TValue; E: PValueArray; P, PEnd: PValue;
+var Len, K, N, J, Units: Int64; D: Double; Has: Boolean; V, X: TValue; E: PValueArray; P, PEnd: PValue; Same: Integer;
 begin
   if not ToObj(Args) then Exit(False);
   if not LengthOfArrayLike(Args[0], Len) then Exit(False);
@@ -578,6 +603,7 @@ begin
   if D >= Len then Exit(True);
   if D < 0 then begin D := Len + D; if D < 0 then D := 0; end;
   K := Trunc(D);
+  Units := 0;
   while K < Len do
   begin
     if FastArr(Args[0]) then
@@ -625,7 +651,12 @@ begin
       while (K < Len) and (K < E^.Len) do
       begin
         V := E^.Data[K];
-        if (V <> VHole) and StrictEquals(V, X) then begin Res := IdxVal(K); Exit(True); end;
+        if V <> VHole then
+        begin
+          Same := SearchEqualsStatus(V, X, Units);
+          if Same < 0 then Exit(PollDeadlineLimits);
+          if Same > 0 then begin Res := IdxVal(K); Exit(True); end;
+        end;
         Inc(K);
       end;
       Exit(True);
@@ -634,7 +665,9 @@ begin
     if Has then
     begin
       if not GetIdx(Args[0], K, V) then Exit(False);
-      if StrictEquals(V, Arg(Args, Argc, 1)) then begin Res := IdxVal(K); Exit(True); end;
+      Same := SearchEqualsStatus(V, Arg(Args, Argc, 1), Units);
+      if Same < 0 then Exit(PollDeadlineLimits);
+      if Same > 0 then begin Res := IdxVal(K); Exit(True); end;
     end;
     Inc(K);
   end;
@@ -643,7 +676,7 @@ end;
 
 { 23.1.3.20 lastIndexOf }
 function AP_LastIndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Len, K: Int64; D: Double; Has: Boolean; V: TValue; E: PValueArray;
+var Len, K, Units: Int64; D: Double; Has: Boolean; V: TValue; E: PValueArray; Same: Integer;
 begin
   if not ToObj(Args) then Exit(False);
   if not LengthOfArrayLike(Args[0], Len) then Exit(False);
@@ -661,6 +694,7 @@ begin
   end
   else D := Len + D;
   K := Trunc(D);
+  Units := 0;
   if FastArr(Args[0]) then
   begin
     { no getters can run: scan the elements }
@@ -668,7 +702,12 @@ begin
     if K >= E^.Len then K := E^.Len - 1;
     while K >= 0 do
     begin
-      if (E^.Data[K] <> VHole) and StrictEquals(E^.Data[K], Arg(Args, Argc, 1)) then begin Res := IdxVal(K); Exit(True); end;
+      if E^.Data[K] <> VHole then
+      begin
+        Same := SearchEqualsStatus(E^.Data[K], Arg(Args, Argc, 1), Units);
+        if Same < 0 then Exit(PollDeadlineLimits);
+        if Same > 0 then begin Res := IdxVal(K); Exit(True); end;
+      end;
       Dec(K);
     end;
     Exit(True);
@@ -679,26 +718,26 @@ begin
     if Has then
     begin
       if not GetIdx(Args[0], K, V) then Exit(False);
-      if StrictEquals(V, Arg(Args, Argc, 1)) then begin Res := IdxVal(K); Exit(True); end;
+      Same := SearchEqualsStatus(V, Arg(Args, Argc, 1), Units);
+      if Same < 0 then Exit(PollDeadlineLimits);
+      if Same > 0 then begin Res := IdxVal(K); Exit(True); end;
     end;
     Dec(K);
   end;
   Result := True;
 end;
 
-function SameValueZeroV(A, B: TValue): Boolean;
+{ as SearchEqualsStatus, with NaN equal to NaN (7.2.10 SameValueZero) }
+function SearchSameValueZeroStatus(Element, Value: TValue; var Units: Int64): Integer; inline;
 begin
-  if IsNumber(A) and IsNumber(B) then
-  begin
-    if IsNaN(NumOf(A)) and IsNaN(NumOf(B)) then Exit(True);
-    Exit(NumOf(A) = NumOf(B));
-  end;
-  Result := StrictEquals(A, B);
+  if IsNumber(Element) and IsNumber(Value) then
+    Exit(Ord((NumOf(Element) = NumOf(Value)) or (IsNaN(NumOf(Element)) and IsNaN(NumOf(Value)))));
+  Result := SearchEqualsStatus(Element, Value, Units);
 end;
 
 { 23.1.3.16 includes }
 function AP_Includes(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Len, K: Int64; D: Double; V: TValue; E: PValueArray;
+var Len, K, Units: Int64; D: Double; V: TValue; E: PValueArray; Same: Integer;
 begin
   if not ToObj(Args) then Exit(False);
   if not LengthOfArrayLike(Args[0], Len) then Exit(False);
@@ -708,6 +747,7 @@ begin
   if D >= Len then Exit(True);
   if D < 0 then begin D := Len + D; if D < 0 then D := 0; end;
   K := Trunc(D);
+  Units := 0;
   if FastArr(Args[0]) then
   begin
     { no getters can run; a hole reads as undefined }
@@ -716,7 +756,9 @@ begin
     begin
       if K < E^.Len then V := E^.Data[K] else V := VHole;
       if V = VHole then V := VUndefined;
-      if SameValueZeroV(V, Arg(Args, Argc, 1)) then begin Res := VTrue; Exit(True); end;
+      Same := SearchSameValueZeroStatus(V, Arg(Args, Argc, 1), Units);
+      if Same < 0 then Exit(PollDeadlineLimits);
+      if Same > 0 then begin Res := VTrue; Exit(True); end;
       Inc(K);
     end;
     Exit(True);
@@ -724,7 +766,9 @@ begin
   while K < Len do
   begin
     if not GetIdx(Args[0], K, V) then Exit(False);
-    if SameValueZeroV(V, Arg(Args, Argc, 1)) then begin Res := VTrue; Exit(True); end;
+    Same := SearchSameValueZeroStatus(V, Arg(Args, Argc, 1), Units);
+    if Same < 0 then Exit(PollDeadlineLimits);
+    if Same > 0 then begin Res := VTrue; Exit(True); end;
     Inc(K);
   end;
   Result := True;

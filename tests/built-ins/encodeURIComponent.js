@@ -93,12 +93,15 @@ describe("encodeURIComponent", () => {
     });
   });
 
-  test("encodes surrogate pairs and rejects lone surrogates at the end of a long string", () => {
+  test("encodes a surrogate pair at the end of a long string", () => {
     const prefix = "a".repeat(16383);
     const input = prefix + "\u00E9\u4E2D\u{1F600}!";
     const encoded = encodeURIComponent(input);
     expect(encoded).toBe(prefix + "%C3%A9%E4%B8%AD%F0%9F%98%80!");
     expect(decodeURIComponent(encoded)).toBe(input);
-    expect(() => encodeURIComponent(prefix + "\uD800")).toThrow(URIError);
+  });
+
+  test("throws URIError for a lone surrogate at the end of a long string", () => {
+    expect(() => encodeURIComponent("a".repeat(16383) + "\uD800")).toThrow(URIError);
   });
 });

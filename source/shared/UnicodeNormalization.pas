@@ -42,6 +42,8 @@ const
   NORMALIZE_PIECE_TARGET = 4096;
   NORMALIZE_POLL_STEPS = 4096;
   INITIAL_OUTPUT_CAPACITY_CAP = 65536;
+  { above the longest string a caller makes: a result is not read on past it, so its length stays an Integer }
+  LONGEST_OUTPUT_UNITS = 1 shl 29;
 
 procedure AppendCodePoint(var ACodePoints: TUnicodeCodePoints;
   var ACount: Integer; const ACodePoint: Cardinal);
@@ -464,6 +466,8 @@ begin
       AResult := '';
       Exit(False);
     end;
+    if OutLen > LONGEST_OUTPUT_UNITS then
+      Break;
   end;
 
   if OutLen <> OutCap then
