@@ -534,6 +534,9 @@ begin
   Lines.Free;
 end;
 
+const
+  DEVELOPMENT_SUFFIX = '-dev';
+
 function TestUnitOutputDirectory(const ATestFile: string): string;
 var
   RelativePath, SafePath: string;
@@ -549,6 +552,16 @@ function TargetUnitOutputDirectory(const ATarget: string): string;
 begin
   Result := CompiledRootDirectory + DirectorySeparator +
     'targets' + DirectorySeparator + ATarget;
+end;
+
+{ The unit cache of ADirectory for this build's mode, the development one beside the production one. FPC does not
+  recompile a unit for new options, so one cache for both would hand a development build production units, which have
+  none of its checks. }
+function UnitDirectoryOfMode(const ADirectory: string): string;
+begin
+  Result := ADirectory;
+  if BuildMode <> bmProd then
+    Result := Result + DEVELOPMENT_SUFFIX;
 end;
 
 function RemoveCompiledArtifacts(const ADirectory: string): Integer; forward;
@@ -1418,11 +1431,7 @@ begin
   end;
   GenerateEnginePreludes;
   EnsureEngineSnapshot(ATarget);
-  { its own unit cache per mode: an engine program builds incrementally (no -B), and FPC does not recompile a unit for new options }
-  UnitDir := TargetUnitOutputDirectory(ATarget);
-  if BuildMode <> bmProd then
-    UnitDir := UnitDir + '-dev';
-  UnitDir := UnitDir + GocciaVariantSuffix;
+  UnitDir := UnitDirectoryOfMode(TargetUnitOutputDirectory(ATarget)) + GocciaVariantSuffix;
   { ICU linked in or not changes what ICU.pas compiles to, and FPC does not recompile a unit for a new define }
   if WasmICUDirectory <> '' then
   begin
@@ -1622,9 +1631,7 @@ begin
   CheckEngineCompiler;
   GenerateEnginePreludes;
   GenerateTest262Corrections;
-  UnitDir := TargetUnitOutputDirectory('listingscan');
-  if BuildMode <> bmProd then
-    UnitDir := UnitDir + '-dev';
+  UnitDir := UnitDirectoryOfMode(TargetUnitOutputDirectory('listingscan'));
   if LocaleEnvironmentVariable('FPC_TARGET_CPU') <> '' then
     UnitDir := UnitDir + '-' + LowerCase(LocaleEnvironmentVariable('FPC_TARGET_CPU')) + '-' +
       LowerCase(LocaleEnvironmentVariable('FPC_TARGET_OS'));
@@ -1700,7 +1707,7 @@ procedure TTestBuildThread.Execute;
 begin
   try
     Succeeded := CompileWithStaleRetry(FTestFile,
-      TestUnitOutputDirectory(FTestFile), FTestFile, Output);
+      UnitDirectoryOfMode(TestUnitOutputDirectory(FTestFile)), FTestFile, Output);
   except
     on E: Exception do
     begin
@@ -1930,7 +1937,7 @@ begin
         begin
           { Create directories in the coordinator: compilers never race to
             create a common parent, and each receives a different -FU. }
-          EnsureUnitOutputDirectory(TestUnitOutputDirectory(SelectedTests[NextTest]));
+          EnsureUnitOutputDirectory(UnitDirectoryOfMode(TestUnitOutputDirectory(SelectedTests[NextTest])));
           Workers[K] := TTestBuildThread.Create(SelectedTests[NextTest]);
           Workers[K].Start;
           Inc(NextTest);
@@ -2010,23 +2017,24 @@ end;
   GocciaTOMLComplianceRunnerFaultInjection and GocciaYAMLComplianceRunnerFaultInjection that way. }
 procedure BuildComplianceRunner(const AProgram, ATarget: string);
 var
-  Output, Source, Variant, Extra, Word: string;
+  Output, Source, UnitDir, Variant, Extra, Word: string;
   Args: TStringArray;
   J: Integer;
 begin
   Source := 'source/app/compliance/' + AProgram + '.dpr';
+  UnitDir := UnitDirectoryOfMode(TargetUnitOutputDirectory(ATarget));
   Variant := LocaleEnvironmentVariable('GOCCIA_VARIANT');
   WriteLn('Building ', AProgram, Variant, '...');
   if Variant = '' then
   begin
-    if not CompileWithStaleRetry(Source, TargetUnitOutputDirectory(ATarget), ATarget, Output) then
+    if not CompileWithStaleRetry(Source, UnitDir, ATarget, Output) then
       PrintBuildFailureAndExit(Output, AProgram + ' build failed');
   end
   else
   begin
-    CopyLinkedResources(TargetUnitOutputDirectory(ATarget) + '-' + LowerCase(Variant), False);
-    Args := FPCArgs(Source, EnsureUnitOutputDirectory(TargetUnitOutputDirectory(ATarget) + '-' +
-      LowerCase(Variant)));
+    UnitDir := UnitDir + '-' + LowerCase(Variant);
+    CopyLinkedResources(UnitDir, False);
+    Args := FPCArgs(Source, EnsureUnitOutputDirectory(UnitDir));
     SetLength(Args, Length(Args) + 1);
     Args[High(Args)] := '-o' + GocciaExecutable('build' + DirectorySeparator + AProgram + Variant, False);
     Extra := LocaleEnvironmentVariable('GOCCIA_FPC_FLAGS') + ' ';
@@ -2085,14 +2093,21 @@ end;
 procedure Clean;
 var
   K, J, Removed: Integer;
+
+  procedure RemoveUnitsOfBothModes(const ADirectory: string);
+  begin
+    Inc(Removed, RemoveCompiledArtifacts(ADirectory));
+    Inc(Removed, RemoveCompiledArtifacts(ADirectory + DEVELOPMENT_SUFFIX));
+  end;
+
 begin
   Removed := 0;
   for K := 0 to BuildTriggers.Count - 1 do
     if BuildTriggers[K] = 'tests' then
       for J := 0 to SelectedTests.Count - 1 do
-        Inc(Removed, RemoveCompiledArtifacts(TestUnitOutputDirectory(SelectedTests[J])))
+        RemoveUnitsOfBothModes(TestUnitOutputDirectory(SelectedTests[J]))
     else
-      Inc(Removed, RemoveCompiledArtifacts(TargetUnitOutputDirectory(BuildTriggers[K])));
+      RemoveUnitsOfBothModes(TargetUnitOutputDirectory(BuildTriggers[K]));
   WriteLn('Cleaned selected unit caches: removed ', Removed, ' file(s)');
 end;
 

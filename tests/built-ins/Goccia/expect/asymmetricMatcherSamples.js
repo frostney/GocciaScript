@@ -356,9 +356,10 @@ describe("reading a sample", () => {
     expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 2]");
   });
 
-  test("a message whose printing throws leaves the next message to read the sample again", () => {
+  test("a value whose traps throw is printed as its target, and the next message reads the sample again", () => {
     const sample = [1];
     const m = expect.arrayContaining(sample);
+    // printing runs no trap (#2834), so this value no longer ends the message
     const unprintable = new Proxy({}, {
       ownKeys() {
         throw new Error("keys");
@@ -367,7 +368,7 @@ describe("reading a sample", () => {
         throw new Error("prototype");
       },
     });
-    expect(messageOf(() => expect({ a: m, b: unprintable }).toBe(1))).toBe("keys");
+    expect(messageOf(() => expect({ a: m, b: unprintable }).toBe(1))).toBe("Expected { a: ArrayContaining [1], b: {} } to be 1");
     sample[0] = 2;
     expect(messageOf(() => expect(0).toEqual(m))).toBe("Expected 0 to equal ArrayContaining [2]");
   });

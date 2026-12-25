@@ -67,7 +67,7 @@ describe("toBeInstanceOf", () => {
     expect(new BatchError("x")).not.toBeInstanceOf(NestedError);
   });
 
-  test("prints its subject once, so a getter in it runs once", () => {
+  test("prints its subject without running a getter in it", () => {
     let reads = 0;
     const subject = new Plain();
     Object.defineProperty(subject, "w", {
@@ -83,8 +83,8 @@ describe("toBeInstanceOf", () => {
     } catch (e) {
       message = e.message;
     }
-    expect(message).toBe("Expected Plain{ w: 2 } to be an instance of Sibling");
-    expect(reads).toBe(1);
+    expect(message).toBe("Expected Plain{ w: [Getter] } to be an instance of Sibling");
+    expect(reads).toBe(0);
   });
 
   test("matches through rejects", async () => {

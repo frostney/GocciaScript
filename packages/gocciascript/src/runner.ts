@@ -5,6 +5,7 @@
  */
 
 import {
+  GRACE_MS,
   type RunOutput,
   type RunRequest,
   resolvePath,
@@ -22,9 +23,6 @@ import {
   type WorkerMessage,
 } from "./worker-messages";
 
-/** How long past its time limit a run may take to end by itself: the engine
- *  stops the script at the limit, and then writes out what it left. */
-const GRACE_MS = 2000;
 /** How long a worker may take to start the module: a page may have to load the
  *  worker's script, which is no time of the run's. */
 const START_LIMIT_MS = 30_000;
