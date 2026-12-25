@@ -336,7 +336,8 @@ end;
 // StackBottom can lie above the bottom of the stack the thread has. The RTL
 // records no more than RLIMIT_STACK for a thread on Linux, and always the
 // executable's stack reserve on Windows, and glibc can hand a thread a cached
-// stack larger than the one asked for. Code compiled with stack checking
+// stack larger than the one asked for. On Linux it is also at most StackLength,
+// 8 MiB, for the main thread. Code compiled with stack checking
 // ({$S+} in Shared.inc: a build without -dPRODUCTION, such as a development
 // build of the Pascal tests) raises EStackOverflow past StackBottom, so there
 // it is the bottom. The engine's programs are built with -dPRODUCTION in both

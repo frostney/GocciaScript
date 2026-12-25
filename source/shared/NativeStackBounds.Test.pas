@@ -15,7 +15,7 @@ const
   { larger than the main thread's stack on every target: 8 MiB on Linux and macOS as a rule, and the 16 MiB reserve
     Free Pascal gives a Windows executable }
   THREAD_STACK = 64 * 1024 * 1024;
-  { what the bounds may leave out: guard pages, and what the thread used before its Execute }
+  { what the thread's size and what it can use may differ by: guard pages, and what it used before its Execute }
   THREAD_STACK_TOLERANCE = 1024 * 1024;
 
 type
@@ -40,7 +40,7 @@ type
     procedure Execute; override;
   end;
 
-{ the lowest address a recursion that fills its frames reached before it came within a frame of ALimit }
+{ the lowest address a recursion that fills its frames reached; it stops four frames above ALimit }
 function DeepestPosition(const ALimit: NativeUInt): NativeUInt;
 const
   FRAME_BYTES = 4096;
@@ -99,7 +99,7 @@ begin
   end;
 end;
 
-{ the bounds name memory the thread can use: a wrong bottom ends this program }
+{ the bounds name memory the thread can use: a bottom below its stack ends this program }
 procedure TNativeStackBoundsTests.TestAThreadCanUseItsStackDownToTheLimit;
 var
   Thread: TStackThread;
