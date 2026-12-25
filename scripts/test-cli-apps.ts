@@ -24771,11 +24771,44 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
             !out.includes("can make more than one engine"))
           throw new Error(`${what} as a pipe was not refused by name (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): ${out}`);
       }
-      // one engine: the root config and the command line both name the pipe, which is read once
+      // one engine: the root config and the command line (through a linked directory) both name the pipe, which is
+      // read once
+      const projectLink = join(many, "project-link");
+      symlinkSync(project, projectLink, "dir");
       const both = await runWithFifoPayload(manyPipe, '{"virt": {"content": "export const v = 7;"}}\n',
-        [resolve(RUNNER), `--modules=${manyPipe}`, "a.js"], project);
+        [resolve(RUNNER), `--modules=${join(projectLink, "in-pipe.json")}`, "a.js"], project);
       if (both.timedOut || both.exitCode !== 0 || !containsLine(normalizeLineEndings(both.stdout), "a 7"))
         throw new Error(`A pipe named by the root config and --modules (exit ${both.exitCode}, timedOut=${both.timedOut}): ${both.stdout}${both.stderr}`);
+      // two pipes whose names differ only by a linked directory's "..": each is a file of its own, read for itself
+      const lexical = join(many, "lexical");
+      const elsewhere = join(many, "elsewhere");
+      mkdirSync(lexical, { recursive: true });
+      mkdirSync(join(elsewhere, "nested"), { recursive: true });
+      symlinkSync(join(elsewhere, "nested"), join(lexical, "link"), "dir");
+      mkfifo(join(lexical, "map.json"));
+      mkfifo(join(elsewhere, "map.json"));
+      writeFileSync(join(lexical, "goccia.json"), '{"modules": ["map.json", "link/../map.json"]}\n');
+      writeFileSync(join(lexical, "two.js"), 'import { a } from "mod-a"; import { b } from "mod-b"; console.log(a, b);\n');
+      const elsewherePayload = join(many, "elsewhere-payload.json");
+      writeFileSync(elsewherePayload, '{"mod-b": {"content": "export const b = 2;"}}\n');
+      const elsewhereWriterCmd = ["sh", "-c", 'exec cat "$2" > "$1"', "_", join(elsewhere, "map.json"), elsewherePayload];
+      const elsewhereWriter = Bun.spawn(elsewhereWriterCmd, { stdout: "pipe", stderr: "pipe" });
+      let twoPipes: Awaited<ReturnType<typeof runWithFifoPayload>>;
+      try {
+        twoPipes = await runWithFifoPayload(join(lexical, "map.json"), '{"mod-a": {"content": "export const a = 1;"}}\n',
+          [resolve(RUNNER), `--allow-read=${elsewhere}`, "two.js"], lexical);
+      } finally {
+        // killed unread when the run never opened its pipe
+        elsewhereWriter.kill();
+        const [writerOut, writerErr] = await Promise.all([
+          new Response(elsewhereWriter.stdout).text(),
+          new Response(elsewhereWriter.stderr).text(),
+        ]);
+        await elsewhereWriter.exited.catch(() => {});
+        recordSpawned(elsewhereWriterCmd, elsewhereWriter, writerOut, writerErr);
+      }
+      if (twoPipes.timedOut || twoPipes.exitCode !== 0 || !containsLine(normalizeLineEndings(twoPipes.stdout), "1 2"))
+        throw new Error(`Two pipes named apart by a linked directory's ".." (exit ${twoPipes.exitCode}, timedOut=${twoPipes.timedOut}): ${twoPipes.stdout}${twoPipes.stderr}`);
       // a sandbox run of a regular manifest still gives it to each runScript child
       writeFileSync(join(many, "child.js"), [
         'import { writeFileSync } from "fs";',

@@ -628,14 +628,17 @@ threadvar
     is read each time, so a changed one loads again (ADR 0139). Cleared with the module map (ModulesDone). }
   HeldReads: array of THeldRead;
 
-{ whether Path names the file Held was read from: the same name once expanded (a config joins a relative manifest
-  to its directory, a command line names it from the working directory) or, where the host says which file a name
-  reaches without opening it, the same file }
+{ whether Path names the file Held was read from: the same name, or, where the host says which file a name reaches
+  without opening it, the same file (a config joins a relative manifest to its directory, a command line may name it
+  through a linked directory; two spellings that differ only by "link/.." can be two files). Elsewhere, the same name
+  once expanded. }
 function SameHeldFile(const Held, Path: UnicodeString): Boolean;
 begin
-  Result := (Held = Path) or (ExpandFileName(string(Held)) = ExpandFileName(string(Path)));
+  if Held = Path then Exit(True);
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-  if not Result then Result := SameHostFileIdentity(string(Held), string(Path));
+  Result := SameHostFileIdentity(string(Held), string(Path));
+  {$ELSE}
+  Result := ExpandFileName(string(Held)) = ExpandFileName(string(Path));
   {$IFEND}
 end;
 
